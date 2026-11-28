@@ -329,6 +329,8 @@ const STEP_SCREEN_PLANES: u64 = 5003;
 const STEP_SCREEN_CURSOR: u64 = 5004;
 const STEP_SCREEN_POOL: u64 = 5005;
 const STEP_ARM: u64 = 6000;
+/// The step that makes the groups of the layers of a rectangle (`Job::planned`).
+const STEP_PLAN: u64 = 7000;
 
 /// The windows' buffers, as the mappings hold them.
 fn window_bytes(scene: &Scene, window: usize, buffer: u8) -> &[u8] {
@@ -1638,18 +1640,15 @@ impl Compositor {
         let count = list.len().clamp(1, rects.len());
         rects[..count].copy_from_slice(&list[..count]);
         let row = if count == 1 { row } else { rects[0].y };
-        let passes = if self.scene.frame_kind() == FrameKind::Bypass {
-            None
-        } else {
-            compositor::plan(&self.scene, rects[0])
-        };
+        // The groups of the first rectangle are made by the first step of the
+        // bands, not by this step (see `band`).
         self.job = Some(Job {
             damage,
             rects,
             count,
             index: 0,
-            passes,
-            planned: true,
+            passes: None,
+            planned: false,
             at: Band {
                 row,
                 col: 0,
@@ -1689,6 +1688,7 @@ impl Compositor {
         }
         if !job.planned {
             // The step of the groups of the rectangle the last band went on to.
+            rt::service::step_detail(STEP_PLAN);
             let began = now_ns();
             job.passes = compositor::plan(&self.scene, job.rects[job.index]);
             job.planned = true;

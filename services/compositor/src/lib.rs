@@ -2860,6 +2860,8 @@ impl Scene {
                 }
                 last = Some(i);
                 for r in self.lift(i).unwrap_or_default().into_iter().flatten() {
+                    // "Outside" means not inside a single damage rectangle: the
+                    // union only adds redraw, never loses any.
                     if !clipped.rects().iter().any(|c| covers_rect(*c, r)) {
                         outside = Some(union(outside, r));
                     }
@@ -5253,7 +5255,7 @@ mod tests {
             for &i in &ids {
                 together.post(i, 0, &[]).unwrap();
             }
-            let d = together.begin().unwrap();
+            together.begin().unwrap();
             // One by one: a frame for each.
             let mut apart = Scene::new();
             for k in 0..n {
@@ -5269,7 +5271,7 @@ mod tests {
             for &i in &ids {
                 let r = together.window(i).unwrap().rect;
                 assert!(
-                    together.frame_damage().iter().any(|&c| covers_rect(c, r)) || covers_rect(d, r),
+                    together.frame_damage().iter().any(|&c| covers_rect(c, r)),
                     "{n} windows"
                 );
             }
@@ -5285,6 +5287,31 @@ mod tests {
             together.end(true);
             assert!(together.begin().is_none(), "{n} windows");
         }
+    }
+
+    #[test]
+    fn windows_first_shown_with_partial_posts_are_in_the_damage_of_their_frame() {
+        let mut s = Scene::new();
+        let ra = rect(0, 0, 200, 100);
+        let rb = rect(400, 300, 200, 100);
+        let a = make(&mut s, 1, 1, ra, 1);
+        let b = make(&mut s, 2, 2, rb, 1);
+        let part = [rect(0, 0, 10, 10)];
+        s.post(a, 0, &part).unwrap();
+        s.post(b, 0, &part).unwrap();
+        s.begin().unwrap();
+        // The posted parts alone lie far apart; the windows' places that took the
+        // top are in the frame whole.
+        for r in [ra, rb] {
+            assert!(
+                s.frame_damage().iter().any(|&c| covers_rect(c, r)),
+                "{r:?} in {:?}",
+                s.frame_damage()
+            );
+        }
+        assert_eq!(s.focus(), Some(b));
+        s.end(true);
+        assert!(s.begin().is_none());
     }
 
     #[test]

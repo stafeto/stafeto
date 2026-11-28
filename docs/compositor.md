@@ -646,10 +646,15 @@ start is a step of its own (the service's own bit `ARM`), because the kernel cal
 `timer_set` would make the longest band longer than its gate. The steps of the service
 say what they are in their detail: 1000 plus the images made for a band, 2000 the
 taking of a frame, 3000 the commit after the last band, 4000 the end of a frame, 5000
-a step of the housekeeping and 6000 the arming after the cap. Between the band and the
+a step of the housekeeping, 6000 the arming after the cap and 7000 the making of the
+groups of the layers of a rectangle. Between the band and the
 arming step nothing takes a frame (a taking needs an expiry, and the timer is not armed
 until the step) and a request that comes arms nothing (the bands are put off); a start
-that has gone by when the arming step runs is armed as it is and the bands go on at once. When a frame has several rectangles, the groups of the layers of the next rectangle are made by a step of its own, the one after the last band of the rectangle before it: made inside that band, the groups of 13 windows (4 400 to 5 500 ticks) came to the band of the panel and made a step of 18 990 ticks, over the gate of 18 369 (stafeto#660); the step is now at most 14 687 ticks. The groups of windows keep the order of depth they were made in, so a band does not sort the windows again (about 1 700 ticks for 13 windows). The bands the cap puts off go on at the start of the
+that has gone by when the arming step runs is armed as it is and the bands go on at once. The groups of the layers of each rectangle of a frame (the first too) are made by a step of
+their own, the first step after the taking or after the last band of the rectangle before
+it (detail 7000). It reports as kind 65 like a band, is judged at the same gates, and
+counts as one band of the cap of the period. The groups of windows keep the order of
+depth they were made in, so a band does not sort the windows again. The bands the cap puts off go on at the start of the
 next period, so a large frame spans several periods and the clients' requests,
 and the service's own steps, pass between its bands as before.
 
