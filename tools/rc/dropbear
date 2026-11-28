@@ -50,13 +50,18 @@ if [ ! -f "$key" ]; then
     # `dropbearkey` moves its key into place with link(2), which the layered root answers with EMLINK
     # (a name of a layer has one link): the key is made in /tmp, a name of the RAM file service, and
     # copied (the file service has no such limit, and the copy is a new file of the layer).
-    tmpkey=/tmp/dropbear_host_key.$$
-    rm -f "$tmpkey"
+    # The copy goes to a name of its own and is moved into place whole, so that a reader of $key
+    # (`datakey`) never sees half a key.
+    tmpdir=$(mktemp -d /tmp/dropbear.XXXXXX 2>/dev/null) || tmpdir=/tmp/dropbear.$$
+    mkdir -p "$tmpdir"
+    tmpkey=$tmpdir/key
     if /bin/dropbearkey -t ed25519 -f "$tmpkey" >/dev/null 2>&1 &&
-        cp "$tmpkey" "$key" 2>/dev/null && chmod 600 "$key" 2>/dev/null; then
-        rm -f "$tmpkey"
+        cp "$tmpkey" "$key.new" 2>/dev/null && chmod 600 "$key.new" 2>/dev/null &&
+        mv -f "$key.new" "$key" 2>/dev/null; then
+        rm -rf "$tmpdir"
     else
-        rm -f "$tmpkey"
+        rm -rf "$tmpdir"
+        rm -f "$key.new"
         # `datakey` may have put the volume's key there while the key was being made: a file the
         # server can use stays.
         if /bin/dropbearkey -y -f "$key" >/dev/null 2>&1; then

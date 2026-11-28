@@ -326,13 +326,12 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
-/// The calls repeated for a service that is busy or builds its index, a millisecond apart: a
-/// second for a busy service, five for the first requests of a service that starts. The longest
-/// wait the service itself asks for is a compaction of its arena of names that a new name waits for
-/// (STARTING for every such change until it ends): a step moves at most 48 blocks, and each step is
-/// a few microseconds of a CPU under the 50 microseconds in 10 ms of the loop's budget, so the
-/// arena of 256 KiB takes under a second at the worst (names of one byte) and about 0.3 s with
-/// names of 100 bytes: the window covers it five times over.
+/// The calls repeated for a service that is busy or builds its index (STARTING), a millisecond
+/// apart: 6.2 s in all (the window of the measurement below). The longest other wait the service
+/// asks for is a compaction of its arena of names that a new name waits for (STARTING for every such
+/// change until it ends): a step moves at most 48 blocks, and each step is a few microseconds of a
+/// CPU under the 50 microseconds in 10 ms of the loop's budget, so the arena of 256 KiB takes under
+/// a second at the worst (names of one byte) and about 0.3 s with names of 100 bytes.
 ///
 /// The window is max(5 s, 2 times the longest time from the READY of the data service to that of the
 /// layer service) rounded up, 6.2 s: the measurement of the design report

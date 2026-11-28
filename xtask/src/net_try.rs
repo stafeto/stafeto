@@ -613,7 +613,7 @@ fn guest_ok(
 /// `cargo xtask net-try [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["layered-pkg"] {
-        return layered_pkg();
+        return layered_pkg_probe();
     }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
@@ -654,15 +654,6 @@ fn persist_probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), String> {
-    if persist_only {
-        // The cases of the data volume are those of `datakey`, which keeps the host key and the
-        // accounts of a plain root on the volume. On the layered root the layer of the user keeps
-        // `/etc` on the volume as it is (the key the boot script makes stays there with no help),
-        // and `datakey` has nothing to carry: these cases run on the plain image (`layered-pkg` and
-        // `layer-time` run the layered one).
-        // SAFETY: xtask is single-threaded here, before the program list is made.
-        unsafe { std::env::set_var("STAFETO_LAYERED_ROOT", "0") };
-    }
     // The table holds 1.2 GiB of quotas (the memory the try-out is sized for is a t4g.small's 2 GiB).
     if machine.ram() < 2 << 30 {
         return Err(format!(
@@ -676,9 +667,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     let dir = crate::target_dir().join("net-try");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (good, good_line) = make_key(&dir, "good")?;
-    KEY.set(good_line)
-        .map_err(|_| "the key of the run is set twice".to_owned())?;
+    let good = run_key(&dir)?;
     // Step 0 on the lists, before anything is built.
     for image in [AWS_IMAGE, IMAGE] {
         for line in check_image(image)? {
@@ -698,19 +687,10 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     std::fs::create_dir_all(www.join(&series)).map_err(|e| e.to_string())?;
     let repository = pkg_probe::make_repository(&dir.join("repository"), &["ncompress"], 2)?;
     pkg_probe::point_at(&www.join(&series).join("aarch64"), &repository)?;
-    let roots = pkg_probe::roots_path();
-    let roots_text = roots.display().to_string();
-    let image = crate::write_boot_image_files(
-        IMAGE,
-        crate::aws_qemu_programs(),
-        BOOT_PROFILE,
-        &[("STAFETO_PKG_ROOTS", &roots_text)],
-        Vec::new(),
-    )?;
-    check_built(&image)?;
-    check_notices(&image, IMAGE)?;
+    // The image of the main boot is the shipping one: the layered root, with no data volume.
+    let image = build_image(true)?;
     if persist_only {
-        return persist(&kernel, &image, &dir, &good);
+        return persist_cases(&kernel, &dir, &good);
     }
     let mirror = pkg_probe::Mirror::start(
         &www,
@@ -966,37 +946,92 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
         elapsed.as_secs_f64(),
         machine.name
     );
-    // The same image with a data volume: the host key outlives the boot.
-    persist(&kernel, &image, &dir, &good)
+    // The same images with a data volume: the host key and the accounts outlive the boot.
+    persist_cases(&kernel, &dir, &good)
 }
 
-/// `cargo xtask net-try layered-pkg`: `pkg upgrade` over a file of `/etc` that is already copied
-/// up into the layer of the user, with the write guard of the RAM file service on. The image of the
-/// try-out is built with the layered root (the layer service, the data volume as the second NVMe
-/// controller, the mirror of the probe on the user network). Steps, over SSH as root through `doas`:
-///
-/// 1. `pkg install confpkg` (version 1.0: `/etc/confpkg.conf` and `/opt/confpkg/confpkg.conf.pkg`,
-///    both `confpkg v1`), and the file reads `confpkg v1`.
-/// 2. A line appended to `/etc/confpkg.conf`: the file is copied up into the layer of the user.
-/// 3. The mirror serves version 2.0 (serial 3); `pkg update`, `pkg upgrade`.
-/// 4. The file of the layer is kept (`confpkg v1` and the line), and the file of the lower set that
-///    nothing wrote reads `confpkg v2`: the package was upgraded under the guard.
-/// 5. `pkg remove confpkg`: the file of the layer stays, the lower files go.
-fn layered_pkg() -> Result<(), String> {
-    // Read where the program list and the files of the image are made.
-    // SAFETY: xtask is single-threaded here, before anything is built.
-    unsafe { std::env::set_var("STAFETO_LAYERED_ROOT", "1") };
+/// The key of the run: made in `dir` once for the process, the public line in the script of the
+/// image. A second call returns the same key.
+fn run_key(dir: &Path) -> Result<PathBuf, String> {
+    static RUN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(good) = RUN.get() {
+        return Ok(good.clone());
+    }
+    let (good, line) = make_key(dir, "good")?;
+    KEY.set(line)
+        .map_err(|_| "the key of the run is set twice".to_owned())?;
+    let _ = RUN.set(good.clone());
+    Ok(good)
+}
+
+/// The image of the try-out on QEMU, plain or with the layered root (the parameter makes the list
+/// of programs; no variable of the environment is read or set), checked as `run_probe` checks it.
+fn build_image(layered: bool) -> Result<PathBuf, String> {
+    let roots = pkg_probe::roots_path();
+    let roots_text = roots.display().to_string();
+    let image = crate::write_boot_image_files(
+        IMAGE,
+        &crate::aws_qemu_program_list(layered, false),
+        BOOT_PROFILE,
+        &[("STAFETO_PKG_ROOTS", &roots_text)],
+        Vec::new(),
+    )?;
+    check_built(&image)?;
+    check_notices(&image, IMAGE)?;
+    Ok(image)
+}
+
+/// The cases of the data volume: the plain image's (`persist`), then the layered image's
+/// (`layered_persist`, which also boots over the volume the plain image made) and the package
+/// upgrade over a copied-up file (`layered_pkg_cases`). `users persist` runs the account cases of
+/// the plain image alone.
+fn persist_cases(kernel: &Artifacts, dir: &Path, good: &Path) -> Result<(), String> {
+    let plain = build_image(false)?;
+    let Some(made) = persist(kernel, &plain, dir, good)? else {
+        return Ok(());
+    };
+    let layered = build_image(true)?;
+    layered_persist(kernel, &layered, dir, good, &made)?;
+    layered_pkg_cases(kernel, &layered, dir, good)
+}
+
+/// `cargo xtask net-try layered-pkg`: the package cases alone (`layered_pkg_cases`) on the layered
+/// image, in a run of their own.
+fn layered_pkg_probe() -> Result<(), String> {
     let dir = crate::target_dir().join("net-try-layered");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (good, good_line) = make_key(&dir, "good")?;
-    KEY.set(good_line)
-        .map_err(|_| "the key of the run is set twice".to_owned())?;
+    let good = run_key(&dir)?;
     relibc()?;
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
     let kernel = build(Variant::Normal)?;
+    let image = build_image(true)?;
+    layered_pkg_cases(&kernel, &image, &dir, &good)
+}
+
+/// `pkg upgrade` over a file of `/etc` that is already copied up into the layer of the user, with
+/// the write guard of the RAM file service on. The image is the layered one (the layer service, the
+/// data volume as the second NVMe controller, the mirror of the probe on the user network). The mirror
+/// is on the port the image names (`MIRROR_PORT`), so the cases run after the main boot's mirror is
+/// gone. Steps, over SSH as root through `doas`:
+///
+/// 1. `pkg install confpkg` (version 1.0: `/etc/confpkg.conf`, `/etc/confpkg.extra` and
+///    `/opt/confpkg/confpkg.conf.pkg`, each `confpkg v1`), and the file reads `confpkg v1`.
+/// 2. A line appended to `/etc/confpkg.conf`: the file is copied up into the layer of the user.
+/// 3. The mirror serves version 2.0 (serial 3); `pkg update`, `pkg upgrade`.
+/// 4. The file of the layer is kept (`confpkg v1` and the line); the files of the lower set that
+///    nothing wrote, `/etc/confpkg.extra` and the twin, read `confpkg v2`.
+/// 5. `pkg remove confpkg`: the file of the layer stays, the lower files go.
+fn layered_pkg_cases(
+    kernel: &Artifacts,
+    image: &Path,
+    dir: &Path,
+    good: &Path,
+) -> Result<(), String> {
+    let (dir, good) = (&dir.join("layered-pkg"), good);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let ca = probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let www = dir.join("www");
@@ -1006,16 +1041,6 @@ fn layered_pkg() -> Result<(), String> {
     let (one, two) = crate::pkg_states::conf_states(&dir.join("states"), &base)?;
     let link = www.join(&series).join("aarch64");
     pkg_probe::point_at(&link, &one)?;
-    let roots = pkg_probe::roots_path();
-    let roots_text = roots.display().to_string();
-    let image = crate::write_boot_image_files(
-        IMAGE,
-        crate::aws_qemu_programs(),
-        BOOT_PROFILE,
-        &[("STAFETO_PKG_ROOTS", &roots_text)],
-        Vec::new(),
-    )?;
-    check_built(&image)?;
     let mirror = pkg_probe::Mirror::start(
         &www,
         MIRROR_PORT,
@@ -1027,7 +1052,7 @@ fn layered_pkg() -> Result<(), String> {
     let loader = efi::build_loader(&[])?;
     let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
     let artifacts = Artifacts {
-        boot_image: image.clone(),
+        boot_image: image.to_path_buf(),
         ..kernel.clone()
     };
     efi::make_disk(&loader, &artifacts, &esp)?;
@@ -1037,8 +1062,8 @@ fn layered_pkg() -> Result<(), String> {
         firmware,
         esp,
         elf: &kernel.elf,
-        good: &good,
-        dir: &dir,
+        good,
+        dir,
     };
     let conf = crate::pkg_states::CONF;
     let inside = |client: &Client, key: &Path| -> Result<String, String> {
@@ -1057,10 +1082,16 @@ fn layered_pkg() -> Result<(), String> {
             &format!("installed {conf} 1.0-1"),
         )?;
         let file = "/etc/confpkg.conf";
+        let extra = "/etc/confpkg.extra";
         let twin = "/opt/confpkg/confpkg.conf.pkg";
         must(
             "the file as installed",
             &say(&format!("cat {file}"))?,
+            "confpkg v1",
+        )?;
+        must(
+            "the second file as installed",
+            &say(&format!("cat {extra}"))?,
             "confpkg v1",
         )?;
         // A write to a file of the lower set: the copy up.
@@ -1081,6 +1112,13 @@ fn layered_pkg() -> Result<(), String> {
                 "the file of the layer changed in the upgrade: {edited:?} then {kept:?}"
             ));
         }
+        // The files of the lower set that nothing wrote are the new version: the second file of
+        // `/etc` (the directory the file of the layer is in) and the twin.
+        must(
+            "the second file of /etc after the upgrade",
+            &say(&format!("cat {extra}"))?,
+            "confpkg v2",
+        )?;
         must(
             "the lower file after the upgrade",
             &say(&format!("cat {twin}"))?,
@@ -1092,8 +1130,13 @@ fn layered_pkg() -> Result<(), String> {
             &say(&format!("pkg remove {conf} 2>&1"))?,
             &format!("removed {conf} 2.0-1"),
         )?;
-        let after = say(&format!("cat {file}; ls {twin} 2>&1 || echo twin-gone"))?;
-        if !after.contains("user-edit") || !after.contains("twin-gone") {
+        let after = say(&format!(
+            "cat {file}; ls {twin} 2>&1 || echo twin-gone; ls {extra} 2>&1 || echo extra-gone"
+        ))?;
+        if !after.contains("user-edit")
+            || !after.contains("twin-gone")
+            || !after.contains("extra-gone")
+        {
             return Err(format!("after the removal: {after:?}"));
         }
         Ok(String::new())
@@ -1299,7 +1342,12 @@ fn boot_with_volume(
 /// serves the same key (the console and the client say so). With no second controller the record
 /// is left out and the key is new at each boot. A controller with another serial number over a
 /// file that looks blank is left alone: the file's SHA-256 is the same after the boot.
-fn persist(kernel: &Artifacts, image: &Path, dir: &Path, good: &Path) -> Result<(), String> {
+fn persist(
+    kernel: &Artifacts,
+    image: &Path,
+    dir: &Path,
+    good: &Path,
+) -> Result<Option<(PathBuf, String)>, String> {
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = crate::target_dir().join("efi-disk-net-try.raw");
@@ -1321,7 +1369,8 @@ fn persist(kernel: &Artifacts, image: &Path, dir: &Path, good: &Path) -> Result<
         boot_with_volume(&rig, volume, case, wanted, &|_, _| Ok(String::new()))
     };
     if ACCOUNTS.load(std::sync::atomic::Ordering::SeqCst) {
-        return accounts_cases(&rig, &volume);
+        accounts_cases(&rig, &volume, false)?;
+        return Ok(None);
     }
     let kept = |b: &Booted, key: &str| -> Result<(), String> {
         if !b.seen.contains(key) {
@@ -1459,9 +1508,9 @@ fn persist(kernel: &Artifacts, image: &Path, dir: &Path, good: &Path) -> Result<
     // the directory and the key of the run, so they run in this one).
     let accounts_volume = dir.join("accounts-volume.raw");
     qemu::store_file(&accounts_volume, VOLUME_BYTES, true)?;
-    accounts_cases(&rig, &accounts_volume)?;
+    let fingerprint = accounts_cases(&rig, &accounts_volume, false)?;
     println!("net-try persist passed");
-    Ok(())
+    Ok(Some((accounts_volume, fingerprint)))
 }
 
 /// The commands of the first boot of `accounts_cases`, as `user` (the key opens it): a note in
@@ -1498,18 +1547,23 @@ fn as_user(client: &Client, key: &Path, command: &str) -> Result<String, String>
 /// and sets two passwords with `doas`, and `datakey` keeps the three account files; the second
 /// boot of the same file brings the note, the account and the root hash back, with the same host
 /// key.
-fn accounts_cases(rig: &Rig, volume: &Path) -> Result<(), String> {
+fn accounts_cases(rig: &Rig, volume: &Path, layered: bool) -> Result<String, String> {
+    // On the layered root the account files and the key are files of the layer of the user, which
+    // the volume keeps itself: `datakey` has no line to say for them.
+    let home = (
+        "the home made",
+        "datakey: /data/home/user made, owner 1000:100",
+    );
+    let first_lines: &[(&str, &str)] = if layered {
+        &[home]
+    } else {
+        &[home, ("the key kept", "datakey: host key saved to /data")]
+    };
     let first = boot_with_volume(
         rig,
         &Volume::Serial(DATA_SERIAL, volume),
         "accounts-first",
-        &[
-            (
-                "the home made",
-                "datakey: /data/home/user made, owner 1000:100",
-            ),
-            ("the key kept", "datakey: host key saved to /data"),
-        ],
+        first_lines,
         &|client, key| {
             let said = as_user(client, key, ACCOUNTS_FIRST)?;
             // Two looks of a second agree, then the three files are written: a few seconds.
@@ -1525,40 +1579,27 @@ fn accounts_cases(rig: &Rig, volume: &Path) -> Result<(), String> {
             ));
         }
     }
-    if !first.said("datakey: accounts saved to /data") {
+    if !layered && !first.said("datakey: accounts saved to /data") {
         return Err("the first boot did not save the accounts to /data".into());
     }
     let before = first.fingerprint()?;
     println!("net-try accounts: the first boot made /data/home/user and kept the accounts");
+    let restored: &[(&str, &str)] = if layered {
+        &[]
+    } else {
+        &[(
+            "the accounts restored",
+            "datakey: accounts restored from /data (3 of 3 files there)",
+        )]
+    };
     let second = boot_with_volume(
         rig,
         &Volume::Serial(DATA_SERIAL, volume),
         "accounts-second",
-        &[(
-            "the accounts restored",
-            "datakey: accounts restored from /data (3 of 3 files there)",
-        )],
+        restored,
         &|client, key| as_user(client, key, ACCOUNTS_SECOND),
     )?;
-    for want in [
-        "kept\n",
-        "home=/data/home/user",
-        "bob:x:100",
-        "root:$6$",
-        "bob:$6$",
-        "drwx------",
-        " 1000     100 ",
-    ] {
-        if !second.extra.contains(want) {
-            return Err(format!(
-                "the second boot said {:?}, wanted {want:?}",
-                second.extra
-            ));
-        }
-    }
-    if second.said("datakey: accounts restored from /data (0 of 3") || second.said("left out") {
-        return Err("the second boot left an entry out".into());
-    }
+    check_accounts_back(&second, !layered)?;
     let after = second.fingerprint()?;
     if before != after {
         return Err(format!("the host key changed: {before} then {after}"));
@@ -1579,6 +1620,143 @@ fn accounts_cases(rig: &Rig, volume: &Path) -> Result<(), String> {
         "net-try accounts: the second boot brought the note, the account bob, the hashes of root and bob and the home back, with the same host key"
     );
     println!("net-try accounts passed");
+    Ok(before)
+}
+
+/// What the second boot of the account cases says came back: the note, the home, the account bob,
+/// the hashes of root and bob, the owners of the homes.
+fn check_accounts_back(second: &Booted, datakey_kept: bool) -> Result<(), String> {
+    for want in [
+        "kept\n",
+        "home=/data/home/user",
+        "bob:x:100",
+        "root:$6$",
+        "bob:$6$",
+        "drwx------",
+        " 1000     100 ",
+    ] {
+        if !second.extra.contains(want) {
+            return Err(format!(
+                "the second boot said {:?}, wanted {want:?}",
+                second.extra
+            ));
+        }
+    }
+    // `datakey` restores the three files only when it kept them (a plain root or a plain volume);
+    // on a layered root the layer is where the accounts are, and it says 0 of 3.
+    if datakey_kept
+        && (second.said("datakey: accounts restored from /data (0 of 3") || second.said("left out"))
+    {
+        return Err("the second boot left an entry out".into());
+    }
+    Ok(())
+}
+
+/// The cases of the data volume on the layered image. The layer of the user keeps `/etc` on the
+/// volume itself, so the host key the boot script makes and the accounts `adduser` writes outlive a
+/// boot with no help of `datakey`:
+///
+/// 1. A blank volume: formatted; the second boot of the same file serves the same host key.
+/// 2. The account cases (`accounts_cases`, layered): the note, the account bob, the hashes and the
+///    homes come back, with the same key.
+/// 3. The way up from a plain image (`made`: the volume of the plain accounts case, with
+///    `/ssh/dropbear_ed25519_host_key` and the account files `datakey` kept): the first layered
+///    boot of it serves the same host key and has the accounts.
+fn layered_persist(
+    kernel: &Artifacts,
+    image: &Path,
+    dir: &Path,
+    good: &Path,
+    made: &(PathBuf, String),
+) -> Result<(), String> {
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let artifacts = Artifacts {
+        boot_image: image.to_path_buf(),
+        ..kernel.clone()
+    };
+    efi::make_disk(&loader, &artifacts, &esp)?;
+    let rig = Rig {
+        firmware,
+        esp,
+        elf: &kernel.elf,
+        good,
+        dir,
+    };
+    let guard = ("the guard", "layerd: write guard of the root on");
+    let boot = |volume: &Path, case: &str, wanted: &[(&str, &str)]| {
+        boot_with_volume(
+            &rig,
+            &Volume::Serial(DATA_SERIAL, volume),
+            case,
+            wanted,
+            &|_, _| Ok(String::new()),
+        )
+    };
+    let kept = |b: &Booted, key: &str| -> Result<(), String> {
+        if !b.seen.contains(key) {
+            return Err(format!(
+                "the client saw {:?}, the console said {key}",
+                b.seen
+            ));
+        }
+        Ok(())
+    };
+
+    // 1. A blank volume, twice.
+    let volume = dir.join("layered-volume.raw");
+    qemu::store_file(&volume, VOLUME_BYTES, true)?;
+    let first = boot(&volume, "layered-first", &[guard])?;
+    if !first.said("data volume formatted") {
+        return Err("the first layered boot did not find a blank volume".into());
+    }
+    let before = first.fingerprint()?;
+    kept(&first, &before)?;
+    let second = boot(&volume, "layered-second", &[guard])?;
+    if second.said("data volume formatted") {
+        return Err("the second layered boot formatted the volume".into());
+    }
+    let after = second.fingerprint()?;
+    if before != after {
+        return Err(format!(
+            "the host key changed between two layered boots of one volume: {before} then {after}"
+        ));
+    }
+    kept(&second, &before)?;
+    println!(
+        "net-try layered persist: the second boot of the same volume mounted it and Dropbear served the same key ({after}) on the console and to the client"
+    );
+
+    // 2. The accounts, on a volume of their own.
+    let accounts = dir.join("layered-accounts-volume.raw");
+    qemu::store_file(&accounts, VOLUME_BYTES, true)?;
+    accounts_cases(&rig, &accounts, true)?;
+
+    // 3. The volume a plain image made, on its first layered boot.
+    let (plain_volume, plain_key) = made;
+    let up = boot_with_volume(
+        &rig,
+        &Volume::Serial(DATA_SERIAL, plain_volume),
+        "layered-upgrade",
+        &[(
+            "the accounts restored",
+            "datakey: accounts restored from /data (3 of 3 files there)",
+        )],
+        &|client, key| as_user(client, key, ACCOUNTS_SECOND),
+    )?;
+    check_accounts_back(&up, true)?;
+    let now = up.fingerprint()?;
+    if &now != plain_key {
+        return Err(format!(
+            "the volume of a plain image changed its host key on the first layered boot: {plain_key} then {now}"
+        ));
+    }
+    kept(&up, plain_key)?;
+    println!(
+        "net-try layered persist: the volume of a plain image kept its host key ({now}) and its accounts on its first layered boot"
+    );
+    println!("net-try layered persist passed");
     Ok(())
 }
 

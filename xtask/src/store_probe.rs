@@ -250,7 +250,6 @@ pub(crate) fn package(
         .iter()
         .filter_map(|(p, _)| p.rsplit_once('/').map(|(d, _)| d))
         .collect();
-    parents.dedup();
     parents.sort_unstable();
     parents.dedup();
     for d in parents {

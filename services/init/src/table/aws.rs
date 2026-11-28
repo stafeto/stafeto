@@ -495,7 +495,7 @@ pub const LAUNCHER_LAYERED: Record = Record {
 };
 
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
-/// with the feature `layered-root`, which stays off until the layered root is complete (step C4).
+/// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
 pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
     TABLE_LAYERED
 } else {
@@ -1157,7 +1157,7 @@ mod tests {
         assert_eq!(share("datafs", 1), 300_000);
     }
 
-    /// The tables with the layer service (the feature `layered-root`, off until step C4): the
+    /// The tables with the layer service (the feature `layered-root`, which xtask gives the shell images by default): the
     /// service follows the data file service, the launcher waits for it and for the host key
     /// service, and its budget of 0.5 % takes the sum of CPU 0 to the 75 % the budgets may take,
     /// with the reserve of 3 % for the process and package services whole. The plain tables are

@@ -287,6 +287,10 @@ pub fn conf_states(states: &Path, base: &Path) -> Result<(PathBuf, PathBuf), Str
                 format!("{CONF} {text}\n").into_bytes(),
             ),
             (
+                "/etc/confpkg.extra".to_owned(),
+                format!("{CONF} {text}\n").into_bytes(),
+            ),
+            (
                 "/opt/confpkg/confpkg.conf.pkg".to_owned(),
                 format!("{CONF} {text}\n").into_bytes(),
             ),

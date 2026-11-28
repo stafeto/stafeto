@@ -159,7 +159,6 @@ const NET_NAMED: [&str; 17] = [
 const WEIGHTS: &[(&str, u32)] = &[
     ("ext4ro", 2),
     ("ramfs", 10),
-    ("net-try layered-pkg", 150),
     ("posix-abi", 26),
     ("posix-orphans", 11),
     ("posix-threads", 63),
@@ -1006,7 +1005,6 @@ mod tests {
                 "net-wget",
                 "net-ec2-key",
                 "net-try",
-                "net-try layered-pkg",
                 "net-tls",
                 "posix-net",
                 "fstack-probe",

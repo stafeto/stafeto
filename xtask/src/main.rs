@@ -1142,16 +1142,21 @@ fn shell_program_list() -> Vec<ImageProgram> {
 /// reads where EC2's has the boot seed.
 pub(crate) fn aws_qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        let mut programs = aws_programs().to_vec();
-        programs[0].3 = if layered_root() {
-            &["table-aws-qemu", "layered-root"]
-        } else {
-            &["table-aws-qemu"]
-        };
-        programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
-        programs
-    })
+    LIST.get_or_init(|| aws_qemu_program_list(layered_root(), layer_time()))
+}
+
+/// The list of `aws_qemu_programs` for the layered root (`layered`) and the measurement of it
+/// (`timed`): the choice is a parameter, so that a probe that boots both kinds of image
+/// (`net-try`) holds both lists in one process and sets no variable of the environment.
+pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
+    let mut programs = aws_program_list(layered, timed);
+    programs[0].3 = if layered {
+        &["table-aws-qemu", "layered-root"]
+    } else {
+        &["table-aws-qemu"]
+    };
+    programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    programs
 }
 
 /// Whether the shell images are built with the layer service: init gets its feature `layered-root`
@@ -2622,7 +2627,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
-  net-try layered-pkg: `pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on (image with the layered root, mirror of the probe)
+  net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
             with a probe key, `pkg update` and `pkg search`, and the image check (no host key
@@ -11650,11 +11655,6 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
-        // `pkg upgrade` over a file of /etc already copied up into the layer of the user, on the
-        // layered root with the write guard on: the file of the layer stays, the lower file is new.
-        job("net-try layered-pkg", || {
-            net_try::command(&["layered-pkg".to_owned()])
-        }),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
