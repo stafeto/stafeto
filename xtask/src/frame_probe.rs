@@ -1051,7 +1051,8 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
 /// What the detail of the compositor's longest own step (kind 65) says it was:
 /// 1000 and the images made for a band, 2000 a take, 3000 the commit after the
 /// last band, 4000 the end of a frame, 5000 housekeeping, 6000 the arming of
-/// the timer after the cap of a period.
+/// the timer after the cap of a period, 7000 the making of the groups of the
+/// layers of a rectangle.
 pub fn own_step_kind(detail: u64) -> String {
     match detail {
         1000..=1999 => format!("a band that made {} images", detail - 1000),
@@ -1060,6 +1061,7 @@ pub fn own_step_kind(detail: u64) -> String {
         4000..=4999 => "the end of a frame".to_owned(),
         5000..=5999 => "housekeeping".to_owned(),
         6000..=6999 => "the arming of the timer after the cap".to_owned(),
+        7000..=7999 => "the making of the groups of a rectangle".to_owned(),
         _ => format!("a step of detail {detail}"),
     }
 }

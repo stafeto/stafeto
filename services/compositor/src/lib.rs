@@ -2333,6 +2333,16 @@ impl Scene {
     /// window that follows a window goes with it and lies directly under it, so
     /// raising a follower raises its leader.
     pub fn raise(&mut self, i: usize) -> Result<(), Refusal> {
+        for r in self.lift(i)?.into_iter().flatten() {
+            self.add_damage(r);
+        }
+        Ok(())
+    }
+
+    /// `raise` without the damage: the rectangles of the shown windows that
+    /// changed their depth (the window and its follower), which the caller
+    /// adds to the damage as it sees fit.
+    fn lift(&mut self, i: usize) -> Result<[Option<Rect>; 2], Refusal> {
         self.window(i).ok_or(Refusal::Invalid)?;
         let i = self.tops[i].leader.map_or(i, usize::from);
         let follower = self.tops[i].follower.map(usize::from);
@@ -2349,24 +2359,24 @@ impl Scene {
                 .zip(mine)
                 .is_some_and(|(w, m)| w.seq.wrapping_add(1) == m)
         });
+        let mut moved = [None; 2];
         if top == mine && under {
-            return Ok(());
+            return Ok(moved);
         }
-        for k in [follower, Some(i)].into_iter().flatten() {
+        for (slot, k) in [follower, Some(i)].into_iter().enumerate() {
+            let Some(k) = k else {
+                continue;
+            };
             self.seq = self.seq.wrapping_add(1);
             let seq = self.seq;
-            let mut damaged = None;
             if let Some(Some(w)) = self.windows.get_mut(k) {
                 w.seq = seq;
                 if Scene::shown(w) {
-                    damaged = Some(w.rect);
+                    moved[slot] = Some(w.rect);
                 }
             }
-            if let Some(r) = damaged {
-                self.add_damage(r);
-            }
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// Window `i` has the focus and the top place (a follower's leader has
@@ -2834,11 +2844,43 @@ impl Scene {
         // With a manager the window's making was told to it (CREATE), and it
         // decides who has the focus; without one the window that is shown
         // first takes it.
-        if !self.manager {
+        // The windows take the top places in the order of their places, one
+        // after the other, with the focus set once for the last: no damage is
+        // added for each of them (a window shown for the first time is in the
+        // damage of this frame when it has no rectangle posted, and a
+        // rectangle of its own that lies outside the damage joins the list in
+        // one add of the union).
+        let mut d = d;
+        if !self.manager && first != 0 {
+            let mut last = None;
+            let mut outside: Option<Rect> = None;
             for i in 0..MAX_WINDOWS {
-                if first & (1 << i) != 0 {
-                    self.set_focus(i);
-                    let _ = self.raise(i);
+                if first & (1 << i) == 0 {
+                    continue;
+                }
+                last = Some(i);
+                for r in self.lift(i).unwrap_or_default().into_iter().flatten() {
+                    // "Outside" means not inside a single damage rectangle: the
+                    // union only adds redraw, never loses any.
+                    if !clipped.rects().iter().any(|c| covers_rect(*c, r)) {
+                        outside = Some(union(outside, r));
+                    }
+                }
+            }
+            if let Some(i) = last {
+                self.set_focus(i);
+            }
+            if let Some(r) = outside {
+                let x1 = (r.x + r.w).min(WIDTH);
+                let y1 = (r.y + r.h).min(HEIGHT);
+                if r.x < x1 && r.y < y1 {
+                    clipped.add(Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: x1 - r.x,
+                        h: y1 - r.y,
+                    });
+                    d = clipped.bounds().unwrap_or(d);
                 }
             }
         }
@@ -3231,6 +3273,8 @@ impl Scene {
         let mut plan = Passes::EMPTY;
         plan.windows = true;
         plan.elements = n as u32;
+        plan.order = order;
+        plan.order_n = n as u8;
         let base = order[..n].iter().rposition(|&k| {
             self.windows[usize::from(k)]
                 .is_some_and(|w| w.format == Format::Xrgb && covers_rect(w.rect, damage))
@@ -3403,6 +3447,11 @@ pub struct Passes {
     pub cost: [GroupCost; MAX_ELEMENTS + 2],
     /// The elements of the scene: each is a term of every step (`ELEMENT_TERM`).
     pub elements: u32,
+    /// For the groups of windows: the shown windows by depth, lowest first, as
+    /// they were when the groups were made. A band reads this order and does not
+    /// sort the windows again.
+    order: [u8; MAX_WINDOWS],
+    order_n: u8,
     /// The elements of each group, a bit each (the places of the windows).
     members: [u16; MAX_ELEMENTS + 2],
     /// The groups that are one element drawn in two steps for each band (the
@@ -3425,6 +3474,8 @@ impl Passes {
         groups: 0,
         cost: [GroupCost::EMPTY; MAX_ELEMENTS + 2],
         elements: 0,
+        order: [0; MAX_WINDOWS],
+        order_n: 0,
         members: [0; MAX_ELEMENTS + 2],
         two_step: [false; MAX_ELEMENTS + 2],
     };
@@ -4453,11 +4504,13 @@ fn compose_windows(
         raster.black(fb, band);
         return;
     }
-    let (order, n) = scene.order();
+    let (order, n) = (&passes.order, usize::from(passes.order_n));
     // The planned rectangle of a window of this group that touches the band, cut
     // to the band: what the group's price was charged for.
     let part = |k: u8| {
-        if passes.group_of(usize::from(k)) != Some(pass) {
+        if passes.group_of(usize::from(k)) != Some(pass)
+            || !scene.window(usize::from(k)).is_some_and(Scene::shown)
+        {
             return None;
         }
         let r = passes.placed[usize::from(k)];
@@ -5179,6 +5232,86 @@ mod tests {
         assert_eq!(events(&mut s, b), [Event::new(FOCUS_IN, 0, 0)]);
         // A second take of the same window's buffer is not a first show.
         s.post(b, 0, &[]).ok();
+    }
+
+    /// The windows of the scene by depth, lowest first.
+    fn by_depth(s: &Scene) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..MAX_WINDOWS)
+            .filter(|&i| s.window(i).is_some())
+            .collect();
+        v.sort_by_key(|&i| s.window(i).unwrap().seq);
+        v
+    }
+
+    #[test]
+    fn windows_shown_first_together_have_the_depth_and_the_focus_they_have_one_by_one() {
+        for n in [1usize, 2, 16] {
+            let place = |k: usize| rect((k as u32 % 4) * 40, (k as u32 / 4) * 30, 160, 100);
+            // Together: posted in one take of the frame.
+            let mut together = Scene::new();
+            let ids: Vec<usize> = (0..n)
+                .map(|k| make(&mut together, 1 + k as u64, 1 + (k / 4) as u64, place(k), 1))
+                .collect();
+            for &i in &ids {
+                together.post(i, 0, &[]).unwrap();
+            }
+            together.begin().unwrap();
+            // One by one: a frame for each.
+            let mut apart = Scene::new();
+            for k in 0..n {
+                let i = make(&mut apart, 1 + k as u64, 1 + (k / 4) as u64, place(k), 1);
+                apart.post(i, 0, &[]).unwrap();
+                settle(&mut apart);
+            }
+            assert_eq!(together.focus(), apart.focus(), "{n} windows");
+            assert_eq!(together.focus(), Some(ids[n - 1]));
+            assert_eq!(by_depth(&together), by_depth(&apart), "{n} windows");
+            assert_eq!(by_depth(&together), ids);
+            // The frame covers every window.
+            for &i in &ids {
+                let r = together.window(i).unwrap().rect;
+                assert!(
+                    together.frame_damage().iter().any(|&c| covers_rect(c, r)),
+                    "{n} windows"
+                );
+            }
+            // Only the last has the focus event, and nothing is left for the next frame.
+            for (k, &i) in ids.iter().enumerate() {
+                let want: &[Event] = if k + 1 == n {
+                    &[Event::new(FOCUS_IN, 0, 0)]
+                } else {
+                    &[]
+                };
+                assert_eq!(events(&mut together, i), want, "{n} windows, window {k}");
+            }
+            together.end(true);
+            assert!(together.begin().is_none(), "{n} windows");
+        }
+    }
+
+    #[test]
+    fn windows_first_shown_with_partial_posts_are_in_the_damage_of_their_frame() {
+        let mut s = Scene::new();
+        let ra = rect(0, 0, 200, 100);
+        let rb = rect(400, 300, 200, 100);
+        let a = make(&mut s, 1, 1, ra, 1);
+        let b = make(&mut s, 2, 2, rb, 1);
+        let part = [rect(0, 0, 10, 10)];
+        s.post(a, 0, &part).unwrap();
+        s.post(b, 0, &part).unwrap();
+        s.begin().unwrap();
+        // The posted parts alone lie far apart; the windows' places that took the
+        // top are in the frame whole.
+        for r in [ra, rb] {
+            assert!(
+                s.frame_damage().iter().any(|&c| covers_rect(c, r)),
+                "{r:?} in {:?}",
+                s.frame_damage()
+            );
+        }
+        assert_eq!(s.focus(), Some(b));
+        s.end(true);
+        assert!(s.begin().is_none());
     }
 
     #[test]

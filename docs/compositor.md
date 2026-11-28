@@ -36,7 +36,11 @@ and the header version 1 of both.
   WINDOW_CREATE gave says a ring has something. While no manager has subscribed, a window that has its first
   buffer taken into a frame gets the focus and the top place (with a manager
   it is told CREATE and the manager decides, so a client that makes windows
-  does not take the keyboard); the window with
+  does not take the keyboard); windows that have their first buffer taken in the
+  same frame take the top places one after the other in the order of their places,
+  with no damage added for each (a rectangle of one that lies outside the frame's
+  damage joins it in one add), and the last of them has the focus: only that window
+  is told FOCUS_IN, and the window that had the focus FOCUS_OUT; the window with
   the focus gets the keys; a window gets the pointer's moves and buttons in its
   own coordinates (the window under the pointer, or the one a pressed button
   holds until it is released); a click on a window gives it the focus and the
@@ -642,10 +646,15 @@ start is a step of its own (the service's own bit `ARM`), because the kernel cal
 `timer_set` would make the longest band longer than its gate. The steps of the service
 say what they are in their detail: 1000 plus the images made for a band, 2000 the
 taking of a frame, 3000 the commit after the last band, 4000 the end of a frame, 5000
-a step of the housekeeping and 6000 the arming after the cap. Between the band and the
+a step of the housekeeping, 6000 the arming after the cap and 7000 the making of the
+groups of the layers of a rectangle. Between the band and the
 arming step nothing takes a frame (a taking needs an expiry, and the timer is not armed
 until the step) and a request that comes arms nothing (the bands are put off); a start
-that has gone by when the arming step runs is armed as it is and the bands go on at once. The bands the cap puts off go on at the start of the
+that has gone by when the arming step runs is armed as it is and the bands go on at once. The groups of the layers of each rectangle of a frame (the first too) are made by a step of
+their own, the first step after the taking or after the last band of the rectangle before
+it (detail 7000). It reports as kind 65 like a band, is judged at the same gates, and
+counts as one band of the cap of the period. The groups of windows keep the order of
+depth they were made in, so a band does not sort the windows again. The bands the cap puts off go on at the start of the
 next period, so a large frame spans several periods and the clients' requests,
 and the service's own steps, pass between its bands as before.
 
