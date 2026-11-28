@@ -19,5 +19,5 @@ test = false
 bench = false
 
 [dependencies]
-posix-crt = { path = "../../lib/posix-crt" }
+posix-crt = { path = "../../lib/posix-crt", features = ["layer"] }
 rt = { path = "../../lib/rt" }

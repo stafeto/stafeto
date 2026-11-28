@@ -2622,6 +2622,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  net-try layered-pkg: `pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on (image with the layered root, mirror of the probe)
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
             with a probe key, `pkg update` and `pkg search`, and the image check (no host key
@@ -11649,6 +11650,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
+        // `pkg upgrade` over a file of /etc already copied up into the layer of the user, on the
+        // layered root with the write guard on: the file of the layer stays, the lower file is new.
+        job("net-try layered-pkg", || {
+            net_try::command(&["layered-pkg".to_owned()])
+        }),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.

@@ -612,6 +612,9 @@ fn guest_ok(
 
 /// `cargo xtask net-try [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["layered-pkg"] {
+        return layered_pkg();
+    }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
         _ => (false, args),
@@ -622,7 +625,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "tcg" => &qemu::VIRT_2G,
             other => qemu::machine(Some(&other.to_owned()))?,
         },
-        _ => return Err("usage: cargo xtask net-try [persist] [tcg]".to_owned()),
+        _ => return Err("usage: cargo xtask net-try [persist|layered-pkg] [tcg]".to_owned()),
     };
     if persist_only {
         return persist_probe(machine);
@@ -956,6 +959,151 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     );
     // The same image with a data volume: the host key outlives the boot.
     persist(&kernel, &image, &dir, &good)
+}
+
+/// `cargo xtask net-try layered-pkg`: `pkg upgrade` over a file of `/etc` that is already copied
+/// up into the layer of the user, with the write guard of the RAM file service on. The image of the
+/// try-out is built with the layered root (the layer service, the data volume as the second NVMe
+/// controller, the mirror of the probe on the user network). Steps, over SSH as root through `doas`:
+///
+/// 1. `pkg install confpkg` (version 1.0: `/etc/confpkg.conf` and `/opt/confpkg/confpkg.conf.pkg`,
+///    both `confpkg v1`), and the file reads `confpkg v1`.
+/// 2. A line appended to `/etc/confpkg.conf`: the file is copied up into the layer of the user.
+/// 3. The mirror serves version 2.0 (serial 3); `pkg update`, `pkg upgrade`.
+/// 4. The file of the layer is kept (`confpkg v1` and the line), and the file of the lower set that
+///    nothing wrote reads `confpkg v2`: the package was upgraded under the guard.
+/// 5. `pkg remove confpkg`: the file of the layer stays, the lower files go.
+fn layered_pkg() -> Result<(), String> {
+    // Read where the program list and the files of the image are made.
+    // SAFETY: xtask is single-threaded here, before anything is built.
+    unsafe { std::env::set_var("STAFETO_LAYERED_ROOT", "1") };
+    let dir = crate::target_dir().join("net-try-layered");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (good, good_line) = make_key(&dir, "good")?;
+    KEY.set(good_line)
+        .map_err(|_| "the key of the run is set twice".to_owned())?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let kernel = build(Variant::Normal)?;
+    let ca = probe_ca::ensure(false)?;
+    keys::dev_keys(&crate::root())?;
+    let www = dir.join("www");
+    let series = crate::pkg::series();
+    std::fs::create_dir_all(www.join(&series)).map_err(|e| e.to_string())?;
+    let base = pkg_probe::make_repository(&dir.join("repository"), &["ncompress"], 1)?;
+    let (one, two) = crate::pkg_states::conf_states(&dir.join("states"), &base)?;
+    let link = www.join(&series).join("aarch64");
+    pkg_probe::point_at(&link, &one)?;
+    let roots = pkg_probe::roots_path();
+    let roots_text = roots.display().to_string();
+    let image = crate::write_boot_image_files(
+        IMAGE,
+        crate::aws_qemu_programs(),
+        BOOT_PROFILE,
+        &[("STAFETO_PKG_ROOTS", &roots_text)],
+        Vec::new(),
+    )?;
+    check_built(&image)?;
+    let mirror = pkg_probe::Mirror::start(
+        &www,
+        MIRROR_PORT,
+        &ca.join("host-a.crt"),
+        &ca.join("host-a.key"),
+        None,
+    )?;
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let artifacts = Artifacts {
+        boot_image: image.clone(),
+        ..kernel.clone()
+    };
+    efi::make_disk(&loader, &artifacts, &esp)?;
+    let volume = dir.join("data-volume.raw");
+    qemu::store_file(&volume, VOLUME_BYTES, true)?;
+    let rig = Rig {
+        firmware,
+        esp,
+        elf: &kernel.elf,
+        good: &good,
+        dir: &dir,
+    };
+    let conf = crate::pkg_states::CONF;
+    let inside = |client: &Client, key: &Path| -> Result<String, String> {
+        let say = |command: &str| guest_ok(client, key, command, PKG_WITHIN);
+        let must = |what: &str, text: &str, wanted: &str| -> Result<(), String> {
+            if text.contains(wanted) {
+                Ok(())
+            } else {
+                Err(format!("{what}: wanted {wanted:?}, got {text:?}"))
+            }
+        };
+        must("pkg update", &say("pkg update 2>&1")?, "serial 2")?;
+        must(
+            "pkg install",
+            &say(&format!("pkg install {conf} 2>&1"))?,
+            &format!("installed {conf} 1.0-1"),
+        )?;
+        let file = "/etc/confpkg.conf";
+        let twin = "/opt/confpkg/confpkg.conf.pkg";
+        must(
+            "the file as installed",
+            &say(&format!("cat {file}"))?,
+            "confpkg v1",
+        )?;
+        // A write to a file of the lower set: the copy up.
+        say(&format!("echo user-edit >> {file}"))?;
+        let edited = say(&format!("cat {file}"))?;
+        must("the copy of the layer", &edited, "user-edit")?;
+        // The upgrade under the guard.
+        pkg_probe::point_at(&link, &two)?;
+        must("pkg update", &say("pkg update 2>&1")?, "serial 3")?;
+        must(
+            "pkg upgrade",
+            &say("pkg upgrade 2>&1")?,
+            &format!("upgrading {conf} 1.0-1 -> 2.0-1"),
+        )?;
+        let kept = say(&format!("cat {file}"))?;
+        if kept != edited || !kept.contains("confpkg v1") {
+            return Err(format!(
+                "the file of the layer changed in the upgrade: {edited:?} then {kept:?}"
+            ));
+        }
+        must(
+            "the lower file after the upgrade",
+            &say(&format!("cat {twin}"))?,
+            "confpkg v2",
+        )?;
+        // The removal takes the files of the lower set and leaves the file of the layer.
+        must(
+            "pkg remove",
+            &say(&format!("pkg remove {conf} 2>&1"))?,
+            &format!("removed {conf} 2.0-1"),
+        )?;
+        let after = say(&format!("cat {file}; ls {twin} 2>&1 || echo twin-gone"))?;
+        if !after.contains("user-edit") || !after.contains("twin-gone") {
+            return Err(format!("after the removal: {after:?}"));
+        }
+        Ok(String::new())
+    };
+    let booted = boot_with_volume(
+        &rig,
+        &Volume::Serial(DATA_SERIAL, &volume),
+        "layered-pkg",
+        &[("the guard", "layerd: write guard of the root on")],
+        &inside,
+    )?;
+    drop(mirror);
+    if !booted.said("layerd: write guard of the root on") {
+        return Err("the console never said that the write guard is on".to_owned());
+    }
+    println!(
+        "net-try layered-pkg: pkg install, a copy up of /etc/confpkg.conf, pkg upgrade (the file of the layer kept, the lower file new) and pkg remove ran on the layered root with the guard on"
+    );
+    Ok(())
 }
 
 // ---- the data volume ---------------------------------------------------------------------
