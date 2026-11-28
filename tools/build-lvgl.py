@@ -220,6 +220,41 @@ def build_reference(port_dir: Path = PORT_DIR, output: Path = REFERENCE,
     return output
 
 
+# The reference program of the desk (tools/desk-ref): the frames and the panel of the window
+# manager drawn by the guest's own code (ports/desk/draw.c) with the host's LVGL and FreeType,
+# and the patterns of the probe's clients (tests/desk-client/pattern.c).
+DESK_REFERENCE = HOST_DIR / "desk-ref"
+DESK_REFERENCE_SOURCES = (ROOT / "tools" / "desk-ref" / "main.c", ROOT / "ports" / "desk" / "draw.c",
+                          ROOT / "ports" / "desk" / "policy.c",
+                          ROOT / "tests" / "desk-client" / "pattern.c")
+
+
+def build_desk_reference(output: Path = DESK_REFERENCE) -> Path:
+    """Build the desk's reference program from its sources and the host's libraries;
+    the path of the program. Rebuilt only when a source, the compiler flags or a library
+    changed."""
+    library = HOST_DIR / "liblvgl.a"
+    ft = ROOT / "target" / "freetype-host" / "libfreetype.a"
+    if not library.exists() or not ft.exists():
+        raise SystemExit("build the libraries first: tools/build-lvgl.py --host")
+    headers = sorted((ROOT / "ports" / "desk").glob("*.h")) + [ROOT / "tests" / "desk-client" / "pattern.h"]
+    text = sha256(b"".join(p.read_bytes() for p in [*DESK_REFERENCE_SOURCES, *headers, library, ft,
+                                                    Path(__file__)])).hexdigest() + "\n"
+    stamp = output.with_suffix(".stamp")
+    if output.exists() and stamp.exists() and stamp.read_text() == text:
+        print(f"desk-ref ready: {output}")
+        return output
+    clang = freetype.tool("clang", "llvm")
+    log = output.with_suffix(".log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("")
+    run(log, clang, *reference_flags(PORT_DIR), f"-I{ROOT / 'ports' / 'desk'}",
+        f"-I{ROOT / 'tests' / 'desk-client'}", *DESK_REFERENCE_SOURCES, library, ft, "-o", output)
+    stamp.write_text(text)
+    print(f"desk-ref ready: {output}")
+    return output
+
+
 def run(log: Path, *args, cwd: Path | None = None) -> None:
     freetype.run(log, *args, cwd=cwd)
 
@@ -327,6 +362,7 @@ def main() -> None:
         print(f"lvgl ready: {OUTPUT}")
         if HOST:
             build_reference()
+            build_desk_reference()
         return
     archive = fetch()
     shutil.rmtree(BUILD, ignore_errors=True)
@@ -388,6 +424,7 @@ def main() -> None:
     print(f"lvgl ready: {OUTPUT}")
     if HOST:
         build_reference()
+        build_desk_reference()
 
 
 if __name__ == "__main__":

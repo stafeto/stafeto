@@ -10,7 +10,8 @@
 //! windows that are open, as the new ones. Its arguments start three clients of
 //! the probe (`tests/desk-client`) one after the other, the third of which
 //! ignores a request to close, and make the manager print the list of the
-//! windows after each change (`--trace`); the probe of the desk (xtask
+//! windows after each change (`--trace`) and shows a clock that never moves
+//! (`--fixed-clock`), so that the screenshots of the probe repeat; the probe of the desk (xtask
 //! `desk-probe`) drives the pointer and the keyboard and reads those lines. The
 //! C probe of the manager's calls (`tests/posix-manager`, xtask `desk-probe
 //! --api`) runs in the same record under the name `desk` in an image of its own.
@@ -54,8 +55,9 @@ use crate::PAGE;
 /// besides them. A frame the quota does not hold is left out, whatever its size.
 const QUOTA: u64 = 2200 * PAGE;
 
-/// The programs the manager starts at once and the room one more needs.
-const CHILDREN: u64 = 4;
+/// The programs the manager has running at once in the probe: three it starts itself and five
+/// from the launch list, and the room one more needs.
+const CHILDREN: u64 = 8;
 
 /// The compositor of the desk: the display driver, the keyboard's driver and the
 /// tablet's driver.
@@ -64,12 +66,13 @@ pub const COMPOSITOR: Record = Record {
     ..comp::COMPOSITOR
 };
 
-/// The arguments of the manager: the list of the windows after each change, and
+/// The arguments of the manager: the list of the windows after each change, the fixed clock, and
 /// the three clients of the probe, each started when the one before has its
-/// window (APPID,PATH,NAME,X,Y,W,H,COLOUR[,stubborn]). `gamma` ignores a request
-/// to close.
-const ARGS: &[u8] = b"desk\0--trace\0\
---spawn\0alpha,/bin/desk-client,alpha,60,80,200,120,C04040\0\
+/// window (APPID,PATH,NAME,X,Y,W,H,COLOUR[,stubborn][,resizable][,qN]). `gamma` ignores a request
+/// to close; `alpha` has buffers for the whole screen and answers a size asked with the size
+/// rounded down to a multiple of 8.
+const ARGS: &[u8] = b"desk\0--trace\0--fixed-clock\0\
+--spawn\0alpha,/bin/desk-client,alpha,60,80,200,120,C04040,resizable,q8\0\
 --spawn\0beta,/bin/desk-client,beta,300,105,220,140,40A040\0\
 --spawn\0gamma,/bin/desk-client,gamma,100,230,180,100,4040C0,stubborn\0";
 
@@ -129,7 +132,7 @@ pub const SIXTEEN_ARGS: &[u8] = b"desk\0--trace\0\
 --spawn\0e,/bin/dc,e,4,26,400,300,E0,x\0\
 --spawn\0f,/bin/dc,f,4,26,400,300,F0,x\0";
 
-const _: () = assert!(MANY_ARGS.len() <= 240 && SIXTEEN_ARGS.len() <= 240);
+const _: () = assert!(ARGS.len() <= 240 && MANY_ARGS.len() <= 240 && SIXTEEN_ARGS.len() <= 240);
 
 /// The table of the run with six clients of 400 by 300 (xtask desk-probe many).
 pub const MANY_TABLE: &[Record] = &[
@@ -239,10 +242,10 @@ mod tests {
             .filter(|a| !a.is_empty())
             .map(|a| std::str::from_utf8(a).unwrap())
             .collect();
-        assert_eq!(&args[..2], ["desk", "--trace"]);
-        let specs: Vec<&str> = args[2..].chunks(2).map(|c| c[1]).collect();
+        assert_eq!(&args[..3], ["desk", "--trace", "--fixed-clock"]);
+        let specs: Vec<&str> = args[3..].chunks(2).map(|c| c[1]).collect();
         assert_eq!(specs.len(), 3);
-        for (flag, spec) in args[2..].chunks(2).map(|c| (c[0], c[1])) {
+        for (flag, spec) in args[3..].chunks(2).map(|c| (c[0], c[1])) {
             assert_eq!(flag, "--spawn");
             let fields: Vec<&str> = spec.split(',').collect();
             assert_eq!(fields[1], "/bin/desk-client");
@@ -252,6 +255,7 @@ mod tests {
             );
         }
         assert!(specs[2].ends_with(",stubborn"));
+        assert!(specs[0].ends_with(",resizable,q8"));
     }
 
     /// The quota holds the panel and seven frames of 408 by 328 points with what

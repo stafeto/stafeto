@@ -62,6 +62,7 @@ mod data_posix;
 mod data_probe;
 mod deqp;
 mod desk;
+mod desk_scenario;
 mod disasm;
 mod display_probe;
 mod doom;

@@ -29,6 +29,7 @@
 
 use std::time::Duration;
 
+use crate::desk_scenario::{self, Driver, Reference};
 use crate::focus_probe::Qmp;
 use crate::gpu_probe::{self, Scratch};
 use crate::monitor::Monitor;
@@ -284,243 +285,18 @@ pub fn api(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// The size of a frame's border and bar, and of the panel (the policy's, in
-/// ports/desk/policy.h).
-const BORDER: u32 = 4;
-const BAR: u32 = 24;
-
-/// A window of a client: its place and size.
-#[derive(Clone, Copy)]
-struct Geometry {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-}
-
-/// The three clients the record's arguments start (table/desk.rs).
-const ALPHA: Geometry = Geometry {
-    x: 60,
-    y: 80,
-    w: 200,
-    h: 120,
-};
-const BETA: Geometry = Geometry {
-    x: 300,
-    y: 105,
-    w: 220,
-    h: 140,
-};
-const GAMMA: Geometry = Geometry {
-    x: 100,
-    y: 230,
-    w: 180,
-    h: 100,
-};
-
-/// A client and its frame in the manager's list, from the lowest: the frame
-/// directly below the window, both shown, the window with the focus marked.
-fn pair(name: &str, g: Geometry, focus: bool) -> Vec<String> {
-    vec![
-        format!(
-            "frame({name})@{},{}/{}x{}/s",
-            g.x - BORDER,
-            g.y - BAR,
-            g.w + 2 * BORDER,
-            g.h + BAR + BORDER
-        ),
-        format!(
-            "{name}@{},{}/{}x{}/s{}",
-            g.x,
-            g.y,
-            g.w,
-            g.h,
-            if focus { "f" } else { "" }
-        ),
-    ]
-}
-
-/// The line of the manager's list for the windows `from` the lowest up (each a
-/// name, a place and whether it has the focus), the panel on top.
-fn state(windows: &[(&str, Geometry, bool)]) -> String {
-    let mut entries: Vec<String> = windows
-        .iter()
-        .flat_map(|(name, g, focus)| pair(name, *g, *focus))
-        .collect();
-    entries.push("panel@0,0/640x24/s".to_owned());
-    format!("desk: state {}", entries.join("; "))
-}
-
+const RESTARTED: &str = "init: desk ended: exit code 0; restarts in ";
 const READY: &str = "desk: ready 640x400";
 const QUIT: &str = "desk: quit";
-const RESTARTED: &str = "init: desk ended: exit code 0; restarts in ";
-const STARTED: &str = "desk: started ";
-const BETA_CLOSED: &str = "desk-client beta: closed";
-const GAMMA_IGNORED: &str = "desk-client gamma: close request ignored";
-const SIGTERM: &str = "desk: SIGTERM to gamma after ";
 /// What the manager says of the memory it has (the line it prints when it is
 /// ready and when it ends).
 const MEMORY: &str = "desk: memory ";
-/// The address space the manager gives a program it starts (6 MiB).
+/// The address space the manager gives a program it starts (6 MiB), and the scheduling: SCHED_RR
+/// (2) at the priority 30, which is the level 20 under the manager's top of 22.
 const SPAWN_LIMIT: u64 = 6 << 20;
-
-/// How long a step may take (the run under -icount is slow).
-const WITHIN: Duration = Duration::from_secs(240);
-/// The pause between the parts of a click: the move, the button down, the
-/// button up.
-const PAUSE: Duration = Duration::from_millis(300);
-
-/// Moves the tablet to (x, y) and clicks the left button there.
-fn click(qmp: &mut Qmp, x: u32, y: u32) -> Result<(), String> {
-    qmp.move_to(x, y, SCREEN.0, SCREEN.1)?;
-    std::thread::sleep(PAUSE);
-    qmp.left_button(true)?;
-    std::thread::sleep(PAUSE);
-    qmp.left_button(false)
-}
-
-/// Presses the left button at (x0, y0), moves to (x1, y1) and lets go.
-fn drag(qmp: &mut Qmp, from: (u32, u32), to: (u32, u32)) -> Result<(), String> {
-    qmp.move_to(from.0, from.1, SCREEN.0, SCREEN.1)?;
-    std::thread::sleep(PAUSE);
-    qmp.left_button(true)?;
-    std::thread::sleep(PAUSE);
-    qmp.move_to(to.0, to.1, SCREEN.0, SCREEN.1)?;
-    std::thread::sleep(PAUSE);
-    qmp.left_button(false)
-}
-
-/// The step ends with `want`, the list the action must make: the first line
-/// after the action that is the list. A line that is another list (a stage on
-/// the way) is passed.
-fn expect_state(run: &mut Run, what: &str, want: &str) -> Result<(), String> {
-    let line = run.expect_line(what, |l| l == want || said_failure(l), WITHIN)?;
-    if line == want {
-        Ok(())
-    } else {
-        Err(format!("while waiting for {what}: the run said {line:?}"))
-    }
-}
-
-/// The milliseconds the manager says it waited before it sent SIGTERM.
-fn sigterm_wait(line: &str) -> Result<u64, String> {
-    line.strip_prefix(SIGTERM)
-        .and_then(|rest| rest.strip_suffix(" ms"))
-        .and_then(|n| n.parse().ok())
-        .ok_or_else(|| format!("{line:?} is no SIGTERM line"))
-}
-
-/// What the person does and the list it makes, step by step. The tablet's
-/// places are multiples of 5 across and of 25 down, where the device's axes
-/// scale to the screen without a point lost (the title and the drag), and the
-/// others lie well inside the part they aim at.
-fn scenario(run: &mut Run, monitor: &mut Monitor, qmp: &mut Qmp) -> Result<(), String> {
-    // The manager is ready, starts the clients one after the other, and frames
-    // each; gamma, the last, has the focus.
-    run.expect_line(READY, |l| l == READY, WITHIN)?;
-    expect_state(
-        run,
-        "the three clients framed, gamma with the focus",
-        &state(&[
-            ("alpha", ALPHA, false),
-            ("beta", BETA, false),
-            ("gamma", GAMMA, true),
-        ]),
-    )?;
-    // A click on the title of beta: the press gives it the focus and the top
-    // place, frame and window together.
-    click(qmp, 400, 95)?;
-    expect_state(
-        run,
-        "the click on the title of beta",
-        &state(&[
-            ("alpha", ALPHA, false),
-            ("gamma", GAMMA, false),
-            ("beta", BETA, true),
-        ]),
-    )?;
-    // A drag of the title of alpha by 50 and 50: window and frame move as one
-    // and alpha is on top with the focus.
-    drag(qmp, (150, 75), (200, 125))?;
-    let moved = Geometry {
-        x: ALPHA.x + 50,
-        y: ALPHA.y + 50,
-        ..ALPHA
-    };
-    expect_state(
-        run,
-        "the drag of the title of alpha",
-        &state(&[
-            ("gamma", GAMMA, false),
-            ("beta", BETA, false),
-            ("alpha", moved, true),
-        ]),
-    )?;
-    // Super and Tab: the window after alpha in the order they were made.
-    monitor.sendkey("meta_l-tab", Some(100))?;
-    expect_state(
-        run,
-        "Super and Tab",
-        &state(&[
-            ("gamma", GAMMA, false),
-            ("alpha", moved, false),
-            ("beta", BETA, true),
-        ]),
-    )?;
-    // Super, Shift and Tab: back to alpha.
-    monitor.sendkey("meta_l-shift-tab", Some(100))?;
-    expect_state(
-        run,
-        "Super, Shift and Tab",
-        &state(&[
-            ("gamma", GAMMA, false),
-            ("beta", BETA, false),
-            ("alpha", moved, true),
-        ]),
-    )?;
-    // The third cell of the panel (x 320 to 479) is gamma's.
-    click(qmp, 400, 10)?;
-    expect_state(
-        run,
-        "the click on the cell of gamma",
-        &state(&[
-            ("beta", BETA, false),
-            ("alpha", moved, false),
-            ("gamma", GAMMA, true),
-        ]),
-    )?;
-    // The close button of beta (x 500 to 523 of the screen): beta is asked, closes,
-    // and the focus goes to the window that had it before, gamma.
-    click(qmp, 512, 93)?;
-    run.expect_seen(BETA_CLOSED, WITHIN)?;
-    expect_state(
-        run,
-        "the close button of beta",
-        &state(&[("alpha", moved, false), ("gamma", GAMMA, true)]),
-    )?;
-    // Super and Q asks gamma, which ignores the request: SIGTERM after 5 s.
-    monitor.sendkey("meta_l-q", Some(100))?;
-    run.expect_seen(GAMMA_IGNORED, WITHIN)?;
-    let line = run.expect_line(SIGTERM, |l| l.starts_with(SIGTERM), WITHIN)?;
-    let waited = sigterm_wait(&line)?;
-    if !(5000..8000).contains(&waited) {
-        return Err(format!(
-            "SIGTERM came after {waited} ms, 5000 to 8000 expected"
-        ));
-    }
-    expect_state(run, "the end of gamma", &state(&[("alpha", moved, true)]))?;
-    // Super and Escape end the manager; the record starts it again, and the
-    // window that is open (alpha) is framed as a new one, with no client started.
-    monitor.sendkey("meta_l-esc", Some(100))?;
-    run.expect_line(QUIT, |l| l == QUIT, WITHIN)?;
-    run.expect_line(RESTARTED, |l| l.starts_with(RESTARTED), WITHIN)?;
-    run.expect_line(READY, |l| l == READY, WITHIN)?;
-    expect_state(
-        run,
-        "the manager that started again framed the open window",
-        &state(&[("alpha", moved, true)]),
-    )
-}
+const CHILD_SCHEDULING: &str = "policy 2 priority 30";
+/// The period of the compositor's frame clock the manager asks a window for a size by (ms).
+const CONFIGURE_PERIOD_MS: u64 = 17;
 
 /// The most pages of its own the manager said it held, in the lines
 /// `desk: memory heap-bytes N own-pages M`.
@@ -539,7 +315,7 @@ fn most_own_pages(lines: &[String]) -> Option<u64> {
 
 /// Whether a line is the manager or a client saying something went wrong, or
 /// the manager ending any way but on Super and Escape.
-fn said_failure(line: &str) -> bool {
+pub(crate) fn said_failure(line: &str) -> bool {
     line.starts_with("desk: cannot")
         || line.starts_with("desk: no ")
         || line.starts_with("desk: bad ")
@@ -547,18 +323,35 @@ fn said_failure(line: &str) -> bool {
         || (line.starts_with("init: desk ended: ") && !line.starts_with(RESTARTED))
 }
 
-/// Judges the lines of a run after the scenario: three clients started, once
-/// (no more after the manager restarted), none failed, and the memory the
-/// manager had when it was ready.
+/// The sizes the manager asked windows for, in the lines `desk: configure NAME WxH states S
+/// period P`: the name and the period of each.
+fn configures(lines: &[String]) -> Vec<(String, u64)> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("desk: configure ")?;
+            let name = rest.split(' ').next()?.to_owned();
+            let period = rest.split(" period ").nth(1)?.parse().ok()?;
+            Some((name, period))
+        })
+        .collect()
+}
+
+/// Judges the lines of a run after the scenario: the clients the manager starts (three of its
+/// arguments, five of the launch list) started once (none after the manager restarted), they
+/// came up under its limit and scheduling, none failed, the manager asked each window for a size
+/// at most once in a period of the frame clock, and the memory the manager had when it was
+/// ready.
 fn desk_verdict(lines: &[String]) -> Result<(), String> {
     let count = |text: &str| lines.iter().filter(|l| l.starts_with(text)).count();
-    let started = count(STARTED);
-    if started != 3 {
-        return Err(format!("{started} clients started, 3 expected"));
+    let clients = 3 + desk_scenario::LAUNCHED.len();
+    let started = count(desk_scenario::STARTED);
+    if started != clients {
+        return Err(format!("{started} clients started, {clients} expected"));
     }
     for (text, wanted) in [
-        (BETA_CLOSED, 1),
-        (SIGTERM, 1),
+        (desk_scenario::BETA_CLOSED, 1),
+        (desk_scenario::SIGTERM, 1),
         (QUIT, 1),
         (READY, 2),
         (RESTARTED, 1),
@@ -570,17 +363,39 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
     if let Some(bad) = lines.iter().find(|l| said_failure(l)) {
         return Err(format!("the run said {bad:?}"));
     }
-    // The manager limits the address space of the programs it starts, and the limit
-    // reaches them.
+    // The manager limits the address space of the programs it starts and gives them the
+    // scheduling of a child, and both reach them.
     let limited = lines
         .iter()
         .filter(|l| l.starts_with("desk-client ") && l.contains(": up, address space limit "))
-        .filter(|l| l.ends_with(&format!(" {SPAWN_LIMIT}")))
+        .filter(|l| {
+            l.ends_with(&format!(
+                "address space limit {SPAWN_LIMIT}, {CHILD_SCHEDULING}"
+            ))
+        })
         .count();
-    if limited != 3 {
+    if limited != clients {
         return Err(format!(
-            "{limited} clients came up under the limit {SPAWN_LIMIT}, 3 expected"
+            "{limited} clients came up under the limit {SPAWN_LIMIT} and {CHILD_SCHEDULING}, {clients} expected"
         ));
+    }
+    // A window is asked for a size at most once in a period; and the run asked at all (a resize
+    // by the grip, the maximize and the restore).
+    let asked = configures(lines);
+    if asked.len() < 3 {
+        return Err(format!(
+            "the manager asked for a size {} times, 3 or more expected",
+            asked.len()
+        ));
+    }
+    for (i, (name, period)) in asked.iter().enumerate() {
+        let same = asked[..i].iter().filter(|a| a.0 == *name && a.1 == *period).count();
+        if same != 0 {
+            return Err(format!(
+                "{} CONFIGUREs of {name} in the period {period} of {CONFIGURE_PERIOD_MS} ms, 1 at most",
+                same + 1
+            ));
+        }
     }
     if count(MEMORY) == 0 {
         return Err("the manager said nothing of its memory".to_owned());
@@ -615,12 +430,14 @@ fn desk_command(
     cmd
 }
 
-/// One run of the desk: the scenario, then the lines judged.
+/// One run of the desk: the scenario (with the screen judged against the reference program when
+/// `screens` has it), then the lines judged.
 fn run_desk(
     machine: &qemu::Machine,
     kernel: &std::path::Path,
     image: &std::path::Path,
     more: &[&str],
+    screens: Option<&Reference>,
 ) -> Result<Vec<String>, String> {
     let scratch = Scratch::new()?;
     let cmd = desk_command(machine, image, kernel, &scratch, more);
@@ -631,7 +448,12 @@ fn run_desk(
             &scratch.socket().with_file_name("qmp.sock"),
             Duration::from_secs(20),
         )?;
-        scenario(&mut run, &mut monitor, &mut qmp)
+        let mut driver = Driver {
+            monitor: &mut monitor,
+            qmp: &mut qmp,
+            screen: screens.map(|r| (&scratch, r)),
+        };
+        desk_scenario::scenario(&mut run, &mut driver)
     })();
     let outcome = run.stop();
     driven?;
@@ -659,18 +481,20 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
     let image = build_boot_image("boot-desk.img", &PROGRAMS, BOOT_PROFILE)?;
-    let lines = run_desk(machine, &kernel.image, &image, &[])
+    let reference = Reference::prepare()?;
+    let lines = run_desk(machine, &kernel.image, &image, &[], Some(&reference))
         .map_err(|e| format!("desk-probe on {}: {e}", machine.name))?;
     let own = most_own_pages(&lines).unwrap_or(0);
+    let asked = configures(&lines).len();
     println!(
-        "desk-probe on {}: the manager framed three clients and kept their frames under the windows through a click on a title, a drag of a title, Super and Tab, Super, Shift and Tab, a click on a cell of the panel, the close button (the client closed), Super and Q (the client that ignores the request got SIGTERM after 5 s) and the end of the manager on Super and Escape (the record started it again and it framed the window that was open, starting no client); the most pages of its own the manager held (the panel and the frames) was {own}: ok",
+        "desk-probe on {}: the manager framed three clients and kept their frames under the windows through a click on a title, a drag of a title, Super and Tab, Super, Shift and Tab, a click on a cell of the panel, a resize by the grip (the window was asked for a size {asked} times in all, never twice in a period of the frame clock, answered with a rounded size and the frame took that size), the maximize button and the same again, the minimize button and the panel's cell that brought the window back, the five launchers of the panel (sixteen windows with the panel, seven frames and a dock with no frame), the close button (the client closed), Super and Q (the client that ignores the request got SIGTERM after 5 s) and the end of the manager on Super and Escape (the record started it again and it framed the windows that were open, starting no client); the list of the windows and the screen's CRC-32 (against desk-ref, which draws the same frames and panel on the host) matched after each of those steps; the most pages of its own the manager held (the panel and the frames) was {own}: ok",
         machine.name
     );
     if machine.is_hvf() {
         return Ok(());
     }
     let steps = build_boot_image("boot-desk-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
-    let lines = run_desk(machine, &kernel.image, &steps, qemu::ICOUNT)
+    let lines = run_desk(machine, &kernel.image, &steps, qemu::ICOUNT, None)
         .map_err(|e| format!("desk-probe under -icount on {}: {e}", machine.name))?;
     let rows =
         crate::focus_probe::rows_of(&lines, comp_probe::COMP_TAG, "compositor", &DESK_COMP_KINDS)
@@ -682,13 +506,39 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         .map(|(kind, ticks, _)| format!("kind {kind} {ticks}"))
         .collect();
     println!(
-        "desk-probe on {}: the longest steps of the compositor in the desk's run under -icount, ticks (0.9 of term B {}, portions {}): {}",
+        "desk-probe on {}: the longest steps of the compositor in the desk's run under -icount, ticks (0.9 of term B {}, portions {}): {}; {}",
         machine.name,
         gpu_probe::STEP_MAX,
         crate::PORTION_MAX,
-        text.join(", ")
+        text.join(", "),
+        sixteen_band_text(&lines)
     );
     Ok(())
+}
+
+/// The longest band step of the compositor from the list of sixteen windows on: the steps whose
+/// lines the service printed after that list are those that passed the longest before, so a
+/// step the sixteen windows made longer than all the earlier ones is among them.
+fn sixteen_band_text(lines: &[String]) -> String {
+    let from = lines
+        .iter()
+        .position(|l| state_entries(l).is_some_and(|e| e.len() == 16));
+    let band = from.and_then(|from| {
+        crate::longest_steps(&lines[from..], comp_probe::COMP_TAG)
+            .into_iter()
+            .find(|r| r.0 == 65)
+            .map(|r| r.1)
+    });
+    match (from, band) {
+        (None, _) => "no list of sixteen windows in the run".to_owned(),
+        (Some(_), Some(ticks)) => format!(
+            "the longest band step with the sixteen windows, ticks: {ticks} (portions {})",
+            crate::PORTION_MAX
+        ),
+        (Some(_), None) => {
+            "no band step with the sixteen windows passed the earlier greatest".to_owned()
+        }
+    }
 }
 
 /// The windows of a list `desk: state ...`: its entries.
@@ -750,7 +600,7 @@ fn many_run(
         .expect_line(
             "the list of every window",
             |l| state_entries(l).is_some_and(|e| e.len() == wanted) || failure(l).is_some(),
-            WITHIN,
+            desk_scenario::WITHIN,
         )
         .and_then(|line| match failure(&line) {
             Some(failed) => Err(failed),
@@ -978,18 +828,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The list of the manager's windows, as the probe writes what it waits for:
-    /// each client with its frame directly below it, the panel on top.
-    #[test]
-    fn the_list_names_each_window_below_the_panel() {
-        assert_eq!(
-            state(&[("alpha", ALPHA, false), ("gamma", GAMMA, true)]),
-            "desk: state frame(alpha)@56,56/208x148/s; alpha@60,80/200x120/s; \
-             frame(gamma)@96,206/188x128/s; gamma@100,230/180x100/sf; panel@0,0/640x24/s"
-        );
-        assert_eq!(state(&[]), "desk: state panel@0,0/640x24/s");
-    }
-
     #[test]
     fn the_most_pages_are_read_from_the_memory_lines() {
         let lines: Vec<String> = [
@@ -1005,34 +843,31 @@ mod tests {
         assert_eq!(most_own_pages(&lines[1..2]), None);
     }
 
-    #[test]
-    fn the_wait_before_sigterm_is_read_from_its_line() {
-        assert_eq!(
-            sigterm_wait("desk: SIGTERM to gamma after 5001 ms"),
-            Ok(5001)
-        );
-        assert!(sigterm_wait("desk: SIGTERM to gamma after x ms").is_err());
-        assert!(sigterm_wait("desk: closing gamma").is_err());
-    }
-
     fn desk_run() -> Vec<String> {
-        let mut lines: Vec<String> = ["alpha", "beta", "gamma"]
+        let names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "dock"];
+        let mut lines: Vec<String> = names
             .iter()
             .flat_map(|n| {
                 [
-                    format!("{STARTED}{n}"),
-                    format!("desk-client {n}: up, address space limit {SPAWN_LIMIT}"),
+                    format!("{}{n}", desk_scenario::STARTED),
+                    format!(
+                        "desk-client {n}: up, address space limit {SPAWN_LIMIT}, {CHILD_SCHEDULING}"
+                    ),
                 ]
             })
             .collect();
         lines.extend([
             READY.to_owned(),
             format!("{MEMORY}heap-bytes 196608 own-pages 45"),
-            BETA_CLOSED.to_owned(),
-            format!("{SIGTERM}5001 ms"),
+            desk_scenario::BETA_CLOSED.to_owned(),
+            format!("{}5001 ms", desk_scenario::SIGTERM),
             QUIT.to_owned(),
             format!("{RESTARTED}100 ms"),
             READY.to_owned(),
+            "desk: configure alpha 240x145 states 0 period 100".to_owned(),
+            "desk: configure alpha 240x145 states 0 period 101".to_owned(),
+            "desk: configure alpha 632x348 states 1 period 300".to_owned(),
+            "desk: configure beta 200x110 states 0 period 300".to_owned(),
         ]);
         lines
     }
@@ -1044,19 +879,23 @@ mod tests {
 
     #[test]
     fn a_run_with_a_missing_repeated_or_failed_line_is_named() {
+        let started = desk_scenario::STARTED;
         let mut lines = desk_run();
-        lines.retain(|l| !l.starts_with(STARTED) || !l.ends_with("beta"));
-        assert!(desk_verdict(&lines).unwrap_err().contains("2 clients"));
+        lines.retain(|l| !l.starts_with(started) || !l.ends_with("beta"));
+        assert!(desk_verdict(&lines).unwrap_err().contains("7 clients"));
         // The manager starting the clients again after it restarted.
         let mut lines = desk_run();
-        lines.push(format!("{STARTED}alpha"));
-        assert!(desk_verdict(&lines).unwrap_err().contains("4 clients"));
+        lines.push(format!("{started}alpha"));
+        assert!(desk_verdict(&lines).unwrap_err().contains("9 clients"));
         let mut lines = desk_run();
-        lines.retain(|l| !l.starts_with(SIGTERM));
+        lines.retain(|l| !l.starts_with(desk_scenario::SIGTERM));
         assert!(desk_verdict(&lines).unwrap_err().contains("SIGTERM"));
         let mut lines = desk_run();
         lines.push("desk: no frame for a window: errno 12".to_owned());
         assert!(desk_verdict(&lines).unwrap_err().contains("no frame"));
+        let mut lines = desk_run();
+        lines.push("desk: cannot configure: errno 22".to_owned());
+        assert!(desk_verdict(&lines).unwrap_err().contains("cannot configure"));
         let mut lines = desk_run();
         lines.push("init: desk ended: exit code 1; restarts in 100 ms".to_owned());
         assert!(desk_verdict(&lines).unwrap_err().contains("exit code 1"));
@@ -1065,11 +904,49 @@ mod tests {
         assert!(
             desk_verdict(&lines)
                 .unwrap_err()
-                .contains("2 clients came up")
+                .contains("7 clients came up")
+        );
+        // A child that came up with the manager's own scheduling.
+        let mut lines = desk_run();
+        for l in lines.iter_mut().filter(|l| l.contains("delta: up")) {
+            *l = l.replace("priority 30", "priority 0");
+        }
+        assert!(
+            desk_verdict(&lines)
+                .unwrap_err()
+                .contains("7 clients came up")
         );
         let mut lines = desk_run();
         lines.retain(|l| !l.starts_with(MEMORY));
         assert!(desk_verdict(&lines).unwrap_err().contains("memory"));
+    }
+
+    /// The manager asks a window for a size at most once in a period: two lines of one window in
+    /// one period are named, two windows in one period are not, and a run that asked for no size
+    /// is no run of the scenario.
+    #[test]
+    fn two_sizes_asked_in_one_period_are_named() {
+        let mut lines = desk_run();
+        lines.push("desk: configure alpha 240x144 states 0 period 101".to_owned());
+        let err = desk_verdict(&lines).unwrap_err();
+        assert!(err.contains("2 CONFIGUREs of alpha in the period 101"), "{err}");
+        let mut lines = desk_run();
+        lines.push("desk: configure beta 220x140 states 0 period 300".to_owned());
+        assert!(desk_verdict(&lines).unwrap_err().contains("CONFIGUREs of beta"));
+        let mut lines = desk_run();
+        lines.retain(|l| !l.starts_with("desk: configure "));
+        assert!(desk_verdict(&lines).unwrap_err().contains("0 times"));
+        assert_eq!(configures(&desk_run()).len(), 4);
+    }
+
+    #[test]
+    fn the_band_of_sixteen_windows_is_looked_for_after_their_list() {
+        let list = |n: usize| {
+            let entries: Vec<String> = (0..n).map(|i| format!("w{i}@0,0/1x1/s")).collect();
+            format!("desk: state {}", entries.join("; "))
+        };
+        assert!(sixteen_band_text(&[list(15)]).contains("no list of sixteen"));
+        assert!(sixteen_band_text(&[list(16)]).contains("no band step"));
     }
 
     #[test]

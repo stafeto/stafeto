@@ -6,13 +6,15 @@
  * title and an application id, a pattern of its colour, and the answers a
  * client gives the manager.
  *
- *   desk-client NAME X Y W H RRGGBB [stubborn] [resizable] [x]
+ *   desk-client NAME X Y W H RRGGBB [stubborn] [resizable] [qN] [x]
  *
  * NAME is the window's title and application id, (X, Y) its place, W by H its
  * size and RRGGBB its colour in hexadecimal. A CLOSE_REQUEST closes the window
  * and ends the program with code 0; with `stubborn` the request is ignored,
  * so the manager's SIGTERM ends the program. With `resizable` the window has
- * buffers for the whole screen and answers a CONFIGURE with the size asked. With `x` the
+ * buffers for the whole screen and answers a CONFIGURE with the size asked; with `qN` (a number
+ * N) it answers with the size asked rounded down to a multiple of N, which the probe uses to
+ * tell the size the window took from the size it was asked for. With `x` the
  * program has a second window of the same place and size, drawn once.
  */
 #include <errno.h>
@@ -21,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <sched.h>
 #include <sys/resource.h>
 
 #include <stafeto/window.h>
@@ -52,6 +55,7 @@ static int draw(int win, unsigned *current, uint32_t w, uint32_t h, uint32_t col
 int main(int argc, char **argv)
 {
     int stubborn = 0, resizable = 0, extra = 0;
+    uint32_t quantum = 1;
     if (argc < 7) {
         fprintf(stderr, "usage: desk-client NAME X Y W H RRGGBB [stubborn] [resizable] [x]\n");
         return 2;
@@ -60,6 +64,9 @@ int main(int argc, char **argv)
         stubborn |= strcmp(argv[i], "stubborn") == 0;
         resizable |= strcmp(argv[i], "resizable") == 0;
         extra |= strcmp(argv[i], "x") == 0;
+        if (argv[i][0] == 'q' && atoi(argv[i] + 1) > 0) {
+            quantum = (uint32_t)atoi(argv[i] + 1);
+        }
     }
     const char *name = argv[1];
     int x = atoi(argv[2]), y = atoi(argv[3]);
@@ -93,8 +100,14 @@ int main(int argc, char **argv)
     if (getrlimit(RLIMIT_AS, &limit) != 0) {
         limit.rlim_cur = 0;
     }
-    printf("desk-client %s: up, address space limit %llu\n", name,
-           (unsigned long long)limit.rlim_cur);
+    /* What the manager that started the program gave it: the limit and the scheduling. */
+    struct sched_param param = {0};
+    int policy = sched_getscheduler(0);
+    if (sched_getparam(0, &param) != 0) {
+        param.sched_priority = -1;
+    }
+    printf("desk-client %s: up, address space limit %llu, policy %d priority %d\n", name,
+           (unsigned long long)limit.rlim_cur, policy, param.sched_priority);
     fflush(stdout);
     for (;;) {
         struct stafeto_window_event e[STAFETO_WINDOW_EVENTS_MAX];
@@ -119,8 +132,11 @@ int main(int argc, char **argv)
                 return 0;
             case STAFETO_WINDOW_EVENT_CONFIGURE:
                 if (resizable && e[i].x > 0 && e[i].y > 0) {
-                    w = (uint32_t)e[i].x;
-                    h = (uint32_t)e[i].y;
+                    w = (uint32_t)e[i].x / quantum * quantum;
+                    h = (uint32_t)e[i].y / quantum * quantum;
+                    if (w == 0 || h == 0) {
+                        break;
+                    }
                     if (stafeto_window_resize(number, w, h, (uint32_t)e[i].value) == 0) {
                         draw(number, &current, w, h, colour);
                     }
