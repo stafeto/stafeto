@@ -58,6 +58,10 @@ if [ ! -f "$key" ]; then
     if /bin/dropbearkey -t ed25519 -f "$tmpkey" >/dev/null 2>&1 &&
         cp "$tmpkey" "$key.new" 2>/dev/null && chmod 600 "$key.new" 2>/dev/null &&
         mv -f "$key.new" "$key" 2>/dev/null; then
+        # Its public half, which `dropbearkey` writes beside the key, goes with it.
+        if [ -f "$tmpkey.pub" ]; then
+            cp "$tmpkey.pub" "$key.pub.new" 2>/dev/null && mv -f "$key.pub.new" "$key.pub" 2>/dev/null
+        fi
         rm -rf "$tmpdir"
     else
         rm -rf "$tmpdir"
