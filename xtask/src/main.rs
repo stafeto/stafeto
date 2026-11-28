@@ -1154,15 +1154,15 @@ pub(crate) fn aws_qemu_programs() -> &'static [ImageProgram] {
     })
 }
 
-/// Whether the shell images are built with the layer service: `STAFETO_LAYERED_ROOT=1` gives init
-/// its feature `layered-root` (the tables with `layerd` and the launcher that waits for it) and adds
-/// the program `layerd`. Off by default until the index of a large layer builds fast (issue 657).
+/// Whether the shell images are built with the layer service: init gets its feature `layered-root`
+/// (the tables with `layerd` and the launcher that waits for it) and the list has the program
+/// `layerd`. On by default; `STAFETO_LAYERED_ROOT=0` builds the plain images.
 /// `libc.so` and the packaged programs are built with the feature `layer` of `posix-crt` whatever the
 /// image (`tools/layer-features.txt`): in an image with no layer service their first path learns it
 /// at once (ABSENT of the process service). An image that has the layer service checks that every
 /// POSIX program has the mark of the layer client (`layer_client::check`).
 pub(crate) fn layered_root() -> bool {
-    std::env::var("STAFETO_LAYERED_ROOT").as_deref() == Ok("1")
+    std::env::var("STAFETO_LAYERED_ROOT").as_deref() != Ok("0")
 }
 
 /// Whether the image of the shell on EC2 and its QEMU twin carry the measurement of the layered root
