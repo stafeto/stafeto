@@ -508,10 +508,11 @@ pub struct State {
     /// and the bytes. A walk that reaches it ends in a redirect. Length 0 is no mount.
     mount_len: u8,
     mount: [u8; MOUNT_MAX],
-    /// The image's root is layered (init's `layered` argument): the links and the `..` of a POSIX
-    /// session's walk are the layer service's to expand (`Resolve::bounce_layered`), and, once
-    /// `guarded` says so, its writes outside the pass-through names are refused
-    /// (`Resolve::guard_layered`).
+    /// The image's root may be layered (init's `layered` argument). Only after GUARD (`guarded`) are
+    /// the links and the `..` of a POSIX session's walk the layer service's to expand
+    /// (`Resolve::bounce_layered`) and its writes outside the pass-through names refused
+    /// (`Resolve::guard_layered`): a machine with no data volume never gets GUARD, and its root is
+    /// this service's alone, links included.
     layered: bool,
     /// The write guard is on (GUARD of the layer service, after its READY): only then does a
     /// walk of a POSIX session refuse the writes outside the pass-through names. Zero at the start.

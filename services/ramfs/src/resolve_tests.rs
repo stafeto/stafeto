@@ -2890,6 +2890,7 @@ fn a_layered_root_sends_a_link_and_a_parent_back_to_the_merged_view() {
     link(&mut r, tmp, b"near", b"far");
     link(&mut r, tmp, b"out", b"../etc");
     r.storage.state.set_layered(true);
+    r.storage.state.set_guarded();
     let to = |path: &[u8]| Some((path.to_vec(), 1));
     // A link of the root: the text follows the root; an absolute text stands alone; what is left
     // of the path comes after.
@@ -2950,6 +2951,7 @@ fn a_walk_from_a_descriptor_bounces_where_it_reaches_the_root() {
     link(&mut r, tmp, b"abs", b"/etc");
     link(&mut r, tmp, b"near", b"a/f");
     r.storage.state.set_layered(true);
+    r.storage.state.set_guarded();
     let from = |r: &mut Ram<'_>, path: &[u8], guarded: bool| {
         let mut resolver = Resolve::with_intent(
             &mut r.storage,
