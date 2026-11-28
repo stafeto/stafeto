@@ -4456,8 +4456,8 @@ mod tests {
                     desk::SIXTEEN_TABLE,
                     desk::MANUAL_TABLE,
                 ]
-                    .iter()
-                    .any(|t| std::ptr::eq(table, *t)),
+                .iter()
+                .any(|t| std::ptr::eq(table, *t)),
                 "{:?}",
                 table.first().map(|r| r.name)
             );

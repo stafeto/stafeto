@@ -153,7 +153,8 @@ const MANY_STEPS_PROGRAMS: [ImageProgram; 13] =
 const SIXTEEN_PROGRAMS: [ImageProgram; 13] = desk_programs(&["table-desk-sixteen"], &[], "dc");
 
 /// The image to try by hand: the manager with no arguments (`table-desk-manual`).
-const MANUAL_PROGRAMS: [ImageProgram; 13] = desk_programs(&["table-desk-manual"], &[], "desk-client");
+const MANUAL_PROGRAMS: [ImageProgram; 13] =
+    desk_programs(&["table-desk-manual"], &[], "desk-client");
 
 /// The lines of the probe, each a check that passed and each said once.
 const LINES: [&str; 12] = [
@@ -392,7 +393,10 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
         ));
     }
     for (i, (name, period)) in asked.iter().enumerate() {
-        let same = asked[..i].iter().filter(|a| a.0 == *name && a.1 == *period).count();
+        let same = asked[..i]
+            .iter()
+            .filter(|a| a.0 == *name && a.1 == *period)
+            .count();
         if same != 0 {
             return Err(format!(
                 "{} CONFIGUREs of {name} in the period {period} of {CONFIGURE_PERIOD_MS} ms, 1 at most",
@@ -903,7 +907,9 @@ mod tests {
     }
 
     fn desk_run() -> Vec<String> {
-        let names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "dock"];
+        let names = [
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "dock",
+        ];
         let mut lines: Vec<String> = names
             .iter()
             .flat_map(|n| {
@@ -954,7 +960,11 @@ mod tests {
         assert!(desk_verdict(&lines).unwrap_err().contains("no frame"));
         let mut lines = desk_run();
         lines.push("desk: cannot configure: errno 22".to_owned());
-        assert!(desk_verdict(&lines).unwrap_err().contains("cannot configure"));
+        assert!(
+            desk_verdict(&lines)
+                .unwrap_err()
+                .contains("cannot configure")
+        );
         let mut lines = desk_run();
         lines.push("init: desk ended: exit code 1; restarts in 100 ms".to_owned());
         assert!(desk_verdict(&lines).unwrap_err().contains("exit code 1"));
@@ -988,10 +998,17 @@ mod tests {
         let mut lines = desk_run();
         lines.push("desk: configure alpha 240x144 states 0 period 101".to_owned());
         let err = desk_verdict(&lines).unwrap_err();
-        assert!(err.contains("2 CONFIGUREs of alpha in the period 101"), "{err}");
+        assert!(
+            err.contains("2 CONFIGUREs of alpha in the period 101"),
+            "{err}"
+        );
         let mut lines = desk_run();
         lines.push("desk: configure beta 220x140 states 0 period 300".to_owned());
-        assert!(desk_verdict(&lines).unwrap_err().contains("CONFIGUREs of beta"));
+        assert!(
+            desk_verdict(&lines)
+                .unwrap_err()
+                .contains("CONFIGUREs of beta")
+        );
         let mut lines = desk_run();
         lines.retain(|l| !l.starts_with("desk: configure "));
         assert!(desk_verdict(&lines).unwrap_err().contains("0 times"));

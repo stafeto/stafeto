@@ -57,7 +57,9 @@ pub struct Client {
     pub g: Geometry,
     pub colour: &'static str,
     pub framed: bool,
-    /// Whether the client's window has buffers for the whole screen (the argument `resizable`).
+    /// Whether the client's window has buffers for the whole screen (the argument `resizable`);
+    /// the launch list is written from it (a test holds the two together).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub resizable: bool,
 }
 
@@ -394,7 +396,10 @@ pub struct Driver<'a> {
 
 /// The last line of the run that starts with `prefix`, after it.
 fn last_line<'a>(run: &'a Run, prefix: &str) -> Option<&'a str> {
-    run.lines().iter().rev().find_map(|l| l.strip_prefix(prefix))
+    run.lines()
+        .iter()
+        .rev()
+        .find_map(|l| l.strip_prefix(prefix))
 }
 
 /// The step ends with the list `desk` makes, and, when the screen is judged, with the screen
@@ -402,7 +407,11 @@ fn last_line<'a>(run: &'a Run, prefix: &str) -> Option<&'a str> {
 /// (a stage on the way) is passed.
 fn step(run: &mut Run, d: &mut Driver, what: &str, desk: &Desk) -> Result<(), String> {
     let want = format!("desk: state {}", desk.state());
-    let line = run.expect_line(what, |l| l == want || crate::desk::said_failure(l), d.within)?;
+    let line = run.expect_line(
+        what,
+        |l| l == want || crate::desk::said_failure(l),
+        d.within,
+    )?;
     if line != want {
         return Err(format!("while waiting for {what}: the run said {line:?}"));
     }
@@ -485,7 +494,12 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     for c in [ALPHA, BETA, GAMMA] {
         desk.add(c);
     }
-    step(run, d, "the three clients framed, gamma with the focus", &desk)?;
+    step(
+        run,
+        d,
+        "the three clients framed, gamma with the focus",
+        &desk,
+    )?;
 
     // A click on the title of beta: the press gives it the focus and the top place, frame and
     // window together.
@@ -528,7 +542,14 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     drag(d.qmp, (310, 250), (350, 275), 8)?;
     desk.focus("alpha");
     let g = desk.geometry("alpha");
-    desk.place("alpha", Geometry { w: 240, h: 144, ..g });
+    desk.place(
+        "alpha",
+        Geometry {
+            w: 240,
+            h: 144,
+            ..g
+        },
+    );
     step(run, d, "the resize of alpha by its grip", &desk)?;
 
     // The maximize button of alpha's frame (248 by 172 points at 106, 106): alpha moves to the
@@ -662,7 +683,12 @@ mod tests {
             assert!(g.x + g.w <= SCREEN.0 && g.y + g.h <= SCREEN.1, "{}", c.name);
             let (x0, y0, x1, y1) = if c.framed {
                 assert!(g.x >= BORDER && g.y >= PANEL_H + BAR, "{}", c.name);
-                (g.x - BORDER, g.y - BAR, g.x + g.w + BORDER, g.y + g.h + BORDER)
+                (
+                    g.x - BORDER,
+                    g.y - BAR,
+                    g.x + g.w + BORDER,
+                    g.y + g.h + BORDER,
+                )
             } else {
                 assert!(g.w + 2 * BORDER > SCREEN.0, "{} fits a frame", c.name);
                 (g.x, g.y, g.x + g.w, g.y + g.h)

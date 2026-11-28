@@ -150,17 +150,20 @@ class PolicyTests(unittest.TestCase):
                      "        w->restoring = 1;\n        act(p, DESK_ACT_MOVE, id, w->rx, w->ry);\n        ask_size(p, w, w->rw, w->rh, 0);")
 
     def test_a_move_back_before_the_frame_has_its_size_fails(self):
-        self.planted("policy.c", "    if (fw == ew && fh == eh) {\n        w->back_pending = 0;", "    if (1) {\n        w->back_pending = 0;")
+        self.planted("policy.c", "    if (fw == ew && fh == eh) {\n        w->back_pending = 0;", "    if ((fw == ew && fh == eh) || 1) {\n        w->back_pending = 0;")
 
     def test_a_frame_that_does_not_follow_resized_fails(self):
         self.planted("policy.c", "    if (c->framed) {\n        act(p, DESK_ACT_RESIZE_FRAME, id, w, h);\n    }\n", "")
 
     def test_a_maximized_window_that_is_dragged_fails(self):
-        self.planted("policy.c", "(zone == DESK_ZONE_GRIP && resizable(w))) &&\n            !w->maximized) {",
-                     "(zone == DESK_ZONE_GRIP && resizable(w))) &&\n            1) {")
+        self.planted("policy.c", "(zone == DESK_ZONE_GRIP && desk_resizable(w))) &&\n            !w->maximized) {",
+                     "(zone == DESK_ZONE_GRIP && desk_resizable(w))) &&\n            1) {")
 
     def test_a_grip_on_a_window_that_cannot_grow_fails(self):
-        self.planted("policy.c", "return w->cap_w > 0 && w->cap_h > 0 && (w->cap_w > w->w || w->cap_h > w->h);", "return w != NULL;")
+        self.planted("policy.c", "return w->cap_w > 0 && w->cap_h > 0 &&\n           (w->cap_w > w->w || w->cap_h >= w->h + DESK_CAP_SLACK);", "return w != NULL;")
+
+    def test_buffers_rounded_up_to_a_page_taken_for_room_to_grow_fail(self):
+        self.planted("policy.c", "w->cap_h >= w->h + DESK_CAP_SLACK", "w->cap_h > w->h")
 
     def test_a_minimize_that_keeps_the_focus_fails(self):
         self.planted("policy.c", "        if (next) {\n            focus_to(p, next, 1);\n            panel_check(p);\n            return;\n        }\n",
