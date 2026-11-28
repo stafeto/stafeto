@@ -329,6 +329,8 @@ const STEP_SCREEN_PLANES: u64 = 5003;
 const STEP_SCREEN_CURSOR: u64 = 5004;
 const STEP_SCREEN_POOL: u64 = 5005;
 const STEP_ARM: u64 = 6000;
+/// The step that makes the groups of the layers of a rectangle (`Job::planned`).
+const STEP_PLAN: u64 = 7000;
 
 /// The windows' buffers, as the mappings hold them.
 fn window_bytes(scene: &Scene, window: usize, buffer: u8) -> &[u8] {
@@ -444,6 +446,11 @@ struct Job {
     at: Band,
     /// The groups of the layers of the place, made once when it began.
     passes: Option<compositor::Passes>,
+    /// Whether `passes` are those of the rectangle the bands are in. The
+    /// groups of the next rectangle are made by a step of their own (the step
+    /// after the last band of the rectangle before it), so that the making of
+    /// the groups of many windows is not added to the last band of a rectangle.
+    planned: bool,
 }
 
 /// The pool: the buffer of the window of the first revision, the driver's
@@ -1633,17 +1640,15 @@ impl Compositor {
         let count = list.len().clamp(1, rects.len());
         rects[..count].copy_from_slice(&list[..count]);
         let row = if count == 1 { row } else { rects[0].y };
-        let passes = if self.scene.frame_kind() == FrameKind::Bypass {
-            None
-        } else {
-            compositor::plan(&self.scene, rects[0])
-        };
+        // The groups of the first rectangle are made by the first step of the
+        // bands, not by this step (see `band`).
         self.job = Some(Job {
             damage,
             rects,
             count,
             index: 0,
-            passes,
+            passes: None,
+            planned: false,
             at: Band {
                 row,
                 col: 0,
@@ -1679,6 +1684,15 @@ impl Compositor {
             px::cost::frame_done();
             rt::service::step_detail(STEP_COMMIT);
             self.commit(damage);
+            return;
+        }
+        if !job.planned {
+            // The step of the groups of the rectangle the last band went on to.
+            rt::service::step_detail(STEP_PLAN);
+            let began = now_ns();
+            job.passes = compositor::plan(&self.scene, job.rects[job.index]);
+            job.planned = true;
+            self.band_next(began, true);
             return;
         }
         // SAFETY: the buffer is this service's mapping of the screen's
@@ -1731,7 +1745,8 @@ impl Compositor {
         {
             job.index += 1;
             let next = job.rects[job.index];
-            job.passes = compositor::plan(&self.scene, next);
+            job.passes = None;
+            job.planned = false;
             job.at = Band {
                 row: next.y,
                 col: 0,
@@ -1739,6 +1754,13 @@ impl Compositor {
             };
         }
         let more = job.at.row < job.rects[job.index].y + job.rects[job.index].h;
+        self.band_next(began, more);
+    }
+
+    /// The end of a band step that began at `began` (ns): the pacer counts it,
+    /// and the next step is notified, or the arming of the timer when the cap
+    /// of the period is reached.
+    fn band_next(&mut self, began: u64, more: bool) {
         let now = now_ns();
         match self.pacer.band_done(now, now.saturating_sub(began), more) {
             frame::Band::Go => {

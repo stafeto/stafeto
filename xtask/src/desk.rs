@@ -798,16 +798,8 @@ fn many(machine: &qemu::Machine, sixteen: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The band of 13 windows stacked on one place is over the gate under -icount (18 987 ticks
-/// against 16 328 when this probe was made). The cause is in the bands and has nothing to do
-/// with the mappings; the issue for it is named here when it is opened (the coordinator sets
-/// the number). Until it is fixed, `many steps` passes with the gate over and prints the
-/// numbers; a gate that passes is told, so that the mark can go.
-const BAND_ISSUE: &str = "stafeto#660 (the band of 13 stacked windows)";
-
 /// `cargo xtask desk-probe many steps`: the run of `many` under -icount, the compositor's steps
-/// judged by the gates. A step over a gate is the known failure of `BAND_ISSUE` and does not
-/// fail the run; any other failure does.
+/// judged by the gates (the step of a band of 13 stacked windows among them).
 fn many_steps(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
@@ -823,28 +815,18 @@ fn many_steps(machine: &qemu::Machine) -> Result<(), String> {
         (19, "Attach"),
         (65, "a band of a frame and the end of a frame"),
     ];
-    match crate::focus_probe::rows_of(&lines, comp_probe::COMP_TAG, "compositor", &kinds) {
-        Ok(rows) => {
-            let text: Vec<String> = rows
-                .iter()
-                .map(|(k, t, _)| format!("kind {k} {t}"))
-                .collect();
-            println!(
-                "desk-probe many steps on {}: the steps are under the gates ({}): the mark of {BAND_ISSUE} can go",
-                machine.name,
-                text.join(", ")
-            );
-            Ok(())
-        }
-        Err(e) if e.contains("past 0.9 of term B") || e.contains("past 16328") => {
-            println!(
-                "desk-probe many steps on {}: a step is over the gate, known, {BAND_ISSUE}: {e}",
-                machine.name
-            );
-            Ok(())
-        }
-        Err(e) => Err(format!("desk-probe many steps on {}: {e}", machine.name)),
-    }
+    let rows = crate::focus_probe::rows_of(&lines, comp_probe::COMP_TAG, "compositor", &kinds)
+        .map_err(|e| format!("desk-probe many steps on {}: {e}", machine.name))?;
+    let text: Vec<String> = rows
+        .iter()
+        .map(|(k, t, _)| format!("kind {k} {t}"))
+        .collect();
+    println!(
+        "desk-probe many steps on {}: the steps are under the gates ({})",
+        machine.name,
+        text.join(", ")
+    );
+    Ok(())
 }
 
 /// `cargo xtask desk-probe [--api | many [steps] | sixteen]`.

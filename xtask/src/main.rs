@@ -11583,7 +11583,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("desk-probe sixteen", || {
             desk::command(&["sixteen".to_owned()], &qemu::VIRT)
         }),
-        // The same 13 windows under -icount: the band gate is a known failure.
+        // The same 13 windows under -icount: the steps judged by the gates.
         job("desk-probe many steps", || {
             desk::command(&["many".to_owned(), "steps".to_owned()], &qemu::VIRT)
         }),
