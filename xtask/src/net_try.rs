@@ -654,6 +654,15 @@ fn persist_probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), String> {
+    if persist_only {
+        // The cases of the data volume are those of `datakey`, which keeps the host key and the
+        // accounts of a plain root on the volume. On the layered root the layer of the user keeps
+        // `/etc` on the volume as it is (the key the boot script makes stays there with no help),
+        // and `datakey` has nothing to carry: these cases run on the plain image (`layered-pkg` and
+        // `layer-time` run the layered one).
+        // SAFETY: xtask is single-threaded here, before the program list is made.
+        unsafe { std::env::set_var("STAFETO_LAYERED_ROOT", "0") };
+    }
     // The table holds 1.2 GiB of quotas (the memory the try-out is sized for is a t4g.small's 2 GiB).
     if machine.ram() < 2 << 30 {
         return Err(format!(

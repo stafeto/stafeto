@@ -19,7 +19,6 @@ bench = false
 # The table init starts (init::table::TABLE): the one that ships without
 # a feature; each test image builds with one of these, never two.
 [features]
-default = ["layered-root"]
 # The longest step of init's loop for each method, printed when it grows
 # (rt feature step-stats; xtask process-steps, under -icount).
 steps = ["rt/step-stats"]
@@ -76,9 +75,10 @@ table-rtbench-posix-vz = []
 # object of a driver that ended for 300 ms after the stop.
 dma-watch = []
 table-ramfs = []
-# The layer service in the tables of the shell image (EC2 and its QEMU twin). On by default since
-# the measurement of the design report `2026-11-28-layered-fs-c4-aws-2.md` (index of 8,192 names in
-# 3 s); `--no-default-features` builds the plain tables.
+# The layer service in the tables of the shell image (EC2 and its QEMU twin). xtask builds the shell
+# images with it unless STAFETO_LAYERED_ROOT=0 (on since the measurement of the design report
+# `2026-11-28-layered-fs-c4-aws-2.md`: the index of 8,192 names in 3 s). Not a default feature,
+# so that the plain images can be built from the same cargo command.
 layered-root = []
 table-layer-probe = []
 table-posix-abi = []
