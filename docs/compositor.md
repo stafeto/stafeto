@@ -693,15 +693,20 @@ time of a wait for an emulated device moves with the host's scheduling of QEMU's
 device's work is a bottom half there), so the time of the device in a run on a loaded host is
 longer than the model's and is the longest phase of a late frame that is late for that reason.
 
-`cargo xtask frame-probe` excuses one such frame, with a narrow rule. In a phase with the CPU load
-(cpu, files, net, direct) one late frame is excused, and reported as `late 1 (the device's, N ms:
-emulator main loop, excused)`, when all of these hold: the phase has exactly one late line and its
-longest phase is the device; take plus compose is at most the bound less the kernel path, the
-display driver's term and a step; the skipped periods are at most the periods the frame covers
-less one (its time over 16 667 us, less one); the window of the client was late once at most and
-missed none; and no step of kinds 6 and 65 of the display driver was longer than the driver's term
-(13 596 ticks). A late frame in any other phase (idle, full), a second late frame, a late frame
-with no line, or a frame that fails any of the conditions fails the probe as before.
+`cargo xtask frame-probe` excuses such frames, with a narrow rule. In a phase with the CPU load
+(cpu, files, net, direct) the late frames are excused, and reported as `late N (the device's, ...
+ms: emulator main loop, excused)`, when all of these hold: every late frame has a line the
+compositor told (at most LATE_LOG, 4, lines are kept); the longest phase of each is the device,
+and its take plus compose is at most the bound less the kernel path, the display driver's term and
+a step; the skipped periods are at most the periods those frames cover (the time of each over
+16 667 us, less one); the window of the client took one buffer for each release, and the releases
+are at most the frames plus one (the frame in work at the read took its buffer in the count and is
+shown after it); the window's late plus missed is at most the frames shown within POST_US (1 240
+us) of the end of their period, counted from the histogram of the phase from bucket 14 up (a
+bucket is a sixteenth of the period), and its misses are at most the frames longer than 2T less
+POST_US; and no step of kinds 6 and 65 of the display driver was longer than the driver's term
+(13 596 ticks). A late frame in any other phase (idle, full), a late frame with no line, or a
+frame that fails any of the conditions fails the probe as before.
 
 An expiry of the timer that arrives before the time the timer is armed for is
 `Fire::Early`: the kernel delivers the expiry of an earlier deadline that `timer_set`
