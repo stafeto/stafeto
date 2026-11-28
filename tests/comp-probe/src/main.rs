@@ -700,12 +700,10 @@ impl Probe<'_> {
                 }
             }
             let before = self.describe(display).map_err(say("DESCRIBE"))?;
-            // One window to a frame: the step that takes a frame with 16 first-shown windows
-            // is over the gate (stafeto#659). Post all 16 at once again when it is fixed.
+            // All 16 at once: one step takes the frame with 16 windows shown for the first time.
             for session in sessions.iter().flatten() {
                 self.post(session, 0, &[])
                     .map_err(say("POST of one of sixteen"))?;
-                self.settled(display)?;
             }
             let shown = self.settled(display)?;
             if shown.open != WINDOWS as u32 || shown.frames <= before.frames {
