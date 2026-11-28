@@ -2921,14 +2921,14 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(devices());
             files
         }
-        // The desk: the manager, the clients of the probe it starts, its launch list, and the
-        // font of its titles (the package of LVGL puts the same file in the same place).
+        // The desk: the manager, the clients of the probe it starts, its launch list (the
+        // accounts bring /etc), and the font of its titles (the package of LVGL puts the same
+        // file in the same place).
         "boot-desk.img" | "boot-desk-steps.img" => {
             let mut files = vec![
                 dir("/bin"),
                 file("/bin/desk", 0o755, ROOT, "desk"),
                 file("/bin/desk-client", 0o755, ROOT, "desk-client"),
-                dir("/etc"),
                 of(
                     "/etc/desk.conf",
                     0o644,

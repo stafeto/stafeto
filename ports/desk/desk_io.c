@@ -37,6 +37,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     }
     if (lv_display_flush_is_last(disp)) {
         unsigned buffer = px_map == (uint8_t *)s->window.pixels[1] ? 1 : 0;
+        s->last_buffer = buffer;
         if (!s->gone && stafeto_window_post(s->win, buffer, s->rects, s->rect_count) != 0) {
             s->gone = 1;
         }
@@ -70,7 +71,11 @@ static lv_display_t *make_display(desk_surface *s, int w, int h)
 {
     lv_display_t *d = lv_display_create(w, h);
     lv_display_set_color_format(d, LV_COLOR_FORMAT_XRGB8888);
-    lv_display_set_buffers_with_stride(d, s->window.pixels[0], s->window.pixels[1],
+    /* LVGL draws its first frame into the first buffer it is given. After a post that buffer
+     * is not the one that was posted last: the service holds that one until it has taken the
+     * next. */
+    unsigned first = s->posts ? 1 - s->last_buffer : 0;
+    lv_display_set_buffers_with_stride(d, s->window.pixels[first], s->window.pixels[1 - first],
                                        s->window.stride * (uint32_t)h, s->window.stride,
                                        LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_user_data(d, s);

@@ -472,10 +472,10 @@ void desk_key(desk_policy *p, uint16_t code, int32_t value)
 
 /* ---- the pointer ---- */
 
-/* Whether the window's buffers hold more than its size: it can be asked for a bigger one. */
-static int resizable(const desk_win *w)
+int desk_resizable(const desk_win *w)
 {
-    return w->cap_w > 0 && w->cap_h > 0 && (w->cap_w > w->w || w->cap_h > w->h);
+    return w->cap_w > 0 && w->cap_h > 0 &&
+           (w->cap_w > w->w || w->cap_h >= w->h + DESK_CAP_SLACK);
 }
 
 static void end_drag(desk_policy *p, uint32_t id)
@@ -497,7 +497,7 @@ void desk_frame_button(desk_policy *p, uint32_t id, int down, int32_t x, int32_t
     if (down) {
         p->press.id = id;
         p->press.zone = zone;
-        if ((zone == DESK_ZONE_TITLE || (zone == DESK_ZONE_GRIP && resizable(w))) &&
+        if ((zone == DESK_ZONE_TITLE || (zone == DESK_ZONE_GRIP && desk_resizable(w))) &&
             !w->maximized) {
             p->drag.active = 1;
             p->drag.resize = zone == DESK_ZONE_GRIP;
@@ -593,11 +593,25 @@ void desk_resized(desk_policy *p, uint32_t id, int32_t w, int32_t h)
         /* The size of the work area is the maximized one, which may still be on its way. */
         if (w != ww || h != wh) {
             c->restoring = 0;
-            c->maximized = 0;
-            c->x = c->rx;
-            c->y = c->ry;
-            act(p, DESK_ACT_MOVE, id, c->rx, c->ry);
+            c->back_pending = 1;
         }
+    }
+}
+
+void desk_frame_size(desk_policy *p, uint32_t id, int32_t fw, int32_t fh)
+{
+    desk_win *w = find(p, id);
+    if (!w || !w->back_pending) {
+        return;
+    }
+    int32_t x, y, ew, eh;
+    desk_frame_rect(0, 0, w->w, w->h, &x, &y, &ew, &eh);
+    if (fw == ew && fh == eh) {
+        w->back_pending = 0;
+        w->maximized = 0;
+        w->x = w->rx;
+        w->y = w->ry;
+        act(p, DESK_ACT_MOVE, id, w->rx, w->ry);
     }
 }
 

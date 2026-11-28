@@ -19,7 +19,18 @@ tests catch faults, each planted in a changed copy of the source:
   - Super and Q asking the first window (the one with the focus is asked);
   - a click on the panel's cell not giving the focus back to the window;
   - the --spawn line parser (launch.c, launch_test.c): the bound on the fields (an argument
-    too many wrote past argv) and the cut of an id, a path or the text.
+    too many wrote past argv) and the cut of an id, a path or the text;
+  - a window asked for a size more than once in a period (the limit of the resize);
+  - a size asked beyond the screen or beyond what the buffers hold (the clamp of the grip);
+  - a window maximized without the move to the corner first, and restored with the move before
+    the size (it would reach off the screen);
+  - a frame that does not follow RESIZED, a restored window moved back before its frame has the
+    size that goes with it (the pair would reach off the screen), and a maximized window that
+    is still dragged;
+  - a grip that works on a window whose buffers hold no more than its size;
+  - a minimized window that leaves the focus where it was, and a launcher that starts nothing;
+  - the launch list's parser (launch.c): a comment taken for a program, a line with too many
+    fields, an id or a path that is cut.
 
 One real run of each: each gave a line "check failed" and exit code 1."""
 
@@ -114,8 +125,66 @@ class PolicyTests(unittest.TestCase):
                      "desk_win *w = p->win[0].used ? &p->win[0] : NULL;\n        if (w) {\n            request_close")
 
     def test_a_panel_click_that_gives_no_focus_fails(self):
-        self.planted("policy.c", "        focus_to(p, (desk_win *)w, 0);\n        act(p, DESK_ACT_FOCUS, w->id, 0, 0);\n    }\n}",
-                     "        focus_to(p, (desk_win *)w, 0);\n    }\n}")
+        self.planted("policy.c", "    focus_to(p, w, 0);\n    act(p, DESK_ACT_FOCUS, w->id, 0, 0);\n}\n",
+                     "    focus_to(p, w, 0);\n}\n")
+
+    def test_a_size_asked_more_than_once_in_a_period_fails(self):
+        self.planted("policy.c", "    if (w->asked_w != 0 && (uint32_t)(p->now_ms - w->asked_ms) < DESK_CONFIGURE_MS) {\n        return;\n    }\n",
+                     "")
+
+    def test_a_size_beyond_the_screen_fails(self):
+        self.planted("policy.c", "nw = clamp(nw, DESK_MIN_W, most_w);", "nw = clamp(nw, DESK_MIN_W, 9999);")
+
+    def test_a_size_beyond_the_buffers_fails(self):
+        self.planted("policy.c", "        if (w->cap_w > 0 && w->cap_w < most_w) {\n            most_w = w->cap_w;\n        }\n",
+                     "")
+
+    def test_the_least_size_is_held(self):
+        self.planted("policy.c", "nh = clamp(nh, DESK_MIN_H, most_h);", "nh = clamp(nh, 1, most_h);")
+
+    def test_maximize_without_the_move_to_the_corner_fails(self):
+        self.planted("policy.c", "    if (w->x != wx || w->y != wy) {\n        w->x = wx;", "    if (0) {\n        w->x = wx;")
+
+    def test_restore_that_moves_before_the_size_fails(self):
+        self.planted("policy.c", "        w->restoring = 1;\n        ask_size(p, w, w->rw, w->rh, 0);",
+                     "        w->restoring = 1;\n        act(p, DESK_ACT_MOVE, id, w->rx, w->ry);\n        ask_size(p, w, w->rw, w->rh, 0);")
+
+    def test_a_move_back_before_the_frame_has_its_size_fails(self):
+        self.planted("policy.c", "    if (fw == ew && fh == eh) {\n        w->back_pending = 0;", "    if (1) {\n        w->back_pending = 0;")
+
+    def test_a_frame_that_does_not_follow_resized_fails(self):
+        self.planted("policy.c", "    if (c->framed) {\n        act(p, DESK_ACT_RESIZE_FRAME, id, w, h);\n    }\n", "")
+
+    def test_a_maximized_window_that_is_dragged_fails(self):
+        self.planted("policy.c", "(zone == DESK_ZONE_GRIP && resizable(w))) &&\n            !w->maximized) {",
+                     "(zone == DESK_ZONE_GRIP && resizable(w))) &&\n            1) {")
+
+    def test_a_grip_on_a_window_that_cannot_grow_fails(self):
+        self.planted("policy.c", "return w->cap_w > 0 && w->cap_h > 0 && (w->cap_w > w->w || w->cap_h > w->h);", "return w != NULL;")
+
+    def test_a_minimize_that_keeps_the_focus_fails(self):
+        self.planted("policy.c", "        if (next) {\n            focus_to(p, next, 1);\n            panel_check(p);\n            return;\n        }\n",
+                     "")
+
+    def test_a_launcher_that_starts_nothing_fails(self):
+        self.planted("policy.c", "        act(p, DESK_ACT_LAUNCH, 0, x / DESK_LAUNCH_W, 0);\n", "")
+
+    def test_a_minimized_cell_that_does_not_bring_the_window_back_fails(self):
+        self.planted("policy.c", "    if (w->hidden) {\n        desk_unminimize(p, w->id);\n        return;\n    }\n", "")
+
+    def test_a_minimize_button_that_does_nothing_fails(self):
+        self.planted("policy.c", "        case DESK_ZONE_MINIMIZE: desk_minimize(p, id); break;\n", "")
+
+    def test_the_launch_list_passes_its_checks_with_comments_left_out(self):
+        self.planted("launch.c", "    char *hash = strchr(to->text, '#');\n        if (hash) {\n            *hash = 0;\n        }\n".replace("    char", "        char", 1),
+                     "", "launch")
+
+    def test_the_launch_list_with_a_cut_id_fails(self):
+        self.planted("launch.c", "strlen(fields[0]) > DESK_TEXT_MAX ||\n            strlen(fields[1])",
+                     "strlen(fields[0]) > 1000 ||\n            strlen(fields[1])", "launch")
+
+    def test_the_launch_list_taking_a_line_past_the_room_fails(self):
+        self.planted("launch.c", "strlen(fields[1]) >= sizeof to->path || count >= max)", "strlen(fields[1]) >= sizeof to->path)", "launch")
 
     def test_the_spawn_line_parser_passes_its_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,7 +198,7 @@ class PolicyTests(unittest.TestCase):
                      "if (count == DESK_SPAWN_ARGS + 3) {", "launch")
 
     def test_a_spawn_line_with_a_cut_application_id_fails(self):
-        self.planted("launch.c", "strlen(fields[0]) > DESK_TEXT_MAX", "strlen(fields[0]) > 1000", "launch")
+        self.planted("launch.c", "count < 2 || strlen(fields[0]) > DESK_TEXT_MAX", "count < 2 || strlen(fields[0]) > 1000", "launch")
 
     def test_a_spawn_line_with_a_cut_path_fails(self):
         self.planted("launch.c", "strlen(fields[1]) >= sizeof out->path", "strlen(fields[1]) >= 1000", "launch")

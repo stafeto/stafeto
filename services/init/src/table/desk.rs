@@ -73,7 +73,7 @@ pub const COMPOSITOR: Record = Record {
 /// rounded down to a multiple of 8.
 const ARGS: &[u8] = b"desk\0--trace\0--fixed-clock\0\
 --spawn\0alpha,/bin/desk-client,alpha,60,80,200,120,C04040,resizable,q8\0\
---spawn\0beta,/bin/desk-client,beta,300,105,220,140,40A040\0\
+--spawn\0beta,/bin/desk-client,beta,420,60,200,110,40A040\0\
 --spawn\0gamma,/bin/desk-client,gamma,100,230,180,100,4040C0,stubborn\0";
 
 /// The window manager: a process of POSIX at level 22, ceiling 23, restarted

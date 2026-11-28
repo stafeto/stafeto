@@ -186,16 +186,25 @@ static void refresh_cap(uint32_t id)
 
 static void make_frame(uint32_t client)
 {
-    refresh_cap(client);
     const desk_win *w = desk_find(&policy, client);
     if (!w || frame_of(client)) {
         return;
+    }
+    /* A window is made before its buffers are attached; they follow within a few milliseconds,
+     * and the frame's own buffers depend on what they hold. */
+    for (int tries = 0; tries < 40; tries++) {
+        refresh_cap(client);
+        if (w->cap_w > 0) {
+            break;
+        }
+        struct timespec pause = {0, 5 * 1000000};
+        nanosleep(&pause, NULL);
     }
     int32_t fx, fy, fw, fh;
     desk_frame_rect(w->x, w->y, w->w, w->h, &fx, &fy, &fw, &fh);
     /* A window that can be asked for more gets a frame that can grow with it: buffers of the
      * whole screen (when the memory has room for them; else the size it has). */
-    int grows = w->cap_w > w->w || w->cap_h > w->h;
+    int grows = desk_resizable(w);
     desk_surface s;
     int made = grows ? desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh,
                                          STAFETO_WINDOW_RESIZABLE)
@@ -437,10 +446,6 @@ static void adopt(const struct stafeto_manager_window *l)
     if (info.app_id[0]) {
         learn_text(l->id, STAFETO_MANAGER_APP_ID, info.app_id);
     }
-    if (!(l->flags & STAFETO_MANAGER_SHOWN)) {
-        /* Minimized by a manager that ended: it stays so. */
-        desk_minimize(&policy, l->id);
-    }
 }
 
 /* The service's list against the policy's windows: the new ones are adopted,
@@ -453,7 +458,11 @@ static int sync_list(struct stafeto_manager_window *list)
         return -1;
     }
     for (int i = 0; i < n; i++) {
-        if (surface_of_window(list[i].id)) {
+        const desk_surface *own = surface_of_window(list[i].id);
+        if (own) {
+            if (own->kind == DESK_SURFACE_FRAME) {
+                desk_frame_size(&policy, own->client, (int32_t)list[i].w, (int32_t)list[i].h);
+            }
             continue;
         }
         if (desk_find(&policy, list[i].id)) {

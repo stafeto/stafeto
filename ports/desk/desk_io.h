@@ -46,6 +46,7 @@ typedef struct desk_surface {
     struct stafeto_rect rects[DESK_IO_RECTS];
     unsigned rect_count;
     unsigned posts;
+    unsigned last_buffer;     /* the buffer the last post named (held by the service until the next is taken) */
 } desk_surface;
 
 /* The clock of LVGL, in milliseconds. */

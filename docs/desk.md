@@ -13,15 +13,51 @@ sources are in `ports/desk` and `apps/desk`.
   on each side and below it and 24 points above it (the bar). The service moves,
   raises, hides and shows the two as one in a single frame of its own, so a frame
   never lies apart from its window. The bar has the title and, at its right end,
-  the close button. A window that has no title shows its application id.
+  three buttons of 24 points: minimize, maximize and close. A window that has no title
+  shows its application id.
 * **No frame.** A window of the first revision (`<stafeto/display.h>`), a window
   too big to carry a frame below the panel (the whole screen, say) and a window
   whose frame the program could not make (the quota or the manager's eight
   windows ran out) are shown as they are.
-* **Panel.** A strip of 24 points at the top with a cell for each window, up to 160
-  points wide; the window with the focus has the colour of the focus. A click on
-  a cell gives its window the focus. The panel is hidden while the window with
+* **Panel.** A strip of 24 points at the top. At its left end a launcher of 64 points for
+  each program of the launch list (below); then a cell for each window, up to 160 points
+  wide, in the order the manager learned of the windows; at its right end the clock (72
+  points). The window with the focus has the colour of the focus, a minimized window is dimmed. A click on
+  a cell gives its window the focus (a minimized window is shown again first). The panel is hidden while the window with
   the focus has no frame and covers the screen or is of the first revision.
+* **Resizing.** The corner at the bottom right of a frame, the part of its right and
+  bottom edges within 16 points of the corner (the client covers the rest), is the grip. A
+  press on it and a move ask the window for a bigger or smaller size: the size it had at the
+  press plus the pointer's distance from the press, at least 64 by 32, at most what the
+  window's buffers hold (`STAFETO_WINDOW_RESIZABLE` makes them hold the screen) and what the
+  screen holds beside the window's place (the window keeps its place). The manager asks (CONFIGURE) at most once in 17 ms, the period of the
+  compositor's frame clock; the points that come between are kept, and the latest is asked when
+  the period is over. The window answers with the size it takes (it may take another) and posts a
+  buffer of it; the service tells the manager (RESIZED) when a frame has taken that buffer, and only then does the frame
+  change its size: it is drawn again whole on a display of the new size, so a frame lags its window
+  by a frame or two while the size changes. A window whose buffers hold no more than its size has a grip
+  that does nothing.
+* **Maximize and restore.** The maximize button makes a window fill the work area (the screen
+  below the panel, less the edges of its frame: 632 by 348 points at (4, 48)): the manager moves
+  the window to the corner of the work area while it still has a size that fits there, then asks
+  for the work area. The window takes the size it answers with (a client that rounds its size
+  keeps it rounded). The button again asks for the size the window had and, when the
+  window has taken another size than the work area's, moves it back to its place (in its place the big window
+  would reach off the screen). A maximized window is not moved by its title or resized by its grip.
+  A window whose buffers do not hold the work area is not maximized.
+* **Minimize.** The minimize button hides the window and its frame (`VISIBLE 0`), and the focus goes to the window that had it before; Super and Tab skip it, and its cell in the panel is dimmed and brings it back (shown, with the focus and the top place).
+* **Launch list.** The file `/etc/desk.conf` has a line for each program, `NAME PATH [ARG...]` with
+  white space between the fields, and `#` begins a comment. NAME is the application id the program gives its window (the
+  name the launcher shows and the manager knows the program's window by, for its SIGTERM) and PATH the file; up to 8 programs,
+  8 arguments each. A click on the launcher starts the program with `posix_spawn`, as a child of
+  the manager at SCHED_RR priority 30, which is the level 20 under the manager's top of 22 (the level of priority p is top - 32 + p,
+  and the process service gives such a child the ceiling 21), with the address space limit
+  below. A line that the manager cannot take (no path, too many arguments, a name or a path too long) is
+  left out and counted (`desk: bad lines in /etc/desk.conf: N`). The image of the desk (`boot-desk.img`) has the
+  file of five programs of the probe's client (`xtask::desk_scenario::CONF`); a program started from a shell has no file and no
+  launchers.
+* **Clock.** The panel shows the time of day, UTC, as HH:MM, from the clock of POSIX. With
+  `--fixed-clock` it shows 12:00 whatever the time is, which the screenshots of the probe need.
 * **Moving.** A press on the bar and a move drag the window; the frame follows.
   The window stays inside the screen with its frame, and below the panel.
 * **Focus.** A new window has the focus and the top place (a subscribed manager
@@ -34,7 +70,7 @@ sources are in `ports/desk` and `apps/desk`.
   and Escape end the manager. The service sends the manager the Super keys and the
   keys pressed with Super held, and nothing else, so Shift must be pressed after
   Super to count.
-* **Closing.** The close button (pressed and released on it) and Super and Q send
+* **Closing.** The close button (pressed and released on it; the other buttons act the same way) and Super and Q send
   the window a request (`CLOSE_REQUEST`); the program decides. A program that the
   manager started and whose window is still there after 5 s gets SIGTERM. A
   window of a program the manager did not start stays.

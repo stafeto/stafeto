@@ -49,6 +49,10 @@ extern "C" {
 /* The grip of the frame's bottom right corner: the points of the right and the
  * bottom edge of the frame within this many points of the corner. */
 #define DESK_GRIP 16
+/* A window whose buffers hold at most this many lines more than its height, or no more width,
+ * has buffers of its own size (the service rounds the lines up to a whole page): it cannot be
+ * resized. */
+#define DESK_CAP_SLACK 32
 /* The smallest size a window is asked for. */
 #define DESK_MIN_W 64
 #define DESK_MIN_H 32
@@ -106,6 +110,7 @@ typedef struct desk_win {
     int hidden;            /* minimized: Super and Tab skip it */
     int maximized;         /* asked to fill the work area (rx, ry, rw, rh is where it was) */
     int restoring;         /* asked for the size it had, to be moved back when it has it */
+    int back_pending;      /* has the size it had: to be moved back when its frame has the size too */
     int32_t rx, ry, rw, rh;
     int32_t cap_w, cap_h;  /* the most size its buffers hold, 0 when not known */
     int32_t asked_w, asked_h;     /* the size last asked for (0 when never) */
@@ -222,6 +227,9 @@ void desk_frame_button(desk_policy *p, uint32_t id, int down, int32_t x, int32_t
  * panel gives the focus back. */
 void desk_panel_button(desk_policy *p, int down, int32_t x, int32_t y);
 
+/* Whether the window's buffers hold more than its size: it can be asked for a bigger one. */
+int desk_resizable(const desk_win *w);
+
 /* The number of programs of the launch list (the launchers at the panel's left end). */
 void desk_set_launchers(desk_policy *p, unsigned count);
 
@@ -230,8 +238,14 @@ void desk_set_launchers(desk_policy *p, unsigned count);
 void desk_set_capacity(desk_policy *p, uint32_t id, int32_t cap_w, int32_t cap_h);
 
 /* The window took a buffer of another size (RESIZED): its frame follows, and a window that was
- * asked for the size it had before it was maximized is moved back to its place. */
+ * asked for the size it had before it was maximized is to be moved back (desk_frame_size). */
 void desk_resized(desk_policy *p, uint32_t id, int32_t w, int32_t h);
+
+/* The service's list says the frame of window id is fw by fh points: a window that has the size
+ * it had before it was maximized is moved back to its place once its frame has the size that
+ * goes with it (the pair moves as one, and a frame still as big as the maximized window would
+ * reach off the screen at the old place). */
+void desk_frame_size(desk_policy *p, uint32_t id, int32_t fw, int32_t fh);
 
 /* The maximize button (or a key): the window fills the work area, or goes back to where it was.
  * Nothing happens to a window that has no frame, is hidden, or whose buffers do not hold the

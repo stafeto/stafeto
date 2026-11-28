@@ -701,11 +701,22 @@ static void a_window_with_buffers_of_its_size_is_not_resized(void)
     desk_frame_button(&p, 1, 1, 207, 147);
     EXPECT(!p.drag.active);
     desk_frame_button(&p, 1, 0, 207, 147);
-    /* The buffers hold what the window has: nothing to grow into. */
+    /* The buffers hold what the window has: nothing to grow into. The service rounds the lines
+     * of a buffer up to a page, so a few lines more are the window's own too. */
     desk_set_capacity(&p, 1, 200, 120);
     desk_frame_button(&p, 1, 1, 207, 147);
     EXPECT(!p.drag.active);
     desk_frame_button(&p, 1, 0, 207, 147);
+    desk_set_capacity(&p, 1, 200, 120 + DESK_CAP_SLACK - 1);
+    EXPECT(!desk_resizable(desk_find(&p, 1)));
+    desk_frame_button(&p, 1, 1, 207, 147);
+    EXPECT(!p.drag.active);
+    desk_frame_button(&p, 1, 0, 207, 147);
+    desk_set_capacity(&p, 1, 201, 120);
+    EXPECT(desk_resizable(desk_find(&p, 1)));
+    desk_set_capacity(&p, 1, 200, 120 + DESK_CAP_SLACK);
+    EXPECT(desk_resizable(desk_find(&p, 1)));
+    desk_set_capacity(&p, 1, 200, 120);
     (void)drain(&p);
     /* A press at the same place with room: the corner is grabbed. */
     desk_set_capacity(&p, 1, 640, 400);
@@ -761,7 +772,8 @@ static void maximize_moves_to_the_corner_then_fills_the_work_area_and_restore_go
     EXPECT(!p.drag.active);
     desk_frame_button(&p, 1, 0, 635, 375);
     (void)drain(&p);
-    /* The button again: the size it had is asked, and it is moved back when it has it. */
+    /* The button again: the size it had is asked, and it is moved back when it has it and its
+     * frame has the size that goes with it. */
     desk_time(&p, 2000);
     desk_frame_button(&p, 1, 1, 600, 10);
     (void)drain(&p);
@@ -770,8 +782,18 @@ static void maximize_moves_to_the_corner_then_fills_the_work_area_and_restore_go
     EXPECT(desk_find(&p, 1)->restoring);
     desk_toggle_maximized(&p, 1);   /* while it is on its way: nothing */
     desk_resized(&p, 1, 200, 120);
-    ACTIONS(&p, "RESIZEF 1 200 120;MOVE 1 60 80;");
-    EXPECT(!desk_find(&p, 1)->maximized && !desk_find(&p, 1)->restoring);
+    ACTIONS(&p, "RESIZEF 1 200 120;");
+    EXPECT(desk_find(&p, 1)->maximized && !desk_find(&p, 1)->restoring);
+    /* The frame is still the maximized one: no move yet (it would reach off the screen). */
+    desk_frame_size(&p, 1, 640, 376);
+    ACTIONS(&p, "");
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "");
+    desk_frame_size(&p, 1, 208, 148);
+    ACTIONS(&p, "MOVE 1 60 80;");
+    EXPECT(!desk_find(&p, 1)->maximized && !desk_find(&p, 1)->back_pending);
+    desk_frame_size(&p, 1, 208, 148);
+    ACTIONS(&p, "");
 }
 
 static void a_restore_is_not_taken_for_the_maximized_size_coming_late(void)
@@ -789,7 +811,9 @@ static void a_restore_is_not_taken_for_the_maximized_size_coming_late(void)
     ACTIONS(&p, "RESIZEF 1 632 348;");
     EXPECT(desk_find(&p, 1)->restoring);
     desk_resized(&p, 1, 200, 120);
-    ACTIONS(&p, "RESIZEF 1 200 120;MOVE 1 60 80;");
+    ACTIONS(&p, "RESIZEF 1 200 120;");
+    desk_frame_size(&p, 1, 208, 148);
+    ACTIONS(&p, "MOVE 1 60 80;");
 }
 
 static void maximize_needs_buffers_for_the_work_area_and_a_frame(void)
