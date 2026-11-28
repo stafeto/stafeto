@@ -47,11 +47,11 @@ pub const PKGD_READY_MS: u32 = 30_000;
 
 /// How long the launcher of the layered root waits for the layer service to say READY, and how
 /// long init watches its start (spec 5, section 4): the time the index of the live layer takes to
-/// build. The formula of the plan (3 times the measured time from the READY of the data service to
-/// that of the layer service, within 30 s and `WAIT_MAX_MS`) gives the cap, 60 s, because the
-/// measurement on EC2 was 293 s for a volume of 8,192 names. Temporary: the values come from the
-/// formula again when the fast build of the index (issue 657) lands and the measurement is repeated.
-pub const LAYERD_READY_MS: u32 = 60_000;
+/// build. The value is max(30 s, 3 times the longest time from the READY of the data service to that
+/// of the layer service, at most `WAIT_MAX_MS`): the measurement of the design report
+/// `2026-11-28-layered-fs-c4-aws-2.md` (t4g.small, 8,192 names, three boots) gives 3,068 ms at most,
+/// so 3 times it is 9.2 s and the value is the floor of 30 s.
+pub const LAYERD_READY_MS: u32 = 30_000;
 
 /// The launcher of the games table with the network service too, under the
 /// larger of the two quotas of a command.
