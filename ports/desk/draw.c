@@ -53,6 +53,18 @@ static void set_text(lv_obj_t *label, const char *s)
     }
 }
 
+/* A button of the bar: its colour and its sign, centred. */
+static void button(lv_obj_t *parent, const lv_font_t *font, int32_t x, uint32_t colour,
+                   const char *sign)
+{
+    lv_obj_t *b = rect(parent, x, 0, DESK_BUTTON_W, DESK_BAR, colour);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, rgb(DESK_COLOR_TEXT), 0);
+    lv_label_set_text_static(l, sign);
+    lv_obj_center(l);
+}
+
 void desk_frame_view_init(desk_frame_view *v, lv_display_t *disp, const lv_font_t *font,
                           int32_t w, int32_t h)
 {
@@ -63,14 +75,15 @@ void desk_frame_view_init(desk_frame_view *v, lv_display_t *disp, const lv_font_
     rect(screen, DESK_BORDER, DESK_BAR, w - 2 * DESK_BORDER, h - DESK_BAR - DESK_BORDER,
          DESK_COLOR_CLIENT);
     int32_t font_h = lv_font_get_line_height(font);
-    v->title = text(screen, font, 8, (DESK_BAR - font_h) / 2, w - DESK_CLOSE_W - 12,
-                    DESK_COLOR_TEXT);
-    lv_obj_t *close = rect(screen, w - DESK_CLOSE_W, 0, DESK_CLOSE_W, DESK_BAR, DESK_COLOR_CLOSE);
-    lv_obj_t *x = lv_label_create(close);
-    lv_obj_set_style_text_font(x, font, 0);
-    lv_obj_set_style_text_color(x, rgb(DESK_COLOR_TEXT), 0);
-    lv_label_set_text_static(x, "x");
-    lv_obj_center(x);
+    v->title = text(screen, font, 8, (DESK_BAR - font_h) / 2,
+                    w - DESK_BUTTONS * DESK_BUTTON_W - 12, DESK_COLOR_TEXT);
+    button(screen, font, w - 3 * DESK_BUTTON_W, DESK_COLOR_BUTTON, "-");
+    button(screen, font, w - 2 * DESK_BUTTON_W, DESK_COLOR_BUTTON, "+");
+    button(screen, font, w - DESK_BUTTON_W, DESK_COLOR_CLOSE, "x");
+    /* The grip: the corner's part of the right and bottom edges. */
+    rect(screen, w - DESK_GRIP, h - DESK_BORDER, DESK_GRIP, DESK_BORDER, DESK_COLOR_GRIP);
+    rect(screen, w - DESK_BORDER, h - DESK_GRIP, DESK_BORDER, DESK_GRIP - DESK_BORDER,
+         DESK_COLOR_GRIP);
 }
 
 void desk_frame_view_set(desk_frame_view *v, lv_display_t *disp, const char *title, int focused)
@@ -83,7 +96,6 @@ void desk_frame_view_set(desk_frame_view *v, lv_display_t *disp, const char *tit
 void desk_panel_view_init(desk_panel_view *v, lv_display_t *disp, const lv_font_t *font,
                           int32_t w)
 {
-    (void)w;
     lv_obj_t *screen = lv_display_get_screen_active(disp);
     screen_style(screen, DESK_COLOR_PANEL);
     int32_t font_h = lv_font_get_line_height(font);
@@ -93,12 +105,31 @@ void desk_panel_view_init(desk_panel_view *v, lv_display_t *disp, const lv_font_
         v->label[i] = text(v->cell[i], font, 6, (DESK_PANEL_H - 2 - font_h) / 2, DESK_CELL_MAX - 14,
                            DESK_COLOR_TEXT);
     }
+    for (int i = 0; i < DESK_LAUNCH_MAX; i++) {
+        v->launch[i] = rect(screen, i * DESK_LAUNCH_W, 1, DESK_LAUNCH_W - 2, DESK_PANEL_H - 2,
+                            DESK_COLOR_LAUNCH);
+        lv_obj_set_hidden(v->launch[i], true);
+        v->launch_label[i] = text(v->launch[i], font, 6, (DESK_PANEL_H - 2 - font_h) / 2,
+                                  DESK_LAUNCH_W - 14, DESK_COLOR_TEXT);
+    }
+    v->clock = text(screen, font, w - DESK_CLOCK_W + 8, (DESK_PANEL_H - font_h) / 2,
+                    DESK_CLOCK_W - 12, DESK_COLOR_TEXT);
 }
 
-void desk_panel_view_set(desk_panel_view *v, const desk_policy *p)
+void desk_panel_view_set(desk_panel_view *v, const desk_policy *p, const char *const *launchers,
+                         const char *clock)
 {
+    for (int i = 0; i < DESK_LAUNCH_MAX; i++) {
+        if (i >= p->launch_count || !launchers[i]) {
+            lv_obj_set_hidden(v->launch[i], true);
+            continue;
+        }
+        lv_obj_set_hidden(v->launch[i], false);
+        set_text(v->launch_label[i], launchers[i]);
+    }
     unsigned n = desk_cells(p);
     int32_t cw = desk_cell_width(p);
+    int32_t first = desk_cells_x(p);
     for (unsigned i = 0; i < DESK_MAX_WINDOWS; i++) {
         const desk_win *w = i < n ? desk_cell(p, i) : NULL;
         if (!w) {
@@ -106,7 +137,7 @@ void desk_panel_view_set(desk_panel_view *v, const desk_policy *p)
             continue;
         }
         lv_obj_set_hidden(v->cell[i], false);
-        lv_obj_set_x(v->cell[i], (int32_t)i * cw);
+        lv_obj_set_x(v->cell[i], first + (int32_t)i * cw);
         lv_obj_set_width(v->cell[i], cw - 2);
         lv_obj_set_width(v->label[i], cw - 14);
         lv_obj_set_style_bg_color(
@@ -115,4 +146,5 @@ void desk_panel_view_set(desk_panel_view *v, const desk_policy *p)
                                     0);
         set_text(v->label[i], w->title[0] ? w->title : w->app_id[0] ? w->app_id : "?");
     }
+    set_text(v->clock, clock);
 }

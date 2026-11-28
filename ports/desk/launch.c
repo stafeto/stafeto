@@ -41,3 +41,66 @@ int desk_spawn_parse(desk_spawn *out, const char *text)
     out->argv[count - 1] = NULL;
     return 0;
 }
+
+unsigned desk_conf_parse(const char *text, desk_spawn *out, unsigned max, unsigned *bad)
+{
+    unsigned count = 0, refused = 0;
+    while (*text) {
+        const char *end = strchr(text, '\n');
+        size_t len = end ? (size_t)(end - text) : strlen(text);
+        const char *next = end ? end + 1 : text + len;
+        if (len >= sizeof out->text) {
+            refused++;
+            text = next;
+            continue;
+        }
+        desk_spawn scratch;
+        desk_spawn *to = count < max ? &out[count] : &scratch;
+        memset(to, 0, sizeof *to);
+        memcpy(to->text, text, len);
+        to->text[len] = 0;
+        char *hash = strchr(to->text, '#');
+        if (hash) {
+            *hash = 0;
+        }
+        char *fields[DESK_SPAWN_ARGS + 3];
+        int nfields = 0, too_many = 0;
+        for (char *p = to->text; *p;) {
+            while (*p == ' ' || *p == '\t' || *p == '\r') {
+                *p++ = 0;
+            }
+            if (!*p) {
+                break;
+            }
+            if (nfields == DESK_SPAWN_ARGS + 2) {
+                too_many = 1;
+                break;
+            }
+            fields[nfields++] = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r') {
+                p++;
+            }
+        }
+        text = next;
+        if (nfields == 0 && !too_many) {
+            continue;   /* blank or a comment */
+        }
+        if (too_many || nfields < 2 || strlen(fields[0]) > DESK_TEXT_MAX ||
+            strlen(fields[1]) >= sizeof to->path || count >= max) {
+            refused++;
+            continue;
+        }
+        strcpy(to->app_id, fields[0]);
+        strcpy(to->path, fields[1]);
+        to->argv[0] = to->path;
+        for (int i = 2; i < nfields; i++) {
+            to->argv[i - 1] = fields[i];
+        }
+        to->argv[nfields - 1] = NULL;
+        count++;
+    }
+    if (bad) {
+        *bad = refused;
+    }
+    return count;
+}

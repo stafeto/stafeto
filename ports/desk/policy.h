@@ -37,10 +37,29 @@ extern "C" {
 #define DESK_BORDER 4
 #define DESK_BAR 24
 #define DESK_CLOSE_W 24
+/* The buttons of the bar from its right end: close, maximize, minimize. */
+#define DESK_BUTTON_W 24
+#define DESK_BUTTONS 3
 #define DESK_CELL_MAX 160
+/* The launchers at the left end of the panel, one for each program of the
+ * launch list, and the clock at its right end. */
+#define DESK_LAUNCH_W 64
+#define DESK_LAUNCH_MAX 8
+#define DESK_CLOCK_W 72
+/* The grip of the frame's bottom right corner: the points of the right and the
+ * bottom edge of the frame within this many points of the corner. */
+#define DESK_GRIP 16
+/* The smallest size a window is asked for. */
+#define DESK_MIN_W 64
+#define DESK_MIN_H 32
+/* The window manager asks a window for another size at most once in this
+ * many milliseconds (the period of the compositor's frame clock, 60 Hz). */
+#define DESK_CONFIGURE_MS 17
 /* How long a window may take to close after it was asked to before its
  * process gets SIGTERM. */
 #define DESK_CLOSE_MS 5000
+/* The state bit of a CONFIGURE for a maximized window (STAFETO_WINDOW_STATE_MAXIMIZED). */
+#define DESK_STATE_MAXIMIZED 1
 
 /* Linux's key codes the policy reads. */
 #define DESK_KEY_ESC 1
@@ -62,12 +81,16 @@ enum desk_action_kind {
     DESK_ACT_DRAW_PANEL,   /* draw the panel again */
     DESK_ACT_PANEL_SHOWN,  /* show the panel (a is 1) or hide it (a is 0) */
     DESK_ACT_QUIT,         /* the manager ends */
+    DESK_ACT_CONFIGURE,    /* ask window id for a by b points, the states in c */
+    DESK_ACT_RESIZE_FRAME, /* the window id has the size a by b: its frame follows */
+    DESK_ACT_VISIBLE,      /* show (a is 1) or hide (a is 0) window id and its frame */
+    DESK_ACT_LAUNCH,       /* start the program a of the launch list */
 };
 
 typedef struct desk_action {
     int kind;
     uint32_t id;
-    int32_t a, b;
+    int32_t a, b, c;
 } desk_action;
 
 /* The most actions an event queues (a window made queues five), and the room of
@@ -80,7 +103,17 @@ typedef struct desk_win {
     int32_t x, y, w, h;    /* the client's window, in points of the screen */
     int legacy;            /* a window of the first revision */
     int framed;            /* a frame was asked for and has not failed */
-    int hidden;            /* hidden by the manager: Super and Tab skip it */
+    int hidden;            /* minimized: Super and Tab skip it */
+    int maximized;         /* asked to fill the work area (rx, ry, rw, rh is where it was) */
+    int restoring;         /* asked for the size it had, to be moved back when it has it */
+    int32_t rx, ry, rw, rh;
+    int32_t cap_w, cap_h;  /* the most size its buffers hold, 0 when not known */
+    int32_t asked_w, asked_h;     /* the size last asked for (0 when never) */
+    int32_t want_w, want_h;       /* the size to ask for when the period allows */
+    int want_states;
+    int asked_states;
+    int want_pending;
+    uint32_t asked_ms;            /* when it was last asked for a size */
     uint32_t stamp;        /* when it last had the focus (higher is later) */
     int close_asked;
     int termed;
@@ -98,9 +131,12 @@ typedef struct desk_policy {
     unsigned super_keys;              /* the Super keys held, one bit each (left, right) */
     unsigned shift_keys;              /* the Shift keys held */
     int panel_shown;
+    int launch_count;                 /* the programs of the launch list */
     struct {
         int active;
+        int resize;                   /* the drag changes the size (it moves the window otherwise) */
         uint32_t id;
+        int32_t base_w, base_h;       /* the size the window had at the press */
         int32_t grab_x, grab_y;       /* the point of the bar the press was at */
         int32_t base_x, base_y;       /* the window's place the service listed last: the points
                                          of the pointer in the frame are from there */
@@ -114,7 +150,14 @@ typedef struct desk_policy {
 } desk_policy;
 
 /* The parts of a frame a point can be in. */
-enum { DESK_ZONE_NONE = 0, DESK_ZONE_TITLE, DESK_ZONE_CLOSE };
+enum {
+    DESK_ZONE_NONE = 0,
+    DESK_ZONE_TITLE,
+    DESK_ZONE_CLOSE,
+    DESK_ZONE_MAXIMIZE,
+    DESK_ZONE_MINIMIZE,
+    DESK_ZONE_GRIP,
+};
 
 void desk_init(desk_policy *p, int32_t screen_w, int32_t screen_h);
 
@@ -131,8 +174,12 @@ int desk_frameable(const desk_policy *p, int legacy, int32_t w, int32_t h);
 void desk_frame_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t *fx, int32_t *fy,
                      int32_t *fw, int32_t *fh);
 
-/* The part of a frame of width fw a point (x, y) of the frame is in. */
-int desk_zone(int32_t fw, int32_t x, int32_t y);
+/* The part of a frame of fw by fh points a point (x, y) of the frame is in. */
+int desk_zone(int32_t fw, int32_t fh, int32_t x, int32_t y);
+
+/* The work area: the place and size of a maximized window (the screen below the
+ * panel, less the frame's edges). */
+void desk_work_area(const desk_policy *p, int32_t *x, int32_t *y, int32_t *w, int32_t *h);
 
 /* A window of a client was made: id, its place and size, and whether it is of
  * the first revision. It is moved if its frame would not fit where it is, it
@@ -170,8 +217,35 @@ void desk_key(desk_policy *p, uint16_t code, int32_t value);
 void desk_frame_move(desk_policy *p, uint32_t id, int32_t x, int32_t y);
 void desk_frame_button(desk_policy *p, uint32_t id, int down, int32_t x, int32_t y);
 
-/* The button on the panel, with the point of the panel. */
+/* The button on the panel, with the point of the panel: a launcher starts its program, a
+ * cell gives its window the focus (a minimized window is shown again first), the rest of the
+ * panel gives the focus back. */
 void desk_panel_button(desk_policy *p, int down, int32_t x, int32_t y);
+
+/* The number of programs of the launch list (the launchers at the panel's left end). */
+void desk_set_launchers(desk_policy *p, unsigned count);
+
+/* What a window's buffers hold: the most size it can be asked for (0 by 0 when they are not
+ * attached yet). A window can be resized and maximized only when they hold more than its size. */
+void desk_set_capacity(desk_policy *p, uint32_t id, int32_t cap_w, int32_t cap_h);
+
+/* The window took a buffer of another size (RESIZED): its frame follows, and a window that was
+ * asked for the size it had before it was maximized is moved back to its place. */
+void desk_resized(desk_policy *p, uint32_t id, int32_t w, int32_t h);
+
+/* The maximize button (or a key): the window fills the work area, or goes back to where it was.
+ * Nothing happens to a window that has no frame, is hidden, or whose buffers do not hold the
+ * work area. */
+void desk_toggle_maximized(desk_policy *p, uint32_t id);
+
+/* Minimizes window id (it is hidden with its frame and the focus goes to the window that had it
+ * last), and shows it again (it gets the focus). */
+void desk_minimize(desk_policy *p, uint32_t id);
+void desk_unminimize(desk_policy *p, uint32_t id);
+
+/* The x of the first cell of the panel (after the launchers) and the width the cells share. */
+int32_t desk_cells_x(const desk_policy *p);
+int32_t desk_cells_width(const desk_policy *p);
 
 /* The time has come to look at the windows that were asked to close. */
 void desk_tick(desk_policy *p);

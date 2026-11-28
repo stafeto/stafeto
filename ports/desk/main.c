@@ -5,7 +5,7 @@
  * puts a frame of its own around the windows of the programs and a panel at
  * the top of the screen (<stafeto/manager.h>, LVGL for the drawing).
  *
- *   desk [--trace] [--spawn APPID,PATH[,ARG...]]...
+ *   desk [--trace] [--fixed-clock] [--spawn APPID,PATH[,ARG...]]...
  *
  * The manager subscribes, lists the windows (those already open get a frame
  * as the new ones do), and then decides on what comes: the events of its ring
@@ -22,10 +22,20 @@
  * its window, which names the process for SIGTERM, PATH the file, and the
  * rest the arguments. The next program starts when the one before has a window.
  *
+ * The launch list is the file /etc/desk.conf (a line `NAME PATH [ARG...]` for each program,
+ * launch.h): the panel has a launcher for each, and a click on it starts the program with
+ * posix_spawn at the child's level (CHILD_PRIORITY below). A frame has a corner to resize the
+ * window by (CONFIGURE at most once in a period, the frame follows RESIZED), a button to
+ * maximize it and to go back, and one to minimize it (the panel's cell brings it back). The
+ * panel's right end has the clock; --fixed-clock shows 12:00 whatever the time is, which the
+ * probe's screenshots need.
+ *
  * With --trace the manager prints a line for each change of what the service
  * lists: the windows from the lowest, each with its place, size and flags
- * (s shown, f focus), the probe reads them. */
+ * (s shown, f focus), and a line for each change of the panel (its launchers, its cells
+ * and the clock), the probe reads them. */
 #include <errno.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <sys/resource.h>
@@ -65,10 +75,17 @@ extern unsigned long desk_own_pages(void);
  * the limit is set in the manager for the spawn and put back). */
 #define SPAWN_LIMIT_BYTES (6ull << 20)
 #define MS 1000000ull
+#define CONF_PATH "/etc/desk.conf"
+#define CONF_MAX 2048
+/* The POSIX priority of the programs the manager starts (SCHED_RR): the manager's top level is
+ * 22, and the level of priority p is top - 32 + p, so 30 is level 20 (the plan of M1, R21). */
+#define CHILD_PRIORITY 30
+#define FIXED_CLOCK "12:00"
 
 static desk_policy policy;
 static desk_surface surfaces[STAFETO_WINDOWS_MAX];
 static int trace_on;
+static int fixed_clock;
 static int running = 1;
 static lv_font_t *font;
 static int32_t screen_w, screen_h;
@@ -85,6 +102,12 @@ static struct child children[SPAWN_MAX];
 static desk_spawn specs[SPAWN_MAX];
 static unsigned spec_count, spawned;
 static long spawned_at_ms;
+
+/* The launch list: a launcher in the panel for each. */
+static desk_spawn launch_list[DESK_LAUNCH_MAX];
+static const char *launch_names[DESK_LAUNCH_MAX];
+static unsigned launch_count;
+static char clock_text[16];
 
 static long now_ms(void)
 {
@@ -151,16 +174,36 @@ static void set_frame_view(desk_surface *f)
     }
 }
 
+/* Reads what the window's buffers hold (they are not attached the moment the window is made) and
+ * tells the policy. */
+static void refresh_cap(uint32_t id)
+{
+    struct stafeto_manager_info info;
+    if (stafeto_manager_info(id, &info) == 0) {
+        desk_set_capacity(&policy, id, (int32_t)info.cap_w, (int32_t)info.cap_h);
+    }
+}
+
 static void make_frame(uint32_t client)
 {
+    refresh_cap(client);
     const desk_win *w = desk_find(&policy, client);
     if (!w || frame_of(client)) {
         return;
     }
     int32_t fx, fy, fw, fh;
     desk_frame_rect(w->x, w->y, w->w, w->h, &fx, &fy, &fw, &fh);
+    /* A window that can be asked for more gets a frame that can grow with it: buffers of the
+     * whole screen (when the memory has room for them; else the size it has). */
+    int grows = w->cap_w > w->w || w->cap_h > w->h;
     desk_surface s;
-    if (desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh) != 0) {
+    int made = grows ? desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh,
+                                         STAFETO_WINDOW_RESIZABLE)
+                     : -1;
+    if (made != 0) {
+        made = desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh, 0);
+    }
+    if (made != 0) {
         say("no frame for a window: errno %d", errno);
         desk_frame_failed(&policy, client);
         return;
@@ -193,6 +236,32 @@ static void drop_frame(uint32_t client)
     }
 }
 
+/* The window `client` has the size w by h (RESIZED): its frame takes the size that goes with it.
+ * The frame is drawn again whole on a display of the new size. A frame whose buffers do not hold
+ * the size is made again. */
+static void resize_frame(uint32_t client, int32_t w, int32_t h)
+{
+    desk_surface *f = frame_of(client);
+    if (!f) {
+        return;
+    }
+    int32_t fx, fy, fw, fh;
+    desk_frame_rect(0, 0, w, h, &fx, &fy, &fw, &fh);
+    if (fw == f->frame.w && fh == f->frame.h) {
+        return;
+    }
+    if (desk_surface_resize(f, fw, fh) != 0) {
+        say("the frame is made again for %dx%d: errno %d", w, h, errno);
+        drop_frame(client);
+        make_frame(client);
+        return;
+    }
+    desk_frame_view_init(&f->frame, f->display, font, fw, fh);
+    set_frame_view(f);
+    desk_surface_refresh(f);
+    f->dirty = 0;
+}
+
 static void draw_dirty(void)
 {
     for (int i = 0; i < STAFETO_WINDOWS_MAX; i++) {
@@ -204,7 +273,7 @@ static void draw_dirty(void)
         if (s->kind == DESK_SURFACE_FRAME) {
             set_frame_view(s);
         } else {
-            desk_panel_view_set(&s->panel, &policy);
+            desk_panel_view_set(&s->panel, &policy, launch_names, clock_text);
         }
         desk_surface_refresh(s);
     }
@@ -236,38 +305,103 @@ static void reap(void)
     }
 }
 
+/* Starts the program of `sp` with the limit of address space and the scheduling of a child
+ * (SCHED_RR at CHILD_PRIORITY). Returns 0, or the errno. */
+static int start_program(const desk_spawn *sp)
+{
+    for (unsigned i = 0; i < SPAWN_MAX; i++) {
+        if (children[i].pid != 0) {
+            continue;
+        }
+        pid_t pid = 0;
+        struct rlimit before, limited;
+        int have = getrlimit(RLIMIT_AS, &before) == 0;
+        if (have) {
+            limited = before;
+            if (limited.rlim_cur > SPAWN_LIMIT_BYTES) {
+                limited.rlim_cur = SPAWN_LIMIT_BYTES;
+            }
+            setrlimit(RLIMIT_AS, &limited);
+        }
+        posix_spawnattr_t attr;
+        struct sched_param param = {.sched_priority = CHILD_PRIORITY};
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
+        posix_spawnattr_setschedpolicy(&attr, SCHED_RR);
+        posix_spawnattr_setschedparam(&attr, &param);
+        int err = posix_spawn(&pid, sp->path, NULL, &attr, (char *const *)sp->argv, environ);
+        posix_spawnattr_destroy(&attr);
+        if (have) {
+            setrlimit(RLIMIT_AS, &before);
+        }
+        if (err != 0) {
+            return err;
+        }
+        children[i].pid = pid;
+        children[i].window = DESK_NO_WINDOW;
+        snprintf(children[i].app_id, sizeof children[i].app_id, "%s", sp->app_id);
+        say("started %s", sp->app_id);
+        return 0;
+    }
+    return EAGAIN;
+}
+
 static void spawn_next(void)
 {
     desk_spawn *sp = &specs[spawned];
-    for (unsigned i = 0; i < SPAWN_MAX; i++) {
-        if (children[i].pid == 0) {
-            pid_t pid = 0;
-            struct rlimit before, limited;
-            int have = getrlimit(RLIMIT_AS, &before) == 0;
-            if (have) {
-                limited = before;
-                if (limited.rlim_cur > SPAWN_LIMIT_BYTES) {
-                    limited.rlim_cur = SPAWN_LIMIT_BYTES;
-                }
-                setrlimit(RLIMIT_AS, &limited);
-            }
-            int err = posix_spawn(&pid, sp->path, NULL, NULL, sp->argv, environ);
-            if (have) {
-                setrlimit(RLIMIT_AS, &before);
-            }
-            if (err != 0) {
-                say("cannot start %s: errno %d", sp->path, err);
-            } else {
-                children[i].pid = pid;
-                children[i].window = DESK_NO_WINDOW;
-                snprintf(children[i].app_id, sizeof children[i].app_id, "%s", sp->app_id);
-                say("started %s", sp->app_id);
-            }
-            break;
-        }
+    int err = start_program(sp);
+    if (err != 0) {
+        say("cannot start %s: errno %d", sp->path, err);
     }
     spawned++;
     spawned_at_ms = now_ms();
+}
+
+/* A click on the launcher `index`: the program of the launch list starts. */
+static void launch(unsigned index)
+{
+    if (index >= launch_count) {
+        return;
+    }
+    int err = start_program(&launch_list[index]);
+    if (err != 0) {
+        say("cannot start %s: errno %d", launch_list[index].path, err);
+    }
+}
+
+/* Reads /etc/desk.conf into the launch list (none when there is no file). */
+static void load_launch_list(void)
+{
+    FILE *f = fopen(CONF_PATH, "r");
+    if (!f) {
+        return;
+    }
+    static char text[CONF_MAX];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    unsigned bad = 0;
+    launch_count = desk_conf_parse(text, launch_list, DESK_LAUNCH_MAX, &bad);
+    for (unsigned i = 0; i < launch_count; i++) {
+        launch_names[i] = launch_list[i].app_id;
+    }
+    desk_set_launchers(&policy, launch_count);
+    if (bad) {
+        say("bad lines in %s: %u", CONF_PATH, bad);
+    }
+}
+
+/* The clock's text: HH:MM of UTC, or the fixed one. */
+static void update_clock(void)
+{
+    if (fixed_clock) {
+        snprintf(clock_text, sizeof clock_text, "%s", FIXED_CLOCK);
+        return;
+    }
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    long day = (long)(t.tv_sec % 86400);
+    snprintf(clock_text, sizeof clock_text, "%02ld:%02ld", day / 3600, day / 60 % 60);
 }
 
 /* ---- the windows ---- */
@@ -296,11 +430,16 @@ static void adopt(const struct stafeto_manager_window *l)
         say("no room for another window");
         return;
     }
+    desk_set_capacity(&policy, l->id, (int32_t)info.cap_w, (int32_t)info.cap_h);
     if (info.title[0]) {
         learn_text(l->id, STAFETO_MANAGER_TITLE, info.title);
     }
     if (info.app_id[0]) {
         learn_text(l->id, STAFETO_MANAGER_APP_ID, info.app_id);
+    }
+    if (!(l->flags & STAFETO_MANAGER_SHOWN)) {
+        /* Minimized by a manager that ended: it stays so. */
+        desk_minimize(&policy, l->id);
     }
 }
 
@@ -358,6 +497,9 @@ static void ring_event(const struct stafeto_window_event *e)
     case STAFETO_MANAGER_EVENT_CLOSE:
         desk_gone(&policy, (uint32_t)e->value);
         break;
+    case STAFETO_MANAGER_EVENT_RESIZED:
+        desk_resized(&policy, (uint32_t)e->value, e->x, e->y);
+        break;
     case STAFETO_WINDOW_EVENT_KEY:
         desk_key(&policy, e->code, e->value);
         break;
@@ -386,6 +528,12 @@ static void surface_events(desk_surface *s)
         }
         for (int i = 0; i < n; i++) {
             if (e[i].kind == STAFETO_WINDOW_EVENT_MOVE) {
+                if (s->kind == DESK_SURFACE_FRAME && policy.drag.resize) {
+                    /* Each point of a resize is the policy's: it asks for a size at most once
+                     * in a period and keeps the latest for the period's end. */
+                    desk_frame_move(&policy, s->client, e[i].x, e[i].y);
+                    continue;
+                }
                 pending = 1;
                 mx = e[i].x;
                 my = e[i].y;
@@ -395,6 +543,10 @@ static void surface_events(desk_surface *s)
                 }
                 pending = 0;
                 if (s->kind == DESK_SURFACE_FRAME) {
+                    if (e[i].value != 0) {
+                        /* The window's buffers may have been attached since it was made. */
+                        refresh_cap(s->client);
+                    }
                     desk_frame_button(&policy, s->client, e[i].value != 0, e[i].x, e[i].y);
                 } else {
                     desk_panel_button(&policy, e[i].value != 0, e[i].x, e[i].y);
@@ -468,6 +620,25 @@ static unsigned run_actions(void)
                 s->dirty = 1;
             }
             break;
+        case DESK_ACT_CONFIGURE: {
+            const desk_win *w = desk_find(&policy, a.id);
+            if (stafeto_manager_configure(a.id, (uint32_t)a.a, (uint32_t)a.b, (uint32_t)a.c) == 0) {
+                say("configure %s %dx%d states %d period %u", w ? title_of(w) : "?", a.a, a.b, a.c,
+                    (unsigned)(policy.now_ms / DESK_CONFIGURE_MS));
+            } else {
+                say("cannot configure: errno %d", errno);
+            }
+            break;
+        }
+        case DESK_ACT_RESIZE_FRAME:
+            resize_frame(a.id, a.a, a.b);
+            break;
+        case DESK_ACT_VISIBLE:
+            stafeto_manager_visible(a.id, a.a);
+            break;
+        case DESK_ACT_LAUNCH:
+            launch((unsigned)a.a);
+            break;
         case DESK_ACT_PANEL_SHOWN:
             s = panel();
             if (s) {
@@ -486,8 +657,39 @@ static unsigned run_actions(void)
 
 /* ---- the trace ---- */
 
+/* The panel as the manager has it: the clock, the launchers, and the cells in the order the windows
+ * were made (each title, `:f` for the window with the focus, `:h` for a minimized one). The
+ * probe's reference program draws the panel from this line. */
+static void trace_panel(void)
+{
+    static char last[1024];
+    char line[1024];
+    size_t at = 0;
+    int wrote = snprintf(line, sizeof line, "clock=%s launch=", clock_text);
+    at = wrote > 0 ? (size_t)wrote : 0;
+    for (unsigned i = 0; i < launch_count && at < sizeof line; i++) {
+        wrote = snprintf(line + at, sizeof line - at, "%s%s", i ? "," : "", launch_names[i]);
+        at += wrote > 0 ? (size_t)wrote : 0;
+    }
+    if (at < sizeof line) {
+        wrote = snprintf(line + at, sizeof line - at, " cells=");
+        at += wrote > 0 ? (size_t)wrote : 0;
+    }
+    for (unsigned i = 0; i < desk_cells(&policy) && at < sizeof line; i++) {
+        const desk_win *w = desk_cell(&policy, i);
+        wrote = snprintf(line + at, sizeof line - at, "%s%s%s%s", i ? "," : "", title_of(w),
+                         w->id == policy.focus ? ":f" : "", w->hidden ? ":h" : "");
+        at += wrote > 0 ? (size_t)wrote : 0;
+    }
+    if (strcmp(line, last) != 0) {
+        snprintf(last, sizeof last, "%s", line);
+        say("panel %s", line);
+    }
+}
+
 static void trace(const struct stafeto_manager_window *list, int n)
 {
+    trace_panel();
     static char last[2048];
     char line[2048];
     size_t at = 0;
@@ -553,13 +755,15 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--trace") == 0) {
             trace_on = 1;
+        } else if (strcmp(argv[i], "--fixed-clock") == 0) {
+            fixed_clock = 1;
         } else if (strcmp(argv[i], "--spawn") == 0 && i + 1 < argc) {
             if (parse_spawn(argv[++i]) != 0) {
                 say("bad --spawn %s", argv[i]);
                 return 2;
             }
         } else {
-            fprintf(stderr, "usage: desk [--trace] [--spawn APPID,PATH[,ARG...]]...\n");
+            fprintf(stderr, "usage: desk [--trace] [--fixed-clock] [--spawn APPID,PATH[,ARG...]]...\n");
             return 2;
         }
     }
@@ -584,6 +788,8 @@ int main(int argc, char **argv)
         font->fallback = &lv_font_montserrat_16;
     }
     desk_init(&policy, screen_w, screen_h);
+    load_launch_list();
+    update_clock();
     for (unsigned i = 0; i < SPAWN_MAX; i++) {
         children[i].window = DESK_NO_WINDOW;
     }
@@ -600,7 +806,7 @@ int main(int argc, char **argv)
     spawned = start_spawn;
 
     desk_surface *pn = &surfaces[0];
-    if (desk_surface_open(pn, DESK_SURFACE_PANEL, 0, 0, screen_w, DESK_PANEL_H) != 0) {
+    if (desk_surface_open(pn, DESK_SURFACE_PANEL, 0, 0, screen_w, DESK_PANEL_H, 0) != 0) {
         say("no panel: errno %d", errno);
         return 1;
     }
@@ -611,7 +817,7 @@ int main(int argc, char **argv)
         return 1;
     }
     desk_panel_view_init(&pn->panel, pn->display, font, screen_w);
-    desk_panel_view_set(&pn->panel, &policy);
+    desk_panel_view_set(&pn->panel, &policy, launch_names, clock_text);
     desk_surface_refresh(pn);
     say("ready %ux%u", (unsigned)screen_w, (unsigned)screen_h);
     say("memory heap-bytes %lu own-pages %lu", desk_heap_bytes(), desk_own_pages());
@@ -679,6 +885,15 @@ int main(int argc, char **argv)
             }
         }
         desk_tick(&policy);
+        {
+            char before[sizeof clock_text];
+            memcpy(before, clock_text, sizeof before);
+            update_clock();
+            desk_surface *pnl = panel();
+            if (pnl && strcmp(before, clock_text) != 0) {
+                pnl->dirty = 1;
+            }
+        }
         work += run_actions();
         draw_dirty();
         if (trace_on) {

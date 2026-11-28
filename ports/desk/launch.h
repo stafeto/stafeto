@@ -28,6 +28,14 @@ typedef struct desk_spawn {
  * text that does not fit its place (nothing is cut). */
 int desk_spawn_parse(desk_spawn *out, const char *text);
 
+/* The launch list: the text of /etc/desk.conf, a line for each program, `NAME PATH [ARG...]`
+ * with white space between the fields. NAME is the application id the program gives its window
+ * (and the name its launcher shows), PATH the file. A blank line and a line that begins with `#`
+ * (or has `#` after its fields) hold no program. Fills up to `max` entries of `out`; a line that
+ * has no path, too many arguments, or an id, a path or a text that does not fit, and a line past
+ * `max`, is left out and counted in *bad (null is allowed). Returns the number of entries. */
+unsigned desk_conf_parse(const char *text, desk_spawn *out, unsigned max, unsigned *bad);
+
 #ifdef __cplusplus
 }
 #endif
