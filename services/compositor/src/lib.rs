@@ -3271,6 +3271,8 @@ impl Scene {
         let mut plan = Passes::EMPTY;
         plan.windows = true;
         plan.elements = n as u32;
+        plan.order = order;
+        plan.order_n = n as u8;
         let base = order[..n].iter().rposition(|&k| {
             self.windows[usize::from(k)]
                 .is_some_and(|w| w.format == Format::Xrgb && covers_rect(w.rect, damage))
@@ -3443,6 +3445,11 @@ pub struct Passes {
     pub cost: [GroupCost; MAX_ELEMENTS + 2],
     /// The elements of the scene: each is a term of every step (`ELEMENT_TERM`).
     pub elements: u32,
+    /// For the groups of windows: the shown windows by depth, lowest first, as
+    /// they were when the groups were made. A band reads this order and does not
+    /// sort the windows again.
+    order: [u8; MAX_WINDOWS],
+    order_n: u8,
     /// The elements of each group, a bit each (the places of the windows).
     members: [u16; MAX_ELEMENTS + 2],
     /// The groups that are one element drawn in two steps for each band (the
@@ -3465,6 +3472,8 @@ impl Passes {
         groups: 0,
         cost: [GroupCost::EMPTY; MAX_ELEMENTS + 2],
         elements: 0,
+        order: [0; MAX_WINDOWS],
+        order_n: 0,
         members: [0; MAX_ELEMENTS + 2],
         two_step: [false; MAX_ELEMENTS + 2],
     };
@@ -4493,11 +4502,13 @@ fn compose_windows(
         raster.black(fb, band);
         return;
     }
-    let (order, n) = scene.order();
+    let (order, n) = (&passes.order, usize::from(passes.order_n));
     // The planned rectangle of a window of this group that touches the band, cut
     // to the band: what the group's price was charged for.
     let part = |k: u8| {
-        if passes.group_of(usize::from(k)) != Some(pass) {
+        if passes.group_of(usize::from(k)) != Some(pass)
+            || !scene.window(usize::from(k)).is_some_and(Scene::shown)
+        {
             return None;
         }
         let r = passes.placed[usize::from(k)];

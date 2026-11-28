@@ -444,6 +444,11 @@ struct Job {
     at: Band,
     /// The groups of the layers of the place, made once when it began.
     passes: Option<compositor::Passes>,
+    /// Whether `passes` are those of the rectangle the bands are in. The
+    /// groups of the next rectangle are made by a step of their own (the step
+    /// after the last band of the rectangle before it), so that the making of
+    /// the groups of many windows is not added to the last band of a rectangle.
+    planned: bool,
 }
 
 /// The pool: the buffer of the window of the first revision, the driver's
@@ -1644,6 +1649,7 @@ impl Compositor {
             count,
             index: 0,
             passes,
+            planned: true,
             at: Band {
                 row,
                 col: 0,
@@ -1679,6 +1685,14 @@ impl Compositor {
             px::cost::frame_done();
             rt::service::step_detail(STEP_COMMIT);
             self.commit(damage);
+            return;
+        }
+        if !job.planned {
+            // The step of the groups of the rectangle the last band went on to.
+            let began = now_ns();
+            job.passes = compositor::plan(&self.scene, job.rects[job.index]);
+            job.planned = true;
+            self.band_next(began, true);
             return;
         }
         // SAFETY: the buffer is this service's mapping of the screen's
@@ -1731,7 +1745,8 @@ impl Compositor {
         {
             job.index += 1;
             let next = job.rects[job.index];
-            job.passes = compositor::plan(&self.scene, next);
+            job.passes = None;
+            job.planned = false;
             job.at = Band {
                 row: next.y,
                 col: 0,
@@ -1739,6 +1754,13 @@ impl Compositor {
             };
         }
         let more = job.at.row < job.rects[job.index].y + job.rects[job.index].h;
+        self.band_next(began, more);
+    }
+
+    /// The end of a band step that began at `began` (ns): the pacer counts it,
+    /// and the next step is notified, or the arming of the timer when the cap
+    /// of the period is reached.
+    fn band_next(&mut self, began: u64, more: bool) {
         let now = now_ns();
         match self.pacer.band_done(now, now.saturating_sub(began), more) {
             frame::Band::Go => {
