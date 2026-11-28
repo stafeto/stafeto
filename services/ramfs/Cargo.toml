@@ -24,6 +24,9 @@ break-layered-guard = []
 # Deliberate break (`cargo xtask layer-posix boot breaks`): the write guard is on from the start of
 # a layered service and not at GUARD, so a machine with no data volume cannot write.
 break-ramfs-guard-early = []
+# Deliberate break (`cargo xtask layer-posix boot breaks`): the links and `..` of a walk end in a
+# redirect for any layered root, GUARD or not, so a machine with no data volume cannot follow a link.
+break-ramfs-bounce-early = []
 # Read-only retained-session observation for the owner-death regression.
 auth-probe = []
 # A bounded receive pause for genuine queued-request signal cancellation.

@@ -632,6 +632,17 @@ impl State {
         self.layered
     }
 
+    /// The links and the `..` of a POSIX walk end in a redirect to the layer service: after GUARD
+    /// as well (a machine with no data volume never gets it, and follows its links itself). The
+    /// break `break-ramfs-bounce-early` has it on for any layered root.
+    pub fn bouncing(&self) -> bool {
+        if cfg!(feature = "break-ramfs-bounce-early") {
+            self.layered
+        } else {
+            self.guarded()
+        }
+    }
+
     /// The write guard is on: the root is layered and the layer service said GUARD (or the break
     /// `break-ramfs-guard-early` has it on from the start).
     pub fn guarded(&self) -> bool {

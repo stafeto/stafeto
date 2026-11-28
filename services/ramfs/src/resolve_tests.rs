@@ -2932,6 +2932,32 @@ fn a_layered_root_sends_a_link_and_a_parent_back_to_the_merged_view() {
     assert_eq!(bounced(&mut r, b"/lib/libc", true), None);
 }
 
+/// A layered root that has not been guarded (a machine with no data volume never is) follows its
+/// links and its `..` itself: no walk ends in a redirect, so a program of that machine runs
+/// through links such as `/bin/ash`. The break `break-ramfs-bounce-early` bounces them all the
+/// same, which the diskless boot of `layer-posix boot breaks` catches in the probe `bare`.
+#[test]
+fn a_layered_root_that_is_not_guarded_resolves_its_links_and_parents_in_the_ram_service() {
+    let mut r = Ram::new(proto_fs::Timestamp::legacy_ns(0));
+    let usr = create(&mut r, ROOT, b"usr", DIR, 0o755);
+    let lib = create(&mut r, usr, b"lib", DIR, 0o755);
+    create(&mut r, lib, b"libc", REG, 0o644);
+    let l = create(&mut r, ROOT, b"lib", SYMLINK, 0o777);
+    r.storage.write(l, ROOT_ACCOUNT, 0, b"usr/lib").unwrap();
+    r.storage.state.set_layered(true);
+    assert!(!r.storage.state.guarded());
+    // Not guarded: the link and the `..` are followed here, to the node of the file.
+    assert_eq!(bounced(&mut r, b"/lib/libc", true), None);
+    assert_eq!(bounced(&mut r, b"/usr/lib/../lib/libc", true), None);
+    assert!(walk(&mut r, b"/lib/libc", ADMIN).is_ok());
+    // Guarded: the same walk ends in a redirect.
+    r.storage.state.set_guarded();
+    assert_eq!(
+        bounced(&mut r, b"/lib/libc", true),
+        Some((b"/usr/lib/libc".to_vec(), 1))
+    );
+}
+
 /// A walk of a POSIX session of a layered image that starts at a directory below the root (a path
 /// against a descriptor) bounces where it reaches the root: by an absolute link, and by a `..` from
 /// a directory just below it; a walk that stays below it is expanded as it was.

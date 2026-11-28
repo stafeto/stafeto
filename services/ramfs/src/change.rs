@@ -201,7 +201,7 @@ impl ChangeJob {
                 )?;
                 // A session of a POSIX process cannot change a name of a layered root outside the
                 // pass-through names: the layer service decides them.
-                if ram.storage.state.guarded() && !matches!(fds.binding, Binding::Boot) {
+                if ram.storage.state.bouncing() && !matches!(fds.binding, Binding::Boot) {
                     first.guard_layered(matches!(
                         req.op,
                         ChangeOp::Chmod | ChangeOp::Chown | ChangeOp::Times
@@ -299,7 +299,7 @@ impl ChangeJob {
             *slot = Some(Resolve::scratch(&mut ram.storage, req.bytes)?);
         } else {
             let relative = req.bytes.first() != Some(&b'/');
-            let guarded = ram.storage.state.guarded() && !matches!(fds.binding, Binding::Boot);
+            let guarded = ram.storage.state.bouncing() && !matches!(fds.binding, Binding::Boot);
             let made = anchor(ram, fds, req.base, relative).and_then(|token| {
                 let mut second = Resolve::with_intent(
                     &mut ram.storage,

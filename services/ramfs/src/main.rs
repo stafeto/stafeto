@@ -6216,7 +6216,7 @@ impl Fs {
                 };
             // The open of a POSIX session for writing, or for a creation, of a name outside the
             // pass-through names of a layered root is refused (READ_ONLY_FILESYSTEM).
-            if self.ram.storage.state.guarded() && !matches!(fds.binding, Binding::Boot) {
+            if self.ram.storage.state.bouncing() && !matches!(fds.binding, Binding::Boot) {
                 resolver.guard_layered(false);
             }
             let id = next << 8 | i as u64;
@@ -6282,7 +6282,7 @@ impl Fs {
             match Resolve::new(&mut self.ram.storage, path, base, identity, follow != 0) {
                 Ok(mut second) => {
                     // The second path of a POSIX session in a layered image bounces as the first.
-                    if self.ram.storage.state.guarded() && !matches!(fds.binding, Binding::Boot) {
+                    if self.ram.storage.state.bouncing() && !matches!(fds.binding, Binding::Boot) {
                         second.bounce_layered();
                     }
                     j.path_mut().second = Some(second);

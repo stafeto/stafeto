@@ -575,12 +575,12 @@ impl Resolve {
     fn reaches_root(&self, storage: &Storage<'_>) -> bool {
         (self.bounce || self.guard)
             && !self.inert
-            && storage.state.guarded()
+            && storage.state.bouncing()
             && !cfg!(feature = "break-layered-guard")
     }
 
     fn bounces(&self, storage: &Storage<'_>) -> bool {
-        (self.bounce || self.guard) && self.base == ROOT && !self.inert && storage.state.guarded()
+        (self.bounce || self.guard) && self.base == ROOT && !self.inert && storage.state.bouncing()
     }
 
     /// The names the walk has entered, as a path: every one is a plain name of the original path
