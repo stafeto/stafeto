@@ -345,7 +345,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("vi-dialog", 30),
     ("posix-window", 25),
     ("desk-probe --api", 30),
-    ("desk-probe", 75),
+    ("desk-probe", 60),
     ("desk-probe many", 60),
     ("desk-probe many steps", 90),
     ("desk-probe sixteen", 60),
