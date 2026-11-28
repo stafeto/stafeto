@@ -698,9 +698,11 @@ fn host_late(
         ));
     }
     let near = near_frames(lines, phase);
-    if wlate > near {
+    // Each frame shown near the end of its period (the late ones among them) explains one
+    // event of the window, a late post or a missed one.
+    if wlate + wmissed > near {
         return no(format!(
-            "the window late {wlate} with {near} frames shown within {POST_US} us of the end of their period: the lateness is the window's own"
+            "the window late {wlate} missed {wmissed} with {near} frames shown within {POST_US} us of the end of their period: the lateness is the window's own"
         ));
     }
     if wmissed > b {
@@ -1697,6 +1699,11 @@ mod tests {
         for (phase, told, window) in cases {
             let mut lines = with_late(phase, &[told], 1, 0);
             replace_line(&mut lines, &format!("frame-load: window {phase} "), window);
+            replace_line(
+                &mut lines,
+                &format!("frame-load: hist {phase} "),
+                &format!("frame-load: hist {phase} 0 212 26 2 0{} 1", " 0".repeat(15)),
+            );
             let at = lines
                 .iter()
                 .position(|l| l.starts_with(&format!("frame-load: phase {phase} ")))
@@ -1813,17 +1820,43 @@ mod tests {
                 "frame-load: window cpu id 1 interval 1 posts 240 taken {taken} replaced 0 late {late} missed {missed} late-max-us 2165"
             )
         };
-        let refused = |phase: &str, told: &str, w: String, why: &str| {
+        let refused = |phase: &str, told: &str, w: String, near: usize, why: &str| {
             let mut lines = with_late(phase, &[told], 1, 0);
+            replace_line(
+                &mut lines,
+                &format!("frame-load: hist {phase} "),
+                &format!(
+                    "frame-load: hist {phase} 0 212 26 2 0{}{}",
+                    " 0".repeat(15),
+                    " 1".repeat(near)
+                ),
+            );
             replace_line(&mut lines, &format!("frame-load: window {phase} "), &w);
             let e = verdict(&lines, true).unwrap_err();
             assert!(e.contains(why), "{e}: wanted {why}");
         };
+        // The window late once and missed once by one long frame.
+        refused(
+            "cpu",
+            long,
+            window(1, 1, 240),
+            0,
+            "the lateness is the window's own",
+        );
+        // The same with one frame shown near the end of its period (1 + 1 > 1).
+        refused(
+            "cpu",
+            long,
+            window(1, 1, 240),
+            1,
+            "the lateness is the window's own",
+        );
         // The window late with a frame the window cannot explain.
         refused(
             "cpu",
             long,
             window(1, 0, 240),
+            0,
             "the lateness is the window's own",
         );
         // The window missed with taken one less than frames.
@@ -1831,6 +1864,7 @@ mod tests {
             "cpu",
             long,
             window(0, 1, 239),
+            0,
             "took 239 buffers for 240 frames",
         );
         // The window missed once with a frame that shows in time for the post.
@@ -1838,6 +1872,7 @@ mod tests {
             "cpu",
             LATE_DEVICE,
             window(0, 1, 240),
+            1,
             "came back in time for the post",
         );
         // Two device frames in the phases with no load.
@@ -1905,7 +1940,7 @@ mod tests {
             line.contains("late 2 (the device's, 23.02 and 28.21 ms: emulator main loop, excused)"),
             "{line}"
         );
-        assert!(run(&[D23, D34], 1, 1, 1).is_ok());
+        assert!(run(&[D23, D34], 1, 1, 2).is_ok());
         // One of the two lines is missing.
         let e = run(&[D23], 2, 0, 2).unwrap_err();
         assert!(e.contains("2 late frames and 1 told"), "{e}");
