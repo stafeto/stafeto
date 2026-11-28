@@ -76,75 +76,135 @@ sources are in `ports/desk` and `apps/desk`.
   window of a program the manager did not start stays.
 * **A restart.** The record `desk` of `table::desk` has `Restart::Always`. A manager that
   starts finds the windows that are open (the service lists them and tells a
-  CREATE for each) and frames them as new ones. The old manager's frames and panel
+  CREATE for each) and frames them as new ones, in the order of the list (the cells of the
+  panel follow that order, the stack of the windows stays, and the window on top has the
+  focus). The old manager's frames and panel
   go with its session and the windows of the clients stay where they were. A manager
   that restarts waits (EBUSY) until the service has seen the old session go. A
   restarted manager knows none of the programs the first one started, so it can send
   SIGTERM to no window (Super and Q on a client that ignores the request never ends it;
-  the window stays until the client ends). The process of a window is found by the
+  the window stays until the client ends). It does not know what the first manager had maximized (a maximized
+  window is a window of its size to it, and the size it had before is lost) or minimized (the list says a window is shown only after its first
+  post, so a window not yet shown cannot be told from a minimized one: it is framed and
+  shown). The process of a window is found by the
   application id the program sets, so a program that sets the id of a program the
   manager started, before that program has opened its window, takes over its entry and
-  gets its SIGTERM (the harm stops at the manager's own children). Part B settles it
-  properly: INFO carries the window's process, or a manager call revokes the window on
-  the service's side.
+  gets its SIGTERM (the harm stops at the manager's own children). INFO carrying the
+  window's process, or a manager call that revokes the window on the service's side, would
+  settle it properly; neither is part of M1.
 
 ## Files
 
 * `ports/desk/policy.c`, `policy.h`: what to do for each event, with no call to the
   service. An event goes in, a queue of actions comes out (`FOCUS`, `MOVE`,
-  `CLOSE`, `TERM`, `FRAME`, `UNFRAME`, redraws, panel shown or hidden, `QUIT`).
+  `CLOSE`, `TERM`, `FRAME`, `UNFRAME`, `CONFIGURE`, `RESIZE_FRAME`, `VISIBLE`, `LAUNCH`,
+  redraws, panel shown or hidden, `QUIT`).
   The geometry of frames and panel is here too, so the drawing and the hit tests
   agree. `policy_test.c` is its host test (`tools/test_desk_port.py` builds and
   runs it and plants faults in copies of the source to show the tests catch them).
 * `ports/desk/draw.c`, `draw.h`: the LVGL objects of a frame and of the panel. Flat
   rectangles and clipped text, no radius, shadow or opacity. It knows nothing of
-  windows, so a reference program on the host can draw the same pixels.
+  windows, so a reference program on the host can draw the same pixels
+  (`tools/desk-ref`, below).
+* `ports/desk/launch.c`, `launch.h`: the parsing of a `--spawn` argument and of
+  `/etc/desk.conf`, with no call to the system (`launch_test.c`).
 * `ports/desk/desk_io.c`, `desk_io.h`: a surface is a window of the manager with an
   LVGL display over its two buffers. LVGL draws into the buffer that is free and
   posts the rectangles it redrew; the wait for the next buffer is
   `stafeto_window_wait_free`, which leaves the other bits of the channel to
-  `stafeto_windows_wait`.
+  `stafeto_windows_wait`. A surface changes size with `stafeto_window_resize` and a new
+  display over the same buffers, which starts in the buffer that was not posted last (the
+  service holds that one until it has taken the next).
 * `ports/desk/main.c`: the loop. It waits across all windows and the manager's
   ring, reads the service's list at each turn (windows made or gone, places and the
   focus come from it, so a lost event costs nothing), feeds the policy, carries out
   its actions, and draws the surfaces that changed. The moves of the pointer in
-  one batch are one: the policy moves a window by the pointer's distance from where the
-  press was, so only the last counts.
+  one batch are one when a window is dragged by its title: the policy moves a window by the
+  pointer's distance from where the press was, so only the last counts. The moves of a
+  resize are the policy's each, for the period of the frame clock is what limits them.
+* `tools/desk-ref`: the reference program of the probe, on the host (`tools/build-lvgl.py
+  --host` builds it with the host's LVGL and FreeType). It draws the frames and the panel
+  with `draw.c`, the patterns of the clients with `tests/desk-client/pattern.c`, lays the
+  windows of the manager's trace on a black screen of 640 by 400 points in the order of the
+  list, and prints the CRC-32 of the red, green and blue bytes of the screen.
 * `apps/desk`: the Rust crate that links the C program (`build.rs`) with LVGL,
   FreeType and relibc, and starts the layer.
 
 ## Arguments
 
-`desk [--trace] [--spawn APPID,PATH[,ARG...]]...` The image's record gives
-`--trace`, which prints a line `desk: state ...` for each change of the service's
+`desk [--trace] [--fixed-clock] [--spawn APPID,PATH[,ARG...]]...` The record of the desk
+image gives `--trace`, which prints a line `desk: state ...` for each change of the service's
 list (the windows from the lowest, each `name@x,y/WxH/flags`, flags `s` shown and
-`f` focus; a frame is `frame(name)`), and three `--spawn` of `desk-client`
-(`tests/desk-client`), the third of which ignores a request to close. A program of
+`f` focus; a frame is `frame(name)`) and a line `desk: panel clock=TEXT launch=A,B cells=T1:f,T2,T3:h`
+for each change of the panel (the cells in the order the windows were learned of, `:f` the
+focus, `:h` a minimized window), `--fixed-clock`, and three `--spawn` of `desk-client`
+(`tests/desk-client`), the third of which ignores a request to close and the first of which
+has buffers for the whole screen and answers a size with the size rounded down to 8. A program of
 the list starts when the one before it has a window, and only when the manager
-finds no client window at its start. The list is what the probe needs;
-`/etc/desk.conf` will take its place, and it has to close two gaps of the spawn-once rule: a
+finds no client window at its start; it is what the probe needs, and `/etc/desk.conf` and the
+launchers do the rest. The `--spawn` rule has two gaps that the probe does not meet: a
 restart while a started program has no window yet starts it again, and a manager that
 crashes in a loop before any window exists starts every program of the list at each
 restart. Each program starts with an address space limit of 6 MiB (the quota of the manager is 8.6 MiB) (the manager sets
-RLIMIT_AS for the spawn and puts it back; the client prints the limit it got, which
+RLIMIT_AS for the spawn and puts it back; the client prints the limit it got and its scheduling, which
 the probe checks). The program's quota is the manager's, 2 200 pages, since a child of
-POSIX gets its parent's: the process service's pool is sized for it.
+POSIX gets its parent's: the process service's pool is sized for it and eight children.
+
+Every CONFIGURE the manager sends is a line `desk: configure NAME WxH states S period P`,
+P being the time in milliseconds divided by 17: the probe checks that no window has two in a
+period.
+
+## The probe
+
+`cargo xtask desk-probe` plays what a person does at the desk with the pointer and the keys of QEMU,
+and after each step waits for the list the step must make and then compares the screen. The
+probe holds a model of the desk (`xtask/src/desk_scenario.rs`): the windows from the lowest, where
+each is, which are shown, which has the focus, the order of the panel's cells and the order the windows had the focus
+in. From the model it writes the list the manager must print, the panel line and, with
+`tools/desk-ref`, the CRC-32 the screen must have; a `screendump` of QEMU is asked for until its CRC is that one (the frames and the panel
+reach the screen a few periods of the compositor after the list says so) or a minute is up.
+The steps: the three clients framed; a click on a title; a drag of a title; Super and Tab and Super, Shift
+and Tab; a click on a cell of the panel; a resize by the grip (a burst of eight points: the
+window is asked for 240 by 145 and answers 240 by 144, and the frame must take the size the
+window took); the maximize button (632 by 348 asked, 632 by 344 taken) and the same button
+again; the minimize button and the panel's cell that brings the window back; the five launchers (the
+last, `dock`, is 640 points wide and has no frame: sixteen windows, the panel, seven
+frames, seven windows with a frame and the dock); the close button; a click on a cell and
+Super and Q (the client that ignores the request gets SIGTERM after 5 s); and Super and Escape
+(the record starts the manager again, which frames the windows that are open and starts no
+client). The same scenario runs under `-icount` on QEMU's own emulation with the
+steps of the compositor judged by the gates (a step 18 369 ticks, a band or a portion 16 328),
+the sixteen windows among them. Besides the lists and the screens the run checks that each
+program the manager started came up under its address space limit and at SCHED_RR priority 30,
+that a window was asked for a size at most once in a period, and the pages of its own the manager held.
+
+`cargo xtask desk` runs the manager by hand in a window of QEMU (`table-desk-manual`: the
+manager with no arguments, so the real clock and no clients of the probe), with the keyboard and
+the tablet; the launchers start the programs of `/etc/desk.conf`.
 
 ## Memory
 
 The panel is 45 pages of the manager's own memory with what it holds at the start,
 and each frame 262 pages for a client of 400 by 300 points (a frame of 408 by 328
-points, two buffers of 131 pages): the `desk: memory` lines of the probe show 45,
-307, 569, 831 and 1 093 pages with the panel and one to four frames. Frames are
-made the size they have, so their buffers are as big as the window and its edges.
-The record's quota is 2 200 pages, which holds the panel and seven frames (1 879)
-with the layer, LVGL and FreeType; a frame the quota does not hold is left out and
-the window stays without one (measured: `ENOMEM` for the fourth frame under a quota of 1 000 pages). A
+points, two buffers of 131 pages), or less for a smaller client. A frame of a window whose
+buffers hold more than its size (the window opened with `STAFETO_WINDOW_RESIZABLE`; the
+service rounds the lines of a buffer up to a page, so a few lines over are the window's own
+size too: the limit is 32 lines) has buffers for the whole screen, 500 pages, so that it can grow with its window. In the
+probe the first client and the first program of the launch list are such windows: the most pages of
+its own the manager held in the run was 821, with the panel and seven frames. The record's quota is 2 200 pages: it holds the panel and seven frames of
+400 by 300 points (1 879) with the layer, LVGL and FreeType, or the panel, one
+frame of the whole screen and six of 400 by 300 (about 2 100); a frame the quota does not hold is left out and
+the window stays without one (measured: `ENOMEM` for the fourth frame under a quota of 1 000 pages). A frame that cannot take the size of its window
+(its buffers are too small, because the window attached its buffers after the frame was made)
+is made again, at the cost of a moment without it; the manager waits up to 200 ms for the buffers to be
+attached before it makes a frame. A
 child of the manager gets the manager's quota, so the process service's pool is
-sized for it and four children.
+sized for it and eight children.
 
 ## Not yet
 
-Changing the size of a window by its frame, maximizing and minimizing, a list of
-programs to start from the panel and the clock are part B of the plan of M1.
-A window that changes its own size leaves its frame as it was.
+A resize by a corner other than the bottom right (the other edges need a move and a size that
+agree), the requests of a client to be moved or resized (the numbers are kept in the protocol), a
+window that changes its own size (its frame follows RESIZED, whoever asked), the state of a maximized or
+minimized window across a restart of the manager, keys for maximizing and minimizing, and
+a menu for more programs than the launchers hold.

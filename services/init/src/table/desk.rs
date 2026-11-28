@@ -132,6 +132,10 @@ pub const SIXTEEN_ARGS: &[u8] = b"desk\0--trace\0\
 --spawn\0e,/bin/dc,e,4,26,400,300,E0,x\0\
 --spawn\0f,/bin/dc,f,4,26,400,300,F0,x\0";
 
+/// The arguments of the manager of the run by hand: only its name (no clients of the probe, no
+/// trace, the real clock); the programs come from the launchers of the panel.
+pub const MANUAL_ARGS: &[u8] = b"desk\0";
+
 const _: () = assert!(ARGS.len() <= 240 && MANY_ARGS.len() <= 240 && SIXTEEN_ARGS.len() <= 240);
 
 /// The table of the run with six clients of 400 by 300 (xtask desk-probe many).
@@ -170,6 +174,28 @@ pub const SIXTEEN_TABLE: &[Record] = &[
     COMPOSITOR,
     Record {
         args: SIXTEEN_ARGS,
+        ..DESK
+    },
+    entropy::RNG,
+    entropy::ENTROPY,
+];
+
+/// The table of the desk to try by hand (xtask desk): the same services, the manager with no
+/// arguments, and the pool of the process service for the programs of the launch list.
+pub const MANUAL_TABLE: &[Record] = &[
+    RAM_FIFO_CLOCKED,
+    Record {
+        quota: POSIX_ABI_TABLE[1].quota + CHILDREN * QUOTA + 384 * PAGE,
+        ..POSIX_ABI_TABLE[1]
+    },
+    POSIX_ABI_TABLE[2],
+    PIPE,
+    comp::DISPLAY,
+    input::INPUT,
+    focus::DESK_POINTER,
+    COMPOSITOR,
+    Record {
+        args: MANUAL_ARGS,
         ..DESK
     },
     entropy::RNG,
@@ -286,6 +312,20 @@ mod tests {
                 "{}",
                 record.name
             );
+        }
+    }
+
+    /// The table to try by hand has the records of the desk's table, the manager with no
+    /// arguments (no clients of the probe, no trace, the real clock).
+    #[test]
+    fn the_table_to_try_by_hand_starts_the_manager_with_no_arguments() {
+        assert_eq!(MANUAL_TABLE.len(), TABLE.len());
+        for (manual, probe) in MANUAL_TABLE.iter().zip(TABLE) {
+            assert_eq!(manual.name, probe.name);
+            if manual.name == "desk" {
+                assert_eq!(manual.args, b"desk\0");
+                assert_eq!(manual.restart, Restart::Always);
+            }
         }
     }
 }

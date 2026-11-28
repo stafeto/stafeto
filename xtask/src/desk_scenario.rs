@@ -57,6 +57,8 @@ pub struct Client {
     pub g: Geometry,
     pub colour: &'static str,
     pub framed: bool,
+    /// Whether the client's window has buffers for the whole screen (the argument `resizable`).
+    pub resizable: bool,
 }
 
 const fn client(
@@ -64,37 +66,40 @@ const fn client(
     (x, y, w, h): (u32, u32, u32, u32),
     colour: &'static str,
     framed: bool,
+    resizable: bool,
 ) -> Client {
     Client {
         name,
         g: Geometry { x, y, w, h },
         colour,
         framed,
+        resizable,
     }
 }
 
 /// The three clients the record's arguments start (table/desk.rs): alpha has buffers for the
 /// whole screen and takes the size asked rounded down to a multiple of 8, gamma ignores a
 /// request to close.
-pub const ALPHA: Client = client("alpha", (60, 80, 200, 120), "C04040", true);
-pub const BETA: Client = client("beta", (420, 60, 200, 110), "40A040", true);
-pub const GAMMA: Client = client("gamma", (100, 230, 180, 100), "4040C0", true);
+pub const ALPHA: Client = client("alpha", (60, 80, 200, 120), "C04040", true, true);
+pub const BETA: Client = client("beta", (420, 60, 200, 110), "40A040", true, false);
+pub const GAMMA: Client = client("gamma", (100, 230, 180, 100), "4040C0", true, false);
 
 /// The programs of the launch list (`CONF`, the file `/etc/desk.conf` of the image), in the
-/// order of its lines: four with a frame, and a dock along the bottom of the screen that is too
+/// order of its lines: four with a frame (the first, `delta`, with buffers for the whole screen,
+/// so that a person can resize it by hand), and a dock along the bottom of the screen that is too
 /// wide for one.
 pub const LAUNCHED: [Client; 5] = [
-    client("delta", (200, 60, 160, 100), "40A0A0", true),
-    client("epsilon", (250, 150, 160, 110), "A040A0", true),
-    client("zeta", (330, 200, 170, 100), "A0A040", true),
-    client("eta", (30, 290, 170, 70), "808080", true),
-    client("dock", (0, 330, 640, 60), "303060", false),
+    client("delta", (200, 60, 160, 100), "40A0A0", true, true),
+    client("epsilon", (250, 150, 160, 110), "A040A0", true, false),
+    client("zeta", (330, 200, 170, 100), "A0A040", true, false),
+    client("eta", (30, 290, 170, 70), "808080", true, false),
+    client("dock", (0, 330, 640, 60), "303060", false, false),
 ];
 
 /// The launch list of the image.
 pub const CONF: &[u8] = b"# The launch list of the desk image: NAME PATH ARGUMENTS.\n\
 # NAME is the application id the program gives its window.\n\
-delta /bin/desk-client delta 200 60 160 100 40A0A0\n\
+delta /bin/desk-client delta 200 60 160 100 40A0A0 resizable\n\
 epsilon /bin/desk-client epsilon 250 150 160 110 A040A0\n\
 zeta /bin/desk-client zeta 330 200 170 100 A0A040\n\
 eta /bin/desk-client eta 30 290 170 70 808080\n\
@@ -299,8 +304,9 @@ impl Desk {
     }
 }
 
-/// How long a step may take (the run under -icount is slow).
-pub const WITHIN: Duration = Duration::from_secs(240);
+/// How long a step may take on the emulation of QEMU, and under -icount (which is slow).
+pub const WITHIN: Duration = Duration::from_secs(60);
+pub const WITHIN_ICOUNT: Duration = Duration::from_secs(240);
 /// The pause between the parts of a click: the move, the button down, the button up.
 const PAUSE: Duration = Duration::from_millis(300);
 /// How long the screen may take to show what a step made.
@@ -382,6 +388,8 @@ pub struct Driver<'a> {
     pub monitor: &'a mut Monitor,
     pub qmp: &'a mut Qmp,
     pub screen: Option<(&'a Scratch, &'a Reference)>,
+    /// How long a step may take.
+    pub within: Duration,
 }
 
 /// The last line of the run that starts with `prefix`, after it.
@@ -394,7 +402,7 @@ fn last_line<'a>(run: &'a Run, prefix: &str) -> Option<&'a str> {
 /// (a stage on the way) is passed.
 fn step(run: &mut Run, d: &mut Driver, what: &str, desk: &Desk) -> Result<(), String> {
     let want = format!("desk: state {}", desk.state());
-    let line = run.expect_line(what, |l| l == want || crate::desk::said_failure(l), WITHIN)?;
+    let line = run.expect_line(what, |l| l == want || crate::desk::said_failure(l), d.within)?;
     if line != want {
         return Err(format!("while waiting for {what}: the run said {line:?}"));
     }
@@ -472,7 +480,8 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     let mut desk = Desk::new();
     // The manager is ready, starts the clients one after the other, and frames each; gamma, the
     // last, has the focus.
-    run.expect_line(READY, |l| l == READY, WITHIN)?;
+    let within = d.within;
+    run.expect_line(READY, |l| l == READY, within)?;
     for c in [ALPHA, BETA, GAMMA] {
         desk.add(c);
     }
@@ -567,7 +576,7 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     // The close button of beta (at 416, 36, 208 by 138 points): beta is asked, closes, and the
     // focus goes to the window that had it before.
     click(d.qmp, 610, 50)?;
-    run.expect_seen(BETA_CLOSED, WITHIN)?;
+    run.expect_seen(BETA_CLOSED, within)?;
     desk.focus("beta");
     desk.remove("beta");
     step(run, d, "the close button of beta", &desk)?;
@@ -579,8 +588,8 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     desk.focus("gamma");
     step(run, d, "the click on the cell of gamma again", &desk)?;
     d.monitor.sendkey("meta_l-q", Some(100))?;
-    run.expect_seen(GAMMA_IGNORED, WITHIN)?;
-    let line = run.expect_line(SIGTERM, |l| l.starts_with(SIGTERM), WITHIN)?;
+    run.expect_seen(GAMMA_IGNORED, within)?;
+    let line = run.expect_line(SIGTERM, |l| l.starts_with(SIGTERM), within)?;
     let waited = sigterm_wait(&line)?;
     if !(5000..8000).contains(&waited) {
         return Err(format!(
@@ -593,9 +602,9 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     // Super and Escape end the manager; the record starts it again, and the windows that are
     // open are framed as new ones, with no client started.
     d.monitor.sendkey("meta_l-esc", Some(100))?;
-    run.expect_line(QUIT, |l| l == QUIT, WITHIN)?;
-    run.expect_line(RESTARTED, |l| l.starts_with(RESTARTED), WITHIN)?;
-    run.expect_line(READY, |l| l == READY, WITHIN)?;
+    run.expect_line(QUIT, |l| l == QUIT, within)?;
+    run.expect_line(RESTARTED, |l| l.starts_with(RESTARTED), within)?;
+    run.expect_line(READY, |l| l == READY, within)?;
     desk.restart();
     step(
         run,
@@ -624,8 +633,15 @@ mod tests {
             assert_eq!(
                 *line,
                 format!(
-                    "{} /bin/desk-client {} {} {} {} {} {}",
-                    c.name, c.name, g.x, g.y, g.w, g.h, c.colour
+                    "{} /bin/desk-client {} {} {} {} {} {}{}",
+                    c.name,
+                    c.name,
+                    g.x,
+                    g.y,
+                    g.w,
+                    g.h,
+                    c.colour,
+                    if c.resizable { " resizable" } else { "" }
                 )
             );
         }

@@ -2509,6 +2509,7 @@ commands:
             evidence, the CRC of each band of 16 rows, the events taken by kind with none lost and
             the largest use of LVGL's pool; then, on QEMU's own emulation, the same under -icount with
             the longest steps of the compositor, the display driver and the tablet's driver
+  desk [--machine hvf] run the window manager `desk` by hand: QEMU with the window of the screen (cocoa on a Mac), the keyboard and the tablet, and the console on the terminal; the panel's launchers start the programs of /etc/desk.conf (five windows of the probe's client), a window moves by its title, resizes by the corner of its frame (only `delta`, whose window holds the whole screen's buffers), maximizes, minimizes and closes by the buttons of its frame, Super and Tab switch windows, Super and Q ask the window to close, Super and Escape end the manager (it starts again)
   lvgl [--machine hvf] run the LVGL demo by hand: QEMU with the window of the screen (cocoa on a Mac)
             and the console on the terminal; at the prompt of ash type `lvgl-demo`, click its widgets
   frame-image build the images for the measurements of the frame time (boot-frame.img and
@@ -3057,6 +3058,7 @@ fn main() {
             Some(_) => Err("lvgl-probe [--hvf]".to_owned()),
         },
         Some("lvgl") => lvgl::window(&args[1..]),
+        Some("desk") => desk::window(&args[1..]),
         Some("frame-image") => frame_image::images(),
         Some("frame-loads") => frame_image::loads(&args[1..]),
         Some("frame-probe") => frame_probe::probe(&args[1..]),

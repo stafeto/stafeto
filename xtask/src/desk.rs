@@ -152,6 +152,9 @@ const MANY_STEPS_PROGRAMS: [ImageProgram; 13] =
     desk_programs(&["table-desk-many"], &["steps"], "dc");
 const SIXTEEN_PROGRAMS: [ImageProgram; 13] = desk_programs(&["table-desk-sixteen"], &[], "dc");
 
+/// The image to try by hand: the manager with no arguments (`table-desk-manual`).
+const MANUAL_PROGRAMS: [ImageProgram; 13] = desk_programs(&["table-desk-manual"], &[], "desk-client");
+
 /// The lines of the probe, each a check that passed and each said once.
 const LINES: [&str; 12] = [
     "posix-manager: a call before the subscription is EBADF, a second subscription EBUSY, an id that names no window EINVAL",
@@ -452,6 +455,11 @@ fn run_desk(
             monitor: &mut monitor,
             qmp: &mut qmp,
             screen: screens.map(|r| (&scratch, r)),
+            within: if more.is_empty() {
+                desk_scenario::WITHIN
+            } else {
+                desk_scenario::WITHIN_ICOUNT
+            },
         };
         desk_scenario::scenario(&mut run, &mut driver)
     })();
@@ -677,6 +685,57 @@ fn many_steps(machine: &qemu::Machine) -> Result<(), String> {
         text.join(", ")
     );
     Ok(())
+}
+
+/// `cargo xtask desk [--machine hvf]`: QEMU with the window of the screen (cocoa on a Mac), the
+/// keyboard and the tablet of the window, and the console on the terminal, to try the manager by
+/// hand. The panel's launchers start the five programs of `/etc/desk.conf` (windows of the probe's
+/// client, 160 by 100 points and the like; the first, `delta`, has buffers for the whole screen
+/// and can be resized by the corner of its frame), a window moves by its
+/// title, maximizes, minimizes and closes by the buttons of its frame, Super and Tab switch the
+/// windows, Super and Q ask the window with the focus to close, and Super and Escape end the
+/// manager, which starts again. Ctrl-A X in the terminal quits QEMU.
+pub fn window(args: &[String]) -> Result<(), String> {
+    let machine = crate::lvgl::player_machine(args)?;
+    if machine.is_hvf() {
+        crate::hvf_host().map_err(|why| {
+            format!(
+                "--machine hvf needs macOS on Apple Silicon with the Hypervisor framework: {why}"
+            )
+        })?;
+    }
+    crate::relibc()?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image("boot-desk-manual.img", &MANUAL_PROGRAMS, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    if cfg!(target_os = "macos") {
+        cmd.args(["-display", "cocoa"]);
+    }
+    cmd.args([
+        "-chardev",
+        "stdio,id=console,mux=on,signal=off",
+        "-serial",
+        "chardev:console",
+        "-mon",
+        "chardev=console,mode=readline",
+    ]);
+    cmd.args(qemu::GPU);
+    cmd.args(qemu::KEYBOARD);
+    cmd.args(qemu::DESK_TABLET);
+    println!(
+        "desk on {}: the panel at the top has a launcher for each program of /etc/desk.conf; click one to open a window; drag a title to move a window, the corner of the frame of `delta` to resize it (the others hold their own size), the buttons to minimize, maximize or close it; Super and Tab switch windows, Super and Q ask the window to close, Super and Escape end the manager (it starts again); Ctrl-A X quits QEMU",
+        machine.name
+    );
+    let status = cmd
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .status()
+        .map_err(|e| format!("{cmd:?}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("QEMU exited with {status}"))
+    }
 }
 
 /// `cargo xtask desk-probe [--api | many [steps] | sixteen]`.
