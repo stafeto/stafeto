@@ -423,7 +423,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         match checked {
             Ok(()) => Ok(crate::freeze::Order {
                 composition: self.composition,
-                note,
+                kind: crate::commit::Kind::Freeze(note),
             }),
             Err(code) => {
                 self.work.unlock(FREEZE_LOCK);

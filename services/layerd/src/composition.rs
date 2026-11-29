@@ -220,6 +220,68 @@ impl Composition {
         Some(c)
     }
 
+    /// The composition with the frozen layer `number` sealed: its root, chain id and bytes. `None`
+    /// when no layer has the number.
+    pub fn sealed(
+        &self,
+        number: u8,
+        root: [u8; 32],
+        chain: [u8; 32],
+        bytes: u64,
+    ) -> Option<Composition> {
+        let mut c = *self;
+        let l = c.layers[..c.count]
+            .iter_mut()
+            .find(|l| l.number == number)?;
+        l.sealed = true;
+        l.root = Some(root);
+        l.chain = Some(chain);
+        l.bytes = bytes;
+        Some(c)
+    }
+
+    /// The composition with the layer `number` marked damaged or healthy.
+    pub fn with_damaged(&self, number: u8, damaged: bool) -> Option<Composition> {
+        let mut c = *self;
+        c.layers[..c.count]
+            .iter_mut()
+            .find(|l| l.number == number)?
+            .damaged = damaged;
+        Some(c)
+    }
+
+    /// The composition after the start found that the manifest of the layer `from` does not match:
+    /// that layer and every layer of the main stack above it (the frozen ones and the live one)
+    /// become deferred, and a new empty live layer with the number `next` stands on the layer
+    /// below `from`. `None` when `from` is no layer of the main stack, the volume holds
+    /// `MAX_LAYERS` layers already or the numbers are used up.
+    pub fn raised(&self, from: u8, time: u64) -> Option<Composition> {
+        if self.held() >= MAX_LAYERS || u32::from(self.next) > NUMBER_MAX || self.count >= MAX_LINES
+        {
+            return None;
+        }
+        let mut c = *self;
+        let at = c.layers[..c.count]
+            .iter()
+            .position(|l| l.number == from && matches!(l.state, State::Frozen | State::Live))?;
+        let below = c.layers[at].parent;
+        for l in &mut c.layers[at..c.count] {
+            if matches!(l.state, State::Frozen | State::Live) {
+                l.state = State::Deferred;
+            }
+        }
+        c.layers[c.count] = Layer {
+            number: c.next,
+            state: State::Live,
+            parent: below,
+            time,
+            ..NONE
+        };
+        c.count += 1;
+        c.next += 1;
+        Some(c)
+    }
+
     pub fn parse(text: &[u8]) -> Result<Composition, Error> {
         if text.is_empty()
             || text.last() != Some(&b'\n')

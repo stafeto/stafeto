@@ -15,6 +15,8 @@
 
 pub mod change;
 pub mod changejob;
+pub mod check;
+pub mod commit;
 pub mod composition;
 pub mod copy;
 pub mod cut;
@@ -29,6 +31,7 @@ pub mod manifest;
 pub mod names;
 pub mod reaper;
 pub mod scan;
+pub mod seal;
 pub mod starting;
 pub mod verity;
 pub mod volume;

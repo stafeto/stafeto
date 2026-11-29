@@ -96,6 +96,9 @@ break-layerd-verity-descriptor = []
 # `break-layerd-manifest-order`: the walk of a layer gives the names of a directory in the order the
 # volume lists them, so the MANIFEST is not in the canonical order (`cargo test -p layerd`).
 break-layerd-manifest-order = []
+# `break-layerd-check-no-read`: the check compares the names and sizes of a layer with its MANIFEST and
+# skips the sums and the root, so a changed byte goes unseen (`cargo xtask layer-tamper`).
+break-layerd-check-no-read = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 
