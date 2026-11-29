@@ -421,7 +421,6 @@ fn main(_: u64) -> u64 {
         check_op: None,
         last_check_ns: 0,
         ready_ns: 0,
-        last_request_ns: 0,
         freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
         waiters: Waiters::new(),
@@ -541,9 +540,6 @@ struct Layerd {
     last_check_ns: u64,
     /// When the service was first found ready by `maintenance`, in nanoseconds of uptime.
     ready_ns: u64,
-    /// When the last request came, in nanoseconds of uptime (the checks the service queues itself
-    /// wait for a quiet moment).
-    last_request_ns: u64,
     /// A CANCEL that came while the worker had the job: its reply waits for the end of the job.
     freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
@@ -575,10 +571,6 @@ const GUARD_TRIES: u8 = 20;
 /// How long after its READY the service waits to queue its first check of all the layers, in
 /// nanoseconds.
 const FIRST_CHECK_NS: u64 = 300 * 1_000_000_000;
-/// The time without a request that makes a moment quiet, and how late a check may be before it
-/// goes whatever the requests are.
-const QUIET_NS: u64 = 2_000_000_000;
-const LATE_NS: u64 = 3600 * 1_000_000_000;
 /// A day of uptime, in nanoseconds: the check of all the layers goes again after it.
 const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
@@ -2097,7 +2089,6 @@ impl Service<0> for Layerd {
 
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
-        self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
         let method = r.method();
         // The method is the detail of the longest step of its kind (the line of the steps).
         #[cfg(feature = "steps")]
@@ -2138,12 +2129,8 @@ impl Service<0> for Layerd {
             self.ready_ns = now;
         }
         let first = self.last_check_ns == 0 && now.saturating_sub(self.ready_ns) >= FIRST_CHECK_NS;
-        let due = self.last_check_ns != 0 && now.saturating_sub(self.last_check_ns) >= DAY_NS;
-        // A check the service queues itself waits for a quiet moment (no request for `QUIET_NS`),
-        // and goes at once when it is an hour late.
-        let quiet = now.saturating_sub(self.last_request_ns) >= QUIET_NS
-            || now.saturating_sub(self.last_check_ns.max(self.ready_ns)) >= DAY_NS + LATE_NS;
-        if (first || due) && quiet && self.core.check_begin(&l::Selector::All, None).is_ok() {
+        let again = self.last_check_ns != 0 && now.saturating_sub(self.last_check_ns) >= DAY_NS;
+        if (first || again) && self.core.check_begin(&l::Selector::All, None).is_ok() {
             self.last_check_ns = now;
         }
         self.hash_pump();
