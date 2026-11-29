@@ -67,6 +67,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_TAMPER", "tamper"),
         ("CARGO_FEATURE_PHASE_TAMPERCHECK", "tampercheck"),
         ("CARGO_FEATURE_PHASE_TAMPERREREAD", "tamperreread"),
+        ("CARGO_FEATURE_PHASE_TAMPERCHAIN", "tamperchain"),
         ("CARGO_FEATURE_PHASE_CUTSEAL", "cutseal"),
         ("CARGO_FEATURE_PHASE_CUTSEALVERIFY", "cutsealverify"),
     ] {

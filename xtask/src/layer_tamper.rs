@@ -29,6 +29,8 @@ const CHECK_CUT: &str = "the layer is sealed when the service has started again"
 const PASSED_TAMPER: &str = "layer-posix: tamper checks passed";
 const PASSED_NAMES: &str = "layer-posix: tamper check checks passed";
 const PASSED_RAISED: &str = "layer-posix: tamper reread checks passed";
+const CHECK_CHAIN: &str = "a chain id that is not the roots raises the root";
+const PASSED_CHAIN: &str = "layer-posix: tamper chain checks passed";
 const PASSED_CUT: &str = "layer-posix: cut seal verify checks passed";
 
 /// The text after `key` up to a space, in the first line of the console that has `needle`.
@@ -186,8 +188,41 @@ pub fn tamper(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
     }
+    // Only the chain id of the first layer is changed in COMPOSITION (its root and its MANIFEST stay):
+    // the start works the chain id out again from the roots and raises the root over that layer.
+    let text = composition(&disk.0)?;
+    let line_at = text
+        .find("layer 00 frozen sealed ")
+        .ok_or("layer-tamper: no layer 00 in COMPOSITION")?;
+    let chain_at = line_at + "layer 00 frozen sealed ".len() + 65;
+    let flip = (0..64)
+        .find(|k| matches!(text.as_bytes()[chain_at + k], b'0'..=b'9' | b'b'..=b'e'))
+        .ok_or("layer-tamper: no digit to change")?;
+    crate::data_image::flip_volume_byte(
+        &disk.0,
+        b"/.layers/COMPOSITION",
+        (chain_at + flip) as u32,
+    )?;
+    let (fourth, fourth_seconds) = boot_on(
+        machine,
+        Build {
+            probe: &["phase-tamperchain"],
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    read_checks(&fourth.lines, &[CHECK_CHAIN], PASSED_CHAIN)?;
+    if !fourth
+        .lines
+        .iter()
+        .any(|l| l.contains("layerd: layer 00 does not match its manifest, the root is raised to"))
+    {
+        return Err(
+            "layer-tamper: the start did not raise the root over a chain id alone".to_owned(),
+        );
+    }
     println!(
-        "layer-tamper on {}: two layers sealed in {first_seconds} s, the check names /tp/b of layer 01 and keeps its root in {second_seconds} s, the start raises the root over a changed MANIFEST in {third_seconds} s: ok",
+        "layer-tamper on {}: two layers sealed in {first_seconds} s, the check names /tp/b of layer 01 and keeps its root in {second_seconds} s, the start raises the root over a changed MANIFEST in {third_seconds} s and over a changed chain id alone in {fourth_seconds} s: ok",
         machine.name
     );
     Ok(())
@@ -328,7 +363,7 @@ fn cut_point(machine: &qemu::Machine, point: u8, what: &str) -> Result<(), Strin
 
 /// The two points of the cut of the seal.
 const CUT_POINTS: [(u8, &str); 2] = [
-    (7, "half the files of the layer are hashed"),
+    (7, "the second file of the layer is hashed"),
     (
         8,
         "the MANIFEST and INODES are in place and the layer is still unsealed",

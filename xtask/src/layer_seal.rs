@@ -174,6 +174,47 @@ mod tests {
         }
     }
 
+    /// The sealed volume of the scale probe, made by this file, read by the code of the service: its
+    /// COMPOSITION parses, each chain id is the one the service works out from the roots bottom up,
+    /// and each MANIFEST passes the strict reader of the service and has the root COMPOSITION holds.
+    #[test]
+    fn the_chain_ids_and_manifests_of_the_scale_volume_are_those_the_service_works_out() {
+        let entries = crate::data_image::layer_steps_entries();
+        let bytes_of = |path: &str| {
+            entries
+                .iter()
+                .find(|e| e.path == path)
+                .and_then(|e| e.bytes)
+                .unwrap_or_else(|| panic!("{path} is not on the volume"))
+        };
+        let c = layerd::composition::Composition::parse(bytes_of("/.layers/COMPOSITION")).unwrap();
+        let mut below: Option<[u8; 32]> = None;
+        for l in c.layers().iter().filter(|l| l.sealed) {
+            let root = l.root.unwrap();
+            let want = layerd::manifest::chain(below.as_ref(), &root);
+            assert_eq!(l.chain, Some(want), "layer {}", l.number);
+            below = Some(want);
+            let manifest = bytes_of(&format!("/.layers/{:02}.MANIFEST", l.number));
+            assert_eq!(sha256(manifest), root);
+            let mut reader = layerd::manifest::Reader::new();
+            let mut rest = manifest;
+            let mut lines = 0u64;
+            while !rest.is_empty() {
+                if reader
+                    .feed(&mut rest)
+                    .expect("the strict reader of the service takes the line")
+                {
+                    lines += 1;
+                }
+            }
+            assert_eq!(
+                bytes_of(&format!("/.layers/{:02}.INODES", l.number)).len() as u64,
+                8 * lines
+            );
+        }
+        assert!(below.is_some());
+    }
+
     #[test]
     fn a_layer_seals_to_lines_in_the_canonical_order() {
         let entries = [

@@ -919,20 +919,20 @@ pub fn inline() {
     core::mem::forget(moves);
 }
 
-/// The break `break-layerd-hash-in-loop`: the loop's own thread runs the hash job that was ordered to
-/// its end, in the step that ordered it, as the worker thread would have (`cargo xtask layer-steps
-/// breaks`).
+/// The break `break-layerd-hash-in-loop`: the loop's own thread runs a unit of the hash job that was
+/// ordered in each step it takes, as the worker thread would have; true while the job goes on
+/// (`cargo xtask layer-steps breaks`). A unit of the seal is a cell of 64 KiB hashed, so the step
+/// is long and the gate of the steps names it.
 #[cfg(feature = "break-layerd-hash-in-loop")]
-pub fn inline_hash() {
+pub fn inline_turn() -> bool {
+    struct Held(UnsafeCell<Option<Running>>);
+    // SAFETY: the loop's thread is the only one that touches it.
+    unsafe impl Sync for Held {}
+    static HELD: Held = Held(UnsafeCell::new(None));
     let mut moves = Moves::from_statics();
-    let mut running = None;
-    loop {
-        if hash_turn(&mut moves, &mut running) {
-            break;
-        }
-        if running.is_none() && waiting_job().is_none() {
-            break;
-        }
-    }
+    // SAFETY: as above.
+    let running = unsafe { &mut *HELD.0.get() };
+    hash_turn(&mut moves, running);
     core::mem::forget(moves);
+    running.is_some() || waiting_job().is_some()
 }

@@ -48,6 +48,7 @@ phase-cutverify = []
 phase-tamper = []
 phase-tampercheck = []
 phase-tamperreread = []
+phase-tamperchain = []
 phase-cutseal = []
 phase-cutsealverify = []
 

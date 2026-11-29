@@ -86,7 +86,7 @@ pub const CHECKS: [&str; 22] = [
     "status counts the names after the changes",
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
-    "a check of all the layers finds nothing",
+    "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
 ];
 
@@ -94,8 +94,14 @@ pub const CHECKS: [&str; 22] = [
 const FROZEN_CHECKS: [&str; 4] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
-    "a check of all the layers finds nothing",
+    "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+];
+
+/// The checks of the freeze and the seal, which a break that aims at another path leaves out.
+const SEAL_CHECKS: [&str; 2] = [
+    "the live layer is frozen",
+    "a check of the layer sealed by the host finds nothing",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
@@ -111,7 +117,7 @@ pub const BREAKS: [(&str, bool); 6] = [
     ("break-layerd-copy-in-loop", false),
     // The seal of the frozen layer (64 MiB and about 8,000 files) hashed in the step of the loop: the
     // step gate, or the watch of init when the service is silent for the time of the seal.
-    ("break-layerd-hash-in-loop", false),
+    ("break-layerd-hash-in-loop", true),
 ];
 
 /// The check that makes the copy.
@@ -208,7 +214,7 @@ fn boot(
     machine: &qemu::Machine,
     features: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
-    boot_with(machine, features, true)
+    boot_with(machine, features, true, true)
 }
 
 /// `boot`, with the copy of the lower file of 64 MiB or without it.
@@ -216,6 +222,7 @@ fn boot_with(
     machine: &qemu::Machine,
     features: &'static [&'static str],
     copy: bool,
+    seal: bool,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
@@ -226,6 +233,7 @@ fn boot_with(
         &[
             ("STAFETO_LAYER_NAMES_MODE", "scale"),
             ("STAFETO_LAYER_NAMES_COPY", if copy { "1" } else { "0" }),
+            ("STAFETO_LAYER_NAMES_SEAL", if seal { "1" } else { "0" }),
         ],
         lower_files(),
     )?;
@@ -243,10 +251,10 @@ fn boot_with(
 
 /// Each check has one line `ok`, in the order of `CHECKS`, and the end comes once, after them all.
 pub fn read_lines(lines: &[String]) -> Result<(), String> {
-    read_checks(lines, true)
+    read_checks(lines, true, true)
 }
 
-fn read_checks(lines: &[String], copy: bool) -> Result<(), String> {
+fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     layer_names::registered(lines)?;
     let mine = layer_names::mine(lines);
     if let Some(bad) = mine
@@ -259,7 +267,10 @@ fn read_checks(lines: &[String], copy: bool) -> Result<(), String> {
     let due: Vec<&str> = CHECKS
         .iter()
         .copied()
-        .filter(|c| copy || (*c != COPY_CHECK && !FROZEN_CHECKS.contains(c)))
+        .filter(|c| {
+            (copy || (*c != COPY_CHECK && !FROZEN_CHECKS.contains(c)))
+                && (seal || !SEAL_CHECKS.contains(c))
+        })
         .collect();
     if oks != due {
         return Err(format!(
@@ -484,7 +495,8 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
         }
         let features: &'static [&'static str] =
             Box::leak(vec!["steps", feature].into_boxed_slice());
-        let (output, seconds) = boot(machine, features)?;
+        let seal = feature == "break-layerd-hash-in-loop";
+        let (output, seconds) = boot_with(machine, features, true, seal)?;
         // A step the watch of init finds too long kills the service (`went silent`).
         let silent = output
             .lines
@@ -520,8 +532,8 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
 /// The probe without the copy (`layer-steps nocopy`): the waits of the loop and the jobs of the
 /// data file service to compare with the run with the copy.
 pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = boot_with(machine, &["steps"], false)?;
-    read_checks(&output.lines, false)?;
+    let (output, seconds) = boot_with(machine, &["steps"], false, true)?;
+    read_checks(&output.lines, false, true)?;
     qemu::expect_stopped_on(
         &output,
         "init: layer-names ended: exit code 0, not restarted",

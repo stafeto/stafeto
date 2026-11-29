@@ -2832,6 +2832,25 @@ static int tamperreread_first(void) {
     return 0;
 }
 
+/* The start with the chain id of the first layer changed in COMPOSITION, and nothing else: the root
+ * is raised over that layer, so its names are gone. */
+static int a_chain_id_that_is_not_the_roots_raises_the_root(void) {
+    struct stat st;
+    LP_CHECK(FAILS(stat("/tp/a", &st), ENOENT));
+    LP_CHECK(run_helper("status", NULL, NULL) == 0);
+    return 0;
+}
+
+static int tamperchain_first(void) {
+    run_check("a chain id that is not the roots raises the root", a_chain_id_that_is_not_the_roots_raises_the_root);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: tamper chain checks passed\n");
+    return 0;
+}
+
 /* The seal that is cut: five files of known bytes and a freeze that never returns (the host kills
  * the machine when the service stops at its point). */
 static int cutseal_first(void) {
@@ -2913,6 +2932,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "tamper") == 0) return tamper_first();
     if (argc > 1 && strcmp(argv[1], "tampercheck") == 0) return tampercheck_first();
     if (argc > 1 && strcmp(argv[1], "tamperreread") == 0) return tamperreread_first();
+    if (argc > 1 && strcmp(argv[1], "tamperchain") == 0) return tamperchain_first();
     if (argc > 1 && strcmp(argv[1], "cutseal") == 0) return cutseal_first();
     if (argc > 1 && strcmp(argv[1], "cutsealverify") == 0) return cutsealverify_first();
     return launcher();

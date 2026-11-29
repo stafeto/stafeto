@@ -472,6 +472,20 @@ mod tests {
             "{} reads of the sealed stack",
             sealed.build()
         );
+        // And it reads the disk fewer times than the build of the same stack by its directories.
+        let by_directories = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(|| super::measure_stack(&[0, 1, 2]))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(
+            sealed.build() < by_directories.build(),
+            "{} reads of the sealed stack, {} by its directories",
+            sealed.build(),
+            by_directories.build()
+        );
         // A build from the manifests lists no directory of the frozen layers: its steps are the
         // lines of the manifests and the live layer's own.
         assert!(sealed.steps < 4_000, "{} steps", sealed.steps);

@@ -898,6 +898,16 @@ impl Layerd {
     /// the open of its file; a job that is done is answered. A job of a session that went is
     /// dropped (its reply goes to nobody, the description it holds closes).
     fn walk_job(&mut self) {
+        #[cfg(feature = "break-layerd-hash-in-loop")]
+        if self.ready {
+            let more = worker::inline_turn();
+            while let Some(e) = worker::collect_job() {
+                self.core.job_ended(&e);
+            }
+            if more {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
+        }
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
@@ -1201,13 +1211,10 @@ impl Layerd {
         if kicked && let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
-        // The deliberate break `break-layerd-hash-in-loop`: the seal is run here, in this step.
+        // The deliberate break `break-layerd-hash-in-loop`: a unit of the job is run in each step of the loop (`walk_job`).
         #[cfg(feature = "break-layerd-hash-in-loop")]
         if kicked {
-            worker::inline_hash();
-            while let Some(e) = worker::collect_job() {
-                self.core.job_ended(&e);
-            }
+            let _ = sys::notify(&self.walk_step, 1);
         }
         while let Some(e) = self.core.hash.pop_event() {
             use layerd::hashing::Event;
