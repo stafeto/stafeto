@@ -401,6 +401,8 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     ens_cur: u32,
     /// The stage `Ensure` is at the directories of frozen layers.
     ens_frozen: bool,
+    /// The frozen layer of the directory `Ensure` is making.
+    ens_layer: u8,
     ens_created: Created,
     ctext: [u8; MAX_TEXT],
     clen: usize,
@@ -497,6 +499,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             ens_pos: 0,
             ens_cur: 0,
             ens_frozen: false,
+            ens_layer: 0,
             ens_created: Created {
                 mode: 0,
                 uid: 0,
@@ -2952,6 +2955,22 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
         }
         // The directories of frozen layers.
+        if job.sub == 42 {
+            // One stat of the frozen directory gives its times, which the copy keeps as the copy
+            // of a lower directory does.
+            let pos = job.ens_pos;
+            let end = job.leg(b).plain[pos..top_len]
+                .iter()
+                .position(|&x| x == b'/')
+                .map_or(top_len, |i| pos + i);
+            let root = crate::names::layer_root(job.ens_layer);
+            let mut vp = [0u8; 512];
+            let n = Self::leg_vpath_in(&root, job.leg(b), end, false, &mut vp)?;
+            let s = self.volume.stat(&vp[..n]).map_err(from_volume)?;
+            job.ens_times = (s.atime, s.mtime);
+            job.sub = 41;
+            return Ok(Flow::Call);
+        }
         if job.sub == 40 || job.sub == 41 {
             let pos = job.ens_pos;
             if pos >= top_len.max(1) || top_len <= 1 {
@@ -2997,7 +3016,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                                 mode: u32::from(e.mode),
                             };
                             job.ens_ino = e.number;
-                            job.sub = 41;
+                            job.ens_layer = e.layer;
+                            job.sub = 42;
                             return Ok(Flow::Call);
                         }
                         _ => return fail(proto_fs::NO_ENTRY),
@@ -3006,7 +3026,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 return Ok(Flow::Call);
             }
             let (cur, created, number) = (job.ens_cur, job.ens_created, job.ens_ino);
-            job.dir_times = None;
+            job.dir_times = Some(job.ens_times);
             return match self.dir_step(
                 job,
                 b,

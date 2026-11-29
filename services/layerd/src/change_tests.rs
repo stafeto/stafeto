@@ -3949,6 +3949,8 @@ fn a_name_of_a_frozen_layer_in_a_directory_the_live_layer_lacks_has_the_director
         (made.ino, made.uid, made.mode, made.dir),
         (frozen.ino, frozen.uid, frozen.mode, true)
     );
+    // The times of the frozen directory are kept (one stat of it, as for a lower directory).
+    assert_eq!(made.times, (1_000_000_000, 2_000_000_000));
     assert!(node(&core, "/.layers/02/fz/d/sub/.wh.deep").is_some());
     assert!(node(&core, "/.layers/00/fz/d/sub/deep").is_some());
     // A name three levels down in layers the live one lacks: `/fz/n` is layer 01's.

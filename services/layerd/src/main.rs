@@ -415,6 +415,7 @@ fn main(_: u64) -> u64 {
         ops: rt::service::LongOps::new(),
         freeze_op: None,
         freeze_result: None,
+        freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
         waiters: Waiters::new(),
         reap_turn: false,
@@ -523,6 +524,8 @@ struct Layerd {
     ops: rt::service::LongOps<{ l::JOBS_MAX as usize }>,
     freeze_op: Option<(u64, u64)>,
     freeze_result: Option<Result<(u8, u8), u32>>,
+    /// A CANCEL that came while the worker had the job: its reply waits for the end of the job.
+    freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
     copy_seen: (u32, u32, u32, u32),
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
@@ -1056,7 +1059,29 @@ impl Layerd {
             Err(code) => rt::println!("layerd: the freeze failed with the code {code}"),
         }
         if let Some((label, key)) = self.freeze_op {
-            if self.slot_of(label).is_some() {
+            if let Some((who, pending)) = self.freeze_cancel.take()
+                && who == label
+                && let Some(place) = self.slot_of(label)
+            {
+                // The client cancelled while the worker had the job: READY with what is done, or
+                // CANCELLED when the job failed before its commit.
+                let mut w = proto_wire::Writer::new();
+                let reply = match result {
+                    Ok(done) => {
+                        let mut body = proto_wire::Writer::new();
+                        let _ = freeze_record(done).write(&mut body);
+                        proto_wire::long::Reply::Ready(body.as_bytes()).write(&mut w)
+                    }
+                    Err(_) => proto_wire::long::Reply::Cancelled.write(&mut w),
+                };
+                if let Some(rec) = self.sessions[place].as_mut() {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                self.freeze_op = None;
+                self.freeze_result = None;
+                let _ = reply;
+                let _ = pending.answer(w.as_bytes(), rt::handle::Outgoing::new());
+            } else if self.slot_of(label).is_some() {
                 self.freeze_result = Some(result);
                 self.ops.tell(label, key);
             } else {
@@ -1118,18 +1143,11 @@ impl Layerd {
         }
         self.freeze_op = None;
         self.freeze_result = None;
-        let (frozen, live) = match result {
+        let done = match result {
             Ok(done) => done,
             Err(code) => return st(code),
         };
-        let record = l::Frozen {
-            sealed: l::Sealed {
-                number: u32::from(frozen),
-                root: [0; l::DIGEST_LEN],
-                chain: [0; l::DIGEST_LEN],
-            },
-            live: u32::from(live),
-        };
+        let record = freeze_record(done);
         let mut body = proto_wire::Writer::new();
         if record.write(&mut body).is_err() {
             return st(l::INVALID);
@@ -1163,8 +1181,8 @@ impl Layerd {
     }
 
     /// CANCEL: CANCELLED while the worker has not taken the order (nothing is done), READY with
-    /// what is done once it has ended. A freeze the worker is at is BUSY: it ends within a few
-    /// calls to the data file service, and the client asks again.
+    /// what is done once it has ended. While the worker has the job the reply waits for its end
+    /// (`freeze_ended`): READY with the record, or CANCELLED when the job failed before the commit.
     fn cancel(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
         let (Ok(key), Some(place)) = (l::read_key(r.body()), self.slot_of(label)) else {
             return Answer::Status(Status::BadSize);
@@ -1178,15 +1196,23 @@ impl Layerd {
         if let Some(result) = self.freeze_result {
             return self.freeze_reply(place, label, key, result, r);
         }
-        if worker::withdraw_freeze() {
-            self.core.freeze_abort();
-            if let Some(rec) = self.sessions[place].as_mut() {
-                self.ops.finish(&mut rec.long, label, key);
-            }
-            self.freeze_op = None;
-            return long_answer(r, proto_wire::long::Reply::Cancelled);
+        if self.freeze_cancel.is_some() {
+            return st(l::BUSY);
         }
-        st(l::BUSY)
+        if !worker::withdraw_freeze() {
+            // The worker has the job: the reply comes when it ends (`freeze_ended`).
+            let Some(pending) = r.defer() else {
+                return Answer::Status(Status::BadSize);
+            };
+            self.freeze_cancel = Some((label, pending));
+            return Answer::Deferred;
+        }
+        self.core.freeze_abort();
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, label, key);
+        }
+        self.freeze_op = None;
+        long_answer(r, proto_wire::long::Reply::Cancelled)
     }
 
     /// The commit job takes the next copy the worker ended, when it has none.
@@ -1702,6 +1728,18 @@ impl Layerd {
     }
 }
 
+/// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
+fn freeze_record((frozen, live): (u8, u8)) -> l::Frozen {
+    l::Frozen {
+        sealed: l::Sealed {
+            number: u32::from(frozen),
+            root: [0; l::DIGEST_LEN],
+            chain: [0; l::DIGEST_LEN],
+        },
+        live: u32::from(live),
+    }
+}
+
 /// The reply of a long operation, through the request's reply buffer.
 fn long_answer(r: &mut Request<'_>, reply: proto_wire::long::Reply<'_>) -> Answer {
     match reply.write(r.reply()) {
@@ -1777,6 +1815,9 @@ impl Service<0> for Layerd {
         serve_line();
         self.core.gone(label);
         self.waiters.drop_owner(label);
+        if self.freeze_cancel.as_ref().is_some_and(|(l0, _)| *l0 == label) {
+            self.freeze_cancel = None;
+        }
         if let Some(place) = self.slot_of(label) {
             // A freeze the worker has not taken is taken back; one it has ends, and nobody takes
             // its result.
