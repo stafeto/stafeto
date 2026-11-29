@@ -370,6 +370,10 @@ void desk_tick(desk_policy *p)
             act(p, DESK_ACT_TERM, w->id, 0, 0);
         }
         flush_size(p, w);
+        if (w->restoring && (uint32_t)(p->now_ms - w->restore_ms) >= DESK_RESTORE_MS) {
+            w->restoring = 0;   /* no answer: it stays maximized, and the button asks again */
+            w->asked_w = 0;     /* the ask is forgotten: the same size is sent again */
+        }
     }
 }
 
@@ -384,6 +388,13 @@ int desk_next_deadline(const desk_policy *p)
         if (w->close_asked && !w->termed) {
             uint32_t spent = p->now_ms - w->close_at_ms;
             int left = spent >= DESK_CLOSE_MS ? 0 : (int)(DESK_CLOSE_MS - spent);
+            if (best < 0 || left < best) {
+                best = left;
+            }
+        }
+        if (w->restoring) {
+            uint32_t spent = p->now_ms - w->restore_ms;
+            int left = spent >= DESK_RESTORE_MS ? 0 : (int)(DESK_RESTORE_MS - spent);
             if (best < 0 || left < best) {
                 best = left;
             }
@@ -474,8 +485,11 @@ void desk_key(desk_policy *p, uint16_t code, int32_t value)
 
 int desk_resizable(const desk_win *w)
 {
-    return w->cap_w > 0 && w->cap_h > 0 &&
-           (w->cap_w > w->w || w->cap_h >= w->h + DESK_CAP_SLACK);
+    if (w->cap_w <= 0 || w->cap_h <= 0) {
+        return 0;
+    }
+    /* The lines a page holds beyond the window's own are the service's rounding. */
+    return w->cap_w > w->w || w->cap_h - w->h > (DESK_PAGE_BYTES - 1) / (4 * w->cap_w);
 }
 
 static void end_drag(desk_policy *p, uint32_t id)
@@ -588,13 +602,16 @@ void desk_resized(desk_policy *p, uint32_t id, int32_t w, int32_t h)
         act(p, DESK_ACT_RESIZE_FRAME, id, w, h);
     }
     if (c->restoring) {
-        int32_t wx, wy, ww, wh;
-        desk_work_area(p, &wx, &wy, &ww, &wh);
-        /* The size of the work area is the maximized one, which may still be on its way. */
-        if (w != ww || h != wh) {
+        /* Another size than the one the window had when it was asked to go back: the answer
+         * (the maximized size may still be on its way; a client may round the size it is asked
+         * for). */
+        if (w != c->restore_from_w || h != c->restore_from_h) {
             c->restoring = 0;
             c->back_pending = 1;
         }
+    } else if (c->maximized && !c->back_pending && w == c->rw && h == c->rh) {
+        /* The answer to a request that was given up came late. */
+        c->back_pending = 1;
     }
 }
 
@@ -624,7 +641,15 @@ void desk_toggle_maximized(desk_policy *p, uint32_t id)
     if (w->maximized) {
         /* The size first (the window keeps its place and shrinks at its right and bottom); it is
          * moved back when it has the size, for in its place now it would reach off the screen. */
+        if (w->w == w->rw && w->h == w->rh) {
+            /* The window never took the work area (it ignored the request): only the place. */
+            w->back_pending = 1;
+            return;
+        }
         w->restoring = 1;
+        w->restore_from_w = w->w;
+        w->restore_from_h = w->h;
+        w->restore_ms = p->now_ms;
         ask_size(p, w, w->rw, w->rh, 0);
         return;
     }

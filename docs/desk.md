@@ -26,7 +26,7 @@ sources are in `ports/desk` and `apps/desk`.
   a cell gives its window the focus (a minimized window is shown again first). The panel is hidden while the window with
   the focus has no frame and covers the screen or is of the first revision.
 * **Resizing.** The corner at the bottom right of a frame, the part of its right and
-  bottom edges within 16 points of the corner (the client covers the rest), is the grip. A
+  bottom edges within 24 points of the corner (the edges are 4 points wide, and the client covers the rest), is the grip. A
   press on it and a move ask the window for a bigger or smaller size: the size it had at the
   press plus the pointer's distance from the press, at least 64 by 32, at most what the
   window's buffers hold (`STAFETO_WINDOW_RESIZABLE` makes them hold the screen) and what the
@@ -34,8 +34,11 @@ sources are in `ports/desk` and `apps/desk`.
   compositor's frame clock; the points that come between are kept, and the latest is asked when
   the period is over. The window answers with the size it takes (it may take another) and posts a
   buffer of it; the service tells the manager (RESIZED) when a frame has taken that buffer, and only then does the frame
-  change its size: it is drawn again whole on a display of the new size, so a frame lags its window
-  by a frame or two while the size changes. A window whose buffers hold no more than its size has a grip
+  change its size. The manager takes the size of a window from the service's list as well as from RESIZED
+  (the ring drops the oldest events when it is full, and says so, so a lost RESIZED costs nothing), and a frame changes size at most once in a
+  period: it is drawn again whole on a display of the new size, so a frame lags its window
+  by a frame or two while the size changes, and a window that changes its size by itself at every
+  frame does not make the manager draw a frame at every frame. A window whose buffers hold no more than its size has a grip
   that does nothing.
 * **Maximize and restore.** The maximize button makes a window fill the work area (the screen
   below the panel, less the edges of its frame: 632 by 348 points at (4, 48)): the manager moves
@@ -43,7 +46,10 @@ sources are in `ports/desk` and `apps/desk`.
   for the work area. The window takes the size it answers with (a client that rounds its size
   keeps it rounded). The button again asks for the size the window had and, when the
   window has taken another size than the work area's, moves it back to its place (in its place the big window
-  would reach off the screen). A maximized window is not moved by its title or resized by its grip.
+  would reach off the screen). The size the window answers with is what the manager compares with the size it had
+  when the button was pressed, so a client that rounds its size (632 by 344 for 632 by 348) goes back all the same. A client that
+  ignores the request (it may: the window decides) is given 250 ms; then the request is forgotten, the window stays maximized, and the
+  button asks again; a window that never took the work area goes back to its place at once. A maximized window is not moved by its title or resized by its grip.
   A window whose buffers do not hold the work area is not maximized.
 * **Minimize.** The minimize button hides the window and its frame (`VISIBLE 0`), and the focus goes to the window that had it before; Super and Tab skip it, and its cell in the panel is dimmed and brings it back (shown, with the focus and the top place).
 * **Launch list.** The file `/etc/desk.conf` has a line for each program, `NAME PATH [ARG...]` with
@@ -51,8 +57,11 @@ sources are in `ports/desk` and `apps/desk`.
   name the launcher shows and the manager knows the program's window by, for its SIGTERM) and PATH the file; up to 8 programs,
   8 arguments each. A click on the launcher starts the program with `posix_spawn`, as a child of
   the manager at SCHED_RR priority 30, which is the level 20 under the manager's top of 22 (the level of priority p is top - 32 + p,
-  and the process service gives such a child the ceiling 21), with the address space limit
-  below. A line that the manager cannot take (no path, too many arguments, a name or a path too long) is
+  and the process service gives such a child the ceiling 21; the client of the probe reads its own kernel base level and the probe
+  expects 20), with the address space limit
+  below. The record of the manager is root (euid 0), which starting a child at a real-time policy needs. The manager's own
+  files are close-on-exec, so a program it starts gets none of them. A file longer than 2 047 bytes is read as far as that and the
+  manager says so. A line that the manager cannot take (no path, too many arguments, a name or a path too long) is
   left out and counted (`desk: bad lines in /etc/desk.conf: N`). The image of the desk (`boot-desk.img`) has the
   file of five programs of the probe's client (`xtask::desk_scenario::CONF`); a program started from a shell has no file and no
   launchers.
@@ -84,9 +93,12 @@ sources are in `ports/desk` and `apps/desk`.
   restarted manager knows none of the programs the first one started, so it can send
   SIGTERM to no window (Super and Q on a client that ignores the request never ends it;
   the window stays until the client ends). It does not know what the first manager had maximized (a maximized
-  window is a window of its size to it, and the size it had before is lost) or minimized (the list says a window is shown only after its first
-  post, so a window not yet shown cannot be told from a minimized one: it is framed and
-  shown). The process of a window is found by the
+  window is a window of its size to it, and the size it had before is lost). It shows every window it adopts
+  (VISIBLE 1): a window the first manager had minimized is hidden in the service for good otherwise, for the list
+  says shown only for a window that is visible and has posted, so a hidden window cannot be told from one that has not posted yet. The
+  programs the first manager started go on as orphans of the new manager, each with the quota of the process
+  service's pool it had: the pool is sized for eight children, and the new manager's own children come on top of the orphans
+  that are still alive. The process of a window is found by the
   application id the program sets, so a program that sets the id of a program the
   manager started, before that program has opened its window, takes over its entry and
   gets its SIGTERM (the harm stops at the manager's own children). INFO carrying the
@@ -189,15 +201,18 @@ and each frame 262 pages for a client of 400 by 300 points (a frame of 408 by 32
 points, two buffers of 131 pages), or less for a smaller client. A frame of a window whose
 buffers hold more than its size (the window opened with `STAFETO_WINDOW_RESIZABLE`; the
 service rounds the lines of a buffer up to a page, so a few lines over are the window's own
-size too: the limit is 32 lines) has buffers for the whole screen, 500 pages, so that it can grow with its window. In the
+size too: more lines than (4096 - 1) / (4 * its width) count) has buffers for the whole screen, 500 pages, so that it can grow with its window. In the
 probe the first client and the first program of the launch list are such windows: the most pages of
-its own the manager held in the run was 821, with the panel and seven frames. The record's quota is 2 200 pages: it holds the panel and seven frames of
+its own the manager held in the run was 1 279, with the panel and seven frames. Plan decision R7 had a frame of buffers for
+the whole screen for every window; only the windows that can grow have one, for seven of those would take 3 500 pages of the quota. The record's quota is 2 200 pages: it holds the panel and seven frames of
 400 by 300 points (1 879) with the layer, LVGL and FreeType, or the panel, one
 frame of the whole screen and six of 400 by 300 (about 2 100); a frame the quota does not hold is left out and
 the window stays without one (measured: `ENOMEM` for the fourth frame under a quota of 1 000 pages). A frame that cannot take the size of its window
 (its buffers are too small, because the window attached its buffers after the frame was made)
-is made again, at the cost of a moment without it; the manager waits up to 200 ms for the buffers to be
-attached before it makes a frame. A
+is made again, at the cost of a moment without it. A frame is made at the window's size at once, with no wait: a client
+that makes windows and attaches nothing must not hold the manager up. For 300 ms the manager asks again what the window's buffers hold
+(each turn of its loop, no sleep), and a window that turns out to be one that can grow gets its frame again with buffers for the whole
+screen (the new frame lies above the others, which a window made in that moment does not notice). A
 child of the manager gets the manager's quota, so the process service's pool is
 sized for it and eight children.
 

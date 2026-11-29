@@ -296,9 +296,10 @@ const QUIT: &str = "desk: quit";
 /// ready and when it ends).
 const MEMORY: &str = "desk: memory ";
 /// The address space the manager gives a program it starts (6 MiB), and the scheduling: SCHED_RR
-/// (2) at the priority 30, which is the level 20 under the manager's top of 22.
+/// (2) at the priority 30, which is the level 20 under the manager's top of 22 (the client reads
+/// its kernel base level itself).
 const SPAWN_LIMIT: u64 = 6 << 20;
-const CHILD_SCHEDULING: &str = "policy 2 priority 30";
+const CHILD_SCHEDULING: &str = "policy 2 priority 30 level 20";
 /// The period of the compositor's frame clock the manager asks a window for a size by (ms).
 const CONFIGURE_PERIOD_MS: u64 = 17;
 
@@ -328,15 +329,17 @@ pub(crate) fn said_failure(line: &str) -> bool {
 }
 
 /// The sizes the manager asked windows for, in the lines `desk: configure NAME WxH states S
-/// period P`: the name and the period of each.
-fn configures(lines: &[String]) -> Vec<(String, u64)> {
+/// period P at T ms`: the name, the period and the time of each.
+fn configures(lines: &[String]) -> Vec<(String, u64, u64)> {
     lines
         .iter()
         .filter_map(|l| {
             let rest = l.strip_prefix("desk: configure ")?;
             let name = rest.split(' ').next()?.to_owned();
-            let period = rest.split(" period ").nth(1)?.parse().ok()?;
-            Some((name, period))
+            let after = rest.split(" period ").nth(1)?;
+            let (period, at) = after.split_once(" at ")?;
+            let at = at.strip_suffix(" ms")?;
+            Some((name, period.parse().ok()?, at.parse().ok()?))
         })
         .collect()
 }
@@ -392,7 +395,7 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
             asked.len()
         ));
     }
-    for (i, (name, period)) in asked.iter().enumerate() {
+    for (i, (name, period, at)) in asked.iter().enumerate() {
         let same = asked[..i]
             .iter()
             .filter(|a| a.0 == *name && a.1 == *period)
@@ -401,6 +404,16 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
             return Err(format!(
                 "{} CONFIGUREs of {name} in the period {period} of {CONFIGURE_PERIOD_MS} ms, 1 at most",
                 same + 1
+            ));
+        }
+        // The gap to the one before, to the millisecond: a period's number can differ by one for
+        // two sizes a millisecond apart.
+        if let Some(before) = asked[..i].iter().rev().find(|a| a.0 == *name)
+            && at.wrapping_sub(before.2) < CONFIGURE_PERIOD_MS
+        {
+            return Err(format!(
+                "CONFIGUREs of {name} {} ms apart, {CONFIGURE_PERIOD_MS} ms at least",
+                at.wrapping_sub(before.2)
             ));
         }
     }
@@ -499,7 +512,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     let own = most_own_pages(&lines).unwrap_or(0);
     let asked = configures(&lines).len();
     println!(
-        "desk-probe on {}: the manager framed three clients and kept their frames under the windows through a click on a title, a drag of a title, Super and Tab, Super, Shift and Tab, a click on a cell of the panel, a resize by the grip (the window was asked for a size {asked} times in all, never twice in a period of the frame clock, answered with a rounded size and the frame took that size), the maximize button and the same again, the minimize button and the panel's cell that brought the window back, the five launchers of the panel (sixteen windows with the panel, seven frames and a dock with no frame), the close button (the client closed), Super and Q (the client that ignores the request got SIGTERM after 5 s) and the end of the manager on Super and Escape (the record started it again and it framed the windows that were open, starting no client); the list of the windows and the screen's CRC-32 (against desk-ref, which draws the same frames and panel on the host) matched after each of those steps; the most pages of its own the manager held (the panel and the frames) was {own}: ok",
+        "desk-probe on {}: the manager framed three clients and kept their frames under the windows through a click on a title, a drag of a title, Super and Tab, Super, Shift and Tab, a click on a cell of the panel, a resize by the grip (the window was asked for a size {asked} times in all, never twice in a period of the frame clock, answered with a rounded size and the frame took that size), the maximize button and the same again, the minimize button and the panel's cell that brought the window back, the five launchers of the panel (sixteen windows with the panel, seven frames and a dock with no frame), the close button (the client closed), Super and Q (the client that ignores the request got SIGTERM after 5 s) and a window minimized when the manager ended on Super and Escape (the record started it again; it framed the windows that were open, showed the minimized one too and started no client); the list of the windows and the screen's CRC-32 (against desk-ref, which draws the same frames and panel on the host) matched after each of those steps; the most pages of its own the manager held (the panel and the frames) was {own}: ok",
         machine.name
     );
     if machine.is_hvf() {
@@ -524,33 +537,31 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         crate::PORTION_MAX,
         text.join(", "),
         sixteen_band_text(&lines)
+            .map_err(|e| format!("desk-probe under -icount on {}: {e}", machine.name))?
     );
     Ok(())
 }
 
 /// The longest band step of the compositor from the list of sixteen windows on: the steps whose
 /// lines the service printed after that list are those that passed the longest before, so a
-/// step the sixteen windows made longer than all the earlier ones is among them.
-fn sixteen_band_text(lines: &[String]) -> String {
+/// step the sixteen windows made longer than all the earlier ones is among them. A run with no
+/// list of sixteen windows did not reach the point the gate is for.
+fn sixteen_band_text(lines: &[String]) -> Result<String, String> {
     let from = lines
         .iter()
-        .position(|l| state_entries(l).is_some_and(|e| e.len() == 16));
-    let band = from.and_then(|from| {
-        crate::longest_steps(&lines[from..], comp_probe::COMP_TAG)
-            .into_iter()
-            .find(|r| r.0 == 65)
-            .map(|r| r.1)
-    });
-    match (from, band) {
-        (None, _) => "no list of sixteen windows in the run".to_owned(),
-        (Some(_), Some(ticks)) => format!(
+        .position(|l| state_entries(l).is_some_and(|e| e.len() == 16))
+        .ok_or("no list of sixteen windows in the run")?;
+    let band = crate::longest_steps(&lines[from..], comp_probe::COMP_TAG)
+        .into_iter()
+        .find(|r| r.0 == 65)
+        .map(|r| r.1);
+    Ok(match band {
+        Some(ticks) => format!(
             "the longest band step with the sixteen windows, ticks: {ticks} (portions {})",
             crate::PORTION_MAX
         ),
-        (Some(_), None) => {
-            "no band step with the sixteen windows passed the earlier greatest".to_owned()
-        }
-    }
+        None => "no band step with the sixteen windows passed the earlier greatest".to_owned(),
+    })
 }
 
 /// The windows of a list `desk: state ...`: its entries.
@@ -929,10 +940,10 @@ mod tests {
             QUIT.to_owned(),
             format!("{RESTARTED}100 ms"),
             READY.to_owned(),
-            "desk: configure alpha 240x145 states 0 period 100".to_owned(),
-            "desk: configure alpha 240x145 states 0 period 101".to_owned(),
-            "desk: configure alpha 632x348 states 1 period 300".to_owned(),
-            "desk: configure beta 200x110 states 0 period 300".to_owned(),
+            "desk: configure alpha 240x145 states 0 period 100 at 1700 ms".to_owned(),
+            "desk: configure alpha 240x145 states 0 period 101 at 1718 ms".to_owned(),
+            "desk: configure alpha 632x348 states 1 period 300 at 5100 ms".to_owned(),
+            "desk: configure beta 200x110 states 0 period 300 at 5101 ms".to_owned(),
         ]);
         lines
     }
@@ -996,14 +1007,14 @@ mod tests {
     #[test]
     fn two_sizes_asked_in_one_period_are_named() {
         let mut lines = desk_run();
-        lines.push("desk: configure alpha 240x144 states 0 period 101".to_owned());
+        lines.push("desk: configure alpha 240x144 states 0 period 101 at 1719 ms".to_owned());
         let err = desk_verdict(&lines).unwrap_err();
         assert!(
             err.contains("2 CONFIGUREs of alpha in the period 101"),
             "{err}"
         );
         let mut lines = desk_run();
-        lines.push("desk: configure beta 220x140 states 0 period 300".to_owned());
+        lines.push("desk: configure beta 220x140 states 0 period 300 at 5105 ms".to_owned());
         assert!(
             desk_verdict(&lines)
                 .unwrap_err()
@@ -1015,14 +1026,37 @@ mod tests {
         assert_eq!(configures(&desk_run()).len(), 4);
     }
 
+    /// Two sizes of one window less than a period apart in milliseconds are named even when
+    /// their periods differ.
+    #[test]
+    fn two_sizes_asked_a_few_milliseconds_apart_are_named() {
+        let mut lines = desk_run();
+        lines.retain(|l| !l.starts_with("desk: configure "));
+        for (period, at) in [(100, 1710), (101, 1718), (200, 3400)] {
+            lines.push(format!(
+                "desk: configure alpha 240x145 states 0 period {period} at {at} ms"
+            ));
+        }
+        let err = desk_verdict(&lines).unwrap_err();
+        assert!(err.contains("8 ms apart"), "{err}");
+    }
+
     #[test]
     fn the_band_of_sixteen_windows_is_looked_for_after_their_list() {
         let list = |n: usize| {
             let entries: Vec<String> = (0..n).map(|i| format!("w{i}@0,0/1x1/s")).collect();
             format!("desk: state {}", entries.join("; "))
         };
-        assert!(sixteen_band_text(&[list(15)]).contains("no list of sixteen"));
-        assert!(sixteen_band_text(&[list(16)]).contains("no band step"));
+        assert!(
+            sixteen_band_text(&[list(15)])
+                .unwrap_err()
+                .contains("no list of sixteen")
+        );
+        assert!(
+            sixteen_band_text(&[list(16)])
+                .unwrap()
+                .contains("no band step")
+        );
     }
 
     #[test]

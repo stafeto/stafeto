@@ -47,12 +47,17 @@ extern "C" {
 #define DESK_LAUNCH_MAX 8
 #define DESK_CLOCK_W 72
 /* The grip of the frame's bottom right corner: the points of the right and the
- * bottom edge of the frame within this many points of the corner. */
-#define DESK_GRIP 16
-/* A window whose buffers hold at most this many lines more than its height, or no more width,
- * has buffers of its own size (the service rounds the lines up to a whole page): it cannot be
- * resized. */
-#define DESK_CAP_SLACK 32
+ * bottom edge of the frame within this many points of the corner (the edges are 4 points
+ * wide, which the client covers beyond). */
+#define DESK_GRIP 24
+/* A window whose buffers hold no more width, and at most (page - 1) / stride lines more than
+ * its height, has buffers of its own size (the service rounds the lines up to a whole page of
+ * 4096 bytes, a line being 4 bytes a point of the buffer's width): it cannot be resized. */
+#define DESK_PAGE_BYTES 4096
+/* How long a window may take to answer the request to go back to the size it had before it was
+ * maximized; after that the request is forgotten and the window stays maximized, so the button
+ * asks again. */
+#define DESK_RESTORE_MS 250
 /* The smallest size a window is asked for. */
 #define DESK_MIN_W 64
 #define DESK_MIN_H 32
@@ -110,6 +115,8 @@ typedef struct desk_win {
     int hidden;            /* minimized: Super and Tab skip it */
     int maximized;         /* asked to fill the work area (rx, ry, rw, rh is where it was) */
     int restoring;         /* asked for the size it had, to be moved back when it has it */
+    int32_t restore_from_w, restore_from_h;   /* the size it had when it was asked */
+    uint32_t restore_ms;   /* when it was asked */
     int back_pending;      /* has the size it had: to be moved back when its frame has the size too */
     int32_t rx, ry, rw, rh;
     int32_t cap_w, cap_h;  /* the most size its buffers hold, 0 when not known */

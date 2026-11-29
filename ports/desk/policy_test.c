@@ -113,10 +113,10 @@ static void geometry(void)
     EXPECT(desk_zone(208, 148, -1, 10) == DESK_ZONE_NONE);
     /* The grip is the corner of the right and bottom edges, the part the client does not cover. */
     EXPECT(desk_zone(208, 148, 207, 147) == DESK_ZONE_GRIP);
-    EXPECT(desk_zone(208, 148, 192, 147) == DESK_ZONE_GRIP);
-    EXPECT(desk_zone(208, 148, 191, 147) == DESK_ZONE_NONE);
-    EXPECT(desk_zone(208, 148, 207, 132) == DESK_ZONE_GRIP);
-    EXPECT(desk_zone(208, 148, 207, 131) == DESK_ZONE_NONE);
+    EXPECT(desk_zone(208, 148, 184, 147) == DESK_ZONE_GRIP);
+    EXPECT(desk_zone(208, 148, 183, 147) == DESK_ZONE_NONE);
+    EXPECT(desk_zone(208, 148, 207, 124) == DESK_ZONE_GRIP);
+    EXPECT(desk_zone(208, 148, 207, 123) == DESK_ZONE_NONE);
     EXPECT(desk_zone(208, 148, 205, 140) == DESK_ZONE_GRIP);
     EXPECT(desk_zone(208, 148, 203, 140) == DESK_ZONE_NONE);
     EXPECT(desk_zone(208, 148, 203, 145) == DESK_ZONE_GRIP);
@@ -707,15 +707,24 @@ static void a_window_with_buffers_of_its_size_is_not_resized(void)
     desk_frame_button(&p, 1, 1, 207, 147);
     EXPECT(!p.drag.active);
     desk_frame_button(&p, 1, 0, 207, 147);
-    desk_set_capacity(&p, 1, 200, 120 + DESK_CAP_SLACK - 1);
+    /* A line is 800 bytes of 200 points: a page holds 5 lines more at most. */
+    desk_set_capacity(&p, 1, 200, 120 + 5);
     EXPECT(!desk_resizable(desk_find(&p, 1)));
     desk_frame_button(&p, 1, 1, 207, 147);
     EXPECT(!p.drag.active);
     desk_frame_button(&p, 1, 0, 207, 147);
     desk_set_capacity(&p, 1, 201, 120);
     EXPECT(desk_resizable(desk_find(&p, 1)));
-    desk_set_capacity(&p, 1, 200, 120 + DESK_CAP_SLACK);
+    desk_set_capacity(&p, 1, 200, 120 + 6);
     EXPECT(desk_resizable(desk_find(&p, 1)));
+    /* A narrow window: 20 points are 80 bytes a line, a page holds 51 lines more. */
+    desk_win narrow = *desk_find(&p, 1);
+    narrow.w = 20;
+    narrow.cap_w = 20;
+    narrow.cap_h = narrow.h + 51;
+    EXPECT(!desk_resizable(&narrow));
+    narrow.cap_h = narrow.h + 52;
+    EXPECT(desk_resizable(&narrow));
     desk_set_capacity(&p, 1, 200, 120);
     (void)drain(&p);
     /* A press at the same place with room: the corner is grabbed. */
@@ -802,6 +811,7 @@ static void a_restore_is_not_taken_for_the_maximized_size_coming_late(void)
     fresh(&p);
     make_resizable(&p, 1, 60, 80);
     desk_toggle_maximized(&p, 1);
+    desk_resized(&p, 1, 632, 348);
     (void)drain(&p);
     desk_time(&p, 2000);
     desk_toggle_maximized(&p, 1);
@@ -954,6 +964,76 @@ static void the_launchers_start_programs_and_give_the_focus_back(void)
     EXPECT(q.launch_count == DESK_LAUNCH_MAX);
 }
 
+static void a_window_that_ignores_the_request_to_go_back_stays_maximized_and_asks_again(void)
+{
+    desk_policy p;
+    fresh(&p);
+    make_resizable(&p, 1, 60, 80);
+    desk_toggle_maximized(&p, 1);
+    desk_resized(&p, 1, 632, 348);
+    (void)drain(&p);
+    desk_time(&p, 2000);
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "CONFIGURE 1 200 120 0;");
+    EXPECT(desk_find(&p, 1)->restoring);
+    EXPECT(desk_next_deadline(&p) == DESK_RESTORE_MS);
+    /* No answer: after the time the request is forgotten, the window is still maximized. */
+    desk_time(&p, 2000 + DESK_RESTORE_MS - 1);
+    desk_tick(&p);
+    EXPECT(desk_find(&p, 1)->restoring);
+    desk_time(&p, 2000 + DESK_RESTORE_MS);
+    desk_tick(&p);
+    ACTIONS(&p, "");
+    EXPECT(!desk_find(&p, 1)->restoring && desk_find(&p, 1)->maximized);
+    EXPECT(desk_next_deadline(&p) == -1);
+    /* The button asks again (a size asked twice in a row is sent again: the first is forgotten). */
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "CONFIGURE 1 200 120 0;");
+    EXPECT(desk_find(&p, 1)->restoring);
+    /* The answer that came late is the answer all the same. */
+    desk_tick(&p);
+    desk_resized(&p, 1, 200, 120);
+    ACTIONS(&p, "RESIZEF 1 200 120;");
+    EXPECT(desk_find(&p, 1)->back_pending);
+}
+
+static void a_client_that_rounds_its_size_goes_back_whatever_it_answers(void)
+{
+    desk_policy p;
+    fresh(&p);
+    make_resizable(&p, 1, 60, 80);
+    desk_toggle_maximized(&p, 1);
+    /* Asked for 632 by 348, the client took 632 by 344. */
+    desk_resized(&p, 1, 632, 344);
+    (void)drain(&p);
+    desk_time(&p, 2000);
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "CONFIGURE 1 200 120 0;");
+    /* The answer that was asked is not the work area's: any other size than the one it had
+     * is the answer. */
+    desk_resized(&p, 1, 200, 120);
+    ACTIONS(&p, "RESIZEF 1 200 120;");
+    EXPECT(desk_find(&p, 1)->back_pending);
+    desk_frame_size(&p, 1, 208, 148);
+    ACTIONS(&p, "MOVE 1 60 80;");
+}
+
+static void a_window_that_never_took_the_work_area_goes_back_to_its_place_at_once(void)
+{
+    desk_policy p;
+    fresh(&p);
+    make_resizable(&p, 1, 60, 80);
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "MOVE 1 4 48;CONFIGURE 1 632 348 1;");
+    /* It ignored the request: the size is the old one, the place is the corner's. */
+    desk_time(&p, 2000);
+    desk_toggle_maximized(&p, 1);
+    ACTIONS(&p, "");
+    EXPECT(!desk_find(&p, 1)->restoring && desk_find(&p, 1)->back_pending);
+    desk_frame_size(&p, 1, 208, 148);
+    ACTIONS(&p, "MOVE 1 60 80;");
+}
+
 int main(void)
 {
     geometry();
@@ -985,6 +1065,9 @@ int main(void)
     minimizing_a_window_without_the_focus_leaves_the_focus_and_the_last_window_leaves_none();
     a_minimized_window_that_was_dragged_ends_the_drag();
     the_launchers_start_programs_and_give_the_focus_back();
+    a_window_that_ignores_the_request_to_go_back_stays_maximized_and_asks_again();
+    a_client_that_rounds_its_size_goes_back_whatever_it_answers();
+    a_window_that_never_took_the_work_area_goes_back_to_its_place_at_once();
     printf("policy_test: %u checks passed\n", checks);
     return 0;
 }

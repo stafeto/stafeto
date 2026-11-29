@@ -55,8 +55,9 @@ use crate::PAGE;
 /// besides them. A frame the quota does not hold is left out, whatever its size.
 const QUOTA: u64 = 2200 * PAGE;
 
-/// The programs the manager has running at once in the probe: three it starts itself and five
-/// from the launch list, and the room one more needs.
+/// The programs the manager has running at once in the probe: 3 it starts itself and 5 from the
+/// launch list, 8 in all (a child gets the manager's quota, and the pool of the process service
+/// is sized for all of them).
 const CHILDREN: u64 = 8;
 
 /// The compositor of the desk: the display driver, the keyboard's driver and the

@@ -35,6 +35,7 @@
  * (s shown, f focus), and a line for each change of the panel (its launchers, its cells
  * and the clock), the probe reads them. */
 #include <errno.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -81,6 +82,8 @@ extern unsigned long desk_own_pages(void);
  * 22, and the level of priority p is top - 32 + p, so 30 is level 20 (the plan of M1, R21). */
 #define CHILD_PRIORITY 30
 #define FIXED_CLOCK "12:00"
+/* How long a frame made before its window's buffers were attached asks what they hold. */
+#define CAP_WAIT_MS 300
 
 static desk_policy policy;
 static desk_surface surfaces[STAFETO_WINDOWS_MAX];
@@ -190,16 +193,12 @@ static void make_frame(uint32_t client)
     if (!w || frame_of(client)) {
         return;
     }
-    /* A window is made before its buffers are attached; they follow within a few milliseconds,
-     * and the frame's own buffers depend on what they hold. */
-    for (int tries = 0; tries < 40; tries++) {
-        refresh_cap(client);
-        if (w->cap_w > 0) {
-            break;
-        }
-        struct timespec pause = {0, 5 * 1000000};
-        nanosleep(&pause, NULL);
-    }
+    /* A window is made before its buffers are attached, so what they hold may be unknown now.
+     * The frame is made at the window's size at once (no wait here: a client that makes windows
+     * and attaches nothing must not hold the manager up); check_caps asks again for a short
+     * while and makes the frame again with buffers for the whole screen when the window turns
+     * out to be one that can grow. */
+    refresh_cap(client);
     int32_t fx, fy, fw, fh;
     desk_frame_rect(w->x, w->y, w->w, w->h, &fx, &fy, &fw, &fh);
     /* A window that can be asked for more gets a frame that can grow with it: buffers of the
@@ -209,6 +208,7 @@ static void make_frame(uint32_t client)
     int made = grows ? desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh,
                                          STAFETO_WINDOW_RESIZABLE)
                      : -1;
+    int opened_grows = made == 0;
     if (made != 0) {
         made = desk_surface_open(&s, DESK_SURFACE_FRAME, fx, fy, fw, fh, 0);
     }
@@ -218,6 +218,11 @@ static void make_frame(uint32_t client)
         return;
     }
     s.client = client;
+    s.grows = opened_grows;
+    if (w->cap_w <= 0) {
+        s.cap_wait = 1;
+        s.cap_until = (uint32_t)now_ms() + CAP_WAIT_MS;
+    }
     /* Linked first: the frame is under its window from the start, and drawn
      * (shown) only after that. */
     if (stafeto_manager_link(client, s.id) != 0) {
@@ -245,9 +250,9 @@ static void drop_frame(uint32_t client)
     }
 }
 
-/* The window `client` has the size w by h (RESIZED): its frame takes the size that goes with it.
- * The frame is drawn again whole on a display of the new size. A frame whose buffers do not hold
- * the size is made again. */
+/* The window `client` has the size w by h: its frame takes the size that goes with it. The frame
+ * is drawn again whole on a display of the new size. A frame whose buffers do not hold the size
+ * is made again. */
 static void resize_frame(uint32_t client, int32_t w, int32_t h)
 {
     desk_surface *f = frame_of(client);
@@ -269,6 +274,68 @@ static void resize_frame(uint32_t client, int32_t w, int32_t h)
     set_frame_view(f);
     desk_surface_refresh(f);
     f->dirty = 0;
+    f->resized_ms = (uint32_t)now_ms() ? (uint32_t)now_ms() : 1u;
+}
+
+/* The frames take the size of their windows (the size the service lists, which RESIZED also
+ * tells), at most once in a period each: a window that changes its size by itself, at every
+ * frame, would have the manager draw its frame whole each time. A RESIZED that was lost (the
+ * ring drops the oldest events when it is full) is made good here too. Returns whether a
+ * frame waits for its period. */
+static int follow_frames(void)
+{
+    int waiting = 0;
+    uint32_t now = (uint32_t)now_ms();
+    for (int i = 0; i < STAFETO_WINDOWS_MAX; i++) {
+        desk_surface *f = &surfaces[i];
+        if (f->kind != DESK_SURFACE_FRAME) {
+            continue;
+        }
+        const desk_win *w = desk_find(&policy, f->client);
+        if (!w) {
+            continue;
+        }
+        int32_t fx, fy, fw, fh;
+        desk_frame_rect(0, 0, w->w, w->h, &fx, &fy, &fw, &fh);
+        if (fw == f->frame.w && fh == f->frame.h) {
+            continue;
+        }
+        if (f->resized_ms != 0 && now - f->resized_ms < DESK_CONFIGURE_MS) {
+            waiting = 1;
+            continue;
+        }
+        resize_frame(f->client, w->w, w->h);
+    }
+    return waiting;
+}
+
+/* The frames made before their windows' buffers were attached ask what the buffers hold for a
+ * short while. A window that turns out to be one that can grow gets its frame again with buffers
+ * for the whole screen. Returns whether a frame still waits. */
+static int check_caps(void)
+{
+    int waiting = 0;
+    uint32_t now = (uint32_t)now_ms();
+    for (int i = 0; i < STAFETO_WINDOWS_MAX; i++) {
+        desk_surface *s = &surfaces[i];
+        if (s->kind != DESK_SURFACE_FRAME || !s->cap_wait) {
+            continue;
+        }
+        uint32_t client = s->client;
+        refresh_cap(client);
+        const desk_win *w = desk_find(&policy, client);
+        if (!w) {
+            s->cap_wait = 0;
+        } else if (desk_resizable(w) && !s->grows) {
+            drop_frame(client);
+            make_frame(client);
+        } else if (w->cap_w > 0 || (int32_t)(now - s->cap_until) >= 0) {
+            s->cap_wait = 0;
+        } else {
+            waiting = 1;
+        }
+    }
+    return waiting;
 }
 
 static void draw_dirty(void)
@@ -334,11 +401,19 @@ static int start_program(const desk_spawn *sp)
         }
         posix_spawnattr_t attr;
         struct sched_param param = {.sched_priority = CHILD_PRIORITY};
-        posix_spawnattr_init(&attr);
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
-        posix_spawnattr_setschedpolicy(&attr, SCHED_RR);
-        posix_spawnattr_setschedparam(&attr, &param);
-        int err = posix_spawn(&pid, sp->path, NULL, &attr, (char *const *)sp->argv, environ);
+        int err = posix_spawnattr_init(&attr);
+        if (err == 0) {
+            err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
+        }
+        if (err == 0) {
+            err = posix_spawnattr_setschedpolicy(&attr, SCHED_RR);
+        }
+        if (err == 0) {
+            err = posix_spawnattr_setschedparam(&attr, &param);
+        }
+        if (err == 0) {
+            err = posix_spawn(&pid, sp->path, NULL, &attr, (char *const *)sp->argv, environ);
+        }
         posix_spawnattr_destroy(&attr);
         if (have) {
             setrlimit(RLIMIT_AS, &before);
@@ -387,8 +462,12 @@ static void load_launch_list(void)
     }
     static char text[CONF_MAX];
     size_t n = fread(text, 1, sizeof text - 1, f);
+    int more = n == sizeof text - 1 && fgetc(f) != EOF;
     fclose(f);
     text[n] = 0;
+    if (more) {
+        say("%s is longer than %d bytes: the rest is left out", CONF_PATH, CONF_MAX - 1);
+    }
     unsigned bad = 0;
     launch_count = desk_conf_parse(text, launch_list, DESK_LAUNCH_MAX, &bad);
     for (unsigned i = 0; i < launch_count; i++) {
@@ -440,6 +519,10 @@ static void adopt(const struct stafeto_manager_window *l)
         return;
     }
     desk_set_capacity(&policy, l->id, (int32_t)info.cap_w, (int32_t)info.cap_h);
+    /* A window a manager that ended had minimized is still hidden in the service, and the list
+     * says shown only for a window that is visible and has posted: whatever the list says, the
+     * windows start shown. */
+    stafeto_manager_visible(l->id, 1);
     if (info.title[0]) {
         learn_text(l->id, STAFETO_MANAGER_TITLE, info.title);
     }
@@ -632,16 +715,16 @@ static unsigned run_actions(void)
         case DESK_ACT_CONFIGURE: {
             const desk_win *w = desk_find(&policy, a.id);
             if (stafeto_manager_configure(a.id, (uint32_t)a.a, (uint32_t)a.b, (uint32_t)a.c) == 0) {
-                say("configure %s %dx%d states %d period %u", w ? title_of(w) : "?", a.a, a.b, a.c,
-                    (unsigned)(policy.now_ms / DESK_CONFIGURE_MS));
+                say("configure %s %dx%d states %d period %u at %u ms", w ? title_of(w) : "?", a.a,
+                    a.b, a.c, (unsigned)(policy.now_ms / DESK_CONFIGURE_MS),
+                    (unsigned)policy.now_ms);
             } else {
                 say("cannot configure: errno %d", errno);
             }
             break;
         }
         case DESK_ACT_RESIZE_FRAME:
-            resize_frame(a.id, a.a, a.b);
-            break;
+            break;   /* follow_frames takes the size, at most once in a period */
         case DESK_ACT_VISIBLE:
             stafeto_manager_visible(a.id, a.a);
             break;
@@ -796,6 +879,13 @@ int main(int argc, char **argv)
     } else {
         font->fallback = &lv_font_montserrat_16;
     }
+    /* The manager's own files (the font among them) are not for the programs it starts. */
+    for (int fd = 3; fd < 64; fd++) {
+        int flags = fcntl(fd, F_GETFD);
+        if (flags >= 0) {
+            fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        }
+    }
     desk_init(&policy, screen_w, screen_h);
     load_launch_list();
     update_clock();
@@ -831,6 +921,7 @@ int main(int argc, char **argv)
     say("ready %ux%u", (unsigned)screen_w, (unsigned)screen_h);
     say("memory heap-bytes %lu own-pages %lu", desk_heap_bytes(), desk_own_pages());
 
+    int frames_waiting = 0, caps_waiting = 0;
     while (running) {
         /* The programs of the list, one after the other. */
         if (spawned < spec_count &&
@@ -846,6 +937,12 @@ int main(int argc, char **argv)
         }
         if (spawned < spec_count && wait_ms > 100) {
             wait_ms = 100;
+        }
+        if (frames_waiting && wait_ms > DESK_CONFIGURE_MS) {
+            wait_ms = DESK_CONFIGURE_MS;
+        }
+        if (caps_waiting && wait_ms > 10) {
+            wait_ms = 10;
         }
         uint32_t bits[STAFETO_WINDOWS_MAX] = {0};
         int mask = stafeto_windows_wait((uint64_t)wait_ms * MS, bits);
@@ -868,7 +965,12 @@ int main(int argc, char **argv)
         unsigned work = 0;
         for (;;) {
             struct stafeto_window_event e[STAFETO_WINDOW_EVENTS_MAX];
-            int got = stafeto_manager_events(e, STAFETO_WINDOW_EVENTS_MAX, NULL);
+            uint32_t lost = 0;
+            int got = stafeto_manager_events(e, STAFETO_WINDOW_EVENTS_MAX, &lost);
+            if (lost & STAFETO_WINDOW_EVENTS_LOST) {
+                /* The list and follow_frames make good what the events would have told. */
+                say("the ring dropped events");
+            }
             if (got < 0) {
                 say("the ring ended: errno %d", errno);
                 return 1;
@@ -904,6 +1006,8 @@ int main(int argc, char **argv)
             }
         }
         work += run_actions();
+        frames_waiting = follow_frames();
+        caps_waiting = check_caps();
         draw_dirty();
         if (trace_on) {
             /* The list of the start of the turn is still the service's when nothing

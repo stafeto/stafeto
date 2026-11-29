@@ -232,10 +232,13 @@ impl Desk {
         }
     }
 
-    /// The manager ended and started again: it learns of the windows in the order of the list
-    /// and gives each the focus, so the stack stays and the last has it; the panel's cells
-    /// follow that order.
+    /// The manager ended and started again: it learns of the windows in the order of the list,
+    /// shows each and gives it the focus, so the stack stays, every window is shown and the last
+    /// has the focus; the panel's cells follow that order.
     pub fn restart(&mut self) {
+        for p in &mut self.stack {
+            p.shown = true;
+        }
         self.cells = self.stack.iter().map(|p| p.client.name).collect();
         self.history = self.cells.clone();
         self.focus = self.cells.last().copied();
@@ -620,8 +623,16 @@ pub fn scenario(run: &mut Run, d: &mut Driver) -> Result<(), String> {
     desk.remove("gamma");
     step(run, d, "the end of gamma", &desk)?;
 
+    // The minimize button of eta's frame (at 26, 266, 178 by 98 points): eta is hidden with its
+    // frame. The manager that starts again shows every window (a hidden one stays hidden in the
+    // service for good otherwise, with a frame and a cell nobody can bring back).
+    click(d.qmp, 140, 285)?;
+    desk.focus("eta");
+    desk.minimize("eta");
+    step(run, d, "the minimize button of eta", &desk)?;
+
     // Super and Escape end the manager; the record starts it again, and the windows that are
-    // open are framed as new ones, with no client started.
+    // open, eta among them, are framed as new ones and shown, with no client started.
     d.monitor.sendkey("meta_l-esc", Some(100))?;
     run.expect_line(QUIT, |l| l == QUIT, within)?;
     run.expect_line(RESTARTED, |l| l.starts_with(RESTARTED), within)?;
@@ -810,9 +821,11 @@ mod tests {
             desk.add(c);
         }
         desk.focus("alpha");
+        desk.minimize("gamma");
         desk.restart();
         assert_eq!(desk.cells, ["beta", "gamma", "alpha"]);
         assert_eq!(desk.focus, Some("alpha"));
+        assert!(desk.stack.iter().all(|p| p.shown));
     }
 
     #[test]

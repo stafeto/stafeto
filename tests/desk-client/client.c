@@ -52,6 +52,9 @@ static int draw(int win, unsigned *current, uint32_t w, uint32_t h, uint32_t col
     return 0;
 }
 
+/* The kernel level of this thread's base (the Rust side, src/main.rs). */
+extern int desk_client_level(void);
+
 int main(int argc, char **argv)
 {
     int stubborn = 0, resizable = 0, extra = 0;
@@ -106,8 +109,8 @@ int main(int argc, char **argv)
     if (sched_getparam(0, &param) != 0) {
         param.sched_priority = -1;
     }
-    printf("desk-client %s: up, address space limit %llu, policy %d priority %d\n", name,
-           (unsigned long long)limit.rlim_cur, policy, param.sched_priority);
+    printf("desk-client %s: up, address space limit %llu, policy %d priority %d level %d\n", name,
+           (unsigned long long)limit.rlim_cur, policy, param.sched_priority, desk_client_level());
     fflush(stdout);
     for (;;) {
         struct stafeto_window_event e[STAFETO_WINDOW_EVENTS_MAX];

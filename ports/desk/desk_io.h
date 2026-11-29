@@ -46,6 +46,10 @@ typedef struct desk_surface {
     struct stafeto_rect rects[DESK_IO_RECTS];
     unsigned rect_count;
     unsigned posts;
+    int grows;                /* a frame opened with buffers for the whole screen */
+    int cap_wait;             /* a frame made before its window's buffers were attached */
+    uint32_t cap_until;       /* the time (ms) the frame stops waiting for them */
+    uint32_t resized_ms;      /* when the frame last changed size (0: never) */
     unsigned last_buffer;     /* the buffer the last post named (held by the service until the next is taken) */
 } desk_surface;
 
