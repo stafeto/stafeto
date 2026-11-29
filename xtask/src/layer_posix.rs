@@ -27,8 +27,8 @@ use crate::{
 };
 use std::path::PathBuf;
 
-const PREFIX: &str = "layer-posix: ";
-const ENDS: &str = "init: layer-posix ended: ";
+pub(crate) const PREFIX: &str = "layer-posix: ";
+pub(crate) const ENDS: &str = "init: layer-posix ended: ";
 const PASSED: &str = "layer-posix: checks passed";
 const IMAGE: &str = "boot-layer-posix.img";
 
@@ -49,10 +49,10 @@ const ASH_ENDS: &str = "init: busybox-probe ended: ";
 
 /// The size of the disk file: the layout takes 1 MiB for the table, `store` half of the rest, and the
 /// data partition of 31 MiB holds the volume of the probe.
-const DISK_BYTES: u64 = 64 << 20;
+pub(crate) const DISK_BYTES: u64 = 64 << 20;
 
 /// The longest a boot may take: the start of the volume, the index and 24 checks with their forks.
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
 pub const CHECKS: [&str; 31] = [
@@ -173,12 +173,12 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
 
 /// The features each program of the image is built with.
 #[derive(Clone, Copy, Default)]
-struct Build {
-    probe: &'static [&'static str],
-    ramfs: &'static [&'static str],
-    loader: &'static [&'static str],
-    layerd: &'static [&'static str],
-    datafs: &'static [&'static str],
+pub(crate) struct Build {
+    pub(crate) probe: &'static [&'static str],
+    pub(crate) ramfs: &'static [&'static str],
+    pub(crate) loader: &'static [&'static str],
+    pub(crate) layerd: &'static [&'static str],
+    pub(crate) datafs: &'static [&'static str],
 }
 
 /// The image's programs; the probe is built with `probe` features, the RAM file service with
@@ -241,7 +241,7 @@ pub fn plain_programs() -> Vec<ImageProgram> {
 }
 
 /// The disk of the run: a file of the process's name, removed at the end.
-struct Disk(PathBuf);
+pub(crate) struct Disk(pub(crate) PathBuf);
 
 impl Drop for Disk {
     fn drop(&mut self) {
@@ -462,7 +462,7 @@ fn boot(machine: &qemu::Machine, with: Build) -> Result<(qemu::Outcome, u64), St
 }
 
 /// One boot on `disk`: the second boot of the write probe reads what the first left on it.
-fn boot_on(
+pub(crate) fn boot_on(
     machine: &qemu::Machine,
     with: Build,
     disk: &Disk,
@@ -482,7 +482,7 @@ fn boot_with(
 }
 
 /// `boot_with` for a build that takes `env` and a run that stops on the line `stop`.
-fn boot_until(
+pub(crate) fn boot_until(
     machine: &qemu::Machine,
     with: Build,
     disk: &Disk,
@@ -531,7 +531,7 @@ fn boot_machine(
 }
 
 /// The lines of the probe, text after the prefix.
-fn mine(lines: &[String]) -> Vec<&str> {
+pub(crate) fn mine(lines: &[String]) -> Vec<&str> {
     lines
         .iter()
         .filter_map(|l| l.find(PREFIX).map(|at| &l[at + PREFIX.len()..]))
@@ -539,7 +539,7 @@ fn mine(lines: &[String]) -> Vec<&str> {
 }
 
 /// The root of the layer service is registered, or the probe could not have taken it.
-fn registered(lines: &[String]) -> Result<(), String> {
+pub(crate) fn registered(lines: &[String]) -> Result<(), String> {
     if lines.iter().any(|l| {
         l.contains("layerd: root registered with the process service")
             || l.contains("layerd: root registered after ")
@@ -558,7 +558,7 @@ fn registered(lines: &[String]) -> Result<(), String> {
 /// The layer service has asked the RAM file service for its write guard once its index was built
 /// (`layerd: write guard of the root on`, after the line that says the build began; it comes a step
 /// after READY, so the probe may speak first), and the file service accepted it.
-fn guarded(lines: &[String]) -> Result<(), String> {
+pub(crate) fn guarded(lines: &[String]) -> Result<(), String> {
     let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
     let (Some(guard), Some(begun)) = (
         at("layerd: write guard of the root on"),
@@ -588,7 +588,7 @@ pub fn read_lines(lines: &[String]) -> Result<(), String> {
 }
 
 /// `read_lines` for the checks `checks` and the line of the end `passed`.
-fn read_checks(lines: &[String], checks: &[&str], passed: &str) -> Result<(), String> {
+pub(crate) fn read_checks(lines: &[String], checks: &[&str], passed: &str) -> Result<(), String> {
     registered(lines)?;
     guarded(lines)?;
     let mine = mine(lines);
@@ -1244,7 +1244,7 @@ pub fn read_copy_counts(lines: &[String]) -> Result<(), String> {
 }
 
 /// The start of a boot found `work/` empty.
-fn read_work_empty(lines: &[String]) -> Result<(), String> {
+pub(crate) fn read_work_empty(lines: &[String]) -> Result<(), String> {
     if lines
         .iter()
         .any(|l| l.contains("layerd: work/ is empty at the start"))
@@ -1580,7 +1580,7 @@ const CUT_BYTES: usize = 200 << 10;
 const FULL_DISK_BYTES: u64 = 34 << 20;
 const RACE_DISK_BYTES: u64 = 128 << 20;
 /// The disk of the cut probe: the copies are 200 KiB.
-const CUT_DISK_BYTES: u64 = 64 << 20;
+pub(crate) const CUT_DISK_BYTES: u64 = 64 << 20;
 /// The files of the race probe that more than fill the table of copies.
 const RACE_MORE: [&str; 14] = [
     "/race/f00",
@@ -1659,7 +1659,7 @@ pub fn cut_lower_files() -> Vec<crate::rootfs::RootFile> {
     ]
 }
 
-fn small_disk(name: &str, bytes: u64) -> Result<Disk, String> {
+pub(crate) fn small_disk(name: &str, bytes: u64) -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-layer-posix-{name}-{}-{}.img",
         std::process::id(),

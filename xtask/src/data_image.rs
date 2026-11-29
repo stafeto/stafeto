@@ -605,6 +605,60 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
     }
     out.extend(shadows);
     out.push(LayerEntry::file("/.layers/00/frozenbig", 0o644, 0, 0, big));
+    // The frozen layers are sealed: their MANIFEST and INODES, and a COMPOSITION with the root and
+    // the chain id of each, all made by the host's own code (`layer_seal`), so that the layer
+    // service has to agree with it to build from the MANIFEST.
+    use crate::layer_seal::{Row, chain, composition, hex, seal};
+    let (s0, s1) = (seal(&out, 0), seal(&out, 1));
+    let (chain0, chain1) = (s0.root, chain(Some(s0.root), s1.root));
+    let rows = [
+        Row {
+            number: 0,
+            state: "frozen",
+            sealed: Some((hex(&s0.root), hex(&chain0), s0.bytes)),
+            parent: None,
+            time: 100,
+        },
+        Row {
+            number: 1,
+            state: "frozen",
+            sealed: Some((hex(&s1.root), hex(&chain1), s1.bytes)),
+            parent: Some(0),
+            time: 200,
+        },
+        Row {
+            number: 2,
+            state: "live",
+            sealed: None,
+            parent: Some(1),
+            time: 0,
+        },
+    ];
+    assert_eq!(out[3].path, "/.layers/COMPOSITION");
+    out[3] = LayerEntry::file(
+        "/.layers/COMPOSITION",
+        0o600,
+        0,
+        0,
+        leak(composition(3, 9000, &rows)).as_bytes(),
+    );
+    let blob = |bytes: Vec<u8>| -> &'static [u8] { Box::leak(bytes.into_boxed_slice()) };
+    for (n, s) in [(0, s0), (1, s1)] {
+        out.push(LayerEntry::file(
+            leak(format!("/.layers/{n:02}.MANIFEST")),
+            0o600,
+            0,
+            0,
+            blob(s.manifest),
+        ));
+        out.push(LayerEntry::file(
+            leak(format!("/.layers/{n:02}.INODES")),
+            0o600,
+            0,
+            0,
+            blob(s.inodes),
+        ));
+    }
     out
 }
 
@@ -633,6 +687,46 @@ pub fn read_volume_file(path: &Path, name: &[u8]) -> Result<Vec<u8>, String> {
     }
     let _ = fs.close(file);
     Ok(out)
+}
+
+/// Changes one byte of the file `name` on the data volume of the disk file `path` in place (the
+/// byte at `at` is turned over), as a fault of the medium or a hand on the image would.
+pub fn flip_volume_byte(path: &Path, name: &[u8], at: u32) -> Result<(), String> {
+    let mut state = Storage::boxed();
+    let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
+        .map_err(|r| format!("{}: datafs refused the file: {}", path.display(), r.text()))?;
+    let shown = String::from_utf8_lossy(name).to_string();
+    let file = fs
+        .open(name, datafs::Open::READ.with(datafs::Open::WRITE))
+        .map_err(|e| format!("{shown}: open {e:?}"))?;
+    fs.seek(file, at as i32, datafs::Whence::Set)
+        .map_err(|e| format!("{shown}: seek {e:?}"))?;
+    let mut byte = [0u8; 1];
+    if fs.read(file, &mut byte).map_err(|e| format!("{shown}: read {e:?}"))? != 1 {
+        return Err(format!("{shown}: no byte at {at}"));
+    }
+    byte[0] ^= 1;
+    fs.seek(file, at as i32, datafs::Whence::Set)
+        .map_err(|e| format!("{shown}: seek {e:?}"))?;
+    if fs.write(file, &byte).map_err(|e| format!("{shown}: write {e:?}"))? != 1 {
+        return Err(format!("{shown}: a short write"));
+    }
+    fs.close(file).map_err(|e| format!("{shown}: close {e:?}"))?;
+    fs.unmount()
+        .map_err(|e| format!("{}: unmount: {e:?}", path.display()))?;
+    fs.into_device()
+        .device
+        .0
+        .flush()
+        .map_err(|_| format!("{}: flush failed", path.display()))
+}
+
+/// Whether the name `name` is on the data volume of the disk file `path`.
+pub fn volume_has(path: &Path, name: &[u8]) -> Result<bool, String> {
+    let mut state = Storage::boxed();
+    let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
+        .map_err(|r| format!("{}: datafs refused the file: {}", path.display(), r.text()))?;
+    Ok(fs.stat(name).is_ok())
 }
 
 /// The volume of the probe of the POSIX layer (`LAYER_POSIX_VOLUME_ENTRIES`).

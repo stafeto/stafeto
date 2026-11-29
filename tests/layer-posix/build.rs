@@ -64,6 +64,11 @@ fn main() {
         ("CARGO_FEATURE_PHASE_COPYFULLREREAD", "copyfullreread"),
         ("CARGO_FEATURE_PHASE_CUT", "cut"),
         ("CARGO_FEATURE_PHASE_CUTVERIFY", "cutverify"),
+        ("CARGO_FEATURE_PHASE_TAMPER", "tamper"),
+        ("CARGO_FEATURE_PHASE_TAMPERCHECK", "tampercheck"),
+        ("CARGO_FEATURE_PHASE_TAMPERREREAD", "tamperreread"),
+        ("CARGO_FEATURE_PHASE_CUTSEAL", "cutseal"),
+        ("CARGO_FEATURE_PHASE_CUTSEALVERIFY", "cutsealverify"),
     ] {
         if env::var_os(feature).is_some() {
             mode = name.to_owned();

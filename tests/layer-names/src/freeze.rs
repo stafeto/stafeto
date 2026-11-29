@@ -19,6 +19,10 @@ use super::{call, say, session, take_root};
 use proto_layer as l;
 use proto_wire::{Writer, long};
 
+/// How many times TAKE is asked (5 ms of the probe's time between two) before a long job counts as
+/// lost: the seal of a layer of 64 MiB and 8,000 names under `-icount` takes minutes of it.
+const LONG_POLLS: u32 = 200_000;
+
 /// The code of a refusal of the service as the helper's exit code.
 fn code_of(status: u32) -> i32 {
     if status == l::BUSY { 3 } else { 1 }
@@ -110,7 +114,7 @@ fn take_long(s: &rt::handle::Handle<rt::handle::Channel>, request: &[u8], what: 
     if l::write_key(l::Method::Take, key, &mut take).is_err() {
         return Err(1);
     }
-    for _ in 0..12_000 {
+    for _ in 0..LONG_POLLS {
         let Some(a) = call(s, take.as_bytes(), rt::handle::Outgoing::new()) else {
             say(format_args!("{what} FAILED: no answer to TAKE"));
             return Err(1);
@@ -181,8 +185,9 @@ pub fn check(which: &[u8]) -> i32 {
     }
 }
 
-/// `status`.
-pub fn status() -> i32 {
+/// `status [wait]`: with `wait` the call is made again until no layer is unsealed (STATUS_UNSEALED
+/// clear) and the service is no longer starting, up to about a minute.
+pub fn status(wait: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("status FAILED: no session"));
         return 1;
@@ -191,23 +196,41 @@ pub fn status() -> i32 {
     if l::write_empty(l::Method::Status, &mut w).is_err() {
         return 1;
     }
-    let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
-        say(format_args!("status FAILED: no answer"));
-        return 1;
-    };
-    match l::Stat::read(a.all()) {
-        Ok(st) => {
-            say(format_args!(
-                "status ok flags={} job={} queued={} frozen={} deferred={} live={}",
-                st.flags, st.job, st.queued, st.frozen, st.deferred, st.live
-            ));
-            0
-        }
-        Err(_) => {
-            say(format_args!("status FAILED: the reply ({})", a.status()));
-            1
+    for _ in 0..if wait { 12_000 } else { 1 } {
+        let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
+            say(format_args!("status FAILED: no answer"));
+            return 1;
+        };
+        match l::Stat::read(a.all()) {
+            Ok(st) if wait && st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0 => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            Ok(st) => {
+                say(format_args!(
+                    "status ok flags={} job={} queued={} frozen={} deferred={} live={}",
+                    st.flags, st.job, st.queued, st.frozen, st.deferred, st.live
+                ));
+                return 0;
+            }
+            Err(_) if wait && a.status() == l::STARTING => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            Err(_) => {
+                say(format_args!("status FAILED: the reply ({})", a.status()));
+                return 1;
+            }
         }
     }
+    say(format_args!("status FAILED: the layers stay unsealed"));
+    1
 }
 
 pub fn list(frozen: u32, live: u32) -> i32 {
@@ -217,6 +240,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
     };
     let (mut first, mut packages, mut seen_frozen, mut last_live, mut count) =
         (0u32, 0u32, 0u32, None, 0u32);
+    let mut damaged = 0u32;
     for _ in 0..40 {
         let mut w = Writer::new();
         if l::write_word(l::Method::List, first, &mut w).is_err() {
@@ -233,6 +257,9 @@ pub fn list(frozen: u32, live: u32) -> i32 {
         };
         for e in out.iter().take(n as usize).flatten() {
             count += 1;
+            if e.flags & l::ENTRY_DAMAGED != 0 {
+                damaged += 1;
+            }
             match e.kind {
                 l::KIND_PACKAGES => packages += 1,
                 l::KIND_FROZEN => seen_frozen += 1,
@@ -243,7 +270,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
         if next == 0 {
             let ok = packages == 1 && seen_frozen == frozen && last_live == Some(live);
             say(format_args!(
-                "list {} packages={packages} frozen={seen_frozen} live={last_live:?} entries={count}",
+                "list {} packages={packages} frozen={seen_frozen} live={last_live:?} entries={count} damaged={damaged}",
                 if ok { "ok" } else { "FAILED" }
             ));
             return if ok { 0 } else { 1 };

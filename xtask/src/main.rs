@@ -98,8 +98,10 @@ mod layer_names;
 mod layer_posix;
 mod layer_probe;
 mod layer_reads;
+mod layer_seal;
 mod layer_restart;
 mod layer_steps;
+mod layer_tamper;
 mod layer_time;
 mod linux_guest;
 mod log_quiet;
@@ -3127,7 +3129,11 @@ fn main() {
         Some("layer-reads") => layer_reads::command(&args[1..]),
         Some("layer-restart") => layer_restart::command(&args[1..], &qemu::VIRT),
         Some("layer-posix") => layer_posix::command(&args[1..], &qemu::VIRT),
+        Some("layer-cut") if args.get(1).map(String::as_str) == Some("seal") => {
+            layer_tamper::cut(&args[2..], &qemu::VIRT)
+        }
         Some("layer-cut") => layer_posix::cut(&args[1..], &qemu::VIRT),
+        Some("layer-tamper") => layer_tamper::tamper(&qemu::VIRT),
         Some("posix-window") => posix_window::probe(&qemu::VIRT),
         Some("desk-probe") => desk::command(&args[1..], &qemu::VIRT),
         Some("wfc-probe") => wfc::command(&args[1..], &qemu::VIRT),

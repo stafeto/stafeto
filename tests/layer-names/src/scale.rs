@@ -372,6 +372,14 @@ fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
         0 => t.ok(name),
         code => t.fail(name, format_args!("the freeze ended with {code}")),
     }
+    // The freeze waited for the seal: the layer holds the 64 MiB file, the 1 MiB file and the 8,000
+    // small ones, and the loop's steps were measured while the worker hashed them. A check of every
+    // layer reads them all again, and the service tells nothing is wrong.
+    let name = "a check of all the layers finds nothing";
+    match super::freeze::check(b"all") {
+        0 => t.ok(name),
+        code => t.fail(name, format_args!("the check ended with {code}")),
+    }
     let name = "a rename of a directory with a frozen one below it is EXDEV";
     match change(names, n::ChangeOp::Rename, 0, "/d02", "/d02x") {
         status if status == proto_fs::CROSS_DEVICE => t.ok(name),
