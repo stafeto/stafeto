@@ -323,8 +323,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-steps", 195),
     ("layer-names-probe", 12),
     ("layer-names-probe breaks", 20),
-    ("layer-steps", 780),
-    ("layer-steps breaks", 2405),
+    ("layer-steps", 270),
+    // An estimate, not a measurement: 4 times the growth of the plain run over main (stafeto#683).
+    ("layer-steps breaks", 1100),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -1109,7 +1110,7 @@ mod tests {
         assert!(*loads.iter().max().unwrap() <= mean + biggest, "{loads:?}");
         assert!(weight("layer-posix freeze") >= 50);
         assert!(weight("layer-posix freeze breaks") >= 90);
-        assert!(weight("layer-steps breaks") >= 2000);
+        assert!(weight("layer-steps breaks") >= 1000);
     }
 
     /// The timing boots and the os-test boots are not among the probes
