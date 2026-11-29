@@ -40,6 +40,8 @@ pub trait Volume {
     /// MKDIR with the number `ino` for the new directory (a native client's request).
     fn mkdir_numbered(&mut self, path: &[u8], mode: u32, ino: u64) -> R<()>;
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
+    /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
+    fn writers(&mut self, path: &[u8]) -> R<u32>;
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`): stops there for good
     /// when the build names `point`. No other build calls it.
     fn cut(&mut self, _point: u8) {}
@@ -179,6 +181,13 @@ pub trait Bulk {
     /// The bytes of the cell.
     fn cell(&self) -> &[u8];
     fn close_lower(&mut self, fd: u32);
+    /// Opens the file of a frozen layer at `path` on the volume (`/.layers/NN/...`) for reading.
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32>;
+    /// Reads up to `len` bytes at `offset` of the frozen file `handle` into the cell at `at` (a
+    /// whole page): PREAD_INTO of the data file service, the bytes moving from the volume into the
+    /// cell with no copy in this service; the count read.
+    fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize>;
+    fn close_frozen(&mut self, handle: u32);
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`).
     fn cut(&mut self, _point: u8) {}
     /// Makes the file at `path` on the volume with the number `ino` (CREATE and EXCLUSIVE).

@@ -38,6 +38,11 @@ pub struct FakeVolume {
     /// The paths and flags of the opens.
     pub opens: Vec<(Vec<u8>, u32)>,
     pub not_ready: bool,
+    /// The handles opened for writing that are still open (WRITERS counts them by path).
+    pub writing: std::collections::BTreeSet<u32>,
+    /// The answers WRITERS gives instead of the count (a test that has a writer the fake does not
+    /// see).
+    pub writers_forced: Option<u32>,
 }
 
 impl FakeVolume {
@@ -162,6 +167,9 @@ impl FakeVolume {
         let h = self.next_handle;
         self.next_handle += 1;
         self.handles.insert(h, (path.to_vec(), 0));
+        if flags & d::WRITE != 0 {
+            self.writing.insert(h);
+        }
         Ok(h)
     }
 
@@ -293,8 +301,24 @@ impl Volume for FakeVolume {
         Ok(())
     }
 
+    fn writers(&mut self, path: &[u8]) -> R<u32> {
+        self.check("writers")?;
+        if let Some(n) = self.writers_forced {
+            return Ok(n);
+        }
+        let under = |p: &[u8]| {
+            p.starts_with(path) && (p.len() == path.len() || p.get(path.len()) == Some(&b'/'))
+        };
+        Ok(self
+            .writing
+            .iter()
+            .filter(|h| self.handles.get(h).is_some_and(|(p, _)| under(p)))
+            .count() as u32)
+    }
+
     fn close(&mut self, handle: u32) -> R<()> {
         self.check("close")?;
+        self.writing.remove(&handle);
         self.handles
             .remove(&handle)
             .map(|_| ())
@@ -929,6 +953,28 @@ impl Bulk for FakeBulk<'_> {
     fn close_lower(&mut self, fd: u32) {
         let _ = self.call("close_lower");
         self.fds.remove(&fd);
+    }
+
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32> {
+        self.call("open_frozen")?;
+        self.volume.open(path, d::READ, 0)
+    }
+
+    fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
+        self.call("read_frozen")?;
+        assert!(len <= CELL && at == 0);
+        self.reads.push((offset, len));
+        let path = self.volume.handle_path(handle).ok_or(st(d::BAD_HANDLE))?;
+        let data = &self.volume.nodes.get(&path).ok_or(st(d::NO_ENTRY))?.data;
+        let from = (offset as usize).min(data.len());
+        let n = len.min(data.len() - from);
+        self.cell[..n].copy_from_slice(&data[from..from + n]);
+        Ok(n)
+    }
+
+    fn close_frozen(&mut self, handle: u32) {
+        let _ = self.call("close_frozen");
+        let _ = self.volume.close(handle);
     }
 
     fn open_work(&mut self, path: &[u8], mode: u32, ino: u64) -> R<u32> {

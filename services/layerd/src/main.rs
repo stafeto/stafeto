@@ -1120,7 +1120,7 @@ impl Layerd {
                         // An OPEN that creates a name the layer does not hold is a change job, and so
                         // is one that writes a name of the lower set (it is copied up first).
                         if (flags & proto_fs::CREATE != 0 && walked.is_missing())
-                            || (n::open_writes(flags) && walked.is_lower())
+                            || (n::open_writes(flags) && self.core.needs_copy(&walked))
                         {
                             return match self.changes[place].start_create(
                                 place as u8,

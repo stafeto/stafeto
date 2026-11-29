@@ -215,6 +215,20 @@ impl Bulk for Moves {
         let _ = self.files.close(fd);
     }
 
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32> {
+        self.data.open(path, p::READ, 0)
+    }
+
+    fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
+        // The cell is the page `at` of the window: cell 0 is the first `CELL` bytes.
+        debug_assert_eq!(at, 0);
+        self.data.pread_cell(handle, offset, 0, len)
+    }
+
+    fn close_frozen(&mut self, handle: u32) {
+        let _ = self.data.close(handle);
+    }
+
     fn open_work(&mut self, path: &[u8], mode: u32, ino: u64) -> R<u32> {
         self.data
             .open_numbered(path, p::WRITE | p::CREATE | p::EXCLUSIVE, mode, ino)

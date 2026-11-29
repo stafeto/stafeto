@@ -39,7 +39,7 @@ use crate::change::{
     split,
 };
 use crate::composition::{Composition, MAX_TEXT};
-use crate::index::{Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
+use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;
 use crate::lookup::{Hidden, Outcome, STEP, Step, Walk, normalize_dots};
 use crate::names::{COMPOSITION, COMPOSITION_TMP, Client, Core, Done, attr_of, from_volume, st};
@@ -210,6 +210,9 @@ struct Leg {
     parent: Option<Parent>,
     leaf: Option<Leaf>,
     stat: Option<d::Stat>,
+    /// The leaf is a name of this frozen layer (the entry of the index lies in a layer that is
+    /// not the live one).
+    frozen: Option<u8>,
 }
 
 impl Leg {
@@ -234,6 +237,7 @@ impl Leg {
             parent: None,
             leaf: None,
             stat: None,
+            frozen: None,
         }
     }
 
@@ -244,6 +248,7 @@ impl Leg {
         self.parent = None;
         self.leaf = None;
         self.stat = None;
+        self.frozen = None;
     }
 
     fn leaf_name(&self) -> &[u8] {
@@ -260,6 +265,9 @@ impl Leg {
 struct Victim {
     id: u32,
     kind: Kind,
+    /// A frozen layer holds the name (the entry lies in one, or says `BELOW`): a removal leaves a
+    /// mark in the live layer.
+    below: bool,
     lower: Option<LowerStat>,
     /// The attributes the rules read (the source of a rename, the victim of a removal).
     attr: Option<posix_perm::Attr>,
@@ -336,6 +344,10 @@ struct Rn {
     src_attr: Option<posix_perm::Attr>,
     dst: Option<Leaf>,
     dst_attr: Option<posix_perm::Attr>,
+    /// A frozen layer holds the source name (a mark is left at the old name), and the name the
+    /// source lands on (the new entry says `BELOW`).
+    src_below: bool,
+    dst_below: bool,
     /// The source is a name of the lower set: the rename copies it up first (the program asks
     /// again when the copy is there) and then moves the copy.
     lower_src: bool,
@@ -387,6 +399,8 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     err: Option<Status>,
     ens_pos: usize,
     ens_cur: u32,
+    /// The stage `Ensure` is at the directories of frozen layers.
+    ens_frozen: bool,
     ens_created: Created,
     ctext: [u8; MAX_TEXT],
     clen: usize,
@@ -398,6 +412,8 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     /// answer COPYING carries (0 for none).
     copy_kind: crate::copy::Kind,
     copy_stat: LowerStat,
+    /// The frozen layer the file is copied from (None: the lower set).
+    copy_src: Option<u8>,
     ticket: u64,
     /// The copy a commit job makes visible: its place and generation.
     commit_of: Option<(u8, u32)>,
@@ -444,6 +460,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             victim: Victim {
                 id: 0,
                 kind: Kind::Empty,
+                below: false,
                 lower: None,
                 attr: None,
             },
@@ -455,6 +472,8 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 src_attr: None,
                 dst: None,
                 dst_attr: None,
+                src_below: false,
+                dst_below: false,
                 lower_src: false,
             },
             empty: Empty {
@@ -477,6 +496,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             err: None,
             ens_pos: 0,
             ens_cur: 0,
+            ens_frozen: false,
             ens_created: Created {
                 mode: 0,
                 uid: 0,
@@ -507,6 +527,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 atime: 0,
                 mtime: 0,
             },
+            copy_src: None,
             ticket: 0,
             commit_of: None,
             csub: 0,
@@ -1005,7 +1026,17 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The path on the volume of `leg.plain[..upto]`; the file of a link when `link_last`.
     fn leg_vpath(&self, leg: &Leg, upto: usize, link_last: bool, out: &mut [u8; 512]) -> R<usize> {
-        let live = self.live_path();
+        Self::leg_vpath_in(self.live_path(), leg, upto, link_last, out)
+    }
+
+    /// `leg_vpath` in the layer whose directory is `live` (`/.layers/NN`).
+    fn leg_vpath_in(
+        live: &[u8],
+        leg: &Leg,
+        upto: usize,
+        link_last: bool,
+        out: &mut [u8; 512],
+    ) -> R<usize> {
         let plain = &leg.plain[..upto];
         let base = if plain == b"/" { 0 } else { plain.len() };
         let prefix: &[u8] = if link_last && base > 0 {
@@ -1180,8 +1211,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     /// What the merged view has at the leaf of a leg: a lookup in the index and at most one stat
-    /// of the lower set, which goes on over steps; false while it does.
+    /// of the lower set, which goes on over steps; false while it does. A name of a frozen layer is
+    /// stat'ed on the volume (one call) and judged as a name of the lower set is (`Leaf::Lower`:
+    /// the layer does not hold it, it is copied up before it is written), except a directory that
+    /// a removal looks at, which the index knows (`Leaf::Upper`, with `Leg::frozen` set).
     fn step_leaf(&mut self, job: &mut ChangeJob<V, L>, b: bool) -> F<bool> {
+        let removing = matches!(job.class(), Class::Unlink | Class::Rmdir);
+        let live = self.composition.live().number;
         let leg = if b { &mut job.b } else { &mut job.a };
         let Some(p) = leg.parent.as_ref() else {
             return fail(proto_fs::NO_ENTRY);
@@ -1189,14 +1225,47 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let full = &leg.plain[..leg.parts.len];
         let leaf = &leg.plain[leg.parts.leaf_at..leg.parts.len];
         let mut hidden = false;
+        let mut hidden_below = false;
         let mut found = None;
+        let mut frozen = None;
         if let Some(pid) = p.up
             && let Some((id, e)) = self.index.lookup(pid, leaf)
         {
             match e.kind {
-                Kind::Whiteout => hidden = true,
-                Kind::File | Kind::Dir | Kind::Link => found = Some((id, e.kind)),
+                Kind::Whiteout => {
+                    hidden = true;
+                    hidden_below = e.flags & BELOW != 0;
+                }
+                Kind::File | Kind::Dir | Kind::Link => {
+                    found = Some((id, e.kind));
+                    if e.layer != live {
+                        frozen = Some(e.layer);
+                    }
+                }
                 _ => {}
+            }
+        }
+        if let (Some((_, kind)), Some(layer)) = (found, frozen) {
+            leg.frozen = Some(layer);
+            if !(kind == Kind::Dir && removing) {
+                let root = crate::names::layer_root(layer);
+                let mut vp = [0u8; 512];
+                let n = Self::leg_vpath_in(&root, leg, leg.parts.len, kind == Kind::Link, &mut vp)?;
+                let s = self.volume.stat(&vp[..n]).map_err(from_volume)?;
+                leg.leaf = Some(Leaf::Lower(LowerStat {
+                    kind: match kind {
+                        Kind::Dir => 1,
+                        Kind::Link => 5,
+                        _ => 2,
+                    },
+                    mode: s.mode & 0o7777,
+                    uid: s.uid,
+                    gid: s.gid,
+                    ino: s.ino,
+                    atime: s.atime,
+                    mtime: s.mtime,
+                }));
+                return Ok(true);
             }
         }
         let seen = if p.visible {
@@ -1207,11 +1276,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         } else {
             None
         };
+        let leg = if b { &mut job.b } else { &mut job.a };
         leg.leaf = Some(match (found, hidden, seen) {
             (Some((id, kind)), _, lower) => Leaf::Upper { id, kind, lower },
             (None, true, s) => Leaf::Missing {
                 hidden: true,
-                lower_dir: s.is_some_and(|s| s.kind == 1 || s.kind == 5),
+                lower_dir: hidden_below || s.is_some_and(|s| s.kind == 1 || s.kind == 5),
             },
             (None, false, Some(s)) => Leaf::Lower(s),
             (None, false, None) => Leaf::Missing {
@@ -1710,6 +1780,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         job.victim = Victim {
                             id: 0,
                             kind: Kind::Empty,
+                            below: job.a.frozen.is_some(),
                             lower: Some(ls),
                             attr: Some(victim),
                         };
@@ -1731,6 +1802,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         job.victim = Victim {
                             id,
                             kind,
+                            below: job.a.frozen.is_some() || self.index.flags(id) & BELOW != 0,
                             lower,
                             attr: None,
                         };
@@ -1797,10 +1869,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     fn plan_remove_lower(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<Done<V::Pass>>> {
         job.push(Stage::Ensure { b: false });
-        job.push(Stage::Mark {
-            dir: DirRef::A,
-            b: false,
-        });
+        // The break `break-layerd-frozen-no-mark` leaves the mark of a name of a frozen layer out:
+        // the index hides the name until the next start, and the layer shows it again.
+        if !(job.a.frozen.is_some() && cfg!(feature = "break-layerd-frozen-no-mark")) {
+            job.push(Stage::Mark {
+                dir: DirRef::A,
+                b: false,
+            });
+        }
         job.push(Stage::IndexMark {
             dir: DirRef::A,
             b: false,
@@ -1818,10 +1894,21 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if is_dir {
             self.reaper_room()?;
         }
-        let marked = lower.is_some();
+        // A name a frozen layer holds is marked whatever the lower set has, and a name that lies
+        // in a frozen layer is no name of the live layer: the directories of its path are made
+        // there first, and nothing of it is removed from the volume.
+        let frozen = job.a.frozen.is_some();
+        let marked = (lower.is_some() || job.victim.below)
+            && !(frozen && cfg!(feature = "break-layerd-frozen-no-mark"));
+        let parent = if frozen {
+            job.push(Stage::Ensure { b: false });
+            DirRef::A
+        } else {
+            DirRef::Id(up)
+        };
         if marked {
             job.push(Stage::Mark {
-                dir: DirRef::Id(up),
+                dir: parent,
                 b: false,
             });
         }
@@ -1832,9 +1919,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 link: kind == Kind::Link,
             });
         }
-        if marked {
+        if marked || frozen {
             job.push(Stage::IndexMark {
-                dir: DirRef::Id(up),
+                dir: parent,
                 b: false,
             });
         }
@@ -1874,17 +1961,24 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     // directory of the lower set stays CROSS_DEVICE (the program copies it).
                     Leaf::Lower(ls) => match ls.kind {
                         2 => (0, Kind::File, Some(ls)),
+                        // The link of a frozen layer is not read from the volume by the copy: the
+                        // program makes the link again.
+                        5 if job.a.frozen.is_some() => return fail(proto_fs::CROSS_DEVICE),
                         5 => (0, Kind::Link, Some(ls)),
                         _ => return fail(proto_fs::CROSS_DEVICE),
                     },
                     Leaf::Upper { id, kind, lower } => (id, kind, lower),
+                };
+                let src_below = match leaf {
+                    Leaf::Upper { id, .. } => self.index.flags(id) & BELOW != 0,
+                    _ => job.a.frozen.is_some(),
                 };
                 let src_is_dir = src_kind == Kind::Dir;
                 // A directory with a lower one showing through it moves with it, which waits for
                 // the copy up. An opaque directory has no lower content: it moves, with a mark at
                 // the old name.
                 if src_is_dir
-                    && src_lower.is_some_and(|s| s.kind == 1)
+                    && (src_lower.is_some_and(|s| s.kind == 1) || src_below)
                     && self.index.flags(src_id) & OPAQUE == 0
                 {
                     return fail(proto_fs::CROSS_DEVICE);
@@ -1926,6 +2020,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     src_attr: None,
                     dst: None,
                     dst_attr: None,
+                    src_below,
+                    dst_below: false,
                     lower_src: matches!(leaf, Leaf::Lower(_)),
                 };
                 Self::begin_walk(job, true);
@@ -1935,6 +2031,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let Some(dst) = job.b.leaf else {
                     return fail(proto_fs::NO_ENTRY);
                 };
+                // A directory of a frozen layer the name lands on: the rename cannot take it
+                // (nothing of it is in the live layer to move away), as a lower directory.
+                if job.b.frozen.is_some() && matches!(dst, Leaf::Lower(ls) if ls.kind == 1) {
+                    return fail(proto_fs::CROSS_DEVICE);
+                }
+                job.rn.dst_below = job.b.frozen.is_some()
+                    || match dst {
+                        Leaf::Upper { id, .. } => self.index.flags(id) & BELOW != 0,
+                        Leaf::Missing {
+                            hidden: true,
+                            lower_dir,
+                        } => lower_dir,
+                        _ => false,
+                    };
                 let src_up = job.a.parent.as_ref().and_then(|p| p.up);
                 // The directory of a lower source may be the lower set's alone: the copy makes it.
                 let src_parent = if job.rn.lower_src {
@@ -2097,7 +2207,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         {
             return fail(code);
         }
-        if job.rn.src_lower.is_some()
+        if (job.rn.src_lower.is_some() || job.rn.src_below)
             && !job.rn.lower_src
             && let Some(code) = self.no_room(job.rn.src_parent, job.a.leaf_name())
         {
@@ -2145,7 +2255,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         // The break `break-layerd-rename-no-mark` leaves the old name of a lower file unmarked: the
         // lower name shows again after the rename.
-        if src_lower.is_some() && !cfg!(feature = "break-layerd-rename-no-mark") {
+        if (src_lower.is_some() || job.rn.src_below)
+            && !cfg!(feature = "break-layerd-rename-no-mark")
+        {
             job.push(Stage::Mark {
                 dir: DirRef::Id(src_parent),
                 b: false,
@@ -2203,6 +2315,19 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return Ok(None);
         };
         match outcome {
+            // A name of a frozen layer is judged by the walk of the directory part and the leaf,
+            // as a name of the lower set is: it is copied up first.
+            Outcome::Upper(id)
+                if id != 0
+                    && self
+                        .index
+                        .entry(id)
+                        .is_some_and(|e| e.layer != self.composition.live().number) =>
+            {
+                job.a.parts = split(&job.a.plain[..job.a.len])?;
+                Self::begin_walk(job, false);
+                Ok(None)
+            }
             Outcome::Upper(id) => {
                 job.attr.id = id;
                 // The path of the name on the volume goes to the second leg's buffer.
@@ -2383,7 +2508,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     ) -> F<Option<Done<V::Pass>>> {
         let attr = lower_attr(&ls);
         let trailing = job.a.parts.trailing;
-        self.number_kept(&ls)?;
+        // The number of a name of a frozen layer is the layer's own (bit 62 may be set).
+        if job.a.frozen.is_none() {
+            self.number_kept(&ls)?;
+        }
         match ls.kind {
             1 => {
                 let mut plan = Self::attr_plan(c, job, 0, Kind::Dir, &attr, ls.ino)?;
@@ -2418,8 +2546,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.plan_copy(job, ls, crate::copy::Kind::Whole)
             }
             5 => {
-                // A link takes `lchown` only (its mode and times are not the volume's to keep).
-                if job.op != ChangeOp::Chown || trailing {
+                // A link takes `lchown` only (its mode and times are not the volume's to keep); the
+                // link of a frozen layer takes none (the copy reads the text from the lower set).
+                if job.op != ChangeOp::Chown || trailing || job.a.frozen.is_some() {
                     return fail(proto_fs::NOT_SUPPORTED);
                 }
                 let mut plan = Self::attr_plan(c, job, 0, Kind::Link, &attr, ls.ino)?;
@@ -2504,7 +2633,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         // The names the layer would make must fit the volume.
         let mut vp = [0u8; 512];
         self.leg_vpath(&job.a, job.a.parts.len, false, &mut vp)?;
-        self.number_kept(&ls)?;
+        if job.a.frozen.is_none() {
+            self.number_kept(&ls)?;
+        }
         let found = self.copies.find(&job.a.plain[..job.a.parts.len]);
         if let Some(ticket) = found {
             job.ticket = ticket;
@@ -2515,6 +2646,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             job.copy_kind = kind;
             job.copy_stat = ls;
+            job.copy_src = job.a.frozen;
             // The directories of the path are not made here: the commit makes them with the copy,
             // so a copy that is refused (a program) leaves no directory in the layer.
             job.push(Stage::CopyReserve);
@@ -2706,7 +2838,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 };
                 let parent = job.dir_of(dir);
                 match self.index.insert(parent, job.leg(b).leaf_name(), fields) {
-                    Ok(_) => Ok(Flow::Pure),
+                    Ok(id) => {
+                        if job.victim.below && !b {
+                            self.index.set_flags(id, BELOW, 0);
+                        }
+                        Ok(Flow::Pure)
+                    }
                     Err(_) => fail(proto_fs::NO_SPACE),
                 }
             }
@@ -2729,6 +2866,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut path)?;
                 self.volume.unlink(&path[..n]).map_err(from_volume)?;
                 self.index.remove(job.victim.id);
+                Ok(Flow::CallDone)
+            }
+            Stage::Retire if job.a.frozen.is_some() => {
+                // A directory of a frozen layer: it is no directory of the live layer, so nothing
+                // is renamed on the volume; the index drops it and the reaper prunes what lay in it.
+                let id = job.victim.id;
+                self.index.retire_pruned(id);
+                self.table.forget(id, |key| self.index.walk_leave(key));
                 Ok(Flow::CallDone)
             }
             Stage::Retire => {
@@ -2761,8 +2906,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
     }
 
-    /// The directories of the lower components of a leg are made in the layer, one call in each
-    /// step: the stat of the lower directory, then the calls of `dir_step`.
+    /// The directories of the path of a leg that the live layer does not hold are made in it, one
+    /// call in each step. First the directories of a frozen layer (the index has them, with the
+    /// number, owner, group and mode they have: `sub` 40 to 41), from the root of the path down to
+    /// the deepest directory of the index the walk found; then the directories of the lower set
+    /// below it (the stat of the lower directory, then the calls of `dir_step`).
     fn stage_ensure(&mut self, job: &mut ChangeJob<V, L>, b: bool) -> F<Flow> {
         let (parent_len, up, miss, deepest) = {
             let leg = job.leg(b);
@@ -2778,14 +2926,104 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 job.dir_a = id;
             }
         };
-        if let Some(id) = up {
-            set_dir(job, id);
-            return Ok(Flow::Pure);
-        }
+        let live = self.composition.live().number;
+        // The deepest directory of the index the path goes through, and how much of the path it is.
+        let top = up.unwrap_or(deepest);
+        let top_len = if up.is_some() {
+            parent_len
+        } else {
+            miss.saturating_sub(1)
+        };
         if job.sub == 0 {
-            job.ens_pos = miss;
-            job.ens_cur = deepest;
-            job.sub = 1;
+            let frozen_top = top != 0 && self.index.entry(top).is_some_and(|e| e.layer != live);
+            if frozen_top {
+                job.ens_pos = 1;
+                job.ens_cur = 0;
+                job.ens_frozen = true;
+                job.sub = 40;
+            } else if let Some(id) = up {
+                set_dir(job, id);
+                return Ok(Flow::Pure);
+            } else {
+                job.ens_pos = miss;
+                job.ens_cur = deepest;
+                job.ens_frozen = false;
+                job.sub = 1;
+            }
+        }
+        // The directories of frozen layers.
+        if job.sub == 40 || job.sub == 41 {
+            let pos = job.ens_pos;
+            if pos >= top_len.max(1) || top_len <= 1 {
+                // Every directory down to the top one is in the live layer.
+                job.ens_frozen = false;
+                if let Some(id) = up {
+                    set_dir(job, id);
+                    return Ok(Flow::Pure);
+                }
+                job.ens_pos = miss;
+                job.ens_cur = deepest;
+                job.sub = 1;
+                return Ok(Flow::Call);
+            }
+            let end = job.leg(b).plain[pos..top_len]
+                .iter()
+                .position(|&x| x == b'/')
+                .map_or(top_len, |i| pos + i);
+            if job.sub == 40 {
+                // Directories that the live layer holds already pass, a bounded number a step.
+                for _ in 0..STEP {
+                    let pos = job.ens_pos;
+                    if pos >= top_len {
+                        return Ok(Flow::Call);
+                    }
+                    let end = job.leg(b).plain[pos..top_len]
+                        .iter()
+                        .position(|&x| x == b'/')
+                        .map_or(top_len, |i| pos + i);
+                    let found = {
+                        let name = &job.leg(b).plain[pos..end];
+                        self.index.lookup(job.ens_cur, name).map(|(id, e)| (id, *e))
+                    };
+                    match found {
+                        Some((id, e)) if e.kind == Kind::Dir && e.layer == live => {
+                            job.ens_cur = id;
+                            job.ens_pos = end + 1;
+                        }
+                        Some((_, e)) if e.kind == Kind::Dir => {
+                            job.ens_created = Created {
+                                uid: e.uid,
+                                gid: e.gid,
+                                mode: u32::from(e.mode),
+                            };
+                            job.ens_ino = e.number;
+                            job.sub = 41;
+                            return Ok(Flow::Call);
+                        }
+                        _ => return fail(proto_fs::NO_ENTRY),
+                    }
+                }
+                return Ok(Flow::Call);
+            }
+            let (cur, created, number) = (job.ens_cur, job.ens_created, job.ens_ino);
+            job.dir_times = None;
+            return match self.dir_step(
+                job,
+                b,
+                cur,
+                (pos, end),
+                end,
+                (created, Some(number)),
+                false,
+            )? {
+                Some(id) => {
+                    job.ens_cur = id;
+                    job.ens_pos = end + 1;
+                    job.sub = 40;
+                    Ok(Flow::Call)
+                }
+                None => Ok(Flow::Call),
+            };
         }
         let pos = job.ens_pos;
         if pos >= parent_len {
@@ -3350,14 +3588,27 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         {
             self.index.remove(mark);
         }
+        // A name of a frozen layer the file goes over: its entry gives way to the moved one.
+        if job.b.frozen.is_some()
+            && let Some((old, _)) = self.index.lookup(to, b_leaf)
+        {
+            self.index.remove(old);
+        }
         let new_id = self
             .index
             .move_to(src_id, to, b_leaf)
             .map_err(|_| Stop::Status(st(proto_fs::NO_SPACE)))?;
+        // The moved entry has a frozen name below it when the name it landed on had one.
+        self.index.set_flags(new_id, 0, BELOW);
+        if job.rn.dst_below {
+            self.index.set_flags(new_id, BELOW, 0);
+        }
         if job.rn.src_kind == Kind::Dir {
             self.table.retarget(src_id, new_id);
         }
-        if job.rn.src_lower.is_some() && !cfg!(feature = "break-layerd-rename-no-mark") {
+        if (job.rn.src_lower.is_some() || job.rn.src_below)
+            && !cfg!(feature = "break-layerd-rename-no-mark")
+        {
             let fields = Fields {
                 kind: Kind::Whiteout,
                 layer: self.composition.live().number,
@@ -3366,12 +3617,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 gid: 0,
                 mode: 0,
             };
-            if self
+            match self
                 .index
                 .insert(job.rn.src_parent, job.a.leaf_name(), fields)
-                .is_err()
             {
-                return fail(proto_fs::NO_SPACE);
+                Ok(id) => {
+                    if job.rn.src_below {
+                        self.index.set_flags(id, BELOW, 0);
+                    }
+                }
+                Err(_) => return fail(proto_fs::NO_SPACE),
             }
         }
         Ok(Flow::CallDone)
@@ -3450,7 +3705,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(code) = Self::room_code(self.index.room_bytes(need)) {
             return fail(code);
         }
-        let Some(ticket) = self.copies.reserve(path, job.copy_kind, job.copy_stat) else {
+        let Some(ticket) =
+            self.copies
+                .reserve_from(path, job.copy_kind, job.copy_stat, job.copy_src)
+        else {
             return fail(starting::code(Cause::Copies));
         };
         job.ticket = ticket;

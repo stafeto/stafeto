@@ -21,6 +21,13 @@
 //!   the cell to the file in `work/`, so a small file waits behind a large one for at most
 //!   `ACTIVE - 1` cells.
 //!
+//! A copy has a source: the lower set (a file of the RAM file service, the case of part A of C4) or a
+//! file of a frozen layer (`Order::src`, the number of the layer): the worker opens the frozen file
+//! read-only with its own session of the data file service, reads a cell of its window at a time
+//! with PREAD_INTO and writes the cell to the file in `work/`. The rule of the programs (a file
+//! that begins with the ELF magic is never copied up) is the lower set's alone: a program a user
+//! put in a layer is data.
+//!
 //! The file in `work/` is named `c<place>-<generation>`; its number is that of the lower file, and
 //! its owner, mode and times are the lower file's, made before the rename into the layer, which
 //! the loop does (`changejob`, the stage `CopyIn`) in one visible step.
@@ -81,6 +88,8 @@ struct Place {
     path: [u8; PATH],
     len: u16,
     stat: LowerStat,
+    /// The frozen layer the file is copied from (None: the lower set).
+    src: Option<u8>,
     /// The order of the queue.
     seq: u64,
     /// 0, or the code of the failure.
@@ -106,6 +115,7 @@ const FREE_PLACE: Place = Place {
     path: [0; PATH],
     len: 0,
     stat: NO_STAT,
+    src: None,
     seq: 0,
     code: 0,
     made: false,
@@ -120,6 +130,8 @@ pub struct Order {
     path: [u8; PATH],
     len: u16,
     pub stat: LowerStat,
+    /// The frozen layer the file is copied from (None: the lower set).
+    pub src: Option<u8>,
 }
 
 impl Order {
@@ -266,6 +278,17 @@ impl Table {
     /// Queues the copy of the lower file at `path`: its ticket, or None when no place or no room
     /// in the queue is left.
     pub fn reserve(&mut self, path: &[u8], kind: Kind, stat: LowerStat) -> Option<u64> {
+        self.reserve_from(path, kind, stat, None)
+    }
+
+    /// `reserve` for a copy of the file of the frozen layer `src` (None: the lower set).
+    pub fn reserve_from(
+        &mut self,
+        path: &[u8],
+        kind: Kind,
+        stat: LowerStat,
+        src: Option<u8>,
+    ) -> Option<u64> {
         if path.len() > PATH || !self.room() {
             return None;
         }
@@ -282,6 +305,7 @@ impl Table {
         p.path[..path.len()].copy_from_slice(path);
         p.len = path.len() as u16;
         p.stat = stat;
+        p.src = src;
         p.seq = self.seq;
         p.code = 0;
         p.made = false;
@@ -310,6 +334,7 @@ impl Table {
             path: p.path,
             len: p.len,
             stat: p.stat,
+            src: p.src,
         })
     }
 
@@ -601,9 +626,25 @@ impl Copier {
         None
     }
 
+    /// The path of the file of a frozen layer on the volume: `/.layers/NN` and the path of the name.
+    fn frozen_path(layer: u8, path: &[u8]) -> ([u8; PATH + 11], usize) {
+        let mut out = [0u8; PATH + 11];
+        out[..11].copy_from_slice(&crate::names::layer_root(layer));
+        out[11..11 + path.len()].copy_from_slice(path);
+        (out, 11 + path.len())
+    }
+
+    fn close_source<B: Bulk>(order: &Order, fd: u32, bulk: &mut B) {
+        if order.src.is_some() {
+            bulk.close_frozen(fd);
+        } else {
+            bulk.close_lower(fd);
+        }
+    }
+
     fn drop_handles<B: Bulk>(run: &mut Run, bulk: &mut B) {
         if let Some(fd) = run.lower.take() {
-            bulk.close_lower(fd);
+            Self::close_source(&run.order, fd, bulk);
         }
         if let Some(h) = run.work.take() {
             let _ = bulk.close(h);
@@ -618,6 +659,12 @@ impl Copier {
         };
         let mut filled = have;
         let mut ended = eof;
+        if run.order.src.is_some() {
+            // A file of a frozen layer: the cell is read in one call of the data file service.
+            let got = bulk.read_frozen(fd, run.offset, 0, CELL).map_err(code_of)?;
+            filled = got;
+            ended = got < CELL;
+        }
         while filled < CELL && !ended {
             let want = PIECE.min(CELL - filled);
             let got = bulk
@@ -652,22 +699,40 @@ impl Copier {
         let fail = |s: Status| code_of(s);
         match run.phase {
             Phase::Head => {
-                let fd = bulk.open_lower(run.order.path()).map_err(fail)?;
-                run.lower = Some(fd);
-                // A program is never copied up: its first bytes are the check (an empty copy reads
-                // four, a whole one the first read of the copy).
-                let len = if run.order.kind == Kind::Empty {
-                    ELF.len()
-                } else {
-                    PIECE
+                let frozen = run.order.src;
+                let (fd, got) = match frozen {
+                    Some(layer) => {
+                        // The break `break-layerd-frozen-copy-source` reads the lower set whatever
+                        // the source is: the bytes are the lower file's, or the copy fails.
+                        if cfg!(feature = "break-layerd-frozen-copy-source") {
+                            let fd = bulk.open_lower(run.order.path()).map_err(fail)?;
+                            (fd, 0)
+                        } else {
+                            let (path, n) = Self::frozen_path(layer, run.order.path());
+                            (bulk.open_frozen(&path[..n]).map_err(fail)?, 0)
+                        }
+                    }
+                    None => {
+                        let fd = bulk.open_lower(run.order.path()).map_err(fail)?;
+                        run.lower = Some(fd);
+                        // A program is never copied up: its first bytes are the check (an empty
+                        // copy reads four, a whole one the first read of the copy).
+                        let len = if run.order.kind == Kind::Empty {
+                            ELF.len()
+                        } else {
+                            PIECE
+                        };
+                        let got = bulk.read_lower(fd, 0, 0, len).map_err(fail)?;
+                        if !cfg!(feature = "break-layerd-copy-elf")
+                            && got >= ELF.len()
+                            && bulk.cell()[..ELF.len()] == ELF
+                        {
+                            return Err(proto_fs::READ_ONLY_FILESYSTEM);
+                        }
+                        (fd, got)
+                    }
                 };
-                let got = bulk.read_lower(fd, 0, 0, len).map_err(fail)?;
-                if !cfg!(feature = "break-layerd-copy-elf")
-                    && got >= ELF.len()
-                    && bulk.cell()[..ELF.len()] == ELF
-                {
-                    return Err(proto_fs::READ_ONLY_FILESYSTEM);
-                }
+                run.lower = Some(fd);
                 let (work, wl) = target(&run.order);
                 // The number of the copy is the lower file's (the break: one of the counter).
                 let ino = if cfg!(feature = "break-layerd-copy-counter-ino") {
@@ -686,8 +751,11 @@ impl Copier {
                     return Ok(false);
                 }
                 // The first cell goes on from the piece the check read, which is in the cell
-                // still: no second read of it.
+                // still: no second read of it (a frozen file has no check: the cell is read).
                 run.phase = Phase::Cells;
+                if frozen.is_some() {
+                    return Self::cells(run, bulk, 0, false).map(|()| false);
+                }
                 Self::cells(run, bulk, got, got < PIECE).map(|()| false)
             }
             Phase::Cells => Self::cells(run, bulk, 0, false).map(|()| false),
@@ -713,7 +781,7 @@ impl Copier {
                     bulk.cut(crate::cut::WORK_CLOSED);
                 }
                 run.lower = None;
-                bulk.close_lower(fd);
+                Self::close_source(&run.order, fd, bulk);
                 Ok(true)
             }
         }

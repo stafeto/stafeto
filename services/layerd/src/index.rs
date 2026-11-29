@@ -1012,7 +1012,8 @@ impl Index {
     /// Whether `maintain_step` has work: a sweep of the `Gone` entries, or a compaction of the
     /// arena (a quarter of it is dead blocks, or an insertion found no room).
     pub fn maintenance_due(&self) -> bool {
-        self.sweep_at.is_some()
+        self.prune_len > 0
+            || self.sweep_at.is_some()
             || self.sweep_dirty
             || self.compacting
             || self.starved
@@ -1022,7 +1023,9 @@ impl Index {
     /// One step of the work in the background: the sweep first, then the compaction. True while
     /// more is due.
     pub fn maintain_step(&mut self) -> bool {
-        if !self.starved && (self.sweep_at.is_some() || self.sweep_dirty) {
+        if self.prune_len > 0 {
+            self.prune_step();
+        } else if !self.starved && (self.sweep_at.is_some() || self.sweep_dirty) {
             self.last_work = 2;
             self.sweep_step();
         } else if self.compacting || self.starved || self.garbage() * 4 > ARENA {
@@ -1211,7 +1214,11 @@ impl Index {
         e.dkey = dkey;
         // OPAQUE stays for a directory over a directory (the lower set stays hidden); the count of
         // the children and the reach stay too.
-        let keep_opaque = if dir_to_dir { e.flags & (OPAQUE | HAS_CHILDREN) } else { 0 };
+        let keep_opaque = if dir_to_dir {
+            e.flags & (OPAQUE | HAS_CHILDREN)
+        } else {
+            0
+        };
         e.flags = keep_opaque
             | if below { BELOW } else { 0 }
             | if f.kind == Kind::Dir && !dir_to_dir {
@@ -1243,6 +1250,29 @@ impl Index {
             // No room for the key: its children stay as entries nobody reaches (and the key is
             // never given back). The table of keys is the loser; the build counts a directory a
             // step at most, so this does not happen.
+        }
+    }
+
+    /// The directory `id` leaves the index (a directory of a frozen layer that an `rmdir` removes:
+    /// nothing of it is on the volume in the live layer); the entries in it are taken out by the
+    /// pruning, in the steps of the reaper. The key is none for a directory no entry of which lies
+    /// in it.
+    pub fn retire_pruned(&mut self, id: u32) {
+        let Some(slot) = (id as usize).checked_sub(1) else {
+            return;
+        };
+        let e = self.slots[slot];
+        if e.kind != Kind::Dir {
+            return;
+        }
+        let key = e.dkey;
+        self.take_out(id, false);
+        self.dslot[key as usize & (SLOTS - 1)] = 0;
+        if self.head[key as usize & (SLOTS - 1)] == 0 {
+            self.give_back(key);
+        } else if self.prune_len < PRUNE_MAX {
+            self.prune[self.prune_len] = key;
+            self.prune_len += 1;
         }
     }
 

@@ -175,8 +175,12 @@ impl Scan {
             self.skipped_marks,
         );
         self.reset();
-        (self.steps, self.skipped, self.skipped_names, self.skipped_marks) =
-            (steps, skipped, names, marks);
+        (
+            self.steps,
+            self.skipped,
+            self.skipped_names,
+            self.skipped_marks,
+        ) = (steps, skipped, names, marks);
     }
 
     fn push(&mut self, id: u32) {

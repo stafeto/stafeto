@@ -74,6 +74,7 @@ pub fn method_name(method: u16) -> &'static str {
         Some(Method::Stat) => "STAT",
         Some(Method::Readdir) => "READDIR",
         Some(Method::Mkdir | Method::MkdirNumbered) => "MKDIR",
+        Some(Method::Writers) => "WRITERS",
         Some(_) => "other call",
         None if method == 0 => "no call (the CPU)",
         None => "unknown",
@@ -148,6 +149,28 @@ impl Data {
         let mut bytes = [0u8; abi::MESSAGE_MAX];
         let len = reply.bytes(&mut bytes).len();
         p::reply(&bytes[..len]).map(drop)
+    }
+
+    /// PREAD_INTO of up to `count` bytes at `offset` of `handle` into the cell `cell` of the window;
+    /// the count read.
+    pub fn pread_cell(&mut self, handle: u32, offset: u64, cell: u32, count: usize) -> R<usize> {
+        let part = p::Part {
+            handle,
+            count: count as u32,
+            offset,
+            cell,
+            flags: 0,
+            lease: 0,
+        };
+        let buf = self.call(|w| p::pread_into(&part, w))?;
+        let mut r = p::reply(&buf.bytes[..buf.len])?;
+        let got = r.u32()? as usize;
+        let flags = r.u32()?;
+        let _lease = r.u32()?;
+        if flags & p::LAPSED != 0 {
+            return Err(Status::Unknown(p::IO));
+        }
+        Ok(got)
     }
 
     /// PWRITE_FROM of `count` bytes of the first cell at `offset` of `handle`, one part with no
@@ -273,6 +296,12 @@ impl Volume for Data {
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
         self.call(|w| p::path_call(Method::Rmdir, path, w))
             .map(drop)
+    }
+
+    fn writers(&mut self, path: &[u8]) -> R<u32> {
+        let buf = self.call(|w| p::path_call(Method::Writers, path, w))?;
+        let mut r = p::reply(&buf.bytes[..buf.len])?;
+        r.u32()
     }
 
     fn read_dir(&mut self, handle: u32, visit: Visit<'_>) -> R<bool> {

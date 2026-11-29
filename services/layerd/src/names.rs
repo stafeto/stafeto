@@ -443,6 +443,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.stack_len += 1;
             }
         }
+        // The deliberate break `break-layerd-build-order`: the layers are read top first.
+        if cfg!(feature = "break-layerd-build-order") {
+            self.stack[..self.stack_len].reverse();
+        }
         self.build_at = 0;
         for i in 0..self.stack_len {
             let root = layer_root(self.stack[i]);
@@ -766,6 +770,24 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     // ------------------------------------------------------------------ the names
 
+    /// The walk ended at a file of a frozen layer: an OPEN for writing copies it up first, as it
+    /// copies a file of the lower set.
+    pub(crate) fn frozen_file(&self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Upper(id) if id != 0 => self
+                .index
+                .entry(id)
+                .is_some_and(|e| e.kind == Kind::File && e.layer != self.composition.live().number),
+            _ => false,
+        }
+    }
+
+    /// Whether an OPEN for writing of the walked name goes through the copy up: a name of the lower
+    /// set or a file of a frozen layer.
+    pub fn needs_copy(&self, walked: &Walked) -> bool {
+        walked.is_lower() || self.frozen_file(walked.outcome)
+    }
+
     /// The path of the entry `id` on the volume. A symbolic link is the file
     /// `.wh..wh.lnk.<name>` in the directory of the name.
     pub(crate) fn vpath(&self, id: u32, out: &mut [u8; 512]) -> R<usize> {
@@ -956,7 +978,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         // first (the answer is COPYING, `copy`).
         let writes = n::open_writes(flags);
         let makes = creates && matches!(outcome, Outcome::Lower | Outcome::Absent);
-        if (makes || writes && outcome == Outcome::Lower)
+        if (makes || writes && (outcome == Outcome::Lower || self.frozen_file(outcome)))
             && let Some(done) = self.create_and_open(c, flags, &walked, w)?
         {
             return Ok(done);
