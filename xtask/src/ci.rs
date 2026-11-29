@@ -323,9 +323,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-steps", 195),
     ("layer-names-probe", 12),
     ("layer-names-probe breaks", 20),
-    ("layer-steps", 435),
-    // An estimate, not a measurement: 4 times the growth of the plain run over main (stafeto#683).
-    ("layer-steps breaks", 1100),
+    ("layer-steps", 370),
+    // Measured (29 November): the six breaks took 3, 316, 333, 21, 295 and 356 s.
+    ("layer-steps breaks", 1400),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
