@@ -597,6 +597,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The finished run of the session `owner` (its result, taken once).
     pub fn check_take(&mut self, owner: u64) -> Option<CheckDone> {
+        // The reply waits for the flags `damaged` the check found to be written: a LIST after it
+        // shows them.
+        if self.flags_pending() {
+            return None;
+        }
         let run = self.hash.check.as_ref()?;
         if run.owner != Some(owner) || !run.finished {
             return None;
@@ -608,6 +613,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             bad: run.bad,
             failed: run.failed,
         })
+    }
+
+    /// Whether a flag `damaged` waits to be written or is being written.
+    pub fn flags_pending(&self) -> bool {
+        self.hash.flags.iter().any(Option::is_some)
+            || matches!(self.hash.in_flight, Some(Write::Damaged { .. }))
     }
 
     /// The finished run the service queued itself goes away.

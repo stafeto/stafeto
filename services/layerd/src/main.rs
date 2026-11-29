@@ -1273,6 +1273,7 @@ impl Layerd {
                 .check
                 .as_ref()
                 .is_some_and(|r| r.owner == Some(label) && r.finished)
+            && !self.core.flags_pending()
         {
             self.ops.tell(label, key);
         }
