@@ -43,6 +43,8 @@ pub struct FakeVolume {
     /// A count WRITERS answers whatever the fake holds (a test that has a writer the fake does not
     /// see).
     pub writers_forced: Option<u32>,
+    /// The paths READ_ONLY was told.
+    pub read_only: Vec<Vec<u8>>,
 }
 
 impl FakeVolume {
@@ -298,6 +300,14 @@ impl Volume for FakeVolume {
     fn utimens(&mut self, path: &[u8], atime: i64, mtime: i64) -> R<()> {
         self.check("utimens")?;
         self.nodes.get_mut(path).ok_or(st(d::NO_ENTRY))?.times = (atime, mtime);
+        Ok(())
+    }
+
+    fn read_only(&mut self, path: &[u8]) -> R<()> {
+        self.check("read_only")?;
+        if !self.read_only.iter().any(|p| p == path) {
+            self.read_only.push(path.to_vec());
+        }
         Ok(())
     }
 
@@ -1042,6 +1052,11 @@ impl Bulk for FakeBulk<'_> {
     fn writers(&mut self, path: &[u8]) -> R<u32> {
         self.call("writers")?;
         self.volume.writers(path)
+    }
+
+    fn read_only(&mut self, path: &[u8]) -> R<()> {
+        self.call("read_only")?;
+        Volume::read_only(&mut *self.volume, path)
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {

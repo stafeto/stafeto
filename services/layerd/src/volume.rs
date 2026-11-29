@@ -42,6 +42,9 @@ pub trait Volume {
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
     /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
     fn writers(&mut self, path: &[u8]) -> R<u32>;
+    /// The files at `path` and under it may not be changed by a description (READ_ONLY): a frozen
+    /// layer.
+    fn read_only(&mut self, path: &[u8]) -> R<()>;
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`): stops there for good
     /// when the build names `point`. No other build calls it.
     fn cut(&mut self, _point: u8) {}
@@ -209,6 +212,8 @@ pub trait Bulk {
     fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize>;
     /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
     fn writers(&mut self, path: &[u8]) -> R<u32>;
+    /// READ_ONLY for the layer just frozen.
+    fn read_only(&mut self, path: &[u8]) -> R<()>;
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
     fn unlink(&mut self, path: &[u8]) -> R<()>;
     fn rmdir(&mut self, path: &[u8]) -> R<()>;

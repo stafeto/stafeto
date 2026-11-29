@@ -120,6 +120,8 @@ pub struct Scan {
     /// The sweep of an opaque directory of the layer being built: the key of the directory, and
     /// where the sweep stands (`Index::opaque_step`). It ends before another name is taken.
     sweep: Option<(u32, u16)>,
+    /// The directory being started has been looked at for its opaque marker.
+    marker_checked: bool,
 }
 
 impl Scan {
@@ -144,6 +146,7 @@ impl Scan {
             skipped_names: 0,
             skipped_marks: 0,
             sweep: None,
+            marker_checked: false,
         }
     }
 
@@ -163,6 +166,7 @@ impl Scan {
         self.skipped_marks = 0;
         self.lifted = 0;
         self.sweep = None;
+        self.marker_checked = false;
     }
 
     /// The start of the next layer of the stack: the names the build has taken stay, the counters
@@ -263,9 +267,34 @@ impl Scan {
             self.statted = true;
             return Ok(Progress::More);
         }
+        // The marker of an opaque directory is looked for before the first batch: a name that sorts
+        // below `.wh..wh..opq` (`.cfg`, `-x`) comes first in the listing, and the names of the lower
+        // layers must be out of the directory before the names of this layer go in.
+        if !self.marker_checked {
+            let mut marker = [0u8; 512];
+            let m = n + 1 + OPAQUE_NAME.len();
+            if m <= marker.len() {
+                marker[..n].copy_from_slice(path);
+                marker[n] = b'/';
+                marker[n + 1..m].copy_from_slice(OPAQUE_NAME);
+                match volume.stat(&marker[..m]) {
+                    Ok(_) => {
+                        index.set_flags(id, OPAQUE, 0);
+                        if let Some(key) = index.dir_key(id) {
+                            self.sweep = Some((key, 0));
+                        }
+                    }
+                    Err(Status::Unknown(proto_data::NO_ENTRY)) => {}
+                    Err(e) => return Err(Failure::Volume(e)),
+                }
+            }
+            self.marker_checked = true;
+            return Ok(Progress::More);
+        }
         let handle = volume
             .open(path, READ | DIRECTORY, 0)
             .map_err(Failure::Volume)?;
+        self.marker_checked = false;
         index.set_flags(id, 0, UNSCANNED);
         self.open = Some((id, handle));
         self.dir = None;
@@ -334,14 +363,8 @@ impl Scan {
             let (ino, kind, name) = (entry.ino, entry.kind, entry.name);
             let (name, kind) = match special(name) {
                 Special::Opaque => {
+                    // The sweep of the layers below ran before the listing (`start_directory`).
                     index.set_flags(id, OPAQUE, 0);
-                    // The names of the layers below leave the directory, but those of this
-                    // layer stay: the sweep goes by the layer of each entry. The rest of the batch
-                    // is taken after it.
-                    if let Some(key) = index.dir_key(id) {
-                        self.sweep = Some((key, 0));
-                        break;
-                    }
                     continue;
                 }
                 Special::Reserved => continue,

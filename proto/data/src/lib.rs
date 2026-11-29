@@ -83,6 +83,7 @@
 //! | OPEN_NUMBERED (42) | `flags` u32, `mode` u32, `ino` u64, the path | `handle` u32, `kind` u32 |
 //! | MKDIR_NUMBERED (43) | `mode` u32, `ino` u64, the path | none |
 //! | WRITERS (45) | the path | `count` u32 |
+//! | READ_ONLY (46) | the path | none |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -447,6 +448,14 @@
 //! file whose path is `path` or starts with `path` and a slash). The files of the hidden directory
 //! of the unlinked open files never count. Only a native client may ask (any other session is
 //! PERMISSION): the layered file service asks before it freezes a layer.
+//!
+//! READ_ONLY names a directory (a frozen layer) whose files may not change by a description: FCHMOD,
+//! FCHOWN and FUTIMENS on a description of a file at the path or under it are READ_ONLY (EROFS),
+//! whatever the rights the description was opened with, since the layered file service passes the
+//! files of a frozen layer to programs for reading. The names are not locked: the layered file
+//! service is the only one that changes them, and it does not. Only a native client may send it (any
+//! other session is PERMISSION); the table holds 16 paths, a repeat changes nothing, and a service
+//! that starts again is told again.
 //!
 //! # Where the standard was checked
 //!
@@ -817,10 +826,11 @@ pub enum Method {
     MkdirNumbered = 43,
     ReaddirAttr = 44,
     Writers = 45,
+    ReadOnly = 46,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 45;
+pub const METHOD_COUNT: usize = 46;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -869,6 +879,7 @@ impl Method {
         Method::MkdirNumbered,
         Method::ReaddirAttr,
         Method::Writers,
+        Method::ReadOnly,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1801,7 +1812,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(46), None);
+        assert_eq!(Method::from_number(47), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -1813,10 +1824,11 @@ mod tests {
             (Method::MkdirNumbered, 43),
             (Method::ReaddirAttr, 44),
             (Method::Writers, 45),
+            (Method::ReadOnly, 46),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 45);
+        assert_eq!(METHOD_COUNT, 46);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2675,6 +2687,7 @@ mod tests {
             Method::MkdirNumbered,
             Method::ReaddirAttr,
             Method::Writers,
+            Method::ReadOnly,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));

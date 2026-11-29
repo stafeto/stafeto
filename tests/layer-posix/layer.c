@@ -2531,6 +2531,12 @@ static int the_names_read_the_same_after_the_freeze(void) {
     LP_CHECK(stat("/fz/a", &st) == 0);
     LP_CHECK(st.st_ino == fz_ino_a && st.st_dev == fz_dev && st.st_dev == LAYERED_DEVICE);
     LP_CHECK(FAILS(stat("/etc/layer-lower", &st), ENOENT));
+    /* A description of a file of a frozen layer changes nothing in the file. */
+    int fd = open("/fz/b", O_RDONLY);
+    LP_CHECK(fd >= 0);
+    LP_CHECK(FAILS(fchmod(fd, 0600), EROFS));
+    LP_CHECK(FAILS(fchown(fd, 5, 5), EROFS));
+    LP_CHECK(close(fd) == 0);
     return 0;
 }
 

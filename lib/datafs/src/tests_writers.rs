@@ -103,3 +103,35 @@ fn a_posix_session_is_refused() {
     assert_eq!(writers(&mut rig, ROOT, b"/l/01"), Ok(1));
     rig.close(ROOT, h);
 }
+
+#[test]
+fn a_description_of_a_file_under_a_read_only_directory_changes_nothing() {
+    let mut rig = tree();
+    rig.put(ROOT, b"/l/01/f", 0o644, b"x");
+    rig.put(ROOT, b"/l/010/g", 0o644, b"y");
+    let f = rig.open(ROOT, b"/l/01/f", p::READ, 0).unwrap();
+    let g = rig.open(ROOT, b"/l/010/g", p::READ, 0).unwrap();
+    // Before the mark a description changes its file.
+    rig.call(ROOT, |w| p::fchmod(f, 0o600, w)).unwrap();
+    // A POSIX session cannot send it; a native one can, twice.
+    assert_eq!(
+        rig.call(OWNER, |w| p::path_call(p::Method::ReadOnly, b"/l/01", w)),
+        Err(p::code(p::PERMISSION))
+    );
+    for _ in 0..2 {
+        rig.call(ROOT, |w| p::path_call(p::Method::ReadOnly, b"/l/01", w))
+            .unwrap();
+    }
+    let erofs = Err(p::code(p::READ_ONLY));
+    assert_eq!(rig.call(ROOT, |w| p::fchmod(f, 0o644, w)).map(drop), erofs);
+    assert_eq!(rig.call(ROOT, |w| p::fchown(f, 5, 6, w)).map(drop), erofs);
+    assert_eq!(
+        rig.call(ROOT, |w| p::futimens(f, p::TimeSpec::Now, p::TimeSpec::Now, w))
+            .map(drop),
+        erofs
+    );
+    // A file beside the prefix is not under it.
+    rig.call(ROOT, |w| p::fchmod(g, 0o600, w)).unwrap();
+    // The change by a path of a native client is the service's own and is not refused.
+    rig.call(ROOT, |w| p::chmod(b"/l/01/f", 0o640, w)).unwrap();
+}

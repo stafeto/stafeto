@@ -106,6 +106,9 @@ impl Volume for Direct<'_, '_> {
     fn writers(&mut self, _: &[u8]) -> R<u32> {
         unused()
     }
+    fn read_only(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
     fn read_dir(&mut self, _: u32, _: Visit<'_>) -> R<bool> {
         unused()
     }

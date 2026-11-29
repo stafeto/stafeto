@@ -337,6 +337,10 @@ impl Bulk for Moves {
         Volume::writers(&mut self.data, path)
     }
 
+    fn read_only(&mut self, path: &[u8]) -> R<()> {
+        Volume::read_only(&mut self.data, path)
+    }
+
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
         self.data.rename(from, to)
     }

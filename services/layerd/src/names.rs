@@ -533,6 +533,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 Err(e) => return Err(failed(e)),
             }
         }
+        for i in 0..self.stack_len {
+            let number = self.stack[i];
+            if self.composition.layer(number).is_some_and(|l| l.state == LayerState::Frozen) {
+                self.volume.read_only(&layer_root(number)).map_err(failed)?;
+            }
+        }
         self.remove_empty_unnamed().map_err(failed)?;
         self.clear_work().map_err(failed)
     }

@@ -101,6 +101,8 @@ pub const DIRS_MAX: u64 = p::DIRS_MAX;
 pub const PASSES: usize = 16;
 /// The directories whose count of entries the server remembers.
 const COUNT_CACHE: usize = 8;
+/// The paths READ_ONLY keeps.
+pub const READ_ONLY_MAX: usize = 16;
 /// The hidden directory of the files that are unlinked and still open.
 pub const ORPHANS: &[u8] = b"/.orphans";
 /// The user attribute of an orphan that a rename over an open file made: its token and home name.
@@ -335,6 +337,9 @@ struct Counted {
 pub struct Server {
     /// The most sessions, descriptions and open files of the volume in use at once so far.
     peaks: Peaks,
+    /// The directories whose files a description may not change (READ_ONLY): the frozen layers.
+    read_only: [PathBuf; READ_ONLY_MAX],
+    read_only_len: usize,
     descriptions: [Description; DESCRIPTIONS],
     pending: [Option<Pending>; DIRS],
     walk: PathWalk,
@@ -576,6 +581,8 @@ impl Server {
     /// of another epoch, which a client kept over a restart, answers STALE.
     pub const fn with_epoch(epoch: u32) -> Self {
         Self {
+            read_only: [PathBuf::EMPTY; READ_ONLY_MAX],
+            read_only_len: 0,
             peaks: Peaks {
                 sessions: 0,
                 descriptions: 0,
@@ -1379,6 +1386,13 @@ impl Server {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 w.u32(self.writers_under(&path[..n]))
             }
+            Method::ReadOnly => {
+                if !p::is_service(owner) {
+                    return Err(p::code(p::PERMISSION));
+                }
+                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                self.keep_read_only(&path[..n])
+            }
             Method::Unlink | Method::Rmdir => {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 visible(&path[..n], native)?;
@@ -1484,18 +1498,21 @@ impl Server {
                 let di = self.find(si, r.u32()?)?;
                 let mode = p::read_fchmod(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_mode(fs, &caller, false, at.get(), mode)
             }
             Method::Fchown => {
                 let di = self.find(si, r.u32()?)?;
                 let (uid, gid) = p::read_fchown(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_owner(fs, &caller, false, at.get(), uid, gid)
             }
             Method::Futimens => {
                 let di = self.find(si, r.u32()?)?;
                 let (atime, mtime) = p::read_futimens(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_times(fs, &caller, false, at.get(), atime, mtime)
             }
             Method::Access => {
@@ -1643,6 +1660,32 @@ impl Server {
                 w.u32(kind_word(self.descriptions[di].kind))
             }
         }
+    }
+
+    /// READ_ONLY: `path` joins the directories whose files a description may not change.
+    fn keep_read_only(&mut self, path: &[u8]) -> Res<()> {
+        if self.read_only[..self.read_only_len]
+            .iter()
+            .any(|k| k.get() == path)
+        {
+            return Ok(());
+        }
+        if self.read_only_len == READ_ONLY_MAX {
+            return Err(p::code(p::TABLE_FULL));
+        }
+        self.read_only[self.read_only_len].set(path);
+        self.read_only_len += 1;
+        Ok(())
+    }
+
+    fn check_not_read_only(&self, path: &[u8]) -> Res<()> {
+        if self.read_only[..self.read_only_len]
+            .iter()
+            .any(|k| within(path, k.get()))
+        {
+            return Err(p::code(p::READ_ONLY));
+        }
+        Ok(())
     }
 
     /// The descriptions open for writing whose file is at `prefix` or under it. The files that

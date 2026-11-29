@@ -3764,6 +3764,20 @@ fn stack_volume() -> FakeVolume {
         .dir("/.layers/01/fz/n", 0o755, 0)
         .file("/.layers/01/fz/n/n1", 0o644, 0, b"N1")
         .file("/.layers/01/fz/swap", 0o644, 0, b"S1");
+    // An opaque directory whose subdirectories sort below the marker: `-x` and `.cfg` come first in
+    // the listing of layer 01, and the lower layer has names in both.
+    v.dir("/.layers/00/o2", 0o755, 0)
+        .dir("/.layers/00/o2/.cfg", 0o755, 0)
+        .file("/.layers/00/o2/.cfg/old", 0o644, 0, b"old")
+        .dir("/.layers/00/o2/-x", 0o755, 0)
+        .file("/.layers/00/o2/-x/oldx", 0o644, 0, b"oldx")
+        .file("/.layers/00/o2/zz", 0o644, 0, b"zz")
+        .dir("/.layers/01/o2", 0o755, 0)
+        .file("/.layers/01/o2/.wh..wh..opq", 0o644, 0, b"")
+        .dir("/.layers/01/o2/.cfg", 0o755, 0)
+        .file("/.layers/01/o2/.cfg/new", 0o644, 0, b"new")
+        .dir("/.layers/01/o2/-x", 0o755, 0)
+        .file("/.layers/01/o2/-x/newx", 0o644, 0, b"newx");
     // Layer 02, the live one.
     v.dir("/.layers/02/fz", 0o755, 0)
         .dir("/.layers/02/fz/d", 0o750, 5)
@@ -4191,6 +4205,8 @@ fn a_freeze_freezes_the_live_layer_and_a_new_empty_one_takes_the_writes() {
     open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/fresh").unwrap();
     let before = core.composition;
     assert_eq!(freeze_with(&mut core, b"first"), Ok((0, 1)));
+    // The data file service was told the layer is read-only for descriptions.
+    assert_eq!(core.volume.read_only, [b"/.layers/00".to_vec()]);
     // The new live layer is on the volume, empty, and COMPOSITION names both layers.
     assert!(node(&core, "/.layers/01").unwrap().dir);
     assert!(core.volume.children(b"/.layers/01").is_empty());
@@ -4234,6 +4250,7 @@ fn a_freeze_freezes_the_live_layer_and_a_new_empty_one_takes_the_writes() {
     let mut again = World::new();
     let mut core = again.core(v);
     ready(&mut core);
+    assert_eq!(core.volume.read_only, [b"/.layers/00".to_vec()]);
     assert_eq!(core.composition.live().number, 1);
     assert_eq!(
         open(&mut core, 0, f::READ_ONLY, "/etc/second")
@@ -4430,4 +4447,19 @@ fn an_open_for_writing_waits_while_a_freeze_is_ordered_and_goes_on_after_it() {
     assert!(copying(&reply) != 0);
     settle(&mut core);
     assert!(node(&core, "/.layers/01/etc/passwd").is_some());
+}
+
+#[test]
+fn an_opaque_directory_takes_out_the_lower_names_whatever_the_order_of_its_listing() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let mut top = listing(&mut core, "/o2");
+    top.sort();
+    assert_eq!(top, ["-x", ".cfg"]);
+    assert_eq!(listing(&mut core, "/o2/.cfg"), ["new"]);
+    assert_eq!(listing(&mut core, "/o2/-x"), ["newx"]);
+    assert!(entry_at(&core, "/o2/.cfg/old").is_none());
+    assert!(entry_at(&core, "/o2/-x/oldx").is_none());
+    assert!(entry_at(&core, "/o2/zz").is_none());
+    assert!(!core.index.pruning());
 }

@@ -123,6 +123,8 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     }
     // The rename is made: whatever fails now cannot undo it. The sync of the new file makes the
     // rename durable before the reply; its failure is told in `sync_failed` (the loop prints it).
+    // The layer that was live is frozen: a description of one of its files changes nothing now.
+    let _ = bulk.read_only(&layer_root(order.composition.live().number));
     let sync_failed = bulk
         .open(COMPOSITION, d::WRITE, 0)
         .and_then(|h| {
