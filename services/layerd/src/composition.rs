@@ -124,6 +124,29 @@ pub enum Error {
     Live,
 }
 
+/// Why a REMOVE names no layer it may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    Missing,
+    /// The live layer.
+    Live,
+    /// A layer of the main stack, or one already going.
+    Main,
+}
+
+/// Why a SQUASH refuses its range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SquashError {
+    BadRange,
+    Unsealed,
+    Damaged,
+}
+
+/// The number after `n`: the numbers wrap from 99 to 00.
+fn after(n: u8) -> u8 {
+    (n + 1) % 100
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Composition {
     pub next: u8,
@@ -197,8 +220,7 @@ impl Composition {
     /// and a new live layer with the number `next` stands on it. `None` when the volume holds
     /// `MAX_LAYERS` layers already or the numbers are used up.
     pub fn frozen(&self, time: u64, note: Note) -> Option<Composition> {
-        if self.held() >= MAX_LAYERS || u32::from(self.next) > NUMBER_MAX || self.count >= MAX_LINES
-        {
+        if self.held() >= MAX_LAYERS || self.count >= MAX_LINES || self.layer(self.next).is_some() {
             return None;
         }
         let mut c = *self;
@@ -216,7 +238,7 @@ impl Composition {
             ..NONE
         };
         c.count += 1;
-        c.next += 1;
+        c.next = after(c.next);
         Some(c)
     }
 
@@ -256,8 +278,7 @@ impl Composition {
     /// below `from`. `None` when `from` is no layer of the main stack, the volume holds
     /// `MAX_LAYERS` layers already or the numbers are used up.
     pub fn raised(&self, from: u8, time: u64) -> Option<Composition> {
-        if self.held() >= MAX_LAYERS || u32::from(self.next) > NUMBER_MAX || self.count >= MAX_LINES
-        {
+        if self.held() >= MAX_LAYERS || self.count >= MAX_LINES || self.layer(self.next).is_some() {
             return None;
         }
         let mut c = *self;
@@ -278,7 +299,279 @@ impl Composition {
             ..NONE
         };
         c.count += 1;
-        c.next += 1;
+        c.next = after(c.next);
+        Some(c)
+    }
+
+    /// The composition with the number of the next layer set to `number`: the commit helper looks
+    /// for a number that no line and nothing on the volume holds (`Composition::taken`).
+    pub fn with_next(&self, number: u8) -> Composition {
+        let mut c = *self;
+        c.next = number % 100;
+        c
+    }
+
+    /// Whether a line holds the number.
+    pub fn taken(&self, number: u8) -> bool {
+        self.layer(number).is_some()
+    }
+
+    /// The layers a ROLLBACK to `target` keeps in the main stack: the target and its ancestors by
+    /// the parent field, bottom first (None when a layer on the way is no frozen or deferred
+    /// layer). The count and the numbers.
+    fn ancestors(&self, target: u8) -> Option<u128> {
+        let mut mask = 0u128;
+        let mut at = Some(target);
+        while let Some(n) = at {
+            let l = self.layer(n)?;
+            if !matches!(l.state, State::Frozen | State::Deferred) || mask >> n & 1 != 0 {
+                return None;
+            }
+            mask |= 1u128 << n;
+            at = l.parent;
+        }
+        Some(mask)
+    }
+
+    /// The composition after a ROLLBACK to the frozen or deferred layer `target`: the main stack
+    /// is the target and its ancestors, every other frozen or deferred layer is deferred and keeps
+    /// its parent, a live layer that holds names (`freeze_live`) is deferred with the old top for
+    /// its parent and a live layer with none is dropped, and a new empty live layer with the
+    /// number `next` stands on the target. `None` when the target is none of those, the volume
+    /// holds `MAX_LAYERS` layers already and the live layer is kept, or the number is taken.
+    pub fn rolled_back(&self, target: u8, freeze_live: bool, time: u64) -> Option<Composition> {
+        let keep = self.ancestors(target)?;
+        if self.layer(self.next).is_some()
+            || (freeze_live && self.held() >= MAX_LAYERS)
+            || (freeze_live && self.count >= MAX_LINES)
+        {
+            return None;
+        }
+        let mut layers = [NONE; MAX_LINES];
+        let mut count = 0;
+        for l in self.layers() {
+            let mut x = *l;
+            match x.state {
+                State::Live if !freeze_live => continue,
+                State::Live => {
+                    x.state = State::Deferred;
+                    x.time = time;
+                }
+                State::Frozen | State::Deferred if keep >> x.number & 1 != 0 => {
+                    x.state = State::Frozen
+                }
+                State::Frozen | State::Deferred => x.state = State::Deferred,
+                State::Squash | State::Removing => {}
+            }
+            layers[count] = x;
+            count += 1;
+        }
+        layers[count] = Layer {
+            number: self.next,
+            state: State::Live,
+            parent: Some(target),
+            time,
+            ..NONE
+        };
+        count += 1;
+        Some(Composition {
+            next: after(self.next),
+            layers,
+            count,
+            ..*self
+        })
+    }
+
+    /// The layers a REMOVE of the deferred layer `target` takes with it: the layer and every
+    /// deferred layer whose parents lead to it (a bit for each number), or why the layer cannot
+    /// go.
+    pub fn removal(&self, target: u8) -> Result<u128, Removal> {
+        let t = self.layer(target).ok_or(Removal::Missing)?;
+        match t.state {
+            State::Deferred => {}
+            State::Live => return Err(Removal::Live),
+            _ => return Err(Removal::Main),
+        }
+        let mut mask = 1u128 << target;
+        for l in self.layers() {
+            if l.state == State::Deferred && l.parent.is_some_and(|p| mask >> p & 1 != 0) {
+                mask |= 1u128 << l.number;
+            }
+        }
+        Ok(mask)
+    }
+
+    /// The composition with the layers of `mask` in the state `removing`.
+    pub fn removing(&self, mask: u128) -> Composition {
+        let mut c = *self;
+        for l in &mut c.layers[..c.count] {
+            if mask >> l.number & 1 != 0 {
+                l.state = State::Removing;
+            }
+        }
+        c
+    }
+
+    /// The composition without the line of the layer `number`.
+    pub fn without(&self, number: u8) -> Composition {
+        let mut c = *self;
+        let mut n = 0;
+        for i in 0..c.count {
+            if c.layers[i].number != number {
+                c.layers[n] = c.layers[i];
+                n += 1;
+            }
+        }
+        for slot in &mut c.layers[n..c.count] {
+            *slot = NONE;
+        }
+        c.count = n;
+        c
+    }
+
+    /// The layers of a SQUASH from `from` to `to` (a bit for each number), or the refusal: the
+    /// layers must be frozen layers of the main stack that follow one another (the parent of each
+    /// is the one before it, nothing else stands on the ones but the last), sealed and not
+    /// damaged.
+    pub fn squash_range(&self, from: u8, to: u8) -> Result<u128, SquashError> {
+        if from == to {
+            return Err(SquashError::BadRange);
+        }
+        let mut mask = 0u128;
+        let mut at = Some(to);
+        let mut found = false;
+        while let Some(n) = at {
+            let l = self.layer(n).ok_or(SquashError::BadRange)?;
+            if l.state != State::Frozen || mask >> n & 1 != 0 {
+                return Err(SquashError::BadRange);
+            }
+            mask |= 1u128 << n;
+            if n == from {
+                found = true;
+                break;
+            }
+            at = l.parent;
+        }
+        if !found {
+            return Err(SquashError::BadRange);
+        }
+        for l in self.layers() {
+            if mask >> l.number & 1 != 0 {
+                continue;
+            }
+            if let Some(p) = l.parent
+                && mask >> p & 1 != 0
+                && p != to
+            {
+                return Err(SquashError::BadRange);
+            }
+        }
+        for l in self.layers() {
+            if mask >> l.number & 1 != 0 {
+                if !l.sealed {
+                    return Err(SquashError::Unsealed);
+                }
+                if l.damaged {
+                    return Err(SquashError::Damaged);
+                }
+            }
+        }
+        Ok(mask)
+    }
+
+    /// The first commit of a SQUASH: a new layer with the number `next` in the state `squash`
+    /// stands on the layer `to`. `None` when the lines or the number do not allow it.
+    pub fn squash_begun(&self, to: u8, time: u64) -> Option<Composition> {
+        if self.count >= MAX_LINES || self.layer(self.next).is_some() || self.layer(to).is_none() {
+            return None;
+        }
+        if self.layers().iter().any(|l| l.state == State::Squash) {
+            return None;
+        }
+        let mut c = *self;
+        c.layers[c.count] = Layer {
+            number: c.next,
+            state: State::Squash,
+            parent: Some(to),
+            time,
+            ..NONE
+        };
+        c.count += 1;
+        c.next = after(c.next);
+        Some(c)
+    }
+
+    /// The layer in the state `squash`, if there is one.
+    pub fn squash_target(&self) -> Option<&Layer> {
+        self.layers().iter().find(|l| l.state == State::Squash)
+    }
+
+    /// The second commit of a SQUASH of the layers of `mask` into the layer in the state `squash`:
+    /// the layers of `mask` are `removing`, the new layer is frozen and sealed with the root and the
+    /// bytes, stands on the line of the lowest of them with the parent that layer
+    /// had, and every layer that stood on one of them stands on it; the chain ids of the new layer
+    /// and of the sealed layers above it are worked out again from the roots. `None` when there is
+    /// no layer in the state `squash`.
+    pub fn squashed(&self, mask: u128, root: [u8; 32], bytes: u64) -> Option<Composition> {
+        let target = *self.squash_target()?;
+        let lowest = self
+            .layers()
+            .iter()
+            .position(|l| mask >> l.number & 1 != 0)?;
+        let below = self.layers[lowest].parent;
+        let mut layers = [NONE; MAX_LINES];
+        let mut count = 0;
+        let new = Layer {
+            state: State::Frozen,
+            sealed: true,
+            root: Some(root),
+            chain: Some(crate::manifest::chain(
+                below
+                    .and_then(|b| self.layer(b))
+                    .and_then(|b| b.chain)
+                    .as_ref(),
+                &root,
+            )),
+            parent: below,
+            bytes,
+            ..target
+        };
+        for (i, l) in self.layers().iter().enumerate() {
+            if i == lowest {
+                layers[count] = new;
+                count += 1;
+            }
+            if l.state == State::Squash {
+                continue;
+            }
+            let mut x = *l;
+            if mask >> x.number & 1 != 0 {
+                x.state = State::Removing;
+            } else if x.parent.is_some_and(|p| mask >> p & 1 != 0) {
+                x.parent = Some(new.number);
+            }
+            layers[count] = x;
+            count += 1;
+        }
+        let mut c = Composition { layers, count, ..*self };
+        // The chain ids above the new layer, in the order of the lines (a parent is on an earlier
+        // line).
+        let mut changed = 1u128 << new.number;
+        for i in 0..c.count {
+            let l = c.layers[i];
+            if l.state == State::Removing || l.number == new.number {
+                continue;
+            }
+            let Some(p) = l.parent else { continue };
+            if changed >> p & 1 == 0 {
+                continue;
+            }
+            changed |= 1u128 << l.number;
+            if let Some(root) = l.root {
+                let above = c.layer(p).and_then(|q| q.chain);
+                c.layers[i].chain = Some(crate::manifest::chain(above.as_ref(), &root));
+            }
+        }
         Some(c)
     }
 
@@ -827,5 +1120,201 @@ mod tests {
         }
         assert_eq!(c.held(), MAX_LAYERS);
         assert!(c.frozen(0, Note::NONE).is_none());
+    }
+
+    /// Layers 00 to 03 frozen and sealed over each other, the live layer 04.
+    fn stack(frozen: u8) -> Composition {
+        let mut c = Composition::first();
+        for n in 0..frozen {
+            c = c.frozen(u64::from(n), Note::NONE).unwrap();
+            let d = [n + 1; 32];
+            let below = c.layer(n).unwrap().parent.and_then(|p| c.layer(p)).and_then(|p| p.chain);
+            c = c
+                .sealed(n, d, crate::manifest::chain(below.as_ref(), &d), 10)
+                .unwrap();
+        }
+        c
+    }
+
+    fn states(c: &Composition) -> std::vec::Vec<(u8, State, Option<u8>)> {
+        c.layers().iter().map(|l| (l.number, l.state, l.parent)).collect()
+    }
+
+    #[test]
+    fn a_rollback_keeps_the_ancestors_and_defers_the_rest_and_a_rollback_forward_comes_back() {
+        use State::*;
+        let c = stack(3);
+        assert_eq!(c.live().number, 3);
+        // Back to 00 with names in the live layer: 01 and 02 and the old live layer are deferred.
+        let r = c.rolled_back(0, true, 7).unwrap();
+        assert_eq!(
+            states(&r),
+            [
+                (0, Frozen, None),
+                (1, Deferred, Some(0)),
+                (2, Deferred, Some(1)),
+                (3, Deferred, Some(2)),
+                (4, Live, Some(0)),
+            ]
+        );
+        assert_eq!(r.next, 5);
+        assert_eq!(r.layer(3).unwrap().time, 7);
+        assert_eq!(Composition::parse(&render(&r)), Ok(r));
+        // Forward to 02 (deferred): 00, 01, 02 are the main stack; 03 stays deferred with its
+        // parent, and the live layer 04 (empty) is dropped.
+        let f = r.rolled_back(2, false, 8).unwrap();
+        assert_eq!(
+            states(&f),
+            [
+                (0, Frozen, None),
+                (1, Frozen, Some(0)),
+                (2, Frozen, Some(1)),
+                (3, Deferred, Some(2)),
+                (5, Live, Some(2)),
+            ]
+        );
+        assert_eq!(Composition::parse(&render(&f)), Ok(f));
+        // Forward again to 03: the whole of the old stack is back, 04 and 05 are gone.
+        let g = f.rolled_back(3, true, 9).unwrap();
+        assert_eq!(g.layers().iter().filter(|l| l.state == Frozen).count(), 4);
+        assert_eq!(g.live().parent, Some(3));
+        // A tree of three branches: from 01 the branch 03 (old top) and a new one over 01.
+        let mut t = c.rolled_back(1, true, 1).unwrap();
+        t = t.frozen(2, Note::NONE).unwrap();
+        // The main stack is 00, 01, then 04 frozen; 02, 03 are deferred over 01.
+        let to_two = t.rolled_back(2, true, 3).unwrap();
+        let main: std::vec::Vec<u8> = to_two
+            .layers()
+            .iter()
+            .filter(|l| l.state == Frozen)
+            .map(|l| l.number)
+            .collect();
+        assert_eq!(main, [0, 1, 2]);
+        assert_eq!(to_two.layer(4).unwrap().state, Deferred);
+        assert_eq!(to_two.layer(4).unwrap().parent, Some(1));
+        assert_eq!(Composition::parse(&render(&to_two)), Ok(to_two));
+    }
+
+    #[test]
+    fn a_rollback_refuses_the_live_layer_a_full_volume_and_a_taken_number() {
+        let c = stack(3);
+        assert!(c.rolled_back(3, true, 0).is_none());
+        assert!(c.rolled_back(9, true, 0).is_none());
+        let mut full = Composition::first();
+        for _ in 1..MAX_LAYERS {
+            full = full.frozen(0, Note::NONE).unwrap();
+        }
+        // The live layer is kept: no room. Dropped, the volume has room for the new live layer.
+        assert!(full.rolled_back(0, true, 0).is_none());
+        assert!(full.rolled_back(0, false, 0).is_some());
+        let mut taken = c;
+        taken = taken.with_next(1);
+        assert!(taken.rolled_back(0, true, 0).is_none());
+    }
+
+    #[test]
+    fn a_removal_takes_a_deferred_layer_and_the_deferred_layers_on_it() {
+        let c = stack(3).rolled_back(0, true, 1).unwrap();
+        // Deferred: 01 on 00 (main), 02 on 01, 03 on 02; the live layer is 04.
+        let mask = c.removal(1).unwrap();
+        assert_eq!(mask, 1 << 1 | 1 << 2 | 1 << 3);
+        assert_eq!(c.removal(2).unwrap(), 1 << 2 | 1 << 3);
+        assert_eq!(c.removal(0), Err(Removal::Main));
+        assert_eq!(c.removal(4), Err(Removal::Live));
+        assert_eq!(c.removal(9), Err(Removal::Missing));
+        let r = c.removing(mask);
+        assert_eq!(r.layer(2).unwrap().state, State::Removing);
+        assert_eq!(r.held(), c.held());
+        assert_eq!(c.removal(2).unwrap(), r.removal(2).map_err(|_| ()).unwrap_or(0).max(c.removal(2).unwrap()));
+        let d = r.without(3).without(2).without(1);
+        assert_eq!(d.layers().len(), 2);
+        assert_eq!(Composition::parse(&render(&d)), Ok(d));
+    }
+
+    #[test]
+    fn a_squash_range_must_follow_and_be_sealed_and_sound() {
+        let c = stack(4);
+        assert_eq!(c.squash_range(1, 3).unwrap(), 1 << 1 | 1 << 2 | 1 << 3);
+        assert_eq!(c.squash_range(2, 2), Err(SquashError::BadRange));
+        assert_eq!(c.squash_range(3, 1), Err(SquashError::BadRange));
+        assert_eq!(c.squash_range(0, 4), Err(SquashError::BadRange));
+        let damaged = c.with_damaged(2, true).unwrap();
+        assert_eq!(damaged.squash_range(1, 3), Err(SquashError::Damaged));
+        // An unsealed layer in the range.
+        let u = stack(2).frozen(0, Note::NONE).unwrap();
+        assert_eq!(u.squash_range(1, 2), Err(SquashError::Unsealed));
+        // A deferred layer on a layer inside the range.
+        let d = c.rolled_back(1, true, 0).unwrap();
+        let d = d.rolled_back(3, false, 0).unwrap();
+        // Back on 00..03 main with the deferred 04 over 03 (the old live layer): the range 0..2
+        // has 03 over 02 (a frozen layer of the main stack is above, which is fine).
+        assert!(d.squash_range(0, 2).is_ok());
+        let mut e = stack(3).rolled_back(1, true, 0).unwrap();
+        // Main: 00, 01; deferred: 02 (on 01), 03 (on 02, the old live layer).
+        e = e.frozen(0, Note::NONE).unwrap();
+        e = e
+            .sealed(4, [9; 32], [9; 32], 1)
+            .unwrap();
+        // 04 frozen over 01, 02 deferred over 01: the range 00..01 has a deferred layer on 01.
+        assert!(e.squash_range(0, 1).is_ok());
+        assert_eq!(e.squash_range(0, 4), Err(SquashError::BadRange));
+    }
+
+    #[test]
+    fn a_squash_puts_the_new_layer_in_the_place_of_the_range_and_works_the_chains_out_again() {
+        let c = stack(4);
+        let mask = c.squash_range(1, 2).unwrap();
+        let begun = c.squash_begun(2, 5).unwrap();
+        assert_eq!(begun.held(), c.held());
+        assert_eq!(begun.layers().len(), c.layers().len() + 1);
+        let n = begun.squash_target().unwrap().number;
+        assert_eq!(n, 5);
+        assert_eq!(Composition::parse(&render(&begun)), Ok(begun));
+        // A second SQUASH cannot begin.
+        assert!(begun.squash_begun(2, 5).is_none());
+        let root = [0xee; 32];
+        let end = begun.squashed(mask, root, 77).unwrap();
+        let l = end.layers();
+        let order: std::vec::Vec<(u8, State)> = l.iter().map(|x| (x.number, x.state)).collect();
+        assert_eq!(
+            order,
+            [
+                (0, State::Frozen),
+                (n, State::Frozen),
+                (1, State::Removing),
+                (2, State::Removing),
+                (3, State::Frozen),
+                (4, State::Live)
+            ]
+        );
+        let new = end.layer(n).unwrap();
+        assert_eq!((new.parent, new.bytes, new.sealed, new.time), (Some(0), 77, true, 5));
+        assert_eq!(end.layer(3).unwrap().parent, Some(n));
+        let want = crate::manifest::chain(new.chain.as_ref(), &[4; 32]);
+        assert_eq!(end.layer(3).unwrap().chain, Some(want));
+        assert_ne!(
+            end.layer(3).unwrap().chain,
+            c.layer(3).unwrap().chain,
+            "the chain above the new layer changed"
+        );
+        assert_eq!(Composition::parse(&render(&end)), Ok(end));
+        // The range at the bottom has no parent.
+        let mask0 = c.squash_range(0, 1).unwrap();
+        let end0 = c.squash_begun(1, 0).unwrap().squashed(mask0, root, 1).unwrap();
+        assert_eq!(end0.layers()[0].parent, None);
+        assert_eq!(end0.layers()[0].chain, Some(crate::manifest::chain(None, &root)));
+        assert_eq!(Composition::parse(&render(&end0)), Ok(end0));
+    }
+
+    #[test]
+    fn the_numbers_wrap_after_99_and_a_line_holds_its_number() {
+        let mut c = Composition::first().with_next(99);
+        c = c.frozen(0, Note::NONE).unwrap();
+        assert_eq!(c.live().number, 99);
+        assert_eq!(c.next, 0);
+        // 00 is held by the first layer: the next freeze is refused until the caller picks another.
+        assert!(c.frozen(0, Note::NONE).is_none());
+        assert!(c.taken(0) && c.taken(99) && !c.taken(1));
+        assert!(c.with_next(1).frozen(0, Note::NONE).is_some());
     }
 }
