@@ -100,7 +100,7 @@ fn mount(device: MemDevice) -> Rig {
     }
 }
 
-fn put_file(fs: &mut Vol, path: &str, bytes: usize) {
+fn put_file<D: Device>(fs: &mut Fs<'_, D>, path: &str, bytes: usize) {
     let f = fs
         .open(path.as_bytes(), Open::WRITE.with(Open::CREATE))
         .unwrap();
@@ -229,13 +229,11 @@ enum Idle {
 
 fn churn(rig: &mut Rig, dir: &str, idle: Idle, n: usize) -> Churn {
     let mut c = Churn::default();
-    let blocks = rig.fs.blocks();
     let tick = |rig: &mut Rig, c: &mut Churn| {
         let Idle::Try { allow } = idle else {
             return;
         };
-        let before = rig.fs.window_state();
-        let full = u64::from(before.2) == blocks;
+        let before = (rig.fs.window_state(), rig.fs.window_free());
         c.tries += 1;
         rig.queued.set(true);
         rig.may_yield.set(true);
@@ -246,11 +244,14 @@ fn churn(rig: &mut Rig, dir: &str, idle: Idle, n: usize) -> Churn {
         if ended.is_err() {
             c.stopped += 1;
         }
-        // A stopped try leaves the window as it found it; a walk that ends makes it whole.
-        let after = rig.fs.window_state();
-        if (ended.is_err() && full && after.2 != before.2) || (ended.is_ok() && after.2 == 0) {
+        // A stopped try leaves the window as it found it, whole: the state and the free bits alike.
+        let after = (rig.fs.window_state(), rig.fs.window_free());
+        if ended.is_err() && after != before {
             c.window_lost += 1;
         }
+        // A walk that ends makes a window of the volume's size; this churn has no such try (the
+        // job is always queued), and one would change the state.
+        assert!(ended.is_err(), "a try ended");
     };
     for k in 0..n {
         tick(rig, &mut c);
@@ -348,4 +349,219 @@ fn scale_walk_churn() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A window that is short, and a walk that wrote.
+// ---------------------------------------------------------------------------------------------
+
+/// A device that fails one write (the commit of a remove, say) and stops a walk at the first read
+/// after the walk has written.
+struct Flaky {
+    inner: MemDevice,
+    writes: u64,
+    fail_at: Option<u64>,
+    /// While a walk runs: the programs the inner device had when it began; a read after more of
+    /// them stops the walk.
+    stop_after_write: Option<u64>,
+    /// Stops a walk at its first read.
+    stop_now: bool,
+}
+
+impl Device for Flaky {
+    fn sectors(&self) -> u64 {
+        self.inner.sectors()
+    }
+    fn checkpoint(&mut self) -> Result<(), crate::DeviceError> {
+        if self.stop_now {
+            return Err(crate::DeviceError);
+        }
+        match self.stop_after_write {
+            Some(at) if self.inner.programs > at => Err(crate::DeviceError),
+            _ => Ok(()),
+        }
+    }
+    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), crate::DeviceError> {
+        self.checkpoint()?;
+        self.inner.read(sector, out)
+    }
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), crate::DeviceError> {
+        self.writes += 1;
+        if self.fail_at == Some(self.writes) {
+            return Err(crate::DeviceError);
+        }
+        self.inner.write(sector, data)
+    }
+    fn flush(&mut self) -> Result<(), crate::DeviceError> {
+        self.inner.flush()
+    }
+}
+
+fn small_volume() -> MemDevice {
+    let queued = Rc::new(Cell::new(false));
+    let may_yield = Rc::new(Cell::new(false));
+    let mut fs = Fs::new(
+        gate(MemDevice::new(2048 * BLOCK_SECTORS), &queued, &may_yield).0,
+        leak(),
+    )
+    .unwrap();
+    fs.format().unwrap();
+    fs.mount().unwrap();
+    for d in ["/a", "/b", "/empty"] {
+        fs.mkdir(d.as_bytes()).unwrap();
+    }
+    for k in 0..20 {
+        put_file(&mut fs, &format!("/a/f{k}"), 6000);
+    }
+    fs.unmount().unwrap();
+    let mut device = fs.into_device().inner;
+    device.flush().unwrap();
+    device
+}
+
+/// The walk that stops after it has written: when a failed commit left a move or an orphan in memory,
+/// the repair at the start of the walk commits and may take a block from the emptied window and make
+/// it live. The window it saved does not know that block, so it must not come back: it is empty
+/// after a stop that followed a write, and whole as it was after one that did not.
+#[test]
+fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
+    type Op = fn(&mut Fs<'static, Flaky>) -> Result<(), crate::Error>;
+    let ops: [(&str, Op); 3] = [
+        ("rmdir", |fs| fs.remove(b"/empty")),
+        ("rename", |fs| fs.rename(b"/a/f1", b"/b/g1")),
+        ("mkdir", |fs| fs.mkdir(b"/b/new")),
+    ];
+    let device = small_volume();
+    let (mut wrote, mut kept, mut repaired) = (0, 0, 0);
+    for (name, op) in ops {
+        for (fail, now) in (1..=12u64).flat_map(|f| [(f, false), (f, true)]) {
+            let mut fs = Fs::new(
+                Flaky {
+                    inner: device.clone(),
+                    writes: 0,
+                    fail_at: None,
+                    stop_after_write: None,
+                    stop_now: false,
+                },
+                leak(),
+            )
+            .unwrap();
+            fs.mount().unwrap();
+            fs.walk().unwrap();
+            fs.device().writes = 0;
+            fs.device().fail_at = Some(fail);
+            let failed = op(&mut fs).is_err();
+            fs.device().fail_at = None;
+            let before = (fs.window_state(), fs.window_free());
+            let programs = fs.device().inner.programs;
+            fs.device().stop_after_write = Some(programs);
+            fs.device().stop_now = now;
+            let ended = fs.walk();
+            fs.device().stop_after_write = None;
+            fs.device().stop_now = false;
+            let wrote_in_walk = fs.device().inner.programs > programs;
+            let after = (fs.window_state(), fs.window_free());
+            if ended.is_ok() {
+                continue;
+            }
+            if wrote_in_walk {
+                wrote += 1;
+                assert_eq!(
+                    after.0.2, 0,
+                    "{name} {fail}: the window came back after a write"
+                );
+            } else {
+                kept += 1;
+                assert_eq!(
+                    after, before,
+                    "{name} {fail}: the window changed with no write"
+                );
+            }
+            if failed && wrote_in_walk {
+                repaired += 1;
+            }
+            // No block is handed out twice: the volume takes new files and reads them all back
+            // after a remount.
+            for k in 0..8 {
+                put_file(&mut fs, &format!("/b/p{k}"), 9000);
+            }
+            fs.unmount().unwrap();
+            let mut fs = Fs::new(
+                Flaky {
+                    inner: fs.into_device().inner,
+                    writes: 0,
+                    fail_at: None,
+                    stop_after_write: None,
+                    stop_now: false,
+                },
+                leak(),
+            )
+            .unwrap();
+            fs.mount().unwrap();
+            for k in 0..20 {
+                if fs.stat(format!("/a/f{k}").as_bytes()).is_ok() {
+                    let f = fs.open(format!("/a/f{k}").as_bytes(), Open::READ).unwrap();
+                    let mut buf = vec![0u8; 6000];
+                    assert_eq!(fs.read(f, &mut buf).unwrap(), 6000, "{name} {fail}");
+                    assert!(
+                        buf.iter().all(|&b| b == 0xA5),
+                        "{name} {fail}: f{k} damaged"
+                    );
+                    fs.close(f).unwrap();
+                }
+            }
+            for k in 0..8 {
+                let f = fs.open(format!("/b/p{k}").as_bytes(), Open::READ).unwrap();
+                let mut buf = vec![0u8; 9000];
+                assert_eq!(fs.read(f, &mut buf).unwrap(), 9000, "{name} {fail}");
+                assert!(
+                    buf.iter().all(|&b| b == 0xA5),
+                    "{name} {fail}: p{k} damaged"
+                );
+                fs.close(f).unwrap();
+            }
+        }
+    }
+    std::println!(
+        "walks stopped after a write {wrote} (after a failed commit {repaired}), with no write {kept}"
+    );
+    assert!(kept > 0, "no case left the window to be given back");
+    assert!(
+        repaired > 0,
+        "no failed commit left a repair for the walk to write"
+    );
+}
+
+/// A window the allocator filled in the middle of a request is shorter than the volume
+/// (`window_short`); a refresh is wanted for it. A try that a job stops puts it back as it was, so
+/// the refresh stays wanted and the worker tries again after each 2 s of quiet.
+#[test]
+fn a_short_window_stays_short_and_the_refresh_stays_wanted_after_a_stopped_try() {
+    let device = small_volume();
+    let queued = Rc::new(Cell::new(false));
+    let may_yield = Rc::new(Cell::new(false));
+    let (g, allow) = gate(device, &queued, &may_yield);
+    let mut fs = Fs::new(g, leak()).unwrap();
+    // A window of 1,024 blocks on a volume of 2,048.
+    fs.set_lookahead(Box::leak(vec![0u8; 128].into_boxed_slice()));
+    fs.mount().unwrap();
+    fs.walk().unwrap();
+    assert!(fs.window_short());
+    let wanted =
+        |fs: &Vol| crate::idle::refresh_wanted(fs.blocks(), fs.freed_estimate(), fs.window_short());
+    assert!(wanted(&fs));
+    let before = (fs.window_state(), fs.window_free());
+    for _ in 0..3 {
+        queued.set(true);
+        may_yield.set(true);
+        allow.set(5);
+        assert_eq!(fs.walk(), Err(crate::Error::Io));
+        queued.set(false);
+        may_yield.set(false);
+        assert_eq!((fs.window_state(), fs.window_free()), before);
+        assert!(fs.window_short() && wanted(&fs));
+    }
+    // The try that is let alone makes the window whole and ends the wish.
+    fs.walk().unwrap();
+    assert!(wanted(&fs) == fs.window_short());
 }

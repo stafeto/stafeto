@@ -569,7 +569,7 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     /// Walks the file system once and fills the allocator's window from it: every block the tree
-    /// refers to is marked, the others are free. The walk only reads. The estimate of freed blocks
+    /// refers to is marked, the others are free. The walk reads, and writes only when it first repairs a half-done operation (a move or an orphan a failed commit left). A walk that ends with an error gives the window it found back, unless it wrote. The estimate of freed blocks
     /// starts again from 0. Make it where no operation is half done (between jobs).
     pub fn walk(&mut self) -> Res<()> {
         self.device.walk_marks(true);
@@ -608,7 +608,7 @@ impl<'a, D: Device> Fs<'a, D> {
         if capacity < self.blocks() {
             return Ok(self.blocks().saturating_sub(self.used_blocks()?));
         }
-        // An empty window (after the mount, or after a walk that was stopped) is filled by a walk.
+        // An empty window (after the mount, or after a walk that was stopped and had written) is filled by a walk.
         // A window that was filled in the middle of a request is as long as the checkpoint allowed
         // (shorter than the volume at times); its bits give a count that is low, never high, and the
         // worker walks again in the idle (`Fs::window_short`).
@@ -911,6 +911,8 @@ impl<D: Device> Fs<'_, D> {
     /// the window of the volume's size the service has now.
     pub fn set_lookahead(&mut self, buffer: &'static mut [u8]) {
         assert!(buffer.len().is_multiple_of(8) && !buffer.is_empty());
+        // The copy a walk keeps (`datafs_walk`) holds the most the service's window does.
+        assert!(buffer.len() <= 128 * 1024);
         // SAFETY: the buffer lives for the rest of the process, and littlefs reads the pointer
         // only at the next format or mount.
         unsafe {
