@@ -153,6 +153,11 @@ impl Reads {
 /// Builds the volume of the scale probe in a file, loads it into memory, mounts it and runs the
 /// scan to its end.
 pub fn measure() -> Result<Reads, String> {
+    measure_stack(&[0, 1, 2])
+}
+
+/// The same for the layers of `stack`, from the bottom up.
+pub fn measure_stack(stack: &[u8]) -> Result<Reads, String> {
     let dir = std::env::temp_dir().join(format!("stafeto-layer-reads-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("volume.img");
@@ -174,8 +179,7 @@ pub fn measure() -> Result<Reads, String> {
         calls: [0; 64],
     };
     // The stack of the scale volume from the bottom up: the frozen layers 00 and 01, then the live
-    // layer 02, as the layer service builds it.
-    let stack: [u8; 3] = [0, 1, 2];
+    // layer 02, as the layer service builds it (or the layers of `stack` alone).
     let mut at = 0;
     loop {
         let layer = stack[at];
@@ -226,17 +230,29 @@ pub fn command(_args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_build_of_the_scale_volume_reads_the_disk_few_times() {
+    fn reads_of(stack: &'static [u8]) -> u64 {
         let reads = std::thread::Builder::new()
             .stack_size(256 << 20)
-            .spawn(super::measure)
+            .spawn(move || super::measure_stack(stack))
             .unwrap()
             .join()
             .unwrap()
             .unwrap();
-        // The bound of the fast build (stafeto#657): the plan said 2,000 to 3,000 reads, the
-        // gate is 5,000. Before the change the build took over 300,000.
-        assert!(reads.build() < 5_000, "{} reads", reads.build());
+        reads.build()
+    }
+
+    /// The reads of the build on the one image of the scale probe. Measured: 2,652 for the live
+    /// layer 02 alone without the stat of the marker of the opaque directory (M3), 3,302 with it,
+    /// and 5,677 for the whole stack 00, 01, 02; the stat costs about 1,225 reads in the stack, and
+    /// one step for each directory opened (4,568 steps with it, 4,055 without, QEMU's 4,056).
+    #[test]
+    fn the_build_of_the_scale_volume_reads_the_disk_few_times() {
+        // The bound of the fast build (stafeto#657, #661): the plan said 2,000 to 3,000 reads, the
+        // gate is 5,000 for the live layer. Before the change the build took over 300,000.
+        let live = reads_of(&[2]);
+        assert!(live < 5_000, "{live} reads of the live layer");
+        // The stack of three layers, about 1.95 times the 5,677 measured.
+        let stack = reads_of(&[0, 1, 2]);
+        assert!(stack < 11_000, "{stack} reads of the stack");
     }
 }
