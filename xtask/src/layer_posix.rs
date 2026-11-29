@@ -2200,6 +2200,7 @@ mod tests {
             .chain(&BARE_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
+            .chain(&crate::layer_tamper::TAMPER_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -2219,6 +2220,7 @@ mod tests {
                 + BARE_CHECKS.len()
                 + FREEZE_CHECKS.len()
                 + FREEZE_REREAD_CHECKS.len()
+                + crate::layer_tamper::TAMPER_CHECKS.len()
         );
         for (feature, check) in SCRIPT_BREAKS {
             assert!(SCRIPT_CHECKS.contains(&check), "{feature}");

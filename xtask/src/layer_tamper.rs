@@ -26,6 +26,15 @@ const CHECK_TAMPER: &str = "two layers are frozen and sealed and a check finds t
 const CHECK_NAMES: &str = "a check names the changed file and the root stays";
 const CHECK_RAISED: &str = "the layer of the bad manifest is gone and the one below reads the same";
 const CHECK_CUT: &str = "the layer is sealed when the service has started again";
+/// The checks of the probes of this file, which the C program of the probe holds (each once).
+#[cfg(test)]
+pub(crate) const TAMPER_CHECKS: [&str; 5] = [
+    CHECK_TAMPER,
+    CHECK_NAMES,
+    CHECK_RAISED,
+    CHECK_CHAIN,
+    CHECK_CUT,
+];
 const PASSED_TAMPER: &str = "layer-posix: tamper checks passed";
 const PASSED_NAMES: &str = "layer-posix: tamper check checks passed";
 const PASSED_RAISED: &str = "layer-posix: tamper reread checks passed";
