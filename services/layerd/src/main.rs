@@ -572,9 +572,6 @@ struct Layerd {
 
 /// The refusals of GUARD after which the instance ends, and its exit code.
 const GUARD_TRIES: u8 = 20;
-/// How long after its READY the service waits at least to queue its first check of all the layers,
-/// in nanoseconds (it then waits for a quiet moment, `QUIET_NS`).
-const FIRST_CHECK_NS: u64 = 0;
 /// The time without a request that makes a moment quiet, and how late a check may be before it
 /// goes whatever the requests are.
 const QUIET_NS: u64 = 2_000_000_000;
@@ -2138,7 +2135,7 @@ impl Service<0> for Layerd {
         if self.ready_ns == 0 {
             self.ready_ns = now;
         }
-        let first = self.last_check_ns == 0 && now.saturating_sub(self.ready_ns) >= FIRST_CHECK_NS;
+        let first = self.last_check_ns == 0;
         let due = self.last_check_ns != 0 && now.saturating_sub(self.last_check_ns) >= DAY_NS;
         // A check the service queues itself waits for a quiet moment (no request for `QUIET_NS`),
         // and goes at once when it is an hour late.
