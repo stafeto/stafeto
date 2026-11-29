@@ -417,7 +417,7 @@ mod tests {
     fn two_hundred_and_fifty_freezes_and_removals_reuse_the_numbers_after_99() {
         let mut v = volume();
         let mut c = Composition::first();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::from([0u8]);
         for i in 0..250 {
             let e = go(&mut v, c, Kind::Freeze(Note::NONE));
             assert!(e.committed, "freeze {i}: {}", e.code);
