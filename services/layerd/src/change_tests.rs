@@ -4782,6 +4782,128 @@ mod hashing_tests {
     }
 
     #[test]
+    fn a_chain_id_that_is_not_the_roots_worked_out_again_raises_the_root_at_the_start() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        // The chain id of layer 01 changed in COMPOSITION; its MANIFEST and root are as they were.
+        let mut c = core.composition;
+        let mut text = [0u8; crate::composition::MAX_TEXT];
+        let n = c.render(&mut text);
+        let mut text = std::string::String::from_utf8(text[..n].to_vec()).unwrap();
+        let chain = crate::manifest::hex_of_string(&c.layer(1).unwrap().chain.unwrap());
+        text = text.replace(&chain, &"0".repeat(64));
+        c = Composition::parse(text.as_bytes()).unwrap();
+        let mut v = FakeVolume::new();
+        v.nodes = core.volume.nodes.clone();
+        v.nodes
+            .get_mut(b"/.layers/COMPOSITION".as_slice())
+            .unwrap()
+            .data = text.into_bytes();
+        let mut w2 = World::new();
+        let mut b = w2.core(v);
+        b.prepare();
+        let mut steps = 0;
+        while !b.raising() {
+            assert!(!b.build_step(), "the build ended with no raise");
+            steps += 1;
+            assert!(steps < 2000);
+        }
+        assert_eq!(b.hash.raise, Some(1));
+        let _ = c;
+    }
+
+    #[test]
+    fn a_check_finds_a_chain_id_that_is_not_the_roots_worked_out_again() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        let mut c = core.composition;
+        let mut text = [0u8; crate::composition::MAX_TEXT];
+        let n = c.render(&mut text);
+        let chain = crate::manifest::hex_of_string(&c.layer(1).unwrap().chain.unwrap());
+        let text = std::string::String::from_utf8(text[..n].to_vec())
+            .unwrap()
+            .replace(&chain, &"1".repeat(64));
+        c = Composition::parse(text.as_bytes()).unwrap();
+        core.composition = c;
+        core.check_begin(&proto_layer::Selector::Number(1), Some(7))
+            .unwrap();
+        settle_hash(&mut core);
+        let done = core.check_take(7).unwrap();
+        let (layer, len, path) = done.bad.unwrap();
+        assert_eq!((layer, &path[..len]), (1, b"chain".as_slice()));
+        assert!(core.composition.layer(1).unwrap().damaged);
+    }
+
+    #[test]
+    fn a_check_of_all_goes_on_after_a_damaged_layer_and_flags_each() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        for p in ["/.layers/00/fz/a", "/.layers/01/fz/a"] {
+            core.volume.nodes.get_mut(p.as_bytes()).unwrap().data[0] ^= 1;
+        }
+        core.check_begin(&proto_layer::Selector::All, Some(7))
+            .unwrap();
+        settle_hash(&mut core);
+        let done = core.check_take(7).unwrap();
+        assert_eq!(done.checked, 2);
+        // The first bad path is told; each layer is flagged.
+        let (layer, len, path) = done.bad.unwrap();
+        assert_eq!((layer, &path[..len]), (0, b"/fz/a".as_slice()));
+        assert!(core.composition.layer(0).unwrap().damaged);
+        assert!(core.composition.layer(1).unwrap().damaged);
+    }
+
+    #[test]
+    fn a_failed_read_of_a_manifest_fails_the_start_and_never_raises_the_root() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        let mut v = FakeVolume::new();
+        v.nodes = core.volume.nodes.clone();
+        v.load_fail = Some("read_frozen");
+        let mut w2 = World::new();
+        let mut b = w2.core(v);
+        b.prepare();
+        let mut steps = 0;
+        while !b.build_step() {
+            assert!(!b.raising(), "an I/O error raised the root");
+            steps += 1;
+            assert!(steps < 2000);
+        }
+        assert_eq!(b.state, State::Failed(proto_layer::IO));
+        assert!(b.hash.raise.is_none());
+    }
+
+    #[test]
+    fn a_layer_over_a_layer_whose_seal_failed_is_hopeless_so_a_freeze_does_not_wait() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        let o = core.seal_wanted().unwrap();
+        core.job_started(o.place);
+        core.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Seal,
+            layer: o.layer,
+            seq: o.seq,
+            result: JobResult::Failed(proto_layer::NO_SPACE),
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        // The second layer is never queued, and it is the one a FREEZE waits for.
+        assert!(core.seal_wanted().is_none());
+        assert!(core.seal_hopeless(0));
+        assert!(core.seal_hopeless(1));
+    }
+
+    #[test]
     fn a_check_is_busy_when_the_eight_places_of_the_jobs_are_taken() {
         let mut world = World::new();
         let mut core = world.core(volume());

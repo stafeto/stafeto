@@ -127,6 +127,11 @@ pub enum LoadPoll {
     Chunk,
     /// The layer does not match its manifest.
     Mismatch,
+    /// A call failed while the MANIFEST was read: a failure of the volume, no mismatch.
+    Failed,
+    /// The MANIFEST read the second time is not the one read the first time: the build starts
+    /// again.
+    Changed,
     /// Every chunk was taken.
     Done,
 }

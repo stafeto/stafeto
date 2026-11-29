@@ -68,6 +68,8 @@ pub fn special(name: &[u8]) -> Special<'_> {
 pub enum Failure {
     /// The layer does not match its manifest (`feed`).
     Mismatch,
+    /// The MANIFEST changed between the two reads: the build starts again.
+    Restart,
     /// The index is full: the arena has no room for the names of the layer.
     NoSpace,
     /// Both buckets of a name are full: the build starts again under another seed.
@@ -506,6 +508,10 @@ impl Scan {
                     return Ok(Progress::More);
                 }
                 LoadPoll::Mismatch => return Err(Failure::Mismatch),
+                LoadPoll::Failed => {
+                    return Err(Failure::Volume(Status::Unknown(proto_data::IO)));
+                }
+                LoadPoll::Changed => return Err(Failure::Restart),
                 LoadPoll::Done => {
                     self.load.lifting = true;
                     return Ok(Progress::More);

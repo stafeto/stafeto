@@ -277,6 +277,43 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
     }
 
+    /// The chain id of the sealed layer `n` worked out again from the roots of it and of the layers
+    /// below it, bottom up (what COMPOSITION must hold); None when a layer on the way is unsealed.
+    pub fn chain_expected(&self, n: u8) -> Option<[u8; 32]> {
+        let x = self.composition.layer(n)?;
+        let root = x.root?;
+        match x.parent {
+            None => Some(chain(None, &root)),
+            Some(p) => {
+                let below = self.chain_expected(p)?;
+                Some(chain(Some(&below), &root))
+            }
+        }
+    }
+
+    /// The layer will not be sealed in this instance: its seal failed, or a layer below it that
+    /// has to be sealed first will not be.
+    pub fn seal_hopeless(&self, n: u8) -> bool {
+        let Some(x) = self.composition.layer(n) else {
+            return false;
+        };
+        if x.sealed {
+            return false;
+        }
+        if self.hash.seal_failed(n) {
+            return true;
+        }
+        match x.parent {
+            Some(p) => {
+                self.composition.layer(p).is_some_and(|q| !q.sealed)
+                    && !self.hash.jobs.holds(Kind::Seal, p)
+                    && !self.hash.seal_pending(p)
+                    && (self.hash.seal_failed(p) || self.seal_hopeless(p))
+            }
+            None => false,
+        }
+    }
+
     /// The next write of COMPOSITION the loop wants, with the lock of the changes taken: the raise
     /// of the root, a seal, a flag. None while a commit is at the worker, the lock is held, or
     /// nothing is to be written. The order goes to the worker's commit place, and `write_done` ends
@@ -511,18 +548,31 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return;
         }
         run.place = None;
+        let mut bad = None;
         match e.result {
             JobResult::Clean { files } => {
                 run.checked += 1;
                 run.files += files;
                 run.next += 1;
-                self.hash.event(Event::Clean(e.layer, files));
-                self.flag(e.layer, false);
+                // The chain id is worked out again from the roots, bottom up, and must be the one
+                // COMPOSITION holds.
+                let wrong = {
+                    let x = self.composition.layer(e.layer);
+                    x.is_some_and(|x| x.chain.is_some() && x.chain != self.chain_expected(e.layer))
+                };
+                if wrong {
+                    bad = Some(b"chain".as_slice());
+                } else {
+                    self.hash.event(Event::Clean(e.layer, files));
+                    self.flag(e.layer, false);
+                }
             }
             JobResult::Bad => {
                 run.checked += 1;
-                run.bad = Some((e.layer, e.path_len, e.path));
-                run.finished = true;
+                run.next += 1;
+                if run.bad.is_none() {
+                    run.bad = Some((e.layer, e.path_len, e.path));
+                }
                 self.hash.event(Event::Damaged(e.layer));
                 self.flag(e.layer, true);
             }
@@ -531,10 +581,21 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 run.finished = true;
                 self.hash.event(Event::CheckFailed(e.layer, code));
             }
-            // A check the worker stopped for a seal starts again; one that was cancelled is gone.
+            // A check that was cancelled is gone.
             _ => {
                 run.finished = true;
             }
+        }
+        if let Some(path) = bad
+            && let Some(run) = self.hash.check.as_mut()
+        {
+            if run.bad.is_none() {
+                let mut buf = [0u8; PATH_MAX];
+                buf[..path.len()].copy_from_slice(path);
+                run.bad = Some((e.layer, path.len(), buf));
+            }
+            self.hash.event(Event::Damaged(e.layer));
+            self.flag(e.layer, true);
         }
         if let Some(run) = self.hash.check.as_mut()
             && run.next >= run.count

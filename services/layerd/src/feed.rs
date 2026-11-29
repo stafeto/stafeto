@@ -153,6 +153,8 @@ pub enum Out {
     Chunk,
     /// Every chunk is given.
     Loaded,
+    /// The second read of the MANIFEST hashes to another root than the first.
+    Changed,
     /// The layer does not match its manifest: the file is not one, its root or the size of INODES
     /// is not the one expected, or a file is missing.
     Mismatch,
@@ -176,6 +178,8 @@ pub struct Feeder {
     layer: u8,
     root: [u8; 32],
     sha: Option<Sha256>,
+    /// The hash of the second read.
+    again: Option<Sha256>,
     handle: Option<u32>,
     inodes: Option<u32>,
     offset: u64,
@@ -199,6 +203,7 @@ impl Feeder {
             layer: 0,
             root: [0; 32],
             sha: None,
+            again: None,
             handle: None,
             inodes: None,
             offset: 0,
@@ -234,6 +239,19 @@ impl Feeder {
         self.state = State::Idle;
     }
 
+    /// Whether the second read of the MANIFEST (the chunks) has begun.
+    #[cfg(test)]
+    pub fn in_second_pass(&self) -> bool {
+        matches!(
+            self.state,
+            State::FeedOpen
+                | State::FeedOpenInodes
+                | State::FeedRead
+                | State::FeedInodes
+                | State::FeedOut
+        )
+    }
+
     /// The lines of the layer, once the check is done.
     pub fn lines(&self) -> u64 {
         self.lines
@@ -264,10 +282,24 @@ impl Feeder {
         opaque: &mut Opaque,
     ) -> R<Out> {
         let r = self.step_inner(bulk, chunk, opaque);
-        if matches!(r, Err(_) | Ok(Out::Mismatch) | Ok(Out::Loaded)) {
+        if matches!(
+            r,
+            Err(_) | Ok(Out::Mismatch) | Ok(Out::Loaded) | Ok(Out::Changed)
+        ) {
             self.abort(bulk);
         }
         r
+    }
+
+    /// The end of the second read: its hash must be the root of the first.
+    fn loaded<B: Bulk>(&mut self, bulk: &mut B) -> R<Out> {
+        let digest: [u8; 32] = self.again.take().map_or([0; 32], |s| s.finalize().into());
+        self.abort(bulk);
+        Ok(if digest == self.root {
+            Out::Loaded
+        } else {
+            Out::Changed
+        })
     }
 
     fn mismatch<B: Bulk>(&mut self, bulk: &mut B) -> R<Out> {
@@ -353,6 +385,7 @@ impl Feeder {
             State::FeedOpen => {
                 self.handle = Some(bulk.open_frozen(&manifest_path(self.layer))?);
                 self.offset = 0;
+                self.again = Some(Sha256::new());
                 self.state = State::FeedOpenInodes;
                 Ok(Out::More)
             }
@@ -363,7 +396,7 @@ impl Feeder {
             }
             State::FeedRead => {
                 if self.eof && self.carry == 0 {
-                    return Ok(Out::Loaded);
+                    return self.loaded(bulk);
                 }
                 let h = self.handle.ok_or(Status::BadSize)?;
                 let n = if self.eof {
@@ -372,6 +405,9 @@ impl Feeder {
                     let n = bulk.read_frozen(h, self.offset, CELL, CELL)?.min(CELL);
                     chunk.text[self.carry..self.carry + n]
                         .copy_from_slice(&bulk.second_cell()[..n]);
+                    if let Some(sha) = self.again.as_mut() {
+                        sha.update(&bulk.second_cell()[..n]);
+                    }
                     self.offset += n as u64;
                     if n < CELL {
                         self.eof = true;
@@ -463,7 +499,7 @@ impl Feeder {
                     .copy_within(self.chunk_bytes..self.chunk_bytes + self.carry, 0);
                 self.state = State::FeedRead;
                 if self.eof && self.carry == 0 {
-                    return Ok(Out::Loaded);
+                    return self.loaded(bulk);
                 }
                 Ok(Out::More)
             }
@@ -601,6 +637,39 @@ mod tests {
             .truncate(16);
         let fed = run(&mut b, root);
         assert_eq!((fed.out, fed.chunks), (Out::Mismatch, 0));
+    }
+
+    #[test]
+    fn a_manifest_that_changes_between_the_two_reads_is_changed_not_loaded() {
+        let (mut v, root) = sealed_volume();
+        let mut lower = FakeLower::new();
+        let mut bulk = FakeBulk::new(&mut v, &mut lower);
+        let mut feeder = Box::new(Feeder::new());
+        let mut chunk = Box::new(Chunk::new());
+        let mut opaque = Box::new(Opaque::new());
+        feeder.start(1, root, &mut opaque);
+        let mut flipped = false;
+        for _ in 0..10_000 {
+            if feeder.in_second_pass() && !flipped {
+                flipped = true;
+                // The second read finds another byte in the MANIFEST (the sums stay the same
+                // length: the first line's size field).
+                bulk.volume
+                    .nodes
+                    .get_mut(b"/.layers/01.MANIFEST".as_slice())
+                    .unwrap()
+                    .data[70] ^= 1;
+            }
+            match feeder.step(&mut bulk, &mut chunk, &mut opaque).unwrap() {
+                Out::More | Out::Chunk => {}
+                out => {
+                    assert!(flipped);
+                    assert_eq!(out, Out::Changed);
+                    return;
+                }
+            }
+        }
+        panic!("the feed does not end");
     }
 
     #[test]

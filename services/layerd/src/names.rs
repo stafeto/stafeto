@@ -170,6 +170,8 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub(crate) raising: bool,
     /// The sealed layers the build read from their manifests.
     pub manifest_layers: u32,
+    /// The builds that started again because a MANIFEST changed under the build.
+    restarts: u8,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -373,6 +375,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             loading: false,
             raising: false,
             manifest_layers: 0,
+            restarts: 0,
         }
     }
 
@@ -786,6 +789,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 .filter(|l| l.state == LayerState::Frozen)
                 .and_then(|l| l.root);
             if let Some(sealed) = sealed {
+                // The chain id of the layer is worked out again from the roots below it; one that
+                // is not COMPOSITION's raises the root as a root that does not match.
+                let kept = self.composition.layer(layer).and_then(|l| l.chain);
+                if let Some(want) = self.chain_expected(layer)
+                    && kept != Some(want)
+                {
+                    self.hash.raise = Some(layer);
+                    self.raising = true;
+                    return false;
+                }
                 match self.volume.load_begin(layer, &sealed) {
                     Ok(true) => {
                         self.loading = true;
@@ -852,6 +865,21 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.volume.load_cancel();
                 self.hash.raise = Some(layer);
                 self.raising = true;
+                false
+            }
+            Err(Failure::Restart) => {
+                // The MANIFEST of a layer changed between the two reads of it: the index is
+                // cleared and built again, a few times at most.
+                self.volume.load_cancel();
+                self.restarts += 1;
+                if self.restarts > RESEEDS {
+                    self.state = State::Failed(l::IO);
+                    return true;
+                }
+                self.clearing = Some(0);
+                self.build_at = 0;
+                self.layer_decided = false;
+                self.loading = false;
                 false
             }
             Err(Failure::NoSpace) => {

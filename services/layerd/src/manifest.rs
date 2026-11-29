@@ -33,6 +33,8 @@ pub const LINE_MAX: usize = 64 + 1 + 20 + 1 + 6 + 1 + 10 + 1 + 10 + 1 + PATH_MAX
 pub const NAME_MAX: usize = proto_data::NAME_MAX;
 /// The type bits of the mode of a file and of a directory.
 pub const TYPE_FILE: u32 = 0o100_000;
+/// The levels of directories below the root of a layer.
+const DEPTH: usize = 247;
 pub const TYPE_DIR: u32 = 0o040_000;
 
 /// One line.
@@ -65,6 +67,8 @@ pub enum Error {
     Kind,
     /// A line that does not come after the one before it in the canonical order.
     Order,
+    /// A line whose parent is not the last directory one level up.
+    Parent,
 }
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -74,6 +78,13 @@ pub fn hex_of(d: &[u8; 32], out: &mut [u8; 64]) {
         out[2 * i] = HEX[usize::from(b >> 4)];
         out[2 * i + 1] = HEX[usize::from(b & 15)];
     }
+}
+
+#[cfg(test)]
+pub fn hex_of_string(d: &[u8; 32]) -> std::string::String {
+    let mut out = [0u8; 64];
+    hex_of(d, &mut out);
+    std::string::String::from_utf8(out.to_vec()).unwrap_or_default()
 }
 
 fn unhex(text: &[u8]) -> Option<[u8; 32]> {
@@ -306,6 +317,11 @@ pub struct Reader {
     /// The path of the line before, for the order.
     last: [u8; PATH_MAX],
     last_len: usize,
+    /// The directories above the line being read: the path of the deepest, and the length of the
+    /// path of the directory at each depth (index 0 is the root, of length 0), `deep` the deepest.
+    dirs: [u8; PATH_MAX],
+    dir_len: [u16; DEPTH + 1],
+    deep: usize,
     /// The lines taken.
     pub lines: u64,
 }
@@ -317,6 +333,9 @@ impl Reader {
             len: 0,
             last: [0; PATH_MAX],
             last_len: 0,
+            dirs: [0; PATH_MAX],
+            dir_len: [0; DEPTH + 1],
+            deep: 0,
             lines: 0,
         }
     }
@@ -324,6 +343,7 @@ impl Reader {
     pub fn reset(&mut self) {
         self.len = 0;
         self.last_len = 0;
+        self.deep = 0;
         self.lines = 0;
     }
 
@@ -349,6 +369,25 @@ impl Reader {
         let path = line.path;
         if self.lines > 0 && order(&self.last[..self.last_len], path) != Ordering::Less {
             return Err(Error::Order);
+        }
+        // The parent is the last directory one level up: the lines come with the directory before
+        // what it holds.
+        let slash = path.iter().rposition(|&c| c == b'/').unwrap_or(0);
+        let depth = path.iter().filter(|&&c| c == b'/').count();
+        if depth > DEPTH {
+            return Err(Error::Parent);
+        }
+        if depth > 1
+            && (depth - 1 > self.deep
+                || usize::from(self.dir_len[depth - 1]) != slash
+                || self.dirs[..slash] != path[..slash])
+        {
+            return Err(Error::Parent);
+        }
+        if line.is_dir() {
+            self.dirs[..path.len()].copy_from_slice(path);
+            self.dir_len[depth] = path.len() as u16;
+            self.deep = depth;
         }
         self.last[..path.len()].copy_from_slice(path);
         self.last_len = path.len();
@@ -592,6 +631,34 @@ mod tests {
                 }
             }
             assert_eq!(failed, Some(Error::Order));
+        }
+        // A line whose parent directory is not there, or is the wrong one.
+        for wrong in [
+            [rendered(&file(b"/a/b"))].concat(),
+            [
+                rendered(&dir(b"/a")),
+                rendered(&dir(b"/c")),
+                rendered(&file(b"/c/x/y")),
+            ]
+            .concat(),
+            [
+                rendered(&dir(b"/a")),
+                rendered(&dir(b"/b")),
+                rendered(&file(b"/b/f")),
+                rendered(&file(b"/b/f/g")),
+            ]
+            .concat(),
+        ] {
+            let mut r = Reader::new();
+            let mut rest = &wrong[..];
+            let mut failed = None;
+            while !rest.is_empty() {
+                if let Err(e) = r.feed(&mut rest) {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            assert_eq!(failed, Some(Error::Parent));
         }
         let mut r = Reader::new();
         let long = vec![b'x'; LINE_MAX + 1];

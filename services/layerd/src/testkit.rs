@@ -52,6 +52,9 @@ pub struct FakeVolume {
     pub no_loader: bool,
     /// The layers a load was begun for.
     pub loaded: Vec<u8>,
+    /// A call of the load that fails (by name of `FakeBulk`), and whether one did.
+    pub load_fail: Option<&'static str>,
+    load_failed: bool,
     chunks: std::collections::VecDeque<crate::feed::Chunk>,
     current: Option<std::boxed::Box<crate::feed::Chunk>>,
     load_end: Option<crate::feed::Out>,
@@ -526,7 +529,11 @@ impl Volume for FakeVolume {
         feeder.start(layer, *root, &mut opaque);
         let mut lower = FakeLower::new();
         let end = {
+            let fail = self.load_fail;
             let mut bulk = FakeBulk::new(self, &mut lower);
+            if let Some(call) = fail {
+                bulk.fail = Some((call, st(d::IO)));
+            }
             loop {
                 match feeder.step(&mut bulk, &mut chunk, &mut opaque) {
                     Ok(Out::More) => {}
@@ -535,12 +542,13 @@ impl Volume for FakeVolume {
                         copy.copy_from(&chunk);
                         bulk.volume.chunks.push_back(copy);
                     }
-                    Ok(end) => break end,
-                    Err(_) => break Out::Mismatch,
+                    Ok(end) => break Some(end),
+                    Err(_) => break None,
                 }
             }
         };
-        self.load_end = Some(end);
+        self.load_failed = end.is_none();
+        self.load_end = end;
         self.opaque = Some(opaque);
         Ok(true)
     }
@@ -556,6 +564,8 @@ impl Volume for FakeVolume {
         }
         match self.load_end {
             Some(crate::feed::Out::Loaded) => Ok(LoadPoll::Done),
+            Some(crate::feed::Out::Changed) => Ok(LoadPoll::Changed),
+            None if self.load_failed => Ok(LoadPoll::Failed),
             _ => Ok(LoadPoll::Mismatch),
         }
     }

@@ -75,7 +75,7 @@ impl Verity {
             if self.held[level] < PER_BLOCK {
                 return;
             }
-            hash = Sha256::digest(self.levels[level]).into();
+            hash = Sha256::digest(&self.levels[level][..]).into();
             self.held[level] = 0;
             level += 1;
         }
@@ -89,7 +89,7 @@ impl Verity {
             self.data_len += take;
             bytes = &bytes[take..];
             if self.data_len == BLOCK {
-                let hash = Sha256::digest(self.data).into();
+                let hash = Sha256::digest(&self.data[..]).into();
                 self.data_len = 0;
                 self.push(0, hash);
             }
@@ -103,7 +103,7 @@ impl Verity {
         if self.size > 0 {
             if self.data_len > 0 {
                 self.data[self.data_len..].fill(0);
-                let hash = Sha256::digest(self.data).into();
+                let hash = Sha256::digest(&self.data[..]).into();
                 self.data_len = 0;
                 self.push(0, hash);
             }
@@ -119,7 +119,7 @@ impl Verity {
                 if self.held[level] > 0 {
                     let at = self.held[level] * 32;
                     self.levels[level][at..].fill(0);
-                    let hash = Sha256::digest(self.levels[level]).into();
+                    let hash = Sha256::digest(&self.levels[level][..]).into();
                     self.held[level] = 0;
                     self.push(level + 1, hash);
                 }

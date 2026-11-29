@@ -251,6 +251,7 @@ const LOAD_FULL: u8 = 3;
 const LOAD_DONE: u8 = 4;
 const LOAD_MISMATCH: u8 = 5;
 const LOAD_FAILED: u8 = 6;
+const LOAD_CHANGED: u8 = 7;
 
 static LOAD_STATE: AtomicU8 = AtomicU8::new(LOAD_NONE);
 static LOAD_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -312,9 +313,17 @@ pub fn load_poll() -> layerd::volume::LoadPoll {
             LOAD_STATE.store(LOAD_NONE, Release);
             LoadPoll::Done
         }
-        LOAD_MISMATCH | LOAD_FAILED => {
+        LOAD_MISMATCH => {
             LOAD_STATE.store(LOAD_NONE, Release);
             LoadPoll::Mismatch
+        }
+        LOAD_FAILED => {
+            LOAD_STATE.store(LOAD_NONE, Release);
+            LoadPoll::Failed
+        }
+        LOAD_CHANGED => {
+            LOAD_STATE.store(LOAD_NONE, Release);
+            LoadPoll::Changed
         }
         _ => LoadPoll::Wait,
     }
@@ -394,6 +403,7 @@ fn load_turn(moves: &mut Moves) -> bool {
         Ok(Out::Chunk) => told(LOAD_FULL),
         Ok(Out::Loaded) => told(LOAD_DONE),
         Ok(Out::Mismatch) => told(LOAD_MISMATCH),
+        Ok(Out::Changed) => told(LOAD_CHANGED),
         Err(_) => told(LOAD_FAILED),
     }
 }
@@ -740,7 +750,7 @@ fn waiting_job() -> Option<usize> {
             return None;
         }
         // SAFETY: ORDERED is the loop's last word on the place, after its write.
-        unsafe { *place.order.get() }.map(|o| (o.kind, o.seq))
+        unsafe { (*place.order.get()).as_ref() }.map(|o| (o.kind, o.seq))
     });
     turns::pick(&waiting)
 }
@@ -792,28 +802,14 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
         return false;
     };
     let slot = &JOB_PLACES.0[job.place];
-    // A seal waits behind nothing: a check that runs gives way to one and starts again later.
-    if job.order.kind == Kind::Check {
-        let stop = slot.cancel.load(Acquire);
-        let seal_waits = (0..turns::PLACES).any(|i| {
-            let p = &JOB_PLACES.0[i];
-            // SAFETY: as in `waiting_job`.
-            p.state.load(Acquire) == ORDERED
-                && unsafe { *p.order.get() }.is_some_and(|o| o.kind == Kind::Seal)
-        });
-        if stop || seal_waits {
-            check.abort(walk, moves);
-            *running = None;
-            RUNNING.store(0, Release);
-            if stop {
-                end_job(job.place, &job.order, JobResult::Cancelled, &[]);
-                return true;
-            }
-            // SAFETY: the place is TAKEN: the loop does not look at it.
-            unsafe { *slot.order.get() = Some(job.order) };
-            slot.state.store(ORDERED, Release);
-            return false;
-        }
+    // A check that runs keeps its turn when a seal is ordered: the seal goes ahead of the checks that
+    // wait, between two layers (`turns::pick`). Only the loop's word to stop ends it early.
+    if job.order.kind == Kind::Check && slot.cancel.load(Acquire) {
+        check.abort(walk, moves);
+        *running = None;
+        RUNNING.store(0, Release);
+        end_job(job.place, &job.order, JobResult::Cancelled, &[]);
+        return true;
     }
     match job.order.kind {
         Kind::Seal => match seal.step(walk, moves) {

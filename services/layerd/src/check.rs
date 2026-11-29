@@ -13,7 +13,7 @@
 //! window is the walk's), and hashed as it is read.
 
 use crate::manifest::{self, Line};
-use crate::seal::manifest_path;
+use crate::seal::{inodes_path, manifest_path};
 use crate::volume::{Bulk, CELL, R};
 use crate::walk::{Step, Walk};
 use core::cmp::Ordering;
@@ -38,6 +38,10 @@ enum State {
     Walking,
     /// A line of the walk waits for the line of the MANIFEST.
     Compare,
+    /// The line matched: the number of the entry is compared with the one of INODES.
+    Number,
+    /// The MANIFEST has no line left: INODES has no number left either.
+    Numbers,
     /// The walk is done: no line of the MANIFEST may be left.
     Tail,
     Close,
@@ -64,6 +68,13 @@ pub struct Check {
     len: usize,
     eof: bool,
     reader: manifest::Reader,
+    /// INODES, read a cell at a time as the MANIFEST is: the numbers of the entries.
+    ihandle: Option<u32>,
+    ioffset: u64,
+    ibuf: [u8; CELL],
+    ipos: usize,
+    ilen: usize,
+    ieof: bool,
     /// The path of the first difference.
     bad: [u8; manifest::PATH_MAX],
     bad_len: usize,
@@ -72,6 +83,8 @@ pub struct Check {
 
 /// The name a damaged MANIFEST gives.
 pub const MANIFEST_NAME: &[u8] = b"MANIFEST";
+/// The name a damaged INODES gives.
+pub const INODES_NAME: &[u8] = b"INODES";
 
 impl Check {
     pub const fn new() -> Check {
@@ -87,6 +100,12 @@ impl Check {
             len: 0,
             eof: false,
             reader: manifest::Reader::new(),
+            ihandle: None,
+            ioffset: 0,
+            ibuf: [0; CELL],
+            ipos: 0,
+            ilen: 0,
+            ieof: false,
             bad: [0; manifest::PATH_MAX],
             bad_len: 0,
             done: None,
@@ -105,6 +124,11 @@ impl Check {
         self.len = 0;
         self.eof = false;
         self.reader.reset();
+        self.ihandle = None;
+        self.ioffset = 0;
+        self.ipos = 0;
+        self.ilen = 0;
+        self.ieof = false;
         self.bad_len = 0;
         self.done = None;
     }
@@ -119,7 +143,41 @@ impl Check {
         if let Some(h) = self.handle.take() {
             bulk.close_frozen(h);
         }
+        if let Some(h) = self.ihandle.take() {
+            bulk.close_frozen(h);
+        }
         self.state = State::Idle;
+    }
+
+    /// The next number of INODES: a call is made when the buffer is out (`Called`); `End` when
+    /// the file has no number left.
+    fn next_number<B: Bulk>(&mut self, bulk: &mut B) -> R<(Fetch, u64)> {
+        if self.ipos + 8 <= self.ilen {
+            let n = u64::from_le_bytes(
+                self.ibuf[self.ipos..self.ipos + 8]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            self.ipos += 8;
+            return Ok((Fetch::Line, n));
+        }
+        if self.ipos < self.ilen {
+            // A number cut short.
+            return Ok((Fetch::Broken, 0));
+        }
+        if self.ieof {
+            return Ok((Fetch::End, 0));
+        }
+        let h = self.ihandle.ok_or(proto_wire::Status::BadSize)?;
+        let n = bulk.read_frozen(h, self.ioffset, CELL, CELL)?.min(CELL);
+        self.ibuf[..n].copy_from_slice(&bulk.second_cell()[..n]);
+        self.ioffset += n as u64;
+        self.ipos = 0;
+        self.ilen = n;
+        if n < CELL {
+            self.ieof = true;
+        }
+        Ok((Fetch::Called, 0))
     }
 
     fn name(&mut self, path: &[u8]) {
@@ -186,6 +244,7 @@ impl Check {
             State::Idle => Err(proto_wire::Status::BadSize),
             State::Open => {
                 self.handle = Some(bulk.open_frozen(&manifest_path(self.layer))?);
+                self.ihandle = Some(bulk.open_frozen(&inodes_path(self.layer))?);
                 walk.start(&crate::names::layer_root(self.layer));
                 self.state = State::Walking;
                 Ok(Progress::More)
@@ -216,7 +275,7 @@ impl Check {
                         return Ok(self.finish(walk, bulk, Progress::Bad));
                     };
                     if same(&made, &kept) {
-                        self.state = State::Walking;
+                        self.state = State::Number;
                         return Ok(Progress::More);
                     }
                     // The first path of the two in the canonical order is the one that is not in
@@ -232,6 +291,38 @@ impl Check {
                     Ok(self.finish(walk, bulk, Progress::Bad))
                 }
             },
+            State::Number => {
+                let (got, n) = self.next_number(bulk)?;
+                match got {
+                    Fetch::Called => Ok(Progress::More),
+                    Fetch::Line
+                        if n == walk.line().1 || cfg!(feature = "break-layerd-check-no-read") =>
+                    {
+                        self.state = State::Walking;
+                        Ok(Progress::More)
+                    }
+                    _ => {
+                        // A number that is not the entry's, or INODES with none left for it.
+                        let path = walk.line().0.path;
+                        self.name(path);
+                        Ok(self.finish(walk, bulk, Progress::Bad))
+                    }
+                }
+            }
+            State::Numbers => {
+                let (got, _) = self.next_number(bulk)?;
+                match got {
+                    Fetch::Called => Ok(Progress::More),
+                    Fetch::End => {
+                        let files = walk.files;
+                        Ok(self.finish(walk, bulk, Progress::Clean { files }))
+                    }
+                    _ => {
+                        self.name(INODES_NAME);
+                        Ok(self.finish(walk, bulk, Progress::Bad))
+                    }
+                }
+            }
             State::Tail => match self.fetch(bulk)? {
                 Fetch::Called => Ok(Progress::More),
                 Fetch::Broken => {
@@ -254,12 +345,15 @@ impl Check {
                         self.name(MANIFEST_NAME);
                         return Ok(self.finish(walk, bulk, Progress::Bad));
                     }
-                    let files = walk.files;
-                    Ok(self.finish(walk, bulk, Progress::Clean { files }))
+                    self.state = State::Numbers;
+                    Ok(Progress::More)
                 }
             },
             State::Close => {
                 if let Some(h) = self.handle.take() {
+                    bulk.close_frozen(h);
+                }
+                if let Some(h) = self.ihandle.take() {
                     bulk.close_frozen(h);
                 }
                 self.state = State::Idle;
@@ -374,6 +468,32 @@ mod tests {
         let (mut v, root) = volume();
         v.nodes.remove(b"/.layers/01/z".as_slice());
         assert_eq!(run(&mut v, root), (Progress::Bad, b"/z".to_vec()));
+    }
+
+    #[test]
+    fn a_number_of_inodes_that_is_not_the_entrys_names_the_file() {
+        // The lines in order: /a, /etc, /etc/empty, /etc/hosts, /z.
+        let (mut v, root) = volume();
+        v.nodes
+            .get_mut(b"/.layers/01.INODES".as_slice())
+            .unwrap()
+            .data[8] ^= 1;
+        assert_eq!(run(&mut v, root), (Progress::Bad, b"/etc".to_vec()));
+        // A number too many, and one too few.
+        let (mut v, root) = volume();
+        v.nodes
+            .get_mut(b"/.layers/01.INODES".as_slice())
+            .unwrap()
+            .data
+            .extend_from_slice(&[0; 8]);
+        assert_eq!(run(&mut v, root), (Progress::Bad, INODES_NAME.to_vec()));
+        let (mut v, root) = volume();
+        v.nodes
+            .get_mut(b"/.layers/01.INODES".as_slice())
+            .unwrap()
+            .data
+            .truncate(24);
+        assert_eq!(run(&mut v, root).0, Progress::Bad);
     }
 
     #[test]

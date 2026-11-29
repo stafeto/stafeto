@@ -33,8 +33,6 @@ pub enum Kind {
     Damaged { layer: u8, damaged: bool },
     /// The manifest of the layer did not match: it and the layers above go to the deferred ones.
     Raise { layer: u8 },
-    /// The composition as it is (the first write on a volume).
-    As,
 }
 
 /// What the worker needs: the composition as the loop has it, and what to write.
@@ -169,7 +167,6 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
             bytes,
         } => c.sealed(layer, root, chain, bytes),
         Kind::Damaged { layer, damaged } => c.with_damaged(layer, damaged),
-        Kind::As => Some(*c),
     };
     let Some(next) = next else {
         if let Some(dir) = new_dir {

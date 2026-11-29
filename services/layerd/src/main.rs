@@ -1253,7 +1253,7 @@ impl Layerd {
         {
             let layer = done.0;
             let sealed = self.core.composition.layer(layer).is_some_and(|x| x.sealed);
-            if sealed || self.core.hash.seal_failed(layer) {
+            if sealed || self.core.seal_hopeless(layer) {
                 self.freeze_frozen = None;
                 self.freeze_result = Some(Ok(done));
                 self.ops.tell(label, key);
