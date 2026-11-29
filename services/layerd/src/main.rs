@@ -453,6 +453,7 @@ fn main(_: u64) -> u64 {
         freeze_result: None,
         freeze_frozen: None,
         check_op: None,
+        layer_op: None,
         last_check_ns: 0,
         ready_ns: 0,
         last_request_ns: 0,
@@ -465,6 +466,7 @@ fn main(_: u64) -> u64 {
         next_birth: 1,
         sessions: [const { None }; SESSIONS],
         ready: false,
+        rebuilding: false,
         report: None,
         longest_step: 0,
         longest_method: 0,
@@ -542,6 +544,36 @@ enum JobKind {
     Change,
 }
 
+/// What a ROLLBACK or a REMOVE has to do: the write of COMPOSITION at the copy thread, then for a
+/// ROLLBACK the build of the index again in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpKind {
+    Rollback,
+    Remove,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpPhase {
+    /// The write is ordered or at the copy thread.
+    Commit,
+    /// The write is made and the index is built again.
+    Rebuild,
+}
+
+/// The long operation of a ROLLBACK or a REMOVE: the session and key that wait, where it stands,
+/// and how it ended (the number of the new live layer, or the layers removed; or the code of the
+/// refusal). A session that goes leaves the operation to run to its end (`label` is then 0).
+#[derive(Clone, Copy)]
+struct LayerOp {
+    label: u64,
+    key: u64,
+    kind: OpKind,
+    phase: OpPhase,
+    result: Option<Result<u32, u32>>,
+    /// The layers a REMOVE takes, for its reply.
+    count: u32,
+}
+
 struct Layerd {
     core: Core<'static, data::Data, lower::Ram>,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
@@ -570,6 +602,8 @@ struct Layerd {
     freeze_frozen: Option<(u8, u8)>,
     /// The session that has a CHECK under way and its key.
     check_op: Option<(u64, u64)>,
+    /// The ROLLBACK or REMOVE under way (one at a time).
+    layer_op: Option<LayerOp>,
     /// The time of the last check of all the layers the service queued itself, in nanoseconds of
     /// uptime.
     last_check_ns: u64,
@@ -592,6 +626,8 @@ struct Layerd {
     next_birth: u32,
     sessions: [Option<Record>; SESSIONS],
     ready: bool,
+    /// The index is being built again after a ROLLBACK.
+    rebuilding: bool,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
     /// The longest step of the build by the clock (ticks), and the method of the longest call it
@@ -1173,6 +1209,10 @@ impl Layerd {
             self.hash_pump();
             return;
         }
+        if self.layer_op.as_ref().is_some_and(|o| o.phase == OpPhase::Commit) {
+            self.layer_op_committed(&ended);
+            return;
+        }
         let result = self.core.freeze_done(&ended);
         match result {
             Ok((frozen, live)) => {
@@ -1236,6 +1276,151 @@ impl Layerd {
             },
             live: u32::from(live),
         }
+    }
+
+    /// The write of a ROLLBACK or a REMOVE is made at the copy thread.
+    fn layer_op_committed(&mut self, ended: &layerd::freeze::Ended) {
+        let Some(op) = self.layer_op else {
+            return;
+        };
+        match op.kind {
+            OpKind::Rollback => match self.core.rollback_done(ended) {
+                Ok(live) => {
+                    rt::println!(
+                        "layerd: rolled back, live layer {live:02}, building the index again"
+                    );
+                    if let Some(o) = self.layer_op.as_mut() {
+                        o.phase = OpPhase::Rebuild;
+                    }
+                    self.rebuilding = true;
+                    let _ = sys::notify(&self.step, 1);
+                }
+                Err(code) => {
+                    rt::println!("layerd: the rollback failed with the code {code}");
+                    self.layer_op_result(Err(code));
+                }
+            },
+            OpKind::Remove => match self.core.remove_done(ended) {
+                Ok(()) => {
+                    rt::println!("layerd: {} layers are being removed", op.count);
+                    self.layer_op_result(Ok(op.count));
+                    self.hash_pump();
+                }
+                Err(code) => {
+                    rt::println!("layerd: the removal failed with the code {code}");
+                    self.layer_op_result(Err(code));
+                }
+            },
+        }
+        if ended.read_only_failed {
+            rt::println!("layerd: READ_ONLY for a layer was refused");
+        }
+    }
+
+    /// The operation ended: its result waits for the TAKE of the session, or nobody takes it.
+    fn layer_op_result(&mut self, result: Result<u32, u32>) {
+        let Some(op) = self.layer_op.as_mut() else {
+            return;
+        };
+        op.result = Some(result);
+        if op.label == 0 {
+            self.layer_op = None;
+        } else {
+            let (label, key) = (op.label, op.key);
+            self.ops.tell(label, key);
+        }
+    }
+
+    /// ROLLBACK and REMOVE: the selector, the decision under the lock of the changes, the order to
+    /// the copy thread, and the key of the long operation (WAIT).
+    fn layer_change(&mut self, kind: OpKind, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let selector = match l::read_select(r.body(), l::ALLOW_STACK) {
+            Ok(s) => s,
+            Err(e) => return Answer::Status(e),
+        };
+        if self.kick.is_none() {
+            return st(l::NO_STORE);
+        }
+        if self.layer_op.is_some()
+            || self.freeze_op.is_some()
+            || self.check_op.is_some()
+            || self.core.hash.committing
+            || !worker::commit_free()
+            || self.has_jobs()
+            || self.core.reaping()
+        {
+            return st(l::BUSY);
+        }
+        let (write, count) = match kind {
+            OpKind::Rollback => match self.core.rollback_start(&selector) {
+                Ok(w) => (w, 0),
+                Err(code) => return st(code),
+            },
+            OpKind::Remove => match self.core.remove_start(&selector) {
+                Ok(x) => x,
+                Err(code) => return st(code),
+            },
+        };
+        let release = |core: &mut Core<'static, data::Data, lower::Ram>| {
+            if kind == OpKind::Rollback {
+                core.rebuilt();
+            }
+        };
+        let Some(rec) = self.sessions[place].as_mut() else {
+            release(&mut self.core);
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            release(&mut self.core);
+            return st(l::BUSY);
+        };
+        if !worker::publish_commit(&self.core.composition, write) {
+            self.ops.finish(&mut rec.long, label, key);
+            release(&mut self.core);
+            return st(l::BUSY);
+        }
+        self.layer_op = Some(LayerOp {
+            label,
+            key,
+            kind,
+            phase: OpPhase::Commit,
+            result: None,
+            count,
+        });
+        if let Some(kick) = &self.kick {
+            let _ = sys::notify(kick, 1);
+        }
+        long_answer(r, proto_wire::long::Reply::Wait(key))
+    }
+
+    /// The reply of a finished ROLLBACK or REMOVE: READY with its record, or the refusal.
+    fn layer_op_reply(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
+        let Some(op) = self.layer_op else {
+            return st(l::NO_JOB);
+        };
+        let Some(result) = op.result else {
+            return st(l::BUSY);
+        };
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, op.label, op.key);
+        }
+        self.layer_op = None;
+        let value = match result {
+            Ok(v) => v,
+            Err(code) => return st(code),
+        };
+        let mut body = proto_wire::Writer::new();
+        let written = match op.kind {
+            OpKind::Rollback => l::write_live(value, &mut body),
+            OpKind::Remove => l::write_removed(value, &mut body),
+        };
+        if written.is_err() {
+            return st(l::INVALID);
+        }
+        long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()))
     }
 
     /// Moves the hash work between the table of the loop and the thread: the jobs that ended are
@@ -1443,6 +1628,13 @@ impl Layerd {
         {
             return self.freeze_reply(place, label, key, result, r);
         }
+        if self
+            .layer_op
+            .as_ref()
+            .is_some_and(|o| (o.label, o.key) == (label, key) && o.result.is_some())
+        {
+            return self.layer_op_reply(place, r);
+        }
         if self.check_op == Some((label, key))
             && let Some(done) = self.core.check_take(label)
         {
@@ -1473,6 +1665,25 @@ impl Layerd {
         }
         if self.check_op == Some((label, key)) {
             return self.cancel_check(place, label, key, r);
+        }
+        if let Some(op) = self.layer_op
+            && (op.label, op.key) == (label, key)
+        {
+            // Before the write is taken nothing is done; after it the operation runs to its end.
+            if op.result.is_some() {
+                return self.layer_op_reply(place, r);
+            }
+            if op.phase == OpPhase::Commit && worker::withdraw_freeze() {
+                if op.kind == OpKind::Rollback {
+                    self.core.rebuilt();
+                }
+                if let Some(rec) = self.sessions[place].as_mut() {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                self.layer_op = None;
+                return long_answer(r, proto_wire::long::Reply::Cancelled);
+            }
+            return st(l::BUSY);
         }
         if self.freeze_op != Some((label, key)) {
             return st(l::NO_JOB);
@@ -2107,12 +2318,8 @@ impl Layerd {
                 Err(e) => Answer::Status(e),
             },
             l::Method::Check => self.check(label, r),
-            l::Method::Rollback | l::Method::Remove => {
-                match l::read_select(r.body(), l::ALLOW_LIVE | l::ALLOW_STACK | l::ALLOW_ALL) {
-                    Ok(_) => st(l::NOT_FOUND),
-                    Err(e) => Answer::Status(e),
-                }
-            }
+            l::Method::Rollback => self.layer_change(OpKind::Rollback, label, r),
+            l::Method::Remove => self.layer_change(OpKind::Remove, label, r),
             l::Method::Squash => match l::read_squash(r.body()) {
                 Ok(_) => st(l::NOT_FOUND),
                 Err(e) => Answer::Status(e),
@@ -2239,6 +2446,16 @@ impl Service<0> for Layerd {
             self.depart_checks(label);
             self.check_op = None;
         }
+        // A rollback or a removal under way runs to its end with nobody to tell.
+        if let Some(op) = self.layer_op.as_mut()
+            && op.label == label
+        {
+            if op.result.is_some() {
+                self.layer_op = None;
+            } else {
+                op.label = 0;
+            }
+        }
         if let Some(place) = self.slot_of(label) {
             // A freeze the worker has not taken is taken back; one it has ends, and nobody takes
             // its result.
@@ -2358,6 +2575,29 @@ impl Service<0> for Layerd {
                 self.longest_step = took;
                 self.longest_method = self.core.volume.stats.step_method();
             }
+        }
+        if finished && self.ready && self.rebuilding {
+            // The build after a ROLLBACK is over: the lock of the changes goes and the client is
+            // told.
+            self.rebuilding = false;
+            self.core.rebuilt();
+            let live = u32::from(self.core.live_number());
+            match self.core.state {
+                State::Ready => {
+                    rt::println!(
+                        "layerd: index of {} names built again in {} steps, live layer {live:02}",
+                        self.core.index.names(),
+                        self.core.build_steps()
+                    );
+                    self.layer_op_result(Ok(live));
+                    self.hash_pump();
+                }
+                other => {
+                    rt::println!("layerd: not serving after the rollback: {other:?}");
+                    self.layer_op_result(Err(l::IO));
+                }
+            }
+            return;
         }
         if finished {
             if !self.ready {

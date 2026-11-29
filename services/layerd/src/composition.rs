@@ -389,6 +389,8 @@ impl Composition {
         let t = self.layer(target).ok_or(Removal::Missing)?;
         match t.state {
             State::Deferred => {}
+            // The deliberate break `break-layerd-remove-main` takes a layer of the main stack too.
+            State::Frozen if cfg!(feature = "break-layerd-remove-main") => {}
             State::Live => return Err(Removal::Live),
             _ => return Err(Removal::Main),
         }

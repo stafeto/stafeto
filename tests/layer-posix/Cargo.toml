@@ -34,6 +34,8 @@ phase-copyreread = []
 # live layer and the names over the frozen one, and the second boot on the same disk.
 phase-freeze = []
 phase-freezereread = []
+phase-rollback = []
+phase-rollbackreread = []
 # The phases of the probes of part B of the copy up: names that change during a copy, a volume too
 # small for a copy (and the boot after it), and the cut of the power with its verification
 # (`cargo xtask layer-posix copy race|full`, `cargo xtask layer-cut copy`).

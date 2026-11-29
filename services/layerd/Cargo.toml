@@ -74,6 +74,11 @@ break-layerd-copy-recheck = []
 # hasher has none), so a write that is ordered after the budget is spent waits behind the programs and
 # the lock of the changes is held for long (`cargo xtask layer-steps breaks`: the hold of the lock).
 break-layerd-commit-budgeted = []
+# `break-layerd-rollback-drop-live`: a ROLLBACK drops the live layer whatever it holds, so a rollback
+# forward finds the old live names gone (`cargo xtask layer-posix rollback breaks`, the host tests).
+break-layerd-rollback-drop-live = []
+# `break-layerd-remove-main`: REMOVE takes a frozen layer of the main stack too (the host tests).
+break-layerd-remove-main = []
 # Breaks of part B: `break-layerd-copy-rename-open` the worker makes the copy at its final name in the
 # layer, so the name is there before its bytes are (`cargo xtask layer-cut copy` catches the partial
 # file after a cut); `break-layerd-rename-no-mark` the rename of a lower file leaves its old name

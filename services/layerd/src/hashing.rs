@@ -791,6 +791,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             };
             queued -= 1;
         }
+        // Layers that go count as the removal while their lines stay.
+        if running == l::JOB_NONE
+            && self
+                .composition
+                .layers()
+                .iter()
+                .any(|x| x.state == LayerState::Removing)
+        {
+            running = l::JOB_REMOVE;
+        }
         (running, queued)
     }
 
@@ -811,7 +821,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.composition
             .layers()
             .iter()
-            .any(|x| x.state == LayerState::Frozen && !x.sealed)
+            .any(|x| matches!(x.state, LayerState::Frozen | LayerState::Deferred) && !x.sealed)
     }
 
     /// Marks the worker's taking of a job.

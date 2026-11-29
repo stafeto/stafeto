@@ -146,6 +146,107 @@ fn take_long(
     Err(1)
 }
 
+/// A layer named by a number or by a chain id (64 hex digits).
+fn selector(text: &[u8]) -> Option<l::Selector> {
+    let text = core::str::from_utf8(text).ok()?;
+    if text.len() == 64 {
+        let mut id = [0u8; 32];
+        for (i, pair) in text.as_bytes().chunks(2).enumerate() {
+            let hex = |c: u8| match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                _ => None,
+            };
+            id[i] = hex(pair[0])? << 4 | hex(pair[1])?;
+        }
+        Some(l::Selector::Chain(id))
+    } else {
+        text.parse().ok().map(l::Selector::Number)
+    }
+}
+
+/// `rollback <n|chain>`: ROLLBACK to the layer, taken to READY; prints `rollback ok live=NN`.
+pub fn rollback(which: &[u8]) -> i32 {
+    let (Some(s), Some(selector)) = (open_session(), selector(which)) else {
+        say(format_args!("rollback FAILED: no session or selector"));
+        return 1;
+    };
+    let mut w = Writer::new();
+    if l::write_select(l::Method::Rollback, &selector, l::ALLOW_STACK, &mut w).is_err() {
+        return 1;
+    }
+    match take_long(&s, w.as_bytes(), "rollback") {
+        Ok((bytes, n)) => match l::read_live(&bytes[..n]) {
+            Ok(live) => {
+                say(format_args!("rollback ok live={live}"));
+                0
+            }
+            Err(_) => {
+                say(format_args!("rollback FAILED: the record is none"));
+                1
+            }
+        },
+        Err(code) => code,
+    }
+}
+
+/// `remove <n|chain>`: REMOVE of a deferred layer and the ones on it; prints `remove ok count=N`.
+/// The files go in the background: `status wait` waits for the end of the job.
+pub fn remove(which: &[u8]) -> i32 {
+    let (Some(s), Some(selector)) = (open_session(), selector(which)) else {
+        say(format_args!("remove FAILED: no session or selector"));
+        return 1;
+    };
+    let mut w = Writer::new();
+    if l::write_select(l::Method::Remove, &selector, l::ALLOW_STACK, &mut w).is_err() {
+        return 1;
+    }
+    match take_long(&s, w.as_bytes(), "remove") {
+        Ok((bytes, n)) => match l::read_removed(&bytes[..n]) {
+            Ok(count) => {
+                say(format_args!("remove ok count={count}"));
+                0
+            }
+            Err(_) => {
+                say(format_args!("remove FAILED: the record is none"));
+                1
+            }
+        },
+        Err(code) => code,
+    }
+}
+
+/// `squash <from> <to>`: SQUASH of the frozen layers from the first to the last; prints `squash ok
+/// number=NN root=<hex> chain=<hex>`.
+pub fn squash(from: &[u8], to: &[u8]) -> i32 {
+    let (Some(s), Some(from), Some(to)) = (open_session(), selector(from), selector(to)) else {
+        say(format_args!("squash FAILED: no session or selector"));
+        return 1;
+    };
+    let mut w = Writer::new();
+    if l::write_squash(&from, &to, &mut w).is_err() {
+        return 1;
+    }
+    match take_long(&s, w.as_bytes(), "squash") {
+        Ok((bytes, n)) => match l::Sealed::read(&bytes[..n]) {
+            Ok(sealed) if sealed.is_sealed() => {
+                say(format_args!(
+                    "squash ok number={} root={} chain={}",
+                    sealed.number,
+                    core::str::from_utf8(&hex(&sealed.root)).unwrap_or("?"),
+                    core::str::from_utf8(&hex(&sealed.chain)).unwrap_or("?"),
+                ));
+                0
+            }
+            _ => {
+                say(format_args!("squash FAILED: the record is none or unsealed"));
+                1
+            }
+        },
+        Err(code) => code,
+    }
+}
+
 /// `check [<n>|all]`.
 pub fn check(which: &[u8]) -> i32 {
     let Some(s) = open_session() else {
@@ -203,7 +304,7 @@ pub fn check(which: &[u8]) -> i32 {
 }
 
 /// `status [wait]`: with `wait` the call is made again until no layer is unsealed (STATUS_UNSEALED
-/// clear) and the service is no longer starting, up to about a minute.
+/// clear), no layer is being removed and the service is no longer starting, up to about a minute.
 pub fn status(wait: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("status FAILED: no session"));
@@ -219,7 +320,11 @@ pub fn status(wait: bool) -> i32 {
             return 1;
         };
         match l::Stat::read(a.all()) {
-            Ok(st) if wait && st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0 => {
+            Ok(st)
+                if wait
+                    && (st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0
+                        || st.job == l::JOB_REMOVE) =>
+            {
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;
                 }
@@ -250,7 +355,7 @@ pub fn status(wait: bool) -> i32 {
     1
 }
 
-pub fn list(frozen: u32, live: u32) -> i32 {
+pub fn list(frozen: u32, live: u32, deferred: Option<u32>) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("list FAILED: no session"));
         return 1;
@@ -258,6 +363,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
     let (mut first, mut packages, mut seen_frozen, mut last_live, mut count) =
         (0u32, 0u32, 0u32, None, 0u32);
     let mut damaged = 0u32;
+    let mut seen_deferred = 0u32;
     for _ in 0..40 {
         let mut w = Writer::new();
         if l::write_word(l::Method::List, first, &mut w).is_err() {
@@ -279,15 +385,19 @@ pub fn list(frozen: u32, live: u32) -> i32 {
             }
             match e.kind {
                 l::KIND_PACKAGES => packages += 1,
+                l::KIND_FROZEN if e.flags & l::ENTRY_DEFERRED != 0 => seen_deferred += 1,
                 l::KIND_FROZEN => seen_frozen += 1,
                 l::KIND_LIVE => last_live = Some(e.number),
                 _ => {}
             }
         }
         if next == 0 {
-            let ok = packages == 1 && seen_frozen == frozen && last_live == Some(live);
+            let ok = packages == 1
+                && seen_frozen == frozen
+                && last_live == Some(live)
+                && deferred.is_none_or(|d| d == seen_deferred);
             say(format_args!(
-                "list {} packages={packages} frozen={seen_frozen} live={last_live:?} entries={count} damaged={damaged}",
+                "list {} packages={packages} frozen={seen_frozen} deferred={seen_deferred} live={last_live:?} entries={count} damaged={damaged}",
                 if ok { "ok" } else { "FAILED" }
             ));
             return if ok { 0 } else { 1 };

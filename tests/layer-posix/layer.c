@@ -2770,6 +2770,122 @@ static int freezereread_first(void) {
     return 0;
 }
 
+/* ---- ROLLBACK and REMOVE (the roles "rollback" and "rollbackreread", `cargo xtask layer-posix
+ * rollback`) ----
+ *
+ * Names in three frozen layers (the second changes the file of the first, so it is copied up) and
+ * a live layer. A rollback to the lowest layer takes the names above it away, a listing descriptor
+ * opened before it answers EIO, and a rollback forward to the deferred layer that held the old live
+ * names brings every name back with its bytes. A removal takes a deferred subtree. The second boot
+ * reads what is left. */
+
+static int rb_wait_sealed(void) {
+    return run_helper("status", "wait", NULL);
+}
+
+static int the_names_of_three_layers_and_a_live_one_are_made(void) {
+    LP_CHECK(mkdir("/rb", 0755) == 0 && mkdir("/rb/dir", 0755) == 0);
+    LP_CHECK(make_file("/rb/a", "a0\n") == 0 && make_file("/rb/dir/x", "x0\n") == 0);
+    LP_CHECK(run_helper("freeze", "L0", NULL) == 0);
+    /* The second layer writes the file of the first (the copy up) and adds names. */
+    LP_CHECK(make_file("/rb/a", "a1\n") == 0 && make_file("/rb/b", "b1\n") == 0);
+    LP_CHECK(run_helper("freeze", "L1", NULL) == 0);
+    LP_CHECK(make_file("/rb/c", "c2\n") == 0 && make_file("/rb/dir/y", "y2\n") == 0);
+    LP_CHECK(run_helper("freeze", "L2", NULL) == 0);
+    LP_CHECK(make_file("/rb/d", "d3\n") == 0);
+    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/d", "d3\n"));
+    LP_CHECK(run_helper("list", "3", "3", "0") == 0);
+    return 0;
+}
+
+static int a_rollback_to_the_lowest_layer_takes_the_names_above_it_away(void) {
+    struct stat st;
+    DIR *old = opendir("/rb");
+    LP_CHECK(old != NULL);
+    LP_CHECK(run_helper("rollback", "0", NULL) == 0);
+    LP_CHECK(has_bytes("/rb/a", "a0\n") && has_bytes("/rb/dir/x", "x0\n"));
+    LP_CHECK(FAILS(stat("/rb/b", &st), ENOENT) && FAILS(stat("/rb/c", &st), ENOENT));
+    LP_CHECK(FAILS(stat("/rb/d", &st), ENOENT) && FAILS(stat("/rb/dir/y", &st), ENOENT));
+    /* The listing descriptor of the old stack answers EIO. */
+    errno = 0;
+    LP_CHECK(readdir(old) == NULL && errno == EIO);
+    closedir(old);
+    /* The stack: one frozen layer, the old ones deferred (the live layer held a name), a new live. */
+    LP_CHECK(run_helper("list", "1", "4", "3") == 0);
+    return 0;
+}
+
+static int a_rollback_forward_brings_every_name_back_with_its_bytes(void) {
+    struct stat st;
+    LP_CHECK(rb_wait_sealed() == 0);
+    LP_CHECK(run_helper("rollback", "3", NULL) == 0);
+    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n") && has_bytes("/rb/c", "c2\n"));
+    LP_CHECK(has_bytes("/rb/d", "d3\n") && has_bytes("/rb/dir/x", "x0\n") && has_bytes("/rb/dir/y", "y2\n"));
+    LP_CHECK(stat("/rb/dir", &st) == 0 && S_ISDIR(st.st_mode));
+    /* The live layer 04 was empty: it is gone, and the new live layer is the next number. */
+    LP_CHECK(run_helper("list", "4", "5", "0") == 0);
+    /* A write goes to the new live layer; the rollback of a layer that is live is refused. */
+    LP_CHECK(make_file("/rb/e", "e5\n") == 0);
+    LP_CHECK(run_helper("rollback", "5", NULL) != 0);
+    return 0;
+}
+
+static int a_removal_takes_a_deferred_subtree_and_leaves_the_rest(void) {
+    struct stat st;
+    /* Back to the second layer: the live layer holds /rb/e and stays as a deferred one. */
+    LP_CHECK(run_helper("rollback", "1", NULL) == 0);
+    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n"));
+    LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/e", &st), ENOENT));
+    LP_CHECK(rb_wait_sealed() == 0);
+    /* A layer of the main stack is refused; the deferred layer 02 takes 03 and 05 with it. */
+    LP_CHECK(run_helper("remove", "0", NULL) != 0);
+    LP_CHECK(run_helper("remove", "2", NULL) == 0);
+    LP_CHECK(run_helper("status", "wait", NULL) == 0);
+    LP_CHECK(run_helper("list", "2", "6", "0") == 0);
+    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n"));
+    LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
+    LP_CHECK(make_file("/rb/f", "f6\n") == 0);
+    return 0;
+}
+
+static int rollback_first(void) {
+    if (lp_session() != 0) {
+        printf("layer-posix: the program started with a session\n");
+        failures++;
+    }
+    run_check("the names of three layers and a live one are made", the_names_of_three_layers_and_a_live_one_are_made);
+    run_check("a rollback to the lowest layer takes the names above it away", a_rollback_to_the_lowest_layer_takes_the_names_above_it_away);
+    run_check("a rollback forward brings every name back with its bytes", a_rollback_forward_brings_every_name_back_with_its_bytes);
+    run_check("a removal takes a deferred subtree and leaves the rest", a_removal_takes_a_deferred_subtree_and_leaves_the_rest);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: rollback checks passed\n");
+    return 0;
+}
+
+/* The second boot: the stack the first one left, built from the volume. */
+static int the_stack_after_a_rollback_and_a_removal_is_the_same_after_a_restart(void) {
+    struct stat st;
+    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n") && has_bytes("/rb/f", "f6\n"));
+    LP_CHECK(has_bytes("/rb/dir/x", "x0\n"));
+    LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
+    LP_CHECK(FAILS(stat("/rb/e", &st), ENOENT) && FAILS(stat("/rb/dir/y", &st), ENOENT));
+    LP_CHECK(run_helper("list", "2", "6", "0") == 0);
+    return 0;
+}
+
+static int rollbackreread_first(void) {
+    run_check("the stack after a rollback and a removal is the same after a restart", the_stack_after_a_rollback_and_a_removal_is_the_same_after_a_restart);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: rollback reread checks passed\n");
+    return 0;
+}
+
 /* ---- the seal and the check (the roles "tamper", "tampercheck", "tamperreread", "cutseal" and
  * "cutsealverify", `cargo xtask layer-tamper` and `cargo xtask layer-cut seal`) ----
  *
@@ -2931,6 +3047,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "copyreread") == 0) return copyreread_first();
     if (argc > 1 && strcmp(argv[1], "freeze") == 0) return freeze_first();
     if (argc > 1 && strcmp(argv[1], "freezereread") == 0) return freezereread_first();
+    if (argc > 1 && strcmp(argv[1], "rollback") == 0) return rollback_first();
+    if (argc > 1 && strcmp(argv[1], "rollbackreread") == 0) return rollbackreread_first();
     if (argc > 1 && strcmp(argv[1], "copyrace") == 0) return race_first();
     if (argc > 1 && strcmp(argv[1], "copyfull") == 0) return full_first();
     if (argc > 1 && strcmp(argv[1], "copyfullreread") == 0) return fullreread_first();

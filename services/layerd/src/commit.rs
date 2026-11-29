@@ -254,8 +254,9 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
             Kind::Raise { layer } => c.raised(layer, time),
             Kind::Rollback { target } => {
                 let live = c.live().number;
+                // The deliberate break `break-layerd-rollback-drop-live` drops it always.
                 let freeze_live = match live_has_names(bulk, live) {
-                    Ok(has) => has,
+                    Ok(has) => has && !cfg!(feature = "break-layerd-rollback-drop-live"),
                     Err(e) => {
                         if let Some(dir) = new_dir {
                             let _ = bulk.rmdir(&dir);
