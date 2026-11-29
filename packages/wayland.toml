@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+#
+# libwayland: the client and server libraries of the Wayland protocol, for
+# the compositor weston and its clients (plan G8v). tools/build-wayland.py
+# builds the scanner for the host and, for the target, two static libraries
+# (target/wayland/lib/libwayland-server.a and libwayland-client.a, one program
+# links one of them) with the headers of the core protocol, against the
+# sysroot of relibc; the file list is the one of src/meson.build of the
+# archive. wayland-protocols 1.50 (the XML files of the extensions, MIT) comes
+# from a second pinned archive that the script fetches with its SHA-256
+# checked, and its COPYING is in the notices of the package. The package
+# installs no file of its own: the package weston links it and names it in
+# build_depends, and libwayland links libffi.
+# Format: docs/packages.md.
+
+name = "wayland"
+version = "1.26.0"
+kind = "optional"
+image = "games"
+release = "1"
+summary = "libwayland client and server libraries, linked into weston and clients"
+url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz"
+sha256 = "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"
+license = "MIT"
+license_file = "COPYING"
+build_depends = ["libffi"]
+notices = ["COPYING-wayland-protocols = target:wayland/COPYING.protocols"]
+build = "tools/build-wayland.py"
+files = []

@@ -3836,6 +3836,7 @@ mod tests {
         for p in packages.iter().filter(|p| p.files.is_empty()) {
             assert!(
                 crate::packages::SERVICE_LIBRARIES.contains(&p.name.as_str())
+                    || crate::packages::BUILD_ONLY.contains(&p.name.as_str())
                     || crate::packages::SYSTEM_PROGRAMS.contains(&p.name.as_str())
                     || packages.iter().any(|q| q.build_depends.contains(&p.name)),
                 "{} installs nothing and no package links it in",

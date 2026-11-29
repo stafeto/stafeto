@@ -45,6 +45,7 @@ const ADDONS: &str = "add-on packages";
 const GAMES: &str = "game packages";
 const LVGL_HOST: &str = "lvgl host reference";
 const DEQP: &str = "dEQP, Mesa and libc++";
+const WESTON: &str = "Wayland stack";
 const NET_PACKAGES: &str = "network packages";
 const KERNELS: &str = "kernel images";
 const IMAGES: &str = "boot images";
@@ -531,6 +532,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // carries target/deqp to the group of the job deqp-smoke, which then only
     // links the programs.
     steps.push(step("build", DEQP, &[RELIBC], super::deqp));
+    // The Wayland stack of plan G8v (libffi, libwayland, libxkbcommon, pixman
+    // for POSIX programs, weston): built and linked on the runner, so the digest
+    // of the keymap and the generator of xkeyboard-config (Python 3.11 or newer)
+    // are checked there. The packages are in no image before series 0.8.
+    steps.push(step("build", WESTON, &[RELIBC], super::weston));
     steps.push(step(
         "build",
         NET_PACKAGES,
