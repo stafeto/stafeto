@@ -273,7 +273,8 @@ impl Scan {
         if !self.marker_checked {
             let mut marker = [0u8; 512];
             let m = n + 1 + OPAQUE_NAME.len();
-            if m <= marker.len() {
+            // A directory so deep that its marker would pass the volume's limit on paths has none.
+            if m <= marker.len() && m <= proto_data::MAX_PATH {
                 marker[..n].copy_from_slice(path);
                 marker[n] = b'/';
                 marker[n + 1..m].copy_from_slice(OPAQUE_NAME);

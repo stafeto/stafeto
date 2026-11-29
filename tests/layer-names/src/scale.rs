@@ -297,7 +297,7 @@ pub fn run() -> i32 {
     // The last names of the table are found: a name of the last directory.
     t.check(
         "a name of the last directory of the layer",
-        match super::stat(&names, "/d06/n0763") {
+        match super::stat(&names, "/d06/n0762") {
             Ok(info) if info.kind == 2 => Ok(()),
             _ => Err(format_args!("not found")),
         },

@@ -33,7 +33,7 @@ const PASSED: &str = "scale checks passed";
 const IMAGE: &str = "boot-layer-steps.img";
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
-const DISK_BYTES: u64 = 384 << 20;
+const DISK_BYTES: u64 = 768 << 20;
 /// The longest a boot may take under `-icount`: the volume, the build of the index in about 150
 /// steps, the listing and the checks.
 const LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
