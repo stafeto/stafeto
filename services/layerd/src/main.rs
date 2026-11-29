@@ -2130,18 +2130,19 @@ impl Service<0> for Layerd {
             return;
         }
         let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
-        // The first check waits a while after READY: the programs that start with the machine have
-        // the data file service to themselves first.
         if self.ready_ns == 0 {
             self.ready_ns = now;
         }
-        let first = self.last_check_ns == 0;
-        let due = self.last_check_ns != 0 && now.saturating_sub(self.last_check_ns) >= DAY_NS;
-        // A check the service queues itself waits for a quiet moment (no request for `QUIET_NS`),
-        // and goes at once when it is an hour late.
-        let quiet = now.saturating_sub(self.last_request_ns) >= QUIET_NS
-            || now.saturating_sub(self.last_check_ns.max(self.ready_ns)) >= DAY_NS + LATE_NS;
-        if (first || due) && quiet && self.core.check_begin(&l::Selector::All, None).is_ok() {
+        // The check is due at READY the first time and a day after the last one then; it waits for
+        // a quiet moment (no request for `QUIET_NS`) and goes at once when it is `LATE_NS` past due.
+        let base = if self.last_check_ns == 0 {
+            self.ready_ns
+        } else {
+            self.last_check_ns.saturating_add(DAY_NS)
+        };
+        if layerd::hashing::check_may_go(now, base, self.last_request_ns, QUIET_NS, LATE_NS)
+            && self.core.check_begin(&l::Selector::All, None).is_ok()
+        {
             self.last_check_ns = now;
         }
         self.hash_pump();

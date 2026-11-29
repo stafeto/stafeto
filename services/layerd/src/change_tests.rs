@@ -4905,6 +4905,71 @@ mod hashing_tests {
     }
 
     #[test]
+    fn a_check_the_service_queues_waits_for_quiet_and_goes_an_hour_after_it_was_due() {
+        use crate::hashing::check_may_go;
+        let (day, hour, quiet) = (86_400u64, 3_600u64, 2u64);
+        // The first check: due at READY (base 100). Not before; busy: waits; quiet: goes; busy for an
+        // hour past due: goes.
+        assert!(!check_may_go(99, 100, 0, quiet, hour));
+        assert!(!check_may_go(110, 100, 109, quiet, hour));
+        assert!(check_may_go(110, 100, 100, quiet, hour));
+        assert!(!check_may_go(
+            100 + hour - 1,
+            100,
+            100 + hour - 2,
+            quiet,
+            hour
+        ));
+        assert!(check_may_go(100 + hour, 100, 100 + hour - 1, quiet, hour));
+        // The next one: due a day after the last (base = last + day), late an hour after that, not 25 h
+        // after READY.
+        let base = 500 + day;
+        assert!(!check_may_go(base - 1, base, 0, quiet, hour));
+        assert!(!check_may_go(base + 10, base, base + 9, quiet, hour));
+        assert!(check_may_go(
+            base + hour,
+            base,
+            base + hour - 1,
+            quiet,
+            hour
+        ));
+    }
+
+    #[test]
+    fn a_flag_that_could_not_be_written_is_the_code_the_check_answers_with() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        core.volume
+            .nodes
+            .get_mut(b"/.layers/00/fz/a".as_slice())
+            .unwrap()
+            .data[0] ^= 1;
+        core.check_begin(&proto_layer::Selector::Number(0), Some(7))
+            .unwrap();
+        // The check ends and the write of the flag fails.
+        for _ in 0..20 {
+            if let Some(o) = core.check_wanted() {
+                core.job_started(o.place);
+                let e = run_job(&mut core, &o);
+                core.job_ended(&e);
+            }
+            if let Some(order) = core.write_wanted() {
+                let ended = commit::Ended {
+                    composition: order.composition,
+                    code: proto_layer::NO_SPACE,
+                    committed: false,
+                    sync_failed: false,
+                    read_only_failed: false,
+                };
+                assert!(core.write_done(&ended).is_err());
+            }
+        }
+        let done = core.check_take(7).unwrap();
+        assert_eq!(done.failed, Some(proto_layer::NO_SPACE));
+    }
+
+    #[test]
     fn a_check_is_busy_when_the_eight_places_of_the_jobs_are_taken() {
         let mut world = World::new();
         let mut core = world.core(volume());

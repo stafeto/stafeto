@@ -128,6 +128,8 @@ pub struct Hashing {
     /// The layer whose manifest did not match, to raise the root over.
     pub raise: Option<u8>,
     events: [Option<Event>; EVENTS],
+    /// The code of a write of the flag `damaged` that failed, told to the check that asked for it.
+    flag_error: Option<u32>,
 }
 
 impl Hashing {
@@ -143,6 +145,7 @@ impl Hashing {
             degraded: false,
             raise: None,
             events: [None; EVENTS],
+            flag_error: None,
         }
     }
 
@@ -174,6 +177,14 @@ impl Hashing {
     pub fn seal_failed(&self, layer: u8) -> bool {
         self.no_retry >> layer & 1 != 0
     }
+}
+
+/// Whether a check of all the layers that the service queues itself may go now. `base` is when it
+/// was due (the READY for the first, the last check and a day for the next ones, all in
+/// nanoseconds); it waits for a quiet moment (no request for `quiet`) and goes at once when it is
+/// `late` past due.
+pub fn check_may_go(now: u64, base: u64, last_request: u64, quiet: u64, late: u64) -> bool {
+    now >= base && (now.saturating_sub(last_request) >= quiet || now.saturating_sub(base) >= late)
 }
 
 impl Default for Hashing {
@@ -391,6 +402,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
             }
             if let Write::Damaged { layer, .. } = kind {
+                self.hash.flag_error = Some(ended.code);
                 for f in self.hash.flags.iter_mut() {
                     if f.is_some_and(|x| x.0 == layer) {
                         *f = None;
@@ -611,7 +623,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             checked: run.checked,
             files: run.files,
             bad: run.bad,
-            failed: run.failed,
+            // A flag that could not be written is told with the code of the write.
+            failed: run.failed.or(self.hash.flag_error.take()),
         })
     }
 
