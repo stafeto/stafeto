@@ -330,6 +330,12 @@ impl Volume for FakeVolume {
         Ok(())
     }
 
+    fn read_write(&mut self, path: &[u8]) -> R<()> {
+        self.check("read_write")?;
+        self.read_only.retain(|p| p != path);
+        Ok(())
+    }
+
     fn writers(&mut self, path: &[u8]) -> R<u32> {
         self.check("writers")?;
         if let Some(n) = self.writers_forced {
@@ -1157,6 +1163,11 @@ impl Bulk for FakeBulk<'_> {
     fn read_only(&mut self, path: &[u8]) -> R<()> {
         self.call("read_only")?;
         Volume::read_only(&mut *self.volume, path)
+    }
+
+    fn read_write(&mut self, path: &[u8]) -> R<()> {
+        self.call("read_write")?;
+        Volume::read_write(&mut *self.volume, path)
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {

@@ -76,6 +76,7 @@ pub fn method_name(method: u16) -> &'static str {
         Some(Method::Mkdir | Method::MkdirNumbered) => "MKDIR",
         Some(Method::Writers) => "WRITERS",
         Some(Method::ReadOnly) => "READ_ONLY",
+        Some(Method::ReadWrite) => "READ_WRITE",
         Some(_) => "other call",
         None if method == 0 => "no call (the CPU)",
         None => "unknown",
@@ -301,6 +302,11 @@ impl Volume for Data {
 
     fn read_only(&mut self, path: &[u8]) -> R<()> {
         self.call(|w| p::path_call(Method::ReadOnly, path, w))
+            .map(drop)
+    }
+
+    fn read_write(&mut self, path: &[u8]) -> R<()> {
+        self.call(|w| p::path_call(Method::ReadWrite, path, w))
             .map(drop)
     }
 

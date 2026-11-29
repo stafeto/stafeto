@@ -1416,6 +1416,18 @@ impl Server {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 self.keep_read_only(&path[..n])
             }
+            Method::ReadWrite => {
+                // The deliberate break `break-datafs-read-write-ignored` answers 0 and keeps the
+                // path.
+                if !p::is_service(owner) {
+                    return Err(p::code(p::PERMISSION));
+                }
+                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                if !cfg!(feature = "break-datafs-read-write-ignored") {
+                    self.forget_read_only(&path[..n]);
+                }
+                Ok(())
+            }
             Method::Unlink | Method::Rmdir => {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 visible(&path[..n], native)?;
@@ -1699,6 +1711,22 @@ impl Server {
         self.read_only[self.read_only_len].set(path);
         self.read_only_len += 1;
         Ok(())
+    }
+
+    /// READ_WRITE: `path` leaves the table; the paths after it move up.
+    fn forget_read_only(&mut self, path: &[u8]) {
+        let Some(at) = self.read_only[..self.read_only_len]
+            .iter()
+            .position(|k| k.get() == path)
+        else {
+            return;
+        };
+        for i in at..self.read_only_len - 1 {
+            let next = self.read_only[i + 1];
+            self.read_only[i] = next;
+        }
+        self.read_only_len -= 1;
+        self.read_only[self.read_only_len] = PathBuf::EMPTY;
     }
 
     fn check_not_read_only(&self, path: &[u8]) -> Res<()> {

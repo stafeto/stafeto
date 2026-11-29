@@ -116,6 +116,9 @@ impl Volume for Direct<'_, '_> {
     fn read_only(&mut self, _: &[u8]) -> R<()> {
         unused()
     }
+    fn read_write(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
     fn read_dir(&mut self, _: u32, _: Visit<'_>) -> R<bool> {
         unused()
     }
@@ -272,6 +275,9 @@ impl Bulk for Frozen<'_, '_, '_> {
         unused()
     }
     fn read_only(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
+    fn read_write(&mut self, _: &[u8]) -> R<()> {
         unused()
     }
     fn rename(&mut self, _: &[u8], _: &[u8]) -> R<()> {
