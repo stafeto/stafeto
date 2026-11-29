@@ -2,9 +2,12 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The worker thread of the layer service (the layered file system, step C4 part A): the bytes of
-//! the copies up. No step of the loop may hold a copy, so a lower file is copied here, at the level 30
-//! with no budget, on the CPUs of the service (`GENERAL_CPUS`), as the worker thread of the data file
-//! service is. The thread has sessions of its own: with the data file service (the label `SERVICE`)
+//! the copies up. No step of the loop may hold a copy, so a lower file is copied here, at the level 29
+//! (one below the worker thread of the data file service, which shares a CPU with it in the images with
+//! one: at 30 the hashing made the loop's calls wait, and `cargo xtask layer-steps` gates the waits),
+//! with the budget `work` where init gave one, on the CPUs of the service (`GENERAL_CPUS`), as the
+//! worker thread of the data file service is. The thread has sessions of its own: with the data file
+//! service (the label `SERVICE`)
 //! and with the RAM file service (the boot profile), and one window of `WINDOW_BYTES`, given to the
 //! data file service with WINDOW and to the RAM file service with each read: the first cell of it
 //! is the place a piece of the lower file is read into and the part the data file service writes
@@ -44,9 +47,9 @@ use rt::fs::Files;
 use rt::handle::{Channel, Memory, Process};
 use rt::{Handle, sys};
 
-/// The level of the thread: with the worker thread of the data file service, below every service
+/// The level of the thread: one below the worker thread of the data file service, below every service
 /// it calls and below the ceiling of the programs.
-pub const LEVEL: u8 = 30;
+pub const LEVEL: u8 = 29;
 /// The thread's message buffer: the page after the registrar's.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 /// Where the window is mapped.
