@@ -25,6 +25,7 @@ pub mod index;
 pub mod jobs;
 pub mod listing;
 pub mod lookup;
+pub mod manifest;
 pub mod names;
 pub mod reaper;
 pub mod scan;

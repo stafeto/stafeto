@@ -93,6 +93,9 @@ break-layerd-freeze-writers = []
 # `break-layerd-verity-descriptor`: the descriptor of the fs-verity digest has a `log_blocksize` of 0, so
 # no sum is the sum of `fsverity digest` (`cargo test -p layerd`).
 break-layerd-verity-descriptor = []
+# `break-layerd-manifest-order`: the paths of a MANIFEST compare as whole byte strings, so the names of
+# a directory are not in the canonical order (`cargo test -p layerd`).
+break-layerd-manifest-order = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 
