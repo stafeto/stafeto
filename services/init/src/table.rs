@@ -124,6 +124,11 @@ pub const DATA_SERVICE: &str = "datafs";
 /// the data volume. It is a native client of the data file service and of the RAM file service (the
 /// boot profile), asks the process service who a client is, and registers its root with it.
 pub const LAYER_SERVICE: &str = "layerd";
+/// The bytes that only an init built with the feature `layered-root` carries: `cargo xtask aws image`
+/// and the release check look for them in the file `init` of the image of the shell on EC2.
+#[cfg(feature = "layered-root")]
+#[used]
+pub static LAYERED_ROOT_MARK: [u8; 20] = *b"stafeto-layered-root";
 /// The native clients of the data file service: init gives their sessions with it the label
 /// `proto_data::SERVICE`, which the service reads as the identity of user 0, group 0 with no
 /// supplementary groups and no file size limit. Every record of any table that connects to

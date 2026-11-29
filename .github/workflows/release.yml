@@ -114,6 +114,15 @@ jobs:
           PREVIOUS: ${{ steps.previous.outputs.flag }}
         run: cargo xtask release-build $PREVIOUS
 
+      # The image of EC2 is built layered unless STAFETO_LAYERED_ROOT=0 asks for the plain one
+      # (xtask accepts 0 and 1 and refuses anything else); the check opens the image and fails
+      # unless it holds layerd and an init with the feature layered-root. The release asks for
+      # the layered root in so many words.
+      - name: The image of EC2 is layered
+        env:
+          STAFETO_LAYERED_ROOT: "1"
+        run: cargo xtask aws-layered-check
+
       - name: Keep what the signing job needs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

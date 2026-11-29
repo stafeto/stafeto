@@ -1168,7 +1168,59 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
 /// at once (ABSENT of the process service). An image that has the layer service checks that every
 /// POSIX program has the mark of the layer client (`layer_client::check`).
 pub(crate) fn layered_root() -> bool {
-    std::env::var("STAFETO_LAYERED_ROOT").as_deref() != Ok("0")
+    match parse_layered_root(std::env::var("STAFETO_LAYERED_ROOT").ok().as_deref()) {
+        Ok(layered) => layered,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The value of STAFETO_LAYERED_ROOT: unset and "1" are the layered images, "0" the plain ones
+/// and nothing else is a value.
+fn parse_layered_root(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        Some(other) => Err(format!(
+            "STAFETO_LAYERED_ROOT={other:?}: the values are \"1\" (the layered root, the default) and \"0\" (the plain image)"
+        )),
+    }
+}
+
+/// Whether STAFETO_LAYERED_ROOT asks for the plain images in so many words (the value "0").
+fn plain_requested() -> bool {
+    !layered_root()
+}
+
+/// Fails unless the boot image at `path` is layered as `layered` says: with the program `layerd`
+/// and an `init` built with the feature `layered-root` (it carries `table::LAYERED_ROOT_MARK`), or
+/// with neither. A shipped image is layered unless the plain image was asked for with
+/// STAFETO_LAYERED_ROOT=0.
+fn image_layering(path: &Path, layered: bool) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    layering_of(&bytes, &path.display().to_string(), layered)
+}
+
+/// `image_layering` on the bytes of the image `name`.
+fn layering_of(bytes: &[u8], name: &str, layered: bool) -> Result<(), String> {
+    let image = bootimg::BootImage::parse(bytes).map_err(|e| format!("{name}: {e}"))?;
+    let has_layerd = image.files().any(|f| f.name == "layerd");
+    let init = image
+        .files()
+        .find(|f| f.name == "init")
+        .ok_or_else(|| format!("{name}: no program init"))?;
+    let mark = b"stafeto-layered-root";
+    let init_layered = init.data.windows(mark.len()).any(|w| w == mark);
+    if has_layerd == layered && init_layered == layered {
+        return Ok(());
+    }
+    let word = |b: bool| if b { "has" } else { "lacks" };
+    Err(format!(
+        "{name}: the image is {} but has to be {}: it {} the program layerd and its init {} the feature layered-root (STAFETO_LAYERED_ROOT=0 asks for the plain image, \"1\" or no value for the layered one)",
+        if layered { "plain" } else { "layered" },
+        if layered { "layered" } else { "plain" },
+        word(has_layerd),
+        word(init_layered),
+    ))
 }
 
 /// Whether the image of the shell on EC2 and its QEMU twin carry the measurement of the layered root
@@ -1252,7 +1304,23 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
 pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
     let path = build_boot_image("boot-aws.img", aws_programs(), BOOT_PROFILE)?;
     image_has_ena_notice(&path)?;
+    image_layering(&path, !plain_requested())?;
     Ok(path)
+}
+
+/// `cargo xtask aws-layered-check`: the check of `aws_boot_image`, which the release runs.
+fn aws_layered_check() -> Result<(), String> {
+    let path = aws_boot_image()?;
+    println!(
+        "aws-layered-check: {} is {}",
+        path.display(),
+        if plain_requested() {
+            "plain, as asked"
+        } else {
+            "layered"
+        }
+    );
+    Ok(())
 }
 
 /// Fails unless the boot image at `path` carries the notice of the ENA driver
@@ -2352,6 +2420,8 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
+            layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
             packages (carried from INDEX), both images, the kernel and the stage of tools/dist.py
             With --packages-only (--tag TAG | --trial) it carries and builds the packages of a
@@ -2718,6 +2788,10 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
+    if let Err(error) = parse_layered_root(std::env::var("STAFETO_LAYERED_ROOT").ok().as_deref()) {
+        eprintln!("xtask: {error}");
+        std::process::exit(1);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("build") => build(Variant::Normal).map(|_| ()),
@@ -2978,6 +3052,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("aws-layered-check") => aws_layered_check(),
         Some("release-build") => release::build_command(&args[1..]),
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
@@ -15494,6 +15569,48 @@ fn ci_lints() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn layered_root_takes_only_0_and_1() {
+        assert_eq!(super::parse_layered_root(None), Ok(true));
+        assert_eq!(super::parse_layered_root(Some("1")), Ok(true));
+        assert_eq!(super::parse_layered_root(Some("0")), Ok(false));
+        for bad in ["", "2", "true", "no", "00", " 1", "01"] {
+            let e = super::parse_layered_root(Some(bad)).unwrap_err();
+            assert!(
+                e.contains("STAFETO_LAYERED_ROOT") && e.contains("\"0\""),
+                "{bad}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_layering_wants_layerd_and_an_init_with_the_mark() {
+        let mark: &[u8] = b"..stafeto-layered-root..";
+        let make = |init: &[u8], layerd: bool| {
+            let mut files: Vec<(&str, &[u8])> = vec![("init", init)];
+            if layerd {
+                files.push(("layerd", b"x"));
+            }
+            bootimg::write::image(&files).unwrap()
+        };
+        let layered = make(mark, true);
+        let plain = make(b"init without the mark", false);
+        assert!(super::layering_of(&layered, "i", true).is_ok());
+        assert!(super::layering_of(&plain, "i", false).is_ok());
+        for (image, layered_wanted) in [(&plain, true), (&layered, false)] {
+            assert!(
+                super::layering_of(image, "i", layered_wanted)
+                    .unwrap_err()
+                    .contains("STAFETO_LAYERED_ROOT=0")
+            );
+        }
+        // Half of the pair is no layered image: init with the mark and no layerd, and the reverse.
+        for half in [make(mark, false), make(b"no mark", true)] {
+            assert!(super::layering_of(&half, "i", true).is_err());
+            assert!(super::layering_of(&half, "i", false).is_err());
+        }
+    }
+
     #[test]
     fn the_layered_image_of_ec2_has_the_layer_service_its_table_and_the_measurement() {
         let plain = super::aws_program_list(false, false);
