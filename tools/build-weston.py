@@ -171,9 +171,9 @@ WEAK = {"weston_backend_init_stafeto"}
 # missing-symbols.txt).
 USES = {
     "memfd_create": "shared/os-compatibility.c:197 and :319 (anonymous files and the sealed keymap)",
-    "eventfd": "the module thread of the stafeto backend (plan G8v, decision 8); libwayland src/wayland-server.c",
-    "timerfd_create": "libweston/compositor.c:10576 (repaint clock); libwayland src/event-loop.c",
-    "timerfd_settime": "libweston/compositor.c:10576 (repaint clock); libwayland src/event-loop.c",
+    "eventfd": "libwayland src/wayland-server.c:1306; the module thread of the stafeto backend (plan G8v, decision 8)",
+    "timerfd_create": "libweston/compositor.c:10576 (repaint clock); libwayland src/event-loop.c:319",
+    "timerfd_settime": "libweston/compositor.c:4290 (repaint clock); libwayland src/event-loop.c:267, :279",
     "signalfd": "frontend/main.c:5356-5362 through wl_event_loop_add_signal; libwayland src/event-loop.c",
     "flock": "libwayland src/wayland-server.c:1871 (the lock of the socket)",
     "mremap": "libwayland src/wayland-shm.c:110 (growth of a pool)",

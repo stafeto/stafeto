@@ -77,7 +77,7 @@ The names are not added to libc. Where the link needs one, the port gives a loca
 | Name | Where it is used | State in this build |
 |---|---|---|
 | `eventfd` | `src/wayland-server.c:1306` (display termination); the module thread of the stafeto backend | shim `ports/wayland/shim/eventfd.c`, ENOSYS |
-| `timerfd_create`, `timerfd_settime` | `src/event-loop.c:267`, `:319` (the timers of the loop, so the repaint clock of weston) | shims, ENOSYS |
+| `timerfd_create`, `timerfd_settime` | `src/event-loop.c:267`, `:279`, `:319` (the timers of the loop); `libweston/compositor.c:4290`, `:10576` (the repaint clock of weston) | shims, ENOSYS |
 | `signalfd` | `src/event-loop.c:733` (`wl_event_loop_add_signal`); `frontend/main.c` for SIGTERM, SIGUSR2 and SIGCHLD | shim, ENOSYS |
 | `memfd_create` and the seals (`F_ADD_SEALS`, `F_GET_SEALS`, `F_SEAL_*`, `MFD_*`) | `src/wayland-shm.c:379` (under `HAVE_MEMFD_CREATE`); `shared/os-compatibility.c:197`, `:319` | no call is built: `config.h` sets `HAVE_MEMFD_CREATE` only when libc.a defines the function, and the header of the seals must come with it |
 | `flock` | `src/wayland-server.c:1871` (the lock of the socket) | defined, answers ENOSYS: a server cannot start |

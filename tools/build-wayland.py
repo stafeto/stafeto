@@ -96,8 +96,8 @@ HAVE_FUNCS = ["accept4", "mkostemp", "posix_fallocate", "prctl", "memfd_create",
 # the places of the Wayland stack that call it.
 SHIMMED = {
     "eventfd": ("eventfd.c", "libwayland src/wayland-server.c:1306 (display terminate)"),
-    "timerfd_create": ("timerfd_create.c", "libwayland src/event-loop.c:267 (timers)"),
-    "timerfd_settime": ("timerfd_settime.c", "libwayland src/event-loop.c:319 (timers)"),
+    "timerfd_create": ("timerfd_create.c", "libwayland src/event-loop.c:319 (timers)"),
+    "timerfd_settime": ("timerfd_settime.c", "libwayland src/event-loop.c:267 and :279 (timers)"),
     "signalfd": ("signalfd.c", "libwayland src/event-loop.c:733 (signals)"),
 }
 
