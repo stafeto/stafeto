@@ -79,6 +79,7 @@ pub struct Ended {
 pub fn code_of(status: Status) -> u32 {
     match status {
         Status::Unknown(c) if c == d::NO_SPACE => l::NO_SPACE,
+        Status::Unknown(c) if c == l::BAD_RANGE => l::BAD_RANGE,
         _ => l::IO,
     }
 }

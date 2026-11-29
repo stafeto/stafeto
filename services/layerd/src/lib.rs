@@ -40,6 +40,7 @@ pub mod reaper;
 pub mod remove;
 pub mod scan;
 pub mod seal;
+pub mod squash;
 pub mod starting;
 pub mod turns;
 pub mod verity;
