@@ -1184,7 +1184,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// access asked, and for a write the cut and the append.
     pub(crate) fn wire_flags(flags: u32) -> u32 {
         let writes = n::open_writes(flags);
-        let mut wire = 0;
+        // The open is for the program that gets the pass: it takes from the places of programs.
+        let mut wire = d::FOR_PROGRAM;
         if flags & 3 != proto_fs::WRITE_ONLY {
             wire |= d::READ;
         }

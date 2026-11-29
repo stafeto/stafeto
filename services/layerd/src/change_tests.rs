@@ -546,7 +546,7 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
     assert!(pass.is_some());
     let last = core.volume.opens.last().unwrap().clone();
-    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND);
+    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND | d::FOR_PROGRAM);
     assert_eq!(
         open(&mut core, 1001, f::WRITE_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
@@ -557,7 +557,10 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
             .1
             .is_some()
     );
-    assert_eq!(core.volume.opens.last().unwrap().1, d::WRITE | d::TRUNCATE);
+    assert_eq!(
+        core.volume.opens.last().unwrap().1,
+        d::WRITE | d::TRUNCATE | d::FOR_PROGRAM
+    );
     // O_TRUNC with read access writes: it needs the right to write.
     assert_eq!(
         open(&mut core, 1001, f::READ_ONLY | f::TRUNCATE, "/etc/passwd").err(),
@@ -4349,6 +4352,7 @@ fn a_freeze_that_fails_before_the_rename_leaves_the_old_composition_and_no_direc
             code: proto_layer::IO,
             committed: false,
             sync_failed: false,
+            read_only_failed: false,
         }),
         Err(proto_layer::IO)
     );

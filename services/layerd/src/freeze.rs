@@ -38,6 +38,8 @@ pub struct Ended {
     /// The sync after the rename failed: the composition is the new one, and its rename may not
     /// be durable yet.
     pub sync_failed: bool,
+    /// READ_ONLY for the layer just frozen was refused: descriptions may change its files.
+    pub read_only_failed: bool,
 }
 
 /// What a CANCEL gets when it comes: the worker has not taken the order (`withdrawn`: nothing is
@@ -88,6 +90,7 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         code,
         committed: false,
         sync_failed: false,
+        read_only_failed: false,
     };
     // The first call: a description open for writing in the live layer is BUSY. The loop refuses
     // the opens for writing from the order on (`Core::freeze_refuses`), so no writer comes after
@@ -153,7 +156,9 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     // The rename is made: whatever fails now cannot undo it. The sync of the new file makes the
     // rename durable before the reply; its failure is told in `sync_failed` (the loop prints it).
     // The layer that was live is frozen: a description of one of its files changes nothing now.
-    let _ = bulk.read_only(&layer_root(order.composition.live().number));
+    let read_only_failed = bulk
+        .read_only(&layer_root(order.composition.live().number))
+        .is_err();
     let sync_failed = bulk
         .open(COMPOSITION, d::WRITE, 0)
         .and_then(|h| {
@@ -167,5 +172,6 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         code: 0,
         committed: true,
         sync_failed,
+        read_only_failed,
     }
 }

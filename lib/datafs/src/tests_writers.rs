@@ -168,3 +168,26 @@ fn programs_leave_the_last_files_to_a_native_client() {
         rig.open(ROOT, name.as_bytes(), p::READ, 0).unwrap();
     }
 }
+
+#[test]
+fn an_open_a_native_client_makes_for_a_program_takes_from_the_places_of_programs() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/m", 0o777).unwrap();
+    for i in 0..crate::FILES {
+        rig.put(ROOT, format!("/m/f{i}").as_bytes(), 0o666, b"x");
+    }
+    let keep = crate::server::NATIVE_FILES;
+    for i in 0..crate::FILES - keep {
+        let who = if i < 32 { OWNER } else { GROUP };
+        rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
+            .unwrap();
+    }
+    let next = format!("/m/f{}", crate::FILES - keep);
+    // The layered file service opening for a program is refused as the program is.
+    assert_eq!(
+        rig.open(ROOT, next.as_bytes(), p::READ | p::FOR_PROGRAM, 0),
+        Err(p::code(p::TABLE_FULL))
+    );
+    // Its own open (a copy up, a freeze) still goes through.
+    assert!(rig.open(ROOT, next.as_bytes(), p::READ, 0).is_ok());
+}

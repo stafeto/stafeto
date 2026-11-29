@@ -2223,7 +2223,9 @@ impl Server {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
         // The last places are kept for the native clients: the layered file service must always be
-        // able to open a file, whatever the programs hold.
+        // able to open a file, whatever the programs hold. An open a native client makes for a
+        // program (`FOR_PROGRAM`) takes from the places of the programs.
+        let native = native && flags & p::FOR_PROGRAM == 0;
         if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
             return Err(p::code(p::TABLE_FULL));
         }

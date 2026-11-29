@@ -1051,6 +1051,9 @@ impl Layerd {
         if ended.sync_failed {
             rt::println!("layerd: the sync of COMPOSITION after the rename failed");
         }
+        if ended.read_only_failed {
+            rt::println!("layerd: READ_ONLY for the frozen layer was refused");
+        }
         let result = self.core.freeze_done(&ended);
         match result {
             Ok((frozen, live)) => {

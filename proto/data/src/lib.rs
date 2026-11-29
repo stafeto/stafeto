@@ -562,7 +562,12 @@ pub const APPEND: u32 = 32;
 pub const DIRECTORY: u32 = 64;
 /// Every write of the description is durable before its reply (`O_SYNC` and `O_DSYNC`).
 pub const SYNC: u32 = 128;
-pub const FLAGS_ALL: u32 = READ | WRITE | CREATE | EXCLUSIVE | TRUNCATE | APPEND | DIRECTORY | SYNC;
+/// A native client opens the file for a program (the layered file service passes the description on):
+/// the places the service keeps for native clients (`NATIVE_DESCRIPTIONS`, `NATIVE_FILES`) are not
+/// the open's to take, as for the program itself. The flag is no part of the description.
+pub const FOR_PROGRAM: u32 = 256;
+pub const FLAGS_ALL: u32 =
+    READ | WRITE | CREATE | EXCLUSIVE | TRUNCATE | APPEND | DIRECTORY | SYNC | FOR_PROGRAM;
 /// The flags SET_FLAGS may change.
 pub const SET_FLAGS_ALL: u32 = APPEND | SYNC;
 
@@ -1718,7 +1723,7 @@ const _: () = {
     assert!(DIR_REPLY_HEAD + DIR_ATTR_ENTRY_HEAD + NAME_MAX <= MESSAGE_MAX);
     // A name fits a path, the flags do not overlap, a session can hold what a clone carries.
     assert!(NAME_MAX < MAX_PATH);
-    assert!(FLAGS_ALL == 255);
+    assert!(FLAGS_ALL == 255 | FOR_PROGRAM);
     assert!(SET_FLAGS_ALL & !FLAGS_ALL == 0);
     assert!(CLONE_MAX <= HELD_MAX);
     assert!(FILE_MAX == 0x7fff_ffff);
@@ -2058,7 +2063,7 @@ mod tests {
         let mut w = Writer::new();
         open(&[b'x'; MAX_PATH], FLAGS_ALL, MODE_MASK, &mut w).unwrap();
         assert_eq!(read_open(body(&w)).unwrap().2.len(), MAX_PATH);
-        for bad_flags in [256, 0, CREATE, APPEND, DIRECTORY | CREATE, SYNC] {
+        for bad_flags in [512, 0, CREATE, APPEND, DIRECTORY | CREATE, SYNC] {
             let mut w = Writer::new();
             open(b"/a", bad_flags, 0, &mut w).unwrap();
             assert_eq!(read_open(body(&w)), Err(code(INVALID)), "{bad_flags}");
