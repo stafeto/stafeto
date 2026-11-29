@@ -2447,9 +2447,26 @@ static int a_write_to_the_root_goes_to_memory(void) {
     return 0;
 }
 
+/* The links of the lower set are the file service's to follow: the layered argument alone sends no
+ * walk to a layer service that is not serving (the break `break-ramfs-bounce-early` does). */
+static int the_links_of_the_root_are_followed_by_the_file_service(void) {
+    struct stat st;
+    LP_CHECK(has_bytes("/lower/ln", "lower keep\n"));
+    LP_CHECK(has_bytes("/lowlink/keep", "lower keep\n"));
+    LP_CHECK(has_bytes("/lowdir/../lower/keep", "lower keep\n"));
+    LP_CHECK(stat("/lowlink", &st) == 0 && S_ISDIR(st.st_mode) && st.st_dev != LAYERED_DEVICE);
+    /* A program through a link: the walk of the exec is the file service's too. */
+    char *argv[] = {"layer-posix", "exit0", NULL};
+    pid_t pid = 0;
+    LP_CHECK(posix_spawn(&pid, "/bin/layer-posix-ln", NULL, NULL, argv, environ) == 0);
+    LP_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
+
 static int bare_first(void) {
     run_check("the root is the file service's alone", the_root_is_the_file_services_alone);
     run_check("a write to the root goes to memory", a_write_to_the_root_goes_to_memory);
+    run_check("the links of the root are followed by the file service", the_links_of_the_root_are_followed_by_the_file_service);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;

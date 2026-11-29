@@ -592,8 +592,8 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[],
         super::init_reserve::check,
     ));
-    // The tables of the shell with the layer service (the feature `layered-root`, off until C4) hold
-    // the checks of the tables as the ones without it do.
+    // The tables of the shell with the layer service (the feature `layered-root`, which xtask gives
+    // the shell images by default) hold the checks of the tables as the plain ones do.
     steps.push(step("host", "init tests with layered-root", &[], || {
         super::run_cmd(super::cargo().args([
             "test",

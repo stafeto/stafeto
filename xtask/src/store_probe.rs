@@ -250,8 +250,13 @@ pub(crate) fn package(
         .iter()
         .filter_map(|(p, _)| p.rsplit_once('/').map(|(d, _)| d))
         .collect();
+    parents.sort_unstable();
     parents.dedup();
     for d in parents {
+        // The directories of the package itself are listed already.
+        if parts.iter().any(|p| p.path == d) {
+            continue;
+        }
         parts.push(Part {
             path: d,
             mode: 0o040_755,
@@ -265,6 +270,8 @@ pub(crate) fn package(
             content: Content::Data(bytes),
         });
     }
+    // A layer lists its entries in the order of the paths (`/etc` before `/opt`).
+    parts.sort_by(|a, b| a.path.cmp(b.path));
     let series = options.series.clone().unwrap_or_else(pkg::series);
     let version = options.version.as_deref().unwrap_or("1.0");
     let meta = Meta {

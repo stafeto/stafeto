@@ -262,6 +262,72 @@ pub fn key_file(name: &str, seed: u8) -> Result<String, String> {
     store_probe::repository_key(name, seed)
 }
 
+/// The name of the package of the layered probe (`net-try layered-pkg`): a file of `/etc` and the
+/// same text under `/opt/confpkg`, which nothing writes.
+pub const CONF: &str = "confpkg";
+
+/// Two states of an official repository that has the packages of `base` and `confpkg`: version 1.0
+/// with serial 2, and version 2.0 with serial 3. `confpkg` holds `/etc/confpkg.conf` and
+/// `/opt/confpkg/confpkg.conf.pkg`, each with the text `confpkg v1` or `confpkg v2`. The probe
+/// writes the first file (a copy up into the layer of the user) and upgrades: the file of the layer
+/// stays, and the second file shows what the lower set got.
+pub fn conf_states(states: &Path, base: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let dev = keys::dev_keys(&crate::root())?;
+    let signer = Signer {
+        seed: &dev.release_seed,
+        key: &dev.release,
+        certificate: Some(dev.certificate),
+    };
+    let files = states.join("files");
+    std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+    let made = |version: &str, text: &str| -> Result<Rec, String> {
+        let extra = vec![
+            (
+                "/etc/confpkg.conf".to_owned(),
+                format!("{CONF} {text}\n").into_bytes(),
+            ),
+            (
+                "/etc/confpkg.extra".to_owned(),
+                format!("{CONF} {text}\n").into_bytes(),
+            ),
+            (
+                "/opt/confpkg/confpkg.conf.pkg".to_owned(),
+                format!("{CONF} {text}\n").into_bytes(),
+            ),
+        ];
+        let options = Options {
+            version: Some(version.into()),
+            ..Options::default()
+        };
+        let bytes = store_probe::package(CONF, TINY, signer, &extra, &options)?;
+        record(&files, CONF, version, None, &bytes)
+    };
+    let (one, two) = (made("1.0", "v1")?, made("2.0", "v2")?);
+    let t = now();
+    let compose_with = |name: &str, rec: Rec, serial: u64| -> Result<PathBuf, String> {
+        let mut all = records_of(base)?;
+        all.push(rec);
+        compose(
+            &states.join(name),
+            &all,
+            &Head {
+                repository: "stafeto",
+                serial,
+                signed_at: t,
+                expires: t + 30 * DAY,
+                seed: dev.release_seed,
+                key: dev.release.name,
+                certificate: Some(dev.certificate),
+            },
+            Some(base),
+        )
+    };
+    Ok((
+        compose_with("conf1", one, 2)?,
+        compose_with("conf2", two, 3)?,
+    ))
+}
+
 /// All the states, under `states/`. `doom` is the directory of a repository that holds the packages
 /// of Doom (`repo::make`), whose files the states link.
 pub fn make(states: &Path, doom: &Path, origin: &str) -> Result<States, String> {

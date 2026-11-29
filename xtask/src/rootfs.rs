@@ -2280,6 +2280,11 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
             .position(|f| f.path == "/lowpriv")
             .expect("the lower set has /lowpriv");
         files.insert(at, link("/lowlink", "lower"));
+        // A link to a program, which the loader reaches through the walk of the exec (the
+        // probe `bare` starts it: the layered argument alone must not bounce that walk).
+        if let Some(at) = files.iter().position(|f| f.path == "/bin/layer-posix-suid") {
+            files.insert(at, link("/bin/layer-posix-ln", "layer-posix"));
+        }
     }
     files
 }
