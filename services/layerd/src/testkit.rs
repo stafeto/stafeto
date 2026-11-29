@@ -1018,4 +1018,39 @@ impl Bulk for FakeBulk<'_> {
         self.call("close")?;
         self.volume.close(handle)
     }
+
+    fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()> {
+        self.call("mkdir")?;
+        self.volume.mkdir(path, mode)
+    }
+
+    fn stat(&mut self, path: &[u8]) -> R<d::Stat> {
+        self.call("stat")?;
+        self.volume.stat(path)
+    }
+
+    fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
+        self.call("open")?;
+        self.volume.open(path, flags, mode)
+    }
+
+    fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize> {
+        self.call("write")?;
+        self.volume.write(handle, bytes)
+    }
+
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
+        self.call("rename")?;
+        self.volume.rename(from, to)
+    }
+
+    fn unlink(&mut self, path: &[u8]) -> R<()> {
+        self.call("unlink")?;
+        self.volume.unlink(path)
+    }
+
+    fn rmdir(&mut self, path: &[u8]) -> R<()> {
+        self.call("rmdir")?;
+        self.volume.rmdir(path)
+    }
 }

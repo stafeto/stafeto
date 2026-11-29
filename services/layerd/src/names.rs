@@ -38,6 +38,10 @@ pub(crate) fn st(code: u32) -> Status {
     Status::Unknown(code)
 }
 
+/// The place of FREEZE in the lock of the changes: past the places of the change jobs and of the
+/// commit job.
+pub const FREEZE_LOCK: u8 = crate::jobs::JOBS as u8 + 1;
+
 /// `/.layers/NN` for the layer number `number`.
 pub(crate) fn layer_root(number: u8) -> [u8; 11] {
     let mut out = *b"/.layers/00";
@@ -390,6 +394,80 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.table.count()
     }
 
+    // ------------------------------------------------------------------ FREEZE
+
+    /// The decision of FREEZE, under the lock of the changes: the order for the worker, or the code
+    /// of the refusal (BUSY while a change job runs, while a copy up is in work, or while a
+    /// description is open for writing in the live layer; TOO_MANY at the limit of layers). The
+    /// lock stays with the freeze until `freeze_done` or `freeze_abort`.
+    pub fn freeze_begin(&mut self, note: &[u8]) -> Result<crate::freeze::Order, u32> {
+        if let Err(Status::Unknown(code)) = self.gate() {
+            return Err(code);
+        }
+        let note = crate::composition::Note::new(note).ok_or(l::INVALID)?;
+        if !self.work.lock(FREEZE_LOCK) {
+            return Err(l::BUSY);
+        }
+        let checked = self.freeze_checks();
+        match checked {
+            Ok(()) => Ok(crate::freeze::Order {
+                composition: self.composition,
+                note,
+            }),
+            Err(code) => {
+                self.work.unlock(FREEZE_LOCK);
+                Err(code)
+            }
+        }
+    }
+
+    fn freeze_checks(&mut self) -> Result<(), u32> {
+        if self.composition.held() >= crate::composition::MAX_LAYERS {
+            return Err(l::TOO_MANY);
+        }
+        if self.copies.in_work() > 0 {
+            return Err(l::BUSY);
+        }
+        // The deliberate break `break-layerd-freeze-writers` does not ask: a file open for writing
+        // is frozen under its writer.
+        if !cfg!(feature = "break-layerd-freeze-writers") {
+            let mut live = [0u8; 16];
+            let len = self.live_len;
+            live[..len].copy_from_slice(self.live_path());
+            match self.volume.writers(&live[..len]) {
+                Ok(0) => {}
+                Ok(_) => return Err(l::BUSY),
+                Err(_) => return Err(l::IO),
+            }
+        }
+        Ok(())
+    }
+
+    /// The worker has ended the freeze: the live layer is the new one (the layer that was live is
+    /// frozen) and the lock goes; the numbers of the layer frozen and of the new live layer, or the
+    /// code of the failure.
+    pub fn freeze_done(&mut self, ended: &crate::freeze::Ended) -> Result<(u8, u8), u32> {
+        self.work.unlock(FREEZE_LOCK);
+        if ended.code != 0 {
+            return Err(ended.code);
+        }
+        let frozen = self.composition.live().number;
+        self.composition = ended.composition;
+        let live = self.composition.live().number;
+        self.live[..11].copy_from_slice(&layer_root(live));
+        self.live_len = 11;
+        if self.stack_len < MAX_LINES {
+            self.stack[self.stack_len] = live;
+            self.stack_len += 1;
+        }
+        Ok((frozen, live))
+    }
+
+    /// A freeze that never reached the worker: the lock goes.
+    pub fn freeze_abort(&mut self) {
+        self.work.unlock(FREEZE_LOCK);
+    }
+
     pub(crate) fn live_path(&self) -> &[u8] {
         &self.live[..self.live_len]
     }
@@ -708,8 +786,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let (added, deleted) = self.index.counts();
         let stat = l::Stat {
             live: u32::from(self.composition.live().number),
-            frozen: 0,
-            deferred: 0,
+            frozen: self
+                .composition
+                .layers()
+                .iter()
+                .filter(|x| x.state == LayerState::Frozen)
+                .count() as u32,
+            deferred: self
+                .composition
+                .layers()
+                .iter()
+                .filter(|x| x.state == LayerState::Deferred)
+                .count() as u32,
             flags,
             generation: 1,
             added,
@@ -726,13 +814,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         stat.write(w)
     }
 
-    /// The reply of LIST: the lower set and the live layer, one page.
-    pub fn list(&self, first: u32, w: &mut Writer) -> R<()> {
-        self.gate()?;
-        let live = self.composition.live();
+    /// The entry `at` of LIST: the lower set first, then the layers as COMPOSITION lists them.
+    fn list_entry(&self, at: usize) -> Option<l::Entry<'_>> {
         let zero = [0u8; l::DIGEST_LEN];
-        let entries = [
-            l::Entry {
+        if at == 0 {
+            return Some(l::Entry {
                 number: l::NO_NUMBER,
                 kind: l::KIND_PACKAGES,
                 flags: l::ENTRY_SEALED,
@@ -744,26 +830,52 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 bytes: 0,
                 time: 0,
                 note: b"",
-            },
-            l::Entry {
-                number: u32::from(live.number),
-                kind: l::KIND_LIVE,
-                flags: 0,
-                parent: l::NO_NUMBER,
-                composition: 0,
-                root: zero,
-                chain: zero,
-                lower: zero,
-                bytes: 0,
-                time: 0,
-                note: b"",
-            },
-        ];
-        let page = entries.get(first as usize..).unwrap_or(&[]);
+            });
+        }
+        let layer = self.composition.layers().get(at - 1)?;
+        let live = layer.state == LayerState::Live;
+        let mut flags = 0;
+        if layer.sealed {
+            flags |= l::ENTRY_SEALED;
+        }
+        if layer.state == LayerState::Deferred {
+            flags |= l::ENTRY_DEFERRED;
+        }
+        if layer.damaged {
+            flags |= l::ENTRY_DAMAGED;
+        }
+        Some(l::Entry {
+            number: u32::from(layer.number),
+            kind: if live { l::KIND_LIVE } else { l::KIND_FROZEN },
+            flags,
+            parent: layer.parent.map_or(l::NO_NUMBER, u32::from),
+            composition: 0,
+            root: layer.root.unwrap_or(zero),
+            chain: layer.chain.unwrap_or(zero),
+            lower: zero,
+            bytes: layer.bytes,
+            time: layer.time,
+            note: layer.note.as_bytes(),
+        })
+    }
+
+    /// The reply of LIST: the lower set and the layers, `LIST_MAX` entries a page, from `first`.
+    pub fn list(&self, first: u32, w: &mut Writer) -> R<()> {
+        self.gate()?;
+        let total = 1 + self.composition.layers().len();
+        let from = (first as usize).min(total);
+        let count = (total - from).min(l::LIST_MAX as usize);
+        let next = if from + count < total {
+            (from + count) as u32
+        } else {
+            0
+        };
         w.u32(0)?;
-        l::write_list_head(page.len() as u32, 0, w)?;
-        for e in page {
-            e.write(w)?;
+        l::write_list_head(count as u32, next, w)?;
+        for at in from..from + count {
+            if let Some(e) = self.list_entry(at) {
+                e.write(w)?;
+            }
         }
         Ok(())
     }

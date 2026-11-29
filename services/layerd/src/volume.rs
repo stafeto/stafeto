@@ -200,6 +200,16 @@ pub trait Bulk {
     fn chmod(&mut self, path: &[u8], mode: u32) -> R<()>;
     fn utimens(&mut self, path: &[u8], atime: i64, mtime: i64) -> R<()>;
     fn close(&mut self, handle: u32) -> R<()>;
+    /// The calls of a FREEZE (`crate::freeze`): the directory of the new live layer, its stat (the
+    /// clock of the data file service), COMPOSITION under a temporary name, the rename that commits
+    /// it, and the cleanup of a freeze that failed before the rename.
+    fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()>;
+    fn stat(&mut self, path: &[u8]) -> R<Stat>;
+    fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
+    fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize>;
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
+    fn unlink(&mut self, path: &[u8]) -> R<()>;
+    fn rmdir(&mut self, path: &[u8]) -> R<()>;
 }
 
 /// The bytes of a cell of a copy.
