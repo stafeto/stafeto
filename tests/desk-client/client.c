@@ -24,6 +24,8 @@
 #include <string.h>
 
 #include <sched.h>
+#include <stdarg.h>
+#include <unistd.h>
 #include <sys/resource.h>
 
 #include <stafeto/window.h>
@@ -32,6 +34,24 @@
 
 #define MS 1000000ull
 #define SECOND (1000 * MS)
+
+/* One line, in one write: the console of the image is shared with the other programs, and a line
+ * printed in pieces gets their text in the middle of it (the probe reads whole lines). */
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t len = (size_t)n < sizeof line ? (size_t)n : sizeof line - 1;
+        if (write(1, line, len) < 0) {
+            return;
+        }
+    }
+}
 
 static int draw(int win, unsigned *current, uint32_t w, uint32_t h, uint32_t colour)
 {
@@ -79,13 +99,13 @@ int main(int argc, char **argv)
     int number = stafeto_window_open(x, y, (int)w, (int)h, STAFETO_WINDOW_XRGB8888, 2,
                                      resizable ? STAFETO_WINDOW_RESIZABLE : 0, &win);
     if (number < 0) {
-        printf("desk-client %s: cannot open the window: errno %d\n", name, errno);
+        say("desk-client %s: cannot open the window: errno %d\n", name, errno);
         return 1;
     }
     unsigned current = 1;
     if (stafeto_window_set_title(number, name) != 0 || stafeto_window_set_app_id(number, name) != 0 ||
         draw(number, &current, w, h, colour) != 0) {
-        printf("desk-client %s: cannot set up the window: errno %d\n", name, errno);
+        say("desk-client %s: cannot set up the window: errno %d\n", name, errno);
         return 1;
     }
     if (extra) {
@@ -95,7 +115,7 @@ int main(int argc, char **argv)
         if (other < 0 || stafeto_window_set_title(other, "second") != 0 ||
             stafeto_window_set_app_id(other, "second") != 0 ||
             draw(other, &drawn, w, h, colour) != 0) {
-            printf("desk-client %s: cannot open the second window: errno %d\n", name, errno);
+            say("desk-client %s: cannot open the second window: errno %d\n", name, errno);
             return 1;
         }
     }
@@ -109,15 +129,26 @@ int main(int argc, char **argv)
     if (sched_getparam(0, &param) != 0) {
         param.sched_priority = -1;
     }
-    printf("desk-client %s: up, address space limit %llu, policy %d priority %d level %d\n", name,
-           (unsigned long long)limit.rlim_cur, policy, param.sched_priority, desk_client_level());
-    fflush(stdout);
+    char up[200];
+    snprintf(up, sizeof up, "desk-client %s: up, address space limit %llu, policy %d priority %d level %d\n",
+             name, (unsigned long long)limit.rlim_cur, policy, param.sched_priority,
+             desk_client_level());
+    say("%s", up);
+    /* The console is one line of bytes shared with the other programs, and a line of this one may
+     * get their text in the middle of it: the line is said again at the first three quiet turns,
+     * and the probe wants one of them whole. */
+    int again = 3;
     for (;;) {
         struct stafeto_window_event e[STAFETO_WINDOW_EVENTS_MAX];
         uint32_t bits = 0;
-        if (stafeto_window_wait(number, 500 * MS, &bits) != 0 && errno != ETIMEDOUT &&
+        int waited = stafeto_window_wait(number, 500 * MS, &bits);
+        if (waited != 0 && errno == ETIMEDOUT && again > 0) {
+            again--;
+            say("%s", up);
+        }
+        if (waited != 0 && errno != ETIMEDOUT &&
             errno != EINTR) {
-            printf("desk-client %s: the display ended: errno %d\n", name, errno);
+            say("desk-client %s: the display ended: errno %d\n", name, errno);
             return 1;
         }
         int n = stafeto_window_events(number, e, STAFETO_WINDOW_EVENTS_MAX, NULL);
@@ -125,14 +156,12 @@ int main(int argc, char **argv)
             switch (e[i].kind) {
             case STAFETO_WINDOW_EVENT_CLOSE_REQUEST:
                 if (stubborn) {
-                    printf("desk-client %s: close request ignored\n", name);
-                    fflush(stdout);
-                    break;
+                    say("desk-client %s: close request ignored\n", name);
+                                    break;
                 }
                 stafeto_window_close(number);
-                printf("desk-client %s: closed\n", name);
-                fflush(stdout);
-                return 0;
+                say("desk-client %s: closed\n", name);
+                            return 0;
             case STAFETO_WINDOW_EVENT_CONFIGURE:
                 if (resizable && e[i].x > 0 && e[i].y > 0) {
                     w = (uint32_t)e[i].x / quantum * quantum;

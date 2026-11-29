@@ -372,7 +372,9 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
     }
     // The manager limits the address space of the programs it starts and gives them the
     // scheduling of a child, and both reach them.
-    let limited = lines
+    // The console is shared, so a client says its line a few times and one whole line of each is
+    // what counts (a line with another program's text in the middle of it is no line).
+    let mut names: Vec<&str> = lines
         .iter()
         .filter(|l| l.starts_with("desk-client ") && l.contains(": up, address space limit "))
         .filter(|l| {
@@ -380,7 +382,11 @@ fn desk_verdict(lines: &[String]) -> Result<(), String> {
                 "address space limit {SPAWN_LIMIT}, {CHILD_SCHEDULING}"
             ))
         })
-        .count();
+        .filter_map(|l| l.strip_prefix("desk-client")?.split(": up").next())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let limited = names.len();
     if limited != clients {
         return Err(format!(
             "{limited} clients came up under the limit {SPAWN_LIMIT} and {CHILD_SCHEDULING}, {clients} expected"
@@ -1039,6 +1045,25 @@ mod tests {
         }
         let err = desk_verdict(&lines).unwrap_err();
         assert!(err.contains("8 ms apart"), "{err}");
+    }
+
+    /// The console is shared: a line of a client with another program's text in the middle is
+    /// no line, and the client's second saying of it is the one that counts.
+    #[test]
+    fn a_client_line_cut_by_another_programs_text_is_said_again() {
+        let whole =
+            format!("desk-client eta: up, address space limit {SPAWN_LIMIT}, {CHILD_SCHEDULING}");
+        let cut = format!(
+            "desk-client eta: up, address space limit {SPAWN_LIMIT}, policy 2 service frame: 17 n 57"
+        );
+        let mut lines = desk_run();
+        for l in lines.iter_mut().filter(|l| **l == whole) {
+            *l = cut.clone();
+        }
+        let err = desk_verdict(&lines).unwrap_err();
+        assert!(err.contains("7 clients came up"), "{err}");
+        lines.push(whole);
+        assert_eq!(desk_verdict(&lines), Ok(()));
     }
 
     #[test]

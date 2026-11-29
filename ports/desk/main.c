@@ -122,13 +122,25 @@ static long now_ms(void)
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...)
 {
+    /* One line, in one write: the console is shared with the programs the manager starts, and a
+     * line printed in pieces gets their text in the middle of it. */
+    char line[2400];
+    int at = snprintf(line, sizeof line, "desk: ");
     va_list ap;
     va_start(ap, fmt);
-    printf("desk: ");
-    vprintf(fmt, ap);
-    printf("\n");
+    int n = vsnprintf(line + at, sizeof line - (size_t)at - 1, fmt, ap);
     va_end(ap);
-    fflush(stdout);
+    if (n < 0) {
+        return;
+    }
+    size_t len = (size_t)at + (size_t)n;
+    if (len > sizeof line - 2) {
+        len = sizeof line - 2;
+    }
+    line[len++] = '\n';
+    if (write(STDOUT_FILENO, line, len) < 0) {
+        return;
+    }
 }
 
 /* ---- the surfaces ---- */
