@@ -141,11 +141,7 @@ impl Volume for Direct<'_, '_> {
                     Ok(Out::More) => {}
                     Ok(Out::Chunk) => {
                         let mut copy = Box::new(Chunk::new());
-                        copy.text[..chunk.len].copy_from_slice(&chunk.text[..chunk.len]);
-                        copy.inodes[..8 * chunk.lines]
-                            .copy_from_slice(&chunk.inodes[..8 * chunk.lines]);
-                        (copy.len, copy.lines, copy.first, copy.last) =
-                            (chunk.len, chunk.lines, chunk.first, chunk.last);
+                        copy.copy_from(&chunk);
                         made.push_back(*copy);
                     }
                     Ok(end) => break end,

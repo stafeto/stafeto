@@ -532,11 +532,7 @@ impl Volume for FakeVolume {
                     Ok(Out::More) => {}
                     Ok(Out::Chunk) => {
                         let mut copy = Chunk::new();
-                        copy.text[..chunk.len].copy_from_slice(&chunk.text[..chunk.len]);
-                        copy.inodes[..8 * chunk.lines]
-                            .copy_from_slice(&chunk.inodes[..8 * chunk.lines]);
-                        (copy.len, copy.lines, copy.first, copy.last) =
-                            (chunk.len, chunk.lines, chunk.first, chunk.last);
+                        copy.copy_from(&chunk);
                         bulk.volume.chunks.push_back(copy);
                     }
                     Ok(end) => break end,

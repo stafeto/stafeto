@@ -25,8 +25,6 @@ use sha2::{Digest, Sha256};
 
 /// The lines a layer may have for the service to start from its MANIFEST: the bits of `Opaque`.
 pub const LINES_MAX: usize = 1 << 17;
-/// The bytes of the numbers of one chunk: 8 for each line, at 19 bytes at least a line.
-pub const INODES_BYTES: usize = 8 * ((CELL + LINE_MAX) / 19 + 1);
 /// The directory at this depth below the root of the layer (the deepest path has 247).
 const DEPTH: usize = crate::walk::DEPTH_MAX + 1;
 
@@ -70,11 +68,42 @@ impl Default for Opaque {
     }
 }
 
-/// A chunk of whole lines and the numbers of their entries.
+/// What the loop needs of a line, made by the worker: the offset of the line in the text, the
+/// name and its place in the line, the depth, the kind, the owner, the permission bits and the
+/// number of the entry. The loop does no pass over a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineMeta {
+    pub at: u32,
+    pub ino: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub name_at: u16,
+    pub mode: u16,
+    pub name_len: u8,
+    pub depth: u8,
+    pub dir: bool,
+}
+
+const NO_LINE: LineMeta = LineMeta {
+    at: 0,
+    ino: 0,
+    uid: 0,
+    gid: 0,
+    name_at: 0,
+    mode: 0,
+    name_len: 0,
+    depth: 0,
+    dir: false,
+};
+
+/// The lines a chunk holds at most: at 19 bytes a line.
+pub const LINES_PER_CHUNK: usize = (CELL + LINE_MAX) / 19 + 1;
+
+/// A chunk of whole lines, and what the loop needs of each.
 pub struct Chunk {
     pub text: [u8; CELL + LINE_MAX],
     pub len: usize,
-    pub inodes: [u8; INODES_BYTES],
+    pub meta: [LineMeta; LINES_PER_CHUNK],
     pub lines: usize,
     /// The number of the first line of the chunk in the MANIFEST.
     pub first: u64,
@@ -87,11 +116,26 @@ impl Chunk {
         Chunk {
             text: [0; CELL + LINE_MAX],
             len: 0,
-            inodes: [0; INODES_BYTES],
+            meta: [NO_LINE; LINES_PER_CHUNK],
             lines: 0,
             first: 0,
             last: false,
         }
+    }
+
+    /// The name of the line `i`.
+    pub fn name(&self, i: usize) -> &[u8] {
+        let m = &self.meta[i];
+        let from = m.at as usize + usize::from(m.name_at);
+        &self.text[from..from + usize::from(m.name_len)]
+    }
+
+    /// A copy of what the chunk holds (the tests, which keep chunks apart).
+    pub fn copy_from(&mut self, other: &Chunk) {
+        self.text[..other.len].copy_from_slice(&other.text[..other.len]);
+        self.meta[..other.lines].copy_from_slice(&other.meta[..other.lines]);
+        (self.len, self.lines, self.first, self.last) =
+            (other.len, other.lines, other.first, other.last);
     }
 }
 
@@ -367,7 +411,41 @@ impl Feeder {
                     if got != want {
                         return self.mismatch(bulk);
                     }
-                    chunk.inodes[..want].copy_from_slice(&bulk.second_cell()[..want]);
+                }
+                // What the loop needs of each line, from the line and its number.
+                let numbers = &bulk.second_cell()[..want];
+                let mut at = 0;
+                for i in 0..self.chunk_lines {
+                    let rest = &chunk.text[at..self.chunk_bytes];
+                    let Some(end) = rest.iter().position(|&c| c == b'\n') else {
+                        return self.mismatch(bulk);
+                    };
+                    let Some(q) = manifest::parse_quick(&rest[..end]) else {
+                        return self.mismatch(bulk);
+                    };
+                    let Some(slash) = q.path.iter().rposition(|&c| c == b'/') else {
+                        return self.mismatch(bulk);
+                    };
+                    let path_at = end - q.path.len();
+                    let name_len = q.path.len() - slash - 1;
+                    if name_len == 0 || name_len > 255 {
+                        return self.mismatch(bulk);
+                    }
+                    let depth = q.path.iter().filter(|&&c| c == b'/').count();
+                    chunk.meta[i] = LineMeta {
+                        at: at as u32,
+                        ino: u64::from_le_bytes(
+                            numbers[8 * i..8 * i + 8].try_into().unwrap_or([0; 8]),
+                        ),
+                        uid: q.uid,
+                        gid: q.gid,
+                        name_at: (path_at + slash + 1) as u16,
+                        mode: (q.mode & 0o7777) as u16,
+                        name_len: name_len as u8,
+                        depth: depth.min(255) as u8,
+                        dir: q.dir,
+                    };
+                    at += end + 1;
                 }
                 chunk.len = self.chunk_bytes;
                 chunk.lines = self.chunk_lines;
@@ -458,7 +536,9 @@ mod tests {
                     chunks += 1;
                     assert_eq!(chunk.first as usize * 8, inodes.len());
                     text.extend_from_slice(&chunk.text[..chunk.len]);
-                    inodes.extend_from_slice(&chunk.inodes[..8 * chunk.lines]);
+                    for m in &chunk.meta[..chunk.lines] {
+                        inodes.extend_from_slice(&m.ino.to_le_bytes());
+                    }
                 }
                 out => {
                     assert_eq!(bulk.open_fds(), 0);

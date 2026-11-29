@@ -14,7 +14,6 @@
 //! need.
 
 use crate::index::{Error, Fields, Index, Kind, OPAQUE, SLOTS, UNSCANNED};
-use crate::manifest;
 use crate::volume::{BATCH_BYTES, LoadPoll, Volume};
 use proto_data::{DIRECTORY, KIND_DIRECTORY, READ, dir_attr_entry};
 use proto_wire::Status;
@@ -85,8 +84,6 @@ pub enum Progress {
 
 /// The entries of a batch one step takes into the index.
 pub const ENTRIES_PER_STEP: usize = 12;
-/// The bytes of the lines of a MANIFEST one step takes into the index, at least one line.
-pub const LOAD_BYTES_PER_STEP: usize = 512;
 
 pub struct Scan {
     queue: [u32; SLOTS],
@@ -136,7 +133,6 @@ pub struct Scan {
 struct Load {
     /// A chunk is held and `pos` bytes of it are taken, `done` of its lines.
     have: bool,
-    pos: usize,
     done: usize,
     /// The worker has no chunk: the loop waits for its notification.
     waiting: bool,
@@ -145,21 +141,16 @@ struct Load {
     /// The directory at each depth (`SKIPPED` for one left out), and the length of its path; the
     /// path of the deepest.
     dirs: [u32; crate::walk::DEPTH_MAX + 1],
-    plen: [u16; crate::walk::DEPTH_MAX + 1],
-    path: [u8; 512],
     deep: usize,
 }
 
 const SKIPPED: u32 = u32::MAX;
 const LOAD_NEW: Load = Load {
     have: false,
-    pos: 0,
     done: 0,
     waiting: false,
     lifting: false,
     dirs: [0; crate::walk::DEPTH_MAX + 1],
-    plen: [0; crate::walk::DEPTH_MAX + 1],
-    path: [0; 512],
     deep: 0,
 };
 
@@ -521,7 +512,6 @@ impl Scan {
                 }
                 LoadPoll::Chunk => {
                     self.load.have = true;
-                    self.load.pos = 0;
                     self.load.done = 0;
                     if volume.load_chunk().is_some_and(|c| c.first == 0)
                         && volume.load_root_opaque()
@@ -536,49 +526,25 @@ impl Scan {
             }
         }
         let mut taken = 0;
-        let mut bytes = 0;
-        let (pos, done) = (self.load.pos, self.load.done);
-        let mut at = (pos, done);
-        let mut ended = false;
+        let mut at = self.load.done;
         let mut result = Ok(());
+        let ended;
         {
             let Some(chunk) = volume.load_chunk() else {
                 return Err(Failure::Mismatch);
             };
-            while taken < ENTRIES_PER_STEP && at.1 < chunk.lines {
-                let rest = &chunk.text[at.0..chunk.len];
-                let Some(end) = rest.iter().position(|&c| c == b'\n') else {
-                    return Err(Failure::Mismatch);
-                };
-                let line_no = chunk.first + at.1 as u64;
-                let ino_at = 8 * at.1;
-                let Some(ino) = manifest::inode_of(&chunk.inodes[ino_at..ino_at + 8]) else {
-                    return Err(Failure::Mismatch);
-                };
-                let Some(line) = manifest::parse_quick(&chunk.text[at.0..at.0 + end]) else {
-                    return Err(Failure::Mismatch);
-                };
-                bytes += end + 1;
-                at = (at.0 + end + 1, at.1 + 1);
+            while taken < ENTRIES_PER_STEP && at < chunk.lines {
+                let line_no = chunk.first + at as u64;
+                result = self.load_line(index, &*volume, layer, chunk, at, line_no);
+                at += 1;
                 taken += 1;
-                result = self.load_line(index, &*volume, layer, &line, ino, line_no);
-                // A step takes lines up to a count and up to a number of bytes of them, since the
-                // work on a line grows with its path (a chain of 246 directories has lines of 500
-                // bytes).
-                if result.is_err()
-                    || self.sweep.is_some()
-                    || index.pruning()
-                    || bytes >= LOAD_BYTES_PER_STEP
-                {
+                if result.is_err() || self.sweep.is_some() || index.pruning() {
                     break;
                 }
             }
-            if at.1 >= chunk.lines {
-                ended = true;
-            }
+            ended = at >= chunk.lines;
         }
-        self.load.pos = at.0;
-        self.load.done = at.1;
+        self.load.done = at;
         result?;
         if ended {
             self.load.have = false;
@@ -587,48 +553,41 @@ impl Scan {
         Ok(Progress::More)
     }
 
-    /// One line of the MANIFEST into the index.
+    /// One line of the MANIFEST into the index: the worker has made what is needed of it
+    /// (`feed::LineMeta`), so no pass over the path is made here.
     fn load_line<V: Volume>(
         &mut self,
         index: &mut Index,
         volume: &V,
         layer: u8,
-        line: &manifest::Quick<'_>,
-        ino: u64,
+        chunk: &crate::feed::Chunk,
+        i: usize,
         line_no: u64,
     ) -> Result<(), Failure> {
-        let path = line.path;
-        let depth = path.iter().filter(|&&c| c == b'/').count();
-        let slash = path
-            .iter()
-            .rposition(|&c| c == b'/')
-            .ok_or(Failure::Mismatch)?;
-        let name = &path[slash + 1..];
-        // The parent is the last directory at the depth above, and its path is the path of the
-        // line up to the last slash: the lines come with the parent before its children.
+        let m = &chunk.meta[i];
+        let depth = usize::from(m.depth);
+        let name = chunk.name(i);
+        // The parent is the last directory at the depth above: the lines come with the parent
+        // before its children, so a line deeper than the directories seen has no parent.
         let parent = if depth == 1 {
             0
-        } else {
-            if depth - 1 > self.load.deep
-                || usize::from(self.load.plen[depth - 1]) != slash
-                || self.load.path[..slash] != path[..slash]
-            {
-                return Err(Failure::Mismatch);
-            }
+        } else if depth >= 2 && depth - 1 <= self.load.deep {
             self.load.dirs[depth - 1]
+        } else {
+            return Err(Failure::Mismatch);
         };
-        let dir = line.dir;
         let (name, kind) = match special(name) {
             Special::Opaque | Special::Reserved => return Ok(()),
             Special::Whiteout(target) => (target, Kind::Whiteout),
             Special::Link(target) => (target, Kind::Link),
-            Special::None if dir => (name, Kind::Dir),
+            Special::None if m.dir => (name, Kind::Dir),
             Special::None => (name, Kind::File),
         };
-        if dir {
+        if m.dir {
+            if depth >= self.load.dirs.len() {
+                return Err(Failure::Mismatch);
+            }
             self.load.deep = depth;
-            self.load.plen[depth] = path.len() as u16;
-            self.load.path[..path.len()].copy_from_slice(path);
             self.load.dirs[depth] = SKIPPED;
         }
         if parent == SKIPPED {
@@ -638,15 +597,15 @@ impl Scan {
         let fields = Fields {
             kind,
             layer,
-            number: ino,
+            number: m.ino,
             uid: 0,
             gid: 0,
             mode: 0,
         };
         match index.insert_shallow(parent, name, fields) {
             Ok(child) => {
-                if dir {
-                    index.set_attr(child, ino, line.uid, line.gid, (line.mode & 0o7777) as u16);
+                if m.dir {
+                    index.set_attr(child, m.ino, m.uid, m.gid, m.mode);
                     index.set_flags(child, 0, UNSCANNED);
                     self.push(child);
                     self.load.dirs[depth] = child;
