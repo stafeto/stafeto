@@ -42,6 +42,15 @@ phase-copyfull = []
 phase-copyfullreread = []
 phase-cut = []
 phase-cutverify = []
+# The phases of the probes of the seal and the check (`cargo xtask layer-tamper`, `cargo xtask
+# layer-cut seal`): two layers frozen and sealed, the check that names a changed file, the start
+# that raises the root, and the cut of the seal with its resume.
+phase-tamper = []
+phase-tampercheck = []
+phase-tamperreread = []
+phase-tamperchain = []
+phase-cutseal = []
+phase-cutsealverify = []
 
 [[bin]]
 name = "layer-posix-probe"

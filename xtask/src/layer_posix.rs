@@ -27,8 +27,8 @@ use crate::{
 };
 use std::path::PathBuf;
 
-const PREFIX: &str = "layer-posix: ";
-const ENDS: &str = "init: layer-posix ended: ";
+pub(crate) const PREFIX: &str = "layer-posix: ";
+pub(crate) const ENDS: &str = "init: layer-posix ended: ";
 const PASSED: &str = "layer-posix: checks passed";
 const IMAGE: &str = "boot-layer-posix.img";
 
@@ -49,10 +49,10 @@ const ASH_ENDS: &str = "init: busybox-probe ended: ";
 
 /// The size of the disk file: the layout takes 1 MiB for the table, `store` half of the rest, and the
 /// data partition of 31 MiB holds the volume of the probe.
-const DISK_BYTES: u64 = 64 << 20;
+pub(crate) const DISK_BYTES: u64 = 64 << 20;
 
 /// The longest a boot may take: the start of the volume, the index and 24 checks with their forks.
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
 pub const CHECKS: [&str; 31] = [
@@ -173,12 +173,12 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
 
 /// The features each program of the image is built with.
 #[derive(Clone, Copy, Default)]
-struct Build {
-    probe: &'static [&'static str],
-    ramfs: &'static [&'static str],
-    loader: &'static [&'static str],
-    layerd: &'static [&'static str],
-    datafs: &'static [&'static str],
+pub(crate) struct Build {
+    pub(crate) probe: &'static [&'static str],
+    pub(crate) ramfs: &'static [&'static str],
+    pub(crate) loader: &'static [&'static str],
+    pub(crate) layerd: &'static [&'static str],
+    pub(crate) datafs: &'static [&'static str],
 }
 
 /// The image's programs; the probe is built with `probe` features, the RAM file service with
@@ -241,7 +241,7 @@ pub fn plain_programs() -> Vec<ImageProgram> {
 }
 
 /// The disk of the run: a file of the process's name, removed at the end.
-struct Disk(PathBuf);
+pub(crate) struct Disk(pub(crate) PathBuf);
 
 impl Drop for Disk {
     fn drop(&mut self) {
@@ -462,7 +462,7 @@ fn boot(machine: &qemu::Machine, with: Build) -> Result<(qemu::Outcome, u64), St
 }
 
 /// One boot on `disk`: the second boot of the write probe reads what the first left on it.
-fn boot_on(
+pub(crate) fn boot_on(
     machine: &qemu::Machine,
     with: Build,
     disk: &Disk,
@@ -482,7 +482,7 @@ fn boot_with(
 }
 
 /// `boot_with` for a build that takes `env` and a run that stops on the line `stop`.
-fn boot_until(
+pub(crate) fn boot_until(
     machine: &qemu::Machine,
     with: Build,
     disk: &Disk,
@@ -531,7 +531,7 @@ fn boot_machine(
 }
 
 /// The lines of the probe, text after the prefix.
-fn mine(lines: &[String]) -> Vec<&str> {
+pub(crate) fn mine(lines: &[String]) -> Vec<&str> {
     lines
         .iter()
         .filter_map(|l| l.find(PREFIX).map(|at| &l[at + PREFIX.len()..]))
@@ -539,7 +539,7 @@ fn mine(lines: &[String]) -> Vec<&str> {
 }
 
 /// The root of the layer service is registered, or the probe could not have taken it.
-fn registered(lines: &[String]) -> Result<(), String> {
+pub(crate) fn registered(lines: &[String]) -> Result<(), String> {
     if lines.iter().any(|l| {
         l.contains("layerd: root registered with the process service")
             || l.contains("layerd: root registered after ")
@@ -558,7 +558,7 @@ fn registered(lines: &[String]) -> Result<(), String> {
 /// The layer service has asked the RAM file service for its write guard once its index was built
 /// (`layerd: write guard of the root on`, after the line that says the build began; it comes a step
 /// after READY, so the probe may speak first), and the file service accepted it.
-fn guarded(lines: &[String]) -> Result<(), String> {
+pub(crate) fn guarded(lines: &[String]) -> Result<(), String> {
     let at = |needle: &str| lines.iter().position(|l| l.contains(needle));
     let (Some(guard), Some(begun)) = (
         at("layerd: write guard of the root on"),
@@ -588,7 +588,7 @@ pub fn read_lines(lines: &[String]) -> Result<(), String> {
 }
 
 /// `read_lines` for the checks `checks` and the line of the end `passed`.
-fn read_checks(lines: &[String], checks: &[&str], passed: &str) -> Result<(), String> {
+pub(crate) fn read_checks(lines: &[String], checks: &[&str], passed: &str) -> Result<(), String> {
     registered(lines)?;
     guarded(lines)?;
     let mine = mine(lines);
@@ -1244,7 +1244,7 @@ pub fn read_copy_counts(lines: &[String]) -> Result<(), String> {
 }
 
 /// The start of a boot found `work/` empty.
-fn read_work_empty(lines: &[String]) -> Result<(), String> {
+pub(crate) fn read_work_empty(lines: &[String]) -> Result<(), String> {
     if lines
         .iter()
         .any(|l| l.contains("layerd: work/ is empty at the start"))
@@ -1364,13 +1364,14 @@ const PASSED_FREEZE_REREAD: &str = "layer-posix: freeze reread checks passed";
 /// The checks of the freeze phase (`cargo xtask layer-posix freeze`), in the order the probe runs
 /// them: the C probe makes names, the helper `/bin/layer-names freeze` freezes the live layer, and the
 /// probe works on the names of the frozen layer.
-pub const FREEZE_CHECKS: [&str; 10] = [
+pub const FREEZE_CHECKS: [&str; 11] = [
     "the live layer is frozen with its names in it",
     "the names read the same after the freeze",
     "a write to a frozen file copies it up",
     "an unlink of a frozen name hides it",
     "a rename of a frozen name gives the new name and hides the old",
     "a directory made over a removed frozen one is empty",
+    "a link of a frozen layer is renamed and lchowned",
     "a freeze with a writer is busy and without one goes through",
     "sixty files of the layer are open at once in three processes",
     "the directory of the layers and its files are hidden",
@@ -1382,7 +1383,7 @@ pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same af
 
 /// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
 /// `datafsd`), whether the check is of the second boot, and the check that must fail.
-pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 5] = [
+pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
     // The unlink of a frozen name leaves no mark: the name is back after a restart.
     (
         "break-layerd-frozen-no-mark",
@@ -1418,6 +1419,13 @@ pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 5] = [
         false,
         "sixty files of the layer are open at once in three processes",
     ),
+    // A link of a frozen layer is EXDEV for a rename and not supported for an lchown, as in part A.
+    (
+        "break-layerd-frozen-link-exdev",
+        "layerd",
+        false,
+        "a link of a frozen layer is renamed and lchowned",
+    ),
 ];
 
 const FREEZE_PROBE: &[&str] = &["phase-freeze"];
@@ -1450,18 +1458,47 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     read_checks(&second.lines, &FREEZE_REREAD_CHECKS, PASSED_FREEZE_REREAD)?;
     read_work_empty(&second.lines)?;
-    // The file COMPOSITION on the disk is version 2 with the two frozen layers and the live one.
+    // The second boot builds both sealed layers from their manifests (the line of the build says so).
+    if !second
+        .lines
+        .iter()
+        .any(|l| l.contains("layerd: 2 sealed layers built from their manifests"))
+    {
+        return Err(format!(
+            "layer-posix freeze: the second boot did not build the two sealed layers from their manifests: {:?}",
+            second
+                .lines
+                .iter()
+                .filter(|l| l.contains("layerd:"))
+                .collect::<Vec<_>>()
+        ));
+    }
+    // The file COMPOSITION on the disk is version 2 with the two frozen layers, both sealed (a
+    // FREEZE waits for the seal), and the live one; the files of each sealed layer are there.
     let text = crate::data_image::read_volume_file(&disk.0, b"/.layers/COMPOSITION")?;
     let text = String::from_utf8_lossy(&text);
     for want in [
         "STAFLAYR 2\n",
-        "layer 00 frozen unsealed",
-        "layer 01 frozen unsealed",
+        "layer 00 frozen sealed",
+        "layer 01 frozen sealed",
         "layer 02 live unsealed",
     ] {
         if !text.contains(want) {
             return Err(format!(
                 "layer-posix freeze: COMPOSITION on the disk lacks {want:?}: {text:?}"
+            ));
+        }
+    }
+    for file in [
+        &b"/.layers/00.MANIFEST"[..],
+        b"/.layers/00.INODES",
+        b"/.layers/01.MANIFEST",
+        b"/.layers/01.INODES",
+    ] {
+        if crate::data_image::read_volume_file(&disk.0, file)?.is_empty() {
+            return Err(format!(
+                "layer-posix freeze: {} on the disk is empty",
+                String::from_utf8_lossy(file)
             ));
         }
     }
@@ -1566,7 +1603,7 @@ const CUT_BYTES: usize = 200 << 10;
 const FULL_DISK_BYTES: u64 = 34 << 20;
 const RACE_DISK_BYTES: u64 = 128 << 20;
 /// The disk of the cut probe: the copies are 200 KiB.
-const CUT_DISK_BYTES: u64 = 64 << 20;
+pub(crate) const CUT_DISK_BYTES: u64 = 64 << 20;
 /// The files of the race probe that more than fill the table of copies.
 const RACE_MORE: [&str; 14] = [
     "/race/f00",
@@ -1645,7 +1682,7 @@ pub fn cut_lower_files() -> Vec<crate::rootfs::RootFile> {
     ]
 }
 
-fn small_disk(name: &str, bytes: u64) -> Result<Disk, String> {
+pub(crate) fn small_disk(name: &str, bytes: u64) -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-layer-posix-{name}-{}-{}.img",
         std::process::id(),
@@ -2163,6 +2200,7 @@ mod tests {
             .chain(&BARE_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
+            .chain(&crate::layer_tamper::TAMPER_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -2182,6 +2220,7 @@ mod tests {
                 + BARE_CHECKS.len()
                 + FREEZE_CHECKS.len()
                 + FREEZE_REREAD_CHECKS.len()
+                + crate::layer_tamper::TAMPER_CHECKS.len()
         );
         for (feature, check) in SCRIPT_BREAKS {
             assert!(SCRIPT_CHECKS.contains(&check), "{feature}");

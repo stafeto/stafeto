@@ -31,12 +31,19 @@ const PREFIX: &str = "layer-names: ";
 const ENDS: &str = "init: layer-names ended: ";
 const PASSED: &str = "scale checks passed";
 const IMAGE: &str = "boot-layer-steps.img";
+
+/// The writing of the image: the programs of every break are built and copied to the same place.
+static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The runs of this process, for the names of the files of a run.
+static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
 pub(crate) const DISK_BYTES: u64 = 512 << 20;
-/// The longest a boot may take under `-icount`: the volume, the build of the index in about 150
-/// steps, the listing and the checks.
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+/// The longest a boot may take on the host, in wall time (the guest runs under `-icount`, so this
+/// bounds the host's emulation only): the run takes about 365 s on the Mac and 2.46 times that on
+/// the GitHub runners (about 900 s, run 46300305876 on 29 November, with the seal of the frozen live
+/// layer and the CHECK of part B), and the limit is that and half again.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(1350);
 /// The tag of the step lines of the layer service, and of the RAM file service.
 const STEP_TAG: &str = "18";
 const RAM_TAG: &str = "2";
@@ -65,7 +72,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 21] = [
+pub const CHECKS: [&str; 22] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -86,19 +93,27 @@ pub const CHECKS: [&str; 21] = [
     "status counts the names after the changes",
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
+    "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
 ];
 
 /// The checks of the stack of layers, which need the copy (they run with it).
-const FROZEN_CHECKS: [&str; 3] = [
+const FROZEN_CHECKS: [&str; 4] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
+    "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+];
+
+/// The checks of the freeze and the seal, which a break that aims at another path leaves out.
+const SEAL_CHECKS: [&str; 2] = [
+    "the live layer is frozen",
+    "a check of the layer sealed by the host finds nothing",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 5] = [
+pub const BREAKS: [(&str, bool); 6] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -107,6 +122,9 @@ pub const BREAKS: [(&str, bool); 5] = [
     // The copy of 64 MiB in the step of the loop: the step gate, or the watch of init when the
     // service is silent for the time of the copy.
     ("break-layerd-copy-in-loop", false),
+    // The seal of the frozen layer (64 MiB and about 8,000 files) hashed in the step of the loop: the
+    // step gate, or the watch of init when the service is silent for the time of the seal.
+    ("break-layerd-hash-in-loop", true),
 ];
 
 /// The check that makes the copy.
@@ -203,7 +221,7 @@ fn boot(
     machine: &qemu::Machine,
     features: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
-    boot_with(machine, features, true)
+    boot_with(machine, features, true, true)
 }
 
 /// `boot`, with the copy of the lower file of 64 MiB or without it.
@@ -211,24 +229,38 @@ fn boot_with(
     machine: &qemu::Machine,
     features: &'static [&'static str],
     copy: bool,
+    seal: bool,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
-    let image = write_boot_image_files(
-        IMAGE,
-        &programs(features),
-        BOOT_PROFILE,
-        &[
-            ("STAFETO_LAYER_NAMES_MODE", "scale"),
-            ("STAFETO_LAYER_NAMES_COPY", if copy { "1" } else { "0" }),
-        ],
-        lower_files(),
-    )?;
-    let disk = layer_names::Disk(
-        std::env::temp_dir().join(format!("stafeto-layer-steps-{}.img", std::process::id())),
-    );
+    // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
+    // same image name: the image is written and copied under a lock, and each run boots and keeps
+    // files of its own (the number of the run and the process).
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tag = format!("{}-{run}", std::process::id());
+    let own = std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}-boot.img"));
+    {
+        let _writing = IMAGE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = write_boot_image_files(
+            IMAGE,
+            &programs(features),
+            BOOT_PROFILE,
+            &[
+                ("STAFETO_LAYER_NAMES_MODE", "scale"),
+                ("STAFETO_LAYER_NAMES_COPY", if copy { "1" } else { "0" }),
+                ("STAFETO_LAYER_NAMES_SEAL", if seal { "1" } else { "0" }),
+            ],
+            lower_files(),
+        )?;
+        std::fs::copy(&image, &own).map_err(|e| format!("{}: {e}", image.display()))?;
+    }
+    let image = layer_names::Disk(own);
+    let disk =
+        layer_names::Disk(std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}.img")));
     crate::data_image::make_layer_steps_volume(&disk.0, DISK_BYTES)?;
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image.0));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
     cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);
     let started = std::time::Instant::now();
@@ -238,10 +270,10 @@ fn boot_with(
 
 /// Each check has one line `ok`, in the order of `CHECKS`, and the end comes once, after them all.
 pub fn read_lines(lines: &[String]) -> Result<(), String> {
-    read_checks(lines, true)
+    read_checks(lines, true, true)
 }
 
-fn read_checks(lines: &[String], copy: bool) -> Result<(), String> {
+fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     layer_names::registered(lines)?;
     let mine = layer_names::mine(lines);
     if let Some(bad) = mine
@@ -254,7 +286,10 @@ fn read_checks(lines: &[String], copy: bool) -> Result<(), String> {
     let due: Vec<&str> = CHECKS
         .iter()
         .copied()
-        .filter(|c| copy || (*c != COPY_CHECK && !FROZEN_CHECKS.contains(c)))
+        .filter(|c| {
+            (copy || (*c != COPY_CHECK && !FROZEN_CHECKS.contains(c)))
+                && (seal || !SEAL_CHECKS.contains(c))
+        })
         .collect();
     if oks != due {
         return Err(format!(
@@ -472,11 +507,15 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The break: the service that walks the whole layer in one step must fail the gate.
-pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
+pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
     for (feature, gate_only) in BREAKS {
+        if only.is_some_and(|f| f != feature) {
+            continue;
+        }
         let features: &'static [&'static str] =
             Box::leak(vec!["steps", feature].into_boxed_slice());
-        let (output, seconds) = boot(machine, features)?;
+        let seal = feature == "break-layerd-hash-in-loop";
+        let (output, seconds) = boot_with(machine, features, true, seal)?;
         // A step the watch of init finds too long kills the service (`went silent`).
         let silent = output
             .lines
@@ -512,8 +551,8 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
 /// The probe without the copy (`layer-steps nocopy`): the waits of the loop and the jobs of the
 /// data file service to compare with the run with the copy.
 pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = boot_with(machine, &["steps"], false)?;
-    read_checks(&output.lines, false)?;
+    let (output, seconds) = boot_with(machine, &["steps"], false, true)?;
+    read_checks(&output.lines, false, true)?;
     qemu::expect_stopped_on(
         &output,
         "init: layer-names ended: exit code 0, not restarted",
@@ -537,7 +576,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(machine),
         Some("nocopy") if args.len() == 1 => nocopy(machine),
-        Some("breaks") if args.len() == 1 => breaks(machine),
+        Some("breaks") if args.len() <= 2 => breaks(machine, args.get(1).map(String::as_str)),
         Some(other) => Err(format!(
             "layer-steps [breaks | nocopy]: unknown argument {other}"
         )),

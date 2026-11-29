@@ -7,14 +7,21 @@
 //! ends with a code the C probe reads: 0 for what was asked, 3 for BUSY, 1 for any other failure.
 //!
 //! `freeze` sends FREEZE and takes the result of the long operation (WAIT with a key, TAKE until
-//! READY), checks that the layer it froze is unsealed (root and chain zero) and that the number of
-//! the new live layer is another one, and prints `layer-names: freeze ok frozen=NN live=MM`.
+//! READY), checks that the layer it froze is sealed (the FREEZE of part B waits for the seal) and
+//! that the number of the new live layer is another one, and prints `layer-names: freeze ok
+//! frozen=NN live=MM root=<hex> chain=<hex>`. `check [<n>|all]` sends CHECK and prints `check ok
+//! layers=N files=M` (exit 0) or `check bad layer=NN path=<path>` (exit 4); `status` prints the
+//! flags, the job and the number of the jobs that wait of STATUS.
 //! `list` pages through LIST and ends with 0 when it has the lower set first, `<frozen>` frozen
 //! layers and the live layer `<live>` last.
 
 use super::{call, say, session, take_root};
 use proto_layer as l;
 use proto_wire::{Writer, long};
+
+/// How many times TAKE is asked (5 ms of the probe's time between two) before a long job counts as
+/// lost: the seal of a layer of 64 MiB and 8,000 names under `-icount` takes minutes of it.
+const LONG_POLLS: u32 = 200_000;
 
 /// The code of a refusal of the service as the helper's exit code.
 fn code_of(status: u32) -> i32 {
@@ -36,37 +43,92 @@ pub fn freeze(note: &[u8]) -> i32 {
         say(format_args!("freeze FAILED: the note"));
         return 1;
     }
-    let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
-        say(format_args!("freeze FAILED: no answer"));
-        return 1;
+    match take_long(&s, w.as_bytes(), "freeze") {
+        Ok((bytes, n)) => result(&bytes[..n]),
+        Err(code) => code,
+    }
+}
+
+fn hex(bytes: &[u8; 32]) -> [u8; 64] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, b) in bytes.iter().enumerate() {
+        out[2 * i] = DIGITS[usize::from(b >> 4)];
+        out[2 * i + 1] = DIGITS[usize::from(b & 15)];
+    }
+    out
+}
+
+fn result(bytes: &[u8]) -> i32 {
+    match l::Frozen::read(bytes) {
+        Ok(f) if f.sealed.is_sealed() => {
+            say(format_args!(
+                "freeze ok frozen={} live={} root={} chain={}",
+                f.sealed.number,
+                f.live,
+                core::str::from_utf8(&hex(&f.sealed.root)).unwrap_or("?"),
+                core::str::from_utf8(&hex(&f.sealed.chain)).unwrap_or("?"),
+            ));
+            0
+        }
+        Ok(f) => {
+            say(format_args!(
+                "freeze ok frozen={} live={} unsealed",
+                f.sealed.number, f.live
+            ));
+            2
+        }
+        Err(_) => {
+            say(format_args!("freeze FAILED: the record is none"));
+            1
+        }
+    }
+}
+
+fn copy(bytes: &[u8]) -> ([u8; 600], usize) {
+    let mut out = [0u8; 600];
+    let n = bytes.len().min(out.len());
+    out[..n].copy_from_slice(&bytes[..n]);
+    (out, n)
+}
+
+/// The long operation `request` started: its key, or the bytes it was ready with.
+fn take_long(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    request: &[u8],
+    what: &str,
+) -> Result<([u8; 600], usize), i32> {
+    let Some(a) = call(s, request, rt::handle::Outgoing::new()) else {
+        say(format_args!("{what} FAILED: no answer"));
+        return Err(1);
     };
     if a.status() != 0 {
-        say(format_args!("freeze refused with {}", a.status()));
-        return code_of(a.status());
+        say(format_args!("{what} refused with {}", a.status()));
+        return Err(code_of(a.status()));
     }
     let key = match long::Reply::read(a.all()) {
         Ok(long::Reply::Wait(key)) => key,
-        Ok(long::Reply::Ready(bytes)) => return result(bytes),
+        Ok(long::Reply::Ready(bytes)) => return Ok(copy(bytes)),
         _ => {
-            say(format_args!("freeze FAILED: the reply is no WAIT"));
-            return 1;
+            say(format_args!("{what} FAILED: the reply is no WAIT"));
+            return Err(1);
         }
     };
     let mut take = Writer::new();
     if l::write_key(l::Method::Take, key, &mut take).is_err() {
-        return 1;
+        return Err(1);
     }
-    for _ in 0..3000 {
-        let Some(a) = call(&s, take.as_bytes(), rt::handle::Outgoing::new()) else {
-            say(format_args!("freeze FAILED: no answer to TAKE"));
-            return 1;
+    for _ in 0..LONG_POLLS {
+        let Some(a) = call(s, take.as_bytes(), rt::handle::Outgoing::new()) else {
+            say(format_args!("{what} FAILED: no answer to TAKE"));
+            return Err(1);
         };
         if a.status() != 0 {
-            say(format_args!("freeze refused with {}", a.status()));
-            return code_of(a.status());
+            say(format_args!("{what} refused with {}", a.status()));
+            return Err(code_of(a.status()));
         }
         match long::Reply::read(a.all()) {
-            Ok(long::Reply::Ready(bytes)) => return result(bytes),
+            Ok(long::Reply::Ready(bytes)) => return Ok(copy(bytes)),
             Ok(long::Reply::Armed) => {
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;
@@ -75,33 +137,117 @@ pub fn freeze(note: &[u8]) -> i32 {
                 unsafe { usleep(5_000) };
             }
             _ => {
-                say(format_args!("freeze FAILED: the reply to TAKE"));
+                say(format_args!("{what} FAILED: the reply to TAKE"));
+                return Err(1);
+            }
+        }
+    }
+    say(format_args!("{what} FAILED: the job did not end"));
+    Err(1)
+}
+
+/// `check [<n>|all]`.
+pub fn check(which: &[u8]) -> i32 {
+    let Some(s) = open_session() else {
+        say(format_args!("check FAILED: no session"));
+        return 1;
+    };
+    let selector = if which == b"all" || which.is_empty() {
+        l::Selector::All
+    } else {
+        match core::str::from_utf8(which)
+            .ok()
+            .and_then(|t| t.parse().ok())
+        {
+            Some(n) => l::Selector::Number(n),
+            None => return 1,
+        }
+    };
+    let mut w = Writer::new();
+    if l::write_select(
+        l::Method::Check,
+        &selector,
+        l::ALLOW_STACK | l::ALLOW_ALL,
+        &mut w,
+    )
+    .is_err()
+    {
+        return 1;
+    }
+    let (bytes, n) = match take_long(&s, w.as_bytes(), "check") {
+        Ok(b) => b,
+        Err(code) => return code,
+    };
+    match l::Checked::read(&bytes[..n]) {
+        Ok(c) => match c.first_bad {
+            None => {
+                say(format_args!(
+                    "check ok layers={} files={}",
+                    c.layers, c.files
+                ));
+                0
+            }
+            Some((layer, path)) => {
+                say(format_args!(
+                    "check bad layer={layer} path={}",
+                    core::str::from_utf8(path).unwrap_or("?")
+                ));
+                4
+            }
+        },
+        Err(_) => {
+            say(format_args!("check FAILED: the record is none"));
+            1
+        }
+    }
+}
+
+/// `status [wait]`: with `wait` the call is made again until no layer is unsealed (STATUS_UNSEALED
+/// clear) and the service is no longer starting, up to about a minute.
+pub fn status(wait: bool) -> i32 {
+    let Some(s) = open_session() else {
+        say(format_args!("status FAILED: no session"));
+        return 1;
+    };
+    let mut w = Writer::new();
+    if l::write_empty(l::Method::Status, &mut w).is_err() {
+        return 1;
+    }
+    for _ in 0..if wait { 12_000 } else { 1 } {
+        let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
+            say(format_args!("status FAILED: no answer"));
+            return 1;
+        };
+        match l::Stat::read(a.all()) {
+            Ok(st) if wait && st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0 => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            Ok(st) => {
+                say(format_args!(
+                    "status ok flags={} job={} queued={} frozen={} deferred={} live={}",
+                    st.flags, st.job, st.queued, st.frozen, st.deferred, st.live
+                ));
+                return 0;
+            }
+            Err(_) if wait && a.status() == l::STARTING => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            Err(_) => {
+                say(format_args!("status FAILED: the reply ({})", a.status()));
                 return 1;
             }
         }
     }
-    say(format_args!("freeze FAILED: the job did not end"));
+    say(format_args!("status FAILED: the layers stay unsealed"));
     1
-}
-
-fn result(bytes: &[u8]) -> i32 {
-    match l::Frozen::read(bytes) {
-        Ok(f) if !f.sealed.is_sealed() => {
-            say(format_args!(
-                "freeze ok frozen={} live={}",
-                f.sealed.number, f.live
-            ));
-            0
-        }
-        Ok(_) => {
-            say(format_args!("freeze FAILED: the layer is sealed in part A"));
-            1
-        }
-        Err(_) => {
-            say(format_args!("freeze FAILED: the record is none"));
-            1
-        }
-    }
 }
 
 pub fn list(frozen: u32, live: u32) -> i32 {
@@ -111,6 +257,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
     };
     let (mut first, mut packages, mut seen_frozen, mut last_live, mut count) =
         (0u32, 0u32, 0u32, None, 0u32);
+    let mut damaged = 0u32;
     for _ in 0..40 {
         let mut w = Writer::new();
         if l::write_word(l::Method::List, first, &mut w).is_err() {
@@ -127,6 +274,9 @@ pub fn list(frozen: u32, live: u32) -> i32 {
         };
         for e in out.iter().take(n as usize).flatten() {
             count += 1;
+            if e.flags & l::ENTRY_DAMAGED != 0 {
+                damaged += 1;
+            }
             match e.kind {
                 l::KIND_PACKAGES => packages += 1,
                 l::KIND_FROZEN => seen_frozen += 1,
@@ -137,7 +287,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
         if next == 0 {
             let ok = packages == 1 && seen_frozen == frozen && last_live == Some(live);
             say(format_args!(
-                "list {} packages={packages} frozen={seen_frozen} live={last_live:?} entries={count}",
+                "list {} packages={packages} frozen={seen_frozen} live={last_live:?} entries={count} damaged={damaged}",
                 if ok { "ok" } else { "FAILED" }
             ));
             return if ok { 0 } else { 1 };

@@ -5242,6 +5242,27 @@ mod tests {
     }
 
     #[test]
+    fn the_budgets_of_cpu_one_with_the_layer_service_worker_stay_within_the_cap() {
+        // The worker of the layer service (the copies up, the seals and the checks, and with them
+        // the start from a MANIFEST, which waits for it) has 2 ms of each 10 ms on CPU 1: 20 %.
+        // With the data file service's worker (30 %) and the network stack (20 %) CPU 1 of EC2 is
+        // at 70 % of the 75 % the table allows.
+        let work = pkg::LAYERD_BUDGETS
+            .iter()
+            .find(|b| b.name == "work")
+            .unwrap();
+        assert_eq!((work.cpu, work.share_ppm()), (1, 200_000));
+        let on_one: u64 = [net::NETD.budgets, pkg::DATAFS.budgets, pkg::LAYERD.budgets]
+            .iter()
+            .flat_map(|b| b.iter())
+            .filter(|b| b.cpu == 1)
+            .map(Budget::share_ppm)
+            .sum();
+        assert_eq!(on_one, 700_000);
+        assert!(on_one <= BUDGET_SHARE_MAX_PPM);
+    }
+
+    #[test]
     fn a_budget_off_the_rules_of_the_call_is_refused() {
         static BAD: [[Budget; 1]; 6] = [
             [budget("short", 0, 9_999, 1_000_000)],

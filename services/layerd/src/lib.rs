@@ -8,28 +8,41 @@
 //! construction from the volume in steps (`scan`), the walk of a path (`lookup`), the merged
 //! listing of a directory (`listing`), the identity of a client (`identity`), the descriptions the
 //! service keeps (`descriptions`), the answers to the requests (`names`) and the changes of names
-//! (`change`). The program
+//! (`change`). Part B of the stack of layers adds the sealing of a frozen layer: the fs-verity digest
+//! (`verity`), the MANIFEST and the chain id (`manifest`), the canonical walk of a layer (`walk`), the
+//! seal and the check (`seal`, `check`), the start from a MANIFEST (`feed`, `Scan::load_step`), the
+//! writes of COMPOSITION (`commit`), and what the loop decides about the hash jobs and how the worker
+//! shares its turns (`hashing`, `turns`). The program
 //! (`main.rs`) is for stafeto alone.
 
 #![cfg_attr(not(test), no_std)]
 
 pub mod change;
 pub mod changejob;
+pub mod check;
+pub mod commit;
 pub mod composition;
 pub mod copy;
 pub mod cut;
 pub mod descriptions;
+pub mod feed;
 pub mod freeze;
+pub mod hashing;
 pub mod identity;
 pub mod index;
 pub mod jobs;
 pub mod listing;
 pub mod lookup;
+pub mod manifest;
 pub mod names;
 pub mod reaper;
 pub mod scan;
+pub mod seal;
 pub mod starting;
+pub mod turns;
+pub mod verity;
 pub mod volume;
+pub mod walk;
 
 #[cfg(test)]
 mod change_tests;

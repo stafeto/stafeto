@@ -90,6 +90,22 @@ break-layerd-build-order = []
 break-layerd-frozen-no-mark = []
 break-layerd-frozen-copy-source = []
 break-layerd-freeze-writers = []
+# `break-layerd-verity-descriptor`: the descriptor of the fs-verity digest has a `log_blocksize` of 0, so
+# no sum is the sum of `fsverity digest` (`cargo test -p layerd`).
+break-layerd-verity-descriptor = []
+# `break-layerd-manifest-order`: the walk of a layer gives the names of a directory in the order the
+# volume lists them, so the MANIFEST is not in the canonical order (`cargo test -p layerd`).
+break-layerd-manifest-order = []
+# `break-layerd-check-no-read`: the check compares the names and sizes of a layer with its MANIFEST and
+# skips the sums and the root, so a changed byte goes unseen (`cargo xtask layer-tamper`).
+break-layerd-check-no-read = []
+# `break-layerd-frozen-link-exdev`: the `rename` of a symbolic link of a frozen layer is EXDEV and its
+# `lchown` NOT_SUPPORTED, as in part A (`cargo test -p layerd`, `cargo xtask layer-posix freeze breaks`).
+break-layerd-frozen-link-exdev = []
+# `break-layerd-hash-in-loop`: the loop runs the seal of a layer in its own step, as
+# `break-layerd-copy-in-loop` runs a copy, so the longest step grows with the layer (`cargo xtask
+# layer-steps breaks`).
+break-layerd-hash-in-loop = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 
@@ -101,6 +117,7 @@ proto-fs = { path = "../../proto/fs" }
 proto-layer = { path = "../../proto/layer" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }
+sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(target_os = "none")'.dependencies]
 proto-init = { path = "../../proto/init" }

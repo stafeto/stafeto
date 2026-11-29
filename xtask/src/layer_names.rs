@@ -25,6 +25,11 @@ const ENDS: &str = "init: layer-names ended: ";
 const PASSED: &str = "layer-names: read checks passed";
 const IMAGE: &str = "boot-layer-names.img";
 
+/// The writing of the image: the programs of every break are built and copied to the same place.
+static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The runs of this process, for the names of the files of a run.
+static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The size of the disk file: the layout takes 1 MiB for the table, `store` half of the rest, and the
 /// data partition of 31 MiB holds the volume of the probe.
 const DISK_BYTES: u64 = 64 << 20;
@@ -156,17 +161,29 @@ fn boot_with(
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
-    let image = write_boot_image_files(
-        IMAGE,
-        &programs(features, &[]),
-        BOOT_PROFILE,
-        &[],
-        Vec::new(),
-    )?;
-    let disk =
-        Disk(std::env::temp_dir().join(format!("stafeto-layer-names-{}.img", std::process::id())));
+    // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
+    // same image name: the image is written and copied under a lock, and each run boots and keeps
+    // files of its own.
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tag = format!("{}-{run}", std::process::id());
+    let own = std::env::temp_dir().join(format!("stafeto-layer-names-{tag}-boot.img"));
+    {
+        let _writing = IMAGE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = write_boot_image_files(
+            IMAGE,
+            &programs(features, &[]),
+            BOOT_PROFILE,
+            &[],
+            Vec::new(),
+        )?;
+        std::fs::copy(&image, &own).map_err(|e| format!("{}: {e}", image.display()))?;
+    }
+    let image = Disk(own);
+    let disk = Disk(std::env::temp_dir().join(format!("stafeto-layer-names-{tag}.img")));
     crate::data_image::make_layer_volume(&disk.0, DISK_BYTES)?;
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image.0));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
     if icount {
         cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);

@@ -27,6 +27,12 @@ fn now() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }
 
+/// The monotonic time in nanoseconds, the clock of `pause` (the retries of the layer client read it).
+#[cfg(feature = "layer")]
+pub(crate) fn now_ns() -> u64 {
+    now()
+}
+
 /// The monotonic instant of an absolute deadline on `deadline.clock`; for
 /// CLOCK_REALTIME through the clock's anchor now, rechecked after it passed.
 fn absolute_target(deadline: Deadline) -> Result<u64, i32> {

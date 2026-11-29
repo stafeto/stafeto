@@ -62,6 +62,36 @@ pub trait Volume {
     fn read_dir_attr_raw(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)>;
     /// The pass of the description `handle`.
     fn export(&mut self, handle: u32) -> R<Self::Pass>;
+    /// Starts the load of the sealed layer `layer` from its MANIFEST (the worker reads
+    /// `NN.MANIFEST` and `NN.INODES`, `feed`): `root` is the root COMPOSITION has. False when
+    /// the volume has no loader and the layer is read by its directories.
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        let _ = (layer, root);
+        Ok(false)
+    }
+    /// How the load stands: a chunk is there (`load_chunk`, until `load_release`), the worker has
+    /// none yet, the layer does not match, or every chunk was taken.
+    fn load_poll(&mut self) -> R<LoadPoll> {
+        Ok(LoadPoll::Done)
+    }
+    /// The chunk `load_poll` said was there. No bytes are copied: the loop reads the lines where
+    /// the worker made them, and hands the chunk back with `load_release` when it has taken them.
+    fn load_chunk(&self) -> Option<&crate::feed::Chunk> {
+        None
+    }
+    /// The chunk is taken: the worker goes on to the next.
+    fn load_release(&mut self) {}
+    /// Whether the directory of the line `line` of the MANIFEST holds the opaque marker, and
+    /// whether the root of the layer does (known from the first chunk on).
+    fn load_opaque(&self, line: u64) -> bool {
+        let _ = line;
+        false
+    }
+    fn load_root_opaque(&self) -> bool {
+        false
+    }
+    /// The load stops before its end: the worker lets go of what it holds.
+    fn load_cancel(&mut self) {}
     /// One batch of the entries of the directory description `handle` as the bytes of the reply
     /// after its `more` word (`proto_data::read_dir_reply`: for each entry the number u64, the kind
     /// u32, the length of the name u32 and the name) copied to `out`; the length and whether more
@@ -86,6 +116,24 @@ pub trait Volume {
         }
         Ok((len, more))
     }
+}
+
+/// What the load of a sealed layer from its MANIFEST (`feed`) has for the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadPoll {
+    /// The worker has no chunk yet: it tells the loop when it has.
+    Wait,
+    /// A chunk is there (`Volume::load_chunk`).
+    Chunk,
+    /// The layer does not match its manifest.
+    Mismatch,
+    /// A call failed while the MANIFEST was read: a failure of the volume, no mismatch.
+    Failed,
+    /// The MANIFEST read the second time is not the one read the first time: the build starts
+    /// again.
+    Changed,
+    /// Every chunk was taken.
+    Done,
 }
 
 /// The bytes of a batch of a listing: a message less its status and its `more` word.
@@ -183,12 +231,14 @@ pub trait Bulk {
     fn read_lower(&mut self, fd: u32, offset: u64, at: usize, len: usize) -> R<usize>;
     /// The bytes of the cell.
     fn cell(&self) -> &[u8];
+    /// The bytes of the second cell of the window, which the hash jobs read into.
+    fn second_cell(&self) -> &[u8];
     fn close_lower(&mut self, fd: u32);
     /// Opens the file of a frozen layer at `path` on the volume (`/.layers/NN/...`) for reading.
     fn open_frozen(&mut self, path: &[u8]) -> R<u32>;
-    /// Reads up to `len` bytes at `offset` of the frozen file `handle` into the cell at `at` (a
-    /// whole page): PREAD_INTO of the data file service, the bytes moving from the volume into the
-    /// cell with no copy in this service; the count read.
+    /// Reads up to `len` bytes at `offset` of the frozen file `handle` into the cell at `at` (0 for
+    /// the first cell, `CELL` for the second): PREAD_INTO of the data file service, the bytes moving
+    /// from the volume into the cell with no copy in this service; the count read.
     fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize>;
     fn close_frozen(&mut self, handle: u32);
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`).
@@ -217,6 +267,12 @@ pub trait Bulk {
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
     fn unlink(&mut self, path: &[u8]) -> R<()>;
     fn rmdir(&mut self, path: &[u8]) -> R<()>;
+    /// One batch of the entries of the directory description `handle` with their attributes
+    /// (`Volume::read_dir_attr_raw`).
+    fn read_dir_attr(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)>;
+    /// Reads up to `out.len()` bytes (at most `proto_data::MAX_READ`) from the file `handle`, from
+    /// its position.
+    fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize>;
 }
 
 /// The bytes of a cell of a copy.

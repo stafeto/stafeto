@@ -45,6 +45,20 @@ pub struct FakeVolume {
     pub writers_forced: Option<u32>,
     /// The paths READ_ONLY was told.
     pub read_only: Vec<Vec<u8>>,
+    /// A listing gives the names back to front.
+    pub reverse_listing: bool,
+    /// The loads of sealed layers from their MANIFEST (`Volume::load_begin`): off, the layers are
+    /// read by their directories.
+    pub no_loader: bool,
+    /// The layers a load was begun for.
+    pub loaded: Vec<u8>,
+    /// A call of the load that fails (by name of `FakeBulk`), and whether one did.
+    pub load_fail: Option<&'static str>,
+    load_failed: bool,
+    chunks: std::collections::VecDeque<crate::feed::Chunk>,
+    current: Option<std::boxed::Box<crate::feed::Chunk>>,
+    load_end: Option<crate::feed::Out>,
+    opaque: Option<std::boxed::Box<crate::feed::Opaque>>,
 }
 
 impl FakeVolume {
@@ -181,7 +195,8 @@ impl FakeVolume {
         } else {
             [dir, b"/"].concat()
         };
-        self.nodes
+        let mut all: Vec<(Vec<u8>, Node)> = self
+            .nodes
             .iter()
             .filter(|(p, _)| {
                 p.len() > prefix.len()
@@ -189,7 +204,11 @@ impl FakeVolume {
                     && !p[prefix.len()..].contains(&b'/')
             })
             .map(|(p, n)| (p[prefix.len()..].to_vec(), n.clone()))
-            .collect()
+            .collect();
+        if self.reverse_listing {
+            all.reverse();
+        }
+        all
     }
 
     fn mkdir_at(&mut self, path: &[u8], mode: u32, number: Option<u64>) -> R<()> {
@@ -495,6 +514,76 @@ impl Volume for FakeVolume {
         }
         self.handles.get_mut(&handle).unwrap().1 = end;
         Ok((len, end < all.len()))
+    }
+
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        use crate::feed::{Chunk, Feeder, Opaque, Out};
+        if self.no_loader {
+            return Ok(false);
+        }
+        self.loaded.push(layer);
+        self.chunks.clear();
+        let mut feeder = std::boxed::Box::new(Feeder::new());
+        let mut chunk = std::boxed::Box::new(Chunk::new());
+        let mut opaque = std::boxed::Box::new(Opaque::new());
+        feeder.start(layer, *root, &mut opaque);
+        let mut lower = FakeLower::new();
+        let end = {
+            let fail = self.load_fail;
+            let mut bulk = FakeBulk::new(self, &mut lower);
+            if let Some(call) = fail {
+                bulk.fail = Some((call, st(d::IO)));
+            }
+            loop {
+                match feeder.step(&mut bulk, &mut chunk, &mut opaque) {
+                    Ok(Out::More) => {}
+                    Ok(Out::Chunk) => {
+                        let mut copy = Chunk::new();
+                        copy.copy_from(&chunk);
+                        bulk.volume.chunks.push_back(copy);
+                    }
+                    Ok(end) => break Some(end),
+                    Err(_) => break None,
+                }
+            }
+        };
+        self.load_failed = end.is_none();
+        self.load_end = end;
+        self.opaque = Some(opaque);
+        Ok(true)
+    }
+
+    fn load_poll(&mut self) -> R<crate::volume::LoadPoll> {
+        use crate::volume::LoadPoll;
+        if self.current.is_some() {
+            return Ok(LoadPoll::Chunk);
+        }
+        if let Some(c) = self.chunks.pop_front() {
+            self.current = Some(std::boxed::Box::new(c));
+            return Ok(LoadPoll::Chunk);
+        }
+        match self.load_end {
+            Some(crate::feed::Out::Loaded) => Ok(LoadPoll::Done),
+            Some(crate::feed::Out::Changed) => Ok(LoadPoll::Changed),
+            None if self.load_failed => Ok(LoadPoll::Failed),
+            _ => Ok(LoadPoll::Mismatch),
+        }
+    }
+
+    fn load_chunk(&self) -> Option<&crate::feed::Chunk> {
+        self.current.as_deref()
+    }
+
+    fn load_release(&mut self) {
+        self.current = None;
+    }
+
+    fn load_opaque(&self, line: u64) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.get(line))
+    }
+
+    fn load_root_opaque(&self) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.root)
     }
 
     fn export(&mut self, handle: u32) -> R<Vec<u8>> {
@@ -888,6 +977,7 @@ pub struct FakeBulk<'a> {
     pub volume: &'a mut FakeVolume,
     pub lower: &'a mut FakeLower,
     pub cell: Vec<u8>,
+    pub cell1: Vec<u8>,
     fds: BTreeMap<u32, Vec<u8>>,
     next: u32,
     /// The calls made, by name, and the reads of the lower file as (offset, count).
@@ -907,6 +997,7 @@ impl<'a> FakeBulk<'a> {
             volume,
             lower,
             cell: vec![0; CELL],
+            cell1: vec![0; CELL],
             fds: BTreeMap::new(),
             next: 1,
             calls: Vec::new(),
@@ -960,6 +1051,10 @@ impl Bulk for FakeBulk<'_> {
         &self.cell
     }
 
+    fn second_cell(&self) -> &[u8] {
+        &self.cell1
+    }
+
     fn close_lower(&mut self, fd: u32) {
         let _ = self.call("close_lower");
         self.fds.remove(&fd);
@@ -972,13 +1067,18 @@ impl Bulk for FakeBulk<'_> {
 
     fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
         self.call("read_frozen")?;
-        assert!(len <= CELL && at == 0);
+        assert!(len <= CELL && (at == 0 || at == CELL));
         self.reads.push((offset, len));
         let path = self.volume.handle_path(handle).ok_or(st(d::BAD_HANDLE))?;
         let data = &self.volume.nodes.get(&path).ok_or(st(d::NO_ENTRY))?.data;
         let from = (offset as usize).min(data.len());
         let n = len.min(data.len() - from);
-        self.cell[..n].copy_from_slice(&data[from..from + n]);
+        let cell = if at == 0 {
+            &mut self.cell
+        } else {
+            &mut self.cell1
+        };
+        cell[..n].copy_from_slice(&data[from..from + n]);
         Ok(n)
     }
 
@@ -1072,5 +1172,19 @@ impl Bulk for FakeBulk<'_> {
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
         self.call("rmdir")?;
         self.volume.rmdir(path)
+    }
+
+    fn read_dir_attr(
+        &mut self,
+        handle: u32,
+        out: &mut [u8; crate::volume::BATCH_BYTES],
+    ) -> R<(usize, bool)> {
+        self.call("read_dir_attr")?;
+        self.volume.read_dir_attr_raw(handle, out)
+    }
+
+    fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize> {
+        self.call("read")?;
+        self.volume.read(handle, out)
     }
 }

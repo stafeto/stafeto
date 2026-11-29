@@ -2523,6 +2523,9 @@ static int the_layer_is_frozen_with_its_names_in_it(void) {
     /* A lower name the layer deletes before the freeze stays deleted after it. */
     LP_CHECK(unlink("/etc/layer-lower") == 0);
     struct stat st;
+    /* Two symbolic links, for the frozen layer to hold (the file that holds the text of each). */
+    LP_CHECK(symlink("/etc/layer-link-text", "/fz/lnk") == 0);
+    LP_CHECK(symlink("/etc/layer-link-text", "/fz/lnkb") == 0);
     LP_CHECK(stat("/fz/a", &st) == 0);
     fz_dev = st.st_dev;
     fz_ino_a = st.st_ino;
@@ -2602,6 +2605,23 @@ static int a_directory_made_over_a_removed_frozen_one_is_empty(void) {
     LP_CHECK(unlink("/fz/odir/x") == 0 && rmdir("/fz/odir") == 0 && mkdir("/fz/odir", 0755) == 0);
     LP_CHECK(make_file("/fz/odir/y", "y\n") == 0);
     LP_CHECK(FAILS(stat("/fz/odir/x", &st), ENOENT));
+    return 0;
+}
+
+/* A link of a frozen layer is copied up as a file by a rename and by an lchown: the text and the
+ * owner come out right, and the old name of the rename is gone. */
+static int a_link_of_a_frozen_layer_is_renamed_and_lchowned(void) {
+    char text[64];
+    struct stat st;
+    const char *want = "/etc/layer-link-text";
+    LP_CHECK(rename("/fz/lnk", "/fz/lnk2") == 0);
+    ssize_t n = readlink("/fz/lnk2", text, sizeof text - 1);
+    LP_CHECK(n == (ssize_t)strlen(want) && memcmp(text, want, (size_t)n) == 0);
+    LP_CHECK(FAILS(lstat("/fz/lnk", &st), ENOENT));
+    LP_CHECK(lchown("/fz/lnkb", 1234, 100) == 0);
+    LP_CHECK(lstat("/fz/lnkb", &st) == 0 && st.st_uid == 1234 && st.st_gid == 100);
+    n = readlink("/fz/lnkb", text, sizeof text - 1);
+    LP_CHECK(n == (ssize_t)strlen(want) && memcmp(text, want, (size_t)n) == 0);
     return 0;
 }
 
@@ -2687,6 +2707,7 @@ static int freeze_first(void) {
     run_check("an unlink of a frozen name hides it", an_unlink_of_a_frozen_name_hides_it);
     run_check("a rename of a frozen name gives the new name and hides the old", a_rename_of_a_frozen_name_gives_the_new_name_and_hides_the_old);
     run_check("a directory made over a removed frozen one is empty", a_directory_made_over_a_removed_frozen_one_is_empty);
+    run_check("a link of a frozen layer is renamed and lchowned", a_link_of_a_frozen_layer_is_renamed_and_lchowned);
     run_check("a freeze with a writer is busy and without one goes through", a_freeze_with_a_writer_is_busy_and_without_one_goes_through);
     run_check("sixty files of the layer are open at once in three processes", sixty_files_of_the_layer_are_open_at_once_in_three_processes);
     run_check("the directory of the layers and its files are hidden", the_directory_of_the_layers_and_its_files_are_hidden);
@@ -2712,6 +2733,14 @@ static int the_stack_is_the_same_after_a_restart(void) {
     LP_CHECK(FAILS(stat("/fz/dir/c", &st), ENOENT));
     LP_CHECK(has_bytes("/fz/dir/c2", "charlie\n"));
     LP_CHECK(has_bytes("/fz/live", "w\n"));
+    /* The links of the frozen layer, moved and chowned before the restart, as they were left. */
+    {
+        char link[64];
+        ssize_t got = readlink("/fz/lnk2", link, sizeof link - 1);
+        LP_CHECK(got == (ssize_t)strlen("/etc/layer-link-text") && memcmp(link, "/etc/layer-link-text", (size_t)got) == 0);
+        LP_CHECK(FAILS(lstat("/fz/lnk", &st), ENOENT));
+        LP_CHECK(lstat("/fz/lnkb", &st) == 0 && st.st_uid == 1234 && st.st_gid == 100);
+    }
     LP_CHECK(FAILS(stat("/etc/layer-lower", &st), ENOENT));
     DIR *d = opendir("/fz/empty");
     LP_CHECK(d != NULL);
@@ -2738,6 +2767,135 @@ static int freezereread_first(void) {
         return 20;
     }
     printf("layer-posix: freeze reread checks passed\n");
+    return 0;
+}
+
+/* ---- the seal and the check (the roles "tamper", "tampercheck", "tamperreread", "cutseal" and
+ * "cutsealverify", `cargo xtask layer-tamper` and `cargo xtask layer-cut seal`) ----
+ *
+ * The first boot makes two layers of known files and freezes each (the freeze waits for the seal).
+ * The host then changes one byte of a file of the second layer in the image of the disk. The second
+ * boot's check names that file (the helper ends with 4 and prints the layer and the path) and LIST
+ * shows the layer damaged. The host then changes one byte of the MANIFEST of the second layer; the
+ * third boot starts with the root raised: the names of that layer are gone and the first layer reads
+ * as before. The cut of the seal: a layer frozen while the service is cut in the middle of the seal,
+ * and a boot that finds the layer sealed when it asks. */
+
+static int the_two_layers_are_frozen_and_sealed_and_a_check_finds_them_clean(void) {
+    LP_CHECK(mkdir("/tp", 0755) == 0);
+    LP_CHECK(make_file("/tp/a", "alpha of the first layer\n") == 0);
+    LP_CHECK(run_helper("freeze", "tp0", NULL) == 0);
+    LP_CHECK(make_file("/tp/b", "bravo of the second layer\n") == 0);
+    LP_CHECK(run_helper("freeze", "tp1", NULL) == 0);
+    LP_CHECK(run_helper("check", "all", NULL) == 0);
+    LP_CHECK(run_helper("status", NULL, NULL) == 0);
+    LP_CHECK(has_bytes("/tp/a", "alpha of the first layer\n"));
+    return 0;
+}
+
+static int tamper_first(void) {
+    run_check("two layers are frozen and sealed and a check finds them clean", the_two_layers_are_frozen_and_sealed_and_a_check_finds_them_clean);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: tamper checks passed\n");
+    return 0;
+}
+
+static int a_check_names_the_changed_file_and_the_root_stays(void) {
+    LP_CHECK(run_helper("check", "all", NULL) == 4);
+    LP_CHECK(run_helper("list", "2", "2") == 0);
+    LP_CHECK(run_helper("status", NULL, NULL) == 0);
+    LP_CHECK(has_bytes("/tp/a", "alpha of the first layer\n"));
+    return 0;
+}
+
+static int tampercheck_first(void) {
+    run_check("a check names the changed file and the root stays", a_check_names_the_changed_file_and_the_root_stays);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: tamper check checks passed\n");
+    return 0;
+}
+
+static int the_layer_of_the_bad_manifest_is_gone_and_the_one_below_reads_the_same(void) {
+    struct stat st;
+    LP_CHECK(has_bytes("/tp/a", "alpha of the first layer\n"));
+    LP_CHECK(FAILS(stat("/tp/b", &st), ENOENT));
+    LP_CHECK(run_helper("status", NULL, NULL) == 0);
+    return 0;
+}
+
+static int tamperreread_first(void) {
+    run_check("the layer of the bad manifest is gone and the one below reads the same", the_layer_of_the_bad_manifest_is_gone_and_the_one_below_reads_the_same);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: tamper reread checks passed\n");
+    return 0;
+}
+
+/* The start with the chain id of the first layer changed in COMPOSITION, and nothing else: the root
+ * is raised over that layer, so its names are gone. */
+static int a_chain_id_that_is_not_the_roots_raises_the_root(void) {
+    struct stat st;
+    LP_CHECK(FAILS(stat("/tp/a", &st), ENOENT));
+    LP_CHECK(run_helper("status", NULL, NULL) == 0);
+    return 0;
+}
+
+static int tamperchain_first(void) {
+    run_check("a chain id that is not the roots raises the root", a_chain_id_that_is_not_the_roots_raises_the_root);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: tamper chain checks passed\n");
+    return 0;
+}
+
+/* The seal that is cut: five files of known bytes and a freeze that never returns (the host kills
+ * the machine when the service stops at its point). */
+static int cutseal_first(void) {
+    char name[32];
+    if (mkdir("/cs", 0755) != 0) return 20;
+    for (int i = 0; i < 5; i++) {
+        snprintf(name, sizeof name, "/cs/f%d", i);
+        char text[32];
+        snprintf(text, sizeof text, "file number %d\n", i);
+        if (make_file(name, text) != 0) return 20;
+    }
+    printf("layer-posix: cutseal begins\n");
+    fflush(stdout);
+    int code = run_helper("freeze", "cs", NULL);
+    printf("layer-posix: cutseal freeze ended with %d\n", code);
+    return 0;
+}
+
+static int the_layer_is_sealed_when_the_service_has_started_again(void) {
+    char name[32];
+    LP_CHECK(run_helper("status", "wait", NULL) == 0);
+    for (int i = 0; i < 5; i++) {
+        snprintf(name, sizeof name, "/cs/f%d", i);
+        char text[32];
+        snprintf(text, sizeof text, "file number %d\n", i);
+        LP_CHECK(has_bytes(name, text));
+    }
+    LP_CHECK(run_helper("check", "all", NULL) == 0);
+    return 0;
+}
+
+static int cutsealverify_first(void) {
+    run_check("the layer is sealed when the service has started again", the_layer_is_sealed_when_the_service_has_started_again);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: cut seal verify checks passed\n");
     return 0;
 }
 
@@ -2778,5 +2936,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "copyfullreread") == 0) return fullreread_first();
     if (argc > 1 && strcmp(argv[1], "cut") == 0) return cut_first();
     if (argc > 1 && strcmp(argv[1], "cutverify") == 0) return cutverify_first();
+    if (argc > 1 && strcmp(argv[1], "tamper") == 0) return tamper_first();
+    if (argc > 1 && strcmp(argv[1], "tampercheck") == 0) return tampercheck_first();
+    if (argc > 1 && strcmp(argv[1], "tamperreread") == 0) return tamperreread_first();
+    if (argc > 1 && strcmp(argv[1], "tamperchain") == 0) return tamperchain_first();
+    if (argc > 1 && strcmp(argv[1], "cutseal") == 0) return cutseal_first();
+    if (argc > 1 && strcmp(argv[1], "cutsealverify") == 0) return cutsealverify_first();
     return launcher();
 }

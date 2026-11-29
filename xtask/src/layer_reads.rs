@@ -12,9 +12,10 @@ use crate::data_image;
 use datafs::mem::MemDevice;
 use datafs::server::Server;
 use datafs::volume;
+use layerd::feed::{Chunk, Feeder, Opaque, Out};
 use layerd::index::Index;
 use layerd::scan::{Failure, Progress, Scan};
-use layerd::volume::{BATCH_BYTES, R, Visit, Volume};
+use layerd::volume::{BATCH_BYTES, Bulk, CELL, LoadPoll, R, Visit, Volume};
 use proto_data as p;
 use proto_data::Method;
 use proto_wire::{Status, Writer};
@@ -27,6 +28,12 @@ struct Direct<'a, 'b> {
     fs: &'a mut datafs::Fs<'b, datafs::Window<MemDevice>>,
     /// The requests the scan made, by method.
     calls: [u32; 64],
+    /// The load of a sealed layer from its MANIFEST (`Volume::load_begin`): the chunks the feeder
+    /// made over the same server, and how it ended.
+    chunks: std::collections::VecDeque<Chunk>,
+    current: Option<Box<Chunk>>,
+    load_end: Option<Out>,
+    opaque: Option<Box<Opaque>>,
 }
 
 impl Direct<'_, '_> {
@@ -118,6 +125,60 @@ impl Volume for Direct<'_, '_> {
     fn read_dir_raw(&mut self, _: u32, _: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)> {
         unused()
     }
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        let mut feeder = Box::new(Feeder::new());
+        let mut chunk = Box::new(Chunk::new());
+        let mut opaque = Box::new(Opaque::new());
+        feeder.start(layer, *root, &mut opaque);
+        let mut made = std::collections::VecDeque::new();
+        let end = {
+            let mut bulk = Frozen {
+                direct: self,
+                second: vec![0; CELL],
+            };
+            loop {
+                match feeder.step(&mut bulk, &mut chunk, &mut opaque) {
+                    Ok(Out::More) => {}
+                    Ok(Out::Chunk) => {
+                        let mut copy = Box::new(Chunk::new());
+                        copy.copy_from(&chunk);
+                        made.push_back(*copy);
+                    }
+                    Ok(end) => break end,
+                    Err(_) => break Out::Mismatch,
+                }
+            }
+        };
+        self.chunks = made;
+        self.load_end = Some(end);
+        self.opaque = Some(opaque);
+        Ok(true)
+    }
+    fn load_poll(&mut self) -> R<LoadPoll> {
+        if self.current.is_some() {
+            return Ok(LoadPoll::Chunk);
+        }
+        if let Some(c) = self.chunks.pop_front() {
+            self.current = Some(Box::new(c));
+            return Ok(LoadPoll::Chunk);
+        }
+        Ok(match self.load_end {
+            Some(Out::Loaded) => LoadPoll::Done,
+            _ => LoadPoll::Mismatch,
+        })
+    }
+    fn load_chunk(&self) -> Option<&Chunk> {
+        self.current.as_deref()
+    }
+    fn load_release(&mut self) {
+        self.current = None;
+    }
+    fn load_opaque(&self, line: u64) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.get(line))
+    }
+    fn load_root_opaque(&self) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.root)
+    }
     fn read_dir_attr_raw(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)> {
         let bytes = self.call(|w| p::handle_call(Method::ReaddirAttr, handle, w))?;
         let more = match u32::from_le_bytes(bytes[..4].try_into().unwrap()) {
@@ -128,6 +189,105 @@ impl Volume for Direct<'_, '_> {
         let rest = &bytes[4..];
         out[..rest.len()].copy_from_slice(rest);
         Ok((rest.len(), more))
+    }
+}
+
+/// The calls of the worker's feeder over the server: the files of a frozen layer are read through
+/// the server's own reads, a piece after the other, into a cell of memory.
+struct Frozen<'a, 'b, 'c> {
+    direct: &'a mut Direct<'b, 'c>,
+    second: Vec<u8>,
+}
+
+impl Bulk for Frozen<'_, '_, '_> {
+    fn open_lower(&mut self, _: &[u8]) -> R<u32> {
+        unused()
+    }
+    fn read_lower(&mut self, _: u32, _: u64, _: usize, _: usize) -> R<usize> {
+        unused()
+    }
+    fn cell(&self) -> &[u8] {
+        &self.second
+    }
+    fn second_cell(&self) -> &[u8] {
+        &self.second
+    }
+    fn close_lower(&mut self, _: u32) {}
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32> {
+        self.direct.open(path, p::READ, 0)
+    }
+    fn read_frozen(&mut self, handle: u32, offset: u64, _at: usize, len: usize) -> R<usize> {
+        let mut got = 0;
+        while got < len {
+            let want = (len - got).min(p::MAX_READ) as u32;
+            let bytes = self
+                .direct
+                .call(|w| p::pread(handle, want, offset + got as u64, w))?;
+            let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            if n == 0 {
+                break;
+            }
+            self.second[got..got + n].copy_from_slice(&bytes[4..4 + n]);
+            got += n;
+        }
+        Ok(got)
+    }
+    fn close_frozen(&mut self, handle: u32) {
+        let _ = self.direct.close(handle);
+    }
+    fn open_work(&mut self, _: &[u8], _: u32, _: u64) -> R<u32> {
+        unused()
+    }
+    fn write_cell(&mut self, _: u32, _: u64, _: usize) -> R<usize> {
+        unused()
+    }
+    fn fsync(&mut self, _: u32) -> R<()> {
+        unused()
+    }
+    fn chown(&mut self, _: &[u8], _: u32, _: u32) -> R<()> {
+        unused()
+    }
+    fn chmod(&mut self, _: &[u8], _: u32) -> R<()> {
+        unused()
+    }
+    fn utimens(&mut self, _: &[u8], _: i64, _: i64) -> R<()> {
+        unused()
+    }
+    fn close(&mut self, handle: u32) -> R<()> {
+        self.direct.close(handle)
+    }
+    fn mkdir(&mut self, _: &[u8], _: u32) -> R<()> {
+        unused()
+    }
+    fn stat(&mut self, path: &[u8]) -> R<p::Stat> {
+        self.direct.stat(path)
+    }
+    fn open(&mut self, _: &[u8], _: u32, _: u32) -> R<u32> {
+        unused()
+    }
+    fn write(&mut self, _: u32, _: &[u8]) -> R<usize> {
+        unused()
+    }
+    fn writers(&mut self, _: &[u8]) -> R<u32> {
+        unused()
+    }
+    fn read_only(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
+    fn rename(&mut self, _: &[u8], _: &[u8]) -> R<()> {
+        unused()
+    }
+    fn unlink(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
+    fn rmdir(&mut self, _: &[u8]) -> R<()> {
+        unused()
+    }
+    fn read_dir_attr(&mut self, _: u32, _: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)> {
+        unused()
+    }
+    fn read(&mut self, _: u32, _: &mut [u8]) -> R<usize> {
+        unused()
     }
 }
 
@@ -158,7 +318,22 @@ pub fn measure() -> Result<Reads, String> {
 
 /// The same for the layers of `stack`, from the bottom up.
 pub fn measure_stack(stack: &[u8]) -> Result<Reads, String> {
-    let dir = std::env::temp_dir().join(format!("stafeto-layer-reads-{}", std::process::id()));
+    measure_with(stack, false)
+}
+
+/// The same with the frozen layers 00 and 01 read from their MANIFEST (the start of a sealed stack).
+#[cfg(test)]
+pub fn measure_sealed(stack: &[u8]) -> Result<Reads, String> {
+    measure_with(stack, true)
+}
+
+fn measure_with(stack: &[u8], sealed: bool) -> Result<Reads, String> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "stafeto-layer-reads-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("volume.img");
     let made = data_image::make_layer_steps_volume(&file, crate::layer_steps::DISK_BYTES);
@@ -177,17 +352,38 @@ pub fn measure_stack(stack: &[u8]) -> Result<Reads, String> {
         server: &mut server,
         fs: &mut fs,
         calls: [0; 64],
+        chunks: Default::default(),
+        current: None,
+        load_end: None,
+        opaque: None,
     };
+    // The roots of the sealed layers, as the host makes them (`layer_seal`).
+    let entries = data_image::layer_steps_entries();
     // The stack of the scale volume from the bottom up: the frozen layers 00 and 01, then the live
     // layer 02, as the layer service builds it (or the layers of `stack` alone).
     let mut at = 0;
+    let loads = |layer: u8| sealed && layer < 2;
+    let mut began = false;
     loop {
         let layer = stack[at];
         let root = format!("/.layers/{layer:02}");
-        match scan.step(&mut index, &mut direct, root.as_bytes(), layer) {
+        let stepped = if loads(layer) {
+            if !began {
+                began = true;
+                let sum = crate::layer_seal::seal(&entries, layer).root;
+                direct
+                    .load_begin(layer, &sum)
+                    .map_err(|e| format!("the load did not begin: {e:?}"))?;
+            }
+            scan.load_step(&mut index, &mut direct, layer)
+        } else {
+            scan.step(&mut index, &mut direct, root.as_bytes(), layer)
+        };
+        match stepped {
             Ok(Progress::More) => {}
             Ok(Progress::Done) if at + 1 < stack.len() => {
                 at += 1;
+                began = false;
                 scan.next_layer();
             }
             Ok(Progress::Done) => break,
@@ -241,7 +437,9 @@ mod tests {
         reads.build()
     }
 
-    /// The reads of the build on the one image of the scale probe. Measured: 2,652 for the live
+    /// The reads of the build on the one image of the scale probe (the stack read by its
+    /// directories; the volume has the frozen layers sealed since part B, and their files are in
+    /// the stack's count). Measured: 2,652 for the live
     /// layer 02 alone without the stat of the marker of the opaque directory (M3), 3,302 with it,
     /// and 5,677 for the whole stack 00, 01, 02; the stat costs about 1,225 reads in the stack, and
     /// one step for each directory opened (4,568 steps with it, 4,055 without, QEMU's 4,056).
@@ -254,5 +452,42 @@ mod tests {
         // The stack of three layers, about 1.95 times the 5,677 measured.
         let stack = reads_of(&[0, 1, 2]);
         assert!(stack < 11_000, "{stack} reads of the stack");
+    }
+
+    /// The reads of the build of the stack of the scale volume with the frozen layers 00 and 01
+    /// sealed and read from their MANIFEST (the start of C5 part B): 3,995 reads and 3,099 steps for
+    /// the layers 00, 01 and 02 (the same stack read by its directories: 5,677 reads and 4,568
+    /// steps). The gate is the measured reads and a quarter more.
+    #[test]
+    fn the_build_of_a_sealed_stack_reads_the_disk_fewer_times_than_the_directories_do() {
+        let sealed = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(|| super::measure_sealed(&[0, 1, 2]))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(
+            sealed.build() < 4_994,
+            "{} reads of the sealed stack",
+            sealed.build()
+        );
+        // And it reads the disk fewer times than the build of the same stack by its directories.
+        let by_directories = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(|| super::measure_stack(&[0, 1, 2]))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(
+            sealed.build() < by_directories.build(),
+            "{} reads of the sealed stack, {} by its directories",
+            sealed.build(),
+            by_directories.build()
+        );
+        // A build from the manifests lists no directory of the frozen layers: its steps are the
+        // lines of the manifests and the live layer's own.
+        assert!(sealed.steps < 4_000, "{} steps", sealed.steps);
     }
 }

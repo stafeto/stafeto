@@ -45,6 +45,12 @@ const COPY: bool = match option_env!("STAFETO_LAYER_NAMES_COPY") {
     Some(v) => !(v.len() == 1 && v.as_bytes()[0] == b'0'),
     None => true,
 };
+/// A build with `STAFETO_LAYER_NAMES_SEAL=0` leaves the freeze and the check out (the breaks of the
+/// probe that aim at other paths, `cargo xtask layer-steps breaks`).
+const SEAL: bool = match option_env!("STAFETO_LAYER_NAMES_SEAL") {
+    Some(v) => !(v.len() == 1 && v.as_bytes()[0] == b'0'),
+    None => true,
+};
 const COPIED_NAMES: u32 = if COPY { 2 } else { 0 };
 const NAMES_AFTER: u32 = NAMES + LOW_DEPTH + 2 - 1 + COPIED_NAMES + 1 + LOWMIX;
 const BIG: &str = "/lowbig/big";
@@ -367,10 +373,21 @@ fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
         },
         Err(status) => t.fail(name, format_args!("the write was answered {status}")),
     }
-    let name = "the live layer is frozen";
-    match super::freeze::freeze(b"steps") {
-        0 => t.ok(name),
-        code => t.fail(name, format_args!("the freeze ended with {code}")),
+    if SEAL {
+        let name = "the live layer is frozen";
+        match super::freeze::freeze(b"steps") {
+            0 => t.ok(name),
+            code => t.fail(name, format_args!("the freeze ended with {code}")),
+        }
+        // The freeze waited for the seal: the layer holds the 64 MiB file, the 1 MiB file and the
+        // 8,000 small ones, and the loop's steps were measured while the worker hashed them. The
+        // check reads the layer 00, which the host sealed (its own code, `layer_seal`), file by
+        // file against that MANIFEST.
+        let name = "a check of the layer sealed by the host finds nothing";
+        match super::freeze::check(b"0") {
+            0 => t.ok(name),
+            code => t.fail(name, format_args!("the check ended with {code}")),
+        }
     }
     let name = "a rename of a directory with a frozen one below it is EXDEV";
     match change(names, n::ChangeOp::Rename, 0, "/d02", "/d02x") {

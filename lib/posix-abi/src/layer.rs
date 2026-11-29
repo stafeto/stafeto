@@ -16,7 +16,7 @@
 //!   the service, SESSION with a copy of the process's identity session gives a session that is
 //!   bound to the process. While the service has no root yet (UNREGISTERED) the layer asks again every
 //!   millisecond for five seconds, and while it says STARTING (it builds its index) for 6.2 s
-//!   (`BUSY_TRIES`), then answers EIO. A root the
+//!   (`BUSY_WINDOW_NS`, with a pause that doubles from a millisecond to 32 ms), then answers EIO. A root the
 //!   table of init does not have (ABSENT: an image with no layer service) is remembered at the
 //!   first path with no wait, and no path of the process goes to the service after it. A service
 //!   with no data volume answers SESSION with NO_STORE and is treated the same way: the paths of
@@ -326,17 +326,52 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
-/// The calls repeated for a service that is busy or builds its index (STARTING), a millisecond
-/// apart: 6.2 s in all (the window of the measurement below). The longest other wait the service
-/// asks for is a compaction of its arena of names that a new name waits for (STARTING for every such
-/// change until it ends): a step moves at most 48 blocks, and each step is a few microseconds of a
-/// CPU under the 50 microseconds in 10 ms of the loop's budget, so the arena of 256 KiB takes under
-/// a second at the worst (names of one byte) and about 0.3 s with names of 100 bytes.
+/// The calls repeated for a service that is busy or builds its index (STARTING): for a window of
+/// 6.2 s in all (the window of the measurement below), with a pause that begins at a millisecond and
+/// doubles up to 32 ms, so that a process that waits for a place in a table (the copies up) does not
+/// keep a slow CPU busy with its own calls: a pause of a fixed millisecond, in a thread of the level
+/// of the worker of the service, left the worker no time on one CPU. The longest other wait the
+/// service asks for is a compaction of its arena of names that a new name waits for (STARTING for
+/// every such change until it ends): a step moves at most 48 blocks, and each step is a few
+/// microseconds of a CPU under the 50 microseconds in 10 ms of the loop's budget, so the arena of
+/// 256 KiB takes under a second at the worst (names of one byte) and about 0.3 s with names of 100
+/// bytes.
 ///
 /// The window is max(5 s, 2 times the longest time from the READY of the data service to that of the
 /// layer service) rounded up, 6.2 s: the measurement of the design report
 /// `2026-11-28-layered-fs-c4-aws-2.md` (t4g.small, 8,192 names, three boots) gives 3,068 ms at most.
-const BUSY_TRIES: u32 = 6_200;
+const BUSY_WINDOW_NS: u64 = 6_200_000_000;
+/// The longest pause between two calls to a busy service.
+const PAUSE_MAX_NS: u64 = 32_000_000;
+
+/// The wait of one call that is asked again while the service is busy: the end of the window and the
+/// pause now.
+struct Busy {
+    deadline: u64,
+    delay: u64,
+}
+
+impl Busy {
+    fn new() -> Busy {
+        Busy {
+            deadline: crate::threads::sleep::now_ns().saturating_add(BUSY_WINDOW_NS),
+            delay: 1_000_000,
+        }
+    }
+
+    /// Pauses before the next call: `Ok(false)` once the window is over, else sleeps the pause (no
+    /// point of cancellation, as `data` does) and doubles it.
+    fn wait(&mut self) -> Result<bool, i32> {
+        let now = crate::threads::sleep::now_ns();
+        if now >= self.deadline {
+            return Ok(false);
+        }
+        let pause = self.delay.min(self.deadline - now);
+        crate::threads::sleep::pause(pause as i64)?;
+        self.delay = (self.delay * 2).min(PAUSE_MAX_NS);
+        Ok(true)
+    }
+}
 
 /// The same for a process service that has no root of the layer service yet (UNREGISTERED): the
 /// service registers its root before it builds its index. A root that does not come in five
@@ -369,7 +404,7 @@ enum Taking {
 /// apart from the failures (`route` learns it before the first call).
 #[inline(never)]
 fn take() -> Result<rt::abi::Handle, Taking> {
-    let mut tries = 0;
+    let mut busy = Busy::new();
     let mut no_root = 0;
     loop {
         if let Some(session) = session() {
@@ -390,10 +425,7 @@ fn take() -> Result<rt::abi::Handle, Taking> {
             }
         };
         match attempt {
-            Attempt::Retry if tries < BUSY_TRIES => {
-                tries += 1;
-                pause().map_err(Taking::Errno)?;
-            }
+            Attempt::Retry if busy.wait().map_err(Taking::Errno)? => {}
             Attempt::NoRoot if no_root < NO_ROOT_TRIES => {
                 no_root += 1;
                 pause().map_err(Taking::Errno)?;
@@ -465,7 +497,7 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
     TAKEN[2].fetch_add(1, Ordering::Relaxed);
     let request = NameMethod::Bind.header().bytes();
     let channel = Handle::<Channel>::borrowed(session);
-    let mut tries = 0;
+    let mut busy = Busy::new();
     loop {
         let copy = crate::data::identity_copy()?;
         let reply = match rt::sys::send_handles(&channel, &request, [copy]) {
@@ -477,10 +509,7 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
         match Reader::new(reply.bytes(&mut buffer)).u32() {
             Ok(0) => return Ok(()),
             Ok(proto_fs::INVALID_ARGUMENT) => return Ok(()),
-            Ok(status) if is_busy(status) && tries < BUSY_TRIES => {
-                tries += 1;
-                pause()?;
-            }
+            Ok(status) if is_busy(status) && busy.wait()? => {}
             Ok(status) => return Err(errno_of(status)),
             Err(_) => return Err(EIO),
         }
@@ -506,7 +535,7 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
     let mut reborn = false;
-    let mut tries = 0;
+    let mut busy = Busy::new();
     loop {
         let session = if take {
             ensure()?
@@ -566,9 +595,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             bind(session)?;
             continue;
         }
-        if is_busy(status) && tries < BUSY_TRIES {
-            tries += 1;
-            pause()?;
+        if is_busy(status) && busy.wait()? {
             continue;
         }
         return Err(errno_of(status));
@@ -1763,7 +1790,7 @@ pub fn clone_for_child(
     let mut w = Writer::new();
     n::write_clone(plan.handles(), &mut w).map_err(write_failed)?;
     let channel = Handle::<Channel>::borrowed(session().ok_or(EIO)?);
-    let mut tries = 0;
+    let mut busy = Busy::new();
     loop {
         let mut reply = match rt::sys::send(&channel, w.as_bytes()) {
             Ok(reply) => reply,
@@ -1779,10 +1806,7 @@ pub fn clone_for_child(
                 let session = reply.handles.take::<Channel>(0).map_err(|_| EIO)?;
                 return Ok(Some(session));
             }
-            s if is_busy(s) && tries < BUSY_TRIES => {
-                tries += 1;
-                pause()?;
-            }
+            s if is_busy(s) && busy.wait()? => {}
             // The service has no place left for the clone (the sessions of the process or of the
             // service): a limit of the moment.
             proto_fs::TOO_MANY_FILES_IN_SYSTEM | proto_fs::TOO_MANY_OPEN_FILES => {

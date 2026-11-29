@@ -14,7 +14,7 @@
 //! need.
 
 use crate::index::{Error, Fields, Index, Kind, OPAQUE, SLOTS, UNSCANNED};
-use crate::volume::{BATCH_BYTES, Volume};
+use crate::volume::{BATCH_BYTES, LoadPoll, Volume};
 use proto_data::{DIRECTORY, KIND_DIRECTORY, READ, dir_attr_entry};
 use proto_wire::Status;
 
@@ -66,6 +66,10 @@ pub fn special(name: &[u8]) -> Special<'_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
+    /// The layer does not match its manifest (`feed`).
+    Mismatch,
+    /// The MANIFEST changed between the two reads: the build starts again.
+    Restart,
     /// The index is full: the arena has no room for the names of the layer.
     NoSpace,
     /// Both buckets of a name are full: the build starts again under another seed.
@@ -122,7 +126,35 @@ pub struct Scan {
     sweep: Option<(u32, u16)>,
     /// The directory being started has been looked at for its opaque marker.
     marker_checked: bool,
+    /// The load of a sealed layer from its MANIFEST (`load_step`).
+    load: Load,
 }
+
+/// Where the load of a layer from its MANIFEST stands: the chunk being taken, and the directories
+/// the lines went through, by depth.
+struct Load {
+    /// A chunk is held and `pos` bytes of it are taken, `done` of its lines.
+    have: bool,
+    done: usize,
+    /// The worker has no chunk: the loop waits for its notification.
+    waiting: bool,
+    /// The lines have all been taken: the directories reach as far as their children next.
+    lifting: bool,
+    /// The directory at each depth (`SKIPPED` for one left out), and the length of its path; the
+    /// path of the deepest.
+    dirs: [u32; crate::walk::DEPTH_MAX + 1],
+    deep: usize,
+}
+
+const SKIPPED: u32 = u32::MAX;
+const LOAD_NEW: Load = Load {
+    have: false,
+    done: 0,
+    waiting: false,
+    lifting: false,
+    dirs: [0; crate::walk::DEPTH_MAX + 1],
+    deep: 0,
+};
 
 impl Scan {
     pub const fn new() -> Scan {
@@ -147,7 +179,13 @@ impl Scan {
             skipped_marks: 0,
             sweep: None,
             marker_checked: false,
+            load: LOAD_NEW,
         }
+    }
+
+    /// Whether the loop waits for the worker (a load with no chunk yet).
+    pub fn waits(&self) -> bool {
+        self.load.waiting
     }
 
     pub fn reset(&mut self) {
@@ -167,6 +205,7 @@ impl Scan {
         self.lifted = 0;
         self.sweep = None;
         self.marker_checked = false;
+        self.load = LOAD_NEW;
     }
 
     /// The start of the next layer of the stack: the names the build has taken stay, the counters
@@ -430,6 +469,190 @@ impl Scan {
             self.batch_last = false;
         }
         Ok(Progress::More)
+    }
+}
+
+impl Scan {
+    /// One step of the load of a sealed layer from its MANIFEST: a few lines of the chunk the
+    /// worker gave go into the index, as the entries of a directory listing do (`step`). The marker
+    /// of an opaque directory is known from the check of the worker (`Volume::load_opaque`), so the
+    /// names of the lower layers are out of the directory before the names of this layer go in.
+    pub fn load_step<V: Volume>(
+        &mut self,
+        index: &mut Index,
+        volume: &mut V,
+        layer: u8,
+    ) -> Result<Progress, Failure> {
+        self.steps += 1;
+        self.load.waiting = false;
+        if index.pruning() {
+            index.prune_step();
+            return Ok(Progress::More);
+        }
+        if let Some((key, from)) = self.sweep {
+            self.sweep = index.opaque_step(key, layer, from).map(|next| (key, next));
+            return Ok(Progress::More);
+        }
+        if !self.started {
+            self.started = true;
+            self.push(0);
+        }
+        if self.load.lifting {
+            self.head = self.tail;
+            return self.lift_pass(index);
+        }
+        if !self.load.have {
+            match volume.load_poll().map_err(Failure::Volume)? {
+                LoadPoll::Wait => {
+                    self.load.waiting = true;
+                    return Ok(Progress::More);
+                }
+                LoadPoll::Mismatch => return Err(Failure::Mismatch),
+                LoadPoll::Failed => {
+                    return Err(Failure::Volume(Status::Unknown(proto_data::IO)));
+                }
+                LoadPoll::Changed => return Err(Failure::Restart),
+                LoadPoll::Done => {
+                    self.load.lifting = true;
+                    return Ok(Progress::More);
+                }
+                LoadPoll::Chunk => {
+                    self.load.have = true;
+                    self.load.done = 0;
+                    if volume.load_chunk().is_some_and(|c| c.first == 0)
+                        && volume.load_root_opaque()
+                    {
+                        index.set_flags(0, OPAQUE, 0);
+                        if let Some(key) = index.dir_key(0) {
+                            self.sweep = Some((key, 0));
+                        }
+                    }
+                    return Ok(Progress::More);
+                }
+            }
+        }
+        let mut taken = 0;
+        let mut at = self.load.done;
+        let mut result = Ok(());
+        let ended;
+        {
+            let Some(chunk) = volume.load_chunk() else {
+                return Err(Failure::Mismatch);
+            };
+            while taken < ENTRIES_PER_STEP && at < chunk.lines {
+                let line_no = chunk.first + at as u64;
+                result = self.load_line(index, &*volume, layer, chunk, at, line_no);
+                at += 1;
+                taken += 1;
+                if result.is_err() || self.sweep.is_some() || index.pruning() {
+                    break;
+                }
+            }
+            ended = at >= chunk.lines;
+        }
+        self.load.done = at;
+        result?;
+        if ended {
+            self.load.have = false;
+            volume.load_release();
+        }
+        Ok(Progress::More)
+    }
+
+    /// One line of the MANIFEST into the index: the worker has made what is needed of it
+    /// (`feed::LineMeta`), so no pass over the path is made here.
+    fn load_line<V: Volume>(
+        &mut self,
+        index: &mut Index,
+        volume: &V,
+        layer: u8,
+        chunk: &crate::feed::Chunk,
+        i: usize,
+        line_no: u64,
+    ) -> Result<(), Failure> {
+        let m = &chunk.meta[i];
+        let depth = usize::from(m.depth);
+        let name = chunk.name(i);
+        // The parent is the last directory at the depth above: the lines come with the parent
+        // before its children, so a line deeper than the directories seen has no parent.
+        let parent = if depth == 1 {
+            0
+        } else if depth >= 2 && depth - 1 <= self.load.deep {
+            self.load.dirs[depth - 1]
+        } else {
+            return Err(Failure::Mismatch);
+        };
+        let (name, kind) = match special(name) {
+            Special::Opaque | Special::Reserved => return Ok(()),
+            Special::Whiteout(target) => (target, Kind::Whiteout),
+            Special::Link(target) => (target, Kind::Link),
+            Special::None if m.dir => (name, Kind::Dir),
+            Special::None => (name, Kind::File),
+        };
+        if m.dir {
+            if depth >= self.load.dirs.len() {
+                return Err(Failure::Mismatch);
+            }
+            self.load.deep = depth;
+            self.load.dirs[depth] = SKIPPED;
+        }
+        if parent == SKIPPED {
+            self.skipped_names += 1;
+            return Ok(());
+        }
+        let fields = Fields {
+            kind,
+            layer,
+            number: m.ino,
+            uid: 0,
+            gid: 0,
+            mode: 0,
+        };
+        match index.insert_shallow(parent, name, fields) {
+            Ok(child) => {
+                if m.dir {
+                    index.set_attr(child, m.ino, m.uid, m.gid, m.mode);
+                    index.set_flags(child, 0, UNSCANNED);
+                    self.push(child);
+                    self.load.dirs[depth] = child;
+                    if volume.load_opaque(line_no) {
+                        index.set_flags(child, OPAQUE, 0);
+                        if let Some(key) = index.dir_key(child) {
+                            self.sweep = Some((key, 0));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Err(Error::Buckets) if self.patient => Err(Failure::Reseed),
+            Err(Error::Buckets) => {
+                if kind == Kind::Whiteout {
+                    self.skipped_marks += 1;
+                } else {
+                    self.skipped_names += 1;
+                }
+                Ok(())
+            }
+            Err(_) => Err(Failure::NoSpace),
+        }
+    }
+
+    /// The pass that lets each directory reach as far as its children, a few in each step.
+    fn lift_pass(&mut self, index: &mut Index) -> Result<Progress, Failure> {
+        if self.lifted == 0 {
+            self.lifted = self.tail;
+        }
+        let mut taken = 0;
+        while self.lifted > 1 && taken < LIFTS_PER_STEP {
+            self.lifted -= 1;
+            index.lift(self.queue[self.lifted % SLOTS]);
+            taken += 1;
+        }
+        Ok(if self.lifted > 1 {
+            Progress::More
+        } else {
+            Progress::Done
+        })
     }
 }
 

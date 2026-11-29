@@ -349,6 +349,8 @@ fn number(text: &[u8]) -> Option<u32> {
 fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
         b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
+        b"check" => Some(freeze::check(arg(argc, argv, 2).unwrap_or(b"all"))),
+        b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
         b"list" => {
             let (frozen, live) = (number(arg(argc, argv, 2)?)?, number(arg(argc, argv, 3)?)?);
             Some(freeze::list(frozen, live))

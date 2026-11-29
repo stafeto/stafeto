@@ -1,0 +1,737 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! What the loop decides about the hash jobs (the layered file system, step C5 part B): which
+//! frozen layer is sealed next, how a result of the worker turns into a COMPOSITION to write, the
+//! run of a CHECK for a client or for the service itself, and the lines the service prints. The
+//! worker does the hashing (`seal`, `check`); the loop never hashes.
+//!
+//! A seal ends with a root and the bytes of the layer; the loop then writes a COMPOSITION in which
+//! the layer is sealed, under the lock of the changes, one write at a time through the worker (the
+//! one commit place). The chain id comes from the chain of the parent layer, which is sealed
+//! before: the seals go in the order of the composition.
+
+use crate::commit::{Ended, Kind as Write, Order};
+use crate::composition::{Layer, State as LayerState};
+use crate::manifest::{PATH_MAX, chain};
+use crate::names::{Core, State};
+use crate::turns::{Busy, Kind, Table};
+use crate::volume::{Lower, Volume};
+use proto_layer as l;
+
+/// The place of the commits that are not a FREEZE in the lock of the changes.
+pub const COMMIT_LOCK: u8 = crate::jobs::JOBS as u8 + 2;
+
+/// A job for the worker: the place in the table of the loop, the kind, the layer and, for a check,
+/// the root the MANIFEST must have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobOrder {
+    pub place: usize,
+    pub kind: Kind,
+    pub layer: u8,
+    pub root: [u8; 32],
+    pub seq: u64,
+    /// For a check: the roots of the layers from the bottom of the main stack to this one (the last
+    /// is `root`), and the chain id COMPOSITION holds for the layer; the worker works the chain id
+    /// out again from the roots.
+    pub roots: [[u8; 32]; l::LAYERS_MAX],
+    pub roots_n: u8,
+    pub chain: Option<[u8; 32]>,
+}
+
+/// What a job ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobResult {
+    Sealed {
+        root: [u8; 32],
+        bytes: u64,
+    },
+    Clean {
+        files: u64,
+    },
+    /// A difference: the path is in `JobEnded::path`.
+    Bad,
+    /// The job failed with this code of `proto_layer`.
+    Failed(u32),
+    /// The job was stopped before its end.
+    Cancelled,
+}
+
+#[derive(Clone, Copy)]
+pub struct JobEnded {
+    pub place: usize,
+    pub kind: Kind,
+    pub layer: u8,
+    /// The order number of the job the place held (a place may be used again).
+    pub seq: u64,
+    pub result: JobResult,
+    pub path: [u8; PATH_MAX],
+    pub path_len: usize,
+}
+
+/// A line the service prints about a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A seal failed with this code: the layer stays unsealed.
+    SealFailed(u8, u32),
+    Sealed(u8),
+    /// A check found a difference in the layer.
+    Damaged(u8),
+    Clean(u8, u64),
+    CheckFailed(u8, u32),
+    /// The manifest of the layer does not match: the root is raised to the new live layer.
+    Raised(u8, u8),
+}
+
+/// The run of a CHECK: the layers it goes through one after the other, and how far it is.
+pub struct CheckRun {
+    /// The session that asked (None for the check the service queues itself).
+    pub owner: Option<u64>,
+    layers: [u8; l::LAYERS_MAX],
+    count: usize,
+    next: usize,
+    /// The job of the layer being checked.
+    place: Option<usize>,
+    pub checked: u32,
+    pub files: u64,
+    /// The layer and the path of the first difference.
+    pub bad: Option<(u8, usize, [u8; PATH_MAX])>,
+    pub failed: Option<u32>,
+    pub finished: bool,
+}
+
+/// What a finished CHECK gives the client.
+pub struct CheckDone {
+    pub checked: u32,
+    pub files: u64,
+    pub bad: Option<(u8, usize, [u8; PATH_MAX])>,
+    pub failed: Option<u32>,
+}
+
+const RESULTS: usize = l::LAYERS_MAX + 1;
+const EVENTS: usize = 16;
+
+pub struct Hashing {
+    pub jobs: Table,
+    /// The seals that ended and wait for their COMPOSITION: the layer, the root and the bytes.
+    results: [Option<(u8, [u8; 32], u64)>; RESULTS],
+    /// The flags `damaged` to write: the layer and the new value.
+    flags: [Option<(u8, bool)>; RESULTS],
+    /// The layers whose seal failed in this instance (a bit for each number).
+    no_retry: u128,
+    /// A commit of the loop is at the worker.
+    pub committing: bool,
+    in_flight: Option<Write>,
+    pub check: Option<CheckRun>,
+    /// The root was raised at the start (STATUS_DEGRADED).
+    pub degraded: bool,
+    /// The layer whose manifest did not match, to raise the root over.
+    pub raise: Option<u8>,
+    events: [Option<Event>; EVENTS],
+    /// The code of a write of the flag `damaged` that failed, told to the check that asked for it.
+    flag_error: Option<u32>,
+}
+
+impl Hashing {
+    pub const fn new() -> Hashing {
+        Hashing {
+            jobs: Table::new(),
+            results: [None; RESULTS],
+            flags: [None; RESULTS],
+            no_retry: 0,
+            committing: false,
+            in_flight: None,
+            check: None,
+            degraded: false,
+            raise: None,
+            events: [None; EVENTS],
+            flag_error: None,
+        }
+    }
+
+    fn event(&mut self, e: Event) {
+        if let Some(slot) = self.events.iter_mut().find(|s| s.is_none()) {
+            *slot = Some(e);
+        }
+    }
+
+    /// The next line to print.
+    pub fn pop_event(&mut self) -> Option<Event> {
+        let at = self.events.iter().position(Option::is_some)?;
+        let e = self.events[at].take();
+        self.events.copy_within(at + 1.., at);
+        self.events[EVENTS - 1] = None;
+        e
+    }
+
+    pub fn push_event(&mut self, e: Event) {
+        self.event(e);
+    }
+
+    /// Whether the seal of `layer` ended and its COMPOSITION is not written yet.
+    pub fn seal_pending(&self, layer: u8) -> bool {
+        self.results.iter().flatten().any(|r| r.0 == layer)
+    }
+
+    /// Whether the seal of `layer` failed in this instance.
+    pub fn seal_failed(&self, layer: u8) -> bool {
+        self.no_retry >> layer & 1 != 0
+    }
+}
+
+/// Whether a check of all the layers that the service queues itself may go now. `base` is when it
+/// was due (the READY for the first, the last check and a day for the next ones, all in
+/// nanoseconds); it waits for a quiet moment (no request for `quiet`) and goes at once when it is
+/// `late` past due.
+pub fn check_may_go(now: u64, base: u64, last_request: u64, quiet: u64, late: u64) -> bool {
+    now >= base && (now.saturating_sub(last_request) >= quiet || now.saturating_sub(base) >= late)
+}
+
+impl Default for Hashing {
+    fn default() -> Self {
+        Hashing::new()
+    }
+}
+
+impl CheckRun {
+    fn new(owner: Option<u64>, layers: &[u8]) -> CheckRun {
+        let mut run = CheckRun {
+            owner,
+            layers: [0; l::LAYERS_MAX],
+            count: layers.len(),
+            next: 0,
+            place: None,
+            checked: 0,
+            files: 0,
+            bad: None,
+            failed: None,
+            finished: layers.is_empty(),
+        };
+        run.layers[..layers.len()].copy_from_slice(layers);
+        run
+    }
+}
+
+impl<V: Volume, L: Lower> Core<'_, V, L> {
+    fn serving(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    /// The layer a seal can start for: frozen, unsealed, with no job and no result waiting and no
+    /// failure in this instance, and with a parent that is sealed or on its way.
+    fn seal_candidate(&self) -> Option<u8> {
+        let c = &self.composition;
+        c.layers().iter().find_map(|x| {
+            let n = x.number;
+            let wanted = x.state == LayerState::Frozen
+                && !x.sealed
+                && !self.hash.jobs.holds(Kind::Seal, n)
+                && !self.hash.seal_pending(n)
+                && !self.hash.seal_failed(n);
+            let parent_ok = x.parent.is_none_or(|p| {
+                c.layer(p).is_some_and(|q| {
+                    q.sealed || self.hash.jobs.holds(Kind::Seal, p) || self.hash.seal_pending(p)
+                })
+            });
+            (wanted && parent_ok).then_some(n)
+        })
+    }
+
+    /// A seal to queue: the next unsealed frozen layer, in the order of the composition. The place
+    /// is taken in the table; the order goes to the worker.
+    pub fn seal_wanted(&mut self) -> Option<JobOrder> {
+        if !self.serving() {
+            return None;
+        }
+        let layer = self.seal_candidate()?;
+        let place = self.hash.jobs.add(Kind::Seal, layer, None).ok()?;
+        let seq = self.hash.jobs.get(place)?.seq;
+        Some(JobOrder {
+            place,
+            kind: Kind::Seal,
+            layer,
+            root: [0; 32],
+            seq,
+            roots: [[0; 32]; l::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
+        })
+    }
+
+    /// The worker ended a job.
+    pub fn job_ended(&mut self, e: &JobEnded) {
+        let mine = self
+            .hash
+            .jobs
+            .get(e.place)
+            .is_some_and(|m| m.kind == e.kind);
+        if !mine {
+            return;
+        }
+        self.hash.jobs.free(e.place);
+        match (e.kind, e.result) {
+            (Kind::Seal, JobResult::Sealed { root, bytes }) => {
+                if let Some(slot) = self.hash.results.iter_mut().find(|s| s.is_none()) {
+                    *slot = Some((e.layer, root, bytes));
+                }
+            }
+            (Kind::Seal, JobResult::Failed(code)) => {
+                self.hash.no_retry |= 1u128 << e.layer;
+                self.hash.event(Event::SealFailed(e.layer, code));
+            }
+            (Kind::Seal, _) => {
+                self.hash.no_retry |= 1u128 << e.layer;
+            }
+            (Kind::Check, _) => self.check_ended(e),
+        }
+    }
+
+    /// The chain id of `layer` over the chain id of its parent; None while the parent is unsealed.
+    fn chain_for(&self, layer: &Layer, root: &[u8; 32]) -> Option<[u8; 32]> {
+        match layer.parent {
+            None => Some(chain(None, root)),
+            Some(p) => {
+                let parent = self.composition.layer(p)?;
+                parent.chain.map(|pc| chain(Some(&pc), root))
+            }
+        }
+    }
+
+    /// The layer will not be sealed in this instance: its seal failed, or a layer below it that
+    /// has to be sealed first will not be.
+    pub fn seal_hopeless(&self, n: u8) -> bool {
+        let Some(x) = self.composition.layer(n) else {
+            return false;
+        };
+        if x.sealed {
+            return false;
+        }
+        if self.hash.seal_failed(n) {
+            return true;
+        }
+        match x.parent {
+            Some(p) => {
+                self.composition.layer(p).is_some_and(|q| !q.sealed)
+                    && !self.hash.jobs.holds(Kind::Seal, p)
+                    && !self.hash.seal_pending(p)
+                    && (self.hash.seal_failed(p) || self.seal_hopeless(p))
+            }
+            None => false,
+        }
+    }
+
+    /// The next write of COMPOSITION the loop wants, with the lock of the changes taken: the raise
+    /// of the root, a seal, a flag. None while a commit is at the worker, the lock is held, or
+    /// nothing is to be written. The order goes to the worker's commit place, and `write_done` ends
+    /// it.
+    pub fn write_wanted(&mut self) -> Option<Order> {
+        let kind = self.write_kind()?;
+        Some(Order {
+            composition: self.composition,
+            kind,
+        })
+    }
+
+    /// `write_wanted` without the copy of the composition, which the caller gives the worker from
+    /// `Core::composition` (`worker::publish_commit`).
+    pub fn write_kind(&mut self) -> Option<Write> {
+        if self.hash.committing {
+            return None;
+        }
+        let kind = self.next_write()?;
+        if !self.work.lock(COMMIT_LOCK) {
+            return None;
+        }
+        self.hash.committing = true;
+        self.hash.in_flight = Some(kind);
+        Some(kind)
+    }
+
+    fn next_write(&mut self) -> Option<Write> {
+        if let Some(layer) = self.hash.raise {
+            return Some(Write::Raise { layer });
+        }
+        if !self.serving() {
+            return None;
+        }
+        for i in 0..self.hash.results.len() {
+            let Some((layer, root, bytes)) = self.hash.results[i] else {
+                continue;
+            };
+            let Some(x) = self.composition.layer(layer).copied() else {
+                self.hash.results[i] = None;
+                continue;
+            };
+            // A layer whose parent is not sealed waits: it cannot have its chain id yet.
+            let Some(chain) = self.chain_for(&x, &root) else {
+                continue;
+            };
+            return Some(Write::Seal {
+                layer,
+                root,
+                chain,
+                bytes,
+            });
+        }
+        self.hash
+            .flags
+            .iter()
+            .flatten()
+            .next()
+            .map(|&(layer, damaged)| Write::Damaged { layer, damaged })
+    }
+
+    /// The worker ended the commit: the composition it wrote is the loop's now, and the lock goes.
+    /// What was written, or the code of the failure.
+    pub fn write_done(&mut self, ended: &Ended) -> Result<Write, u32> {
+        self.work.unlock(COMMIT_LOCK);
+        self.hash.committing = false;
+        let kind = self.hash.in_flight.take();
+        let Some(kind) = kind else {
+            return Err(l::INVALID);
+        };
+        if ended.code != 0 {
+            // A seal that could not be written stays unsealed in this instance.
+            if let Write::Seal { layer, .. } = kind {
+                self.hash.no_retry |= 1u128 << layer;
+                self.hash.event(Event::SealFailed(layer, ended.code));
+                for r in self.hash.results.iter_mut() {
+                    if r.is_some_and(|x| x.0 == layer) {
+                        *r = None;
+                    }
+                }
+            }
+            if let Write::Damaged { layer, .. } = kind {
+                self.hash.flag_error = Some(ended.code);
+                for f in self.hash.flags.iter_mut() {
+                    if f.is_some_and(|x| x.0 == layer) {
+                        *f = None;
+                    }
+                }
+            }
+            if let Write::Raise { .. } = kind {
+                self.hash.raise = None;
+                self.raising = false;
+                self.state = State::Failed(ended.code);
+            }
+            return Err(ended.code);
+        }
+        self.composition = ended.composition;
+        match kind {
+            Write::Seal { layer, .. } => {
+                for r in self.hash.results.iter_mut() {
+                    if r.is_some_and(|x| x.0 == layer) {
+                        *r = None;
+                    }
+                }
+                self.hash.event(Event::Sealed(layer));
+            }
+            Write::Damaged { layer, .. } => {
+                for f in self.hash.flags.iter_mut() {
+                    if f.is_some_and(|x| x.0 == layer) {
+                        *f = None;
+                    }
+                }
+            }
+            Write::Raise { layer } => {
+                self.hash.raise = None;
+                self.hash.degraded = true;
+                let live = self.composition.live().number;
+                self.hash.event(Event::Raised(layer, live));
+                // The build starts again over the new stack.
+                self.restart_build();
+            }
+            _ => {}
+        }
+        Ok(kind)
+    }
+
+    /// Queues the flag `damaged` of a layer when a check says it differs from what the composition
+    /// has.
+    fn flag(&mut self, layer: u8, damaged: bool) {
+        let now = self.composition.layer(layer).is_some_and(|x| x.damaged);
+        if now == damaged {
+            return;
+        }
+        let slots = &mut self.hash.flags;
+        if let Some(slot) = slots.iter_mut().flatten().find(|s| s.0 == layer) {
+            slot.1 = damaged;
+        } else if let Some(slot) = slots.iter_mut().find(|s| s.is_none()) {
+            *slot = Some((layer, damaged));
+        }
+    }
+
+    // ------------------------------------------------------------------ CHECK
+
+    /// A CHECK for `selector` (a layer by number, by chain id, or all), for the session `owner` or
+    /// for the service (None). A check the service queued itself gives way to one a session asks
+    /// for. The layers are the sealed frozen ones; the code of the refusal otherwise.
+    pub fn check_begin(&mut self, selector: &l::Selector, owner: Option<u64>) -> Result<(), u32> {
+        if !self.serving() {
+            return Err(l::STARTING);
+        }
+        if self.hash.check.as_ref().is_some_and(|r| r.owner.is_some()) {
+            return Err(l::BUSY);
+        }
+        // A full table (eight jobs wait or run) is BUSY for a session's check.
+        if owner.is_some() && self.jobs_busy().is_err() {
+            return Err(l::BUSY);
+        }
+        let mut layers = [0u8; l::LAYERS_MAX];
+        let mut count = 0;
+        match selector {
+            l::Selector::All => {
+                for x in self.composition.layers() {
+                    if x.state == LayerState::Frozen && x.sealed && count < layers.len() {
+                        layers[count] = x.number;
+                        count += 1;
+                    }
+                }
+            }
+            l::Selector::Live => return Err(l::NOT_FROZEN),
+            sel => {
+                let found = self.composition.layers().iter().find(|x| match sel {
+                    l::Selector::Number(n) => u32::from(x.number) == *n,
+                    l::Selector::Chain(id) => x.chain.as_ref() == Some(id),
+                    _ => false,
+                });
+                let Some(x) = found else {
+                    return Err(l::NOT_FOUND);
+                };
+                if x.state == LayerState::Live {
+                    return Err(l::NOT_FROZEN);
+                }
+                if !x.sealed {
+                    return Err(l::UNSEALED);
+                }
+                layers[0] = x.number;
+                count = 1;
+            }
+        }
+        // The run that replaces the service's own cancels the job of that one.
+        if let Some(old) = self.hash.check.take()
+            && let Some(place) = old.place
+            && let Some(m) = self.hash.jobs.get_mut(place)
+        {
+            m.cancelled = true;
+        }
+        self.hash.check = Some(CheckRun::new(owner, &layers[..count]));
+        Ok(())
+    }
+
+    /// The next layer of the run to queue, when the one before it has ended.
+    pub fn check_wanted(&mut self) -> Option<JobOrder> {
+        if !self.serving() {
+            return None;
+        }
+        let run = self.hash.check.as_mut()?;
+        if run.finished || run.place.is_some() || run.next >= run.count {
+            return None;
+        }
+        let layer = run.layers[run.next];
+        let owner = run.owner;
+        let root = self.composition.layer(layer)?.root?;
+        let Ok(place) = self.hash.jobs.add(Kind::Check, layer, owner) else {
+            return None;
+        };
+        if let Some(run) = self.hash.check.as_mut() {
+            run.place = Some(place);
+        }
+        let seq = self.hash.jobs.get(place)?.seq;
+        // The roots from the bottom of the main stack up to the layer.
+        let mut roots = [[0u8; 32]; l::LAYERS_MAX];
+        let mut n = 0;
+        let mut at = Some(layer);
+        while let Some(k) = at {
+            let x = self.composition.layer(k)?;
+            if n == roots.len() {
+                break;
+            }
+            roots[n] = x.root?;
+            n += 1;
+            at = x.parent;
+        }
+        roots[..n].reverse();
+        let chain = self.composition.layer(layer)?.chain;
+        Some(JobOrder {
+            place,
+            kind: Kind::Check,
+            layer,
+            root,
+            seq,
+            roots,
+            roots_n: n as u8,
+            chain,
+        })
+    }
+
+    fn check_ended(&mut self, e: &JobEnded) {
+        let Some(run) = self.hash.check.as_mut() else {
+            return;
+        };
+        if run.place != Some(e.place) {
+            return;
+        }
+        run.place = None;
+        match e.result {
+            JobResult::Clean { files } => {
+                run.checked += 1;
+                run.files += files;
+                run.next += 1;
+                self.hash.event(Event::Clean(e.layer, files));
+                self.flag(e.layer, false);
+            }
+            JobResult::Bad => {
+                run.checked += 1;
+                run.next += 1;
+                if run.bad.is_none() {
+                    run.bad = Some((e.layer, e.path_len, e.path));
+                }
+                self.hash.event(Event::Damaged(e.layer));
+                self.flag(e.layer, true);
+            }
+            JobResult::Failed(code) => {
+                run.failed = Some(code);
+                run.finished = true;
+                self.hash.event(Event::CheckFailed(e.layer, code));
+            }
+            // A check that was cancelled is gone.
+            _ => {
+                run.finished = true;
+            }
+        }
+        if let Some(run) = self.hash.check.as_mut()
+            && run.next >= run.count
+        {
+            run.finished = true;
+        }
+    }
+
+    /// The finished run of the session `owner` (its result, taken once).
+    pub fn check_take(&mut self, owner: u64) -> Option<CheckDone> {
+        // The reply waits for the flags `damaged` the check found to be written: a LIST after it
+        // shows them.
+        if self.flags_pending() {
+            return None;
+        }
+        let run = self.hash.check.as_ref()?;
+        if run.owner != Some(owner) || !run.finished {
+            return None;
+        }
+        let run = self.hash.check.take()?;
+        Some(CheckDone {
+            checked: run.checked,
+            files: run.files,
+            bad: run.bad,
+            // A flag that could not be written is told with the code of the write.
+            failed: run.failed.or(self.hash.flag_error.take()),
+        })
+    }
+
+    /// Whether a flag `damaged` waits to be written or is being written.
+    pub fn flags_pending(&self) -> bool {
+        self.hash.flags.iter().any(Option::is_some)
+            || matches!(self.hash.in_flight, Some(Write::Damaged { .. }))
+    }
+
+    /// The finished run the service queued itself goes away.
+    pub fn check_reap(&mut self) {
+        if self
+            .hash
+            .check
+            .as_ref()
+            .is_some_and(|r| r.owner.is_none() && r.finished)
+        {
+            self.hash.check = None;
+        }
+    }
+
+    /// Whether the session `owner` has a check under way.
+    pub fn check_of(&self, owner: u64) -> bool {
+        self.hash
+            .check
+            .as_ref()
+            .is_some_and(|r| r.owner == Some(owner))
+    }
+
+    /// The session `owner` went away: its check stops. The places of the jobs the worker has taken
+    /// are given to `each`, which tells the worker to stop them.
+    pub fn check_depart(&mut self, owner: u64, each: impl FnMut(usize, bool)) {
+        if self
+            .hash
+            .check
+            .as_ref()
+            .is_some_and(|r| r.owner == Some(owner))
+        {
+            self.hash.check = None;
+        }
+        self.hash.jobs.depart(owner, each);
+    }
+
+    /// The jobs for STATUS: the kind that runs (a seal first), the jobs that wait.
+    pub fn job_summary(&self) -> (u32, u32) {
+        let mut running = l::JOB_NONE;
+        let mut queued = 0;
+        for place in 0..crate::turns::PLACES {
+            let Some(m) = self.hash.jobs.get(place) else {
+                continue;
+            };
+            if m.started {
+                let job = match m.kind {
+                    Kind::Seal => l::JOB_SEAL,
+                    Kind::Check => l::JOB_CHECK,
+                };
+                if running == l::JOB_NONE || job == l::JOB_SEAL {
+                    running = job;
+                }
+            } else {
+                queued += 1;
+            }
+        }
+        // A seal that waits shows as the running job while none runs (the worker takes it next).
+        if running == l::JOB_NONE && queued > 0 {
+            running = if self.hash.jobs.holds_kind(Kind::Seal) {
+                l::JOB_SEAL
+            } else {
+                l::JOB_CHECK
+            };
+            queued -= 1;
+        }
+        (running, queued)
+    }
+
+    /// The code a request of a check answers while the service cannot serve.
+    pub fn gate_for_hash(&self) -> Result<(), proto_wire::Status> {
+        self.gate()
+    }
+
+    /// An order of the loop's own write that did not reach the worker: the lock goes.
+    pub fn write_abandoned(&mut self) {
+        self.work.unlock(COMMIT_LOCK);
+        self.hash.committing = false;
+        self.hash.in_flight = None;
+    }
+
+    /// Whether any frozen layer is unsealed (STATUS_UNSEALED).
+    pub fn has_unsealed(&self) -> bool {
+        self.composition
+            .layers()
+            .iter()
+            .any(|x| x.state == LayerState::Frozen && !x.sealed)
+    }
+
+    /// Marks the worker's taking of a job.
+    pub fn job_started(&mut self, place: usize) {
+        if let Some(m) = self.hash.jobs.get_mut(place) {
+            m.started = true;
+        }
+    }
+
+    pub fn jobs_busy(&self) -> Result<(), Busy> {
+        if self.hash.jobs.count() >= crate::turns::PLACES {
+            Err(Busy)
+        } else {
+            Ok(())
+        }
+    }
+}

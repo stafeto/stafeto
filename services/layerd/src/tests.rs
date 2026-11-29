@@ -294,7 +294,7 @@ fn a_frozen_layer_a_broken_file_and_a_lost_live_layer_are_damaged() {
         core.prepare();
         assert_eq!(core.state, State::Damaged, "{text:?}");
         let mut w = Writer::new();
-        assert_eq!(core.status(&mut w), Err(st(l::DAMAGED)));
+        assert_eq!(core.status(&mut w, 0), Err(st(l::DAMAGED)));
         assert_eq!(
             open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
             Some(st(l::DAMAGED))
@@ -311,7 +311,7 @@ fn with_no_volume_the_service_says_so() {
     core.prepare();
     assert_eq!(core.state, State::NoStore);
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     let stat = l::Stat::read(w.as_bytes()).unwrap();
     assert_eq!(stat.flags, l::STATUS_NO_STORE);
     assert_eq!(
@@ -340,7 +340,7 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
         Some(st(l::STARTING))
     );
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     assert_eq!(
         l::Stat::read(w.as_bytes()).unwrap().flags,
         l::STATUS_STARTING
@@ -378,7 +378,7 @@ fn until_the_index_is_built_the_names_answer_starting() {
         Some(st(l::STARTING))
     );
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     assert_eq!(
         l::Stat::read(w.as_bytes()).unwrap().flags,
         l::STATUS_STARTING
@@ -392,7 +392,7 @@ fn until_the_index_is_built_the_names_answer_starting() {
     assert_eq!(core.state, State::Ready);
     assert_eq!(core.guard_lower(), Ok(true));
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     let stat = l::Stat::read(w.as_bytes()).unwrap();
     assert_eq!((stat.flags, stat.live, stat.frozen), (0, 0, 0));
     // etc, home, opq, passwd, own.conf, secret, u1, u2 and the mark of motd.
@@ -1271,7 +1271,7 @@ fn build_to_the_end(core: &mut Core<'_, FakeVolume, FakeLower>) -> u32 {
 
 fn status_flags(core: &Core<'_, FakeVolume, FakeLower>) -> u32 {
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     l::Stat::read(w.as_bytes()).unwrap().flags
 }
 

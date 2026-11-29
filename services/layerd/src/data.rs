@@ -346,6 +346,34 @@ impl Volume for Data {
         Ok((rest.len(), more))
     }
 
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        Ok(crate::worker::load_begin(layer, root))
+    }
+
+    fn load_poll(&mut self) -> R<layerd::volume::LoadPoll> {
+        Ok(crate::worker::load_poll())
+    }
+
+    fn load_chunk(&self) -> Option<&layerd::feed::Chunk> {
+        crate::worker::load_chunk()
+    }
+
+    fn load_release(&mut self) {
+        crate::worker::load_release()
+    }
+
+    fn load_opaque(&self, line: u64) -> bool {
+        crate::worker::load_opaque(line)
+    }
+
+    fn load_root_opaque(&self) -> bool {
+        crate::worker::load_root_opaque()
+    }
+
+    fn load_cancel(&mut self) {
+        crate::worker::load_cancel()
+    }
+
     fn export(&mut self, handle: u32) -> R<Self::Pass> {
         let (mut reply, _) = self.exchange(|w| p::handle_call(Method::Export, handle, w))?;
         reply.handles.take_any(0).map_err(|_| Status::BadSize)

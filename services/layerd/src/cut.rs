@@ -20,6 +20,13 @@ pub const MARKED: u8 = 5;
 /// The volume has the new name of a rename, and the index does not follow yet.
 pub const MOVED: u8 = 6;
 
+/// The seal of a layer has hashed its second file (the total of the files is not known to the walk,
+/// so the point is a count and not half): the MANIFEST and INODES are half written in `work/`.
+pub const SEAL_MID: u8 = 7;
+/// The MANIFEST and INODES of a layer are in place under `/.layers`, and COMPOSITION still says
+/// the layer is unsealed.
+pub const SEAL_RENAMED: u8 = 8;
+
 /// The point of the build, 0 for none.
 pub const AT: u8 = if cfg!(feature = "probe-cut") {
     match option_env!("STAFETO_LAYERD_CUT_AT") {
@@ -58,6 +65,8 @@ mod tests {
             COPY_RENAMED,
             MARKED,
             MOVED,
+            SEAL_MID,
+            SEAL_RENAMED,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(*a != 0);
