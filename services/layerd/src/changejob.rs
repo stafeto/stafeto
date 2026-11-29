@@ -1487,11 +1487,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             Phase::LeafA => {
                 let leaf = job.a.leaf;
-                let ino = self
+                let (ino, kind) = self
                     .copies
                     .facts(place, generation)
-                    .map_or(0, |(_, stat, _, _)| stat.ino);
-                let same = matches!(leaf, Some(Leaf::Lower(ls)) if ls.ino == ino && ls.kind == 2);
+                    .map_or((0, 2), |(_, stat, _, _)| (stat.ino, stat.kind));
+                // The copy is of a file (2) or of a link of a frozen layer (5).
+                let same =
+                    matches!(leaf, Some(Leaf::Lower(ls)) if ls.ino == ino && ls.kind == kind);
                 // The deliberate break `break-layerd-copy-recheck`: the copy is made visible whatever
                 // the walk found at the name.
                 let same = same || cfg!(feature = "break-layerd-copy-recheck");
@@ -1964,9 +1966,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     // directory of the lower set stays CROSS_DEVICE (the program copies it).
                     Leaf::Lower(ls) => match ls.kind {
                         2 => (0, Kind::File, Some(ls)),
-                        // The link of a frozen layer is not read from the volume by the copy: the
-                        // program makes the link again.
-                        5 if job.a.frozen.is_some() => return fail(proto_fs::CROSS_DEVICE),
+                        // The link of a frozen layer is the file that holds its text: it is copied up
+                        // as a file and then renamed, as a file is. The break
+                        // `break-layerd-frozen-link-exdev` leaves it to the program, which makes the
+                        // link again.
+                        5 if job.a.frozen.is_some() => {
+                            if cfg!(feature = "break-layerd-frozen-link-exdev") {
+                                return fail(proto_fs::CROSS_DEVICE);
+                            }
+                            (0, Kind::Link, Some(ls))
+                        }
                         5 => (0, Kind::Link, Some(ls)),
                         _ => return fail(proto_fs::CROSS_DEVICE),
                     },
@@ -2288,7 +2297,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         job: &mut ChangeJob<V, L>,
         ls: LowerStat,
     ) -> F<Option<Done<V::Pass>>> {
-        if ls.kind == 2 {
+        if ls.kind == 2 || job.a.frozen.is_some() {
             return self.plan_copy(job, ls, crate::copy::Kind::Whole);
         }
         self.number_kept(&ls)?;
@@ -2308,8 +2317,15 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     ) -> F<Option<Done<V::Pass>>> {
         let who = c.who.identity(false);
         let leg = &mut job.a;
+        // The C library resolves the links of a path before it asks (all but the last for `lchown`,
+        // which is a `chown` that does not follow), so a link at the end of a path that arrives here
+        // is the name `lchown` means.
+        let no_follow = job.op == ChangeOp::Chown;
         let (step, state) = {
             let mut walk = Walk::resume(&leg.plain[..leg.len], leg.pos, leg.cur, leg.hid);
+            if no_follow {
+                walk = walk.no_follow();
+            }
             let step = walk.advance(self.index, who, STEP);
             (step, walk.state())
         };
@@ -2345,6 +2361,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 } else if job.a.dotted {
                     let mut vp = [0u8; 512];
                     let n = self.vpath(id, &mut vp)?;
+                    job.b.plain[..n].copy_from_slice(&vp[..n]);
+                    n
+                } else if self.index.entry(id).is_some_and(|e| e.kind == Kind::Link) {
+                    // A link of the live layer is the file that holds its text.
+                    let mut vp = [0u8; 512];
+                    let n = Self::leg_vpath_in(live, &job.a, plain.len(), true, &mut vp)?;
                     job.b.plain[..n].copy_from_slice(&vp[..n]);
                     n
                 } else {
@@ -2549,10 +2571,19 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.plan_copy(job, ls, crate::copy::Kind::Whole)
             }
             5 => {
-                // A link takes `lchown` only (its mode and times are not the volume's to keep); the
-                // link of a frozen layer takes none (the copy reads the text from the lower set).
-                if job.op != ChangeOp::Chown || trailing || job.a.frozen.is_some() {
+                // A link takes `lchown` only (its mode and times are not the volume's to keep). The
+                // link of a frozen layer is the file that holds its text: it is copied up as a file
+                // (the rights are checked first), and the request sent again changes the owner of the
+                // copy. The break `break-layerd-frozen-link-exdev` refuses it as part A did.
+                if job.op != ChangeOp::Chown || trailing {
                     return fail(proto_fs::NOT_SUPPORTED);
+                }
+                if job.a.frozen.is_some() {
+                    if cfg!(feature = "break-layerd-frozen-link-exdev") {
+                        return fail(proto_fs::NOT_SUPPORTED);
+                    }
+                    Self::attr_plan(c, job, 0, Kind::Link, &attr, ls.ino)?;
+                    return self.plan_copy(job, ls, crate::copy::Kind::Whole);
                 }
                 let mut plan = Self::attr_plan(c, job, 0, Kind::Link, &attr, ls.ino)?;
                 plan.fresh = true;
@@ -2635,7 +2666,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     ) -> F<Option<Done<V::Pass>>> {
         // The names the layer would make must fit the volume.
         let mut vp = [0u8; 512];
-        self.leg_vpath(&job.a, job.a.parts.len, false, &mut vp)?;
+        self.leg_vpath(&job.a, job.a.parts.len, ls.kind == 5, &mut vp)?;
         if job.a.frozen.is_none() {
             self.number_kept(&ls)?;
         }
@@ -3751,7 +3782,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         };
         let (work, wl) = crate::copy::work_path(place, generation);
         let mut live = [0u8; 512];
-        let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut live)?;
+        let link = stat.kind == 5;
+        let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut live)?;
         let parent = job.dir_a;
         let room = self.index.room(parent, job.a.leaf_name());
         if room != Room::Yes {
@@ -3772,7 +3804,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             self.volume.cut(crate::cut::COPY_RENAMED);
         }
         let fields = Fields {
-            kind: Kind::File,
+            kind: if link { Kind::Link } else { Kind::File },
             layer: self.composition.live().number,
             number: stat.ino,
             uid: stat.uid,

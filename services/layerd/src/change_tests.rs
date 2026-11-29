@@ -5003,3 +5003,87 @@ mod hashing_tests {
         assert_eq!(b.volume.loaded, [0, 1, 0]);
     }
 }
+
+// ---------------------------------------------------------------------- the link of a frozen layer
+
+/// The stack volume with a symbolic link in the frozen layer 00: the file `.wh..wh.lnk.sym`, which
+/// holds the text of the link.
+fn link_volume() -> FakeVolume {
+    let mut v = stack_volume();
+    v.file("/.layers/00/fz/.wh..wh.lnk.sym", 0o644, 7, b"/etc/motd");
+    v
+}
+
+fn lchown(core: &mut C<'_>, path: &str, uid: u64, gid: u64) -> Result<Vec<u8>, Status> {
+    let v = who(0);
+    let c = Client { owner: 40, who: &v };
+    let mut w = Writer::new();
+    core.change(
+        &c,
+        &n::Change {
+            op: ChangeOp::Chown,
+            a: uid,
+            b: gid,
+            first: path.as_bytes(),
+            second: b"",
+        },
+        &mut w,
+    )?;
+    Ok(w.as_bytes().to_vec())
+}
+
+#[test]
+fn a_rename_of_a_link_of_a_frozen_layer_copies_it_as_a_file_and_marks_its_old_name() {
+    let mut world = World::new();
+    let mut core = world.core(link_volume());
+    ready(&mut core);
+    assert_eq!(entry_at(&core, "/fz/sym").map(|e| e.kind), Some(Kind::Link));
+    let ino = node(&core, "/.layers/00/fz/.wh..wh.lnk.sym").unwrap().ino;
+    let (r, tickets) = rename_waiting(&mut core, 0, "/fz/sym", "/fz/sym2");
+    r.unwrap();
+    assert_eq!(tickets.len(), 1);
+    // The new name is a link of the live layer with the text and the number of the frozen one, the
+    // old name is marked and the frozen file stays.
+    let made = node(&core, "/.layers/02/fz/.wh..wh.lnk.sym2").unwrap();
+    assert_eq!((made.data.as_slice(), made.ino), (&b"/etc/motd"[..], ino));
+    assert!(node(&core, "/.layers/02/fz/.wh.sym").is_some());
+    assert!(node(&core, "/.layers/00/fz/.wh..wh.lnk.sym").is_some());
+    assert_eq!(readlink(&mut core, 0, "/fz/sym2").unwrap(), b"/etc/motd");
+    assert_eq!(
+        stat(&mut core, 0, "/fz/sym", 0).err(),
+        Some(st(f::NO_ENTRY))
+    );
+    // A start again from the volume sees the same.
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(readlink(&mut core, 0, "/fz/sym2").unwrap(), b"/etc/motd");
+    assert_eq!(
+        stat(&mut core, 0, "/fz/sym", 0).err(),
+        Some(st(f::NO_ENTRY))
+    );
+}
+
+#[test]
+fn lchown_of_a_link_of_a_frozen_layer_copies_it_and_the_request_again_changes_the_owner() {
+    let mut world = World::new();
+    let mut core = world.core(link_volume());
+    ready(&mut core);
+    let reply = lchown(&mut core, "/fz/sym", 5, 6).unwrap();
+    let ticket = copying(&reply);
+    settle(&mut core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    let copy = node(&core, "/.layers/02/fz/.wh..wh.lnk.sym").unwrap();
+    assert_eq!(copy.data, b"/etc/motd");
+    // The request sent again finds the copy in the live layer and changes its owner; the frozen
+    // file is as it was.
+    lchown(&mut core, "/fz/sym", 5, 6).unwrap();
+    let copy = node(&core, "/.layers/02/fz/.wh..wh.lnk.sym").unwrap();
+    assert_eq!((copy.uid, copy.gid), (5, 6));
+    assert_eq!(
+        node(&core, "/.layers/00/fz/.wh..wh.lnk.sym").unwrap().uid,
+        7
+    );
+    assert_eq!(readlink(&mut core, 0, "/fz/sym").unwrap(), b"/etc/motd");
+}

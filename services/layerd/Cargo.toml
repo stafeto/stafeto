@@ -99,6 +99,9 @@ break-layerd-manifest-order = []
 # `break-layerd-check-no-read`: the check compares the names and sizes of a layer with its MANIFEST and
 # skips the sums and the root, so a changed byte goes unseen (`cargo xtask layer-tamper`).
 break-layerd-check-no-read = []
+# `break-layerd-frozen-link-exdev`: the `rename` of a symbolic link of a frozen layer is EXDEV and its
+# `lchown` NOT_SUPPORTED, as in part A (`cargo test -p layerd`, `cargo xtask layer-posix freeze breaks`).
+break-layerd-frozen-link-exdev = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 

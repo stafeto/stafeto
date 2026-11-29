@@ -626,12 +626,23 @@ impl Copier {
         None
     }
 
-    /// The path of the file of a frozen layer on the volume: `/.layers/NN` and the path of the name.
-    fn frozen_path(layer: u8, path: &[u8]) -> ([u8; PATH + 11], usize) {
-        let mut out = [0u8; PATH + 11];
+    /// The path of the file of a frozen layer on the volume: `/.layers/NN` and the path of the name;
+    /// for a symbolic link (the file `.wh..wh.lnk.<name>` that holds its text) the file's name.
+    fn frozen_path(layer: u8, path: &[u8], link: bool) -> ([u8; PATH + 11 + 12], usize) {
+        let mut out = [0u8; PATH + 11 + 12];
         out[..11].copy_from_slice(&crate::names::layer_root(layer));
-        out[11..11 + path.len()].copy_from_slice(path);
-        (out, 11 + path.len())
+        let mut at = 11;
+        let mut rest = path;
+        if link && let Some(slash) = path.iter().rposition(|&b| b == b'/') {
+            out[at..at + slash + 1].copy_from_slice(&path[..=slash]);
+            at += slash + 1;
+            let prefix = crate::scan::LINK_PREFIX;
+            out[at..at + prefix.len()].copy_from_slice(prefix);
+            at += prefix.len();
+            rest = &path[slash + 1..];
+        }
+        out[at..at + rest.len()].copy_from_slice(rest);
+        (out, at + rest.len())
     }
 
     fn close_source<B: Bulk>(order: &Order, fd: u32, bulk: &mut B) {
@@ -708,7 +719,11 @@ impl Copier {
                             let fd = bulk.open_lower(run.order.path()).map_err(fail)?;
                             (fd, 0)
                         } else {
-                            let (path, n) = Self::frozen_path(layer, run.order.path());
+                            let (path, n) = Self::frozen_path(
+                                layer,
+                                run.order.path(),
+                                run.order.stat.kind == 5,
+                            );
                             (bulk.open_frozen(&path[..n]).map_err(fail)?, 0)
                         }
                     }
