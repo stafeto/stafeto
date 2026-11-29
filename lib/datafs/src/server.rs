@@ -2202,6 +2202,7 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn do_open<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
