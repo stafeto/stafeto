@@ -1437,6 +1437,18 @@ impl Layerd {
         if let Err(code) = self.core.check_begin(&selector, Some(label)) {
             return st(code);
         }
+        // The check the service queued itself gives way: its job at the worker is told to stop.
+        for place in 0..layerd::turns::PLACES {
+            if self
+                .core
+                .hash
+                .jobs
+                .get(place)
+                .is_some_and(|m| m.cancelled)
+            {
+                worker::cancel_job(place);
+            }
+        }
         let Some(rec) = self.sessions[place].as_mut() else {
             return st(l::NOT_ALLOWED);
         };

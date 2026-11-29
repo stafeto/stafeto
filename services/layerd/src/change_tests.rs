@@ -4782,6 +4782,24 @@ mod hashing_tests {
     }
 
     #[test]
+    fn a_check_is_busy_when_the_eight_places_of_the_jobs_are_taken() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        settle_hash(&mut core);
+        for n in 0..8u8 {
+            core.hash.jobs.add(Kind::Check, n, None).unwrap();
+        }
+        assert_eq!(
+            core.check_begin(&proto_layer::Selector::All, Some(7)),
+            Err(proto_layer::BUSY)
+        );
+        // The service's own check is not refused: it waits for a place.
+        assert_eq!(core.check_begin(&proto_layer::Selector::All, None), Ok(()));
+    }
+
+    #[test]
     fn the_session_that_goes_cancels_its_check_and_a_seal_outlives_a_cancel() {
         let mut world = World::new();
         let mut core = world.core(volume());

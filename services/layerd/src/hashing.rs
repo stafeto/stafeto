@@ -422,6 +422,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if self.hash.check.as_ref().is_some_and(|r| r.owner.is_some()) {
             return Err(l::BUSY);
         }
+        // A full table (eight jobs wait or run) is BUSY for a session's check.
+        if owner.is_some() && self.jobs_busy().is_err() {
+            return Err(l::BUSY);
+        }
         let mut layers = [0u8; l::LAYERS_MAX];
         let mut count = 0;
         match selector {
