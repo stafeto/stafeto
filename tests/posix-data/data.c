@@ -1210,6 +1210,15 @@ static int refused_forms(void) {
     DATA_CHECK(fd >= 0);
     errno = 0;
     DATA_CHECK(link("/data/w-links", "/data/w-links2") == -1 && errno == EMLINK);
+    /* LINK_MAX is no constant: pathconf says 1 here, and the header leaves it undefined. */
+#ifdef LINK_MAX
+    DATA_CHECK(0);
+#endif
+    DATA_CHECK(pathconf("/data/w-links", _PC_LINK_MAX) == 1);
+    DATA_CHECK(fpathconf(fd, _PC_LINK_MAX) == 1);
+    DATA_CHECK(pathconf("/data", _PC_LINK_MAX) == 1);
+    errno = 0;
+    DATA_CHECK(pathconf("/data/w-absent", _PC_LINK_MAX) == -1 && errno == ENOENT);
     errno = 0;
     DATA_CHECK(symlink("/data/w-links", "/data/w-sym") == -1 && errno == EPERM);
     errno = 0;

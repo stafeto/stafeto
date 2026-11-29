@@ -1696,7 +1696,6 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
                 tries += 1;
                 pause()?;
             }
-            p::TABLE_FULL | p::TOO_MANY_OPEN => return Err(EMFILE),
             _ => return Err(errno_of(status)),
         }
     }
@@ -1739,12 +1738,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
                 pass = back;
                 pause()?;
             }
-            _ => {
-                return Err(match status {
-                    p::TABLE_FULL | p::TOO_MANY_OPEN => EMFILE,
-                    _ => errno_of(status),
-                });
-            }
+            _ => return Err(errno_of(status)),
         }
     };
     let target = DataTarget {

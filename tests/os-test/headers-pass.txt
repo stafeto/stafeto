@@ -859,7 +859,6 @@ include/limits/INT_MAX.c
 include/limits/INT_MIN.c
 include/limits/IOV_MAX.c
 include/limits/LINE_MAX.c
-include/limits/LINK_MAX.c
 include/limits/LLONG_MAX.c
 include/limits/LLONG_MIN.c
 include/limits/LOGIN_NAME_MAX.c
