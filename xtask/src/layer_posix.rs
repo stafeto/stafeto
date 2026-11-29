@@ -1510,7 +1510,7 @@ pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
         } else {
             &PASSED_FREEZE[PREFIX.len()..]
         };
-        if mine.iter().any(|l| *l == passed) {
+        if mine.contains(&passed) {
             return Err(format!(
                 "layer-posix freeze breaks: {feature} did not fail the probe"
             ));

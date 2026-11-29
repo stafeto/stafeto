@@ -593,7 +593,7 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
             if e.path.ends_with("/f") && first == "a" {
                 return None;
             }
-            let mut copy = e.clone();
+            let mut copy = *e;
             copy.path = leak(format!("/.layers/{layer}/{rest}"));
             Some(copy)
         })
