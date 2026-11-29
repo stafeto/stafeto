@@ -15,7 +15,6 @@ clang and the cbindgen version makes a second run do nothing."""
 
 import hashlib
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -203,7 +202,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # call, atomic against the other calls on the file; platform interface 25);
 # a sum of the part lengths above SSIZE_MAX is EINVAL before any hook; tagged
 # pin-8db655d6.
-COMMIT = "8db655d659ef0993466af3d553fc4c39b579dd36"
+# pathconf and fpathconf answer 1 for _PC_LINK_MAX on the layered root and
+# /data (st_dev of the file), and <limits.h> defines no LINK_MAX; tagged
+# pin-1a018155.
+COMMIT = "1a018155d1e9a397b336433537de4dffcd4e3d6e"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
@@ -220,7 +222,7 @@ FEATURES = ""
 MATH_BUILD = "openlibm-0.8.0-linux-aarch64-strict-v2"
 # The headers whose name keeps an underscore (the others turn it into a slash).
 HEADER_NAMES = {"nl_types": "nl_types.h"}
-HEADER_POLICY = "limits-link-max-from-rust-v1"
+HEADER_POLICY = "limits-no-link-max-v1"
 ROOT = Path(__file__).resolve().parents[1]
 # Headers of the functions libc.so adds to relibc's (<stafeto/display.h>).
 OWN_HEADERS = ROOT / "lib" / "posix-crt" / "include"
@@ -335,18 +337,6 @@ def config(env: dict) -> str:
             f" headers={HEADER_POLICY} own={own_headers_digest()} {clang}\n")
 
 
-def stafeto_link_max() -> int:
-    """Read the stafeto limit used by both pathconf and generated limits.h."""
-    source = (SOURCE / "src/header/limits/mod.rs").read_text()
-    values = re.findall(
-        r"#\[cfg\(stafeto\)\]\s*pub const LINK_MAX:\s*c_long\s*=\s*(\d+);",
-        source,
-    )
-    if len(values) != 1:
-        raise SystemExit("relibc limits/mod.rs lacks one stafeto LINK_MAX")
-    return int(values[0])
-
-
 def build(env: dict) -> None:
     rustflags, cflags = remap(env)
     env = dict(env)
@@ -412,14 +402,6 @@ def headers(env: dict, generator: Path) -> None:
                          or directory.name.replace("_", "/") + ".h")
         out.parent.mkdir(parents=True, exist_ok=True)
         config_text = config.read_text()
-        if directory.name == "limits":
-            config_text, count = re.subn(
-                r"(?m)^#define LINK_MAX \d+$",
-                f"#define LINK_MAX {stafeto_link_max()}",
-                config_text,
-            )
-            if count != 1:
-                raise SystemExit("limits cbindgen config lacks one LINK_MAX")
         subprocess.run([str(generator), "--quiet", str(directory / "mod.rs"),
                         "--config=/dev/stdin", "--output", str(out)],
                        input=config_text + defaults, cwd=SOURCE, env=env, check=True,

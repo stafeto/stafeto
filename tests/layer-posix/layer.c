@@ -667,6 +667,13 @@ static int writes_to_the_lower_set_are_refused(void) {
     LP_CHECK(FAILS(rename("/etc/layer-lower", "/tmp/renamed"), EXDEV));
     LP_CHECK(FAILS(rename("/bin/layer-posix", "/bin/renamed"), EROFS));
     LP_CHECK(FAILS(link("/etc/layer-lower", "/etc/hard"), EMLINK));
+    /* LINK_MAX varies by path: no constant in limits.h, 1 for pathconf on the layered root. */
+#ifdef LINK_MAX
+    LP_CHECK(0);
+#endif
+    LP_CHECK(pathconf("/etc/layer-lower", _PC_LINK_MAX) == 1);
+    LP_CHECK(pathconf("/", _PC_LINK_MAX) == 1);
+    LP_CHECK(pathconf("/tmp", _PC_LINK_MAX) == 384);
     /* A path against a description of a lower directory is refused as well. */
     int lower = open("/plain", O_RDONLY | O_DIRECTORY);
     LP_CHECK(lower >= 0);
