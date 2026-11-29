@@ -1019,6 +1019,11 @@ impl Layerd {
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
                 self.pump();
+                // A change that needs a new block of file numbers has asked for the write of
+                // COMPOSITION: it goes to the worker now that the lock is free.
+                if self.core.hash.ino_wanted.is_some() {
+                    self.hash_pump();
+                }
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
                     Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),

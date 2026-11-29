@@ -44,6 +44,10 @@ pub const NAMES: [&str; 8] = [
 
 static COUNTS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 
+/// The code of the answer STARTING, for the tests that ask again.
+#[cfg(test)]
+pub const STARTING_CODE: u32 = proto_layer::STARTING;
+
 /// Counts an answer STARTING for `cause`; the code of the answer.
 pub fn code(cause: Cause) -> u32 {
     COUNTS[cause as usize].fetch_add(1, Ordering::Relaxed);

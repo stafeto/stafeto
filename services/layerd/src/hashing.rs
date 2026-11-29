@@ -130,6 +130,10 @@ pub struct Hashing {
     events: [Option<Event>; EVENTS],
     /// The code of a write of the flag `damaged` that failed, told to the check that asked for it.
     flag_error: Option<u32>,
+    /// The end of the block of file numbers a change job asked for (`Write::Ino`), and the code of
+    /// the write when it failed (told to the change that asks again).
+    pub ino_wanted: Option<u64>,
+    pub ino_error: Option<u32>,
 }
 
 impl Hashing {
@@ -146,6 +150,8 @@ impl Hashing {
             raise: None,
             events: [None; EVENTS],
             flag_error: None,
+            ino_wanted: None,
+            ino_error: None,
         }
     }
 
@@ -354,6 +360,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if !self.serving() {
             return None;
         }
+        if let Some(limit) = self.hash.ino_wanted {
+            return Some(Write::Ino { limit });
+        }
         for i in 0..self.hash.results.len() {
             let Some((layer, root, bytes)) = self.hash.results[i] else {
                 continue;
@@ -409,6 +418,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     }
                 }
             }
+            if let Write::Ino { .. } = kind {
+                self.hash.ino_wanted = None;
+                self.hash.ino_error = Some(ended.code);
+            }
             if let Write::Raise { .. } = kind {
                 self.hash.raise = None;
                 self.raising = false;
@@ -432,6 +445,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         *f = None;
                     }
                 }
+            }
+            Write::Ino { limit } => {
+                self.hash.ino_wanted = None;
+                self.writes.ino_limit = limit;
             }
             Write::Raise { layer } => {
                 self.hash.raise = None;

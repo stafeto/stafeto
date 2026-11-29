@@ -141,6 +141,37 @@ impl World {
     }
 }
 
+/// The write of the counter of file numbers that a change asked for, made as the worker makes it
+/// (`commit::run`). True when there was one.
+fn ino_settle(core: &mut C<'_>) -> bool {
+    let mut any = false;
+    while core.hash.ino_wanted.is_some() {
+        let Some(kind) = core.write_kind() else {
+            break;
+        };
+        let order = crate::commit::Order {
+            composition: core.composition,
+            kind,
+        };
+        let ended = {
+            let mut bulk = crate::testkit::FakeBulk::new(&mut core.volume, &mut core.lower);
+            crate::commit::run(&mut bulk, &order)
+        };
+        core.write_done(&ended).unwrap();
+        any = true;
+    }
+    any
+}
+
+/// A block of numbers for the tests that drive a job by hand: the write the first create asks for.
+fn grant(core: &mut C<'_>) {
+    core.writes.started = true;
+    core.writes.ino_next = core.composition.ino;
+    core.writes.ino_limit = core.composition.ino;
+    core.hash.ino_wanted = Some(core.composition.ino + 256);
+    assert!(ino_settle(core));
+}
+
 fn ready(core: &mut C<'_>) {
     core.prepare();
     assert_eq!(core.state, State::Starting);
@@ -169,7 +200,14 @@ fn open(
         who: &v,
     };
     let mut w = Writer::new();
-    let done = core.open(&c, flags, path.as_bytes(), &mut w)?;
+    let done = loop {
+        match core.open(&c, flags, path.as_bytes(), &mut w) {
+            Err(Status::Unknown(crate::starting::STARTING_CODE)) if ino_settle(core) => {
+                w = Writer::new();
+            }
+            other => break other?,
+        }
+    };
     Ok((
         w.as_bytes().to_vec(),
         match done {
@@ -201,7 +239,14 @@ fn change(
         first: first.as_bytes(),
         second: second.as_bytes(),
     };
-    let done = core.change(&c, &req, &mut w);
+    let done = loop {
+        match core.change(&c, &req, &mut w) {
+            Err(Status::Unknown(crate::starting::STARTING_CODE)) if ino_settle(core) => {
+                w = Writer::new();
+            }
+            other => break other,
+        }
+    };
     // What the change left for the reaper is done before the next request.
     while core.reap_step() {}
     done?;
@@ -1297,6 +1342,15 @@ fn by_steps(
             crate::changejob::ChangeStep::Wait => panic!("the lock is free"),
             crate::changejob::ChangeStep::Done(r) => {
                 while core.reap_step() {}
+                // A change that asked for a block of numbers is asked again once it is written.
+                if matches!(r, Err(Status::Unknown(crate::starting::STARTING_CODE))) && ino_settle(core)
+                {
+                    job = J::new();
+                    job.start(0, op, a, 0, first.as_bytes(), second.as_bytes())
+                        .unwrap();
+                    counts.clear();
+                    continue;
+                }
                 return (r.map(|_| ()), counts);
             }
         }
@@ -1491,6 +1545,7 @@ fn a_deep_copy_up_goes_on_in_many_steps_each_with_one_call() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
+    grant(&mut core);
     let (result, counts) = by_steps(&mut core, 0, ChangeOp::Mkdir, 0o755, "/deep/a/b/new", "");
     assert_eq!(result, Ok(()));
     // Three lower directories copied up (a stat and five calls each) and the directory itself.
@@ -1537,6 +1592,7 @@ fn a_stale_resolve_polls_again_and_an_error_or_a_refusal_leaves_nothing_in_fligh
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
+    grant(&mut core);
     core.lower.delay = 1;
     core.lower.stale = 2;
     let (result, _) = by_steps(&mut core, 0, ChangeOp::Mkdir, 0o755, "/deep/a/b/new", "");
@@ -1566,6 +1622,7 @@ fn a_stale_resolve_polls_again_and_an_error_or_a_refusal_leaves_nothing_in_fligh
         let mut world = World::new();
         let mut core = world.core(volume());
         ready(&mut core);
+        grant(&mut core);
         core.lower.limit = 1;
         core.lower.live = 1;
         let v = who(0);
@@ -1662,6 +1719,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
+    grant(&mut core);
     let mut first = creating_job(&core, 0, "/etc/new");
     let mut second = creating_job(&core, 1, "/etc/new");
     assert!(matches!(
@@ -1855,6 +1913,7 @@ fn a_job_that_made_its_first_call_runs_to_its_end_and_one_that_did_not_lets_the_
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
+    grant(&mut core);
     // Dropped before its first call: the lock goes with it.
     let mut early = J::new();
     early
