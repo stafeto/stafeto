@@ -117,6 +117,9 @@ pub struct Scan {
     /// build left out for the buckets.
     pub skipped_names: u32,
     pub skipped_marks: u32,
+    /// The sweep of an opaque directory of the layer being built: the key of the directory, and
+    /// where the sweep stands (`Index::opaque_step`). It ends before another name is taken.
+    sweep: Option<(u32, u16)>,
 }
 
 impl Scan {
@@ -140,6 +143,7 @@ impl Scan {
             patient: true,
             skipped_names: 0,
             skipped_marks: 0,
+            sweep: None,
         }
     }
 
@@ -158,6 +162,21 @@ impl Scan {
         self.skipped_names = 0;
         self.skipped_marks = 0;
         self.lifted = 0;
+        self.sweep = None;
+    }
+
+    /// The start of the next layer of the stack: the names the build has taken stay, the counters
+    /// of the layers add up.
+    pub fn next_layer(&mut self) {
+        let (steps, skipped, names, marks) = (
+            self.steps,
+            self.skipped,
+            self.skipped_names,
+            self.skipped_marks,
+        );
+        self.reset();
+        (self.steps, self.skipped, self.skipped_names, self.skipped_marks) =
+            (steps, skipped, names, marks);
     }
 
     fn push(&mut self, id: u32) {
@@ -259,6 +278,16 @@ impl Scan {
         layer: u8,
     ) -> Result<Progress, Failure> {
         self.steps += 1;
+        // What the layers above replaced is taken out first, a few entries in each step, so that
+        // no step holds a whole subtree.
+        if index.pruning() {
+            index.prune_step();
+            return Ok(Progress::More);
+        }
+        if let Some((key, from)) = self.sweep {
+            self.sweep = index.opaque_step(key, layer, from).map(|next| (key, next));
+            return Ok(Progress::More);
+        }
         if !self.started {
             self.started = true;
             self.push(0);
@@ -302,6 +331,13 @@ impl Scan {
             let (name, kind) = match special(name) {
                 Special::Opaque => {
                     index.set_flags(id, OPAQUE, 0);
+                    // The names of the layers below leave the directory, but those of this
+                    // layer stay: the sweep goes by the layer of each entry. The rest of the batch
+                    // is taken after it.
+                    if let Some(key) = index.dir_key(id) {
+                        self.sweep = Some((key, 0));
+                        break;
+                    }
                     continue;
                 }
                 Special::Reserved => continue,

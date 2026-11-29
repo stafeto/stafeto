@@ -280,6 +280,8 @@ struct Empty<D> {
 #[derive(Clone, Copy)]
 struct LinkRead {
     which: u32,
+    /// The entry of the link: its layer holds the file of the link.
+    id: u32,
     start: usize,
     end: usize,
     handle: u32,
@@ -485,6 +487,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             cnext: None,
             link: LinkRead {
                 which: 0,
+                id: 0,
                 start: 0,
                 end: 0,
                 handle: 0,
@@ -838,8 +841,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     ) -> R<Option<Done<V::Pass>>> {
         match stop {
             Stop::Status(s) => Err(s),
-            Stop::Link { which, start, end } => {
+            Stop::Link {
+                which,
+                id,
+                start,
+                end,
+            } => {
                 job.link.which = which;
+                job.link.id = id;
                 job.link.start = start;
                 job.link.end = end;
                 job.link.len = 0;
@@ -974,7 +983,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// component, the prefix of the link's file, and the component.
     fn link_file_path(&self, job: &ChangeJob<V, L>, out: &mut [u8; 512]) -> R<usize> {
         let leg = job.leg(job.link.which != 0);
-        let live = self.live_path();
+        let root = self.root_of(job.link.id);
+        let live = &root[..];
         let (head, comp) = (
             &leg.plain[..job.link.start],
             &leg.plain[job.link.start..job.link.end],
@@ -1100,7 +1110,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 job.phase = next_lower;
                 Ok(None)
             }
-            Outcome::Link { start, end, .. } => Err(Stop::Link { which, start, end }),
+            Outcome::Link { id, start, end } => Err(Stop::Link {
+                which,
+                id,
+                start,
+                end,
+            }),
             Outcome::PassThrough { .. } => fail(proto_fs::CROSS_DEVICE),
             other => Err(Stop::Status(Self::refusal(other))),
         }
@@ -2217,8 +2232,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 job.phase = Phase::StatA;
                 Ok(None)
             }
-            Outcome::Link { start, end, .. } => Err(Stop::Link {
+            Outcome::Link { id, start, end } => Err(Stop::Link {
                 which: 0,
+                id,
                 start,
                 end,
             }),

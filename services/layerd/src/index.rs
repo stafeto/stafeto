@@ -70,6 +70,9 @@ pub const COMPACT_BLOCKS: usize = if cfg!(feature = "break-layerd-compact-one-st
 } else {
     48
 };
+/// The keys the pruning of directories holds at most: the depth of the longest path of the volume
+/// (253 components) and the directories one step of a build can replace.
+pub const PRUNE_MAX: usize = 320;
 /// The `Gone` entries one step of the sweep takes out, and the places it looks at.
 pub const SWEEP_FREES: usize = 32;
 pub const SWEEP_SLOTS: usize = 384;
@@ -107,6 +110,9 @@ pub const OPAQUE: u8 = 1;
 pub const HAS_CHILDREN: u8 = 2;
 /// The directory has not been listed yet by the build of the index (`scan`).
 pub const UNSCANNED: u8 = 4;
+/// A frozen layer below the layer of the entry holds the name too (or held the name the entry's
+/// mark hides): a removal or a rename away of the name leaves a mark in the live layer.
+pub const BELOW: u8 = 8;
 /// An entry. The key of its place is (the key of its directory, its name). A directory has a key
 /// of its own that never changes (`dkey`, 1 to `SLOTS`), so a directory that moves to another place
 /// of the table (a rename) keeps its children, which name it by that key.
@@ -233,6 +239,10 @@ pub struct Index {
     next: [u16; SLOTS],
     /// The listings that hold the directory with the key open.
     walkers: [u8; SLOTS],
+    /// The keys of directories that left the index with their children still in it, the last on
+    /// top: `prune_step` takes the children out (a child directory that has children adds its key).
+    prune: [u32; PRUNE_MAX],
+    prune_len: usize,
     /// The `Gone` entries, and the sweep that takes them out: where it stands, and whether a
     /// listing let go since it started.
     pending: u32,
@@ -323,6 +333,8 @@ impl Index {
             prev: [0; SLOTS],
             next: [0; SLOTS],
             walkers: [0; SLOTS],
+            prune: [0; PRUNE_MAX],
+            prune_len: 0,
             pending: 0,
             sweep_at: None,
             sweep_dirty: false,
@@ -390,6 +402,7 @@ impl Index {
         self.loads.fill(0);
         self.head.fill(0);
         self.walkers.fill(0);
+        self.prune_len = 0;
         self.pending = 0;
         self.sweep_at = None;
         self.sweep_dirty = false;
@@ -1112,6 +1125,14 @@ impl Index {
 
     fn replace(&mut self, slot: usize, f: Fields, keep: Option<u32>) -> Result<u32, Error> {
         let old = self.slots[slot];
+        // The merged view of the layers: the name of the higher layer wins, and one of a lower
+        // layer (a build that goes top first, or a repeat) changes nothing.
+        if f.layer < old.layer {
+            return Ok(slot as u32 + 1);
+        }
+        if f.layer > old.layer {
+            return self.replace_above(slot, f, keep);
+        }
         match (old.kind, f.kind) {
             // A name of the layer wins over its own mark of deletion, and a mark never over a name.
             (Kind::Whiteout, Kind::File | Kind::Dir | Kind::Link) => {
@@ -1124,7 +1145,7 @@ impl Index {
                 let e = &mut self.slots[slot];
                 e.kind = f.kind;
                 e.dkey = dkey;
-                e.flags = if f.kind == Kind::Dir { UNSCANNED } else { 0 };
+                e.flags = (e.flags & BELOW) | if f.kind == Kind::Dir { UNSCANNED } else { 0 };
                 (e.layer, e.number, e.uid, e.gid, e.mode) =
                     (f.layer, f.number, f.uid, f.gid, f.mode);
                 self.place_key(dkey, slot);
@@ -1151,6 +1172,157 @@ impl Index {
             }
         }
         Ok(slot as u32 + 1)
+    }
+
+    /// `replace` for a field set of a layer above the one of the entry: every pair of kinds
+    /// replaces, the entry learns it has a name below (`BELOW`), and the children of a directory
+    /// that becomes no directory are pruned.
+    fn replace_above(&mut self, slot: usize, f: Fields, keep: Option<u32>) -> Result<u32, Error> {
+        let old = self.slots[slot];
+        let was_name = old.kind != Kind::Whiteout;
+        let below = old.flags & BELOW != 0 || was_name;
+        let dir_to_dir = old.kind == Kind::Dir && f.kind == Kind::Dir;
+        // The key first: a refusal leaves the entry as it was.
+        let dkey = if dir_to_dir {
+            old.dkey
+        } else {
+            self.key_for(f.kind, keep)?
+        };
+        if old.kind == Kind::Dir && f.kind != Kind::Dir {
+            self.orphan(slot);
+        }
+        match (was_name, f.kind != Kind::Whiteout) {
+            (true, false) => {
+                self.live -= 1;
+                self.marks += 1;
+                self.lose_child(slot);
+            }
+            (false, true) => {
+                self.marks -= 1;
+                self.live += 1;
+                if let Some(p) = self.parent_slot(slot) {
+                    self.slots[p].live_children += 1;
+                }
+            }
+            _ => {}
+        }
+        let e = &mut self.slots[slot];
+        e.kind = f.kind;
+        e.dkey = dkey;
+        // OPAQUE stays for a directory over a directory (the lower set stays hidden); the count of
+        // the children and the reach stay too.
+        let keep_opaque = if dir_to_dir { e.flags & (OPAQUE | HAS_CHILDREN) } else { 0 };
+        e.flags = keep_opaque
+            | if below { BELOW } else { 0 }
+            | if f.kind == Kind::Dir && !dir_to_dir {
+                UNSCANNED
+            } else {
+                0
+            };
+        if !dir_to_dir {
+            e.live_children = 0;
+            e.reach = 0;
+        }
+        (e.layer, e.number, e.uid, e.gid, e.mode) = (f.layer, f.number, f.uid, f.gid, f.mode);
+        self.place_key(dkey, slot);
+        Ok(slot as u32 + 1)
+    }
+
+    /// The directory in `slot` stops being one: its key leaves the index, and the pruning takes
+    /// what is in it out.
+    fn orphan(&mut self, slot: usize) {
+        let e = self.slots[slot];
+        let key = e.dkey;
+        self.dslot[key as usize & (SLOTS - 1)] = 0;
+        if self.head[key as usize & (SLOTS - 1)] == 0 {
+            self.give_back(key);
+        } else if self.prune_len < PRUNE_MAX {
+            self.prune[self.prune_len] = key;
+            self.prune_len += 1;
+        } else {
+            // No room for the key: its children stay as entries nobody reaches (and the key is
+            // never given back). The table of keys is the loser; the build counts a directory a
+            // step at most, so this does not happen.
+        }
+    }
+
+    /// Directories wait for `prune_step`.
+    pub fn pruning(&self) -> bool {
+        self.prune_len > 0
+    }
+
+    /// Takes out up to `ORPHANS_PER_STEP` entries of the directories that left the index. A child
+    /// that is a directory with children of its own adds its key. True while more is left.
+    pub fn prune_step(&mut self) -> bool {
+        self.last_work = 1;
+        let mut budget = ORPHANS_PER_STEP;
+        while self.prune_len > 0 && budget > 0 {
+            budget -= 1;
+            let key = self.prune[self.prune_len - 1];
+            let h = self.head[key as usize & (SLOTS - 1)];
+            if h == 0 {
+                self.give_back(key);
+                self.prune_len -= 1;
+                continue;
+            }
+            let slot = usize::from(h) - 1;
+            self.prune_child(slot);
+        }
+        self.prune_len > 0
+    }
+
+    /// Takes the entry in `slot`, a child of the directory on top of the pruning stack, out.
+    fn prune_child(&mut self, slot: usize) {
+        let e = self.slots[slot];
+        if e.kind == Kind::Gone {
+            self.free_slot(slot);
+        } else if e.kind == Kind::Dir && self.prune_len < PRUNE_MAX {
+            // The directory goes with its key, which the stack holds until its children are out.
+            let key = e.dkey;
+            self.take_out(slot as u32 + 1, false);
+            self.dslot[key as usize & (SLOTS - 1)] = 0;
+            if self.head[key as usize & (SLOTS - 1)] == 0 {
+                self.give_back(key);
+            } else {
+                self.prune[self.prune_len] = key;
+                self.prune_len += 1;
+            }
+        } else {
+            self.take_out(slot as u32 + 1, true);
+        }
+    }
+
+    /// An opaque directory of the layer `layer`: the children of the directory with `key` that come
+    /// from a layer below are taken out, `ORPHANS_PER_STEP` entries looked at in each step. `from` is
+    /// the place to go on from (a slot plus one, 0 for the start); the next place, or None when the
+    /// directory is done. A child that is a directory with children adds its key to the pruning,
+    /// which the caller runs (`prune_step`) before it goes on.
+    pub fn opaque_step(&mut self, key: u32, layer: u8, from: u16) -> Option<u16> {
+        self.last_work = 1;
+        let mut at = if from == 0 {
+            self.head[key as usize & (SLOTS - 1)]
+        } else {
+            from
+        };
+        for _ in 0..ORPHANS_PER_STEP {
+            if at == 0 {
+                return None;
+            }
+            let slot = usize::from(at) - 1;
+            let next = self.next[slot];
+            let e = self.slots[slot];
+            if matches!(e.kind, Kind::File | Kind::Dir | Kind::Link | Kind::Whiteout)
+                && e.layer < layer
+            {
+                self.prune_child(slot);
+                // A pruning started by a directory waits: the caller drains it first.
+                if self.prune_len > 0 {
+                    return (next != 0).then_some(next);
+                }
+            }
+            at = next;
+        }
+        (at != 0).then_some(at)
     }
 
     /// The directory `parent` has a child (and a child that is no mark counts as live).

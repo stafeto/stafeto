@@ -19,7 +19,7 @@
 //!   (the POSIX layer puts one number in every stat of the layered root).
 //! - CHANGE and the creating or writing OPEN are in `change`.
 
-use crate::composition::{Composition, MAX_TEXT, State as LayerState};
+use crate::composition::{Composition, MAX_LINES, MAX_TEXT, State as LayerState};
 use crate::descriptions::{Lost, Refused, ShareError, Table};
 use crate::identity::Vouched;
 use crate::index::{Index, Kind};
@@ -36,6 +36,14 @@ use proto_wire::{Status, Writer};
 
 pub(crate) fn st(code: u32) -> Status {
     Status::Unknown(code)
+}
+
+/// `/.layers/NN` for the layer number `number`.
+pub(crate) fn layer_root(number: u8) -> [u8; 11] {
+    let mut out = *b"/.layers/00";
+    out[9] = b'0' + number / 10;
+    out[10] = b'0' + number % 10;
+    out
 }
 
 /// The directory of the layers on the volume, the file of the composition, the name it is written
@@ -131,6 +139,11 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// `/.layers/NN`, the live layer's directory.
     live: [u8; 16],
     live_len: usize,
+    /// The layers the build reads, bottom first (the frozen layers in the order of COMPOSITION,
+    /// then the live one), and the one it is at.
+    stack: [u8; MAX_LINES],
+    stack_len: usize,
+    build_at: usize,
     pub(crate) table: Table<L::Dir>,
     /// The descriptions whose lower directory is being opened (`listing::LISTINGS_RESOLVING`).
     pub(crate) resolving: u32,
@@ -140,6 +153,10 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub copies: crate::copy::Table,
     /// The names `work/` held when the service started: what an earlier instance left.
     pub cleared: u32,
+    /// The directories of layers COMPOSITION does not name that the start removed (empty) and
+    /// left (not empty).
+    pub unnamed_removed: u32,
+    pub unnamed_kept: u32,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -328,11 +345,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             guard_sent: false,
             live: *b"/.layers/00\0\0\0\0\0",
             live_len: 11,
+            stack: [0; MAX_LINES],
+            stack_len: 1,
+            build_at: 0,
             table: Table::new(epoch),
             resolving: 0,
             writes: crate::change::Writes::default(),
             copies: crate::copy::Table::new(),
             cleared: 0,
+            unnamed_removed: 0,
+            unnamed_kept: 0,
         }
     }
 
@@ -403,23 +425,34 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.composition = Composition::first();
             }
             Some(len) => match Composition::parse(&text[..len]) {
-                Ok(c) if !c.has_stack() => self.composition = c,
-                // A frozen or deferred layer needs the checks and the seal of later parts, and a
-                // file that does not parse is no composition.
-                Ok(_) | Err(_) => return Err(State::Damaged),
+                Ok(c) => self.composition = c,
+                // A file that does not parse is no composition.
+                Err(_) => return Err(State::Damaged),
             },
         }
         let number = self.composition.live().number;
-        self.live[..9].copy_from_slice(b"/.layers/");
-        self.live[9] = b'0' + number / 10;
-        self.live[10] = b'0' + number % 10;
+        self.live[..11].copy_from_slice(&layer_root(number));
         self.live_len = 11;
-        let live = self.live;
-        match self.volume.stat(&live[..self.live_len]) {
-            Ok(s) if s.kind == d::KIND_DIRECTORY => {}
-            Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => return Err(State::Damaged),
-            Err(e) => return Err(failed(e)),
+        // The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
+        // layers are no part of the merged view (a later part), and every layer of the stack
+        // must be on the volume.
+        self.stack_len = 0;
+        for l in self.composition.layers() {
+            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
+                self.stack[self.stack_len] = l.number;
+                self.stack_len += 1;
+            }
         }
+        self.build_at = 0;
+        for i in 0..self.stack_len {
+            let root = layer_root(self.stack[i]);
+            match self.volume.stat(&root) {
+                Ok(s) if s.kind == d::KIND_DIRECTORY => {}
+                Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => return Err(State::Damaged),
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        self.remove_empty_unnamed().map_err(failed)?;
         self.clear_work().map_err(failed)
     }
 
@@ -472,6 +505,29 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let closed = self.volume.close(h);
         written.and(closed)?;
         self.volume.rename(COMPOSITION_TMP, COMPOSITION)
+    }
+
+    /// A directory of a layer that COMPOSITION does not name is what a FREEZE left when it was cut
+    /// before its commit: it is removed when it is empty, and a line is printed when it is not (a
+    /// directory of the volume that holds files is never deleted without a row of COMPOSITION).
+    fn remove_empty_unnamed(&mut self) -> R<()> {
+        for n in 0..=99u8 {
+            if self.composition.layer(n).is_some() {
+                continue;
+            }
+            let path = layer_root(n);
+            match self.volume.stat(&path) {
+                Ok(s) if s.kind == d::KIND_DIRECTORY => {}
+                Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => continue,
+                Err(e) => return Err(e),
+            }
+            match self.volume.rmdir(&path) {
+                Ok(()) => self.unnamed_removed += 1,
+                Err(Status::Unknown(d::NOT_EMPTY)) => self.unnamed_kept += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Empties `work/`: it holds what an interrupted change left, which no name refers to.
@@ -559,21 +615,21 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             return false;
         }
-        let mut root = [0u8; 16];
-        let len = self.live_len;
-        root[..len].copy_from_slice(self.live_path());
-        let layer = self.composition.live().number;
-        let mut stepped = self
-            .scan
-            .step(self.index, &mut self.volume, &root[..len], layer);
+        let layer = self.stack[self.build_at.min(self.stack_len.saturating_sub(1))];
+        let root = layer_root(layer);
+        let mut stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
         // The deliberate break: the whole layer in one step.
         while cfg!(feature = "break-layerd-one-step") && stepped == Ok(Progress::More) {
-            stepped = self
-                .scan
-                .step(self.index, &mut self.volume, &root[..len], layer);
+            stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
         }
         match stepped {
             Ok(Progress::More) => false,
+            // The next layer of the stack, from the bottom up.
+            Ok(Progress::Done) if self.build_at + 1 < self.stack_len => {
+                self.build_at += 1;
+                self.scan.next_layer();
+                false
+            }
             Ok(Progress::Done) => {
                 self.partial = self.scan.skipped_names + self.scan.skipped_marks != 0;
                 self.state = State::Ready;
@@ -587,6 +643,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.index
                     .set_seed(next_seed(self.index.seed(), u64::from(self.reseeds)));
                 self.clearing = Some(0);
+                self.build_at = 0;
                 false
             }
             Err(Failure::NoSpace) => {
@@ -712,7 +769,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// The path of the entry `id` on the volume. A symbolic link is the file
     /// `.wh..wh.lnk.<name>` in the directory of the name.
     pub(crate) fn vpath(&self, id: u32, out: &mut [u8; 512]) -> R<usize> {
-        let n = Scan::volume_path(self.index, self.live_path(), id, out)
+        let root = self.root_of(id);
+        let n = Scan::volume_path(self.index, &root, id, out)
             .ok_or_else(|| st(proto_fs::NAME_TOO_LONG))?;
         if self.index.entry(id).is_none_or(|e| e.kind != Kind::Link) {
             return Ok(n);
@@ -727,12 +785,22 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         Ok(n + prefix.len())
     }
 
+    /// The directory of the layer the entry `id` lies in (`/.layers/NN`): the live layer's for the
+    /// root and for an entry the index no longer holds.
+    pub(crate) fn root_of(&self, id: u32) -> [u8; 11] {
+        match self.index.entry(id) {
+            Some(e) if id != 0 => layer_root(e.layer),
+            _ => layer_root(self.composition.live().number),
+        }
+    }
+
     /// The volume path of the entry `id` a walk reached: the live layer's path and the plain path
     /// of the walk, which names the chain of the entry exactly (each component was matched by its
     /// name), where the way up the index costs 70 ticks for each level, 17,000 for the deepest
     /// path.
     fn vpath_of(&self, walked: &Walked, id: u32, out: &mut [u8; 512]) -> R<usize> {
-        let live = self.live_path();
+        let root = self.root_of(id);
+        let live = &root[..];
         let plain = walked.path();
         let plain = match plain.strip_suffix(b"/") {
             Some(rest) if !rest.is_empty() => rest,

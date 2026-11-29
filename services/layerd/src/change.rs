@@ -74,6 +74,7 @@ pub(crate) enum Stop {
     /// `start..end` of the plain path is the link with the entry `id`.
     Link {
         which: u32,
+        id: u32,
         start: usize,
         end: usize,
     },
