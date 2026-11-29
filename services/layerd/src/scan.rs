@@ -117,6 +117,11 @@ pub struct Scan {
     /// build left out for the buckets.
     pub skipped_names: u32,
     pub skipped_marks: u32,
+    /// The sweep of an opaque directory of the layer being built: the key of the directory, and
+    /// where the sweep stands (`Index::opaque_step`). It ends before another name is taken.
+    sweep: Option<(u32, u16)>,
+    /// The directory being started has been looked at for its opaque marker.
+    marker_checked: bool,
 }
 
 impl Scan {
@@ -140,6 +145,8 @@ impl Scan {
             patient: true,
             skipped_names: 0,
             skipped_marks: 0,
+            sweep: None,
+            marker_checked: false,
         }
     }
 
@@ -158,6 +165,26 @@ impl Scan {
         self.skipped_names = 0;
         self.skipped_marks = 0;
         self.lifted = 0;
+        self.sweep = None;
+        self.marker_checked = false;
+    }
+
+    /// The start of the next layer of the stack: the names the build has taken stay, the counters
+    /// of the layers add up.
+    pub fn next_layer(&mut self) {
+        let (steps, skipped, names, marks) = (
+            self.steps,
+            self.skipped,
+            self.skipped_names,
+            self.skipped_marks,
+        );
+        self.reset();
+        (
+            self.steps,
+            self.skipped,
+            self.skipped_names,
+            self.skipped_marks,
+        ) = (steps, skipped, names, marks);
     }
 
     fn push(&mut self, id: u32) {
@@ -240,9 +267,35 @@ impl Scan {
             self.statted = true;
             return Ok(Progress::More);
         }
+        // The marker of an opaque directory is looked for before the first batch: a name that sorts
+        // below `.wh..wh..opq` (`.cfg`, `-x`) comes first in the listing, and the names of the lower
+        // layers must be out of the directory before the names of this layer go in.
+        if !self.marker_checked {
+            let mut marker = [0u8; 512];
+            let m = n + 1 + OPAQUE_NAME.len();
+            // A directory so deep that its marker would pass the volume's limit on paths has none.
+            if m <= marker.len() && m <= proto_data::MAX_PATH {
+                marker[..n].copy_from_slice(path);
+                marker[n] = b'/';
+                marker[n + 1..m].copy_from_slice(OPAQUE_NAME);
+                match volume.stat(&marker[..m]) {
+                    Ok(_) => {
+                        index.set_flags(id, OPAQUE, 0);
+                        if let Some(key) = index.dir_key(id) {
+                            self.sweep = Some((key, 0));
+                        }
+                    }
+                    Err(Status::Unknown(proto_data::NO_ENTRY)) => {}
+                    Err(e) => return Err(Failure::Volume(e)),
+                }
+            }
+            self.marker_checked = true;
+            return Ok(Progress::More);
+        }
         let handle = volume
             .open(path, READ | DIRECTORY, 0)
             .map_err(Failure::Volume)?;
+        self.marker_checked = false;
         index.set_flags(id, 0, UNSCANNED);
         self.open = Some((id, handle));
         self.dir = None;
@@ -259,6 +312,16 @@ impl Scan {
         layer: u8,
     ) -> Result<Progress, Failure> {
         self.steps += 1;
+        // What the layers above replaced is taken out first, a few entries in each step, so that
+        // no step holds a whole subtree.
+        if index.pruning() {
+            index.prune_step();
+            return Ok(Progress::More);
+        }
+        if let Some((key, from)) = self.sweep {
+            self.sweep = index.opaque_step(key, layer, from).map(|next| (key, next));
+            return Ok(Progress::More);
+        }
         if !self.started {
             self.started = true;
             self.push(0);
@@ -301,6 +364,7 @@ impl Scan {
             let (ino, kind, name) = (entry.ino, entry.kind, entry.name);
             let (name, kind) = match special(name) {
                 Special::Opaque => {
+                    // The sweep of the layers below ran before the listing (`start_directory`).
                     index.set_flags(id, OPAQUE, 0);
                     continue;
                 }

@@ -412,6 +412,10 @@ fn main(_: u64) -> u64 {
         changes,
         commit: false,
         kick,
+        ops: rt::service::LongOps::new(),
+        freeze_op: None,
+        freeze_result: None,
+        freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
         waiters: Waiters::new(),
         reap_turn: false,
@@ -464,6 +468,8 @@ struct Record {
     pid: u32,
     binding: Binding,
     identity: Option<Handle<Channel>>,
+    /// The long operations of the session that wait (FREEZE).
+    long: rt::service::LongSession,
 }
 
 /// What a request that waits for its walk is: the reply it owes, who asked, and what it asked for.
@@ -513,6 +519,13 @@ struct Layerd {
     commit: bool,
     /// The kick of the worker thread (None with no data volume: the thread does not start).
     kick: Option<Handle<Channel>>,
+    /// The long operations (FREEZE), the one that is under way (its session and key) and how it
+    /// ended: the numbers of the layer frozen and of the new live layer, or the code of the failure.
+    ops: rt::service::LongOps<{ l::JOBS_MAX as usize }>,
+    freeze_op: Option<(u64, u64)>,
+    freeze_result: Option<Result<(u8, u8), u32>>,
+    /// A CANCEL that came while the worker had the job: its reply waits for the end of the job.
+    freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
     copy_seen: (u32, u32, u32, u32),
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
@@ -558,6 +571,9 @@ const METHODS: &[u16] = &[
     l::Method::Check as u16,
     l::Method::Export as u16,
     l::Method::Remove as u16,
+    l::Method::Freeze as u16,
+    l::Method::Take as u16,
+    l::Method::Cancel as u16,
     l::Method::Session as u16,
     NameMethod::Session as u16,
     NameMethod::VerifySession as u16,
@@ -636,6 +652,7 @@ impl Layerd {
             pid: who.pid,
             binding: Binding::Bound(who),
             identity: Some(brought),
+            long: rt::service::LongSession::default(),
         });
         if r.reply().u32(0).is_err() {
             return Answer::Status(Status::BadSize);
@@ -747,6 +764,7 @@ impl Layerd {
             pid,
             binding: Binding::Unbound,
             identity: None,
+            long: rt::service::LongSession::default(),
         });
         if n::write_clone_reply(birth, r.reply()).is_err() {
             self.core.gone(label);
@@ -1020,7 +1038,186 @@ impl Layerd {
                 rt::println!("layerd: a copy that is not in work ended");
             }
         }
+        self.freeze_ended();
         self.next_commit();
+    }
+
+    /// The worker has ended a FREEZE: the live layer is switched, the lock goes, and the client
+    /// that waits is told.
+    fn freeze_ended(&mut self) {
+        let Some(ended) = worker::collect_freeze() else {
+            return;
+        };
+        if ended.sync_failed {
+            rt::println!("layerd: the sync of COMPOSITION after the rename failed");
+        }
+        if ended.read_only_failed {
+            rt::println!("layerd: READ_ONLY for the frozen layer was refused");
+        }
+        let result = self.core.freeze_done(&ended);
+        match result {
+            Ok((frozen, live)) => {
+                rt::println!("layerd: froze layer {frozen:02}, live layer {live:02}")
+            }
+            Err(code) => rt::println!("layerd: the freeze failed with the code {code}"),
+        }
+        if let Some((label, key)) = self.freeze_op {
+            if let Some((who, pending)) = self.freeze_cancel.take()
+                && who == label
+                && let Some(place) = self.slot_of(label)
+            {
+                // The client cancelled while the worker had the job: READY with what is done, or
+                // CANCELLED when the job failed before its commit.
+                let mut w = proto_wire::Writer::new();
+                let reply = match layerd::freeze::cancel_later(result) {
+                    layerd::freeze::Cancel::Ready(done) => {
+                        let mut body = proto_wire::Writer::new();
+                        let _ = freeze_record(done).write(&mut body);
+                        proto_wire::long::Reply::Ready(body.as_bytes()).write(&mut w)
+                    }
+                    _ => proto_wire::long::Reply::Cancelled.write(&mut w),
+                };
+                if let Some(rec) = self.sessions[place].as_mut() {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                self.freeze_op = None;
+                self.freeze_result = None;
+                let _ = reply;
+                let _ = pending.answer(w.as_bytes(), rt::handle::Outgoing::new());
+            } else if self.slot_of(label).is_some() {
+                self.freeze_result = Some(result);
+                self.ops.tell(label, key);
+            } else {
+                // The client went while the worker had the job: nobody takes the result.
+                self.freeze_op = None;
+            }
+        }
+    }
+
+    /// FREEZE: the decision under the lock of the changes, the order to the worker thread, and the
+    /// key of the long operation (WAIT).
+    fn freeze(&mut self, label: u64, note: &[u8], r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        if self.kick.is_none() {
+            return st(l::NO_STORE);
+        }
+        if self.freeze_op.is_some() {
+            return st(l::BUSY);
+        }
+        let order = match self.core.freeze_begin(note) {
+            Ok(order) => order,
+            Err(code) => return st(code),
+        };
+        let Some(rec) = self.sessions[place].as_mut() else {
+            self.core.freeze_abort();
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            self.core.freeze_abort();
+            return st(l::BUSY);
+        };
+        if !worker::publish_freeze(&order) {
+            self.ops.finish(&mut rec.long, label, key);
+            self.core.freeze_abort();
+            return st(l::BUSY);
+        }
+        self.freeze_op = Some((label, key));
+        self.freeze_result = None;
+        if let Some(kick) = &self.kick {
+            let _ = sys::notify(kick, 1);
+        }
+        long_answer(r, proto_wire::long::Reply::Wait(key))
+    }
+
+    /// The result of the freeze as the reply of TAKE and CANCEL: READY with the `Frozen` record, or
+    /// the refusal.
+    fn freeze_reply(
+        &mut self,
+        place: usize,
+        label: u64,
+        key: u64,
+        result: Result<(u8, u8), u32>,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, label, key);
+        }
+        self.freeze_op = None;
+        self.freeze_result = None;
+        let done = match result {
+            Ok(done) => done,
+            Err(code) => return st(code),
+        };
+        let record = freeze_record(done);
+        let mut body = proto_wire::Writer::new();
+        if record.write(&mut body).is_err() {
+            return st(l::INVALID);
+        }
+        long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()))
+    }
+
+    /// TAKE: the result of the FREEZE once the worker has ended it, or ARMED, keeping the
+    /// notification the first TAKE brings.
+    fn take(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let (Ok(key), Some(place)) = (l::read_key(r.body()), self.slot_of(label)) else {
+            return Answer::Status(Status::BadSize);
+        };
+        if !self.ops.waits(label, key) {
+            return st(l::NO_JOB);
+        }
+        if self.freeze_op == Some((label, key))
+            && let Some(result) = self.freeze_result
+        {
+            return self.freeze_reply(place, label, key, result, r);
+        }
+        if !r.handles.is_empty() {
+            match r.handles.take::<Channel>(0) {
+                Ok(notify) => {
+                    let _ = self.ops.arm(label, key, notify);
+                }
+                Err(error) => return Answer::Status(Status::Kernel(error)),
+            }
+        }
+        long_answer(r, proto_wire::long::Reply::Armed)
+    }
+
+    /// CANCEL: CANCELLED while the worker has not taken the order (nothing is done), READY with
+    /// what is done once it has ended. While the worker has the job the reply waits for its end
+    /// (`freeze_ended`): READY with the record, or CANCELLED when the job failed before the commit.
+    fn cancel(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let (Ok(key), Some(place)) = (l::read_key(r.body()), self.slot_of(label)) else {
+            return Answer::Status(Status::BadSize);
+        };
+        if !self.ops.waits(label, key) {
+            return st(l::NO_JOB);
+        }
+        if self.freeze_op != Some((label, key)) {
+            return st(l::NO_JOB);
+        }
+        if let Some(result) = self.freeze_result {
+            return self.freeze_reply(place, label, key, result, r);
+        }
+        if self.freeze_cancel.is_some() {
+            return st(l::BUSY);
+        }
+        if layerd::freeze::cancel_now(worker::withdraw_freeze(), None)
+            == layerd::freeze::Cancel::Later
+        {
+            // The worker has the job: the reply comes when it ends (`freeze_ended`).
+            let Some(pending) = r.defer() else {
+                return Answer::Status(Status::BadSize);
+            };
+            self.freeze_cancel = Some((label, pending));
+            return Answer::Deferred;
+        }
+        self.core.freeze_abort();
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, label, key);
+        }
+        self.freeze_op = None;
+        long_answer(r, proto_wire::long::Reply::Cancelled)
     }
 
     /// The commit job takes the next copy the worker ended, when it has none.
@@ -1120,7 +1317,7 @@ impl Layerd {
                         // An OPEN that creates a name the layer does not hold is a change job, and so
                         // is one that writes a name of the lower set (it is copied up first).
                         if (flags & proto_fs::CREATE != 0 && walked.is_missing())
-                            || (n::open_writes(flags) && walked.is_lower())
+                            || (n::open_writes(flags) && self.core.needs_copy(&walked))
                         {
                             return match self.changes[place].start_create(
                                 place as u8,
@@ -1500,6 +1697,17 @@ impl Layerd {
                 }
                 reply_of(self.core.status(r.reply()))
             }
+            l::Method::Freeze => {
+                let Ok(note) = l::read_freeze(r.body()) else {
+                    return Answer::Status(Status::BadSize);
+                };
+                let mut text = [0u8; l::NOTE_MAX];
+                text[..note.len()].copy_from_slice(note);
+                let len = note.len();
+                self.freeze(label, &text[..len], r)
+            }
+            l::Method::Take => self.take(label, r),
+            l::Method::Cancel => self.cancel(label, r),
             // A layer is named by a selector; the live layer is the only one, and the others are
             // no layer of this volume in this part.
             l::Method::Diff => match l::read_diff(r.body()) {
@@ -1522,6 +1730,26 @@ impl Layerd {
             },
             _ => Answer::Status(Status::UnknownMethod),
         }
+    }
+}
+
+/// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
+fn freeze_record((frozen, live): (u8, u8)) -> l::Frozen {
+    l::Frozen {
+        sealed: l::Sealed {
+            number: u32::from(frozen),
+            root: [0; l::DIGEST_LEN],
+            chain: [0; l::DIGEST_LEN],
+        },
+        live: u32::from(live),
+    }
+}
+
+/// The reply of a long operation, through the request's reply buffer.
+fn long_answer(r: &mut Request<'_>, reply: proto_wire::long::Reply<'_>) -> Answer {
+    match reply.write(r.reply()) {
+        Ok(()) => Answer::Reply(rt::handle::Outgoing::new()),
+        Err(status) => Answer::Status(status),
     }
 }
 
@@ -1592,7 +1820,33 @@ impl Service<0> for Layerd {
         serve_line();
         self.core.gone(label);
         self.waiters.drop_owner(label);
+        if self
+            .freeze_cancel
+            .as_ref()
+            .is_some_and(|(l0, _)| *l0 == label)
+        {
+            self.freeze_cancel = None;
+        }
         if let Some(place) = self.slot_of(label) {
+            // A freeze the worker has not taken is taken back; one it has ends, and nobody takes
+            // its result.
+            if let Some((l0, _)) = self.freeze_op
+                && l0 == label
+                && self.freeze_result.is_none()
+                && worker::withdraw_freeze()
+            {
+                self.core.freeze_abort();
+                self.freeze_op = None;
+            } else if let Some((l0, _)) = self.freeze_op
+                && l0 == label
+                && self.freeze_result.is_some()
+            {
+                self.freeze_op = None;
+                self.freeze_result = None;
+            }
+            if let Some(rec) = self.sessions[place].as_mut() {
+                self.ops.gone(&mut rec.long);
+            }
             self.sessions[place] = None;
         }
     }
@@ -1715,6 +1969,12 @@ impl Service<0> for Layerd {
                             );
                         }
                     }
+                }
+                if self.core.index.prune_lost != 0 {
+                    rt::println!(
+                        "layerd: the pruning had no room for {} directories: their names stay in the index",
+                        self.core.index.prune_lost
+                    );
                 }
                 let (names, marks) = self.core.left_out();
                 if names + marks != 0 {

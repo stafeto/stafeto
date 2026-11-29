@@ -24,6 +24,7 @@ use abi::{Access, Rights};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
 use layerd::copy::{Copier, Ended, Order, PLACES};
+use layerd::freeze;
 use layerd::volume::{Bulk, CELL, R, Volume};
 use proto_data as p;
 use rt::fs::Files;
@@ -69,6 +70,64 @@ static ORDERS: Orders = Orders(
         }
     }; PLACES],
 );
+
+/// The place of the one FREEZE job: the loop writes the order and marks the place ORDERED; the
+/// thread takes it (TAKEN), runs it and writes how it ended (ENDED); the loop collects it.
+struct FreezePlace {
+    state: AtomicU8,
+    order: UnsafeCell<Option<freeze::Order>>,
+    ended: UnsafeCell<Option<freeze::Ended>>,
+}
+
+// SAFETY: as `Orders`: the state says who owns the cells, with release stores and acquire loads.
+unsafe impl Sync for FreezePlace {}
+
+static FREEZE: FreezePlace = FreezePlace {
+    state: AtomicU8::new(FREE),
+    order: UnsafeCell::new(None),
+    ended: UnsafeCell::new(None),
+};
+
+/// The loop's side: the order of a FREEZE for the thread; false when the place is not free.
+pub fn publish_freeze(order: &freeze::Order) -> bool {
+    if FREEZE.state.load(Acquire) != FREE {
+        return false;
+    }
+    // SAFETY: the place is FREE: the thread does not look at it before the store below.
+    unsafe { *FREEZE.order.get() = Some(*order) };
+    FREEZE.state.store(ORDERED, Release);
+    true
+}
+
+/// The loop's side: the order is taken back while the thread has not taken it.
+pub fn withdraw_freeze() -> bool {
+    FREEZE
+        .state
+        .compare_exchange(ORDERED, FREE, Acquire, Acquire)
+        .is_ok()
+}
+
+/// The loop's side: how the FREEZE ended, once; None while it has not.
+pub fn collect_freeze() -> Option<freeze::Ended> {
+    if FREEZE.state.load(Acquire) != ENDED {
+        return None;
+    }
+    // SAFETY: ENDED is the thread's last word on the place, after its write.
+    let ended = unsafe { (*FREEZE.ended.get()).take() };
+    FREEZE.state.store(FREE, Release);
+    ended
+}
+
+/// The thread's side: the order of a FREEZE, taken.
+fn take_freeze() -> Option<freeze::Order> {
+    FREEZE
+        .state
+        .compare_exchange(ORDERED, TAKEN, Acquire, Acquire)
+        .ok()?;
+    // SAFETY: the loop wrote the order before the release store of ORDERED, and does not look at the
+    // place while it is TAKEN.
+    unsafe { (*FREEZE.order.get()).take() }
+}
 
 /// The raw handles the thread works with, set before it starts.
 static DONE: AtomicU64 = AtomicU64::new(0);
@@ -215,6 +274,20 @@ impl Bulk for Moves {
         let _ = self.files.close(fd);
     }
 
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32> {
+        self.data.open(path, p::READ, 0)
+    }
+
+    fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
+        // The cell is the page `at` of the window: cell 0 is the first `CELL` bytes.
+        debug_assert_eq!(at, 0);
+        self.data.pread_cell(handle, offset, 0, len)
+    }
+
+    fn close_frozen(&mut self, handle: u32) {
+        let _ = self.data.close(handle);
+    }
+
     fn open_work(&mut self, path: &[u8], mode: u32, ino: u64) -> R<u32> {
         self.data
             .open_numbered(path, p::WRITE | p::CREATE | p::EXCLUSIVE, mode, ino)
@@ -243,6 +316,42 @@ impl Bulk for Moves {
     fn close(&mut self, handle: u32) -> R<()> {
         self.data.close(handle)
     }
+
+    fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()> {
+        self.data.mkdir(path, mode)
+    }
+
+    fn stat(&mut self, path: &[u8]) -> R<p::Stat> {
+        self.data.stat(path)
+    }
+
+    fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
+        self.data.open(path, flags, mode)
+    }
+
+    fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize> {
+        self.data.write(handle, bytes)
+    }
+
+    fn writers(&mut self, path: &[u8]) -> R<u32> {
+        Volume::writers(&mut self.data, path)
+    }
+
+    fn read_only(&mut self, path: &[u8]) -> R<()> {
+        Volume::read_only(&mut self.data, path)
+    }
+
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
+        self.data.rename(from, to)
+    }
+
+    fn unlink(&mut self, path: &[u8]) -> R<()> {
+        self.data.unlink(path)
+    }
+
+    fn rmdir(&mut self, path: &[u8]) -> R<()> {
+        self.data.rmdir(path)
+    }
 }
 
 extern "C" fn run(_: u64) -> ! {
@@ -252,6 +361,14 @@ extern "C" fn run(_: u64) -> ! {
     let mut copier = Copier::new();
     loop {
         take_orders(&mut copier);
+        if let Some(order) = take_freeze() {
+            let ended = freeze::commit(&mut moves, &order);
+            // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
+            unsafe { *FREEZE.ended.get() = Some(ended) };
+            FREEZE.state.store(ENDED, Release);
+            let _ = sys::notify(&done, 1);
+            continue;
+        }
         if copier.busy() == 0 {
             // Nothing to do: wait for the loop's kick. A kick that came since the look at the orders
             // is still pending.

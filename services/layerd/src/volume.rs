@@ -40,6 +40,11 @@ pub trait Volume {
     /// MKDIR with the number `ino` for the new directory (a native client's request).
     fn mkdir_numbered(&mut self, path: &[u8], mode: u32, ino: u64) -> R<()>;
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
+    /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
+    fn writers(&mut self, path: &[u8]) -> R<u32>;
+    /// The files at `path` and under it may not be changed by a description (READ_ONLY): a frozen
+    /// layer.
+    fn read_only(&mut self, path: &[u8]) -> R<()>;
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`): stops there for good
     /// when the build names `point`. No other build calls it.
     fn cut(&mut self, _point: u8) {}
@@ -179,6 +184,13 @@ pub trait Bulk {
     /// The bytes of the cell.
     fn cell(&self) -> &[u8];
     fn close_lower(&mut self, fd: u32);
+    /// Opens the file of a frozen layer at `path` on the volume (`/.layers/NN/...`) for reading.
+    fn open_frozen(&mut self, path: &[u8]) -> R<u32>;
+    /// Reads up to `len` bytes at `offset` of the frozen file `handle` into the cell at `at` (a
+    /// whole page): PREAD_INTO of the data file service, the bytes moving from the volume into the
+    /// cell with no copy in this service; the count read.
+    fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize>;
+    fn close_frozen(&mut self, handle: u32);
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`).
     fn cut(&mut self, _point: u8) {}
     /// Makes the file at `path` on the volume with the number `ino` (CREATE and EXCLUSIVE).
@@ -191,6 +203,20 @@ pub trait Bulk {
     fn chmod(&mut self, path: &[u8], mode: u32) -> R<()>;
     fn utimens(&mut self, path: &[u8], atime: i64, mtime: i64) -> R<()>;
     fn close(&mut self, handle: u32) -> R<()>;
+    /// The calls of a FREEZE (`crate::freeze`): the directory of the new live layer, its stat (the
+    /// clock of the data file service), COMPOSITION under a temporary name, the rename that commits
+    /// it, and the cleanup of a freeze that failed before the rename.
+    fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()>;
+    fn stat(&mut self, path: &[u8]) -> R<Stat>;
+    fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
+    fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize>;
+    /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
+    fn writers(&mut self, path: &[u8]) -> R<u32>;
+    /// READ_ONLY for the layer just frozen.
+    fn read_only(&mut self, path: &[u8]) -> R<()>;
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
+    fn unlink(&mut self, path: &[u8]) -> R<()>;
+    fn rmdir(&mut self, path: &[u8]) -> R<()>;
 }
 
 /// The bytes of a cell of a copy.

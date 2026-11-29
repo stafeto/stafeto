@@ -546,7 +546,7 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
     assert!(pass.is_some());
     let last = core.volume.opens.last().unwrap().clone();
-    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND);
+    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND | d::FOR_PROGRAM);
     assert_eq!(
         open(&mut core, 1001, f::WRITE_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
@@ -557,7 +557,10 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
             .1
             .is_some()
     );
-    assert_eq!(core.volume.opens.last().unwrap().1, d::WRITE | d::TRUNCATE);
+    assert_eq!(
+        core.volume.opens.last().unwrap().1,
+        d::WRITE | d::TRUNCATE | d::FOR_PROGRAM
+    );
     // O_TRUNC with read access writes: it needs the right to write.
     assert_eq!(
         open(&mut core, 1001, f::READ_ONLY | f::TRUNCATE, "/etc/passwd").err(),
@@ -3695,4 +3698,862 @@ fn a_lower_link_in_a_lower_only_directory_is_copied_with_its_directory_and_renam
         Some(st(f::NO_ENTRY))
     );
     assert!(core.volume.children(b"/.layers/work").is_empty());
+}
+
+// ---------------------------------------------------------------------- the stack of layers (C5 part A)
+
+/// A volume of three layers: 00 and 01 frozen, 02 live. Layer 01 replaces `/fz/a`, marks `/fz/b`
+/// and the directory `/fz/gone`, makes `/fz/o` opaque (the lower `p` and `q` are hidden, `r` is
+/// new) and `/fz/swap` a file over the directory of layer 00; layer 02 replaces `/fz/d/x`.
+fn stack_volume() -> FakeVolume {
+    let mut v = FakeVolume::new();
+    v.dir("/.layers", 0o700, 0)
+        .dir("/.layers/00", 0o755, 0)
+        .dir("/.layers/01", 0o755, 0)
+        .dir("/.layers/02", 0o755, 0)
+        .dir("/.layers/work", 0o700, 0)
+        .file(
+            "/.layers/COMPOSITION",
+            0o600,
+            0,
+            b"STAFLAYR 2\nnext 03\nino 1\nlower -\n\
+              layer 00 frozen unsealed - - - ok 100 0 -\n\
+              layer 01 frozen unsealed - - 00 ok 200 0 6e6f7465\n\
+              layer 02 live unsealed - - 01 ok 0 0 -\n",
+        );
+    // Layer 00.
+    v.dir("/.layers/00/fz", 0o755, 0)
+        .file("/.layers/00/fz/a", 0o644, 0, b"A0")
+        .file("/.layers/00/fz/b", 0o644, 0, b"B0")
+        .file_numbered("/.layers/00/fz/m", 0o644, 0, UPPER_INO_TAG | 9, b"M0")
+        .dir("/.layers/00/fz/d", 0o750, 5)
+        .file("/.layers/00/fz/d/x", 0o644, 0, b"X0")
+        .file("/.layers/00/fz/d/y", 0o644, 0, b"Y0")
+        .dir("/.layers/00/fz/d/sub", 0o711, 6)
+        .file("/.layers/00/fz/d/sub/deep", 0o644, 0, b"D0")
+        .dir("/.layers/00/fz/o", 0o755, 0)
+        .file("/.layers/00/fz/o/p", 0o644, 0, b"P0")
+        .file("/.layers/00/fz/o/q", 0o644, 0, b"Q0")
+        .dir("/.layers/00/fz/gone", 0o755, 0)
+        .file("/.layers/00/fz/gone/g1", 0o644, 0, b"G0")
+        .dir("/.layers/00/fz/emptyd", 0o755, 0)
+        .dir("/.layers/00/fz/swap", 0o755, 0)
+        .file("/.layers/00/fz/swap/s1", 0o644, 0, b"S0")
+        .file("/.layers/00/fz/copyme", 0o4750, 7, b"")
+        .file(
+            "/.layers/00/fz/prog",
+            0o755,
+            0,
+            b"\x7fELF in a layer of the user",
+        );
+    v.nodes
+        .get_mut(b"/.layers/00/fz/copyme".as_slice())
+        .unwrap()
+        .data = copy_bytes(150_000);
+    v.nodes
+        .get_mut(b"/.layers/00/fz/copyme".as_slice())
+        .unwrap()
+        .gid = 8;
+    // Layer 01.
+    v.dir("/.layers/01/fz", 0o755, 0)
+        .file("/.layers/01/fz/a", 0o644, 0, b"A1")
+        .file("/.layers/01/fz/.wh.b", 0o644, 0, b"")
+        .dir("/.layers/01/fz/o", 0o755, 0)
+        .file("/.layers/01/fz/o/.wh..wh..opq", 0o644, 0, b"")
+        .file("/.layers/01/fz/o/r", 0o644, 0, b"R1")
+        .file("/.layers/01/fz/.wh.gone", 0o644, 0, b"")
+        .dir("/.layers/01/fz/d", 0o750, 5)
+        .file("/.layers/01/fz/d/z", 0o644, 0, b"Z1")
+        .dir("/.layers/01/fz/n", 0o755, 0)
+        .file("/.layers/01/fz/n/n1", 0o644, 0, b"N1")
+        .file("/.layers/01/fz/swap", 0o644, 0, b"S1");
+    // An opaque directory whose subdirectories sort below the marker: `-x` and `.cfg` come first in
+    // the listing of layer 01, and the lower layer has names in both.
+    v.dir("/.layers/00/o2", 0o755, 0)
+        .dir("/.layers/00/o2/.cfg", 0o755, 0)
+        .file("/.layers/00/o2/.cfg/old", 0o644, 0, b"old")
+        .dir("/.layers/00/o2/-x", 0o755, 0)
+        .file("/.layers/00/o2/-x/oldx", 0o644, 0, b"oldx")
+        .file("/.layers/00/o2/zz", 0o644, 0, b"zz")
+        .dir("/.layers/01/o2", 0o755, 0)
+        .file("/.layers/01/o2/.wh..wh..opq", 0o644, 0, b"")
+        .dir("/.layers/01/o2/.cfg", 0o755, 0)
+        .file("/.layers/01/o2/.cfg/new", 0o644, 0, b"new")
+        .dir("/.layers/01/o2/-x", 0o755, 0)
+        .file("/.layers/01/o2/-x/newx", 0o644, 0, b"newx");
+    // Layer 02, the live one.
+    v.dir("/.layers/02/fz", 0o755, 0)
+        .dir("/.layers/02/fz/d", 0o750, 5)
+        .file("/.layers/02/fz/d/x", 0o644, 0, b"X2")
+        .file("/.layers/02/fz/live", 0o644, 0, b"L2");
+    v
+}
+
+/// The entry of the index at a path of names, or None.
+fn entry_at(core: &C<'_>, path: &str) -> Option<crate::index::Entry> {
+    let mut at = 0;
+    let mut found = None;
+    for name in path.split('/').filter(|n| !n.is_empty()) {
+        let (id, e) = core.index.lookup(at, name.as_bytes())?;
+        at = id;
+        found = Some(*e);
+    }
+    found
+}
+
+fn stack_core(world: &mut World) -> C<'_> {
+    let mut core = world.core(stack_volume());
+    ready(&mut core);
+    core
+}
+
+#[test]
+fn the_build_reads_the_layers_bottom_up_and_the_upper_name_replaces_the_lower() {
+    use crate::index::{BELOW, HAS_CHILDREN};
+    let mut world = World::new();
+    let core = stack_core(&mut world);
+    let e = |p: &str| entry_at(&core, p).unwrap_or_else(|| panic!("{p} is not in the index"));
+    // A name in two layers is the upper one, with BELOW; one in a single layer has none.
+    let a = e("/fz/a");
+    assert_eq!((a.kind, a.layer, a.flags & BELOW), (Kind::File, 1, BELOW));
+    let m = e("/fz/m");
+    assert_eq!((m.kind, m.layer, m.flags & BELOW), (Kind::File, 0, 0));
+    assert_eq!(m.number, UPPER_INO_TAG | 9);
+    // A mark of layer 01 over a file of layer 00 is the mark, over a directory of 00 too.
+    let b = e("/fz/b");
+    assert_eq!(
+        (b.kind, b.layer, b.flags & BELOW),
+        (Kind::Whiteout, 1, BELOW)
+    );
+    let gone = e("/fz/gone");
+    assert_eq!(
+        (gone.kind, gone.layer, gone.flags & BELOW),
+        (Kind::Whiteout, 1, BELOW)
+    );
+    // A directory in three layers is the live one (BELOW), and its children come from each.
+    let d = e("/fz/d");
+    assert_eq!((d.kind, d.layer), (Kind::Dir, 2));
+    assert_ne!(d.flags & (BELOW | HAS_CHILDREN), 0);
+    let x = e("/fz/d/x");
+    assert_eq!((x.layer, x.flags & BELOW), (2, BELOW));
+    assert_eq!(e("/fz/d/y").layer, 0);
+    assert_eq!(e("/fz/d/z").layer, 1);
+    assert_eq!(e("/fz/d/sub/deep").layer, 0);
+    // An opaque directory of layer 01 has nothing of layer 00, and what 01 put in it.
+    let o = e("/fz/o");
+    assert_eq!((o.kind, o.layer), (Kind::Dir, 1));
+    assert_ne!(o.flags & OPAQUE, 0);
+    assert_ne!(o.flags & BELOW, 0);
+    assert!(entry_at(&core, "/fz/o/p").is_none() && entry_at(&core, "/fz/o/q").is_none());
+    assert_eq!(e("/fz/o/r").layer, 1);
+    // A file of layer 01 over a directory of layer 00 takes the directory's names with it.
+    let swap = e("/fz/swap");
+    assert_eq!((swap.kind, swap.layer), (Kind::File, 1));
+    assert!(entry_at(&core, "/fz/swap/s1").is_none());
+    assert!(!core.index.pruning());
+    // The names of one layer only keep their layer.
+    assert_eq!(e("/fz/emptyd").layer, 0);
+    assert_eq!(e("/fz/n/n1").layer, 1);
+    assert_eq!(e("/fz/live").layer, 2);
+}
+
+#[test]
+fn the_merged_listing_of_a_directory_in_three_layers_has_the_names_of_each() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let mut names = listing(&mut core, "/fz/d");
+    names.sort();
+    assert_eq!(names, ["sub", "x", "y", "z"]);
+    assert_eq!(listing(&mut core, "/fz/o"), ["r"]);
+    let top = listing(&mut core, "/fz");
+    for here in [
+        "a", "d", "emptyd", "live", "m", "n", "o", "copyme", "prog", "swap",
+    ] {
+        assert!(top.contains(&here.to_owned()), "{here}: {top:?}");
+    }
+    assert!(!top.contains(&"b".to_owned()) && !top.contains(&"gone".to_owned()));
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/swap/s1").err(),
+        Some(st(f::NOT_DIRECTORY))
+    );
+}
+
+#[test]
+fn a_name_of_a_frozen_layer_opens_for_reading_through_its_own_layer() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    for (name, layer) in [
+        ("/fz/a", "/.layers/01/fz/a"),
+        ("/fz/m", "/.layers/00/fz/m"),
+        ("/fz/d/x", "/.layers/02/fz/d/x"),
+        ("/fz/d/y", "/.layers/00/fz/d/y"),
+        ("/fz/d/z", "/.layers/01/fz/d/z"),
+        ("/fz/d/sub/deep", "/.layers/00/fz/d/sub/deep"),
+        ("/fz/n/n1", "/.layers/01/fz/n/n1"),
+    ] {
+        let (reply, pass) = open(&mut core, 0, f::READ_ONLY, name).unwrap();
+        assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass), "{name}");
+        assert_eq!(pass.as_deref(), Some(layer.as_bytes()), "{name}");
+        // The number a stat tells is the volume's own, and a write was not asked for: no copy.
+        let want = node(&core, layer).unwrap().ino;
+        assert_eq!(
+            ino_of(&stat(&mut core, 0, name, 0).unwrap()),
+            want,
+            "{name}"
+        );
+    }
+    assert_eq!(core.copies.reserved, 0);
+}
+
+fn restarted(core: C<'_>) -> (FakeVolume, ()) {
+    (core.volume, ())
+}
+
+#[test]
+fn an_unlink_of_a_name_of_a_frozen_layer_leaves_a_mark_in_the_live_layer_and_keeps_the_file() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    unlink(&mut core, 0, "/fz/m").unwrap();
+    // The frozen file stays; the live layer holds the mark and the directory it lies in.
+    assert!(node(&core, "/.layers/00/fz/m").is_some());
+    assert!(node(&core, "/.layers/02/fz/.wh.m").is_some());
+    assert_eq!(stat(&mut core, 0, "/fz/m", 0).err(), Some(st(f::NO_ENTRY)));
+    assert!(!listing(&mut core, "/fz").contains(&"m".to_owned()));
+    // A name in two frozen layers: the mark hides both.
+    unlink(&mut core, 0, "/fz/a").unwrap();
+    assert!(node(&core, "/.layers/02/fz/.wh.a").is_some());
+    assert!(node(&core, "/.layers/01/fz/a").is_some() && node(&core, "/.layers/00/fz/a").is_some());
+    // A start again from the volume sees the same names (the marks are on the volume).
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/m").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/a").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    assert!(open(&mut core, 0, f::READ_ONLY, "/fz/live").is_ok());
+}
+
+#[test]
+fn a_name_of_a_frozen_layer_in_a_directory_the_live_layer_lacks_has_the_directories_made_first() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    // `/fz/d/sub` is in layer 00 only: its mark needs the directory in layer 02, with the number,
+    // owner and mode the frozen one has.
+    let frozen = node(&core, "/.layers/00/fz/d/sub").unwrap().clone();
+    unlink(&mut core, 0, "/fz/d/sub/deep").unwrap();
+    let made = node(&core, "/.layers/02/fz/d/sub").unwrap();
+    assert_eq!(
+        (made.ino, made.uid, made.mode, made.dir),
+        (frozen.ino, frozen.uid, frozen.mode, true)
+    );
+    // The times of the frozen directory are kept (one stat of it, as for a lower directory).
+    assert_eq!(made.times, (1_000_000_000, 2_000_000_000));
+    assert!(node(&core, "/.layers/02/fz/d/sub/.wh.deep").is_some());
+    assert!(node(&core, "/.layers/00/fz/d/sub/deep").is_some());
+    // A name three levels down in layers the live one lacks: `/fz/n` is layer 01's.
+    unlink(&mut core, 0, "/fz/n/n1").unwrap();
+    assert!(node(&core, "/.layers/02/fz/n/.wh.n1").is_some());
+    assert_eq!(
+        node(&core, "/.layers/02/fz/n").unwrap().ino,
+        node(&core, "/.layers/01/fz/n").unwrap().ino
+    );
+    assert!(core.volume.children(b"/.layers/work").is_empty());
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/n/n1").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    assert_eq!(entry_at(&core, "/fz/n").unwrap().layer, 2);
+}
+
+#[test]
+fn rmdir_of_a_directory_of_a_frozen_layer_marks_it_and_a_directory_made_over_it_is_empty() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    // Not empty in the merged view.
+    assert_eq!(rmdir(&mut core, 0, "/fz/d").err(), Some(st(f::NOT_EMPTY)));
+    rmdir(&mut core, 0, "/fz/emptyd").unwrap();
+    assert!(node(&core, "/.layers/00/fz/emptyd").is_some());
+    assert!(node(&core, "/.layers/02/fz/.wh.emptyd").is_some());
+    assert!(node(&core, "/.layers/02/fz/emptyd").is_none());
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY | f::DIRECTORY_ONLY, "/fz/emptyd").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    // A directory made over it is empty and opaque, so the frozen one cannot show through.
+    mkdir(&mut core, 0, "/fz/emptyd", 0o700).unwrap();
+    assert!(node(&core, "/.layers/02/fz/emptyd/.wh..wh..opq").is_some());
+    assert!(listing(&mut core, "/fz/emptyd").is_empty());
+    // The same after a start from the volume.
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert!(listing(&mut core, "/fz/emptyd").is_empty());
+}
+
+#[test]
+fn a_live_name_that_has_a_frozen_one_below_it_leaves_a_mark_when_it_goes() {
+    use crate::index::BELOW;
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    assert_ne!(entry_at(&core, "/fz/d/x").unwrap().flags & BELOW, 0);
+    unlink(&mut core, 0, "/fz/d/x").unwrap();
+    assert!(node(&core, "/.layers/02/fz/d/x").is_none());
+    assert!(node(&core, "/.layers/02/fz/d/.wh.x").is_some());
+    assert_eq!(
+        stat(&mut core, 0, "/fz/d/x", 0).err(),
+        Some(st(f::NO_ENTRY))
+    );
+    // A name of the live layer alone goes with no mark.
+    unlink(&mut core, 0, "/fz/live").unwrap();
+    assert!(node(&core, "/.layers/02/fz/.wh.live").is_none());
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/d/x").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    // A live file that goes over a frozen name by a rename leaves the mark of the old name too.
+}
+
+/// The copy up of a name of a frozen layer, through the worker's copier over the volume.
+fn frozen_copy(core: &mut C<'_>, uid: u32, flags: u32, path: &str) -> u64 {
+    let (reply, pass) = open(core, uid, flags, path).unwrap();
+    assert!(pass.is_none(), "{path}");
+    let ticket = copying(&reply);
+    settle(core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0), "{path}");
+    ticket
+}
+
+#[test]
+fn a_write_to_a_file_of_a_frozen_layer_copies_it_up_with_its_bytes_number_owner_and_mode() {
+    use crate::index::BELOW;
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let frozen = node(&core, "/.layers/00/fz/copyme").unwrap().clone();
+    frozen_copy(&mut core, 7, f::READ_WRITE, "/fz/copyme");
+    let made = node(&core, "/.layers/02/fz/copyme").unwrap();
+    assert_eq!(made.data, copy_bytes(150_000));
+    assert_eq!(
+        (made.ino, made.uid, made.gid, made.mode),
+        (frozen.ino, 7, 8, 0o4750)
+    );
+    // The frozen file is as it was; the entry is the live layer's, with the frozen name below.
+    assert_eq!(
+        node(&core, "/.layers/00/fz/copyme").unwrap().data,
+        copy_bytes(150_000)
+    );
+    let e = entry_at(&core, "/fz/copyme").unwrap();
+    assert_eq!((e.layer, e.flags & BELOW), (2, BELOW));
+    let (reply, pass) = open(&mut core, 7, f::READ_WRITE, "/fz/copyme").unwrap();
+    assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
+    assert_eq!(pass.as_deref(), Some(&b"/.layers/02/fz/copyme"[..]));
+    // A file replaced by a higher frozen layer is copied from that one.
+    frozen_copy(&mut core, 0, f::WRITE_ONLY | f::APPEND, "/fz/a");
+    assert_eq!(node(&core, "/.layers/02/fz/a").unwrap().data, b"A1");
+    // A program put in a layer is data: the rule of the programs is the lower set's alone.
+    frozen_copy(&mut core, 0, f::READ_WRITE, "/fz/prog");
+    assert_eq!(
+        node(&core, "/.layers/02/fz/prog").unwrap().data,
+        b"\x7fELF in a layer of the user"
+    );
+    // The number with bit 62 of the layer is kept.
+    frozen_copy(&mut core, 0, f::READ_WRITE, "/fz/m");
+    assert_eq!(
+        node(&core, "/.layers/02/fz/m").unwrap().ino,
+        UPPER_INO_TAG | 9
+    );
+    assert!(core.volume.children(b"/.layers/work").is_empty());
+}
+
+#[test]
+fn the_directories_of_a_frozen_file_are_made_with_the_copy_with_the_frozen_attributes() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let sub = node(&core, "/.layers/00/fz/d/sub").unwrap().clone();
+    frozen_copy(&mut core, 0, f::READ_WRITE, "/fz/d/sub/deep");
+    let made = node(&core, "/.layers/02/fz/d/sub").unwrap();
+    assert_eq!(
+        (made.ino, made.uid, made.mode),
+        (sub.ino, sub.uid, sub.mode)
+    );
+    assert_eq!(
+        node(&core, "/.layers/02/fz/d/sub/deep").unwrap().data,
+        b"D0"
+    );
+    // A write that cuts the file makes an empty copy with the attributes of the frozen one.
+    frozen_copy(&mut core, 0, f::READ_WRITE | f::TRUNCATE, "/fz/d/y");
+    let y = node(&core, "/.layers/02/fz/d/y").unwrap();
+    assert!(y.data.is_empty());
+    assert_eq!(y.ino, node(&core, "/.layers/00/fz/d/y").unwrap().ino);
+}
+
+#[test]
+fn a_rename_of_a_file_of_a_frozen_layer_copies_it_and_marks_its_old_name() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let ino = node(&core, "/.layers/00/fz/m").unwrap().ino;
+    let (r, tickets) = rename_waiting(&mut core, 0, "/fz/m", "/fz/moved");
+    r.unwrap();
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(node(&core, "/.layers/02/fz/moved").unwrap().data, b"M0");
+    assert_eq!(node(&core, "/.layers/02/fz/moved").unwrap().ino, ino);
+    assert!(node(&core, "/.layers/02/fz/.wh.m").is_some());
+    assert!(node(&core, "/.layers/00/fz/m").is_some());
+    assert_eq!(stat(&mut core, 0, "/fz/m", 0).err(), Some(st(f::NO_ENTRY)));
+    let listed = listing(&mut core, "/fz");
+    assert!(listed.contains(&"moved".to_owned()) && !listed.contains(&"m".to_owned()));
+    // A live file renamed over a name of a frozen layer: the frozen name goes.
+    let (r, _) = rename_waiting(&mut core, 0, "/fz/live", "/fz/a");
+    r.unwrap();
+    assert_eq!(node(&core, "/.layers/02/fz/a").unwrap().data, b"L2");
+    assert!(node(&core, "/.layers/02/fz/.wh.live").is_none());
+    let (v, ()) = restarted(core);
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/fz/m").err(),
+        Some(st(f::NO_ENTRY))
+    );
+    assert!(open(&mut core, 0, f::READ_ONLY, "/fz/moved").is_ok());
+}
+
+#[test]
+fn a_directory_of_a_frozen_layer_and_one_with_a_frozen_one_below_it_are_cross_device() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    // `/fz/emptyd` is a directory of layer 00 only, and `/fz/d` is in all three layers.
+    for (from, to) in [
+        ("/fz/emptyd", "/fz/e2"),
+        ("/fz/d", "/fz/d2"),
+        ("/fz/n", "/fz/n2"),
+    ] {
+        assert_eq!(
+            rename(&mut core, 0, from, to).err(),
+            Some(st(f::CROSS_DEVICE)),
+            "{from}"
+        );
+    }
+    // A name that lands on a directory of a frozen layer.
+    assert_eq!(
+        rename(&mut core, 0, "/fz/live", "/fz/emptyd").err(),
+        Some(st(f::CROSS_DEVICE))
+    );
+}
+
+#[test]
+fn chmod_chown_and_truncate_of_a_name_of_a_frozen_layer_copy_it_up_first() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    // A directory of a frozen layer: it is made in the live layer with its number, and changed.
+    let dir = node(&core, "/.layers/00/fz/emptyd").unwrap().clone();
+    change(&mut core, 0, ChangeOp::Chmod, 0o700, "/fz/emptyd", "").unwrap();
+    let made = node(&core, "/.layers/02/fz/emptyd").unwrap();
+    assert_eq!((made.ino, made.mode), (dir.ino, 0o700));
+    assert_eq!(node(&core, "/.layers/00/fz/emptyd").unwrap().mode, 0o755);
+    // A file: truncate copies it whole and the request sent again truncates the copy.
+    let reply = change(&mut core, 0, ChangeOp::Truncate, 1, "/fz/d/y", "").unwrap();
+    let ticket = copying(&reply);
+    settle(&mut core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    change(&mut core, 0, ChangeOp::Truncate, 1, "/fz/d/y", "").unwrap();
+    assert_eq!(node(&core, "/.layers/02/fz/d/y").unwrap().data.len(), 1);
+    assert_eq!(node(&core, "/.layers/00/fz/d/y").unwrap().data, b"Y0");
+}
+
+#[test]
+fn a_frozen_name_is_never_unlinked_from_its_layer_and_a_cut_between_the_calls_leaves_it_marked_or_whole()
+ {
+    // The mark is made before the index forgets the name: a start after the call of the mark and
+    // before the index is what a cut leaves, and the layer shows the name deleted.
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let calls_before = core.volume.calls.len();
+    unlink(&mut core, 0, "/fz/m").unwrap();
+    let calls = core.volume.calls[calls_before..].to_vec();
+    assert!(!calls.iter().any(|c| c == "unlink"), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "rename"), "{calls:?}");
+}
+
+// ---------------------------------------------------------------------- FREEZE
+
+/// The worker's side of a FREEZE over the volume of the core, then the loop's: the composition the
+/// job made is the core's, and the lock goes.
+fn freeze_with(core: &mut C<'_>, note: &[u8]) -> Result<(u8, u8), u32> {
+    let order = core.freeze_begin(note)?;
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    core.freeze_done(&ended)
+}
+
+#[test]
+fn a_freeze_freezes_the_live_layer_and_a_new_empty_one_takes_the_writes() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/fresh").unwrap();
+    let before = core.composition;
+    assert_eq!(freeze_with(&mut core, b"first"), Ok((0, 1)));
+    // The data file service was told the layer is read-only for descriptions.
+    assert_eq!(core.volume.read_only, [b"/.layers/00".to_vec()]);
+    // The new live layer is on the volume, empty, and COMPOSITION names both layers.
+    assert!(node(&core, "/.layers/01").unwrap().dir);
+    assert!(core.volume.children(b"/.layers/01").is_empty());
+    assert!(node(&core, "/.layers/COMPOSITION.tmp").is_none());
+    let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
+    let on_volume = Composition::parse(&text).unwrap();
+    assert_eq!(on_volume, core.composition);
+    assert_eq!(before.layers().len(), 1);
+    let l = on_volume.layers();
+    assert_eq!(l.len(), 2);
+    assert_eq!(
+        (l[0].number, l[0].state, l[0].sealed),
+        (0, crate::composition::State::Frozen, false)
+    );
+    assert_eq!(l[0].note.as_bytes(), b"first");
+    assert_eq!(l[0].time, 2);
+    assert_eq!((l[1].number, l[1].parent), (1, Some(0)));
+    assert_eq!(on_volume.live().number, 1);
+    assert_eq!(on_volume.next, 2);
+    // The sync of the file reached the volume before the rename and after it.
+    assert!(core.volume.calls_of("fsync") >= 2);
+    // The names of the frozen layer stay, in the index and on the volume; the lock is free.
+    assert!(!core.change_locked());
+    let (_, pass) = open(&mut core, 0, f::READ_ONLY, "/etc/fresh").unwrap();
+    assert_eq!(pass.as_deref(), Some(&b"/.layers/00/etc/fresh"[..]));
+    // A write to it copies it up into the new layer; a new name is made there.
+    frozen_copy(&mut core, 0, f::READ_WRITE, "/etc/fresh");
+    assert!(node(&core, "/.layers/01/etc/fresh").is_some());
+    open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/second").unwrap();
+    assert!(node(&core, "/.layers/01/etc/second").is_some());
+    assert!(node(&core, "/.layers/00/etc/second").is_none());
+    // A freeze of the empty live layer works the same way (the layer is frozen empty).
+    let mut world2 = World::new();
+    let mut other = world2.core(volume());
+    ready(&mut other);
+    assert_eq!(freeze_with(&mut other, b""), Ok((0, 1)));
+    assert_eq!(freeze_with(&mut other, b""), Ok((1, 2)));
+    assert_eq!(other.composition.layers().len(), 3);
+    // A start again from the volume builds the stack: the same names, the live layer is 01.
+    let v = core.volume;
+    let mut again = World::new();
+    let mut core = again.core(v);
+    ready(&mut core);
+    assert_eq!(core.volume.read_only, [b"/.layers/00".to_vec()]);
+    assert_eq!(core.composition.live().number, 1);
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/etc/second")
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(&b"/.layers/01/etc/second"[..])
+    );
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/etc/passwd")
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(&b"/.layers/00/etc/passwd"[..])
+    );
+}
+
+#[test]
+fn a_freeze_is_busy_with_a_writer_a_copy_in_work_or_a_change_that_runs() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    // A description open for writing in the live layer.
+    use crate::volume::Volume;
+    let h = core
+        .volume
+        .open(b"/.layers/00/etc/passwd", d::WRITE, 0)
+        .unwrap();
+    assert_eq!(freeze_with(&mut core, b""), Err(proto_layer::BUSY));
+    assert!(!core.change_locked(), "a refusal lets the lock go");
+    core.volume.close(h).unwrap();
+    // A read open does not count, and a file of another layer does not.
+    let r = core
+        .volume
+        .open(b"/.layers/00/etc/passwd", d::READ, 0)
+        .unwrap();
+    assert!(core.freeze_begin(b"").is_ok());
+    core.freeze_abort();
+    core.volume.close(r).unwrap();
+    // A copy up in work.
+    let (reply, _) = open(&mut core, 7, f::READ_WRITE, "/etc/copyme").unwrap();
+    let _ = copying(&reply);
+    assert_eq!(core.freeze_begin(b"").err(), Some(proto_layer::BUSY));
+    settle(&mut core);
+    assert!(core.freeze_begin(b"").is_ok());
+    // A change job that holds the lock.
+    core.freeze_abort();
+    assert!(core.work.lock(3));
+    assert_eq!(core.freeze_begin(b"").err(), Some(proto_layer::BUSY));
+    core.work.unlock(3);
+    // The note is at most `NOTE_MAX` bytes.
+    assert_eq!(
+        core.freeze_begin(&[b'n'; 64]).err(),
+        Some(proto_layer::INVALID)
+    );
+    // The layers held are at most 16.
+    for _ in 0..15 {
+        assert!(freeze_with(&mut core, b"").is_ok());
+    }
+    assert_eq!(core.composition.layers().len(), 16);
+    assert_eq!(freeze_with(&mut core, b""), Err(proto_layer::TOO_MANY));
+    assert!(!core.change_locked());
+}
+
+#[test]
+fn a_freeze_that_fails_before_the_rename_leaves_the_old_composition_and_no_directory() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let old = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
+    let order = core.freeze_begin(b"x").unwrap();
+    for call in ["write", "rename", "open", "stat"] {
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+            bulk.fail = Some((call, st(d::IO)));
+            crate::freeze::commit(&mut bulk, &order)
+        };
+        assert_eq!(
+            (ended.code, ended.committed),
+            (proto_layer::IO, false),
+            "{call}"
+        );
+        assert_eq!(
+            node(&core, "/.layers/COMPOSITION").unwrap().data,
+            old,
+            "{call}"
+        );
+        assert!(node(&core, "/.layers/01").is_none(), "{call}");
+        assert!(node(&core, "/.layers/COMPOSITION.tmp").is_none(), "{call}");
+    }
+    assert_eq!(
+        core.freeze_done(&crate::freeze::Ended {
+            composition: order.composition,
+            code: proto_layer::IO,
+            committed: false,
+            sync_failed: false,
+            read_only_failed: false,
+        }),
+        Err(proto_layer::IO)
+    );
+    assert_eq!(core.composition.live().number, 0);
+    assert!(!core.change_locked());
+}
+
+#[test]
+fn a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_files() {
+    let mut v = volume();
+    v.dir("/.layers/05", 0o755, 0)
+        .dir("/.layers/06", 0o755, 0)
+        .file("/.layers/06/keep", 0o644, 0, b"k");
+    let mut world = World::new();
+    let mut core = world.core(v);
+    ready(&mut core);
+    assert!(node(&core, "/.layers/05").is_none());
+    assert!(node(&core, "/.layers/06/keep").is_some());
+    assert_eq!((core.unnamed_removed, core.unnamed_kept), (1, 1));
+}
+
+#[test]
+fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
+    let mut world = World::new();
+    let core = stack_core(&mut world);
+    let mut w = Writer::new();
+    core.list(0, &mut w).unwrap();
+    let mut out = [None; proto_layer::LIST_MAX as usize];
+    let (count, next) = proto_layer::read_list(w.as_bytes(), &mut out).unwrap();
+    assert_eq!((count, next), (4, 0));
+    let entries: Vec<_> = out.iter().flatten().collect();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].kind, proto_layer::KIND_PACKAGES);
+    assert_eq!(
+        (
+            entries[1].number,
+            entries[1].kind,
+            entries[1].flags,
+            entries[1].parent
+        ),
+        (0, proto_layer::KIND_FROZEN, 0, proto_layer::NO_NUMBER)
+    );
+    assert_eq!(
+        (entries[2].time, entries[2].note, entries[2].parent),
+        (200, &b"note"[..], 0)
+    );
+    assert_eq!(
+        (entries[3].number, entries[3].kind),
+        (2, proto_layer::KIND_LIVE)
+    );
+    // Five entries a page: a longer list continues where the page ended.
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    for _ in 0..6 {
+        assert!(freeze_with(&mut core, b"").is_ok());
+    }
+    let mut seen = 0;
+    let mut first = 0;
+    for _ in 0..5 {
+        let mut w = Writer::new();
+        core.list(first, &mut w).unwrap();
+        let mut out = [None; proto_layer::LIST_MAX as usize];
+        let (count, next) = proto_layer::read_list(w.as_bytes(), &mut out).unwrap();
+        seen += count;
+        if next == 0 {
+            break;
+        }
+        first = next;
+    }
+    assert_eq!(seen, 8usize as u32);
+    let mut w = Writer::new();
+    core.status(&mut w).unwrap();
+    let stat = proto_layer::Stat::read(w.as_bytes()).unwrap();
+    assert_eq!((stat.live, stat.frozen, stat.deferred), (6, 6, 0));
+}
+
+#[test]
+fn an_open_for_writing_waits_while_a_freeze_is_ordered_and_goes_on_after_it() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    // The plain open of a file of the live layer, with the lock of the freeze held: STARTING.
+    let busy = Some(st(crate::starting::code(crate::starting::Cause::Lock)));
+    assert_eq!(open(&mut core, 0, f::READ_WRITE, "/etc/passwd").err(), busy);
+    assert_eq!(
+        open(&mut core, 0, f::WRITE_ONLY | f::APPEND, "/etc/passwd").err(),
+        busy
+    );
+    // A read open is not held back.
+    assert!(open(&mut core, 0, f::READ_ONLY, "/etc/passwd").is_ok());
+    // The worker ends the job, the loop switches the layer.
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert_eq!(core.freeze_done(&ended), Ok((0, 1)));
+    // The file is the frozen layer's now: the write open copies it up.
+    let (reply, _) = open(&mut core, 0, f::READ_WRITE, "/etc/passwd").unwrap();
+    assert!(copying(&reply) != 0);
+    settle(&mut core);
+    assert!(node(&core, "/.layers/01/etc/passwd").is_some());
+}
+
+#[test]
+fn an_opaque_directory_takes_out_the_lower_names_whatever_the_order_of_its_listing() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let mut top = listing(&mut core, "/o2");
+    top.sort();
+    assert_eq!(top, ["-x", ".cfg"]);
+    assert_eq!(listing(&mut core, "/o2/.cfg"), ["new"]);
+    assert_eq!(listing(&mut core, "/o2/-x"), ["newx"]);
+    assert!(entry_at(&core, "/o2/.cfg/old").is_none());
+    assert!(entry_at(&core, "/o2/-x/oldx").is_none());
+    assert!(entry_at(&core, "/o2/zz").is_none());
+    assert!(!core.index.pruning());
+}
+
+#[test]
+fn a_cancel_while_the_worker_has_the_freeze_is_answered_when_it_ends() {
+    use crate::freeze::{Cancel, cancel_later, cancel_now};
+    // Before the worker takes the order: CANCELLED, and nothing is done.
+    assert_eq!(cancel_now(true, None), Cancel::Cancelled);
+    // The worker has it: the answer waits.
+    assert_eq!(cancel_now(false, None), Cancel::Later);
+    // The job ends in the commit: the late answer is READY with the layers.
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    let result = core.freeze_done(&ended);
+    assert_eq!(cancel_later(result), Cancel::Ready((0, 1)));
+    // A cancel after the end finds the result at once.
+    assert_eq!(cancel_now(false, Some(result)), Cancel::Ready((0, 1)));
+    // The job fails before its commit: CANCELLED, whatever the failure, and the composition is as
+    // it was.
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        bulk.fail = Some(("rename", st(d::IO)));
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert!(!ended.committed);
+    let result = core.freeze_done(&ended);
+    assert_eq!(result, Err(proto_layer::IO));
+    assert_eq!(cancel_later(result), Cancel::Cancelled);
+    assert_eq!(core.composition.live().number, 0);
+}
+
+#[test]
+fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
+    use crate::changejob::ChangeStep;
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    // The name is there: the job finds it, lets the lock go and goes on to open it with no lock.
+    let mut job = creating_job(&core, 0, "/etc/passwd");
+    let mut steps = 0;
+    assert!(matches!(
+        step_job_quiet(&mut core, &mut job),
+        ChangeStep::More
+    ));
+    assert!(job.holds_lock());
+    while job.holds_lock() {
+        assert!(matches!(
+            step_job_quiet(&mut core, &mut job),
+            ChangeStep::More
+        ));
+        steps += 1;
+        assert!(steps < 100);
+    }
+    // A freeze is ordered now; the next step of the job is refused with STARTING.
+    let order = core.freeze_begin(b"").unwrap();
+    let answer = loop {
+        match step_job_quiet(&mut core, &mut job) {
+            ChangeStep::More => {}
+            ChangeStep::Done(r) => break r,
+            ChangeStep::Wait => panic!("a job with no lock does not wait"),
+        }
+    };
+    assert_eq!(
+        answer.err(),
+        Some(st(crate::starting::code(crate::starting::Cause::Lock)))
+    );
+    // The freeze goes on, and the open of the file goes through after it (as a copy up).
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert!(core.freeze_done(&ended).is_ok());
+}
+
+fn step_job_quiet(core: &mut C<'_>, job: &mut J) -> crate::changejob::ChangeStep<Vec<u8>> {
+    step_job(core, 0, job)
 }

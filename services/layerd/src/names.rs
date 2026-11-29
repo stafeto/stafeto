@@ -19,7 +19,7 @@
 //!   (the POSIX layer puts one number in every stat of the layered root).
 //! - CHANGE and the creating or writing OPEN are in `change`.
 
-use crate::composition::{Composition, MAX_TEXT, State as LayerState};
+use crate::composition::{Composition, MAX_LINES, MAX_TEXT, State as LayerState};
 use crate::descriptions::{Lost, Refused, ShareError, Table};
 use crate::identity::Vouched;
 use crate::index::{Index, Kind};
@@ -36,6 +36,18 @@ use proto_wire::{Status, Writer};
 
 pub(crate) fn st(code: u32) -> Status {
     Status::Unknown(code)
+}
+
+/// The place of FREEZE in the lock of the changes: past the places of the change jobs and of the
+/// commit job.
+pub const FREEZE_LOCK: u8 = crate::jobs::JOBS as u8 + 1;
+
+/// `/.layers/NN` for the layer number `number`.
+pub(crate) fn layer_root(number: u8) -> [u8; 11] {
+    let mut out = *b"/.layers/00";
+    out[9] = b'0' + number / 10;
+    out[10] = b'0' + number % 10;
+    out
 }
 
 /// The directory of the layers on the volume, the file of the composition, the name it is written
@@ -131,6 +143,11 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// `/.layers/NN`, the live layer's directory.
     live: [u8; 16],
     live_len: usize,
+    /// The layers the build reads, bottom first (the frozen layers in the order of COMPOSITION,
+    /// then the live one), and the one it is at.
+    stack: [u8; MAX_LINES],
+    stack_len: usize,
+    build_at: usize,
     pub(crate) table: Table<L::Dir>,
     /// The descriptions whose lower directory is being opened (`listing::LISTINGS_RESOLVING`).
     pub(crate) resolving: u32,
@@ -140,6 +157,10 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub copies: crate::copy::Table,
     /// The names `work/` held when the service started: what an earlier instance left.
     pub cleared: u32,
+    /// The directories of layers COMPOSITION does not name that the start removed (empty) and
+    /// left (not empty).
+    pub unnamed_removed: u32,
+    pub unnamed_kept: u32,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -328,11 +349,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             guard_sent: false,
             live: *b"/.layers/00\0\0\0\0\0",
             live_len: 11,
+            stack: [0; MAX_LINES],
+            stack_len: 1,
+            build_at: 0,
             table: Table::new(epoch),
             resolving: 0,
             writes: crate::change::Writes::default(),
             copies: crate::copy::Table::new(),
             cleared: 0,
+            unnamed_removed: 0,
+            unnamed_kept: 0,
         }
     }
 
@@ -366,6 +392,79 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     pub fn descriptions(&self) -> usize {
         self.table.count()
+    }
+
+    // ------------------------------------------------------------------ FREEZE
+
+    /// A FREEZE is ordered: no description may be opened for writing in the live layer until the
+    /// worker has ended it, since the opens that take no lock (a plain open of a file of the layer,
+    /// the calls that go on after it, a file that was made meanwhile) would pass the check of the
+    /// writers. The answer is STARTING, which the client asks again.
+    pub(crate) fn freeze_refuses(&self, flags: u32) -> R<()> {
+        if n::open_writes(flags) && self.work.held_by(FREEZE_LOCK) {
+            return Err(st(crate::starting::code(crate::starting::Cause::Lock)));
+        }
+        Ok(())
+    }
+
+    /// The decision of FREEZE, under the lock of the changes: the order for the worker, or the code
+    /// of the refusal (BUSY while a change job runs, while a copy up is in work, or while a
+    /// description is open for writing in the live layer; TOO_MANY at the limit of layers). The
+    /// lock stays with the freeze until `freeze_done` or `freeze_abort`.
+    pub fn freeze_begin(&mut self, note: &[u8]) -> Result<crate::freeze::Order, u32> {
+        if let Err(Status::Unknown(code)) = self.gate() {
+            return Err(code);
+        }
+        let note = crate::composition::Note::new(note).ok_or(l::INVALID)?;
+        if !self.work.lock(FREEZE_LOCK) {
+            return Err(l::BUSY);
+        }
+        let checked = self.freeze_checks();
+        match checked {
+            Ok(()) => Ok(crate::freeze::Order {
+                composition: self.composition,
+                note,
+            }),
+            Err(code) => {
+                self.work.unlock(FREEZE_LOCK);
+                Err(code)
+            }
+        }
+    }
+
+    fn freeze_checks(&mut self) -> Result<(), u32> {
+        if self.composition.held() >= crate::composition::MAX_LAYERS {
+            return Err(l::TOO_MANY);
+        }
+        if self.copies.in_work() > 0 {
+            return Err(l::BUSY);
+        }
+        Ok(())
+    }
+
+    /// The worker has ended the freeze: the live layer is the new one (the layer that was live is
+    /// frozen) and the lock goes; the numbers of the layer frozen and of the new live layer, or the
+    /// code of the failure.
+    pub fn freeze_done(&mut self, ended: &crate::freeze::Ended) -> Result<(u8, u8), u32> {
+        self.work.unlock(FREEZE_LOCK);
+        if ended.code != 0 {
+            return Err(ended.code);
+        }
+        let frozen = self.composition.live().number;
+        self.composition = ended.composition;
+        let live = self.composition.live().number;
+        self.live[..11].copy_from_slice(&layer_root(live));
+        self.live_len = 11;
+        if self.stack_len < MAX_LINES {
+            self.stack[self.stack_len] = live;
+            self.stack_len += 1;
+        }
+        Ok((frozen, live))
+    }
+
+    /// A freeze that never reached the worker: the lock goes.
+    pub fn freeze_abort(&mut self) {
+        self.work.unlock(FREEZE_LOCK);
     }
 
     pub(crate) fn live_path(&self) -> &[u8] {
@@ -403,23 +502,48 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.composition = Composition::first();
             }
             Some(len) => match Composition::parse(&text[..len]) {
-                Ok(c) if !c.has_stack() => self.composition = c,
-                // A frozen or deferred layer needs the checks and the seal of later parts, and a
-                // file that does not parse is no composition.
-                Ok(_) | Err(_) => return Err(State::Damaged),
+                Ok(c) => self.composition = c,
+                // A file that does not parse is no composition.
+                Err(_) => return Err(State::Damaged),
             },
         }
         let number = self.composition.live().number;
-        self.live[..9].copy_from_slice(b"/.layers/");
-        self.live[9] = b'0' + number / 10;
-        self.live[10] = b'0' + number % 10;
+        self.live[..11].copy_from_slice(&layer_root(number));
         self.live_len = 11;
-        let live = self.live;
-        match self.volume.stat(&live[..self.live_len]) {
-            Ok(s) if s.kind == d::KIND_DIRECTORY => {}
-            Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => return Err(State::Damaged),
-            Err(e) => return Err(failed(e)),
+        // The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
+        // layers are no part of the merged view (a later part), and every layer of the stack
+        // must be on the volume.
+        self.stack_len = 0;
+        for l in self.composition.layers() {
+            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
+                self.stack[self.stack_len] = l.number;
+                self.stack_len += 1;
+            }
         }
+        // The deliberate break `break-layerd-build-order`: the layers are read top first.
+        if cfg!(feature = "break-layerd-build-order") {
+            self.stack[..self.stack_len].reverse();
+        }
+        self.build_at = 0;
+        for i in 0..self.stack_len {
+            let root = layer_root(self.stack[i]);
+            match self.volume.stat(&root) {
+                Ok(s) if s.kind == d::KIND_DIRECTORY => {}
+                Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => return Err(State::Damaged),
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        for i in 0..self.stack_len {
+            let number = self.stack[i];
+            if self
+                .composition
+                .layer(number)
+                .is_some_and(|l| l.state == LayerState::Frozen)
+            {
+                self.volume.read_only(&layer_root(number)).map_err(failed)?;
+            }
+        }
+        self.remove_empty_unnamed().map_err(failed)?;
         self.clear_work().map_err(failed)
     }
 
@@ -472,6 +596,46 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let closed = self.volume.close(h);
         written.and(closed)?;
         self.volume.rename(COMPOSITION_TMP, COMPOSITION)
+    }
+
+    /// A directory of a layer that COMPOSITION does not name is what a FREEZE left when it was cut
+    /// before its commit: it is removed when it is empty, and a line is printed when it is not (a
+    /// directory of the volume that holds files is never deleted without a row of COMPOSITION).
+    fn remove_empty_unnamed(&mut self) -> R<()> {
+        // One listing of `/.layers`: the directories with a two-digit name that no row names.
+        let mut unnamed = [false; 100];
+        let h = self.volume.open(LAYERS_DIR, d::READ | d::DIRECTORY, 0)?;
+        let composition = self.composition;
+        let listed = loop {
+            let more = self.volume.read_dir(h, &mut |_, kind, name| {
+                if let [a @ b'0'..=b'9', b @ b'0'..=b'9'] = name
+                    && kind == d::KIND_DIRECTORY
+                {
+                    let n = (a - b'0') * 10 + (b - b'0');
+                    if composition.layer(n).is_none() {
+                        unnamed[usize::from(n)] = true;
+                    }
+                }
+            });
+            match more {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = self.volume.close(h);
+        listed?;
+        for n in 0..100u8 {
+            if !unnamed[usize::from(n)] {
+                continue;
+            }
+            match self.volume.rmdir(&layer_root(n)) {
+                Ok(()) => self.unnamed_removed += 1,
+                Err(Status::Unknown(d::NOT_EMPTY)) => self.unnamed_kept += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Empties `work/`: it holds what an interrupted change left, which no name refers to.
@@ -559,21 +723,21 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             return false;
         }
-        let mut root = [0u8; 16];
-        let len = self.live_len;
-        root[..len].copy_from_slice(self.live_path());
-        let layer = self.composition.live().number;
-        let mut stepped = self
-            .scan
-            .step(self.index, &mut self.volume, &root[..len], layer);
+        let layer = self.stack[self.build_at.min(self.stack_len.saturating_sub(1))];
+        let root = layer_root(layer);
+        let mut stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
         // The deliberate break: the whole layer in one step.
         while cfg!(feature = "break-layerd-one-step") && stepped == Ok(Progress::More) {
-            stepped = self
-                .scan
-                .step(self.index, &mut self.volume, &root[..len], layer);
+            stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
         }
         match stepped {
             Ok(Progress::More) => false,
+            // The next layer of the stack, from the bottom up.
+            Ok(Progress::Done) if self.build_at + 1 < self.stack_len => {
+                self.build_at += 1;
+                self.scan.next_layer();
+                false
+            }
             Ok(Progress::Done) => {
                 self.partial = self.scan.skipped_names + self.scan.skipped_marks != 0;
                 self.state = State::Ready;
@@ -587,6 +751,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.index
                     .set_seed(next_seed(self.index.seed(), u64::from(self.reseeds)));
                 self.clearing = Some(0);
+                self.build_at = 0;
                 false
             }
             Err(Failure::NoSpace) => {
@@ -647,8 +812,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let (added, deleted) = self.index.counts();
         let stat = l::Stat {
             live: u32::from(self.composition.live().number),
-            frozen: 0,
-            deferred: 0,
+            frozen: self
+                .composition
+                .layers()
+                .iter()
+                .filter(|x| x.state == LayerState::Frozen)
+                .count() as u32,
+            deferred: self
+                .composition
+                .layers()
+                .iter()
+                .filter(|x| x.state == LayerState::Deferred)
+                .count() as u32,
             flags,
             generation: 1,
             added,
@@ -665,13 +840,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         stat.write(w)
     }
 
-    /// The reply of LIST: the lower set and the live layer, one page.
-    pub fn list(&self, first: u32, w: &mut Writer) -> R<()> {
-        self.gate()?;
-        let live = self.composition.live();
+    /// The entry `at` of LIST: the lower set first, then the layers as COMPOSITION lists them.
+    fn list_entry(&self, at: usize) -> Option<l::Entry<'_>> {
         let zero = [0u8; l::DIGEST_LEN];
-        let entries = [
-            l::Entry {
+        if at == 0 {
+            return Some(l::Entry {
                 number: l::NO_NUMBER,
                 kind: l::KIND_PACKAGES,
                 flags: l::ENTRY_SEALED,
@@ -683,36 +856,81 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 bytes: 0,
                 time: 0,
                 note: b"",
-            },
-            l::Entry {
-                number: u32::from(live.number),
-                kind: l::KIND_LIVE,
-                flags: 0,
-                parent: l::NO_NUMBER,
-                composition: 0,
-                root: zero,
-                chain: zero,
-                lower: zero,
-                bytes: 0,
-                time: 0,
-                note: b"",
-            },
-        ];
-        let page = entries.get(first as usize..).unwrap_or(&[]);
+            });
+        }
+        let layer = self.composition.layers().get(at - 1)?;
+        let live = layer.state == LayerState::Live;
+        let mut flags = 0;
+        if layer.sealed {
+            flags |= l::ENTRY_SEALED;
+        }
+        if layer.state == LayerState::Deferred {
+            flags |= l::ENTRY_DEFERRED;
+        }
+        if layer.damaged {
+            flags |= l::ENTRY_DAMAGED;
+        }
+        Some(l::Entry {
+            number: u32::from(layer.number),
+            kind: if live { l::KIND_LIVE } else { l::KIND_FROZEN },
+            flags,
+            parent: layer.parent.map_or(l::NO_NUMBER, u32::from),
+            composition: 0,
+            root: layer.root.unwrap_or(zero),
+            chain: layer.chain.unwrap_or(zero),
+            lower: zero,
+            bytes: layer.bytes,
+            time: layer.time,
+            note: layer.note.as_bytes(),
+        })
+    }
+
+    /// The reply of LIST: the lower set and the layers, `LIST_MAX` entries a page, from `first`.
+    pub fn list(&self, first: u32, w: &mut Writer) -> R<()> {
+        self.gate()?;
+        let total = 1 + self.composition.layers().len();
+        let from = (first as usize).min(total);
+        let count = (total - from).min(l::LIST_MAX as usize);
+        let next = if from + count < total {
+            (from + count) as u32
+        } else {
+            0
+        };
         w.u32(0)?;
-        l::write_list_head(page.len() as u32, 0, w)?;
-        for e in page {
-            e.write(w)?;
+        l::write_list_head(count as u32, next, w)?;
+        for at in from..from + count {
+            if let Some(e) = self.list_entry(at) {
+                e.write(w)?;
+            }
         }
         Ok(())
     }
 
     // ------------------------------------------------------------------ the names
 
+    /// The walk ended at a file of a frozen layer: an OPEN for writing copies it up first, as it
+    /// copies a file of the lower set.
+    pub(crate) fn frozen_file(&self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Upper(id) if id != 0 => self
+                .index
+                .entry(id)
+                .is_some_and(|e| e.kind == Kind::File && e.layer != self.composition.live().number),
+            _ => false,
+        }
+    }
+
+    /// Whether an OPEN for writing of the walked name goes through the copy up: a name of the lower
+    /// set or a file of a frozen layer.
+    pub fn needs_copy(&self, walked: &Walked) -> bool {
+        walked.is_lower() || self.frozen_file(walked.outcome)
+    }
+
     /// The path of the entry `id` on the volume. A symbolic link is the file
     /// `.wh..wh.lnk.<name>` in the directory of the name.
     pub(crate) fn vpath(&self, id: u32, out: &mut [u8; 512]) -> R<usize> {
-        let n = Scan::volume_path(self.index, self.live_path(), id, out)
+        let root = self.root_of(id);
+        let n = Scan::volume_path(self.index, &root, id, out)
             .ok_or_else(|| st(proto_fs::NAME_TOO_LONG))?;
         if self.index.entry(id).is_none_or(|e| e.kind != Kind::Link) {
             return Ok(n);
@@ -727,12 +945,22 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         Ok(n + prefix.len())
     }
 
+    /// The directory of the layer the entry `id` lies in (`/.layers/NN`): the live layer's for the
+    /// root and for an entry the index no longer holds.
+    pub(crate) fn root_of(&self, id: u32) -> [u8; 11] {
+        match self.index.entry(id) {
+            Some(e) if id != 0 => layer_root(e.layer),
+            _ => layer_root(self.composition.live().number),
+        }
+    }
+
     /// The volume path of the entry `id` a walk reached: the live layer's path and the plain path
     /// of the walk, which names the chain of the entry exactly (each component was matched by its
     /// name), where the way up the index costs 70 ticks for each level, 17,000 for the deepest
     /// path.
     fn vpath_of(&self, walked: &Walked, id: u32, out: &mut [u8; 512]) -> R<usize> {
-        let live = self.live_path();
+        let root = self.root_of(id);
+        let live = &root[..];
         let plain = walked.path();
         let plain = match plain.strip_suffix(b"/") {
             Some(rest) if !rest.is_empty() => rest,
@@ -888,7 +1116,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         // first (the answer is COPYING, `copy`).
         let writes = n::open_writes(flags);
         let makes = creates && matches!(outcome, Outcome::Lower | Outcome::Absent);
-        if (makes || writes && outcome == Outcome::Lower)
+        if (makes || writes && (outcome == Outcome::Lower || self.frozen_file(outcome)))
             && let Some(done) = self.create_and_open(c, flags, &walked, w)?
         {
             return Ok(done);
@@ -931,6 +1159,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if flags & proto_fs::DIRECTORY_ONLY != 0 || trailing {
             return Err(st(proto_fs::NOT_DIRECTORY));
         }
+        self.freeze_refuses(flags)?;
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
         if stepwise {
@@ -955,7 +1184,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// access asked, and for a write the cut and the append.
     pub(crate) fn wire_flags(flags: u32) -> u32 {
         let writes = n::open_writes(flags);
-        let mut wire = 0;
+        // The open is for the program that gets the pass: it takes from the places of programs.
+        let mut wire = d::FOR_PROGRAM;
         if flags & 3 != proto_fs::WRITE_ONLY {
             wire |= d::READ;
         }
@@ -1013,6 +1243,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 Ok(Done::Continue(cont))
             }
             OpenPhase::Open => {
+                self.freeze_refuses(cont.flags)?;
                 cont.handle = self
                     .volume
                     .open(path, Self::wire_flags(cont.flags), 0)

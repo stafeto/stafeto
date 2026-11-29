@@ -19,6 +19,7 @@ pub mod composition;
 pub mod copy;
 pub mod cut;
 pub mod descriptions;
+pub mod freeze;
 pub mod identity;
 pub mod index;
 pub mod jobs;

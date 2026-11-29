@@ -75,7 +75,7 @@ pub fn part_of(request: &[u8]) -> Option<(Method, u32, u32)> {
 /// The sessions of the table: the loop of the service holds as many.
 pub const SESSIONS: usize = 64;
 /// The descriptions open at once (a bit of a session's mask each).
-pub const DESCRIPTIONS: usize = 64;
+pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
 pub const MAX_PATH: usize = p::MAX_PATH;
 /// The descriptions one session holds at most.
@@ -86,8 +86,11 @@ pub const CLONE_MAX: usize = p::CLONE_MAX;
 pub const PASSES_MAX: usize = p::PASSES_MAX;
 /// The live clones of one process tree.
 pub const ROOT_CLONES: usize = p::ROOT_CLONES;
-/// The distinct descriptions the sessions of one process tree hold together.
-pub const ROOT_DESCRIPTIONS: usize = p::ROOT_DESCRIPTIONS;
+/// The distinct descriptions the sessions of one process tree hold together (the service keeps
+/// more than the minimum of the protocol, `proto_data::ROOT_DESCRIPTIONS`).
+pub const ROOT_DESCRIPTIONS: usize = 96;
+const _: () =
+    assert!(ROOT_DESCRIPTIONS >= p::ROOT_DESCRIPTIONS && ROOT_DESCRIPTIONS <= DESCRIPTIONS);
 /// The entries of one directory at most (the service keeps the minimum of the protocol).
 pub const DIR_ENTRIES_MAX: usize = p::DIR_ENTRIES_MAX;
 /// The metadata pairs at which a creation stops, and the directories at which MKDIR stops (see
@@ -98,6 +101,12 @@ pub const DIRS_MAX: u64 = p::DIRS_MAX;
 pub const PASSES: usize = 16;
 /// The directories whose count of entries the server remembers.
 const COUNT_CACHE: usize = 8;
+/// The descriptions and the files of the volume that only a native client may take the last of: a
+/// process tree of programs cannot take the whole table.
+pub const NATIVE_DESCRIPTIONS: usize = 8;
+pub const NATIVE_FILES: usize = 4;
+/// The paths READ_ONLY keeps.
+pub const READ_ONLY_MAX: usize = 16;
 /// The hidden directory of the files that are unlinked and still open.
 pub const ORPHANS: &[u8] = b"/.orphans";
 /// The user attribute of an orphan that a rename over an open file made: its token and home name.
@@ -216,7 +225,7 @@ struct Session {
     used: bool,
     label: u64,
     /// The descriptions held, a bit each.
-    held: u64,
+    held: u128,
     /// Who the client is (rules 1 and 2).
     binding: Binding,
     /// For a session made by CLONE: the session that made it, and the birth number while the child
@@ -313,6 +322,14 @@ const WALK_ENTRIES: usize = 1 + MAX_PATH.div_ceil(2);
 /// attribute on the volume is longer (a record of exactly `ATTR_LEN` bytes is trusted, no other).
 const WALK_EACH: usize = 56;
 
+/// The largest numbers of sessions, descriptions and open files in use at once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Peaks {
+    pub sessions: usize,
+    pub descriptions: usize,
+    pub files: usize,
+}
+
 /// A directory whose count of entries the server remembers.
 #[derive(Clone, Copy)]
 struct Counted {
@@ -322,6 +339,11 @@ struct Counted {
 }
 
 pub struct Server {
+    /// The most sessions, descriptions and open files of the volume in use at once so far.
+    peaks: Peaks,
+    /// The directories whose files a description may not change (READ_ONLY): the frozen layers.
+    read_only: [PathBuf; READ_ONLY_MAX],
+    read_only_len: usize,
     descriptions: [Description; DESCRIPTIONS],
     pending: [Option<Pending>; DIRS],
     walk: PathWalk,
@@ -563,6 +585,13 @@ impl Server {
     /// of another epoch, which a client kept over a restart, answers STALE.
     pub const fn with_epoch(epoch: u32) -> Self {
         Self {
+            read_only: [PathBuf::EMPTY; READ_ONLY_MAX],
+            read_only_len: 0,
+            peaks: Peaks {
+                sessions: 0,
+                descriptions: 0,
+                files: 0,
+            },
             descriptions: [Description::EMPTY; DESCRIPTIONS],
             pending: [None; DIRS],
             walk: PathWalk {
@@ -636,6 +665,34 @@ impl Server {
 
     pub fn open_count(&self) -> usize {
         self.descriptions.iter().filter(|d| d.used).count()
+    }
+
+    /// The peaks so far, when one of them passed 50, 75 or 90 percent of its table since the last
+    /// call (the service prints a line then).
+    pub fn take_peaks(&mut self) -> Option<Peaks> {
+        let now = Peaks {
+            sessions: self.session_count(),
+            descriptions: self.open_count(),
+            files: self.node_count(),
+        };
+        let was = self.peaks;
+        self.peaks = Peaks {
+            sessions: was.sessions.max(now.sessions),
+            descriptions: was.descriptions.max(now.descriptions),
+            files: was.files.max(now.files),
+        };
+        // Told at 50, 75 and 90 percent of a table, not at each step up.
+        let level = |v: usize, limit: usize| match v * 100 / limit {
+            90.. => 3,
+            75.. => 2,
+            50.. => 1,
+            _ => 0,
+        };
+        let (a, b) = (self.peaks, was);
+        let raised = level(a.sessions, SESSIONS) > level(b.sessions, SESSIONS)
+            || level(a.descriptions, DESCRIPTIONS) > level(b.descriptions, DESCRIPTIONS)
+            || level(a.files, FILES) > level(b.files, FILES);
+        raised.then_some(self.peaks)
     }
 
     /// The sessions the server knows.
@@ -742,7 +799,7 @@ impl Server {
     }
 
     /// The distinct descriptions the sessions of the tree `root` hold.
-    fn root_held(&self, root: Root) -> u64 {
+    fn root_held(&self, root: Root) -> u128 {
         self.sessions
             .iter()
             .filter(|s| s.used && s.root == root)
@@ -1093,7 +1150,7 @@ impl Server {
                 let (flags, mode, raw) = p::read_open(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, (flags, mode, None), &path[..n], w)
+                self.do_open(fs, si, &caller, native, (flags, mode, None), &path[..n], w)
             }
             Method::Close => {
                 let di = self.find(si, r.u32()?)?;
@@ -1191,7 +1248,15 @@ impl Server {
                 }
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, (flags, mode, Some(ino)), &path[..n], w)
+                self.do_open(
+                    fs,
+                    si,
+                    &caller,
+                    true,
+                    (flags, mode, Some(ino)),
+                    &path[..n],
+                    w,
+                )
             }
             Method::Seek => {
                 let di = self.find(si, r.u32()?)?;
@@ -1335,6 +1400,22 @@ impl Server {
                 visible(&path[..n], native)?;
                 self.do_mkdir(fs, &caller, mode, Some(ino), &path[..n])
             }
+            Method::Writers => {
+                // Only a native client asks: the layered file service, before it freezes a layer.
+                // The deliberate break `break-datafs-writers-any` answers every session.
+                if !p::is_service(owner) && !cfg!(feature = "break-datafs-writers-any") {
+                    return Err(p::code(p::PERMISSION));
+                }
+                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                w.u32(self.writers_under(&path[..n]))
+            }
+            Method::ReadOnly => {
+                if !p::is_service(owner) {
+                    return Err(p::code(p::PERMISSION));
+                }
+                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                self.keep_read_only(&path[..n])
+            }
             Method::Unlink | Method::Rmdir => {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 visible(&path[..n], native)?;
@@ -1440,18 +1521,21 @@ impl Server {
                 let di = self.find(si, r.u32()?)?;
                 let mode = p::read_fchmod(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_mode(fs, &caller, false, at.get(), mode)
             }
             Method::Fchown => {
                 let di = self.find(si, r.u32()?)?;
                 let (uid, gid) = p::read_fchown(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_owner(fs, &caller, false, at.get(), uid, gid)
             }
             Method::Futimens => {
                 let di = self.find(si, r.u32()?)?;
                 let (atime, mtime) = p::read_futimens(r)?;
                 let at = self.path_of(di)?;
+                self.check_not_read_only(at.get())?;
                 self.change_times(fs, &caller, false, at.get(), atime, mtime)
             }
             Method::Access => {
@@ -1601,16 +1685,55 @@ impl Server {
         }
     }
 
+    /// READ_ONLY: `path` joins the directories whose files a description may not change.
+    fn keep_read_only(&mut self, path: &[u8]) -> Res<()> {
+        if self.read_only[..self.read_only_len]
+            .iter()
+            .any(|k| k.get() == path)
+        {
+            return Ok(());
+        }
+        if self.read_only_len == READ_ONLY_MAX {
+            return Err(p::code(p::TABLE_FULL));
+        }
+        self.read_only[self.read_only_len].set(path);
+        self.read_only_len += 1;
+        Ok(())
+    }
+
+    fn check_not_read_only(&self, path: &[u8]) -> Res<()> {
+        if self.read_only[..self.read_only_len]
+            .iter()
+            .any(|k| within(path, k.get()))
+        {
+            return Err(p::code(p::READ_ONLY));
+        }
+        Ok(())
+    }
+
+    /// The descriptions open for writing whose file is at `prefix` or under it. The files that
+    /// are unlinked and still open (under `ORPHANS`) are not counted.
+    fn writers_under(&self, prefix: &[u8]) -> u32 {
+        self.descriptions
+            .iter()
+            .filter(|d| d.used && d.kind == Kind::File && d.write)
+            .filter(|d| {
+                let node = &self.nodes[usize::from(d.object)];
+                !node.orphan && !hidden(node.path.get()) && within(node.path.get(), prefix)
+            })
+            .count() as u32
+    }
+
     /// The bits of the descriptions the handles name, all held by `si`.
-    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<u64> {
-        let mut mask = 0u64;
+    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<u128> {
+        let mut mask = 0u128;
         for &h in handles {
             mask |= 1 << self.find(si, h)?;
         }
         Ok(mask)
     }
 
-    fn add_refs(&mut self, mask: u64) {
+    fn add_refs(&mut self, mask: u128) {
         for di in 0..DESCRIPTIONS {
             if mask & (1 << di) != 0 {
                 self.descriptions[di].refs += 1;
@@ -2079,11 +2202,13 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn do_open<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
         si: usize,
         caller: &Caller,
+        native: bool,
         (flags, mode, number): (u32, u32, Option<u64>),
         path: &[u8],
         w: &mut Writer,
@@ -2096,6 +2221,13 @@ impl Server {
             || tree.count_ones() as usize >= ROOT_DESCRIPTIONS
         {
             return Err(p::code(p::TOO_MANY_OPEN));
+        }
+        // The last places are kept for the native clients: the layered file service must always be
+        // able to open a file, whatever the programs hold. An open a native client makes for a
+        // program (`FOR_PROGRAM`) takes from the places of the programs.
+        let native = native && flags & p::FOR_PROGRAM == 0;
+        if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
+            return Err(p::code(p::TABLE_FULL));
         }
         let di = self
             .descriptions
@@ -2214,6 +2346,10 @@ impl Server {
                 let (ni, fresh) = match self.node_at(path) {
                     Some(ni) => (ni, false),
                     None => {
+                        if !native && self.nodes.iter().filter(|n| !n.used).count() <= NATIVE_FILES
+                        {
+                            return Err(p::code(p::TABLE_FULL));
+                        }
                         let ni = self
                             .nodes
                             .iter()

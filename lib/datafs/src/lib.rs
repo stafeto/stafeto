@@ -47,6 +47,8 @@ mod tests_scale;
 mod tests_tail;
 #[cfg(test)]
 mod tests_window;
+#[cfg(test)]
+mod tests_writers;
 pub mod volume;
 pub mod vouching;
 pub mod watch;
@@ -61,8 +63,12 @@ pub const BLOCK: usize = 4096;
 /// The sectors of a block.
 pub const BLOCK_SECTORS: u64 = (BLOCK / SECTOR) as u64;
 /// The files and directories open at once.
-pub const FILES: usize = 24;
-pub const DIRS: usize = 16;
+pub const FILES: usize = if cfg!(feature = "break-datafs-files-24") {
+    24
+} else {
+    64
+};
+pub const DIRS: usize = 32;
 /// The longest name of one component, in bytes.
 pub const NAME_MAX: usize = 255;
 /// The smallest volume that holds the file system: the superblock pair and room to write.

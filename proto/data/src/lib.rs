@@ -82,6 +82,8 @@
 //! | RELEASE (41) | `lease` u32 | none |
 //! | OPEN_NUMBERED (42) | `flags` u32, `mode` u32, `ino` u64, the path | `handle` u32, `kind` u32 |
 //! | MKDIR_NUMBERED (43) | `mode` u32, `ino` u64, the path | none |
+//! | WRITERS (45) | the path | `count` u32 |
+//! | READ_ONLY (46) | the path | none |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -442,6 +444,19 @@
 //! rules as OPEN_NUMBERED for the caller (any other session is PERMISSION) and for the number. The
 //! reply is that of MKDIR.
 //!
+//! WRITERS answers how many descriptions open for writing hold a file at the path or under it (a
+//! file whose path is `path` or starts with `path` and a slash). The files of the hidden directory
+//! of the unlinked open files never count. Only a native client may ask (any other session is
+//! PERMISSION): the layered file service asks before it freezes a layer.
+//!
+//! READ_ONLY names a directory (a frozen layer) whose files may not change by a description: FCHMOD,
+//! FCHOWN and FUTIMENS on a description of a file at the path or under it are READ_ONLY (EROFS),
+//! whatever the rights the description was opened with, since the layered file service passes the
+//! files of a frozen layer to programs for reading. The names are not locked: the layered file
+//! service is the only one that changes them, and it does not. Only a native client may send it (any
+//! other session is PERMISSION); the table holds 16 paths, a repeat changes nothing, and a service
+//! that starts again is told again.
+//!
 //! # Where the standard was checked
 //!
 //! Against POSIX.1-2024 (https://pubs.opengroup.org/onlinepubs/9799919799/). The binding source of
@@ -547,7 +562,12 @@ pub const APPEND: u32 = 32;
 pub const DIRECTORY: u32 = 64;
 /// Every write of the description is durable before its reply (`O_SYNC` and `O_DSYNC`).
 pub const SYNC: u32 = 128;
-pub const FLAGS_ALL: u32 = READ | WRITE | CREATE | EXCLUSIVE | TRUNCATE | APPEND | DIRECTORY | SYNC;
+/// A native client opens the file for a program (the layered file service passes the description on):
+/// the places the service keeps for native clients (`NATIVE_DESCRIPTIONS`, `NATIVE_FILES`) are not
+/// the open's to take, as for the program itself. The flag is no part of the description.
+pub const FOR_PROGRAM: u32 = 256;
+pub const FLAGS_ALL: u32 =
+    READ | WRITE | CREATE | EXCLUSIVE | TRUNCATE | APPEND | DIRECTORY | SYNC | FOR_PROGRAM;
 /// The flags SET_FLAGS may change.
 pub const SET_FLAGS_ALL: u32 = APPEND | SYNC;
 
@@ -810,10 +830,12 @@ pub enum Method {
     OpenNumbered = 42,
     MkdirNumbered = 43,
     ReaddirAttr = 44,
+    Writers = 45,
+    ReadOnly = 46,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 44;
+pub const METHOD_COUNT: usize = 46;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -861,6 +883,8 @@ impl Method {
         Method::OpenNumbered,
         Method::MkdirNumbered,
         Method::ReaddirAttr,
+        Method::Writers,
+        Method::ReadOnly,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1699,7 +1723,7 @@ const _: () = {
     assert!(DIR_REPLY_HEAD + DIR_ATTR_ENTRY_HEAD + NAME_MAX <= MESSAGE_MAX);
     // A name fits a path, the flags do not overlap, a session can hold what a clone carries.
     assert!(NAME_MAX < MAX_PATH);
-    assert!(FLAGS_ALL == 255);
+    assert!(FLAGS_ALL == 255 | FOR_PROGRAM);
     assert!(SET_FLAGS_ALL & !FLAGS_ALL == 0);
     assert!(CLONE_MAX <= HELD_MAX);
     assert!(FILE_MAX == 0x7fff_ffff);
@@ -1793,7 +1817,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(45), None);
+        assert_eq!(Method::from_number(47), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -1804,10 +1828,12 @@ mod tests {
             (Method::OpenNumbered, 42),
             (Method::MkdirNumbered, 43),
             (Method::ReaddirAttr, 44),
+            (Method::Writers, 45),
+            (Method::ReadOnly, 46),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 44);
+        assert_eq!(METHOD_COUNT, 46);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2037,7 +2063,7 @@ mod tests {
         let mut w = Writer::new();
         open(&[b'x'; MAX_PATH], FLAGS_ALL, MODE_MASK, &mut w).unwrap();
         assert_eq!(read_open(body(&w)).unwrap().2.len(), MAX_PATH);
-        for bad_flags in [256, 0, CREATE, APPEND, DIRECTORY | CREATE, SYNC] {
+        for bad_flags in [512, 0, CREATE, APPEND, DIRECTORY | CREATE, SYNC] {
             let mut w = Writer::new();
             open(b"/a", bad_flags, 0, &mut w).unwrap();
             assert_eq!(read_open(body(&w)), Err(code(INVALID)), "{bad_flags}");
@@ -2665,6 +2691,8 @@ mod tests {
             Method::OpenNumbered,
             Method::MkdirNumbered,
             Method::ReaddirAttr,
+            Method::Writers,
+            Method::ReadOnly,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));

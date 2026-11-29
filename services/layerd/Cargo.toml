@@ -78,6 +78,18 @@ break-layerd-copy-rename-open = []
 break-layerd-rename-no-mark = []
 break-layerd-whiteout = []
 break-layerd-search = []
+# The deliberate breaks of the stack of layers (C5 part A; the host tests and `cargo xtask layer-posix
+# freeze breaks`): `break-layerd-build-order` the build reads the layers top first, so a name of a
+# lower layer never replaces nor is hidden by one above it and an opaque directory keeps the names
+# below it; `break-layerd-frozen-no-mark` the unlink of a name of a frozen layer leaves no mark in the
+# live layer, so the name shows again at the next start; `break-layerd-frozen-copy-source` the copy up
+# of a file of a frozen layer reads the lower set, so the bytes are not the file's;
+# `break-layerd-freeze-writers` FREEZE does not ask the data file service for the writers of the live
+# layer, so a file open for writing is frozen under its writer.
+break-layerd-build-order = []
+break-layerd-frozen-no-mark = []
+break-layerd-frozen-copy-source = []
+break-layerd-freeze-writers = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 

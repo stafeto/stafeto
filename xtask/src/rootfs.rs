@@ -2135,6 +2135,7 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
     let mut files = vec![dir("/bin")];
     if programs {
         files.extend([
+            file("/bin/layer-names", 0o755, ROOT, "layer-names"),
             file("/bin/layer-posix", 0o755, ROOT, "layer-posix"),
             of(
                 "/bin/layer-posix-gone",

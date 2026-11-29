@@ -44,10 +44,10 @@
 #define MCACHE_BLOCKS (MCACHE_SETS * MCACHE_WAYS)
 
 #ifndef DATAFS_FILES
-#define DATAFS_FILES 24
+#define DATAFS_FILES 64
 #endif
 #ifndef DATAFS_DIRS
-#define DATAFS_DIRS 16
+#define DATAFS_DIRS 32
 #endif
 
 int datafs_rs_read(void *ctx, uint32_t block, uint32_t off, void *buffer, uint32_t size);

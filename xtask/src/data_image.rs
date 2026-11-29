@@ -428,6 +428,8 @@ pub fn make_layer_volume(path: &Path, size: u64) -> Result<(), String> {
 /// in front, is 505 of the 506 bytes the volume allows), and the rest is files in `d00`, `d01` and
 /// on.
 pub const STEPS_NAMES: usize = 8192;
+/// The bytes of `/frozenbig` in the frozen layer 00 of the scale volume.
+pub const STEPS_FROZEN_BYTES: usize = 1 << 20;
 /// The marks of deletion of the scale volume: `/marks` holds `STEPS_MARKS` of them (the build
 /// reaches `STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS` entries, near the 10,240 the table takes)
 /// and `/mk2` holds `STEPS_MK2_MARKS`, a layer directory of marks alone for a rename to land on.
@@ -458,11 +460,25 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
             0o600,
             0,
             0,
-            b"STAFLAYR 1\nnext 01\nino 9000\nlower -\nlayer 00 live unsealed - -\n",
+            b"STAFLAYR 2\nnext 03\nino 9000\nlower -\n\
+              layer 00 frozen unsealed - - - ok 100 0 -\n\
+              layer 01 frozen unsealed - - 00 ok 200 0 -\n\
+              layer 02 live unsealed - - 01 ok 0 0 -\n",
         ),
+        LayerEntry::dir("/.layers/01", 0o755, 0, 0),
+        LayerEntry::dir("/.layers/02", 0o755, 0, 0),
     ];
     let mut names = 0;
     let mut dir = String::from("/.layers/00");
+    // A file of 1 MiB of the frozen layer 00, which the probe writes (the copy up from a frozen
+    // layer): the byte at i is (i % 251) | 1.
+    let big: &'static [u8] = Box::leak(
+        (0..STEPS_FROZEN_BYTES)
+            .map(|i| (i % 251) as u8 | 1)
+            .collect::<Vec<u8>>()
+            .into_boxed_slice(),
+    );
+    names += 1;
     for _ in 0..STEPS_CHAIN {
         dir.push_str("/a");
         out.push(LayerEntry::dir(leak(dir.clone()), 0o755, 0, 0));
@@ -552,12 +568,71 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
         }
         d += 1;
     }
+    // The stack of layers (C5 part A): the live layer is 02, and the frozen layers 00 and 01 hold
+    // the same names again (the chain of directories and the files of `/etc` in 00, the directories
+    // `d00` and on with their files in 01), so the build reads three layers, the merged index has
+    // the 8,192 names, and a path of 247 components, the listing of 1,024 names and the directories
+    // `d00` and on lie in all three.
+    let shadows: Vec<LayerEntry> = out
+        .iter()
+        .filter_map(|e| {
+            let rest = e.path.strip_prefix("/.layers/00/")?;
+            let first = rest.split('/').next()?;
+            let layer = if first == "a" || rest.starts_with("etc") {
+                "00"
+            } else if first.starts_with('d')
+                && first[1..].bytes().all(|b| b.is_ascii_digit())
+                && !["d00", "d01", "d03"].contains(&first)
+            {
+                // The directories the probe renames stay in the live layer alone: a directory
+                // with a frozen one below it is EXDEV for a rename.
+                "01"
+            } else {
+                return None;
+            };
+            if e.path.ends_with("/f") && first == "a" {
+                return None;
+            }
+            let mut copy = *e;
+            copy.path = leak(format!("/.layers/{layer}/{rest}"));
+            Some(copy)
+        })
+        .collect();
+    for e in &mut out {
+        if let Some(rest) = e.path.strip_prefix("/.layers/00/") {
+            e.path = leak(format!("/.layers/02/{rest}"));
+        }
+    }
+    out.extend(shadows);
+    out.push(LayerEntry::file("/.layers/00/frozenbig", 0o644, 0, 0, big));
     out
 }
 
 /// The volume of the scale probe (`layer_steps_entries`).
 pub fn make_layer_steps_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, &layer_steps_entries())
+}
+
+/// The bytes of the file `name` on the data volume of the disk file `path` (the volume is mounted
+/// as the data file service mounts it, and nothing is written to it by the caller).
+pub fn read_volume_file(path: &Path, name: &[u8]) -> Result<Vec<u8>, String> {
+    let mut state = Storage::boxed();
+    let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
+        .map_err(|r| format!("{}: datafs refused the file: {}", path.display(), r.text()))?;
+    let file = fs
+        .open(name, datafs::Open::READ)
+        .map_err(|e| format!("{}: open {e:?}", String::from_utf8_lossy(name)))?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = fs.read(file, &mut buf).map_err(|e| format!("read {e:?}"))?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let _ = fs.close(file);
+    Ok(out)
 }
 
 /// The volume of the probe of the POSIX layer (`LAYER_POSIX_VOLUME_ENTRIES`).
@@ -599,9 +674,13 @@ fn make_layer_volume_of(path: &Path, size: u64, entries: &[LayerEntry]) -> Resul
                 let file = fs
                     .open(name, flags)
                     .map_err(|e| format!("{}: open {e:?}", entry.path))?;
-                if !bytes.is_empty() {
-                    fs.write(file, bytes)
+                for chunk in bytes.chunks(1 << 20) {
+                    let done = fs
+                        .write(file, chunk)
                         .map_err(|e| format!("{}: write {e:?}", entry.path))?;
+                    if done != chunk.len() {
+                        return Err(format!("{}: a short write", entry.path));
+                    }
                 }
                 fs.close(file)
                     .map_err(|e| format!("{}: close {e:?}", entry.path))?;
@@ -895,14 +974,16 @@ mod tests {
     fn the_scale_volume_has_8192_names_and_the_chain_the_volume_allows() {
         let entries = layer_steps_entries();
         let under = |dir: &str| entries.iter().filter(|e| e.path.starts_with(dir)).count();
-        // The names, the marks and the marker of the opaque directory.
+        // The live layer is 02: the names (the opaque directory and its marker among them) and
+        // the marks.
         assert_eq!(
-            entries
-                .iter()
-                .filter(|e| e.path.starts_with("/.layers/00/"))
-                .count(),
-            STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS + 1
+            under("/.layers/02/"),
+            STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS
         );
+        // The frozen layers 00 and 01 hold the shadows and the frozen file, and nothing else.
+        assert!(under("/.layers/00/") > 0 && under("/.layers/01/") > 0);
+        assert!(entries.iter().any(|e| e.path == "/.layers/00/frozenbig"
+            && e.bytes.map(|b| b.len()) == Some(STEPS_FROZEN_BYTES)));
         let mut seen = std::collections::HashSet::new();
         for e in &entries {
             assert!(seen.insert(e.path), "{} twice", e.path);
@@ -910,10 +991,15 @@ mod tests {
             assert!(parent.is_empty() || seen.contains(parent), "{}", e.path);
             assert!(e.path.len() <= 506, "{}", e.path);
         }
+        // The listing of `/etc` lies in the live layer and in 00, the directories in the live
+        // layer, and the ones the probe does not rename in 01 too.
+        assert_eq!(under("/.layers/02/etc/"), STEPS_LISTED);
         assert_eq!(under("/.layers/00/etc/"), STEPS_LISTED);
         for d in ["d00", "d01"] {
-            assert_eq!(under(&format!("/.layers/00/{d}/")), 1024);
+            assert_eq!(under(&format!("/.layers/02/{d}/")), 1024);
+            assert_eq!(under(&format!("/.layers/01/{d}/")), 0);
         }
+        assert_eq!(under("/.layers/01/d02/"), 1024);
         let deep = entries
             .iter()
             .find(|e| e.path.ends_with("/a/f"))
@@ -927,7 +1013,7 @@ mod tests {
     #[test]
     fn the_scale_volume_is_made_on_a_disk_of_the_probes_size() {
         let path = temp("steps");
-        let made = make_layer_steps_volume(&path, 128 << 20);
+        let made = make_layer_steps_volume(&path, crate::layer_steps::DISK_BYTES);
         let _ = std::fs::remove_file(&path);
         made.unwrap();
     }

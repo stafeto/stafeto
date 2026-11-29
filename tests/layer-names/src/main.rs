@@ -30,6 +30,7 @@ use rt::handle::{Any, Channel, Handle};
 use libc_ffi as _;
 use posix_abi as _;
 
+mod freeze;
 mod restart;
 mod scale;
 
@@ -328,12 +329,45 @@ fn redirect_is(opened: &Opened, path: &str) -> bool {
         if *target == proto_fs::REDIRECT_RAM && &p[..*len] == path.as_bytes())
 }
 
+/// The argument `at` of the program as bytes.
+fn arg<'a>(argc: isize, argv: *mut *mut core::ffi::c_char, at: isize) -> Option<&'a [u8]> {
+    if at >= argc {
+        return None;
+    }
+    // SAFETY: the C start gives `argc` NUL-terminated strings.
+    unsafe {
+        let p = *argv.offset(at);
+        (!p.is_null()).then(|| core::ffi::CStr::from_ptr(p).to_bytes())
+    }
+}
+
+fn number(text: &[u8]) -> Option<u32> {
+    core::str::from_utf8(text).ok()?.parse().ok()
+}
+
+/// The series named by the arguments: `freeze [note]`, `list <frozen> <live>`.
+fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
+    match arg(argc, argv, 1)? {
+        b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
+        b"list" => {
+            let (frozen, live) = (number(arg(argc, argv, 2)?)?, number(arg(argc, argv, 3)?)?);
+            Some(freeze::list(frozen, live))
+        }
+        _ => None,
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(
-    _argc: isize,
-    _argv: *mut *mut core::ffi::c_char,
+    argc: isize,
+    argv: *mut *mut core::ffi::c_char,
     _envp: *mut *mut core::ffi::c_char,
 ) -> c_int {
+    // The helper series of the probe of the POSIX layer (`cargo xtask layer-posix freeze`): the
+    // role is named in the arguments.
+    if let Some(code) = helper(argc, argv) {
+        return code;
+    }
     match option_env!("STAFETO_LAYER_NAMES_MODE") {
         Some("scale") => return scale::run(),
         Some("restart") => return restart::run(),

@@ -2067,7 +2067,7 @@ fn a_directory_opened_for_search_holds_no_place_of_the_volume() {
     rig.mkdir(ROOT, b"/d", 0o755).unwrap();
     rig.mkdir(ROOT, b"/d/sub", 0o755).unwrap();
     rig.put(ROOT, b"/d/f", 0o644, b"x");
-    // Forty current directories (more than the sixteen places of the volume) are all granted.
+    // Forty current directories (more than the places of the volume) are all granted.
     let mut held = Vec::new();
     for who in [ROOT, OWNER, GROUP, OTHER] {
         for _ in 0..10 {
@@ -2075,17 +2075,24 @@ fn a_directory_opened_for_search_holds_no_place_of_the_volume() {
         }
     }
     assert_eq!(held.len(), 40);
-    // The places are all free: a listing opens, and so do sixteen of them, and a create works.
-    let listings: Vec<u32> = (0..crate::DIRS)
-        .map(|_| rig.open(ROOT, b"/d", p::READ | p::DIRECTORY, 0).unwrap())
+    // The places are all free: a listing opens, and so do as many as the places, and a create works.
+    // (Two clients: one holds at most HELD_MAX descriptions, and ROOT holds ten already.)
+    let listings: Vec<(u64, u32)> = (0..crate::DIRS)
+        .map(|i| {
+            let who = if i < 16 { OWNER } else { GROUP };
+            (
+                who,
+                rig.open(who, b"/d", p::READ | p::DIRECTORY, 0).unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         rig.open(ROOT, b"/d", p::READ | p::DIRECTORY, 0),
         Err(p::code(p::TABLE_FULL)),
         "the listings hold the places"
     );
-    for h in listings {
-        rig.close(ROOT, h);
+    for (who, h) in listings {
+        rig.close(who, h);
     }
     rig.put(ROOT, b"/d/new", 0o644, b"y");
     // What a search description does: FSTAT and WHERE answer, and no listing is there to read or
