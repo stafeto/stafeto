@@ -113,7 +113,7 @@ pub fn list(frozen: u32, live: u32) -> i32 {
         (0u32, 0u32, 0u32, None, 0u32);
     for _ in 0..40 {
         let mut w = Writer::new();
-        if l::write_list(first, &mut w).is_err() {
+        if l::write_word(l::Method::List, first, &mut w).is_err() {
             return 1;
         }
         let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
