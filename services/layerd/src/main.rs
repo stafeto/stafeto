@@ -420,7 +420,6 @@ fn main(_: u64) -> u64 {
         freeze_frozen: None,
         check_op: None,
         last_check_ns: 0,
-        ready_ns: 0,
         freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
         waiters: Waiters::new(),
@@ -538,8 +537,6 @@ struct Layerd {
     /// The time of the last check of all the layers the service queued itself, in nanoseconds of
     /// uptime.
     last_check_ns: u64,
-    /// When the service was first found ready by `maintenance`, in nanoseconds of uptime.
-    ready_ns: u64,
     /// A CANCEL that came while the worker had the job: its reply waits for the end of the job.
     freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
@@ -568,9 +565,6 @@ struct Layerd {
 
 /// The refusals of GUARD after which the instance ends, and its exit code.
 const GUARD_TRIES: u8 = 20;
-/// How long after its READY the service waits to queue its first check of all the layers, in
-/// nanoseconds.
-const FIRST_CHECK_NS: u64 = 300 * 1_000_000_000;
 /// A day of uptime, in nanoseconds: the check of all the layers goes again after it.
 const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
@@ -2123,14 +2117,9 @@ impl Service<0> for Layerd {
             return;
         }
         let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
-        // The first check waits a while after READY: the programs that start with the machine have
-        // the data file service to themselves first.
-        if self.ready_ns == 0 {
-            self.ready_ns = now;
-        }
-        let first = self.last_check_ns == 0 && now.saturating_sub(self.ready_ns) >= FIRST_CHECK_NS;
-        let again = self.last_check_ns != 0 && now.saturating_sub(self.last_check_ns) >= DAY_NS;
-        if (first || again) && self.core.check_begin(&l::Selector::All, None).is_ok() {
+        if (self.last_check_ns == 0 || now.saturating_sub(self.last_check_ns) >= DAY_NS)
+            && self.core.check_begin(&l::Selector::All, None).is_ok()
+        {
             self.last_check_ns = now;
         }
         self.hash_pump();
