@@ -625,6 +625,16 @@ fn many_run(
     let cmd = desk_command(machine, image, kernel, &scratch, more);
     let mut run = Run::start(cmd, Input::Null)?;
     let wanted = clients + frames + 1;
+    // The list of every window can come before the manager has taken the last window in (it is
+    // listed from the moment it is made, with no title yet, and the manager's turn that frames
+    // it or says it has no room for a frame is a little later), so the run waits for the panel
+    // too: the manager's panel line with a cell for every window comes after what it said about
+    // the frames of that turn.
+    let full = |l: &str| {
+        l.strip_prefix("desk: panel ")
+            .and_then(|p| p.split(" cells=").nth(1))
+            .is_some_and(|cells| cells.split(',').count() == clients)
+    };
     let driven = run
         .expect_line(
             "the list of every window",
@@ -634,6 +644,20 @@ fn many_run(
         .and_then(|line| match failure(&line) {
             Some(failed) => Err(failed),
             None => Ok(()),
+        })
+        .and_then(|()| {
+            if run.lines().iter().any(|l| full(l)) {
+                return Ok(());
+            }
+            run.expect_line(
+                "the panel with a cell for every window",
+                |l| full(l) || failure(l).is_some(),
+                desk_scenario::WITHIN,
+            )
+            .and_then(|line| match failure(&line) {
+                Some(failed) => Err(failed),
+                None => Ok(()),
+            })
         });
     let outcome = run.stop();
     driven?;
