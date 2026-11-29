@@ -353,31 +353,31 @@ impl Volume for Data {
     }
 
     fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
-        Ok(crate::worker::load_begin(layer, root))
+        Ok(crate::hasher::load_begin(layer, root))
     }
 
     fn load_poll(&mut self) -> R<layerd::volume::LoadPoll> {
-        Ok(crate::worker::load_poll())
+        Ok(crate::hasher::load_poll())
     }
 
     fn load_chunk(&self) -> Option<&layerd::feed::Chunk> {
-        crate::worker::load_chunk()
+        crate::hasher::load_chunk()
     }
 
     fn load_release(&mut self) {
-        crate::worker::load_release()
+        crate::hasher::load_release()
     }
 
     fn load_opaque(&self, line: u64) -> bool {
-        crate::worker::load_opaque(line)
+        crate::hasher::load_opaque(line)
     }
 
     fn load_root_opaque(&self) -> bool {
-        crate::worker::load_root_opaque()
+        crate::hasher::load_root_opaque()
     }
 
     fn load_cancel(&mut self) {
-        crate::worker::load_cancel()
+        crate::hasher::load_cancel()
     }
 
     fn export(&mut self, handle: u32) -> R<Self::Pass> {

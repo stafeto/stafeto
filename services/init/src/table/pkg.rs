@@ -530,9 +530,10 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
         t_ns: 10 * MS,
         low: super::ramfs::SERVICE_LOW,
     },
-    // The worker thread (the copies up, the seals and the checks of the layers), as the worker of the
-    // data file service has one: 2 ms of each 10 ms on CPU 1, and once spent it works at the level 1
-    // with the rest.
+    // The hasher thread (the seals and the checks of the layers, the load of a MANIFEST, the merge of
+    // a SQUASH and the removal of layers), as the worker of the data file service has one: 2 ms of
+    // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest. The worker thread
+    // of the copies up and of the writes of COMPOSITION has no budget.
     Budget {
         name: "work",
         cpu: 1,
@@ -551,15 +552,19 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// with Register (the mark `LAYER`). The loop runs under the budget `LAYERD_BUDGETS` and the
 /// thread that registers the root works at the level `free`, 31.
 ///
-/// A second thread, the worker (`services/layerd/src/worker.rs`), works at 29 (30 while a program waits for a copy) under the budget
-/// `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the worker of the data file service),
-/// and on the CPU of the loop when the record has no CPU 1: it moves the bytes of a lower file that
-/// is written for the first time into the layer, writes COMPOSITION, and hashes the layers (the
-/// seal of a frozen layer and the check of a sealed one, SHA-256 in software), with sessions of its
-/// own with the two file services (a second CONNECT to each gives a session of its own: init labels
-/// each) and a window of 128 KiB. It does little itself outside the hashing; the work of the RAM
-/// file service goes on at its level in steps of 12 KiB, and the work of the data file service
-/// under its budget.
+/// Two more threads. The worker (`services/layerd/src/worker.rs`) works at 29 (30 while a program
+/// waits for a copy) with no budget, on the CPUs of the service: it moves the bytes of a lower file
+/// that is written for the first time into the layer and writes COMPOSITION (a write holds the lock
+/// of the changes for its calls, so it may not fall to the level 1 behind the programs), with
+/// sessions of its own with the two file services (a second CONNECT to each gives a session of its
+/// own: init labels each) and a window of 128 KiB. The hasher (`services/layerd/src/hasher.rs`)
+/// works at 29 under the budget `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the
+/// worker of the data file service), and on the CPU of the loop when the record has no CPU 1: it
+/// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
+/// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH
+/// and removes the files of removed layers, with a third session with the data file service and a
+/// window of its own. The work of the RAM file service goes on at its level in steps of 12 KiB, and
+/// the work of the data file service under its budget.
 ///
 /// It restarts. A new instance registers its root again (the process service replaces the old
 /// one), builds the index of the live layer anew and answers STARTING until it is done; the
@@ -585,16 +590,17 @@ pub const LAYERD: Record = Record {
     // The stack of the loop and of the worker thread, the index (16,384 places, the keys of its
     // directories, their lists of children and the arena: .bss of 1.2 MiB) and the pages of the
     // descriptors are statics that init pays for as segments; the quota is the slots of the sessions the service gives (192), its
-    // own channels and the window of the copies up (`proto_data::WINDOW_BYTES`, 32 pages, a memory
-    // object of the worker thread).
-    quota: (192 + 32) * PAGE,
+    // own channels and the windows of the two threads (`proto_data::WINDOW_BYTES`, 32 pages each, the
+    // memory objects of the worker thread and of the hasher).
+    quota: (192 + 32 + 32) * PAGE,
     // The handles the service holds at most: 192 copies of identity sessions (one for each bound
     // session, `SESSIONS` of the program), one pass or one Vouch copy in flight, and about 24 of its
     // own (the channels, the notification of the steps, the sessions with the two file services and
     // the notary, the page of the generations, the console, the timers of the heartbeat and of the
     // registrar), 8 of the worker thread (its two sessions, the window, the channel it waits on
-    // with the kick, the notification it gives and the thread) and the 16 copies of channels of
-    // programs that wait for a copy (WAIT with a handle, kept until the copy ends): 242, and a
+    // with the kick, the notification it gives and the thread), 6 of the hasher (its session, the
+    // window, the channel, the kick, the notification and the thread) and the 16 copies of channels
+    // of programs that wait for a copy (WAIT with a handle, kept until the copy ends): 248, and a
     // limit of 256.
     handle_limit: 256,
     restart: Restart::Always,

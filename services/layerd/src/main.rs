@@ -38,7 +38,9 @@
 #![no_main]
 
 mod data;
+mod hasher;
 mod lower;
+mod moves;
 mod notary;
 mod worker;
 
@@ -319,12 +321,19 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
+    // The budget `work` is the hasher's. The break `break-layerd-commit-budgeted` gives it to the
+    // thread that writes COMPOSITION instead (`cargo xtask layer-steps breaks`).
+    let (worker_budget, hasher_budget) = if cfg!(feature = "break-layerd-commit-budgeted") {
+        (work, None)
+    } else {
+        (None, work)
+    };
     let kick = match worker::start(worker::Start {
         process: &s.process,
         files: worker_files,
         data: worker_data,
         done: copied,
-        budget: work,
+        budget: worker_budget,
     }) {
         Ok(kick) => kick,
         Err(why) => {
@@ -332,6 +341,31 @@ fn main(_: u64) -> u64 {
             return NOT_CONNECTED;
         }
     };
+    // The hasher thread: a session of its own with the data file service and its own notification
+    // of the loop; it starts when the copy thread did (the data file service has a volume).
+    if kick.is_some() {
+        let Ok(hasher_data) = rt::service::connect(&s.parent, "datafs") else {
+            rt::println!("layerd: no third session with the data file service for the hashing");
+            return NOT_CONNECTED;
+        };
+        let Ok(hashed) = sys::handle_label(
+            &channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            LABEL_COPY,
+            level,
+        ) else {
+            return NOT_REGISTERED;
+        };
+        if let Err(why) = hasher::start(hasher::Start {
+            process: &s.process,
+            data: hasher_data,
+            done: hashed,
+            budget: hasher_budget,
+        }) {
+            rt::println!("layerd: no thread for the hashing: {why}");
+            return NOT_CONNECTED;
+        }
+    }
     PARENT.store(s.parent.raw().0, Release);
     CHANNEL.store(channel.raw().0, Release);
     LEVEL.store(u64::from(level), Release);
@@ -911,8 +945,8 @@ impl Layerd {
     fn walk_job(&mut self) {
         #[cfg(feature = "break-layerd-hash-in-loop")]
         if self.ready {
-            let more = worker::inline_turn();
-            while let Some(e) = worker::collect_job() {
+            let more = hasher::inline_turn();
+            while let Some(e) = hasher::collect_job() {
                 self.core.job_ended(&e);
             }
             if more {
@@ -1203,12 +1237,13 @@ impl Layerd {
         if !self.ready || self.tail != TAIL_NONE {
             return;
         }
-        while let Some(e) = worker::collect_job() {
+        while let Some(e) = hasher::collect_job() {
             self.core.job_ended(&e);
         }
         let mut kicked = false;
+        let mut commit = false;
         while let Some(order) = self.core.seal_wanted() {
-            if worker::publish_job(&order) {
+            if hasher::publish_job(&order) {
                 kicked = true;
             } else {
                 self.core.hash.jobs.free(order.place);
@@ -1216,7 +1251,7 @@ impl Layerd {
             }
         }
         if let Some(order) = self.core.check_wanted() {
-            if worker::publish_job(&order) {
+            if hasher::publish_job(&order) {
                 kicked = true;
             } else {
                 self.core.hash.jobs.free(order.place);
@@ -1226,12 +1261,16 @@ impl Layerd {
             && let Some(kind) = self.core.write_kind()
         {
             if worker::publish_commit(&self.core.composition, kind) {
-                kicked = true;
+                commit = true;
             } else {
                 self.core.write_abandoned();
             }
         }
-        if kicked && let Some(kick) = &self.kick {
+        // The hash jobs go to the hasher thread and the writes of COMPOSITION to the copy thread.
+        if kicked {
+            hasher::kick();
+        }
+        if commit && let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
         // The deliberate break `break-layerd-hash-in-loop`: a unit of the job is run in each step of the loop (`walk_job`).
@@ -1471,7 +1510,7 @@ impl Layerd {
         // The check the service queued itself gives way: its job at the worker is told to stop.
         for place in 0..layerd::turns::PLACES {
             if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
-                worker::cancel_job(place);
+                hasher::cancel_job(place);
             }
         }
         let Some(rec) = self.sessions[place].as_mut() else {
@@ -1535,7 +1574,7 @@ impl Layerd {
     /// Tells the loop's table which jobs the worker has taken.
     fn sync_jobs(&mut self) {
         for place in 0..layerd::turns::PLACES {
-            if worker::job_taken(place) {
+            if hasher::job_taken(place) {
                 self.core.job_started(place);
             }
         }
@@ -1546,8 +1585,8 @@ impl Layerd {
     fn depart_checks(&mut self, label: u64) {
         self.sync_jobs();
         self.core.check_depart(label, |place, freed| {
-            if !(freed && worker::withdraw_job(place)) {
-                worker::cancel_job(place);
+            if !(freed && hasher::withdraw_job(place)) {
+                hasher::cancel_job(place);
             }
         });
     }
@@ -2027,7 +2066,7 @@ impl Layerd {
                 if r.body().finish().is_err() {
                     return Answer::Status(Status::BadSize);
                 }
-                reply_of(self.core.status(r.reply(), worker::running().1))
+                reply_of(self.core.status(r.reply(), hasher::running().1))
             }
             l::Method::Freeze => {
                 let Ok(note) = l::read_freeze(r.body()) else {
