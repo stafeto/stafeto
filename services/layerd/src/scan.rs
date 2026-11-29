@@ -85,6 +85,8 @@ pub enum Progress {
 
 /// The entries of a batch one step takes into the index.
 pub const ENTRIES_PER_STEP: usize = 12;
+/// The bytes of the lines of a MANIFEST one step takes into the index, at least one line.
+pub const LOAD_BYTES_PER_STEP: usize = 512;
 
 pub struct Scan {
     queue: [u32; SLOTS],
@@ -534,6 +536,7 @@ impl Scan {
             }
         }
         let mut taken = 0;
+        let mut bytes = 0;
         let (pos, done) = (self.load.pos, self.load.done);
         let mut at = (pos, done);
         let mut ended = false;
@@ -552,20 +555,21 @@ impl Scan {
                 let Some(ino) = manifest::inode_of(&chunk.inodes[ino_at..ino_at + 8]) else {
                     return Err(Failure::Mismatch);
                 };
-                let Ok(line) = manifest::parse(&chunk.text[at.0..at.0 + end]) else {
+                let Some(line) = manifest::parse_quick(&chunk.text[at.0..at.0 + end]) else {
                     return Err(Failure::Mismatch);
                 };
-                // The line is copied apart: the load keeps the path of the deepest directory.
-                let mut copy = [0u8; manifest::PATH_MAX];
-                copy[..line.path.len()].copy_from_slice(line.path);
-                let plain = manifest::Line {
-                    path: &copy[..line.path.len()],
-                    ..line
-                };
+                bytes += end + 1;
                 at = (at.0 + end + 1, at.1 + 1);
                 taken += 1;
-                result = self.load_line(index, &*volume, layer, &plain, ino, line_no);
-                if result.is_err() || self.sweep.is_some() || index.pruning() {
+                result = self.load_line(index, &*volume, layer, &line, ino, line_no);
+                // A step takes lines up to a count and up to a number of bytes of them, since the
+                // work on a line grows with its path (a chain of 246 directories has lines of 500
+                // bytes).
+                if result.is_err()
+                    || self.sweep.is_some()
+                    || index.pruning()
+                    || bytes >= LOAD_BYTES_PER_STEP
+                {
                     break;
                 }
             }
@@ -589,7 +593,7 @@ impl Scan {
         index: &mut Index,
         volume: &V,
         layer: u8,
-        line: &manifest::Line<'_>,
+        line: &manifest::Quick<'_>,
         ino: u64,
         line_no: u64,
     ) -> Result<(), Failure> {
@@ -613,7 +617,7 @@ impl Scan {
             }
             self.load.dirs[depth - 1]
         };
-        let dir = line.is_dir();
+        let dir = line.dir;
         let (name, kind) = match special(name) {
             Special::Opaque | Special::Reserved => return Ok(()),
             Special::Whiteout(target) => (target, Kind::Whiteout),

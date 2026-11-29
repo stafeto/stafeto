@@ -241,6 +241,62 @@ pub fn parse(text: &[u8]) -> Result<Line<'_>, Error> {
     Ok(line)
 }
 
+/// What the start needs of a line that the check of the worker has passed: the kind, the owner, the
+/// mode (the permission bits) and the path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quick<'a> {
+    pub dir: bool,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub path: &'a [u8],
+}
+
+/// The line in `text` (before its newline) read in one pass over its fields and none over its
+/// path: the worker has held the MANIFEST to the format and the order (`Reader`) and its hash to the
+/// root COMPOSITION has, so the loop, which takes a few lines in each step of at most 0.9 B, does
+/// not check them again; a line that is not of the form is `None`.
+pub fn parse_quick(text: &[u8]) -> Option<Quick<'_>> {
+    let mut at = if *text.first()? == b'-' { 1 } else { 64 };
+    let field = |at: &mut usize| -> Option<(usize, usize)> {
+        if *text.get(*at)? != b' ' {
+            return None;
+        }
+        let from = *at + 1;
+        let mut end = from;
+        while *text.get(end)? != b' ' {
+            end += 1;
+        }
+        *at = end;
+        Some((from, end))
+    };
+    let _size = field(&mut at)?;
+    let (m0, m1) = field(&mut at)?;
+    let (u0, u1) = field(&mut at)?;
+    let (g0, g1) = field(&mut at)?;
+    let path = text.get(at + 1..)?;
+    if m1 - m0 != 6 || path.first() != Some(&b'/') {
+        return None;
+    }
+    let number = |a: usize, b: usize, radix: u32| -> Option<u32> {
+        let mut v: u32 = 0;
+        for &c in &text[a..b] {
+            v = v
+                .checked_mul(radix)?
+                .checked_add(u32::from(c.wrapping_sub(b'0')))?;
+        }
+        Some(v)
+    };
+    let mode = number(m0, m1, 8)?;
+    Some(Quick {
+        dir: mode & 0o170_000 == TYPE_DIR,
+        mode,
+        uid: number(u0, u1, 10)?,
+        gid: number(g0, g1, 10)?,
+        path,
+    })
+}
+
 /// The whole MANIFEST read as a list of lines in pieces: complete lines come out of the bytes that
 /// arrive in any cut, each checked, and the order of the paths is held to the canonical one. A
 /// line that spans two pieces is kept in the reader.
@@ -407,6 +463,22 @@ mod tests {
             text,
             format!("{} 12 100644 1000 100 /a b\n", "07".repeat(32)).into_bytes()
         );
+    }
+
+    #[test]
+    fn the_quick_parse_reads_what_the_start_needs_of_a_line_the_strict_one_took() {
+        for l in [file(b"/etc/hosts"), dir(b"/etc"), file(b"/a b/c  d")] {
+            let text = rendered(&l);
+            let q = parse_quick(&text[..text.len() - 1]).unwrap();
+            assert_eq!(
+                (q.dir, q.mode, q.uid, q.gid, q.path),
+                (l.is_dir(), l.mode, l.uid, l.gid, l.path)
+            );
+        }
+        assert!(parse_quick(b"").is_none());
+        assert!(parse_quick(b"- 0 040755 0 0 etc").is_none());
+        assert!(parse_quick(b"- 0 40755 0 0 /etc").is_none());
+        assert!(parse_quick(b"- 0 040755 0").is_none());
     }
 
     #[test]
