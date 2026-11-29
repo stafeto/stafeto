@@ -709,8 +709,9 @@ extern "C" fn run(_: u64) -> ! {
             continue;
         }
         // The break `break-layerd-hash-in-loop` leaves the hash jobs to the loop (`inline_hash`).
-        let hash = !cfg!(feature = "break-layerd-hash-in-loop")
-            && (running.is_some() || waiting_job().is_some() || load_active());
+        let hash = load_active()
+            || (!cfg!(feature = "break-layerd-hash-in-loop")
+                && (running.is_some() || waiting_job().is_some()));
         match turns.next(copier.busy() > 0, hash) {
             Turn::Idle => {
                 // Nothing to do: wait for the loop's kick. A kick that came since the look at the
