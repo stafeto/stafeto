@@ -551,7 +551,7 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// with Register (the mark `LAYER`). The loop runs under the budget `LAYERD_BUDGETS` and the
 /// thread that registers the root works at the level `free`, 31.
 ///
-/// A second thread, the worker (`services/layerd/src/worker.rs`), works at 30 under the budget
+/// A second thread, the worker (`services/layerd/src/worker.rs`), works at 29 (30 while a program waits for a copy) under the budget
 /// `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the worker of the data file service),
 /// and on the CPU of the loop when the record has no CPU 1: it moves the bytes of a lower file that
 /// is written for the first time into the layer, writes COMPOSITION, and hashes the layers (the

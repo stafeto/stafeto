@@ -255,6 +255,11 @@ impl Table {
         })
     }
 
+    /// The table has no room for a copy: the programs that ask for one are answered STARTING.
+    pub fn full(&self) -> bool {
+        !self.room()
+    }
+
     /// A place is free for a copy, and the queue has room.
     pub fn room(&self) -> bool {
         self.count(State::Queued) < QUEUE && self.take_place().is_some()

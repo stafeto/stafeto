@@ -1069,6 +1069,12 @@ impl Layerd {
         );
     }
 
+    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held)
+    /// or the table of the copies is full.
+    fn press(&self) {
+        worker::press(!self.waiters.is_empty() || self.core.copies.full());
+    }
+
     /// The worker has ended copies: the table is told, and the commit job starts for the first.
     fn copies_ended(&mut self) {
         while let Some(ended) = worker::collect() {
@@ -1077,6 +1083,7 @@ impl Layerd {
             }
         }
         self.freeze_ended();
+        self.press();
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
         }
@@ -2096,6 +2103,7 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
+        self.press();
         let method = r.method();
         // The method is the detail of the longest step of its kind (the line of the steps).
         #[cfg(feature = "steps")]

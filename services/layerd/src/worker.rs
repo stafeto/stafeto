@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The worker thread of the layer service (the layered file system, step C4 part A): the bytes of
-//! the copies up. No step of the loop may hold a copy, so a lower file is copied here, at the level 30
-//! (the level of the POSIX programs and of the worker thread of the data file service; a level below
-//! it starves under the programs that poll on one CPU), with the budget `work` where init gave one,
+//! the copies up. No step of the loop may hold a copy, so a lower file is copied here, at the level 29
+//! (below the POSIX programs and the worker thread of the data file service, which share the level
+//! 30), raised to 30 by `press` while a program waits for a copy or for a place in the table of the
+//! copies (a level below that of the programs that poll on one CPU would starve the thread then),
+//! with the budget `work` where init gave one,
 //! on the CPUs of the service (`GENERAL_CPUS`), as the
 //! worker thread of the data file service is. The thread has sessions of its own: with the data file
 //! service (the label `SERVICE`)
@@ -44,12 +46,35 @@ use layerd::volume::{BATCH_BYTES, Bulk, CELL, R, Volume};
 use layerd::walk::Walk;
 use proto_data as p;
 use rt::fs::Files;
-use rt::handle::{Channel, Memory, Process};
+use rt::handle::{Channel, Memory, Process, Thread};
 use rt::{Handle, sys};
 
-/// The level of the thread: with the worker thread of the data file service, below every service
-/// it calls and below the ceiling of the programs.
-pub const LEVEL: u8 = 30;
+/// The level of the thread: one below the worker thread of the data file service and the POSIX
+/// programs, so that a seal or a check (hours of hashing in units of 2.2 M ticks) never holds the
+/// CPU against the data file service the loop waits for in the calls it makes.
+pub const LEVEL: u8 = 29;
+/// The level of the thread while a program waits for a copy: the thread then shares the level of the
+/// programs, which poll on a CPU that has no other (`press`).
+pub const LEVEL_PRESSED: u8 = 30;
+/// The thread's handle (0 before it starts), and whether it stands at `LEVEL_PRESSED`.
+static WORKER_THREAD: AtomicU64 = AtomicU64::new(0);
+static PRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Raises the thread to `LEVEL_PRESSED` while `on` (a program waits for a copy, or the table of the
+/// copies is full and a program is asked again), and lowers it to `LEVEL` when no program waits:
+/// the priority a waiter lends to the thread it waits for. The call is made by the loop and only
+/// on a change. The break `break-layerd-copy-in-loop` has no thread.
+pub fn press(on: bool) {
+    let raw = WORKER_THREAD.load(Acquire);
+    if raw == 0 || PRESSED.load(Acquire) == on {
+        return;
+    }
+    let thread = Handle::<Thread>::borrowed(abi::Handle(raw));
+    let level = if on { LEVEL_PRESSED } else { LEVEL };
+    if sys::thread_set_priority(&thread, level, abi::Policy::RoundRobin).is_ok() {
+        PRESSED.store(on, Release);
+    }
+}
 /// The thread's message buffer: the page after the registrar's.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 /// Where the window is mapped.
@@ -544,6 +569,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
     // its level with no limit, as it ran before the budget: the line says so.
     let _ = rt::budget::bind("layerd", "the worker", budget, &thread);
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
+    WORKER_THREAD.store(thread.raw().0, Release);
     core::mem::forget(thread);
     KICK.store(kick.raw().0, Release);
     Ok(Some(kick))
@@ -725,12 +751,7 @@ extern "C" fn run(_: u64) -> ! {
                 let told = if load_active() {
                     load_turn(&mut moves)
                 } else {
-                    let told = hash_turn(&mut moves, &mut running);
-                    // The thread goes to the tail of its level after each unit of hashing (about
-                    // 2.2 M ticks for a cell of 64 KiB), so that the data file service's worker,
-                    // which shares the level, waits at most one unit for the CPU.
-                    let _ = sys::yield_now();
-                    told
+                    hash_turn(&mut moves, &mut running)
                 };
                 if told {
                     let _ = sys::notify(&done, 1);
