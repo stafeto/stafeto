@@ -794,6 +794,7 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
             }
             Kind::Check => {
                 check.start(order.layer, order.root);
+                check.set_chain(&order.roots[..usize::from(order.roots_n)], order.chain);
                 RUNNING.store(2, Release);
             }
         }

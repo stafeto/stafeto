@@ -31,6 +31,12 @@ pub struct JobOrder {
     pub layer: u8,
     pub root: [u8; 32],
     pub seq: u64,
+    /// For a check: the roots of the layers from the bottom of the main stack to this one (the last
+    /// is `root`), and the chain id COMPOSITION holds for the layer; the worker works the chain id
+    /// out again from the roots.
+    pub roots: [[u8; 32]; l::LAYERS_MAX],
+    pub roots_n: u8,
+    pub chain: Option<[u8; 32]>,
 }
 
 /// What a job ended with.
@@ -235,6 +241,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             layer,
             root: [0; 32],
             seq,
+            roots: [[0; 32]; l::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
         })
     }
 
@@ -273,20 +282,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Some(p) => {
                 let parent = self.composition.layer(p)?;
                 parent.chain.map(|pc| chain(Some(&pc), root))
-            }
-        }
-    }
-
-    /// The chain id of the sealed layer `n` worked out again from the roots of it and of the layers
-    /// below it, bottom up (what COMPOSITION must hold); None when a layer on the way is unsealed.
-    pub fn chain_expected(&self, n: u8) -> Option<[u8; 32]> {
-        let x = self.composition.layer(n)?;
-        let root = x.root?;
-        match x.parent {
-            None => Some(chain(None, &root)),
-            Some(p) => {
-                let below = self.chain_expected(p)?;
-                Some(chain(Some(&below), &root))
             }
         }
     }
@@ -531,12 +526,30 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             run.place = Some(place);
         }
         let seq = self.hash.jobs.get(place)?.seq;
+        // The roots from the bottom of the main stack up to the layer.
+        let mut roots = [[0u8; 32]; l::LAYERS_MAX];
+        let mut n = 0;
+        let mut at = Some(layer);
+        while let Some(k) = at {
+            let x = self.composition.layer(k)?;
+            if n == roots.len() {
+                break;
+            }
+            roots[n] = x.root?;
+            n += 1;
+            at = x.parent;
+        }
+        roots[..n].reverse();
+        let chain = self.composition.layer(layer)?.chain;
         Some(JobOrder {
             place,
             kind: Kind::Check,
             layer,
             root,
             seq,
+            roots,
+            roots_n: n as u8,
+            chain,
         })
     }
 
@@ -548,24 +561,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return;
         }
         run.place = None;
-        let mut bad = None;
         match e.result {
             JobResult::Clean { files } => {
                 run.checked += 1;
                 run.files += files;
                 run.next += 1;
-                // The chain id is worked out again from the roots, bottom up, and must be the one
-                // COMPOSITION holds.
-                let wrong = {
-                    let x = self.composition.layer(e.layer);
-                    x.is_some_and(|x| x.chain.is_some() && x.chain != self.chain_expected(e.layer))
-                };
-                if wrong {
-                    bad = Some(b"chain".as_slice());
-                } else {
-                    self.hash.event(Event::Clean(e.layer, files));
-                    self.flag(e.layer, false);
-                }
+                self.hash.event(Event::Clean(e.layer, files));
+                self.flag(e.layer, false);
             }
             JobResult::Bad => {
                 run.checked += 1;
@@ -585,17 +587,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             _ => {
                 run.finished = true;
             }
-        }
-        if let Some(path) = bad
-            && let Some(run) = self.hash.check.as_mut()
-        {
-            if run.bad.is_none() {
-                let mut buf = [0u8; PATH_MAX];
-                buf[..path.len()].copy_from_slice(path);
-                run.bad = Some((e.layer, path.len(), buf));
-            }
-            self.hash.event(Event::Damaged(e.layer));
-            self.flag(e.layer, true);
         }
         if let Some(run) = self.hash.check.as_mut()
             && run.next >= run.count

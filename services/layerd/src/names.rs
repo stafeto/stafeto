@@ -172,6 +172,8 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub manifest_layers: u32,
     /// The builds that started again because a MANIFEST changed under the build.
     restarts: u8,
+    /// The chain id of the layer the build read last, worked out from the roots.
+    chain_below: Option<[u8; 32]>,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -376,6 +378,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             raising: false,
             manifest_layers: 0,
             restarts: 0,
+            chain_below: None,
         }
     }
 
@@ -596,6 +599,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.make_stack();
         self.layer_decided = false;
         self.loading = false;
+        self.chain_below = None;
         self.clearing = Some(0);
     }
 
@@ -788,13 +792,27 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 .layer(layer)
                 .filter(|l| l.state == LayerState::Frozen)
                 .and_then(|l| l.root);
+            if self.build_at == 0 || sealed.is_none() {
+                self.chain_below = None;
+            }
             if let Some(sealed) = sealed {
                 // The chain id of the layer is worked out again from the roots below it; one that
                 // is not COMPOSITION's raises the root as a root that does not match.
+                // One hash in a step: the chain id of the layer below was worked out in the step
+                // before it.
+                let parent = self.composition.layer(layer).and_then(|l| l.parent);
+                let below = match parent {
+                    None => None,
+                    Some(_) => self.chain_below,
+                };
+                let want = if parent.is_some() && below.is_none() {
+                    None
+                } else {
+                    Some(crate::manifest::chain(below.as_ref(), &sealed))
+                };
+                self.chain_below = want;
                 let kept = self.composition.layer(layer).and_then(|l| l.chain);
-                if let Some(want) = self.chain_expected(layer)
-                    && kept != Some(want)
-                {
+                if want.is_some() && kept != want {
                     self.hash.raise = Some(layer);
                     self.raising = true;
                     return false;

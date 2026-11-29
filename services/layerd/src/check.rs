@@ -60,6 +60,9 @@ pub struct Check {
     state: State,
     layer: u8,
     root: [u8; 32],
+    roots: [[u8; 32]; proto_layer::LAYERS_MAX],
+    roots_n: usize,
+    chain: Option<[u8; 32]>,
     sha: Option<Sha256>,
     handle: Option<u32>,
     offset: u64,
@@ -85,6 +88,8 @@ pub struct Check {
 pub const MANIFEST_NAME: &[u8] = b"MANIFEST";
 /// The name a damaged INODES gives.
 pub const INODES_NAME: &[u8] = b"INODES";
+/// The name a chain id that is not the roots' gives.
+pub const CHAIN_NAME: &[u8] = b"chain";
 
 impl Check {
     pub const fn new() -> Check {
@@ -92,6 +97,9 @@ impl Check {
             state: State::Idle,
             layer: 0,
             root: [0; 32],
+            roots: [[0; 32]; proto_layer::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
             sha: None,
             handle: None,
             offset: 0,
@@ -113,11 +121,32 @@ impl Check {
     }
 
     /// Begins the check of the layer `layer` whose root is `root`.
+    /// The roots from the bottom of the main stack to the layer and the chain id COMPOSITION holds
+    /// for it: at the end the chain id is worked out again from the roots.
+    pub fn set_chain(&mut self, roots: &[[u8; 32]], chain: Option<[u8; 32]>) {
+        self.roots[..roots.len()].copy_from_slice(roots);
+        self.roots_n = roots.len();
+        self.chain = chain;
+    }
+
+    fn chain_holds(&self) -> bool {
+        let Some(kept) = self.chain else {
+            return true;
+        };
+        let mut below: Option<[u8; 32]> = None;
+        for root in &self.roots[..self.roots_n] {
+            below = Some(manifest::chain(below.as_ref(), root));
+        }
+        below.is_none_or(|c| c == kept)
+    }
+
     pub fn start(&mut self, layer: u8, root: [u8; 32]) {
         self.state = State::Open;
         self.layer = layer;
         self.root = root;
         self.sha = Some(Sha256::new());
+        self.roots_n = 0;
+        self.chain = None;
         self.handle = None;
         self.offset = 0;
         self.pos = 0;
@@ -313,6 +342,10 @@ impl Check {
                 let (got, _) = self.next_number(bulk)?;
                 match got {
                     Fetch::Called => Ok(Progress::More),
+                    Fetch::End if !self.chain_holds() => {
+                        self.name(CHAIN_NAME);
+                        Ok(self.finish(walk, bulk, Progress::Bad))
+                    }
                     Fetch::End => {
                         let files = walk.files;
                         Ok(self.finish(walk, bulk, Progress::Clean { files }))

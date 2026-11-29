@@ -4594,6 +4594,7 @@ mod hashing_tests {
             Kind::Check => {
                 let mut job = Box::new(check::Check::new());
                 job.start(o.layer, o.root);
+                job.set_chain(&o.roots[..usize::from(o.roots_n)], o.chain);
                 loop {
                     match job.step(&mut walk, &mut bulk) {
                         Ok(check::Progress::More) => {}
