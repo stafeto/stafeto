@@ -67,9 +67,10 @@ pub enum Group {
 /// composition service by `lib/pixman`), or into the programs of the system
 /// that are written in C++ (libcxx: libc++, libc++abi and libunwind, linked by
 /// tests/cxx-probe) or draw with OpenGL ES (mesa: EGL and the softpipe driver,
-/// linked by apps/gles-cube): their description, their notice and their pinned
-/// source are all they have.
-pub const SERVICE_LIBRARIES: &[&str] = &["pixman", "libcxx", "mesa"];
+/// linked by apps/gles-cube), or into the programs of the Wayland compositor
+/// (weston: its programs and image come with a later step of plan G8v): their
+/// description, their notice and their pinned source are all they have.
+pub const SERVICE_LIBRARIES: &[&str] = &["pixman", "libcxx", "mesa", "weston"];
 
 /// The packages that only build a program the image holds as a file of the system (a set-user-ID
 /// file, which a package file may not be): they have a program and no file of their own.
@@ -1260,7 +1261,7 @@ files = [
     #[test]
     fn the_descriptions_of_the_workspace_are_good() {
         let packages = load().unwrap();
-        assert_eq!(packages.len(), 31);
+        assert_eq!(packages.len(), 35);
         let get = |n: &str| packages.iter().find(|p| p.name == n).unwrap();
         // FreeType: the library of the text of stage G4, no file of its own.
         let freetype = get("freetype");
@@ -1290,6 +1291,16 @@ files = [
         assert_eq!(mesa.group(), Group::Game);
         assert_eq!(mesa.build_depends, ["libcxx"]);
         assert!(mesa.files.is_empty());
+        // The Wayland stack (plan G8v): libwayland links libffi, weston links
+        // libwayland and libxkbcommon; none installs a file yet.
+        assert_eq!(get("wayland").build_depends, ["libffi"]);
+        let weston = get("weston");
+        assert_eq!(weston.build_depends, ["wayland", "xkbcommon"]);
+        assert_eq!(weston.group(), Group::Game);
+        for name in ["libffi", "wayland", "xkbcommon", "weston"] {
+            assert!(get(name).files.is_empty(), "{name}");
+            assert_eq!(get(name).group(), Group::Game, "{name}");
+        }
         assert_eq!(get("busybox").group(), Group::Base);
         assert_eq!(get("nano").group(), Group::Addon);
         assert_eq!(get("f-stack").group(), Group::Fstack);

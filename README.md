@@ -83,6 +83,7 @@ cargo xtask help         # every command
 | [docs/desk.md](docs/desk.md) | the window manager `desk`: the frames, the panel, the launch list, resizing, maximizing and minimizing, the clock, the memory it needs and how the probe judges it |
 | [docs/cxx.md](docs/cxx.md) | C++ programs: libc++, libc++abi and libunwind, how to link them, what the probe checks and the limits |
 | [docs/egl.md](docs/egl.md) | EGL and OpenGL ES on Mesa's softpipe driver: the platform for compositor windows, the functions and extensions, the configurations, swaps, threads, the level of a client that draws, the numbers of a frame |
+| [docs/wayland.md](docs/wayland.md) | the Wayland stack: how libffi, libwayland, libxkbcommon and weston are built for relibc, the patches, and what the C library still lacks |
 | [docs/deqp.md](docs/deqp.md) | The dEQP test framework of VK-GL-CTS on stafeto: how it is built, the platform, the runner in batches, the baseline of the same Mesa on Linux, the departures and the deqp-smoke job |
 | [docs/packages.md](docs/packages.md) | how third-party programs are packaged |
 | [docs/release.md](docs/release.md) | versions and how a release is made |

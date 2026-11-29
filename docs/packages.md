@@ -101,6 +101,21 @@ them for the licence notes of the image.
   package without files and without a package that links it in is accepted. Its
   licence text is `COPYING` of the archive, and its notice directory
   `/usr/share/licenses/pixman/` carries it with the note of the source.
+- The Wayland stack (plan G8v, `docs/wayland.md`) has four optional packages of the games image
+  that install no file: libffi 3.8.1 (`packages/libffi.toml`, MIT), libwayland 1.26.0
+  (`packages/wayland.toml`, MIT; it names libffi in `build_depends`), libxkbcommon 1.13.2
+  (`packages/xkbcommon.toml`, MIT and the permissive licences of its files) and weston 16.0.2
+  (`packages/weston.toml`, MIT and the BSD-2-Clause header of the key codes; it names wayland and
+  xkbcommon). `tools/build-{libffi,wayland,xkbcommon,weston}.py` and `tools/build-pixman.py
+  --posix` fetch the pinned archives (copies are kept in `target/<name>-src/`; a second archive for
+  wayland-protocols, one for xkeyboard-config and one for libdrm come with the scripts that use
+  them, each with its SHA-256) and build static libraries against the sysroot of relibc without
+  meson (`cargo xtask weston`). `xtask/src/packages.rs` names weston in `SERVICE_LIBRARIES` until a
+  package with its programs exists. The notices of wayland carry the COPYING of wayland-protocols,
+  those of xkbcommon the COPYING of xkeyboard-config (whose compiled keymap the package uses), and
+  those of weston the licence texts of the libdrm files and of the header of the key codes.
+  `python3 tools/test_build_{libffi,wayland,xkbcommon,weston}.py` compare the file lists with the
+  meson.build files of the archives and check the patches and the configuration.
 - libc++ (`packages/libcxx.toml`, Apache-2.0 WITH LLVM-exception OR MIT OR NCSA, 23.1.6) is an
   optional package of the games image that installs no file: C++ programs
   link it. `tools/build-libcxx.py` fetches the release archive of the LLVM

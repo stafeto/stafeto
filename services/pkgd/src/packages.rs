@@ -176,6 +176,7 @@ pub fn in_image(images: &[Option<Entry>], name: &[u8]) -> bool {
     images.iter().flatten().any(|e| e.name() == name)
 }
 
-/// The most packages of the boot image the service lists: the full image has 21, and the
-/// service said `too many packages, skipped` to the five after the sixteenth.
-pub const IMAGE_MAX: usize = 32;
+/// The most packages of the boot image the service lists: the full image has 35 (the
+/// libraries of the Wayland stack of plan G8v are packages that install no file), and the
+/// service says `too many packages, skipped` to those past this number.
+pub const IMAGE_MAX: usize = 40;
