@@ -1,0 +1,153 @@
+--- a/libweston/weston-log.c
++++ b/libweston/weston-log.c
+@@ -89,8 +89,6 @@
+ 	void *user_data;
+ 	struct wl_list compositor_link;
+ 	struct wl_list subscription_list;  /**< weston_log_subscription::source_link */
+-	FILE *input_stream;
+-	char input_stream_buf[3 * 1024];
+ };
+ 
+ /** Ties a subscriber to a scope
+@@ -334,9 +332,6 @@
+ 	/* don't allow subscriptions to have a source already! */
+ 	assert(!sub->source);
+ 
+-	/* Ensure the subscriber does not get messages from before */
+-	fflush(scope->input_stream);
+-
+ 	sub->source = scope;
+ 	wl_list_insert(&scope->subscription_list, &sub->source_link);
+ }
+@@ -578,24 +573,6 @@
+ 		weston_log_subscription_write(sub, data, len);
+ }
+ 
+-static ssize_t
+-input_stream_write(void *cookie, const char *buf, size_t size)
+-{
+-	struct weston_log_scope *scope = cookie;
+-
+-	weston_log_scope_do_write(scope, buf, size);
+-	return size;
+-}
+-
+-static int
+-input_stream_close(void *cookie)
+-{
+-	struct weston_log_scope *scope = cookie;
+-
+-	scope->input_stream = NULL;
+-	return 0;
+-}
+-
+ /** Register a new stream name, creating a log scope.
+  *
+  * @param log_ctx The weston_log_context where to add.
+@@ -653,10 +630,6 @@
+ {
+ 	struct weston_log_scope *scope;
+ 	struct weston_log_subscription *pending_sub = NULL;
+-	const cookie_io_functions_t input_stream_io_funcs = {
+-		.write = input_stream_write,
+-		.close = input_stream_close,
+-	};
+ 
+ 	if (!name || !description) {
+ 		fprintf(stderr, "Error: cannot add a debug scope without name or description.\n");
+@@ -689,22 +662,15 @@
+ 	scope->user_data = user_data;
+ 	wl_list_init(&scope->subscription_list);
+ 
+-	scope->input_stream = fopencookie(scope, "w", input_stream_io_funcs);
+-
+-	if (!scope->name || !scope->desc || !scope->input_stream) {
+-		fprintf(stderr, "Error adding debug scope '%s': out of memory or cookie.\n",
++	if (!scope->name || !scope->desc) {
++		fprintf(stderr, "Error adding debug scope '%s': out of memory.\n",
+ 			   name);
+-		if (scope->input_stream)
+-			fclose(scope->input_stream);
+ 		free(scope->name);
+ 		free(scope->desc);
+ 		free(scope);
+ 		return NULL;
+ 	}
+ 
+-	setvbuf(scope->input_stream, scope->input_stream_buf,
+-		_IOFBF, sizeof scope->input_stream_buf);
+-
+ 	wl_list_insert(log_ctx->scope_list.prev, &scope->compositor_link);
+ 
+ 	/* check if there are any pending subscriptions to this scope */
+@@ -802,7 +768,6 @@
+ 	wl_list_for_each_safe(sub, sub_tmp, &scope->subscription_list, source_link)
+ 		weston_log_subscription_destroy(sub);
+ 
+-	fclose(scope->input_stream);
+ 	wl_list_remove(&scope->compositor_link);
+ 	free(scope->name);
+ 	free(scope->desc);
+@@ -893,7 +858,6 @@
+ 	if (!scope)
+ 		return;
+ 
+-	fflush(scope->input_stream);
+ 	weston_log_scope_do_write(scope, data, len);
+ }
+ 
+@@ -919,8 +883,10 @@
+ WL_EXPORT FILE *
+ weston_log_scope_stream(struct weston_log_scope *scope)
+ {
+-	if (weston_log_scope_is_enabled(scope))
+-		return scope->input_stream;
++	/* The system's C library has no fopencookie, so a scope has no stdio
++	 * stream: the callers of this function (the DRM backend) are not
++	 * built, and a caller that gets NULL prints nothing. */
++	(void) scope;
+ 
+ 	return NULL;
+ }
+@@ -943,13 +909,30 @@
+ weston_log_scope_vprintf(struct weston_log_scope *scope,
+ 			 const char *fmt, va_list ap)
+ {
++	char stack[512];
++	char *text = stack;
++	va_list again;
+ 	int len = 0;
+ 
+ 	if (!weston_log_scope_is_enabled(scope))
+ 		return len;
+ 
+-	len = vfprintf(scope->input_stream, fmt, ap);
+-	fflush(scope->input_stream);
++	va_copy(again, ap);
++	len = vsnprintf(stack, sizeof stack, fmt, ap);
++	if (len >= (int) sizeof stack) {
++		text = malloc(len + 1);
++		if (!text) {
++			va_end(again);
++			return -1;
++		}
++		vsnprintf(text, len + 1, fmt, again);
++	}
++	va_end(again);
++
++	if (len > 0)
++		weston_log_scope_do_write(scope, text, len);
++	if (text != stack)
++		free(text);
+ 
+ 	return len;
+ }
+@@ -1000,7 +983,7 @@
+ 	if (!weston_log_scope_is_enabled(scope))
+ 		return;
+ 
+-	fputs(str, scope->input_stream);
++	weston_log_scope_do_write(scope, str, strlen(str));
+ }
+ 
+ /** Write a formatted string for a subscription

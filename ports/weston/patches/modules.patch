@@ -1,0 +1,27 @@
+--- a/libweston/compositor.c
++++ b/libweston/compositor.c
+@@ -10956,6 +10956,11 @@
+  * \return the address of the module specified the entry point, or NULL otherwise
+  *
+  */
++/* The table of the modules linked into the program (ports/weston/stafeto/
++ * modules.c): the system has no dlopen. */
++void *
++stafeto_find_module(const char *name, const char *entrypoint);
++
+ WL_EXPORT void *
+ weston_load_module(const char *name, const char *entrypoint,
+ 		   const char *module_dir)
+@@ -10967,6 +10972,12 @@
+ 	if (name == NULL)
+ 		return NULL;
+ 
++	init = stafeto_find_module(name, entrypoint);
++	if (init) {
++		weston_log("Module '%s' is linked into the program\n", name);
++		return init;
++	}
++
+ 	if (name[0] != '/') {
+ 		len = weston_module_path_from_env(name, path, sizeof path);
+ 		if (len == 0)

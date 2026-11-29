@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+#
+# weston: the Wayland compositor of plan G8v. tools/build-weston.py builds
+# libweston, the head program with its modules linked statically through a
+# table (no dlopen: the headless backend and the kiosk shell, and the backend
+# of stafeto when its module is built), and the clients weston-simple-shm and
+# weston-simple-damage, from the pinned release archive with no meson, against
+# the sysroot of relibc, libwayland (package wayland), libxkbcommon (package
+# xkbcommon) and pixman built for programs on relibc (tools/build-pixman.py
+# --posix). The files compiled are those of the meson.build files of the
+# archive (libweston, shared, libweston/desktop, libweston/shell-utils,
+# libweston/backend-headless, kiosk-shell, frontend, clients), with the
+# patches of ports/weston/patches (the head program without libinput and
+# libdisplay-info, the module table). libdrm 2.4.133 (the archive Mesa uses)
+# gives the headers drm_fourcc.h and xf86drm.h and the function names of
+# format modifiers; the codes of the keys come from the header
+# sys/dev/evdev/input-event-codes.h of FreeBSD (BSD-2-Clause, commit
+# 89aa8a94053fdd22ed716fdf424a2d10e70b3188, fetched with its SHA-256
+# checked). The package installs no file of its own yet: the programs and the
+# image come with the later steps of the plan (SERVICE_LIBRARIES of
+# xtask/src/packages.rs names it until then).
+# Format: docs/packages.md.
+
+name = "weston"
+version = "16.0.2"
+kind = "optional"
+image = "games"
+release = "1"
+summary = "weston compositor, headless backend and kiosk shell, linked statically"
+url = "https://gitlab.freedesktop.org/wayland/weston/-/releases/16.0.2/downloads/weston-16.0.2.tar.xz"
+sha256 = "49dd87d18cb229384264d2f69cb5a51f14f61a111e9227bfedb91b3ca8c39643"
+license = "MIT AND BSD-2-Clause"
+license_file = "COPYING"
+build_depends = ["wayland", "xkbcommon"]
+notices = ["COPYING-libdrm = target:weston/COPYING.libdrm", "COPYING-evdev-codes = target:weston/COPYING.evdev-codes"]
+build = "tools/build-weston.py"
+files = []

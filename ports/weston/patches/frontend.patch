@@ -1,0 +1,256 @@
+--- a/include/libweston/libweston.h
++++ b/include/libweston/libweston.h
+@@ -2570,6 +2570,7 @@
+ 	WESTON_BACKEND_VNC,
+ 	WESTON_BACKEND_WAYLAND,
+ 	WESTON_BACKEND_X11,
++	WESTON_BACKEND_STAFETO,
+ };
+ 
+ enum weston_renderer_type {
+--- a/include/libweston/windowed-output-api.h
++++ b/include/libweston/windowed-output-api.h
+@@ -42,11 +42,13 @@
+ #define WESTON_WINDOWED_OUTPUT_API_NAME_X11 "weston_windowed_output_api_x11_v2"
+ #define WESTON_WINDOWED_OUTPUT_API_NAME_WAYLAND "weston_windowed_output_api_wayland_v2"
+ #define WESTON_WINDOWED_OUTPUT_API_NAME_HEADLESS "weston_windowed_output_api_headless_v2"
++#define WESTON_WINDOWED_OUTPUT_API_NAME_STAFETO "weston_windowed_output_api_stafeto_v2"
+ 
+ enum weston_windowed_output_type {
+ 	WESTON_WINDOWED_OUTPUT_X11 = 0,
+ 	WESTON_WINDOWED_OUTPUT_WAYLAND,
+ 	WESTON_WINDOWED_OUTPUT_HEADLESS,
++	WESTON_WINDOWED_OUTPUT_STAFETO,
+ };
+ 
+ struct weston_windowed_output_api {
+@@ -98,6 +100,7 @@
+ 		WESTON_WINDOWED_OUTPUT_API_NAME_X11,
+ 		WESTON_WINDOWED_OUTPUT_API_NAME_WAYLAND,
+ 		WESTON_WINDOWED_OUTPUT_API_NAME_HEADLESS,
++		WESTON_WINDOWED_OUTPUT_API_NAME_STAFETO,
+ 	};
+ 
+ 	if (type >= ARRAY_LENGTH(api_names))
+--- a/frontend/config-helpers.c
++++ b/frontend/config-helpers.c
+@@ -46,6 +46,7 @@
+ 	{ "vnc", "vnc-backend.so", WESTON_BACKEND_VNC },
+ 	{ "wayland", "wayland-backend.so", WESTON_BACKEND_WAYLAND },
+ 	{ "x11", "x11-backend.so", WESTON_BACKEND_X11 },
++	{ "stafeto", "stafeto-backend.so", WESTON_BACKEND_STAFETO },
+ };
+ 
+ bool
+--- a/frontend/main.c
++++ b/frontend/main.c
+@@ -31,6 +31,7 @@
+ #include "config.h"
+ 
+ #include <unistd.h>
++#include <alloca.h>
+ #include <signal.h>
+ #include <errno.h>
+ #include <dlfcn.h>
+@@ -41,11 +42,15 @@
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+ #include <sys/socket.h>
++#if defined(BUILD_DRM_COMPOSITOR)
+ #include <libinput.h>
+ #include <libevdev/libevdev.h>
++#endif
+ #include <linux/input.h>
+ #include <sys/time.h>
++#if defined(BUILD_DRM_COMPOSITOR)
+ #include <libdisplay-info/info.h>
++#endif
+ #include <linux/limits.h>
+ 
+ #include "weston.h"
+@@ -67,6 +72,7 @@
+ #include <libweston/backend-rdp.h>
+ #include <libweston/backend-vnc.h>
+ #include <libweston/backend-x11.h>
++#include <libweston/backend-stafeto.h>
+ #include <libweston/backend-wayland.h>
+ #include <libweston/windowed-output-api.h>
+ #include <libweston/weston-log.h>
+@@ -708,6 +714,9 @@
+ #if defined(BUILD_X11_COMPOSITOR)
+ 			"\t\t\t\tx11\n"
+ #endif
++#if defined(BUILD_STAFETO_COMPOSITOR)
++			"\t\t\t\tstafeto\n"
++#endif
+ 		"  --backends\t\tLoad the comma-separated list of backends\n"
+ 		"  --renderer=NAME\tRenderer to use, one of\n"
+ 			"\t\t\t\tauto\tAutomatic selection of one of the below renderers\n"
+@@ -1821,6 +1830,7 @@
+ 	WESTON_EDID_DR = 0x04,
+ };
+ 
++#if defined(BUILD_DRM_COMPOSITOR)
+ static struct weston_color_profile *
+ wet_create_auto_profile(struct weston_output *output, uint32_t flags)
+ {
+@@ -1918,6 +1928,17 @@
+ 	free(name_part);
+ 	return cprof;
+ }
++#else
++/* The automatic profile reads the display's EDID through libdisplay-info,
++ * which the DRM backend alone provides. */
++static struct weston_color_profile *
++wet_create_auto_profile(struct weston_output *output, uint32_t flags)
++{
++	weston_log("Error: output %s: the automatic color profile needs the "
++		   "EDID data of the DRM backend.\n", output->name);
++	return NULL;
++}
++#endif
+ 
+ #define COLOR_PROF_NAME "color-profile"
+ 
+@@ -2810,6 +2831,7 @@
+ 	}
+ }
+ 
++#if defined(BUILD_DRM_COMPOSITOR)
+ static void
+ configure_input_device_accel(struct weston_config_section *s,
+ 		struct libinput_device *device)
+@@ -3014,6 +3036,8 @@
+ 	configure_input_device_scroll(s, device);
+ }
+ 
++#endif
++
+ static int
+ drm_backend_output_configure(struct weston_output *output,
+ 			     struct weston_config_section *section)
+@@ -4162,7 +4186,9 @@
+ 
+ 	config.base.struct_version = WESTON_DRM_BACKEND_CONFIG_VERSION;
+ 	config.base.struct_size = sizeof(struct weston_drm_backend_config);
++#if defined(BUILD_DRM_COMPOSITOR)
+ 	config.configure_device = configure_input_device;
++#endif
+ 
+ 	warn_possible_tty();
+ 
+@@ -4307,6 +4333,94 @@
+ }
+ 
+ static int
++stafeto_backend_output_configure(struct weston_output *output)
++{
++	struct wet_output_config defaults = {
++		.width = 640,
++		.height = 400,
++		.scale = 1,
++		.transform = WL_OUTPUT_TRANSFORM_NORMAL
++	};
++
++	return wet_configure_windowed_output_from_config(output, &defaults,
++							 WESTON_WINDOWED_OUTPUT_STAFETO);
++}
++
++static int
++load_stafeto_backend(struct weston_compositor *c,
++		     int *argc, char **argv, struct weston_config *wc,
++		     enum weston_renderer_type renderer)
++{
++	const struct weston_windowed_output_api *api;
++	struct weston_stafeto_backend_config config = {{ 0, }};
++	struct weston_config_section *section;
++	struct wet_backend *wb;
++	char *keymap_path = NULL;
++	char *transform = NULL;
++	bool no_outputs = false;
++
++	struct wet_output_config *parsed_options = wet_init_parsed_options(c);
++	if (!parsed_options)
++		return -1;
++
++	if (renderer != WESTON_RENDERER_AUTO && renderer != WESTON_RENDERER_PIXMAN) {
++		weston_log("The stafeto backend draws with the pixman renderer only\n");
++		return -1;
++	}
++
++	section = weston_config_get_section(wc, "stafeto", NULL, NULL);
++	weston_config_section_get_int(section, "buffers", &config.buffers, 3);
++	weston_config_section_get_string(section, "keymap", &keymap_path,
++					 "/usr/share/weston/keymap-us.xkb");
++	config.keymap_path = keymap_path;
++
++	const struct weston_option options[] = {
++		{ WESTON_OPTION_INTEGER, "width", 0, &parsed_options->width },
++		{ WESTON_OPTION_INTEGER, "height", 0, &parsed_options->height },
++		{ WESTON_OPTION_INTEGER, "scale", 0, &parsed_options->scale },
++		{ WESTON_OPTION_STRING, "transform", 0, &transform },
++		{ WESTON_OPTION_BOOLEAN, "no-outputs", 0, &no_outputs },
++		{ WESTON_OPTION_INTEGER, "refresh-rate", 0, &config.refresh },
++	};
++	config.refresh = 60000;
++
++	parse_options(options, ARRAY_LENGTH(options), argc, argv);
++
++	if (transform) {
++		if (weston_parse_transform(transform, &parsed_options->transform) < 0) {
++			weston_log("Invalid transform \"%s\"\n", transform);
++			return -1;
++		}
++		free(transform);
++	}
++
++	config.base.struct_version = WESTON_STAFETO_BACKEND_CONFIG_VERSION;
++	config.base.struct_size = sizeof(struct weston_stafeto_backend_config);
++
++	wb = wet_compositor_load_backend(c, WESTON_BACKEND_STAFETO,
++					 &config.base, simple_heads_changed,
++					 stafeto_backend_output_configure);
++	free(keymap_path);
++
++	if (!wb)
++		return -1;
++
++	if (!no_outputs) {
++		api = weston_windowed_output_get_api(c, WESTON_WINDOWED_OUTPUT_STAFETO);
++
++		if (!api) {
++			weston_log("Cannot use weston_windowed_output_api.\n");
++			return -1;
++		}
++
++		if (api->create_head(wb->backend, "stafeto") < 0)
++			return -1;
++	}
++
++	return 0;
++}
++
++static int
+ pipewire_backend_output_configure(struct weston_output *output)
+ {
+ 	struct wet_output_config defaults = {
+@@ -4968,6 +5082,9 @@
+ 	case WESTON_BACKEND_X11:
+ 		return load_x11_backend(compositor, argc, argv, config,
+ 					renderer);
++	case WESTON_BACKEND_STAFETO:
++		return load_stafeto_backend(compositor, argc, argv, config,
++					    renderer);
+ 	default:
+ 		unreachable("unknown backend type in load_backend()");
+ 	}
+--- a/libweston/compositor.c
++++ b/libweston/compositor.c
+@@ -11154,6 +11154,7 @@
+ 	[WESTON_BACKEND_VNC] =		"vnc-backend.so",
+ 	[WESTON_BACKEND_WAYLAND] =	"wayland-backend.so",
+ 	[WESTON_BACKEND_X11] =		"x11-backend.so",
++	[WESTON_BACKEND_STAFETO] =	"stafeto-backend.so",
+ };
+ 
+ /** Load a backend into a weston_compositor
