@@ -31,6 +31,11 @@ const PREFIX: &str = "layer-names: ";
 const ENDS: &str = "init: layer-names ended: ";
 const PASSED: &str = "scale checks passed";
 const IMAGE: &str = "boot-layer-steps.img";
+
+/// The writing of the image: the programs of every break are built and copied to the same place.
+static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The runs of this process, for the names of the files of a run.
+static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
 pub(crate) const DISK_BYTES: u64 = 512 << 20;
@@ -228,22 +233,34 @@ fn boot_with(
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
     let kernel = build(Variant::Normal)?;
-    let image = write_boot_image_files(
-        IMAGE,
-        &programs(features),
-        BOOT_PROFILE,
-        &[
-            ("STAFETO_LAYER_NAMES_MODE", "scale"),
-            ("STAFETO_LAYER_NAMES_COPY", if copy { "1" } else { "0" }),
-            ("STAFETO_LAYER_NAMES_SEAL", if seal { "1" } else { "0" }),
-        ],
-        lower_files(),
-    )?;
-    let disk = layer_names::Disk(
-        std::env::temp_dir().join(format!("stafeto-layer-steps-{}.img", std::process::id())),
-    );
+    // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
+    // same image name: the image is written and copied under a lock, and each run boots and keeps
+    // files of its own (the number of the run and the process).
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tag = format!("{}-{run}", std::process::id());
+    let own = std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}-boot.img"));
+    {
+        let _writing = IMAGE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let image = write_boot_image_files(
+            IMAGE,
+            &programs(features),
+            BOOT_PROFILE,
+            &[
+                ("STAFETO_LAYER_NAMES_MODE", "scale"),
+                ("STAFETO_LAYER_NAMES_COPY", if copy { "1" } else { "0" }),
+                ("STAFETO_LAYER_NAMES_SEAL", if seal { "1" } else { "0" }),
+            ],
+            lower_files(),
+        )?;
+        std::fs::copy(&image, &own).map_err(|e| format!("{}: {e}", image.display()))?;
+    }
+    let image = layer_names::Disk(own);
+    let disk =
+        layer_names::Disk(std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}.img")));
     crate::data_image::make_layer_steps_volume(&disk.0, DISK_BYTES)?;
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image.0));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
     cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);
     let started = std::time::Instant::now();
