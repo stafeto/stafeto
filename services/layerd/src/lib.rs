@@ -29,6 +29,7 @@ pub mod names;
 pub mod reaper;
 pub mod scan;
 pub mod starting;
+pub mod verity;
 pub mod volume;
 
 #[cfg(test)]
