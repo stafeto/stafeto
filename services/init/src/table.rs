@@ -1735,6 +1735,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-desk") as usize
     + cfg!(feature = "table-desk-many") as usize
     + cfg!(feature = "table-desk-sixteen") as usize
+    + cfg!(feature = "table-desk-manual") as usize
     + cfg!(feature = "table-wfc") as usize
     + cfg!(feature = "table-wfc-steps") as usize
     + cfg!(feature = "table-wfd") as usize
@@ -1859,6 +1860,7 @@ const _: () = assert!(
     feature = "table-desk",
     feature = "table-desk-many",
     feature = "table-desk-sixteen",
+    feature = "table-desk-manual",
     feature = "table-wfc",
     feature = "table-wfc-steps",
     feature = "table-wfd",
@@ -2097,6 +2099,8 @@ pub const TABLE: &[Record] = desk::TABLE;
 pub const TABLE: &[Record] = desk::MANY_TABLE;
 #[cfg(feature = "table-desk-sixteen")]
 pub const TABLE: &[Record] = desk::SIXTEEN_TABLE;
+#[cfg(feature = "table-desk-manual")]
+pub const TABLE: &[Record] = desk::MANUAL_TABLE;
 #[cfg(feature = "table-wfc")]
 pub const TABLE: &[Record] = wfc::TABLE;
 #[cfg(feature = "table-wfc-steps")]
@@ -2149,6 +2153,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     desk::TABLE,
     desk::MANY_TABLE,
     desk::SIXTEEN_TABLE,
+    desk::MANUAL_TABLE,
     input::TABLE,
     entropy::TABLE,
     entropy::VZ_TABLE,
@@ -4445,9 +4450,14 @@ mod tests {
             let has = table.iter().any(|r| r.name == "desk");
             assert_eq!(
                 has,
-                [desk::TABLE, desk::MANY_TABLE, desk::SIXTEEN_TABLE]
-                    .iter()
-                    .any(|t| std::ptr::eq(table, *t)),
+                [
+                    desk::TABLE,
+                    desk::MANY_TABLE,
+                    desk::SIXTEEN_TABLE,
+                    desk::MANUAL_TABLE,
+                ]
+                .iter()
+                .any(|t| std::ptr::eq(table, *t)),
                 "{:?}",
                 table.first().map(|r| r.name)
             );

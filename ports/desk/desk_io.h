@@ -46,14 +46,26 @@ typedef struct desk_surface {
     struct stafeto_rect rects[DESK_IO_RECTS];
     unsigned rect_count;
     unsigned posts;
+    int grows;                /* a frame opened with buffers for the whole screen */
+    int cap_wait;             /* a frame made before its window's buffers were attached */
+    uint32_t cap_until;       /* the time (ms) the frame stops waiting for them */
+    uint32_t resized_ms;      /* when the frame last changed size (0: never) */
+    unsigned last_buffer;     /* the buffer the last post named (held by the service until the next is taken) */
 } desk_surface;
 
 /* The clock of LVGL, in milliseconds. */
 void desk_io_init(void);
 
-/* Opens a window of w by h points at (x, y), two XRGB8888 buffers, and an LVGL
- * display over it. 0, or -1 with errno of the window's open. */
-int desk_surface_open(desk_surface *s, int kind, int x, int y, int w, int h);
+/* Opens a window of w by h points at (x, y), two XRGB8888 buffers (of the whole screen's size
+ * when `flags` is STAFETO_WINDOW_RESIZABLE), and an LVGL display over it. 0, or -1 with errno of
+ * the window's open. */
+int desk_surface_open(desk_surface *s, int kind, int x, int y, int w, int h, uint32_t flags);
+
+/* Changes the size of the window to w by h points (inside what its buffers hold) and puts a
+ * new LVGL display of that size over the buffers; the caller builds the view again on it and
+ * draws it whole. 0, or -1 with errno of stafeto_window_resize (EINVAL when the buffers do
+ * not hold it); the window and its display are as they were after a failure. */
+int desk_surface_resize(desk_surface *s, int w, int h);
 
 /* Draws what changed (the display's invalid areas) and posts it. */
 void desk_surface_refresh(desk_surface *s);

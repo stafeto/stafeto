@@ -295,6 +295,8 @@ table-desk = []
 # The desk with six, and with eight, clients of 400 by 300 (xtask desk-probe many, sixteen).
 table-desk-many = []
 table-desk-sixteen = []
+# The desk to try by hand (xtask desk): no clients of the probe, no trace, the real clock.
+table-desk-manual = []
 # The scene demo on OpenWF Composition over the compositor (xtask wfc-probe).
 table-wfc = []
 # The same under -icount: the demo leaves out the pauses of the screenshots and the services count their steps.
