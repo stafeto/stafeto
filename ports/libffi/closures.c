@@ -21,18 +21,6 @@ ffi_data_to_code_pointer (void *data)
   return data;
 }
 
-/* The AArch64 closure code (ffi_prep_closure_loc) clears the instruction cache
- * of the trampoline it writes. No closure can exist here, since
- * ffi_closure_alloc answers NULL, so the call is never reached; a weak empty
- * definition lets a program link with no compiler runtime library, and one
- * that has the real function keeps it. */
-__attribute__((weak)) void
-__clear_cache (void *begin, void *end)
-{
-  (void) begin;
-  (void) end;
-}
-
 void *
 ffi_closure_alloc (size_t size, void **code)
 {

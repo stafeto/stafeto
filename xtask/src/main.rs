@@ -5747,9 +5747,11 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 }
 
 /// The scripts of the packages `wanted` accepts, as above.
+/// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
+/// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
-    for package in packages::load()?.iter().filter(|p| wanted(p)) {
-        package_script(package)?;
+    for package in packages::buildable(packages::load()?, wanted) {
+        package_script(&package)?;
     }
     Ok(())
 }

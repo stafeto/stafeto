@@ -180,9 +180,12 @@ def pair_test(cc: list, scanner: Path, provided: set, linkable: set, objdir: Pat
         obj = objdir / f"wl-pair-{side}.o"
         cport.run(log, *cc, *flags, f"-I{gen}", "-c", tests / f"{side}.c", "-o", obj)
         joined = WORK / f"wl-pair-{side}.o"
-        cport.run(log, lld, "-r", "-o", joined, obj, code, lib / library, LIBFFI / "libffi.a", *shim)
+        cport.run(log, lld, "-r", "-o", joined, obj, code, lib / library, LIBFFI / "libffi.a")
         undefined = sorted(set(cport.nm(nm_tool, "-u", joined)))
-        stray = [n for n in cport.missing_names(undefined, linkable)]
+        # The shim is only for the link check: the object keeps eventfd, signalfd and
+        # timerfd_* undefined, so the C library's own functions win once they exist.
+        shim_names = {n for a in shim for n in cport.nm(nm_tool, "-g", "--defined-only", a)}
+        stray = cport.missing_names(undefined, linkable | shim_names)
         if stray:
             raise SystemExit(f"wl-pair {side}: names no library defines: {' '.join(stray)}")
         stray = cport.link_check(log, lld, [joined], shim)

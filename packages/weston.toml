@@ -18,8 +18,9 @@
 # sys/dev/evdev/input-event-codes.h of FreeBSD (BSD-2-Clause, commit
 # 89aa8a94053fdd22ed716fdf424a2d10e70b3188, fetched with its SHA-256
 # checked). The package installs no file of its own yet: the programs and the
-# image come with the later steps of the plan (SERVICE_LIBRARIES of
-# xtask/src/packages.rs names it until then).
+# image come with the later steps of the plan (BUILD_ONLY of
+# xtask/src/packages.rs keeps it, with its libraries, out of every image and
+# out of the image builds until then).
 # Format: docs/packages.md.
 
 name = "weston"

@@ -110,8 +110,8 @@ them for the licence notes of the image.
   --posix` fetch the pinned archives (copies are kept in `target/<name>-src/`; a second archive for
   wayland-protocols, one for xkeyboard-config and one for libdrm come with the scripts that use
   them, each with its SHA-256) and build static libraries against the sysroot of relibc without
-  meson (`cargo xtask weston`). `xtask/src/packages.rs` names weston in `SERVICE_LIBRARIES` until a
-  package with its programs exists. The notices of wayland carry the COPYING of wayland-protocols,
+  meson (`cargo xtask weston`). `xtask/src/packages.rs` keeps the four out of every image (`BUILD_ONLY`) until
+  a package with its programs exists. The notices of wayland carry the COPYING of wayland-protocols,
   those of xkbcommon the COPYING of xkeyboard-config (whose compiled keymap the package uses), and
   those of weston the licence texts of the libdrm files and of the header of the key codes.
   `python3 tools/test_build_{libffi,wayland,xkbcommon,weston}.py` compare the file lists with the

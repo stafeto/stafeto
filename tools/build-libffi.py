@@ -44,6 +44,11 @@ OUTPUT = WORK / "libffi.a"
 # the aarch64 target) that this build compiles.
 SOURCES = ["src/prep_cif.c", "src/types.c", "src/aarch64/ffi.c"]
 ASSEMBLY = ["src/aarch64/sysv.S"]
+# The AArch64 closure code clears the instruction cache of a trampoline with
+# __builtin___clear_cache, which becomes a call of __clear_cache in the compiler's
+# runtime library. No closure can exist here (ffi_closure_alloc answers NULL), so
+# the call is compiled out and the object refers to no such function.
+EXTRA_FLAGS = {"src/aarch64/ffi.c": ["-D__builtin___clear_cache(a,b)=((void)(a),(void)(b))"]}
 # What `configure` defines for aarch64-linux-gnu in fficonfig.h.
 CONFIG = """\
 #define EH_FRAME_FLAGS "a"
@@ -133,7 +138,7 @@ def main() -> None:
     objects = []
     for name in SOURCES + ASSEMBLY:
         obj = WORK / "obj" / (Path(name).stem + ".o")
-        cport.run(log, *cc, "-c", source / name, "-o", obj)
+        cport.run(log, *cc, *EXTRA_FLAGS.get(name, []), "-c", source / name, "-o", obj)
         objects.append(obj)
     obj = WORK / "obj" / "closures.o"
     cport.run(log, *cc, "-c", PORT / "closures.c", "-o", obj)

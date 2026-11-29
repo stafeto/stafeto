@@ -285,8 +285,8 @@ def main() -> None:
     for header in (drm / "include" / "drm").glob("*.h"):
         shutil.copy(header, include / header.name)
     shutil.copy(drm / "gen_table_fourcc.py", WORK / "gen_table_fourcc.py")
-    # libdrm's COPYING is part of its README (the licence text of the files it
-    # compiles is in their headers); the notice carries the README's licence part.
+    # libdrm has no COPYING file in its release archive; the licence texts are in the
+    # headings of the files, and the notice carries those of the files compiled or read here.
     (WORK / "COPYING.libdrm").write_text(libdrm_licence(drm))
 
     gen = WORK / "gen"

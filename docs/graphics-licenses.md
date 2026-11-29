@@ -19,7 +19,7 @@ images carry. The licence texts travel with each build (`target/mesa/NOTICES`,
 | libwayland (server and client), wayland-scanner (host) | 1.26.0 | MIT | `packages/wayland.toml`, `tools/build-wayland.py` | linked |
 | wayland-protocols (XML files) | 1.50 | MIT | fetched by `tools/build-wayland.py`, SHA-256 checked | at build time; the code generated from them is linked |
 | libffi | 3.8.1 | MIT | `packages/libffi.toml`, `tools/build-libffi.py` | linked into libwayland |
-| libxkbcommon | 1.13.2 | MIT, MIT-open-group, HPND, HPND-sell-variant, ISC and a Digital Equipment Corporation notice, by file | `packages/xkbcommon.toml`, `tools/build-xkbcommon.py` | linked |
+| libxkbcommon | 1.13.2 | MIT, MIT-open-group, HPND, HPND-sell-variant, ISC and a Digital Equipment Corporation notice, by file; the parser it links is bison output, GPL-3.0-or-later WITH Bison-exception-2.2 | `packages/xkbcommon.toml`, `tools/build-xkbcommon.py` | linked |
 | xkeyboard-config | 2.49 | MIT/X11 and HPND, by file (`COPYING`) | fetched by `tools/build-xkbcommon.py`, SHA-256 checked | at build time only; the compiled keymap `keymap-us.xkb` is the output |
 | libdrm (`xf86drm.c`, `xf86drmHash.c`, `xf86drmRandom.c` and the headers `drm_fourcc.h`, `xf86drm.h`) | 2.4.133 | MIT | fetched by `tools/build-weston.py`, SHA-256 checked | linked (the function that names a format modifier) |
 | `input-event-codes.h`, the header of the evdev interface (origin in `packages/weston.toml`) | commit `89aa8a94053fdd22ed716fdf424a2d10e70b3188` | BSD-2-Clause (the header of the file) | fetched by `tools/build-weston.py`, SHA-256 checked | the key codes are compiled into programs |

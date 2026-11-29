@@ -72,9 +72,8 @@ stays undefined that libc.a, libm.a or the local shim does not define.
   connect, because both hold `wayland-util.c`, `connection.c` and `wayland-os.c`. The patch
   `ports/wayland/patches/0001-fds-out-eight.patch` sets the descriptors in one message to 8.
 - The package records `libffi`, `wayland`, `xkbcommon` and `weston` install no file. libffi,
-  wayland and xkbcommon are named in `build_depends`, and `weston` is in `SERVICE_LIBRARIES` of
-  `xtask/src/packages.rs` until a package with its programs exists. The four are in `BUILD_ONLY`,
-  so no image lists them and the limit `IMAGE_MAX` of the package service stays at 32.
+  wayland and xkbcommon are named in `build_depends`, and the four are in `BUILD_ONLY` of
+  `xtask/src/packages.rs`, so no image lists them, no image build runs their scripts and the limit `IMAGE_MAX` of the package service stays at 32.
 
 ## What the C library lacks
 

@@ -23,9 +23,15 @@ compiler of the host), run on the data of xkeyboard-config: the rules file
 (`python3 -m rules.generator rules --ruleset evdev --version v2 --compat`, the
 command of rules/meson.build; the archive of the tag holds no generated rules
 file), the directories keycodes, types, compat and symbols are the archive's.
-The output is target/xkbcommon/keymap-us.xkb, checked against KEYMAP_SHA256
-(a build on another machine gives the same bytes). xkeyboard-config is used at
+The output is target/xkbcommon/keymap-us.xkb, checked against KEYMAP_SHA256. The
+digest was taken on one host (macOS, Python 3.15); a build on another host (the runner
+of ci) is the second check, and the script stops with both digests when they differ.
+The version of bison is in the build stamp, as the parser of the library is its output. xkeyboard-config is used at
 build time only.
+
+The archives are the tag archives of the two projects. xkeyboard-config 2.49 has no
+release tarball on x.org (the newest there is 2.48), and libxkbcommon 1.13.2 has none
+on GitHub or xkbcommon.org, so the archives of the tags are the sources.
 
 The checks after the build: the SHA-256 values of both archives, no path of the
 build directory in an object, the keymap's digest, and every name the library
@@ -149,7 +155,7 @@ def keymap(tool_path: Path, xkc: Path, log: Path) -> Path:
         shutil.copytree(xkc / name, data / name)
     (data / "rules").mkdir()
     env = dict(os.environ, PYTHONPATH=str(xkc), PYTHONDONTWRITEBYTECODE="1")
-    cport.run(log, "python3", "-m", "rules.generator", "rules", "--ruleset", "evdev", "--version", "v2",
+    cport.run(log, sys.executable, "-m", "rules.generator", "rules", "--ruleset", "evdev", "--version", "v2",
               "--compat", "--output", data / "rules" / "evdev", xkc / "rules" / "rules.in", cwd=xkc, env=env)
     out = WORK / "keymap-us.xkb"
     with log.open("a") as logfile:
@@ -173,8 +179,10 @@ def main() -> None:
     libc = cport.check_sysroot()
     script = sha256(Path(__file__).read_bytes()).hexdigest()
     stamp = WORK / "stamp"
+    bison_version = subprocess.run([str(cport.tool("bison", "bison")), "--version"], capture_output=True,
+                                   text=True, check=True).stdout.splitlines()[0]
     text = (f"{VERSION} {SHA256} {XKC_VERSION} {XKC_SHA256} {script} {KEYMAP_SHA256} "
-            f"{sha256(libc.read_bytes()).hexdigest()}\n")
+            f"{sha256(libc.read_bytes()).hexdigest()} {bison_version}\n")
     if stamp.exists() and stamp.read_text() == text and OUTPUT.exists():
         print(f"xkbcommon ready: {OUTPUT}")
         return

@@ -68,15 +68,22 @@ pub enum Group {
 /// constant empties when the series opens and the packages get their programs.
 pub const BUILD_ONLY: &[&str] = &["libffi", "wayland", "xkbcommon", "weston"];
 
+/// The packages whose scripts an image or release build runs: those `wanted` accepts, without
+/// `BUILD_ONLY`.
+pub fn buildable(packages: Vec<Package>, wanted: impl Fn(&Package) -> bool) -> Vec<Package> {
+    packages
+        .into_iter()
+        .filter(|p| !BUILD_ONLY.contains(&p.name.as_str()) && wanted(p))
+        .collect()
+}
+
 /// The packages that install nothing and are linked into a service of the
 /// base system, which is no package itself (pixman, linked into the
 /// composition service by `lib/pixman`), or into the programs of the system
 /// that are written in C++ (libcxx: libc++, libc++abi and libunwind, linked by
 /// tests/cxx-probe) or draw with OpenGL ES (mesa: EGL and the softpipe driver,
-/// linked by apps/gles-cube), or into the programs of the Wayland compositor
-/// (weston: its programs and image come with a later step of plan G8v): their
-/// description, their notice and their pinned source are all they have.
-pub const SERVICE_LIBRARIES: &[&str] = &["pixman", "libcxx", "mesa", "weston"];
+/// linked by apps/gles-cube): their description, their notice and their pinned source are all they have.
+pub const SERVICE_LIBRARIES: &[&str] = &["pixman", "libcxx", "mesa"];
 
 /// The packages that only build a program the image holds as a file of the system (a set-user-ID
 /// file, which a package file may not be): they have a program and no file of their own.
@@ -481,6 +488,7 @@ fn validate_set(packages: &[Package], root: Option<&Path>) -> Result<(), String>
         // service of the system does (SERVICE_LIBRARIES).
         if !installs(p)
             && !SERVICE_LIBRARIES.contains(&p.name.as_str())
+            && !BUILD_ONLY.contains(&p.name.as_str())
             && !packages.iter().any(|q| q.build_depends.contains(&p.name))
         {
             return Err(format!(
@@ -1277,6 +1285,10 @@ files = [
         for name in BUILD_ONLY {
             assert!(all.iter().any(|p| p.name == *name), "{name}");
         }
+        // The scripts of the games, which every image build runs, skip them.
+        let games = buildable(load().unwrap(), |p| p.group() == Group::Game);
+        assert!(games.iter().any(|p| p.name == "mesa"));
+        assert!(games.iter().all(|p| !BUILD_ONLY.contains(&p.name.as_str())));
         for image in [
             "boot-full.img",
             "boot-doom.img",
