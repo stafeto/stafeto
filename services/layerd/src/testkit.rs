@@ -40,7 +40,7 @@ pub struct FakeVolume {
     pub not_ready: bool,
     /// The handles opened for writing that are still open (WRITERS counts them by path).
     pub writing: std::collections::BTreeSet<u32>,
-    /// The answers WRITERS gives instead of the count (a test that has a writer the fake does not
+    /// A count WRITERS answers whatever the fake holds (a test that has a writer the fake does not
     /// see).
     pub writers_forced: Option<u32>,
 }
