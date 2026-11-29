@@ -572,9 +572,9 @@ struct Layerd {
 
 /// The refusals of GUARD after which the instance ends, and its exit code.
 const GUARD_TRIES: u8 = 20;
-/// How long after its READY the service waits to queue its first check of all the layers, in
-/// nanoseconds.
-const FIRST_CHECK_NS: u64 = 300 * 1_000_000_000;
+/// How long after its READY the service waits at least to queue its first check of all the layers,
+/// in nanoseconds (it then waits for a quiet moment, `QUIET_NS`).
+const FIRST_CHECK_NS: u64 = 0;
 /// The time without a request that makes a moment quiet, and how late a check may be before it
 /// goes whatever the requests are.
 const QUIET_NS: u64 = 2_000_000_000;
