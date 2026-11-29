@@ -293,21 +293,12 @@ pub fn load_begin(layer: u8, root: &[u8; 32]) -> bool {
     true
 }
 
-/// The loop's side: the next chunk, copied into `out`, or how the load stands.
-pub fn load_poll(out: &mut Chunk) -> layerd::volume::LoadPoll {
+/// The loop's side: how the load stands. A chunk (state FULL) stays the loop's, to read in place
+/// (`load_chunk`), until `load_release`.
+pub fn load_poll() -> layerd::volume::LoadPoll {
     use layerd::volume::LoadPoll;
     match LOAD_STATE.load(Acquire) {
-        LOAD_FULL => {
-            // SAFETY: FULL is the thread's word that the chunk is whole; it does not touch it
-            // before the store below.
-            let c = unsafe { &*LOAD.chunk.get() };
-            out.text[..c.len].copy_from_slice(&c.text[..c.len]);
-            out.inodes[..8 * c.lines].copy_from_slice(&c.inodes[..8 * c.lines]);
-            (out.len, out.lines, out.first, out.last) = (c.len, c.lines, c.first, c.last);
-            LOAD_STATE.store(LOAD_RUNNING, Release);
-            kick();
-            LoadPoll::Chunk
-        }
+        LOAD_FULL => LoadPoll::Chunk,
         LOAD_DONE => {
             LOAD_STATE.store(LOAD_NONE, Release);
             LoadPoll::Done
@@ -317,6 +308,24 @@ pub fn load_poll(out: &mut Chunk) -> layerd::volume::LoadPoll {
             LoadPoll::Mismatch
         }
         _ => LoadPoll::Wait,
+    }
+}
+
+/// The chunk of the state FULL.
+pub fn load_chunk() -> Option<&'static Chunk> {
+    if LOAD_STATE.load(Acquire) != LOAD_FULL {
+        return None;
+    }
+    // SAFETY: FULL is the thread's word that the chunk is whole; it does not touch it before
+    // `load_release`.
+    Some(unsafe { &*LOAD.chunk.get() })
+}
+
+/// The loop's side: the chunk is taken, and the thread goes on.
+pub fn load_release() {
+    if LOAD_STATE.load(Acquire) == LOAD_FULL {
+        LOAD_STATE.store(LOAD_RUNNING, Release);
+        kick();
     }
 }
 
@@ -679,7 +688,9 @@ extern "C" fn run(_: u64) -> ! {
             let _ = sys::notify(&done, 1);
             continue;
         }
-        let hash = running.is_some() || waiting_job().is_some() || load_active();
+        // The break `break-layerd-hash-in-loop` leaves the hash jobs to the loop (`inline_hash`).
+        let hash = !cfg!(feature = "break-layerd-hash-in-loop")
+            && (running.is_some() || waiting_job().is_some() || load_active());
         match turns.next(copier.busy() > 0, hash) {
             Turn::Idle => {
                 // Nothing to do: wait for the loop's kick. A kick that came since the look at the
@@ -897,6 +908,24 @@ pub fn inline() {
             // SAFETY: the place is TAKEN: the loop collects it only after the store below.
             unsafe { *place.ended.get() = Some(ended) };
             place.state.store(ENDED, Release);
+        }
+    }
+    core::mem::forget(moves);
+}
+
+/// The break `break-layerd-hash-in-loop`: the loop's own thread runs the hash job that was ordered to
+/// its end, in the step that ordered it, as the worker thread would have (`cargo xtask layer-steps
+/// breaks`).
+#[cfg(feature = "break-layerd-hash-in-loop")]
+pub fn inline_hash() {
+    let mut moves = Moves::from_statics();
+    let mut running = None;
+    loop {
+        if hash_turn(&mut moves, &mut running) {
+            break;
+        }
+        if running.is_none() && waiting_job().is_none() {
+            break;
         }
     }
     core::mem::forget(moves);

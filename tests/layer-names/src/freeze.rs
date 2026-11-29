@@ -93,7 +93,11 @@ fn copy(bytes: &[u8]) -> ([u8; 600], usize) {
 }
 
 /// The long operation `request` started: its key, or the bytes it was ready with.
-fn take_long(s: &rt::handle::Handle<rt::handle::Channel>, request: &[u8], what: &str) -> Result<([u8; 600], usize), i32> {
+fn take_long(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    request: &[u8],
+    what: &str,
+) -> Result<([u8; 600], usize), i32> {
     let Some(a) = call(s, request, rt::handle::Outgoing::new()) else {
         say(format_args!("{what} FAILED: no answer"));
         return Err(1);
@@ -151,13 +155,23 @@ pub fn check(which: &[u8]) -> i32 {
     let selector = if which == b"all" || which.is_empty() {
         l::Selector::All
     } else {
-        match core::str::from_utf8(which).ok().and_then(|t| t.parse().ok()) {
+        match core::str::from_utf8(which)
+            .ok()
+            .and_then(|t| t.parse().ok())
+        {
             Some(n) => l::Selector::Number(n),
             None => return 1,
         }
     };
     let mut w = Writer::new();
-    if l::write_select(l::Method::Check, &selector, l::ALLOW_STACK | l::ALLOW_ALL, &mut w).is_err() {
+    if l::write_select(
+        l::Method::Check,
+        &selector,
+        l::ALLOW_STACK | l::ALLOW_ALL,
+        &mut w,
+    )
+    .is_err()
+    {
         return 1;
     }
     let (bytes, n) = match take_long(&s, w.as_bytes(), "check") {
@@ -167,7 +181,10 @@ pub fn check(which: &[u8]) -> i32 {
     match l::Checked::read(&bytes[..n]) {
         Ok(c) => match c.first_bad {
             None => {
-                say(format_args!("check ok layers={} files={}", c.layers, c.files));
+                say(format_args!(
+                    "check ok layers={} files={}",
+                    c.layers, c.files
+                ));
                 0
             }
             Some((layer, path)) => {

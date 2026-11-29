@@ -98,8 +98,8 @@ mod layer_names;
 mod layer_posix;
 mod layer_probe;
 mod layer_reads;
-mod layer_seal;
 mod layer_restart;
+mod layer_seal;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
@@ -2670,6 +2670,8 @@ commands:
   layer-reads the reads of the device the build of the layer index takes on the volume of the scale probe, in memory (the host cost of a build; the gate is 5,000)
   layer-steps run the steps of the layer service at the scale of its limits under -icount on one CPU (a volume of 8,192 names in the live layer: a chain of 246 directories with a file at its end, a path of 253 components, a merged listing of 1,024 names): the probe passes and no step of the service is over 0.9 B, while a lower file of 64 MiB is copied up meanwhile (the reads of the copy in the RAM file service are under the gate too); with the argument breaks: the service that walks the whole layer in one step, and the one that copies in its own step, which the gate must fail
   layer-cut copy [N] the power cut during a copy up and between the steps of the rename of a lower file: the layer service built with the feature probe-cut stops at each of six points (the file in work/ made, its first cell written, the file whole and closed, the copy renamed into the layer, the old name of the rename marked, the volume with the new name) and the machine is killed on the line; the same disk is started again and a probe must find the copied file whole with the lower attributes, the renamed file under the old name or the new and never both and never torn, the cut rename done again, and work/ cleared at the start (held where the cut left a file in it); with the argument breaks: the layer service that makes the copy at its final name, which the probe after a cut in the middle of the copy must catch
+  layer-cut seal [N] the power cut during the seal of a frozen layer: the layer service built with the feature probe-cut stops in the middle of the seal (point 7: the second file of the layer is hashed) and between the renames of the MANIFEST and INODES and the COMPOSITION that says the layer is sealed (point 8) and the machine is killed on the line; the same disk is started again and the layer must end sealed with the root the host computed with code of its own for the same files, and work/ must be empty
+  layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
   layer-names-probe run the probe of the names of the layered root (a POSIX program of the root that speaks to the layer service directly: TakeRoot, SESSION, redirects of lower names, the pass of a file of the layer and its bytes, merged listings, marks of deletion, an opaque directory, the numbers of stat, EACCES for another user and EROFS) over a volume made offline, in QEMU; with the argument breaks: the same against the layer service built with each deliberate break, which it must catch; with the argument steps: under -icount on one CPU with the steps of the service told
   data-posix run the C probe of the reading paths of /data in the POSIX layer (open, read, stat, readdir, chdir, fork, spawn and exec, permissions) over the data file service on a volume made offline, in QEMU; with an argument: write, cap, full, restart, throughput, fast (64 MiB through the window against the bounds of the plan), atomic (atomicity, lease, signals, fork, restart of the large calls), steps (the service's steps and the CPU time of its parts under -icount, on one CPU and on two), atomic-break FEATURE (the atomic probe on a service with a deliberate break, which it must catch), absent-break (the read probe on a process service that answers UNREGISTERED where it should say ABSENT: the first path of the root waits for a layer service the image does not have, which the probe must catch)
@@ -3133,6 +3135,9 @@ fn main() {
             layer_tamper::cut(&args[2..], &qemu::VIRT)
         }
         Some("layer-cut") => layer_posix::cut(&args[1..], &qemu::VIRT),
+        Some("layer-tamper") if args.get(1).map(String::as_str) == Some("breaks") => {
+            layer_tamper::breaks(&qemu::VIRT)
+        }
         Some("layer-tamper") => layer_tamper::tamper(&qemu::VIRT),
         Some("posix-window") => posix_window::probe(&qemu::VIRT),
         Some("desk-probe") => desk::command(&args[1..], &qemu::VIRT),
@@ -11584,6 +11589,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix freeze breaks", || {
             layer_posix::freeze_breaks(&qemu::VIRT)
         }),
+        // The check of a sealed layer and the start from its MANIFEST, on a disk the host changes
+        // between three boots; the seal cut in the middle and resumed; and the break of the check.
+        job("layer-tamper", || layer_tamper::tamper(&qemu::VIRT)),
+        job("layer-tamper breaks", || layer_tamper::breaks(&qemu::VIRT)),
+        job("layer-cut seal", || layer_tamper::cut(&[], &qemu::VIRT)),
         job("layer-cut copy", || {
             layer_posix::cut(&["copy".to_owned()], &qemu::VIRT)
         }),
@@ -15344,7 +15354,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
         "--target",
         PROGRAM_TARGET,
         "--",

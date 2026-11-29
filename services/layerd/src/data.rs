@@ -350,8 +350,16 @@ impl Volume for Data {
         Ok(crate::worker::load_begin(layer, root))
     }
 
-    fn load_poll(&mut self, chunk: &mut layerd::feed::Chunk) -> R<layerd::volume::LoadPoll> {
-        Ok(crate::worker::load_poll(chunk))
+    fn load_poll(&mut self) -> R<layerd::volume::LoadPoll> {
+        Ok(crate::worker::load_poll())
+    }
+
+    fn load_chunk(&self) -> Option<&layerd::feed::Chunk> {
+        crate::worker::load_chunk()
+    }
+
+    fn load_release(&mut self) {
+        crate::worker::load_release()
     }
 
     fn load_opaque(&self, line: u64) -> bool {

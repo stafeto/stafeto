@@ -153,10 +153,22 @@ mod tests {
     fn the_digest_is_the_one_of_fsverity() {
         let file = |n: usize| -> Vec<u8> { (0..n).map(|i| (i * 31 + 7) as u8).collect() };
         for (n, want) in [
-            (0, "3d248ca542a24fc62d1c43b916eae5016878e2533c88238480b26128a1f1af95"),
-            (4097, "f1cb62ef1feb05bc757be84f91a8255db0fc05d7e14e03a1c7777dab069f1aac"),
-            (524289, "c70e69710c65608a99d186abb84d34d672f34ccab0c4aa68084710d06e290a61"),
-            (1048576, "dd7a61801bf4acc8eb6df745b444c2dd34d2e1d403a18e1065ad15a6dd108dbd"),
+            (
+                0,
+                "3d248ca542a24fc62d1c43b916eae5016878e2533c88238480b26128a1f1af95",
+            ),
+            (
+                4097,
+                "f1cb62ef1feb05bc757be84f91a8255db0fc05d7e14e03a1c7777dab069f1aac",
+            ),
+            (
+                524289,
+                "c70e69710c65608a99d186abb84d34d672f34ccab0c4aa68084710d06e290a61",
+            ),
+            (
+                1048576,
+                "dd7a61801bf4acc8eb6df745b444c2dd34d2e1d403a18e1065ad15a6dd108dbd",
+            ),
         ] {
             assert_eq!(hex(&verity(&file(n))), want, "{n}");
         }
@@ -174,7 +186,10 @@ mod tests {
         ];
         let s = seal(&entries, 0);
         let text = String::from_utf8(s.manifest.clone()).unwrap();
-        let paths: Vec<&str> = text.lines().map(|l| l.splitn(6, ' ').nth(5).unwrap()).collect();
+        let paths: Vec<&str> = text
+            .lines()
+            .map(|l| l.splitn(6, ' ').nth(5).unwrap())
+            .collect();
         assert_eq!(paths, ["/b", "/b/f", "/b-c"]);
         assert_eq!(s.bytes, 1);
         assert_eq!(s.inodes.len(), 24);

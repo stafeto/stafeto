@@ -24,8 +24,7 @@ use crate::{layer_seal, qemu};
 
 const CHECK_TAMPER: &str = "two layers are frozen and sealed and a check finds them clean";
 const CHECK_NAMES: &str = "a check names the changed file and the root stays";
-const CHECK_RAISED: &str =
-    "the layer of the bad manifest is gone and the one below reads the same";
+const CHECK_RAISED: &str = "the layer of the bad manifest is gone and the one below reads the same";
 const CHECK_CUT: &str = "the layer is sealed when the service has started again";
 const PASSED_TAMPER: &str = "layer-posix: tamper checks passed";
 const PASSED_NAMES: &str = "layer-posix: tamper check checks passed";
@@ -160,11 +159,9 @@ pub fn tamper(machine: &qemu::Machine) -> Result<(), String> {
         &disk,
     )?;
     read_checks(&third.lines, &[CHECK_RAISED], PASSED_RAISED)?;
-    if !third
-        .lines
-        .iter()
-        .any(|l| l.contains("layerd: layer 01 does not match its manifest, the root is raised to 03"))
-    {
+    if !third.lines.iter().any(|l| {
+        l.contains("layerd: layer 01 does not match its manifest, the root is raised to 03")
+    }) {
         return Err("layer-tamper: the start did not say it raised the root".to_owned());
     }
     let flags: u32 = field(&third.lines, "layer-names: status ok", "flags=")
@@ -176,15 +173,68 @@ pub fn tamper(machine: &qemu::Machine) -> Result<(), String> {
         ));
     }
     let text = composition(&disk.0)?;
-    for (n, state) in [(0u8, "frozen"), (1, "deferred"), (2, "deferred"), (3, "live")] {
+    for (n, state) in [
+        (0u8, "frozen"),
+        (1, "deferred"),
+        (2, "deferred"),
+        (3, "live"),
+    ] {
         let line = layer_line(&text, n)?;
         if !line.starts_with(&format!("layer {n:02} {state} ")) {
-            return Err(format!("layer-tamper: COMPOSITION after the raise: {line:?}"));
+            return Err(format!(
+                "layer-tamper: COMPOSITION after the raise: {line:?}"
+            ));
         }
     }
     println!(
         "layer-tamper on {}: two layers sealed in {first_seconds} s, the check names /tp/b of layer 01 and keeps its root in {second_seconds} s, the start raises the root over a changed MANIFEST in {third_seconds} s: ok",
         machine.name
+    );
+    Ok(())
+}
+
+/// `cargo xtask layer-tamper breaks`: the service whose check compares the names and sizes and skips
+/// the sums (`break-layerd-check-no-read`) must fail the probe after a byte of a file is changed:
+/// the second boot's check finds nothing.
+pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let feature = "break-layerd-check-no-read";
+    let layerd: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let disk = small_disk("tamperbreak", DISK_BYTES)?;
+    let (first, _) = boot_on(
+        machine,
+        Build {
+            probe: &["phase-tamper"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    // The first boot passes: its check finds the layers clean, with the break as without it.
+    read_checks(&first.lines, &[CHECK_TAMPER], PASSED_TAMPER)?;
+    crate::data_image::flip_volume_byte(&disk.0, b"/.layers/01/tp/b", 3)?;
+    let (second, seconds) = boot_on(
+        machine,
+        Build {
+            probe: &["phase-tampercheck"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    let lines = mine(&second.lines);
+    if lines.iter().any(|l| *l == &PASSED_NAMES[PREFIX.len()..]) {
+        return Err(format!(
+            "layer-tamper breaks: {feature} did not fail the probe"
+        ));
+    }
+    let wanted = format!("{CHECK_NAMES} FAILED");
+    if !lines.iter().any(|l| l.starts_with(&wanted)) {
+        return Err(format!(
+            "layer-tamper breaks: {feature} did not fail {CHECK_NAMES:?}; the lines: {lines:?}"
+        ));
+    }
+    println!(
+        "layer-tamper breaks: {feature} is caught by {CHECK_NAMES:?} after a byte of a file is changed (in {seconds} s)"
     );
     Ok(())
 }
@@ -279,7 +329,10 @@ fn cut_point(machine: &qemu::Machine, point: u8, what: &str) -> Result<(), Strin
 /// The two points of the cut of the seal.
 const CUT_POINTS: [(u8, &str); 2] = [
     (7, "half the files of the layer are hashed"),
-    (8, "the MANIFEST and INODES are in place and the layer is still unsealed"),
+    (
+        8,
+        "the MANIFEST and INODES are in place and the layer is still unsealed",
+    ),
 ];
 
 pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {

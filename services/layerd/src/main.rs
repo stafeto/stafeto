@@ -1201,6 +1201,14 @@ impl Layerd {
         if kicked && let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
+        // The deliberate break `break-layerd-hash-in-loop`: the seal is run here, in this step.
+        #[cfg(feature = "break-layerd-hash-in-loop")]
+        if kicked {
+            worker::inline_hash();
+            while let Some(e) = worker::collect_job() {
+                self.core.job_ended(&e);
+            }
+        }
         while let Some(e) = self.core.hash.pop_event() {
             use layerd::hashing::Event;
             match e {

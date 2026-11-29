@@ -65,7 +65,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 21] = [
+pub const CHECKS: [&str; 22] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -86,19 +86,21 @@ pub const CHECKS: [&str; 21] = [
     "status counts the names after the changes",
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
+    "a check of all the layers finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
 ];
 
 /// The checks of the stack of layers, which need the copy (they run with it).
-const FROZEN_CHECKS: [&str; 3] = [
+const FROZEN_CHECKS: [&str; 4] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
+    "a check of all the layers finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 5] = [
+pub const BREAKS: [(&str, bool); 6] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -107,6 +109,9 @@ pub const BREAKS: [(&str, bool); 5] = [
     // The copy of 64 MiB in the step of the loop: the step gate, or the watch of init when the
     // service is silent for the time of the copy.
     ("break-layerd-copy-in-loop", false),
+    // The seal of the frozen layer (64 MiB and about 8,000 files) hashed in the step of the loop: the
+    // step gate, or the watch of init when the service is silent for the time of the seal.
+    ("break-layerd-hash-in-loop", false),
 ];
 
 /// The check that makes the copy.

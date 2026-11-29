@@ -102,6 +102,10 @@ break-layerd-check-no-read = []
 # `break-layerd-frozen-link-exdev`: the `rename` of a symbolic link of a frozen layer is EXDEV and its
 # `lchown` NOT_SUPPORTED, as in part A (`cargo test -p layerd`, `cargo xtask layer-posix freeze breaks`).
 break-layerd-frozen-link-exdev = []
+# `break-layerd-hash-in-loop`: the loop runs the seal of a layer in its own step, as
+# `break-layerd-copy-in-loop` runs a copy, so the longest step grows with the layer (`cargo xtask
+# layer-steps breaks`).
+break-layerd-hash-in-loop = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 

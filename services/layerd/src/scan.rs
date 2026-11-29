@@ -13,7 +13,6 @@
 //! directory come from the listing of its parent (the root's from its stat); those of the files the listing does not
 //! need.
 
-use crate::feed::Chunk;
 use crate::index::{Error, Fields, Index, Kind, OPAQUE, SLOTS, UNSCANNED};
 use crate::manifest;
 use crate::volume::{BATCH_BYTES, LoadPoll, Volume};
@@ -128,7 +127,6 @@ pub struct Scan {
     marker_checked: bool,
     /// The load of a sealed layer from its MANIFEST (`load_step`).
     load: Load,
-    chunk: Chunk,
 }
 
 /// Where the load of a layer from its MANIFEST stands: the chunk being taken, and the directories
@@ -187,7 +185,6 @@ impl Scan {
             sweep: None,
             marker_checked: false,
             load: LOAD_NEW,
-            chunk: Chunk::new(),
         }
     }
 
@@ -510,7 +507,7 @@ impl Scan {
             return self.lift_pass(index);
         }
         if !self.load.have {
-            match volume.load_poll(&mut self.chunk).map_err(Failure::Volume)? {
+            match volume.load_poll().map_err(Failure::Volume)? {
                 LoadPoll::Wait => {
                     self.load.waiting = true;
                     return Ok(Progress::More);
@@ -524,7 +521,9 @@ impl Scan {
                     self.load.have = true;
                     self.load.pos = 0;
                     self.load.done = 0;
-                    if self.chunk.first == 0 && volume.load_root_opaque() {
+                    if volume.load_chunk().is_some_and(|c| c.first == 0)
+                        && volume.load_root_opaque()
+                    {
                         index.set_flags(0, OPAQUE, 0);
                         if let Some(key) = index.dir_key(0) {
                             self.sweep = Some((key, 0));
@@ -535,35 +534,51 @@ impl Scan {
             }
         }
         let mut taken = 0;
-        while taken < ENTRIES_PER_STEP && self.load.done < self.chunk.lines {
-            let rest = &self.chunk.text[self.load.pos..self.chunk.len];
-            let end = rest
-                .iter()
-                .position(|&c| c == b'\n')
-                .ok_or(Failure::Mismatch)?;
-            let line_no = self.chunk.first + self.load.done as u64;
-            let ino_at = 8 * self.load.done;
-            let ino = manifest::inode_of(&self.chunk.inodes[ino_at..ino_at + 8])
-                .ok_or(Failure::Mismatch)?;
-            let text = &self.chunk.text[self.load.pos..self.load.pos + end];
-            let line = manifest::parse(text).map_err(|_| Failure::Mismatch)?;
-            // The line is copied apart: the load keeps the path of the deepest directory.
-            let mut copy = [0u8; manifest::PATH_MAX];
-            copy[..line.path.len()].copy_from_slice(line.path);
-            let plain = manifest::Line {
-                path: &copy[..line.path.len()],
-                ..line
+        let (pos, done) = (self.load.pos, self.load.done);
+        let mut at = (pos, done);
+        let mut ended = false;
+        let mut result = Ok(());
+        {
+            let Some(chunk) = volume.load_chunk() else {
+                return Err(Failure::Mismatch);
             };
-            self.load.pos += end + 1;
-            self.load.done += 1;
-            taken += 1;
-            self.load_line(index, volume, layer, &plain, ino, line_no)?;
-            if self.sweep.is_some() || index.pruning() {
-                break;
+            while taken < ENTRIES_PER_STEP && at.1 < chunk.lines {
+                let rest = &chunk.text[at.0..chunk.len];
+                let Some(end) = rest.iter().position(|&c| c == b'\n') else {
+                    return Err(Failure::Mismatch);
+                };
+                let line_no = chunk.first + at.1 as u64;
+                let ino_at = 8 * at.1;
+                let Some(ino) = manifest::inode_of(&chunk.inodes[ino_at..ino_at + 8]) else {
+                    return Err(Failure::Mismatch);
+                };
+                let Ok(line) = manifest::parse(&chunk.text[at.0..at.0 + end]) else {
+                    return Err(Failure::Mismatch);
+                };
+                // The line is copied apart: the load keeps the path of the deepest directory.
+                let mut copy = [0u8; manifest::PATH_MAX];
+                copy[..line.path.len()].copy_from_slice(line.path);
+                let plain = manifest::Line {
+                    path: &copy[..line.path.len()],
+                    ..line
+                };
+                at = (at.0 + end + 1, at.1 + 1);
+                taken += 1;
+                result = self.load_line(index, &*volume, layer, &plain, ino, line_no);
+                if result.is_err() || self.sweep.is_some() || index.pruning() {
+                    break;
+                }
+            }
+            if at.1 >= chunk.lines {
+                ended = true;
             }
         }
-        if self.load.done >= self.chunk.lines {
+        self.load.pos = at.0;
+        self.load.done = at.1;
+        result?;
+        if ended {
             self.load.have = false;
+            volume.load_release();
         }
         Ok(Progress::More)
     }
@@ -572,7 +587,7 @@ impl Scan {
     fn load_line<V: Volume>(
         &mut self,
         index: &mut Index,
-        volume: &mut V,
+        volume: &V,
         layer: u8,
         line: &manifest::Line<'_>,
         ino: u64,

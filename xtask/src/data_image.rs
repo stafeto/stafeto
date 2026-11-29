@@ -702,16 +702,25 @@ pub fn flip_volume_byte(path: &Path, name: &[u8], at: u32) -> Result<(), String>
     fs.seek(file, at as i32, datafs::Whence::Set)
         .map_err(|e| format!("{shown}: seek {e:?}"))?;
     let mut byte = [0u8; 1];
-    if fs.read(file, &mut byte).map_err(|e| format!("{shown}: read {e:?}"))? != 1 {
+    if fs
+        .read(file, &mut byte)
+        .map_err(|e| format!("{shown}: read {e:?}"))?
+        != 1
+    {
         return Err(format!("{shown}: no byte at {at}"));
     }
     byte[0] ^= 1;
     fs.seek(file, at as i32, datafs::Whence::Set)
         .map_err(|e| format!("{shown}: seek {e:?}"))?;
-    if fs.write(file, &byte).map_err(|e| format!("{shown}: write {e:?}"))? != 1 {
+    if fs
+        .write(file, &byte)
+        .map_err(|e| format!("{shown}: write {e:?}"))?
+        != 1
+    {
         return Err(format!("{shown}: a short write"));
     }
-    fs.close(file).map_err(|e| format!("{shown}: close {e:?}"))?;
+    fs.close(file)
+        .map_err(|e| format!("{shown}: close {e:?}"))?;
     fs.unmount()
         .map_err(|e| format!("{}: unmount: {e:?}", path.display()))?;
     fs.into_device()

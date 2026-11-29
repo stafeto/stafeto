@@ -53,6 +53,7 @@ pub struct FakeVolume {
     /// The layers a load was begun for.
     pub loaded: Vec<u8>,
     chunks: std::collections::VecDeque<crate::feed::Chunk>,
+    current: Option<std::boxed::Box<crate::feed::Chunk>>,
     load_end: Option<crate::feed::Out>,
     opaque: Option<std::boxed::Box<crate::feed::Opaque>>,
 }
@@ -548,18 +549,27 @@ impl Volume for FakeVolume {
         Ok(true)
     }
 
-    fn load_poll(&mut self, out: &mut crate::feed::Chunk) -> R<crate::volume::LoadPoll> {
+    fn load_poll(&mut self) -> R<crate::volume::LoadPoll> {
         use crate::volume::LoadPoll;
+        if self.current.is_some() {
+            return Ok(LoadPoll::Chunk);
+        }
         if let Some(c) = self.chunks.pop_front() {
-            out.text[..c.len].copy_from_slice(&c.text[..c.len]);
-            out.inodes[..8 * c.lines].copy_from_slice(&c.inodes[..8 * c.lines]);
-            (out.len, out.lines, out.first, out.last) = (c.len, c.lines, c.first, c.last);
+            self.current = Some(std::boxed::Box::new(c));
             return Ok(LoadPoll::Chunk);
         }
         match self.load_end {
             Some(crate::feed::Out::Loaded) => Ok(LoadPoll::Done),
             _ => Ok(LoadPoll::Mismatch),
         }
+    }
+
+    fn load_chunk(&self) -> Option<&crate::feed::Chunk> {
+        self.current.as_deref()
+    }
+
+    fn load_release(&mut self) {
+        self.current = None;
     }
 
     fn load_opaque(&self, line: u64) -> bool {

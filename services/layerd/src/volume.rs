@@ -69,11 +69,18 @@ pub trait Volume {
         let _ = (layer, root);
         Ok(false)
     }
-    /// The next chunk of the load, copied into `chunk`.
-    fn load_poll(&mut self, chunk: &mut crate::feed::Chunk) -> R<LoadPoll> {
-        let _ = chunk;
+    /// How the load stands: a chunk is there (`load_chunk`, until `load_release`), the worker has
+    /// none yet, the layer does not match, or every chunk was taken.
+    fn load_poll(&mut self) -> R<LoadPoll> {
         Ok(LoadPoll::Done)
     }
+    /// The chunk `load_poll` said was there. No bytes are copied: the loop reads the lines where
+    /// the worker made them, and hands the chunk back with `load_release` when it has taken them.
+    fn load_chunk(&self) -> Option<&crate::feed::Chunk> {
+        None
+    }
+    /// The chunk is taken: the worker goes on to the next.
+    fn load_release(&mut self) {}
     /// Whether the directory of the line `line` of the MANIFEST holds the opaque marker, and
     /// whether the root of the layer does (known from the first chunk on).
     fn load_opaque(&self, line: u64) -> bool {
@@ -116,7 +123,7 @@ pub trait Volume {
 pub enum LoadPoll {
     /// The worker has no chunk yet: it tells the loop when it has.
     Wait,
-    /// A chunk was copied into the one given.
+    /// A chunk is there (`Volume::load_chunk`).
     Chunk,
     /// The layer does not match its manifest.
     Mismatch,

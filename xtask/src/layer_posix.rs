@@ -1364,13 +1364,14 @@ const PASSED_FREEZE_REREAD: &str = "layer-posix: freeze reread checks passed";
 /// The checks of the freeze phase (`cargo xtask layer-posix freeze`), in the order the probe runs
 /// them: the C probe makes names, the helper `/bin/layer-names freeze` freezes the live layer, and the
 /// probe works on the names of the frozen layer.
-pub const FREEZE_CHECKS: [&str; 10] = [
+pub const FREEZE_CHECKS: [&str; 11] = [
     "the live layer is frozen with its names in it",
     "the names read the same after the freeze",
     "a write to a frozen file copies it up",
     "an unlink of a frozen name hides it",
     "a rename of a frozen name gives the new name and hides the old",
     "a directory made over a removed frozen one is empty",
+    "a link of a frozen layer is renamed and lchowned",
     "a freeze with a writer is busy and without one goes through",
     "sixty files of the layer are open at once in three processes",
     "the directory of the layers and its files are hidden",
@@ -1382,7 +1383,7 @@ pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same af
 
 /// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
 /// `datafsd`), whether the check is of the second boot, and the check that must fail.
-pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 5] = [
+pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
     // The unlink of a frozen name leaves no mark: the name is back after a restart.
     (
         "break-layerd-frozen-no-mark",
@@ -1418,6 +1419,13 @@ pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 5] = [
         false,
         "sixty files of the layer are open at once in three processes",
     ),
+    // A link of a frozen layer is EXDEV for a rename and not supported for an lchown, as in part A.
+    (
+        "break-layerd-frozen-link-exdev",
+        "layerd",
+        false,
+        "a link of a frozen layer is renamed and lchowned",
+    ),
 ];
 
 const FREEZE_PROBE: &[&str] = &["phase-freeze"];
@@ -1450,6 +1458,21 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     read_checks(&second.lines, &FREEZE_REREAD_CHECKS, PASSED_FREEZE_REREAD)?;
     read_work_empty(&second.lines)?;
+    // The second boot builds both sealed layers from their manifests (the line of the build says so).
+    if !second
+        .lines
+        .iter()
+        .any(|l| l.contains("layerd: 2 sealed layers built from their manifests"))
+    {
+        return Err(format!(
+            "layer-posix freeze: the second boot did not build the two sealed layers from their manifests: {:?}",
+            second
+                .lines
+                .iter()
+                .filter(|l| l.contains("layerd:"))
+                .collect::<Vec<_>>()
+        ));
+    }
     // The file COMPOSITION on the disk is version 2 with the two frozen layers, both sealed (a
     // FREEZE waits for the seal), and the live one; the files of each sealed layer are there.
     let text = crate::data_image::read_volume_file(&disk.0, b"/.layers/COMPOSITION")?;
