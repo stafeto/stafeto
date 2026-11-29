@@ -4353,7 +4353,7 @@ fn a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_file
 #[test]
 fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
     let mut world = World::new();
-    let mut core = stack_core(&mut world);
+    let core = stack_core(&mut world);
     let mut w = Writer::new();
     core.list(0, &mut w).unwrap();
     let mut out = [None; proto_layer::LIST_MAX as usize];

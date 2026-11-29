@@ -350,10 +350,7 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
         b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
         b"list" => {
-            let (frozen, live) = (
-                number(arg(argc, argv, 2)?)?,
-                number(arg(argc, argv, 3)?)?,
-            );
+            let (frozen, live) = (number(arg(argc, argv, 2)?)?, number(arg(argc, argv, 3)?)?);
             Some(freeze::list(frozen, live))
         }
         _ => None,

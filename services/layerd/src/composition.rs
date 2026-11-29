@@ -435,7 +435,7 @@ fn note_of(v: &[u8]) -> Option<Note> {
     if v == b"-" {
         return Some(Note::NONE);
     }
-    if v.is_empty() || v.len() % 2 != 0 || v.len() > 2 * NOTE_MAX {
+    if v.is_empty() || !v.len().is_multiple_of(2) || v.len() > 2 * NOTE_MAX {
         return None;
     }
     let mut out = [0u8; NOTE_MAX];
@@ -618,7 +618,7 @@ mod tests {
                 "STAFLAYR 2\nnext 01\nino 1\nlower ABC\n".into(),
                 Error::Field(4),
             ),
-            (std::format!("{}", head()), Error::Live),
+            (head().to_string(), Error::Live),
             (std::format!("{}{live}extra 1\n", head()), Error::Line(6)),
             (
                 std::format!("{}{live}layer 00 frozen unsealed - - - ok 0 0 -\n", head()),
