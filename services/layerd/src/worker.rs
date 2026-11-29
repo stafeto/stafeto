@@ -101,19 +101,8 @@ static FREEZE: FreezePlace = FreezePlace {
     ended: UnsafeCell::new(None),
 };
 
-/// The loop's side: the order of a FREEZE for the thread; false when the place is not free.
-pub fn publish_freeze(order: &freeze::Order) -> bool {
-    if FREEZE.state.load(Acquire) != FREE {
-        return false;
-    }
-    // SAFETY: the place is FREE: the thread does not look at it before the store below.
-    unsafe { *FREEZE.order.get() = Some(*order) };
-    FREEZE.state.store(ORDERED, Release);
-    true
-}
-
-/// The loop's side: `publish_freeze` of the order made in the place, with one copy of the
-/// composition.
+/// The loop's side: the order of a write of COMPOSITION for the thread, made in the place with one
+/// copy of the composition; false when the place is not free.
 pub fn publish_commit(
     composition: &layerd::composition::Composition,
     kind: layerd::commit::Kind,

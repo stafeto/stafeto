@@ -323,7 +323,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-steps", 195),
     ("layer-names-probe", 12),
     ("layer-names-probe breaks", 20),
-    ("layer-steps", 270),
+    ("layer-steps", 435),
     // An estimate, not a measurement: 4 times the growth of the plain run over main (stafeto#683).
     ("layer-steps breaks", 1100),
     ("layer-restart", 20),
@@ -339,7 +339,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix freeze", 50),
     ("layer-posix freeze breaks", 90),
     ("layer-tamper", 30),
-    ("layer-tamper breaks", 20),
+    ("layer-tamper breaks", 25),
     ("layer-cut seal", 45),
     ("layer-cut copy", 170),
     ("layer-cut breaks", 65),
