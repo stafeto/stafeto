@@ -75,7 +75,7 @@ pub fn part_of(request: &[u8]) -> Option<(Method, u32, u32)> {
 /// The sessions of the table: the loop of the service holds as many.
 pub const SESSIONS: usize = 64;
 /// The descriptions open at once (a bit of a session's mask each).
-pub const DESCRIPTIONS: usize = 64;
+pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
 pub const MAX_PATH: usize = p::MAX_PATH;
 /// The descriptions one session holds at most.
@@ -86,8 +86,11 @@ pub const CLONE_MAX: usize = p::CLONE_MAX;
 pub const PASSES_MAX: usize = p::PASSES_MAX;
 /// The live clones of one process tree.
 pub const ROOT_CLONES: usize = p::ROOT_CLONES;
-/// The distinct descriptions the sessions of one process tree hold together.
-pub const ROOT_DESCRIPTIONS: usize = p::ROOT_DESCRIPTIONS;
+/// The distinct descriptions the sessions of one process tree hold together (the service keeps
+/// more than the minimum of the protocol, `proto_data::ROOT_DESCRIPTIONS`).
+pub const ROOT_DESCRIPTIONS: usize = 96;
+const _: () =
+    assert!(ROOT_DESCRIPTIONS >= p::ROOT_DESCRIPTIONS && ROOT_DESCRIPTIONS <= DESCRIPTIONS);
 /// The entries of one directory at most (the service keeps the minimum of the protocol).
 pub const DIR_ENTRIES_MAX: usize = p::DIR_ENTRIES_MAX;
 /// The metadata pairs at which a creation stops, and the directories at which MKDIR stops (see
@@ -216,7 +219,7 @@ struct Session {
     used: bool,
     label: u64,
     /// The descriptions held, a bit each.
-    held: u64,
+    held: u128,
     /// Who the client is (rules 1 and 2).
     binding: Binding,
     /// For a session made by CLONE: the session that made it, and the birth number while the child
@@ -313,6 +316,14 @@ const WALK_ENTRIES: usize = 1 + MAX_PATH.div_ceil(2);
 /// attribute on the volume is longer (a record of exactly `ATTR_LEN` bytes is trusted, no other).
 const WALK_EACH: usize = 56;
 
+/// The largest numbers of sessions, descriptions and open files in use at once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Peaks {
+    pub sessions: usize,
+    pub descriptions: usize,
+    pub files: usize,
+}
+
 /// A directory whose count of entries the server remembers.
 #[derive(Clone, Copy)]
 struct Counted {
@@ -322,6 +333,8 @@ struct Counted {
 }
 
 pub struct Server {
+    /// The most sessions, descriptions and open files of the volume in use at once so far.
+    peaks: Peaks,
     descriptions: [Description; DESCRIPTIONS],
     pending: [Option<Pending>; DIRS],
     walk: PathWalk,
@@ -563,6 +576,11 @@ impl Server {
     /// of another epoch, which a client kept over a restart, answers STALE.
     pub const fn with_epoch(epoch: u32) -> Self {
         Self {
+            peaks: Peaks {
+                sessions: 0,
+                descriptions: 0,
+                files: 0,
+            },
             descriptions: [Description::EMPTY; DESCRIPTIONS],
             pending: [None; DIRS],
             walk: PathWalk {
@@ -636,6 +654,23 @@ impl Server {
 
     pub fn open_count(&self) -> usize {
         self.descriptions.iter().filter(|d| d.used).count()
+    }
+
+    /// The peaks so far, and whether any of them grew since the last call (the service prints a
+    /// line when one does).
+    pub fn take_peaks(&mut self) -> Option<Peaks> {
+        let now = Peaks {
+            sessions: self.session_count(),
+            descriptions: self.open_count(),
+            files: self.node_count(),
+        };
+        let was = self.peaks;
+        self.peaks = Peaks {
+            sessions: was.sessions.max(now.sessions),
+            descriptions: was.descriptions.max(now.descriptions),
+            files: was.files.max(now.files),
+        };
+        (self.peaks != was).then_some(self.peaks)
     }
 
     /// The sessions the server knows.
@@ -742,7 +777,7 @@ impl Server {
     }
 
     /// The distinct descriptions the sessions of the tree `root` hold.
-    fn root_held(&self, root: Root) -> u64 {
+    fn root_held(&self, root: Root) -> u128 {
         self.sessions
             .iter()
             .filter(|s| s.used && s.root == root)
@@ -1335,6 +1370,15 @@ impl Server {
                 visible(&path[..n], native)?;
                 self.do_mkdir(fs, &caller, mode, Some(ino), &path[..n])
             }
+            Method::Writers => {
+                // Only a native client asks: the layered file service, before it freezes a layer.
+                // The deliberate break `break-datafs-writers-any` answers every session.
+                if !p::is_service(owner) && !cfg!(feature = "break-datafs-writers-any") {
+                    return Err(p::code(p::PERMISSION));
+                }
+                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                w.u32(self.writers_under(&path[..n]))
+            }
             Method::Unlink | Method::Rmdir => {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 visible(&path[..n], native)?;
@@ -1601,16 +1645,29 @@ impl Server {
         }
     }
 
+    /// The descriptions open for writing whose file is at `prefix` or under it. The files that
+    /// are unlinked and still open (under `ORPHANS`) are not counted.
+    fn writers_under(&self, prefix: &[u8]) -> u32 {
+        self.descriptions
+            .iter()
+            .filter(|d| d.used && d.kind == Kind::File && d.write)
+            .filter(|d| {
+                let node = &self.nodes[usize::from(d.object)];
+                !node.orphan && !hidden(node.path.get()) && within(node.path.get(), prefix)
+            })
+            .count() as u32
+    }
+
     /// The bits of the descriptions the handles name, all held by `si`.
-    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<u64> {
-        let mut mask = 0u64;
+    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<u128> {
+        let mut mask = 0u128;
         for &h in handles {
             mask |= 1 << self.find(si, h)?;
         }
         Ok(mask)
     }
 
-    fn add_refs(&mut self, mask: u64) {
+    fn add_refs(&mut self, mask: u128) {
         for di in 0..DESCRIPTIONS {
             if mask & (1 << di) != 0 {
                 self.descriptions[di].refs += 1;

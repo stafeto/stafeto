@@ -82,6 +82,7 @@
 //! | RELEASE (41) | `lease` u32 | none |
 //! | OPEN_NUMBERED (42) | `flags` u32, `mode` u32, `ino` u64, the path | `handle` u32, `kind` u32 |
 //! | MKDIR_NUMBERED (43) | `mode` u32, `ino` u64, the path | none |
+//! | WRITERS (45) | the path | `count` u32 |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -441,6 +442,11 @@
 //! MKDIR_NUMBERED is MKDIR with the number of the directory chosen by the caller, under the same
 //! rules as OPEN_NUMBERED for the caller (any other session is PERMISSION) and for the number. The
 //! reply is that of MKDIR.
+//!
+//! WRITERS answers how many descriptions open for writing hold a file at the path or under it (a
+//! file whose path is `path` or starts with `path` and a slash). The files of the hidden directory
+//! of the unlinked open files never count. Only a native client may ask (any other session is
+//! PERMISSION): the layered file service asks before it freezes a layer.
 //!
 //! # Where the standard was checked
 //!
@@ -810,10 +816,11 @@ pub enum Method {
     OpenNumbered = 42,
     MkdirNumbered = 43,
     ReaddirAttr = 44,
+    Writers = 45,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 44;
+pub const METHOD_COUNT: usize = 45;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -861,6 +868,7 @@ impl Method {
         Method::OpenNumbered,
         Method::MkdirNumbered,
         Method::ReaddirAttr,
+        Method::Writers,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1793,7 +1801,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(45), None);
+        assert_eq!(Method::from_number(46), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -1804,10 +1812,11 @@ mod tests {
             (Method::OpenNumbered, 42),
             (Method::MkdirNumbered, 43),
             (Method::ReaddirAttr, 44),
+            (Method::Writers, 45),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 44);
+        assert_eq!(METHOD_COUNT, 45);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2665,6 +2674,7 @@ mod tests {
             Method::OpenNumbered,
             Method::MkdirNumbered,
             Method::ReaddirAttr,
+            Method::Writers,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));

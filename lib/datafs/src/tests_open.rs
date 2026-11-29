@@ -651,14 +651,16 @@ mod served {
         assert!(t.try_open(3, b"/f0", p::READ).is_ok());
         // Directories have a table too.
         let mut dirs = Vec::new();
-        for _ in 0..crate::DIRS {
-            if let Ok(d) = t.try_open(4, b"/", p::READ | p::DIRECTORY) {
+        for i in 0..crate::DIRS {
+            // Two clients, as one holds at most HELD_MAX descriptions.
+            let owner = 4 + (i / p::HELD_MAX) as u64;
+            if let Ok(d) = t.try_open(owner, b"/", p::READ | p::DIRECTORY) {
                 dirs.push(word(&d, 0));
             }
         }
         assert_eq!(dirs.len(), crate::DIRS);
         assert_eq!(
-            t.try_open(4, b"/", p::READ | p::DIRECTORY),
+            t.try_open(6, b"/", p::READ | p::DIRECTORY),
             Err(p::code(p::TABLE_FULL))
         );
     }

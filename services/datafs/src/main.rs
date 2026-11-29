@@ -792,8 +792,11 @@ impl Service<0> for Datafs {
                 // The time of the machine at READY, to be read against the one of the layer
                 // service (`layerd: index of ...`): the build of its index starts after this.
                 rt::println!(
-                    "datafs: READY at {} ms of uptime",
-                    rt::time::ticks_to_ns(rt::time::now()) / 1_000_000
+                    "datafs: READY at {} ms of uptime, room for {} sessions, {} descriptions, {} open files",
+                    rt::time::ticks_to_ns(rt::time::now()) / 1_000_000,
+                    datafs::server::SESSIONS,
+                    datafs::server::DESCRIPTIONS,
+                    datafs::FILES
                 );
                 if let Err(why) = rt::service::ready(&self.parent) {
                     rt::println!("datafs: READY refused: {why:?}");

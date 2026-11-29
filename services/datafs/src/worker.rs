@@ -910,6 +910,17 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     let bytes = reply.as_bytes();
                     job.reply[..bytes.len()].copy_from_slice(bytes);
                     job.reply_len = bytes.len();
+                    if let Some(peaks) = server.take_peaks() {
+                        rt::println!(
+                            "datafs: peak {} of {} sessions, {} of {} descriptions, {} of {} open files",
+                            peaks.sessions,
+                            datafs::server::SESSIONS,
+                            peaks.descriptions,
+                            datafs::server::DESCRIPTIONS,
+                            peaks.files,
+                            datafs::FILES
+                        );
+                    }
                     #[cfg(feature = "crash")]
                     report(request);
                 }
