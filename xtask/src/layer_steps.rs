@@ -34,9 +34,11 @@ const IMAGE: &str = "boot-layer-steps.img";
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
 pub(crate) const DISK_BYTES: u64 = 512 << 20;
-/// The longest a boot may take under `-icount`: the volume, the build of the index in about 150
-/// steps, the listing and the checks.
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+/// The longest a boot may take on the host, in wall time (the guest runs under `-icount`, so this
+/// bounds the host's emulation only): the run takes about 365 s on the Mac and 2.46 times that on
+/// the GitHub runners (about 900 s, run 46300305876 on 29 November, with the seal of the frozen live
+/// layer and the CHECK of part B), and the limit is that and half again.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(1350);
 /// The tag of the step lines of the layer service, and of the RAM file service.
 const STEP_TAG: &str = "18";
 const RAM_TAG: &str = "2";
