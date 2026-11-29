@@ -45,6 +45,8 @@ pub struct FakeVolume {
     pub writers_forced: Option<u32>,
     /// The paths READ_ONLY was told.
     pub read_only: Vec<Vec<u8>>,
+    /// A listing gives the names back to front.
+    pub reverse_listing: bool,
 }
 
 impl FakeVolume {
@@ -181,7 +183,8 @@ impl FakeVolume {
         } else {
             [dir, b"/"].concat()
         };
-        self.nodes
+        let mut all: Vec<(Vec<u8>, Node)> = self
+            .nodes
             .iter()
             .filter(|(p, _)| {
                 p.len() > prefix.len()
@@ -189,7 +192,11 @@ impl FakeVolume {
                     && !p[prefix.len()..].contains(&b'/')
             })
             .map(|(p, n)| (p[prefix.len()..].to_vec(), n.clone()))
-            .collect()
+            .collect();
+        if self.reverse_listing {
+            all.reverse();
+        }
+        all
     }
 
     fn mkdir_at(&mut self, path: &[u8], mode: u32, number: Option<u64>) -> R<()> {
@@ -888,6 +895,7 @@ pub struct FakeBulk<'a> {
     pub volume: &'a mut FakeVolume,
     pub lower: &'a mut FakeLower,
     pub cell: Vec<u8>,
+    pub cell1: Vec<u8>,
     fds: BTreeMap<u32, Vec<u8>>,
     next: u32,
     /// The calls made, by name, and the reads of the lower file as (offset, count).
@@ -907,6 +915,7 @@ impl<'a> FakeBulk<'a> {
             volume,
             lower,
             cell: vec![0; CELL],
+            cell1: vec![0; CELL],
             fds: BTreeMap::new(),
             next: 1,
             calls: Vec::new(),
@@ -960,6 +969,10 @@ impl Bulk for FakeBulk<'_> {
         &self.cell
     }
 
+    fn second_cell(&self) -> &[u8] {
+        &self.cell1
+    }
+
     fn close_lower(&mut self, fd: u32) {
         let _ = self.call("close_lower");
         self.fds.remove(&fd);
@@ -972,13 +985,18 @@ impl Bulk for FakeBulk<'_> {
 
     fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
         self.call("read_frozen")?;
-        assert!(len <= CELL && at == 0);
+        assert!(len <= CELL && (at == 0 || at == CELL));
         self.reads.push((offset, len));
         let path = self.volume.handle_path(handle).ok_or(st(d::BAD_HANDLE))?;
         let data = &self.volume.nodes.get(&path).ok_or(st(d::NO_ENTRY))?.data;
         let from = (offset as usize).min(data.len());
         let n = len.min(data.len() - from);
-        self.cell[..n].copy_from_slice(&data[from..from + n]);
+        let cell = if at == 0 {
+            &mut self.cell
+        } else {
+            &mut self.cell1
+        };
+        cell[..n].copy_from_slice(&data[from..from + n]);
         Ok(n)
     }
 
@@ -1072,5 +1090,19 @@ impl Bulk for FakeBulk<'_> {
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
         self.call("rmdir")?;
         self.volume.rmdir(path)
+    }
+
+    fn read_dir_attr(
+        &mut self,
+        handle: u32,
+        out: &mut [u8; crate::volume::BATCH_BYTES],
+    ) -> R<(usize, bool)> {
+        self.call("read_dir_attr")?;
+        self.volume.read_dir_attr_raw(handle, out)
+    }
+
+    fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize> {
+        self.call("read")?;
+        self.volume.read(handle, out)
     }
 }

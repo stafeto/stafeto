@@ -32,6 +32,7 @@ pub mod scan;
 pub mod starting;
 pub mod verity;
 pub mod volume;
+pub mod walk;
 
 #[cfg(test)]
 mod change_tests;

@@ -126,12 +126,6 @@ pub fn order(a: &[u8], b: &[u8]) -> Ordering {
     fn parts(p: &[u8]) -> impl Iterator<Item = &[u8]> {
         p.get(1..).unwrap_or(&[]).split(|&c| c == b'/')
     }
-    // The deliberate break `break-layerd-manifest-order`: the names of a directory in the order
-    // the volume lists them is not sorted at all, here the paths compare as whole byte strings,
-    // so `a-b` sorts before the contents of `a`.
-    if cfg!(feature = "break-layerd-manifest-order") {
-        return a.cmp(b);
-    }
     parts(a).cmp(parts(b))
 }
 

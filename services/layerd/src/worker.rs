@@ -25,7 +25,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
 use layerd::copy::{Copier, Ended, Order, PLACES};
 use layerd::freeze;
-use layerd::volume::{Bulk, CELL, R, Volume};
+use layerd::volume::{BATCH_BYTES, Bulk, CELL, R, Volume};
 use proto_data as p;
 use rt::fs::Files;
 use rt::handle::{Channel, Memory, Process};
@@ -270,6 +270,11 @@ impl Bulk for Moves {
         unsafe { core::slice::from_raw_parts(WINDOW_AT as *const u8, CELL) }
     }
 
+    fn second_cell(&self) -> &[u8] {
+        // SAFETY: as `cell`: the second cell of the window, which no copy uses.
+        unsafe { core::slice::from_raw_parts((WINDOW_AT + CELL) as *const u8, CELL) }
+    }
+
     fn close_lower(&mut self, fd: u32) {
         let _ = self.files.close(fd);
     }
@@ -280,8 +285,9 @@ impl Bulk for Moves {
 
     fn read_frozen(&mut self, handle: u32, offset: u64, at: usize, len: usize) -> R<usize> {
         // The cell is the page `at` of the window: cell 0 is the first `CELL` bytes.
-        debug_assert_eq!(at, 0);
-        self.data.pread_cell(handle, offset, 0, len)
+        debug_assert!(at == 0 || at == CELL);
+        self.data
+            .pread_cell(handle, offset, (at / CELL) as u32, len)
     }
 
     fn close_frozen(&mut self, handle: u32) {
@@ -351,6 +357,14 @@ impl Bulk for Moves {
 
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
         self.data.rmdir(path)
+    }
+
+    fn read_dir_attr(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)> {
+        Volume::read_dir_attr_raw(&mut self.data, handle, out)
+    }
+
+    fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize> {
+        Volume::read(&mut self.data, handle, out)
     }
 }
 
