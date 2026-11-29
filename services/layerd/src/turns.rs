@@ -20,6 +20,8 @@ pub enum Kind {
     Seal,
     /// The check of a sealed layer against its MANIFEST.
     Check,
+    /// The removal of the files of a layer that goes (JOB_REMOVE).
+    Remove,
 }
 
 /// The table is full.
@@ -147,7 +149,7 @@ impl Default for Table {
 }
 
 /// The job to run next among the ones waiting: the first seal in the order they came, else the
-/// first check.
+/// first removal, else the first check.
 pub fn pick(waiting: &[Option<(Kind, u64)>]) -> Option<usize> {
     let first = |kind: Kind| {
         waiting
@@ -157,7 +159,9 @@ pub fn pick(waiting: &[Option<(Kind, u64)>]) -> Option<usize> {
             .min_by_key(|&(_, seq)| seq)
             .map(|(i, _)| i)
     };
-    first(Kind::Seal).or_else(|| first(Kind::Check))
+    first(Kind::Seal)
+        .or_else(|| first(Kind::Remove))
+        .or_else(|| first(Kind::Check))
 }
 
 /// What a turn of the copy thread is: a write of COMPOSITION goes first, then a unit of a copy.

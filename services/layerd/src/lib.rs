@@ -35,6 +35,7 @@ pub mod listing;
 pub mod lookup;
 pub mod manifest;
 pub mod names;
+pub mod ops;
 pub mod reaper;
 pub mod remove;
 pub mod scan;

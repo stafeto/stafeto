@@ -134,7 +134,7 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub state: State,
     /// The builds that started again under another seed, and the place of the clearing between
     /// two of them (`Index::clear_step`).
-    reseeds: u8,
+    pub(crate) reseeds: u8,
     clearing: Option<usize>,
     /// The build left names out for the buckets: the root is served read-only.
     pub partial: bool,
@@ -171,7 +171,7 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The sealed layers the build read from their manifests.
     pub manifest_layers: u32,
     /// The builds that started again because a MANIFEST changed under the build.
-    restarts: u8,
+    pub(crate) restarts: u8,
     /// The chain id of the layer the build read last, worked out from the roots.
     chain_below: Option<[u8; 32]>,
 }
@@ -545,14 +545,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 Err(e) => return Err(failed(e)),
             }
         }
-        for i in 0..self.stack_len {
-            let number = self.stack[i];
-            if self
-                .composition
-                .layer(number)
-                .is_some_and(|l| l.state == LayerState::Frozen)
-            {
-                self.volume.read_only(&layer_root(number)).map_err(failed)?;
+        // Every layer that is not live and not the target of a SQUASH is read only for descriptions:
+        // the frozen, deferred and removing ones (a table of at most 16 paths in the data file
+        // service).
+        for i in 0..self.composition.layers().len() {
+            let l = self.composition.layers()[i];
+            if matches!(
+                l.state,
+                LayerState::Frozen | LayerState::Deferred | LayerState::Removing
+            ) {
+                self.volume
+                    .read_only(&layer_root(l.number))
+                    .map_err(failed)?;
             }
         }
         self.remove_empty_unnamed().map_err(failed)?;
@@ -1699,7 +1703,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The lower directory of a description that went closes; one that was being opened frees its
     /// place among the listings that resolve.
-    fn give_back(&mut self, dir: Option<L::Dir>, opening: bool) {
+    pub(crate) fn give_back(&mut self, dir: Option<L::Dir>, opening: bool) {
         if let Some(dir) = dir {
             self.lower.close_dir(dir);
             if opening {

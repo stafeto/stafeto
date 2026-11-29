@@ -4650,6 +4650,19 @@ mod hashing_tests {
                     }
                 }
             }
+            Kind::Remove => {
+                let mut job = Box::new(crate::remove::Remove::new());
+                job.start(o.layer);
+                loop {
+                    match job.step(&mut bulk) {
+                        Ok(crate::remove::Progress::More) => {}
+                        Ok(crate::remove::Progress::Done) => {
+                            break JobResult::Removed { files: job.files };
+                        }
+                        Err(_) => break JobResult::Failed(proto_layer::IO),
+                    }
+                }
+            }
             Kind::Check => {
                 let mut job = Box::new(check::Check::new());
                 job.start(o.layer, o.root);
@@ -4680,10 +4693,16 @@ mod hashing_tests {
     }
 
     /// The loop and the worker, until nothing is left to do: seals queued, run and committed.
-    fn settle_hash(core: &mut C<'_>) {
+    pub(super) fn settle_hash(core: &mut C<'_>) {
         for _ in 0..100 {
             let mut moved = false;
             if let Some(o) = core.seal_wanted() {
+                core.job_started(o.place);
+                let e = run_job(core, &o);
+                core.job_ended(&e);
+                moved = true;
+            }
+            if let Some(o) = core.remove_wanted() {
                 core.job_started(o.place);
                 let e = run_job(core, &o);
                 core.job_ended(&e);
@@ -4710,7 +4729,7 @@ mod hashing_tests {
         panic!("the work does not end");
     }
 
-    fn events(core: &mut C<'_>) -> Vec<Event> {
+    pub(super) fn events(core: &mut C<'_>) -> Vec<Event> {
         let mut out = Vec::new();
         while let Some(e) = core.hash.pop_event() {
             out.push(e);
@@ -5351,4 +5370,237 @@ fn lchown_of_a_link_of_a_frozen_layer_copies_it_and_the_request_again_changes_th
         7
     );
     assert_eq!(readlink(&mut core, 0, "/fz/sym").unwrap(), b"/etc/motd");
+}
+
+/// ROLLBACK and REMOVE over the volume of the core: the worker's writes and the hasher's jobs run
+/// to their ends between the loop's decisions.
+mod ops_tests {
+    use super::hashing_tests::{events, settle_hash};
+    use super::*;
+    use crate::hashing::Event;
+    use crate::commit;
+    use crate::composition::State as LayerState;
+    use crate::testkit::FakeBulk;
+    use proto_layer as l;
+
+    fn number(n: u32) -> l::Selector {
+        l::Selector::Number(n)
+    }
+
+    /// A ROLLBACK as the loop and the copy thread make it, with the build in steps until READY.
+    fn rollback(core: &mut C<'_>, sel: l::Selector) -> Result<u8, u32> {
+        let kind = core.rollback_start(&sel)?;
+        let order = commit::Order {
+            composition: core.composition,
+            kind,
+        };
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+            commit::run(&mut bulk, &order)
+        };
+        let live = core.rollback_done(&ended)?;
+        assert_eq!(core.state, State::Starting);
+        // Until READY the answers are STARTING.
+        assert!(core.gate().is_err());
+        let mut steps = 0;
+        while !core.build_step() {
+            steps += 1;
+            assert!(steps < 5000);
+        }
+        assert_eq!(core.state, State::Ready);
+        core.rebuilt();
+        Ok(live)
+    }
+
+    /// The layer a name of the root lies in, or None when it is not there.
+    fn layer_of(core: &mut C<'_>, path: &str) -> Option<String> {
+        match open(core, 0, f::READ_ONLY, path) {
+            Ok((_, Some(pass))) => Some(String::from_utf8(pass).unwrap()),
+            // A name the layers do not hold goes to the lower set's service, which says it is not
+            // there.
+            Ok(_) | Err(_) => None,
+        }
+    }
+
+    /// Three layers: 00 with /etc/a, 01 with /etc/b, 02 with /etc/c, and the live layer 03 with
+    /// /etc/d; all sealed.
+    fn three(core: &mut C<'_>) {
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            open(core, 0, creating(f::READ_WRITE, 0o644), &format!("/etc/{name}")).unwrap();
+            assert_eq!(freeze_with(core, b""), Ok((i as u8, i as u8 + 1)));
+        }
+        open(core, 0, creating(f::READ_WRITE, 0o644), "/etc/d").unwrap();
+        settle_hash(core);
+    }
+
+    #[test]
+    fn a_rollback_goes_back_and_forward_and_keeps_the_live_layer_as_a_deferred_one() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        three(&mut core);
+        let at = |c: &mut C<'_>, n: &str| layer_of(c, &format!("/etc/{n}"));
+        assert_eq!(at(&mut core, "d").as_deref(), Some("/.layers/03/etc/d"));
+        // Back to the lowest layer: the names above it are gone, the live layer (it holds /etc/d)
+        // is kept as a deferred layer on 02.
+        assert_eq!(rollback(&mut core, number(0)), Ok(4));
+        assert!(at(&mut core, "a").is_some());
+        for n in ["b", "c", "d"] {
+            assert!(at(&mut core, n).is_none(), "{n} {:?}", at(&mut core, n));
+        }
+        let c = core.composition;
+        assert_eq!(c.live().number, 4);
+        assert_eq!(c.live().parent, Some(0));
+        for n in [1, 2, 3] {
+            assert_eq!(c.layer(n).unwrap().state, LayerState::Deferred, "{n}");
+        }
+        assert_eq!(c.layer(3).unwrap().parent, Some(2));
+        // The kept layer is not sealed yet: its seal goes with the others.
+        assert!(!c.layer(3).unwrap().sealed);
+        settle_hash(&mut core);
+        assert!(core.composition.layer(3).unwrap().sealed);
+        // The new live layer takes writes.
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/e").unwrap();
+        // Forward to 03 (deferred): every name of the old stack is back with its layer; /etc/e was
+        // in the live layer, which is kept as a deferred layer again (it holds a name).
+        assert_eq!(rollback(&mut core, number(3)), Ok(5));
+        for (n, layer) in [("a", "00"), ("b", "01"), ("c", "02"), ("d", "03")] {
+            assert_eq!(
+                at(&mut core, n),
+                Some(format!("/.layers/{layer}/etc/{n}")),
+                "{n}"
+            );
+        }
+        assert!(at(&mut core, "e").is_none());
+        assert_eq!(core.composition.layer(4).unwrap().state, LayerState::Deferred);
+        // The composition on the volume is the one in memory.
+        let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
+        assert_eq!(Composition::parse(&text), Ok(core.composition));
+        // A start again from the volume sees the same names.
+        let v = core.volume;
+        let mut again = World::new();
+        let mut core = again.core(v);
+        ready(&mut core);
+        assert_eq!(at(&mut core, "d").as_deref(), Some("/.layers/03/etc/d"));
+        assert!(at(&mut core, "e").is_none());
+    }
+
+    #[test]
+    fn a_rollback_drops_an_empty_live_layer_and_refuses_the_live_layer_and_a_busy_volume() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/a").unwrap();
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        settle_hash(&mut core);
+        assert_eq!(rollback(&mut core, number(1)), Err(l::NOT_FROZEN));
+        assert_eq!(rollback(&mut core, number(7)), Err(l::NOT_FOUND));
+        // The live layer 01 is empty: the rollback to 00 drops it and its directory.
+        assert_eq!(rollback(&mut core, number(0)), Ok(2));
+        assert!(core.composition.layer(1).is_none());
+        assert!(node(&core, "/.layers/01").is_none());
+        // A copy in work refuses it: BUSY, and the lock stays free.
+        core.copies
+            .reserve(
+                b"/etc/motd",
+                crate::copy::Kind::Whole,
+                crate::volume::LowerStat {
+                    kind: 2,
+                    mode: 0o644,
+                    uid: 0,
+                    gid: 0,
+                    ino: 5,
+                    atime: 0,
+                    mtime: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(core.rollback_start(&number(0)), Err(l::BUSY));
+        assert!(!core.change_locked());
+    }
+
+    #[test]
+    fn a_removal_takes_a_deferred_subtree_and_its_numbers_and_files_are_free_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        three(&mut core);
+        assert_eq!(rollback(&mut core, number(0)), Ok(4));
+        settle_hash(&mut core);
+        // A layer of the main stack, the live layer and a layer that is not there.
+        assert_eq!(core.remove_start(&number(0)).err(), Some(l::BAD_RANGE));
+        assert_eq!(core.remove_start(&number(4)).err(), Some(l::NOT_FROZEN));
+        assert_eq!(core.remove_start(&number(9)).err(), Some(l::NOT_FOUND));
+        // REMOVE of 02 takes 02 and 03 (deferred on it) and leaves 01.
+        let (kind, count) = core.remove_start(&number(2)).unwrap();
+        assert_eq!(count, 2);
+        let order = commit::Order {
+            composition: core.composition,
+            kind,
+        };
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+            commit::run(&mut bulk, &order)
+        };
+        core.remove_done(&ended).unwrap();
+        assert_eq!(core.composition.layer(2).unwrap().state, LayerState::Removing);
+        // Until the jobs end the layers count against 16.
+        assert_eq!(core.composition.held(), 5);
+        assert!(node(&core, "/.layers/02/etc/c").is_some());
+        settle_hash(&mut core);
+        assert!(core.composition.layer(2).is_none() && core.composition.layer(3).is_none());
+        assert!(core.composition.layer(1).is_some());
+        for p in [
+            "/.layers/02",
+            "/.layers/03",
+            "/.layers/02.MANIFEST",
+            "/.layers/03.MANIFEST",
+            "/.layers/02.INODES",
+            "/.layers/03.INODES",
+        ] {
+            assert!(node(&core, p).is_none(), "{p}");
+        }
+        assert!(node(&core, "/.layers/01/etc/b").is_some());
+        assert!(node(&core, "/.layers/work").is_some());
+        let seen = events(&mut core);
+        assert!(seen.ends_with(&[Event::Removed(2), Event::Removed(3)]), "{seen:?}");
+        // The data file service was told READ_WRITE for them (the fake table forgot the paths).
+        assert!(core.volume.read_only.iter().all(|p| p != b"/.layers/02" && p != b"/.layers/03"));
+        // A BUSY seal: a layer whose seal runs is not taken.
+        let c = core.composition;
+        assert_eq!(c.layers().len(), 3);
+        // The composition on the volume says the same.
+        let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
+        assert_eq!(Composition::parse(&text), Ok(core.composition));
+    }
+
+    #[test]
+    fn a_start_goes_on_with_a_layer_that_was_removing() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        three(&mut core);
+        assert_eq!(rollback(&mut core, number(0)), Ok(4));
+        settle_hash(&mut core);
+        let (kind, _) = core.remove_start(&number(1)).unwrap();
+        let order = commit::Order {
+            composition: core.composition,
+            kind,
+        };
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+            commit::run(&mut bulk, &order)
+        };
+        core.remove_done(&ended).unwrap();
+        // The service stops here: the layers 01, 02, 03 are `removing` and nothing is deleted.
+        let v = core.volume;
+        let mut again = World::new();
+        let mut core = again.core(v);
+        ready(&mut core);
+        assert_eq!(core.composition.held(), 5);
+        settle_hash(&mut core);
+        assert_eq!(core.composition.held(), 2);
+        assert!(node(&core, "/.layers/01").is_none());
+        assert!(node(&core, "/.layers/00/etc/a").is_some());
+    }
 }

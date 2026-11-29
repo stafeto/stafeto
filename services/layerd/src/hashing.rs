@@ -49,6 +49,10 @@ pub enum JobResult {
     Clean {
         files: u64,
     },
+    /// The files of a removed layer are gone (the count of the names removed).
+    Removed {
+        files: u64,
+    },
     /// A difference: the path is in `JobEnded::path`.
     Bad,
     /// The job failed with this code of `proto_layer`.
@@ -81,6 +85,10 @@ pub enum Event {
     CheckFailed(u8, u32),
     /// The manifest of the layer does not match: the root is raised to the new live layer.
     Raised(u8, u8),
+    /// The layer was removed (its files and its line).
+    Removed(u8),
+    /// The removal of a layer failed with this code: it stays `removing` in this instance.
+    RemoveFailed(u8, u32),
 }
 
 /// The run of a CHECK: the layers it goes through one after the other, and how far it is.
@@ -134,6 +142,10 @@ pub struct Hashing {
     /// the write when it failed (told to the change that asks again).
     pub ino_wanted: Option<u64>,
     pub ino_error: Option<u32>,
+    /// The layers whose files are gone and whose line waits to be dropped (`Write::Dropped`).
+    dropped: [Option<u8>; RESULTS],
+    /// The layers whose removal failed in this instance (a bit for each number).
+    pub(crate) remove_failed: u128,
 }
 
 impl Hashing {
@@ -152,6 +164,8 @@ impl Hashing {
             flag_error: None,
             ino_wanted: None,
             ino_error: None,
+            dropped: [None; RESULTS],
+            remove_failed: 0,
         }
     }
 
@@ -229,7 +243,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let c = &self.composition;
         c.layers().iter().find_map(|x| {
             let n = x.number;
-            let wanted = x.state == LayerState::Frozen
+            let wanted = matches!(x.state, LayerState::Frozen | LayerState::Deferred)
                 && !x.sealed
                 && !self.hash.jobs.holds(Kind::Seal, n)
                 && !self.hash.seal_pending(n)
@@ -264,6 +278,34 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         })
     }
 
+    /// A removal to queue: the next layer in the state `removing` that has no job, no failure in
+    /// this instance and no write of its line waiting. The place is taken in the table; the order
+    /// goes to the hasher.
+    pub fn remove_wanted(&mut self) -> Option<JobOrder> {
+        if !self.serving() {
+            return None;
+        }
+        let layer = self.composition.layers().iter().find_map(|x| {
+            (x.state == LayerState::Removing
+                && !self.hash.jobs.holds(Kind::Remove, x.number)
+                && self.hash.remove_failed >> x.number & 1 == 0
+                && !self.hash.dropped.contains(&Some(x.number)))
+            .then_some(x.number)
+        })?;
+        let place = self.hash.jobs.add(Kind::Remove, layer, None).ok()?;
+        let seq = self.hash.jobs.get(place)?.seq;
+        Some(JobOrder {
+            place,
+            kind: Kind::Remove,
+            layer,
+            root: [0; 32],
+            seq,
+            roots: [[0; 32]; l::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
+        })
+    }
+
     /// The worker ended a job.
     pub fn job_ended(&mut self, e: &JobEnded) {
         let mine = self
@@ -289,6 +331,18 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.hash.no_retry |= 1u128 << e.layer;
             }
             (Kind::Check, _) => self.check_ended(e),
+            (Kind::Remove, JobResult::Removed { .. }) => {
+                if let Some(slot) = self.hash.dropped.iter_mut().find(|s| s.is_none()) {
+                    *slot = Some(e.layer);
+                }
+            }
+            (Kind::Remove, JobResult::Failed(code)) => {
+                self.hash.remove_failed |= 1u128 << e.layer;
+                self.hash.event(Event::RemoveFailed(e.layer, code));
+            }
+            (Kind::Remove, _) => {
+                self.hash.remove_failed |= 1u128 << e.layer;
+            }
         }
     }
 
@@ -363,6 +417,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(limit) = self.hash.ino_wanted {
             return Some(Write::Ino { limit });
         }
+        if let Some(layer) = self.hash.dropped.iter().flatten().next() {
+            return Some(Write::Dropped { layer: *layer });
+        }
         for i in 0..self.hash.results.len() {
             let Some((layer, root, bytes)) = self.hash.results[i] else {
                 continue;
@@ -422,6 +479,15 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.hash.ino_wanted = None;
                 self.hash.ino_error = Some(ended.code);
             }
+            if let Write::Dropped { layer } = kind {
+                // The line stays `removing`: a start goes on with it.
+                self.hash.remove_failed |= 1u128 << layer;
+                for r in self.hash.dropped.iter_mut() {
+                    if *r == Some(layer) {
+                        *r = None;
+                    }
+                }
+            }
             if let Write::Raise { .. } = kind {
                 self.hash.raise = None;
                 self.raising = false;
@@ -449,6 +515,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Write::Ino { limit } => {
                 self.hash.ino_wanted = None;
                 self.writes.ino_limit = limit;
+            }
+            Write::Dropped { layer } => {
+                for r in self.hash.dropped.iter_mut() {
+                    if *r == Some(layer) {
+                        *r = None;
+                    }
+                }
+                self.hash.event(Event::Removed(layer));
             }
             Write::Raise { layer } => {
                 self.hash.raise = None;
@@ -697,6 +771,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let job = match m.kind {
                     Kind::Seal => l::JOB_SEAL,
                     Kind::Check => l::JOB_CHECK,
+                    Kind::Remove => l::JOB_REMOVE,
                 };
                 if running == l::JOB_NONE || job == l::JOB_SEAL {
                     running = job;
@@ -709,6 +784,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if running == l::JOB_NONE && queued > 0 {
             running = if self.hash.jobs.holds_kind(Kind::Seal) {
                 l::JOB_SEAL
+            } else if self.hash.jobs.holds_kind(Kind::Remove) {
+                l::JOB_REMOVE
             } else {
                 l::JOB_CHECK
             };

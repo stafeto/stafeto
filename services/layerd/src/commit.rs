@@ -37,8 +37,9 @@ pub enum Kind {
     /// block of numbers).
     Ino { limit: u64 },
     /// A ROLLBACK: the main stack becomes the target and its ancestors; a live layer that holds
-    /// names (`freeze_live`) is kept as a deferred layer, an empty one is dropped.
-    Rollback { target: u8, freeze_live: bool },
+    /// names is kept as a deferred layer, an empty one is dropped (the helper looks at the
+    /// directory of the layer).
+    Rollback { target: u8 },
     /// The first commit of a REMOVE: the layers of the mask are `removing`.
     Remove { mask: u128 },
     /// The second commit of a REMOVE: the line of the layer, whose files are gone, is dropped.
@@ -165,6 +166,33 @@ pub fn pick_number<B: Bulk>(bulk: &mut B, c: &Composition) -> R<Option<u8>> {
     Ok(None)
 }
 
+/// Whether the directory of the live layer holds a name (a file, a directory or a mark).
+fn live_has_names<B: Bulk>(bulk: &mut B, live: u8) -> R<bool> {
+    let h = bulk.open(&layer_root(live), d::READ | d::DIRECTORY, 0)?;
+    let mut batch = [0u8; crate::volume::BATCH_BYTES];
+    let mut found = false;
+    let read = (|| {
+        loop {
+            let (len, more) = bulk.read_dir_attr(h, &mut batch)?;
+            let mut at = 0;
+            while at < len {
+                let (e, next) = d::dir_attr_entry(&batch[..len], at).ok_or(Status::BadSize)?;
+                at = next;
+                if e.name != b"." && e.name != b".." {
+                    found = true;
+                    return Ok(());
+                }
+            }
+            if !more {
+                return Ok(());
+            }
+        }
+    })();
+    let closed = bulk.close(h);
+    read.and(closed)?;
+    Ok(found)
+}
+
 /// Runs the order. A FREEZE, a raise, a ROLLBACK and the first commit of a SQUASH make the
 /// directory of a new layer first and read the time from it (the clock the data file service
 /// stamps files with).
@@ -224,11 +252,23 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
                 c.frozen(time, note)
             }
             Kind::Raise { layer } => c.raised(layer, time),
-            Kind::Rollback {
-                target,
-                freeze_live,
-            } => {
+            Kind::Rollback { target } => {
                 let live = c.live().number;
+                let freeze_live = match live_has_names(bulk, live) {
+                    Ok(has) => has,
+                    Err(e) => {
+                        if let Some(dir) = new_dir {
+                            let _ = bulk.rmdir(&dir);
+                        }
+                        return failed(code_of(e));
+                    }
+                };
+                if freeze_live && c.held() >= crate::composition::MAX_LAYERS {
+                    if let Some(dir) = new_dir {
+                        let _ = bulk.rmdir(&dir);
+                    }
+                    return failed(l::TOO_MANY);
+                }
                 if freeze_live {
                     freezes = Some(live);
                 } else {
@@ -431,10 +471,7 @@ mod tests {
                 let back = go(
                     &mut v,
                     c,
-                    Kind::Rollback {
-                        target: oldest,
-                        freeze_live: false,
-                    },
+                    Kind::Rollback { target: oldest },
                 );
                 assert!(back.committed, "rollback {i}: {}", back.code);
                 c = back.composition;
@@ -499,14 +536,9 @@ mod tests {
         for _ in 0..2 {
             c = go(&mut v, c, Kind::Freeze(Note::NONE)).composition;
         }
-        let e = go(
-            &mut v,
-            c,
-            Kind::Rollback {
-                target: 0,
-                freeze_live: true,
-            },
-        );
+        // The live layer 02 holds a name.
+        v.file("/.layers/02/x", 0o644, 0, b"x");
+        let e = go(&mut v, c, Kind::Rollback { target: 0 });
         assert!(e.committed);
         assert_eq!(e.composition.live().number, 3);
         assert_eq!(
@@ -515,14 +547,7 @@ mod tests {
         );
         assert!(v.read_only.iter().any(|p| p == b"/.layers/02"));
         // With no names the live layer is dropped with its directory.
-        let e = go(
-            &mut v,
-            e.composition,
-            Kind::Rollback {
-                target: 2,
-                freeze_live: false,
-            },
-        );
+        let e = go(&mut v, e.composition, Kind::Rollback { target: 2 });
         assert!(e.committed && e.composition.layer(3).is_none());
         assert!(!v.nodes.contains_key(b"/.layers/03".as_slice()));
     }

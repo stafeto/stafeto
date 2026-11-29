@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Acquire, Ord
 use layerd::check::Check;
 use layerd::feed::{Chunk, Feeder, Opaque, Out};
 use layerd::hashing::{JobEnded, JobOrder, JobResult};
+use layerd::remove::Remove;
 use layerd::seal::Seal;
 use layerd::turns::{self, HashTurn, Kind};
 use layerd::walk::Walk;
@@ -84,6 +85,7 @@ pub fn running() -> (u32, u64) {
     let kind = match RUNNING.load(Acquire) {
         1 => proto_layer::JOB_SEAL,
         2 => proto_layer::JOB_CHECK,
+        3 => proto_layer::JOB_REMOVE,
         _ => proto_layer::JOB_NONE,
     };
     (kind, PROGRESS.load(Acquire))
@@ -302,6 +304,7 @@ struct HashState {
     walk: UnsafeCell<Walk>,
     seal: UnsafeCell<Seal>,
     check: UnsafeCell<Check>,
+    remove: UnsafeCell<Remove>,
 }
 
 // SAFETY: the worker thread is the only one that touches it.
@@ -311,6 +314,7 @@ static HASH: HashState = HashState {
     walk: UnsafeCell::new(Walk::new()),
     seal: UnsafeCell::new(Seal::new()),
     check: UnsafeCell::new(Check::new()),
+    remove: UnsafeCell::new(Remove::new()),
 };
 
 /// The job the thread has taken and runs a unit at a time.
@@ -452,11 +456,12 @@ fn waiting_job() -> Option<usize> {
 /// One unit of the hash job (taking one first when none runs); true when a job ended.
 fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
     // SAFETY: only this thread touches the state of the hash jobs.
-    let (walk, seal, check) = unsafe {
+    let (walk, seal, check, remove) = unsafe {
         (
             &mut *HASH.walk.get(),
             &mut *HASH.seal.get(),
             &mut *HASH.check.get(),
+            &mut *HASH.remove.get(),
         )
     };
     let Some(job) = *running else {
@@ -491,6 +496,10 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
                 check.set_chain(&order.roots[..usize::from(order.roots_n)], order.chain);
                 RUNNING.store(2, Release);
             }
+            Kind::Remove => {
+                remove.start(order.layer);
+                RUNNING.store(3, Release);
+            }
         }
         PROGRESS.store(0, Release);
         *running = Some(Running { place, order });
@@ -521,6 +530,26 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
                     JobResult::Sealed { root, bytes },
                     &[],
                 );
+                true
+            }
+            Err(status) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                let code = layerd::commit::code_of(status);
+                end_job(job.place, &job.order, JobResult::Failed(code), &[]);
+                true
+            }
+        },
+        Kind::Remove => match remove.step(moves) {
+            Ok(layerd::remove::Progress::More) => {
+                PROGRESS.store(remove.files, Release);
+                false
+            }
+            Ok(layerd::remove::Progress::Done) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                let files = remove.files;
+                end_job(job.place, &job.order, JobResult::Removed { files }, &[]);
                 true
             }
             Err(status) => {

@@ -1259,6 +1259,14 @@ impl Layerd {
                 break;
             }
         }
+        while let Some(order) = self.core.remove_wanted() {
+            if hasher::publish_job(&order) {
+                kicked = true;
+            } else {
+                self.core.hash.jobs.free(order.place);
+                break;
+            }
+        }
         if let Some(order) = self.core.check_wanted() {
             if hasher::publish_job(&order) {
                 kicked = true;
@@ -1303,6 +1311,10 @@ impl Layerd {
                 }
                 Event::Raised(n, live) => rt::println!(
                     "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
+                ),
+                Event::Removed(n) => rt::println!("layerd: layer {n:02} removed"),
+                Event::RemoveFailed(n, code) => rt::println!(
+                    "layerd: the removal of layer {n:02} failed with the code {code}"
                 ),
             }
         }
