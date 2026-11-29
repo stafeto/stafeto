@@ -37,6 +37,9 @@ pub struct JobOrder {
     pub roots: [[u8; 32]; l::LAYERS_MAX],
     pub roots_n: u8,
     pub chain: Option<[u8; 32]>,
+    /// For a merge: the layers of the range, bottom first.
+    pub layers: [u8; l::LAYERS_MAX],
+    pub layers_n: u8,
 }
 
 /// What a job ended with.
@@ -52,6 +55,16 @@ pub enum JobResult {
     /// The files of a removed layer are gone (the count of the names removed).
     Removed {
         files: u64,
+    },
+    /// The list of the moves of a SQUASH is whole in `work/qtmp` (the lines it holds).
+    Merged {
+        lines: u64,
+    },
+    /// The files of the layer a SQUASH made are in place.
+    Joined {
+        root: [u8; 32],
+        bytes: u64,
+        lines: u64,
     },
     /// A difference: the path is in `JobEnded::path`.
     Bad,
@@ -233,7 +246,7 @@ impl CheckRun {
 }
 
 impl<V: Volume, L: Lower> Core<'_, V, L> {
-    fn serving(&self) -> bool {
+    pub(crate) fn serving(&self) -> bool {
         self.state == State::Ready
     }
 
@@ -275,6 +288,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots: [[0; 32]; l::LAYERS_MAX],
             roots_n: 0,
             chain: None,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
         })
     }
 
@@ -303,6 +318,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots: [[0; 32]; l::LAYERS_MAX],
             roots_n: 0,
             chain: None,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
         })
     }
 
@@ -343,6 +360,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             (Kind::Remove, _) => {
                 self.hash.remove_failed |= 1u128 << e.layer;
             }
+            (Kind::Merge | Kind::Join, result) => self.squash_job_ended(e.kind, result),
         }
     }
 
@@ -420,6 +438,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(layer) = self.hash.dropped.iter().flatten().next() {
             return Some(Write::Dropped { layer: *layer });
         }
+        if let Some(w) = self.squash_write() {
+            return Some(w);
+        }
         for i in 0..self.hash.results.len() {
             let Some((layer, root, bytes)) = self.hash.results[i] else {
                 continue;
@@ -479,6 +500,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.hash.ino_wanted = None;
                 self.hash.ino_error = Some(ended.code);
             }
+            if matches!(kind, Write::SquashBegin { .. } | Write::SquashEnd { .. }) {
+                self.squash_written(&kind, ended.code);
+            }
             if let Write::Dropped { layer } = kind {
                 // The line stays `removing`: a start goes on with it.
                 self.hash.remove_failed |= 1u128 << layer;
@@ -515,6 +539,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Write::Ino { limit } => {
                 self.hash.ino_wanted = None;
                 self.writes.ino_limit = limit;
+            }
+            Write::SquashBegin { .. } | Write::SquashEnd { .. } => {
+                self.squash_written(&kind, 0);
             }
             Write::Dropped { layer } => {
                 for r in self.hash.dropped.iter_mut() {
@@ -653,6 +680,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots,
             roots_n: n as u8,
             chain,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
         })
     }
 
@@ -772,6 +801,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     Kind::Seal => l::JOB_SEAL,
                     Kind::Check => l::JOB_CHECK,
                     Kind::Remove => l::JOB_REMOVE,
+                    Kind::Merge | Kind::Join => l::JOB_SQUASH,
                 };
                 if running == l::JOB_NONE || job == l::JOB_SEAL {
                     running = job;

@@ -44,8 +44,10 @@ pub enum Kind {
     Remove { mask: u128 },
     /// The second commit of a REMOVE: the line of the layer, whose files are gone, is dropped.
     Dropped { layer: u8 },
-    /// The first commit of a SQUASH: the new layer in the state `squash` stands on `to`.
-    SquashBegin { to: u8 },
+    /// The first commit of a SQUASH of the layers from `from` to `to`: the list of the moves
+    /// `work/qtmp` is named for the new layer, and the new layer in the state `squash` stands on
+    /// `to`; its note holds the number `from`.
+    SquashBegin { to: u8, from: u8 },
     /// The second commit of a SQUASH: the layers of the mask are `removing`, the new layer stands
     /// in their place, sealed with the root and the bytes.
     SquashEnd {
@@ -278,7 +280,21 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
                 }
                 c.rolled_back(target, freeze_live, time)
             }
-            Kind::SquashBegin { to } => c.squash_begun(to, time),
+            Kind::SquashBegin { to, from } => {
+                // The list takes the name of the layer before the commit: a cut between the two
+                // leaves a list no line names, which the start removes with `work/`.
+                if bulk
+                    .rename(crate::squash::QTMP, &crate::squash::q_path(number))
+                    .is_err()
+                {
+                    let _ = bulk.rmdir(&dir);
+                    return failed(l::IO);
+                }
+                c.squash_begun(to, time).map(|mut x| {
+                    x.set_note(number, Note::new(&[from]).unwrap_or(Note::NONE));
+                    x
+                })
+            }
             _ => None,
         }
     } else {

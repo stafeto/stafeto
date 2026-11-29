@@ -1398,6 +1398,16 @@ impl Index {
         (self.dslot[pkey as usize & (SLOTS - 1)] as usize).checked_sub(1)
     }
 
+    /// The layer an entry lies in (a SQUASH moves the name into its new layer).
+    pub fn set_layer(&mut self, id: u32, layer: u8) {
+        if let Some(e) = (id as usize)
+            .checked_sub(1)
+            .and_then(|s| self.slots.get_mut(s))
+        {
+            e.layer = layer;
+        }
+    }
+
     /// Sets and clears flags of a directory (id 0 is the root).
     pub fn set_flags(&mut self, id: u32, set: u8, clear: u8) {
         if id == 0 {

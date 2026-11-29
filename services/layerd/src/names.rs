@@ -135,6 +135,8 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The builds that started again under another seed, and the place of the clearing between
     /// two of them (`Index::clear_step`).
     pub(crate) reseeds: u8,
+    /// The SQUASH under way (`ops`).
+    pub squash: crate::ops::SquashRun,
     clearing: Option<usize>,
     /// The build left names out for the buckets: the root is served read-only.
     pub partial: bool,
@@ -357,6 +359,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             composition: Composition::first(),
             state: State::Starting,
             reseeds: 0,
+            squash: crate::ops::SquashRun::new(),
             clearing: None,
             partial: false,
             guard_sent: false,
@@ -537,6 +540,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.live[..11].copy_from_slice(&layer_root(number));
         self.live_len = 11;
         self.make_stack();
+        self.squash_resume();
         for i in 0..self.stack_len {
             let root = layer_root(self.stack[i]);
             match self.volume.stat(&root) {
@@ -707,7 +711,26 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             Err(e) => return Err(e),
         }
-        self.remove_inside(WORK_DIR)
+        // The list of the moves of a SQUASH that was cut is the one thing in `work/` that is not
+        // left over: it steps out of the directory while the rest is removed.
+        let keep = self
+            .composition
+            .squash_target()
+            .map(|t| crate::squash::q_path(t.number));
+        let aside: &[u8] = b"/.layers/q.keep";
+        let kept = match keep {
+            Some(q) => match self.volume.rename(&q, aside) {
+                Ok(()) => true,
+                Err(Status::Unknown(d::NO_ENTRY)) => false,
+                Err(e) => return Err(e),
+            },
+            None => false,
+        };
+        let cleared = self.remove_inside(WORK_DIR);
+        if kept && let Some(q) = keep {
+            self.volume.rename(aside, &q)?;
+        }
+        cleared
     }
 
     /// Removes everything below `root`, depth first with no recursion: the path of the directory
@@ -1334,11 +1357,13 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }));
         }
         let path = &vp[..len];
-        self.open_rights(c, path, flags)?;
+        self.open_rights(c, path, flags)
+            .map_err(|e| self.moving(e))?;
         let handle = self
             .volume
             .open(path, Self::wire_flags(flags), 0)
-            .map_err(from_volume)?;
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         self.open_pass(handle, w)
     }
 
@@ -1400,7 +1425,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let path = &cont.vp[..cont.len];
         match cont.phase {
             OpenPhase::Stat => {
-                self.open_rights(c, path, cont.flags)?;
+                self.open_rights(c, path, cont.flags)
+                    .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Open;
                 Ok(Done::Continue(cont))
             }
@@ -1409,12 +1435,23 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 cont.handle = self
                     .volume
                     .open(path, Self::wire_flags(cont.flags), 0)
-                    .map_err(from_volume)?;
+                    .map_err(from_volume)
+                    .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Export;
                 Ok(Done::Continue(cont))
             }
             OpenPhase::Export => self.open_pass(cont.handle, w),
         }
+    }
+
+    /// The status of a call about a file of a frozen layer: while a SQUASH moves names, a file that is
+    /// gone from the layer the index named has moved, and the client asks again (the index says
+    /// the new layer by then).
+    pub(crate) fn moving(&self, e: Status) -> Status {
+        if self.squash.active && e == st(proto_fs::NO_ENTRY) {
+            return st(crate::starting::code(crate::starting::Cause::Lock));
+        }
+        e
     }
 
     /// An OPEN given up between its calls (its client went): the description it holds closes.

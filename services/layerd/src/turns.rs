@@ -22,6 +22,10 @@ pub enum Kind {
     Check,
     /// The removal of the files of a layer that goes (JOB_REMOVE).
     Remove,
+    /// The merge of the MANIFESTs of the layers of a SQUASH into the list of its moves.
+    Merge,
+    /// The files `N.MANIFEST` and `N.INODES` of the layer a SQUASH made.
+    Join,
 }
 
 /// The table is full.
@@ -160,6 +164,8 @@ pub fn pick(waiting: &[Option<(Kind, u64)>]) -> Option<usize> {
             .map(|(i, _)| i)
     };
     first(Kind::Seal)
+        .or_else(|| first(Kind::Merge))
+        .or_else(|| first(Kind::Join))
         .or_else(|| first(Kind::Remove))
         .or_else(|| first(Kind::Check))
 }

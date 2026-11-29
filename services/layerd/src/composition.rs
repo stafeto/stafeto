@@ -503,6 +503,16 @@ impl Composition {
         Some(c)
     }
 
+    /// Sets the note of the layer `number`.
+    pub fn set_note(&mut self, number: u8, note: Note) {
+        if let Some(l) = self.layers[..self.count]
+            .iter_mut()
+            .find(|l| l.number == number)
+        {
+            l.note = note;
+        }
+    }
+
     /// The layer in the state `squash`, if there is one.
     pub fn squash_target(&self) -> Option<&Layer> {
         self.layers().iter().find(|l| l.state == State::Squash)
@@ -536,6 +546,7 @@ impl Composition {
             )),
             parent: below,
             bytes,
+            note: Note::NONE,
             ..target
         };
         for (i, l) in self.layers().iter().enumerate() {

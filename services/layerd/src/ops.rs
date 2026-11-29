@@ -10,7 +10,10 @@
 //! hasher (`remove`), and a second write drops each line.
 
 use crate::commit::{Ended, Kind as Write};
-use crate::composition::{Removal, State as LayerState};
+use crate::hashing::{JobOrder, JobResult};
+use crate::squash::{Mover, Special, move_step, special};
+use crate::turns::Kind as JobKind;
+use crate::composition::{Removal, SquashError, State as LayerState};
 use crate::names::{Core, FREEZE_LOCK, State};
 use crate::volume::{Lower, Volume};
 use proto_layer as l;
@@ -39,6 +42,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return Err(l::STARTING);
         }
         if self.hash.committing
+            || self.squash.phase != SqPhase::Idle
             || self.hash.check.is_some()
             || self.hash.jobs.holds_kind(crate::turns::Kind::Check)
             || self.composition.squash_target().is_some()
@@ -134,4 +138,450 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.hash.remove_failed = 0;
         Ok(())
     }
+
+    // ------------------------------------------------------------------ SQUASH
+
+    /// The decision of SQUASH: the layers of the range and the refusal, if any. The merge is
+    /// queued by `squash_wanted`.
+    pub fn squash_start(
+        &mut self,
+        from: &l::Selector,
+        to: &l::Selector,
+        owner: Option<u64>,
+    ) -> Result<(), u32> {
+        self.op_gate()?;
+        if self.squash.phase != SqPhase::Idle {
+            return Err(l::BUSY);
+        }
+        let from = self.layer_named(from).ok_or(l::NOT_FOUND)?;
+        let to = self.layer_named(to).ok_or(l::NOT_FOUND)?;
+        for n in [from, to] {
+            if self.composition.layer(n).map(|x| x.state) == Some(LayerState::Live) {
+                return Err(l::NOT_FROZEN);
+            }
+        }
+        let mask = self
+            .composition
+            .squash_range(from, to)
+            .map_err(|e| match e {
+                SquashError::BadRange => l::BAD_RANGE,
+                SquashError::Unsealed => l::UNSEALED,
+                SquashError::Damaged => l::DAMAGED,
+            })?;
+        if self.composition.layers().len() >= crate::composition::MAX_LINES {
+            return Err(l::TOO_MANY);
+        }
+        // The layers of the range, bottom first: the parents from the last one down.
+        let mut layers = [0u8; l::LAYERS_MAX];
+        let mut count = 0;
+        let mut at = Some(to);
+        while let Some(n) = at {
+            if count == layers.len() {
+                return Err(l::BAD_RANGE);
+            }
+            layers[count] = n;
+            count += 1;
+            at = if n == from {
+                None
+            } else {
+                self.composition.layer(n).and_then(|x| x.parent)
+            };
+        }
+        layers[..count].reverse();
+        let run = &mut self.squash;
+        run.phase = SqPhase::Merge;
+        run.owner = owner;
+        run.from = from;
+        run.to = to;
+        run.mask = mask;
+        run.layers = layers;
+        run.count = count;
+        run.job = None;
+        run.result = None;
+        run.active = false;
+        Ok(())
+    }
+
+    /// The job of the SQUASH the hasher is to run: the merge, then the join; the place is taken in
+    /// the table.
+    pub fn squash_wanted(&mut self) -> Option<JobOrder> {
+        let (kind, layer) = match self.squash.phase {
+            SqPhase::Merge => (JobKind::Merge, self.squash.to),
+            SqPhase::Join => (JobKind::Join, self.squash.n),
+            _ => return None,
+        };
+        if self.squash.job.is_some() || !self.serving() {
+            return None;
+        }
+        let place = self.hash.jobs.add(kind, layer, self.squash.owner).ok()?;
+        self.squash.job = Some(place);
+        let seq = self.hash.jobs.get(place)?.seq;
+        let mut order = JobOrder {
+            place,
+            kind,
+            layer,
+            root: [0; 32],
+            seq,
+            roots: [[0; 32]; l::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
+        };
+        if kind == JobKind::Merge {
+            order.layers = self.squash.layers;
+            order.layers_n = self.squash.count as u8;
+        }
+        Some(order)
+    }
+
+    /// A job of the SQUASH ended.
+    pub(crate) fn squash_job_ended(&mut self, kind: JobKind, result: JobResult) {
+        self.squash.job = None;
+        match (kind, result) {
+            (JobKind::Merge, JobResult::Merged { lines }) => {
+                self.squash.lines = lines;
+                self.squash.phase = SqPhase::Begin;
+            }
+            (JobKind::Join, JobResult::Joined { root, bytes, .. }) => {
+                self.squash.root = root;
+                self.squash.bytes = bytes;
+                self.squash.phase = SqPhase::End;
+            }
+            (JobKind::Merge, JobResult::Failed(code)) => self.squash_over(Err(code), false),
+            (JobKind::Merge, _) => self.squash_over(Err(l::IO), false),
+            // A failure after the first write leaves the layer `squash`: a start goes on with it.
+            (_, JobResult::Failed(code)) => self.squash_over(Err(code), true),
+            _ => self.squash_over(Err(l::IO), true),
+        }
+    }
+
+    /// The SQUASH ended in this instance, with its result; `stuck` leaves the layer of the SQUASH
+    /// in COMPOSITION (a start goes on with it) and nothing else may change until then.
+    pub(crate) fn squash_over(&mut self, result: Result<(), u32>, stuck: bool) {
+        self.squash.result = Some(result);
+        self.squash.active = false;
+        if let Some(h) = self.squash.handle.take() {
+            let _ = self.volume.close(h);
+        }
+        self.squash.phase = if stuck { SqPhase::Stuck } else { SqPhase::Idle };
+    }
+
+    /// The write the SQUASH asks for next: its first commit or its second.
+    pub(crate) fn squash_write(&self) -> Option<Write> {
+        match self.squash.phase {
+            SqPhase::Begin => Some(Write::SquashBegin {
+                to: self.squash.to,
+                from: self.squash.from,
+            }),
+            SqPhase::End => Some(Write::SquashEnd {
+                mask: self.squash.mask,
+                root: self.squash.root,
+                bytes: self.squash.bytes,
+            }),
+            _ => None,
+        }
+    }
+
+    /// A write of the SQUASH ended (called from `write_done`).
+    pub(crate) fn squash_written(&mut self, kind: &Write, code: u32) {
+        match (kind, code) {
+            (Write::SquashBegin { .. }, 0) => {
+                let n = self.composition.squash_target().map_or(0, |t| t.number);
+                let run = &mut self.squash;
+                run.n = n;
+                run.phase = SqPhase::Moving;
+                run.active = true;
+                run.handle = None;
+                run.sub = 0;
+                run.mover.reset();
+                run.mid = false;
+                run.ro_sent = false;
+            }
+            (Write::SquashBegin { .. }, code) => self.squash_over(Err(code), false),
+            (Write::SquashEnd { .. }, 0) => {
+                self.squash_over(Ok(()), false);
+                self.hash.remove_failed = 0;
+            }
+            (Write::SquashEnd { .. }, code) => self.squash_over(Err(code), true),
+            _ => {}
+        }
+    }
+
+    /// The start found a layer in the state `squash`: the moves go on from the list the first run
+    /// made, and the range is the layers from the one the note names to the one the layer stands on.
+    pub(crate) fn squash_resume(&mut self) {
+        let Some(t) = self.composition.squash_target().copied() else {
+            return;
+        };
+        let (Some(to), Some(&from)) = (t.parent, t.note.as_bytes().first()) else {
+            return;
+        };
+        let Ok(mask) = self.composition.squash_range(from, to) else {
+            return;
+        };
+        let run = &mut self.squash;
+        run.phase = SqPhase::Moving;
+        run.owner = None;
+        run.from = from;
+        run.to = to;
+        run.n = t.number;
+        run.mask = mask;
+        run.active = true;
+        run.handle = None;
+        run.sub = 0;
+        run.mover.reset();
+        run.mid = true;
+        run.ro_sent = false;
+        run.job = None;
+        run.result = None;
+        run.lines = 0;
+    }
+
+    /// Whether names of the frozen layers are moving under the programs: an open that finds its
+    /// file gone from the layer the index named asks again.
+    pub fn squash_active(&self) -> bool {
+        self.squash.active
+    }
+
+    /// One step of the moves: at most one call to the data file service. `More` while there is
+    /// more to do, `Wait` while the lock of the changes or a copy of the name is in the way.
+    pub fn squash_step(&mut self) -> SquashStep {
+        if self.squash.phase != SqPhase::Moving || self.state != State::Ready {
+            return SquashStep::Idle;
+        }
+        let n = self.squash.n;
+        if !self.squash.ro_sent {
+            self.squash.ro_sent = true;
+            // The layer is read only for descriptions from the first move on.
+            return match self.volume.read_only(&crate::names::layer_root(n)) {
+                Ok(()) => SquashStep::More,
+                Err(e) => self.squash_failure(e),
+            };
+        }
+        let Some(h) = self.squash.handle else {
+            return match self.volume.open(&crate::squash::q_path(n), proto_data::READ, 0) {
+                Ok(h) => {
+                    self.squash.handle = Some(h);
+                    SquashStep::More
+                }
+                Err(e) => self.squash_failure(e),
+            };
+        };
+        match self.squash.mover.peek() {
+            Ok(None) => {
+                let n_read = {
+                    let space = self.squash.mover.space();
+                    self.volume.read(h, space)
+                };
+                match n_read {
+                    Ok(k) => {
+                        self.squash.mover.filled(k);
+                        SquashStep::More
+                    }
+                    Err(e) => self.squash_failure(e),
+                }
+            }
+            Err(true) => {
+                // The end of a pass: the list is closed, and read again for the marks.
+                self.squash.handle = None;
+                let closed = self.volume.close(h);
+                if let Err(e) = closed {
+                    return self.squash_failure(e);
+                }
+                if self.squash.mover.marks {
+                    self.squash.phase = SqPhase::Join;
+                    return SquashStep::Moved;
+                }
+                self.squash.mover.second_pass();
+                SquashStep::More
+            }
+            Err(false) => self.squash_failure(proto_wire::Status::BadSize),
+            Ok(Some((e, used))) => {
+                // The line is copied out of the piece so that the calls may borrow the core.
+                let (layer, ino, uid, gid, mode) = (
+                    e.layer,
+                    e.ino,
+                    e.line.uid,
+                    e.line.gid,
+                    e.line.mode,
+                );
+                let mut path = [0u8; 512];
+                let len = e.line.path.len();
+                path[..len].copy_from_slice(e.line.path);
+                let (sum, size) = (e.line.sum, e.line.size);
+                let line = crate::manifest::Line {
+                    sum,
+                    size,
+                    mode,
+                    uid,
+                    gid,
+                    path: &path[..len],
+                };
+                let entry = crate::squash::Entry { layer, ino, line };
+                // The changes of names take turns with the moves, a step each; a name that is being
+                // copied up waits for the end of its copy.
+                if !self.work.lock(SQUASH_LOCK) {
+                    return SquashStep::Wait;
+                }
+                if matches!(special(&path[..len]), Special::Plain)
+                    && self.copies.find(&path[..len]).is_some()
+                {
+                    self.work.unlock(SQUASH_LOCK);
+                    return SquashStep::Wait;
+                }
+                let lowest = self.squash.layers[0];
+                let into = crate::squash::into_layer(n, lowest);
+                let done = move_step(&mut self.volume, into, &entry, &mut self.squash.sub);
+                self.work.unlock(SQUASH_LOCK);
+                match done {
+                    Ok(false) => SquashStep::More,
+                    Ok(true) => {
+                        self.squash_index(layer, n, &path[..len]);
+                        self.squash.sub = 0;
+                        self.squash.mover.advance(used);
+                        let half = (self.squash.lines / 2).max(1);
+                        if !self.squash.mid && self.squash.mover.lines >= half {
+                            self.squash.mid = true;
+                            self.volume.cut(crate::cut::SQUASH_MID);
+                        }
+                        SquashStep::More
+                    }
+                    Err(e) => self.squash_failure(e),
+                }
+            }
+        }
+    }
+
+    fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
+        let code = crate::commit::code_of(e);
+        self.squash_over(Err(code), true);
+        SquashStep::Failed(code)
+    }
+
+    /// The index entry of the name of the line, when it lies in the layer the line came from, lies
+    /// in the new layer now.
+    fn squash_index(&mut self, from: u8, n: u8, path: &[u8]) {
+        let (dir, name) = match special(path) {
+            Special::Opaque(_) => return,
+            Special::Mark(dir, name) => (dir, name),
+            Special::Plain => {
+                let slash = path.iter().rposition(|&c| c == b'/').unwrap_or(0);
+                let (dir, name) = (&path[..slash], &path[slash + 1..]);
+                // The file that holds a link: the entry is the link's.
+                (dir, name.strip_prefix(b".wh..wh.lnk.").unwrap_or(name))
+            }
+        };
+        let mut id = 0u32;
+        for part in dir.split(|&c| c == b'/').filter(|p| !p.is_empty()) {
+            match self.index.lookup(id, part) {
+                Some((next, _)) => id = next,
+                None => return,
+            }
+        }
+        if let Some((entry, e)) = self.index.lookup(id, name)
+            && e.layer == from
+        {
+            self.index.set_layer(entry, n);
+        }
+    }
+}
+
+/// The place of the moves of a SQUASH in the lock of the changes.
+pub const SQUASH_LOCK: u8 = crate::hashing::COMMIT_LOCK + 1;
+
+/// Where a SQUASH stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqPhase {
+    Idle,
+    /// The merge is to run or runs.
+    Merge,
+    /// The list is made: the first write of COMPOSITION is wanted.
+    Begin,
+    /// The names move into the new layer.
+    Moving,
+    /// The files of the new layer are to be written or are.
+    Join,
+    /// The files are in place: the second write of COMPOSITION is wanted.
+    End,
+    /// Something failed after the first write: a start goes on with the layer that stays `squash`.
+    Stuck,
+}
+
+/// The state of a SQUASH.
+pub struct SquashRun {
+    pub phase: SqPhase,
+    /// The session that waits for the result (None for none).
+    pub owner: Option<u64>,
+    pub from: u8,
+    pub to: u8,
+    pub n: u8,
+    pub mask: u128,
+    pub layers: [u8; l::LAYERS_MAX],
+    pub count: usize,
+    /// The job of the SQUASH in the table of the hash jobs.
+    pub job: Option<usize>,
+    pub lines: u64,
+    pub root: [u8; 32],
+    pub bytes: u64,
+    /// The list of the moves is open, and where the line being moved stands (`move_step`).
+    handle: Option<u32>,
+    sub: u8,
+    mover: Mover,
+    mid: bool,
+    ro_sent: bool,
+    /// Names move under the programs.
+    pub active: bool,
+    /// How the SQUASH ended in this instance.
+    pub result: Option<Result<(), u32>>,
+}
+
+impl SquashRun {
+    /// The lines the moves have made so far (of the pass they are in).
+    pub fn moved_lines(&self) -> u64 {
+        self.mover.lines
+    }
+
+    pub const fn new() -> SquashRun {
+        SquashRun {
+            phase: SqPhase::Idle,
+            owner: None,
+            from: 0,
+            to: 0,
+            n: 0,
+            mask: 0,
+            layers: [0; l::LAYERS_MAX],
+            count: 0,
+            job: None,
+            lines: 0,
+            root: [0; 32],
+            bytes: 0,
+            handle: None,
+            sub: 0,
+            mover: Mover::new(),
+            mid: false,
+            ro_sent: false,
+            active: false,
+            result: None,
+        }
+    }
+}
+
+impl Default for SquashRun {
+    fn default() -> Self {
+        SquashRun::new()
+    }
+}
+
+/// What a step of the moves did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SquashStep {
+    /// No SQUASH moves.
+    Idle,
+    More,
+    /// The lock of the changes or the copy of a name is in the way: ask again later.
+    Wait,
+    /// Every name has moved: the join is next.
+    Moved,
+    Failed(u32),
 }
