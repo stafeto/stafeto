@@ -2132,7 +2132,13 @@ fn a_walk_is_marked_to_the_device_and_a_stop_ends_it_with_io_whichever_way_it_wa
     assert_eq!(fs.walk(), Err(Error::Io));
     assert_eq!(fs.device().marks, [true, false, true, false]);
     assert!(!fs.device().on);
-    // The walk inside `free_blocks` of an empty window is the same walk.
+    // The window the stopped walk found is still there (stafeto#683): `free_blocks` walks no more.
+    assert_eq!(fs.window_state().2 as u64, fs.blocks());
+    assert!(fs.free_blocks().is_ok());
+    assert_eq!(fs.device().marks.len(), 4);
+    // The walk inside `free_blocks` of an empty window (a mount leaves it so) is the same walk.
+    fs.unmount().unwrap();
+    fs.mount().unwrap();
     assert_eq!(fs.free_blocks(), Err(Error::Io));
     assert_eq!(fs.device().marks.len(), 6);
 }
