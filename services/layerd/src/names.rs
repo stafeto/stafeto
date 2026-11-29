@@ -168,6 +168,8 @@ pub struct Core<'a, V: Volume, L: Lower> {
     loading: bool,
     /// The manifest of a layer did not match and the root is not raised yet.
     pub(crate) raising: bool,
+    /// The sealed layers the build read from their manifests.
+    pub manifest_layers: u32,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -370,6 +372,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             layer_decided: false,
             loading: false,
             raising: false,
+            manifest_layers: 0,
         }
     }
 
@@ -778,7 +781,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 .and_then(|l| l.root);
             if let Some(sealed) = sealed {
                 match self.volume.load_begin(layer, &sealed) {
-                    Ok(true) => self.loading = true,
+                    Ok(true) => {
+                        self.loading = true;
+                        self.manifest_layers += 1;
+                    }
                     Ok(false) => {}
                     Err(Status::Unknown(d::NOT_READY)) => {
                         self.state = State::NoStore;

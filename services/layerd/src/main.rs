@@ -2210,6 +2210,10 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_CALLS => {
+                rt::println!(
+                    "layerd: {} sealed layers built from their manifests",
+                    self.core.manifest_layers
+                );
                 let (calls, waited) = self.core.volume.stats.totals();
                 rt::println!(
                     "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({})",
