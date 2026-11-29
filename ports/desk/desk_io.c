@@ -37,6 +37,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     }
     if (lv_display_flush_is_last(disp)) {
         unsigned buffer = px_map == (uint8_t *)s->window.pixels[1] ? 1 : 0;
+        s->last_buffer = buffer;
         if (!s->gone && stafeto_window_post(s->win, buffer, s->rects, s->rect_count) != 0) {
             s->gone = 1;
         }
@@ -65,10 +66,28 @@ static void flush_wait_cb(lv_display_t *disp)
     }
 }
 
-int desk_surface_open(desk_surface *s, int kind, int x, int y, int w, int h)
+/* An LVGL display of w by h points over the window's two buffers. */
+static lv_display_t *make_display(desk_surface *s, int w, int h)
+{
+    lv_display_t *d = lv_display_create(w, h);
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_XRGB8888);
+    /* LVGL draws its first frame into the first buffer it is given. After a post that buffer
+     * is not the one that was posted last: the service holds that one until it has taken the
+     * next. */
+    unsigned first = s->posts ? 1 - s->last_buffer : 0;
+    lv_display_set_buffers_with_stride(d, s->window.pixels[first], s->window.pixels[1 - first],
+                                       s->window.stride * (uint32_t)h, s->window.stride,
+                                       LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_user_data(d, s);
+    lv_display_set_flush_cb(d, flush_cb);
+    lv_display_set_flush_wait_cb(d, flush_wait_cb);
+    return d;
+}
+
+int desk_surface_open(desk_surface *s, int kind, int x, int y, int w, int h, uint32_t flags)
 {
     memset(s, 0, sizeof *s);
-    s->win = stafeto_window_open(x, y, w, h, STAFETO_WINDOW_XRGB8888, 2, 0, &s->window);
+    s->win = stafeto_window_open(x, y, w, h, STAFETO_WINDOW_XRGB8888, 2, flags, &s->window);
     if (s->win < 0) {
         return -1;
     }
@@ -79,14 +98,22 @@ int desk_surface_open(desk_surface *s, int kind, int x, int y, int w, int h)
         return -1;
     }
     s->kind = kind;
-    s->display = lv_display_create(w, h);
-    lv_display_set_color_format(s->display, LV_COLOR_FORMAT_XRGB8888);
-    lv_display_set_buffers_with_stride(s->display, s->window.pixels[0], s->window.pixels[1],
-                                       s->window.stride * (uint32_t)h, s->window.stride,
-                                       LV_DISPLAY_RENDER_MODE_DIRECT);
-    lv_display_set_user_data(s->display, s);
-    lv_display_set_flush_cb(s->display, flush_cb);
-    lv_display_set_flush_wait_cb(s->display, flush_wait_cb);
+    s->display = make_display(s, w, h);
+    return 0;
+}
+
+int desk_surface_resize(desk_surface *s, int w, int h)
+{
+    if (stafeto_window_resize(s->win, (uint32_t)w, (uint32_t)h, 0) != 0) {
+        return -1;
+    }
+    struct stafeto_window now;
+    if (stafeto_window_info(s->win, &now) == 0) {
+        s->window = now;
+    }
+    lv_display_delete(s->display);
+    s->display = make_display(s, w, h);
+    s->rect_count = 0;
     return 0;
 }
 

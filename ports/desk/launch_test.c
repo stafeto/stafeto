@@ -67,6 +67,51 @@ int main(void)
     text[255] = 'a';
     text[256] = 0;
     EXPECT(desk_spawn_parse(&s, text) == -1);
+    /* The launch list. */
+    desk_spawn list[4];
+    unsigned bad = 99;
+    const char *conf =
+        "# the launch list\n"
+        "\n"
+        "delta /bin/desk-client delta 340 40 160 100 40A0A0  # a client\n"
+        "  \t eta\t/bin/eta\r\n"
+        "dock /bin/desk-client dock 0 330 640 60 A0A040";
+    EXPECT(desk_conf_parse(conf, list, 4, &bad) == 3 && bad == 0);
+    EXPECT(strcmp(list[0].app_id, "delta") == 0 && strcmp(list[0].path, "/bin/desk-client") == 0);
+    EXPECT(strcmp(list[0].argv[0], "/bin/desk-client") == 0 && strcmp(list[0].argv[1], "delta") == 0);
+    EXPECT(strcmp(list[0].argv[6], "40A0A0") == 0 && list[0].argv[7] == NULL);
+    EXPECT(strcmp(list[1].app_id, "eta") == 0 && strcmp(list[1].path, "/bin/eta") == 0);
+    EXPECT(list[1].argv[1] == NULL);
+    EXPECT(strcmp(list[2].app_id, "dock") == 0 && strcmp(list[2].argv[2], "0") == 0);
+    /* No line at the end, and an empty text. */
+    EXPECT(desk_conf_parse("a /b\n", list, 4, &bad) == 1 && bad == 0);
+    EXPECT(desk_conf_parse("", list, 4, &bad) == 0 && bad == 0);
+    EXPECT(desk_conf_parse("a /b", list, 4, NULL) == 1);
+    /* A line with no path, or too many arguments, is left out and counted; the rest stay. */
+    EXPECT(desk_conf_parse("only\na /b\nc /d 1 2 3 4 5 6 7 8 9\ne /f 1 2 3 4 5 6 7 8\n", list, 4, &bad) == 2 &&
+           bad == 2);
+    EXPECT(strcmp(list[0].app_id, "a") == 0 && strcmp(list[1].app_id, "e") == 0);
+    EXPECT(strcmp(list[1].argv[8], "8") == 0 && list[1].argv[9] == NULL);
+    /* More lines than room: the first ones stay, the others are counted (nothing is written
+     * past the array). */
+    EXPECT(desk_conf_parse("a /1\nb /2\nc /3\n", list, 2, &bad) == 2 && bad == 1);
+    EXPECT(strcmp(list[1].app_id, "b") == 0);
+    /* An id of 65 bytes, a path of 128, a line of 256: left out. */
+    char big[600];
+    memset(big, 'a', 65);
+    strcpy(big + 65, " /p\n");
+    EXPECT(desk_conf_parse(big, list, 4, &bad) == 0 && bad == 1);
+    memset(big, 'a', 64);
+    strcpy(big + 64, " /p\n");
+    EXPECT(desk_conf_parse(big, list, 4, &bad) == 1 && bad == 0);
+    strcpy(big, "x ");
+    memset(big + 2, 'p', 128);
+    strcpy(big + 130, "\n");
+    EXPECT(desk_conf_parse(big, list, 4, &bad) == 0 && bad == 1);
+    memset(big, 'a', 300);
+    strcpy(big + 300, "\nb /c\n");
+    EXPECT(desk_conf_parse(big, list, 4, &bad) == 1 && bad == 1);
+    EXPECT(strcmp(list[0].app_id, "b") == 0);
     printf("launch_test: %u checks passed\n", checks);
     return 0;
 }

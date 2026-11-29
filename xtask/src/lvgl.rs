@@ -780,7 +780,7 @@ pub fn window(args: &[String]) -> Result<(), String> {
 
 /// The machine the probe or the window runs on: the default is QEMU's own
 /// emulation; `--machine hvf` and `--hvf` pick Apple's Hypervisor.
-fn player_machine(args: &[String]) -> Result<&'static qemu::Machine, String> {
+pub(crate) fn player_machine(args: &[String]) -> Result<&'static qemu::Machine, String> {
     match args {
         [] => Ok(&qemu::VIRT),
         [flag, name] if flag == "--machine" => match name.as_str() {
