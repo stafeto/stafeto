@@ -268,6 +268,7 @@ fn main(_: u64) -> u64 {
         rt::console::set(console);
     }
     let serve = rt::budget::take(&mut s, rt::budget::SERVE);
+    let work = rt::budget::take(&mut s, WORK_BUDGET);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(files) = rt::fs::Files::connect(&s.parent) else {
@@ -323,6 +324,7 @@ fn main(_: u64) -> u64 {
         files: worker_files,
         data: worker_data,
         done: copied,
+        budget: work,
     }) {
         Ok(kick) => kick,
         Err(why) => {
@@ -415,6 +417,9 @@ fn main(_: u64) -> u64 {
         ops: rt::service::LongOps::new(),
         freeze_op: None,
         freeze_result: None,
+        freeze_frozen: None,
+        check_op: None,
+        last_check_ns: 0,
         freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
         waiters: Waiters::new(),
@@ -524,6 +529,14 @@ struct Layerd {
     ops: rt::service::LongOps<{ l::JOBS_MAX as usize }>,
     freeze_op: Option<(u64, u64)>,
     freeze_result: Option<Result<(u8, u8), u32>>,
+    /// The commit of the FREEZE is made (the layers frozen and live) and the reply waits for the
+    /// seal of the layer.
+    freeze_frozen: Option<(u8, u8)>,
+    /// The session that has a CHECK under way and its key.
+    check_op: Option<(u64, u64)>,
+    /// The time of the last check of all the layers the service queued itself, in nanoseconds of
+    /// uptime.
+    last_check_ns: u64,
     /// A CANCEL that came while the worker had the job: its reply waits for the end of the job.
     freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
@@ -552,6 +565,10 @@ struct Layerd {
 
 /// The refusals of GUARD after which the instance ends, and its exit code.
 const GUARD_TRIES: u8 = 20;
+/// A day of uptime, in nanoseconds: the check of all the layers goes again after it.
+const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
+/// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
+const WORK_BUDGET: &str = "work";
 const GUARD_REFUSED: u64 = 7;
 
 const TAIL_NONE: u8 = 0;
@@ -1039,11 +1056,13 @@ impl Layerd {
             }
         }
         self.freeze_ended();
+        self.hash_pump();
         self.next_commit();
     }
 
-    /// The worker has ended a FREEZE: the live layer is switched, the lock goes, and the client
-    /// that waits is told.
+    /// The worker has ended a write of COMPOSITION. A FREEZE switches the live layer, lets the lock
+    /// go and starts the wait for the seal of the layer it froze; any other write (a seal, a flag,
+    /// the raise of the root) is the loop's own (`hashing`).
     fn freeze_ended(&mut self) {
         let Some(ended) = worker::collect_freeze() else {
             return;
@@ -1053,6 +1072,13 @@ impl Layerd {
         }
         if ended.read_only_failed {
             rt::println!("layerd: READ_ONLY for the frozen layer was refused");
+        }
+        if self.core.hash.committing {
+            if let Err(code) = self.core.write_done(&ended) {
+                rt::println!("layerd: the write of COMPOSITION failed with the code {code}");
+            }
+            self.hash_pump();
+            return;
         }
         let result = self.core.freeze_done(&ended);
         match result {
@@ -1066,13 +1092,14 @@ impl Layerd {
                 && who == label
                 && let Some(place) = self.slot_of(label)
             {
-                // The client cancelled while the worker had the job: READY with what is done, or
-                // CANCELLED when the job failed before its commit.
+                // The client cancelled while the worker had the job: READY with what is done (the
+                // layer unsealed, the seal goes on), or CANCELLED when the job failed before its
+                // commit.
                 let mut w = proto_wire::Writer::new();
-                let reply = match layerd::freeze::cancel_later(result) {
+                let _ = match layerd::freeze::cancel_later(result) {
                     layerd::freeze::Cancel::Ready(done) => {
                         let mut body = proto_wire::Writer::new();
-                        let _ = freeze_record(done).write(&mut body);
+                        let _ = self.freeze_record(done).write(&mut body);
                         proto_wire::long::Reply::Ready(body.as_bytes()).write(&mut w)
                     }
                     _ => proto_wire::long::Reply::Cancelled.write(&mut w),
@@ -1082,16 +1109,127 @@ impl Layerd {
                 }
                 self.freeze_op = None;
                 self.freeze_result = None;
-                let _ = reply;
+                self.freeze_frozen = None;
                 let _ = pending.answer(w.as_bytes(), rt::handle::Outgoing::new());
             } else if self.slot_of(label).is_some() {
-                self.freeze_result = Some(result);
-                self.ops.tell(label, key);
+                match result {
+                    // The reply waits for the seal of the layer (`hash_pump`).
+                    Ok(done) => self.freeze_frozen = Some(done),
+                    Err(_) => {
+                        self.freeze_result = Some(result);
+                        self.ops.tell(label, key);
+                    }
+                }
             } else {
                 // The client went while the worker had the job: nobody takes the result.
                 self.freeze_op = None;
             }
         }
+        self.hash_pump();
+    }
+
+    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`: the layer's
+    /// root and chain id when it is sealed, zero when it is not.
+    fn freeze_record(&self, (frozen, live): (u8, u8)) -> l::Frozen {
+        let layer = self.core.composition.layer(frozen);
+        let (root, chain) = layer
+            .and_then(|x| x.root.zip(x.chain))
+            .unwrap_or(([0; l::DIGEST_LEN], [0; l::DIGEST_LEN]));
+        l::Frozen {
+            sealed: l::Sealed {
+                number: u32::from(frozen),
+                root,
+                chain,
+            },
+            live: u32::from(live),
+        }
+    }
+
+    /// Moves the hash work between the table of the loop and the thread: the jobs that ended are
+    /// taken, the seals and the check that are wanted are ordered, a write of COMPOSITION that is
+    /// wanted goes to the commit place, the lines are printed, and the clients that wait for a seal
+    /// or a check are told.
+    fn hash_pump(&mut self) {
+        if !self.ready || self.tail != TAIL_NONE {
+            return;
+        }
+        while let Some(e) = worker::collect_job() {
+            self.core.job_ended(&e);
+        }
+        let mut kicked = false;
+        while let Some(order) = self.core.seal_wanted() {
+            if worker::publish_job(&order) {
+                kicked = true;
+            } else {
+                self.core.hash.jobs.free(order.place);
+                break;
+            }
+        }
+        if let Some(order) = self.core.check_wanted() {
+            if worker::publish_job(&order) {
+                kicked = true;
+            } else {
+                self.core.hash.jobs.free(order.place);
+            }
+        }
+        if worker::commit_free()
+            && let Some(order) = self.core.write_wanted()
+        {
+            if worker::publish_freeze(&order) {
+                kicked = true;
+            } else {
+                self.core.write_abandoned();
+            }
+        }
+        if kicked && let Some(kick) = &self.kick {
+            let _ = sys::notify(kick, 1);
+        }
+        while let Some(e) = self.core.hash.pop_event() {
+            use layerd::hashing::Event;
+            match e {
+                Event::Sealed(n) => rt::println!("layerd: layer {n:02} sealed"),
+                Event::SealFailed(n, code) => {
+                    rt::println!("layerd: the seal of layer {n:02} failed with the code {code}")
+                }
+                Event::Damaged(n) => rt::println!("layerd: the check found layer {n:02} damaged"),
+                Event::Clean(n, files) => {
+                    rt::println!("layerd: layer {n:02} checked, {files} files match")
+                }
+                Event::CheckFailed(n, code) => {
+                    rt::println!("layerd: the check of layer {n:02} failed with the code {code}")
+                }
+                Event::Raised(n, live) => rt::println!(
+                    "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
+                ),
+            }
+        }
+        self.hash_tell();
+    }
+
+    /// The clients that wait for a seal (FREEZE) or a check are told when it is there.
+    fn hash_tell(&mut self) {
+        if let (Some((label, key)), Some(done)) = (self.freeze_op, self.freeze_frozen)
+            && self.freeze_result.is_none()
+        {
+            let layer = done.0;
+            let sealed = self.core.composition.layer(layer).is_some_and(|x| x.sealed);
+            if sealed || self.core.hash.seal_failed(layer) {
+                self.freeze_frozen = None;
+                self.freeze_result = Some(Ok(done));
+                self.ops.tell(label, key);
+            }
+        }
+        if let Some((label, key)) = self.check_op
+            && self
+                .core
+                .hash
+                .check
+                .as_ref()
+                .is_some_and(|r| r.owner == Some(label) && r.finished)
+        {
+            self.ops.tell(label, key);
+        }
+        self.core.check_reap();
     }
 
     /// FREEZE: the decision under the lock of the changes, the order to the worker thread, and the
@@ -1103,7 +1241,7 @@ impl Layerd {
         if self.kick.is_none() {
             return st(l::NO_STORE);
         }
-        if self.freeze_op.is_some() {
+        if self.freeze_op.is_some() || self.core.hash.committing || !worker::commit_free() {
             return st(l::BUSY);
         }
         let order = match self.core.freeze_begin(note) {
@@ -1125,6 +1263,7 @@ impl Layerd {
         }
         self.freeze_op = Some((label, key));
         self.freeze_result = None;
+        self.freeze_frozen = None;
         if let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
@@ -1146,11 +1285,12 @@ impl Layerd {
         }
         self.freeze_op = None;
         self.freeze_result = None;
+        self.freeze_frozen = None;
         let done = match result {
             Ok(done) => done,
             Err(code) => return st(code),
         };
-        let record = freeze_record(done);
+        let record = self.freeze_record(done);
         let mut body = proto_wire::Writer::new();
         if record.write(&mut body).is_err() {
             return st(l::INVALID);
@@ -1158,8 +1298,8 @@ impl Layerd {
         long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()))
     }
 
-    /// TAKE: the result of the FREEZE once the worker has ended it, or ARMED, keeping the
-    /// notification the first TAKE brings.
+    /// TAKE: the result of the long operation once it is there, or ARMED, keeping the notification
+    /// the first TAKE brings.
     fn take(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
         let (Ok(key), Some(place)) = (l::read_key(r.body()), self.slot_of(label)) else {
             return Answer::Status(Status::BadSize);
@@ -1171,6 +1311,11 @@ impl Layerd {
             && let Some(result) = self.freeze_result
         {
             return self.freeze_reply(place, label, key, result, r);
+        }
+        if self.check_op == Some((label, key))
+            && let Some(done) = self.core.check_take(label)
+        {
+            return self.check_reply(place, label, key, done, r);
         }
         if !r.handles.is_empty() {
             match r.handles.take::<Channel>(0) {
@@ -1186,6 +1331,8 @@ impl Layerd {
     /// CANCEL: CANCELLED while the worker has not taken the order (nothing is done), READY with
     /// what is done once it has ended. While the worker has the job the reply waits for its end
     /// (`freeze_ended`): READY with the record, or CANCELLED when the job failed before the commit.
+    /// After the commit of a FREEZE the reply is READY with the layer unsealed, and the seal goes
+    /// on as a job of its own.
     fn cancel(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
         let (Ok(key), Some(place)) = (l::read_key(r.body()), self.slot_of(label)) else {
             return Answer::Status(Status::BadSize);
@@ -1193,11 +1340,17 @@ impl Layerd {
         if !self.ops.waits(label, key) {
             return st(l::NO_JOB);
         }
+        if self.check_op == Some((label, key)) {
+            return self.cancel_check(place, label, key, r);
+        }
         if self.freeze_op != Some((label, key)) {
             return st(l::NO_JOB);
         }
         if let Some(result) = self.freeze_result {
             return self.freeze_reply(place, label, key, result, r);
+        }
+        if let Some(done) = self.freeze_frozen {
+            return self.freeze_reply(place, label, key, Ok(done), r);
         }
         if self.freeze_cancel.is_some() {
             return st(l::BUSY);
@@ -1218,6 +1371,108 @@ impl Layerd {
         }
         self.freeze_op = None;
         long_answer(r, proto_wire::long::Reply::Cancelled)
+    }
+
+    /// CHECK: the layers to go through, the run in the loop's table, and the key of the long
+    /// operation.
+    fn check(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let selector = match l::read_select(r.body(), l::ALLOW_STACK | l::ALLOW_ALL) {
+            Ok(s) => s,
+            Err(e) => return Answer::Status(e),
+        };
+        if self.kick.is_none() {
+            return st(l::NO_STORE);
+        }
+        if let Err(Status::Unknown(code)) = self.core.gate_for_hash() {
+            return st(code);
+        }
+        // A session that holds a check holds one.
+        if self.check_op.is_some() {
+            return st(l::BUSY);
+        }
+        self.sync_jobs();
+        if let Err(code) = self.core.check_begin(&selector, Some(label)) {
+            return st(code);
+        }
+        let Some(rec) = self.sessions[place].as_mut() else {
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            self.core.check_depart(label, |_, _| {});
+            return st(l::BUSY);
+        };
+        self.check_op = Some((label, key));
+        self.hash_pump();
+        long_answer(r, proto_wire::long::Reply::Wait(key))
+    }
+
+    /// The reply of a finished check: READY with the `Checked` record, or the refusal.
+    fn check_reply(
+        &mut self,
+        place: usize,
+        label: u64,
+        key: u64,
+        done: layerd::hashing::CheckDone,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, label, key);
+        }
+        self.check_op = None;
+        if let Some(code) = done.failed {
+            return st(code);
+        }
+        let bad = done
+            .bad
+            .as_ref()
+            .map(|(n, len, path)| (u32::from(*n), &path[..*len]));
+        let record = l::Checked {
+            layers: done.checked,
+            files: done.files,
+            first_bad: bad,
+        };
+        let mut body = proto_wire::Writer::new();
+        if record.write(&mut body).is_err() {
+            return st(l::INVALID);
+        }
+        long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()))
+    }
+
+    /// CANCEL of a check: its job stops, nothing is reported.
+    fn cancel_check(&mut self, place: usize, label: u64, key: u64, r: &mut Request<'_>) -> Answer {
+        // A check that is done answers with its result.
+        if let Some(done) = self.core.check_take(label) {
+            return self.check_reply(place, label, key, done, r);
+        }
+        self.depart_checks(label);
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, label, key);
+        }
+        self.check_op = None;
+        long_answer(r, proto_wire::long::Reply::Cancelled)
+    }
+
+    /// Tells the loop's table which jobs the worker has taken.
+    fn sync_jobs(&mut self) {
+        for place in 0..layerd::turns::PLACES {
+            if worker::job_taken(place) {
+                self.core.job_started(place);
+            }
+        }
+    }
+
+    /// The checks of the session `label` stop: the ones the worker has not taken are taken back,
+    /// and the one it runs is told to stop.
+    fn depart_checks(&mut self, label: u64) {
+        self.sync_jobs();
+        self.core.check_depart(label, |place, freed| {
+            if !(freed && worker::withdraw_job(place)) {
+                worker::cancel_job(place);
+            }
+        });
     }
 
     /// The commit job takes the next copy the worker ended, when it has none.
@@ -1695,7 +1950,7 @@ impl Layerd {
                 if r.body().finish().is_err() {
                     return Answer::Status(Status::BadSize);
                 }
-                reply_of(self.core.status(r.reply()))
+                reply_of(self.core.status(r.reply(), worker::running().1))
             }
             l::Method::Freeze => {
                 let Ok(note) = l::read_freeze(r.body()) else {
@@ -1714,7 +1969,8 @@ impl Layerd {
                 Ok(_) => st(l::NOT_FOUND),
                 Err(e) => Answer::Status(e),
             },
-            l::Method::Rollback | l::Method::Check | l::Method::Remove => {
+            l::Method::Check => self.check(label, r),
+            l::Method::Rollback | l::Method::Remove => {
                 match l::read_select(r.body(), l::ALLOW_LIVE | l::ALLOW_STACK | l::ALLOW_ALL) {
                     Ok(_) => st(l::NOT_FOUND),
                     Err(e) => Answer::Status(e),
@@ -1730,18 +1986,6 @@ impl Layerd {
             },
             _ => Answer::Status(Status::UnknownMethod),
         }
-    }
-}
-
-/// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
-fn freeze_record((frozen, live): (u8, u8)) -> l::Frozen {
-    l::Frozen {
-        sealed: l::Sealed {
-            number: u32::from(frozen),
-            root: [0; l::DIGEST_LEN],
-            chain: [0; l::DIGEST_LEN],
-        },
-        live: u32::from(live),
     }
 }
 
@@ -1813,6 +2057,21 @@ impl Service<0> for Layerd {
         }
     }
 
+    /// After the notifications and the heartbeat: the first check of all the layers once the
+    /// service is up (it is queued last, behind the seals), and again after each day of uptime.
+    fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], _notice: Notice) {
+        if !self.ready || self.tail != TAIL_NONE {
+            return;
+        }
+        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
+        if (self.last_check_ns == 0 || now.saturating_sub(self.last_check_ns) >= DAY_NS)
+            && self.core.check_begin(&l::Selector::All, None).is_ok()
+        {
+            self.last_check_ns = now;
+        }
+        self.hash_pump();
+    }
+
     /// The client of a label went (a session that never sent a request included): its
     /// descriptions close and its identity copy goes.
     fn closed(&mut self, label: u64) {
@@ -1827,6 +2086,10 @@ impl Service<0> for Layerd {
         {
             self.freeze_cancel = None;
         }
+        if self.check_op.is_some_and(|(l0, _)| l0 == label) {
+            self.depart_checks(label);
+            self.check_op = None;
+        }
         if let Some(place) = self.slot_of(label) {
             // A freeze the worker has not taken is taken back; one it has ends, and nobody takes
             // its result.
@@ -1839,10 +2102,11 @@ impl Service<0> for Layerd {
                 self.freeze_op = None;
             } else if let Some((l0, _)) = self.freeze_op
                 && l0 == label
-                && self.freeze_result.is_some()
+                && (self.freeze_result.is_some() || self.freeze_frozen.is_some())
             {
                 self.freeze_op = None;
                 self.freeze_result = None;
+                self.freeze_frozen = None;
             }
             if let Some(rec) = self.sessions[place].as_mut() {
                 self.ops.gone(&mut rec.long);

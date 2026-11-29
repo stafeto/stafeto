@@ -56,6 +56,8 @@ pub struct JobEnded {
     pub place: usize,
     pub kind: Kind,
     pub layer: u8,
+    /// The order number of the job the place held (a place may be used again).
+    pub seq: u64,
     pub result: JobResult,
     pub path: [u8; PATH_MAX],
     pub path_len: usize,
@@ -605,6 +607,18 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             queued -= 1;
         }
         (running, queued)
+    }
+
+    /// The code a request of a check answers while the service cannot serve.
+    pub fn gate_for_hash(&self) -> Result<(), proto_wire::Status> {
+        self.gate()
+    }
+
+    /// An order of the loop's own write that did not reach the worker: the lock goes.
+    pub fn write_abandoned(&mut self) {
+        self.work.unlock(COMMIT_LOCK);
+        self.hash.committing = false;
+        self.hash.in_flight = None;
     }
 
     /// Whether any frozen layer is unsealed (STATUS_UNSEALED).

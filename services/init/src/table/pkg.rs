@@ -522,13 +522,25 @@ pub const DATAFS: Record = Record {
 /// share is the 0.5 % that the table of EC2 left over its 74.5 % on CPU 0 (the data file service 1 %
 /// and the NVMe service 1 % are in it): with the layer service the sum of the table is the 75 %
 /// the budgets may take, and the reserve of 3 % for the process and package services is whole.
-pub const LAYERD_BUDGETS: &[Budget] = &[Budget {
-    name: "serve",
-    cpu: 0,
-    c_ns: 50_000,
-    t_ns: 10 * MS,
-    low: super::ramfs::SERVICE_LOW,
-}];
+pub const LAYERD_BUDGETS: &[Budget] = &[
+    Budget {
+        name: "serve",
+        cpu: 0,
+        c_ns: 50_000,
+        t_ns: 10 * MS,
+        low: super::ramfs::SERVICE_LOW,
+    },
+    // The worker thread (the copies up, the seals and the checks of the layers), as the worker of the
+    // data file service has one: 2 ms of each 10 ms on CPU 1, and once spent it works at the level 1
+    // with the rest.
+    Budget {
+        name: "work",
+        cpu: 1,
+        c_ns: 2 * MS,
+        t_ns: 10 * MS,
+        low: 1,
+    },
+];
 
 /// The layer service (services/layerd): the names of the layered root over the live layer on the
 /// data volume. Its loop works at 34, above the clients of POSIX (ceiling 31) and below the data
@@ -539,12 +551,15 @@ pub const LAYERD_BUDGETS: &[Budget] = &[Budget {
 /// with Register (the mark `LAYER`). The loop runs under the budget `LAYERD_BUDGETS` and the
 /// thread that registers the root works at the level `free`, 31.
 ///
-/// A second thread, the worker of the copies up (`services/layerd/src/worker.rs`), works at 30 with
-/// no budget, on the CPUs of the record: it moves the bytes of a lower file that is written for the
-/// first time into the layer, with sessions of its own with the two file services (a second CONNECT
-/// to each gives a session of its own: init labels each) and a window of 128 KiB. It does little
-/// itself; the work of the RAM file service goes on at its level in steps of 12 KiB, and the work
-/// of the data file service under its budget.
+/// A second thread, the worker (`services/layerd/src/worker.rs`), works at 30 under the budget
+/// `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the worker of the data file service),
+/// and on the CPU of the loop when the record has no CPU 1: it moves the bytes of a lower file that
+/// is written for the first time into the layer, writes COMPOSITION, and hashes the layers (the
+/// seal of a frozen layer and the check of a sealed one, SHA-256 in software), with sessions of its
+/// own with the two file services (a second CONNECT to each gives a session of its own: init labels
+/// each) and a window of 128 KiB. It does little itself outside the hashing; the work of the RAM
+/// file service goes on at its level in steps of 12 KiB, and the work of the data file service
+/// under its budget.
 ///
 /// It restarts. A new instance registers its root again (the process service replaces the old
 /// one), builds the index of the live layer anew and answers STARTING until it is done; the

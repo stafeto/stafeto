@@ -4425,7 +4425,7 @@ fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
     }
     assert_eq!(seen, 8usize as u32);
     let mut w = Writer::new();
-    core.status(&mut w).unwrap();
+    core.status(&mut w, 0).unwrap();
     let stat = proto_layer::Stat::read(w.as_bytes()).unwrap();
     assert_eq!((stat.live, stat.frozen, stat.deferred), (6, 6, 0));
 }
@@ -4612,6 +4612,7 @@ mod hashing_tests {
             place: o.place,
             kind: o.kind,
             layer: o.layer,
+            seq: o.seq,
             result,
             path,
             path_len,
@@ -4708,6 +4709,7 @@ mod hashing_tests {
             place: o.place,
             kind: Kind::Seal,
             layer: o.layer,
+            seq: o.seq,
             result: JobResult::Failed(proto_layer::NO_SPACE),
             path: [0; PATH_MAX],
             path_len: 0,

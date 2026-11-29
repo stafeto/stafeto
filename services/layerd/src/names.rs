@@ -802,7 +802,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     }
 
     /// The reply of STATUS after its status.
-    pub fn status(&self, w: &mut Writer) -> R<()> {
+    pub fn status(&self, w: &mut Writer, progress: u64) -> R<()> {
         let flags = match self.state {
             State::Starting => l::STATUS_STARTING,
             State::NoStore => l::STATUS_NO_STORE,
@@ -812,6 +812,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             State::Damaged => return Err(st(l::DAMAGED)),
             State::Failed(code) => return Err(st(code)),
         };
+        let flags = flags
+            | if self.has_unsealed() {
+                l::STATUS_UNSEALED
+            } else {
+                0
+            }
+            | if self.hash.degraded {
+                l::STATUS_DEGRADED
+            } else {
+                0
+            };
+        let (job, queued) = self.job_summary();
         let (added, deleted) = self.index.counts();
         let stat = l::Stat {
             live: u32::from(self.composition.live().number),
@@ -834,10 +846,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             deleted,
             names: self.index.names(),
             bytes: 0,
-            job: l::JOB_NONE,
-            queued: 0,
-            done: 0,
-            total: 0,
+            job,
+            queued,
+            done: if job == l::JOB_NONE { 0 } else { progress },
+            total: if job == l::JOB_NONE { 0 } else { progress },
         };
         w.u32(0)?;
         stat.write(w)

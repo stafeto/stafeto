@@ -13,6 +13,13 @@
 //! the work of the RAM file service goes on at its level under its step of 12 KiB, and the work of
 //! the data file service under its budget.
 //!
+//! The thread has a second kind of work, the hash jobs (the seal of a frozen layer and the check of
+//! a sealed one, step C5 part B). The loop writes an order into one of `turns::PLACES` places and
+//! kicks the thread; the thread takes the job the table orders (`turns::pick`: a seal before a
+//! check), runs it a unit a turn, and writes how it ended. The thread works under a budget of its
+//! own on CPU 1 when init gave one (`Start::budget`). Its turns go to a FREEZE (or another write of
+//! COMPOSITION) first, then to copies and hash jobs by `turns::Turns`.
+//!
 //! The loop and the thread share a table of the orders (one place for each place of the table of
 //! copies, `layerd::copy`): the loop writes an order and marks the place ORDERED and kicks the
 //! thread; the thread takes it, runs it (`layerd::copy::Copier`, one unit of one copy in each
@@ -22,10 +29,15 @@
 use crate::data::Data;
 use abi::{Access, Rights};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
+use layerd::check::Check;
 use layerd::copy::{Copier, Ended, Order, PLACES};
 use layerd::freeze;
+use layerd::hashing::{JobEnded, JobOrder, JobResult};
+use layerd::seal::Seal;
+use layerd::turns::{self, Kind, Turn, Turns};
 use layerd::volume::{BATCH_BYTES, Bulk, CELL, R, Volume};
+use layerd::walk::Walk;
 use proto_data as p;
 use rt::fs::Files;
 use rt::handle::{Channel, Memory, Process};
@@ -129,6 +141,119 @@ fn take_freeze() -> Option<freeze::Order> {
     unsafe { (*FREEZE.order.get()).take() }
 }
 
+/// A place of the table of the hash jobs: the order, how it ended, and the loop's word to stop.
+struct JobPlace {
+    state: AtomicU8,
+    order: UnsafeCell<Option<JobOrder>>,
+    ended: UnsafeCell<Option<JobEnded>>,
+    cancel: AtomicBool,
+}
+
+struct JobPlaces([JobPlace; turns::PLACES]);
+
+// SAFETY: as `Orders`: the state says who owns the cells, with release stores and acquire loads.
+unsafe impl Sync for JobPlaces {}
+
+static JOB_PLACES: JobPlaces = JobPlaces(
+    [const {
+        JobPlace {
+            state: AtomicU8::new(FREE),
+            order: UnsafeCell::new(None),
+            ended: UnsafeCell::new(None),
+            cancel: AtomicBool::new(false),
+        }
+    }; turns::PLACES],
+);
+
+/// The kind and file count of the job the thread runs, for STATUS: 0 for none, 1 a seal, 2 a check.
+static RUNNING: AtomicU8 = AtomicU8::new(0);
+static PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+/// What STATUS says of the running job: its kind (`proto_layer::JOB_*`) and the files it has done.
+pub fn running() -> (u32, u64) {
+    let kind = match RUNNING.load(Acquire) {
+        1 => proto_layer::JOB_SEAL,
+        2 => proto_layer::JOB_CHECK,
+        _ => proto_layer::JOB_NONE,
+    };
+    (kind, PROGRESS.load(Acquire))
+}
+
+/// The loop's side: a hash job for the thread, in the place the loop's table gave it.
+pub fn publish_job(order: &JobOrder) -> bool {
+    let place = &JOB_PLACES.0[order.place];
+    if place.state.load(Acquire) != FREE {
+        return false;
+    }
+    place.cancel.store(false, Release);
+    // SAFETY: the place is FREE: the thread does not look at it before the store below.
+    unsafe { *place.order.get() = Some(*order) };
+    place.state.store(ORDERED, Release);
+    true
+}
+
+/// The loop's side: the order is taken back while the thread has not taken it.
+pub fn withdraw_job(place: usize) -> bool {
+    JOB_PLACES.0[place]
+        .state
+        .compare_exchange(ORDERED, FREE, Acquire, Acquire)
+        .is_ok()
+}
+
+/// The loop's side: the thread is to stop the job in `place`.
+pub fn cancel_job(place: usize) {
+    JOB_PLACES.0[place].cancel.store(true, Release);
+}
+
+/// Whether the thread has taken the job in `place`.
+pub fn job_taken(place: usize) -> bool {
+    JOB_PLACES.0[place].state.load(Acquire) == TAKEN
+}
+
+/// The loop's side: how a hash job ended, once; None while none has.
+pub fn collect_job() -> Option<JobEnded> {
+    for place in &JOB_PLACES.0 {
+        if place.state.load(Acquire) == ENDED {
+            // SAFETY: ENDED is the thread's last word on the place, after its write.
+            let ended = unsafe { (*place.ended.get()).take() };
+            place.state.store(FREE, Release);
+            if ended.is_some() {
+                return ended;
+            }
+        }
+    }
+    None
+}
+
+/// Whether the place of the commits is free for the loop's order.
+pub fn commit_free() -> bool {
+    FREEZE.state.load(Acquire) == FREE
+}
+
+/// The state of the hash jobs the thread runs, in statics because of its size: the walk of a layer
+/// (a listing of 1,024 names), the seal and the check.
+struct HashState {
+    walk: UnsafeCell<Walk>,
+    seal: UnsafeCell<Seal>,
+    check: UnsafeCell<Check>,
+}
+
+// SAFETY: the worker thread is the only one that touches it.
+unsafe impl Sync for HashState {}
+
+static HASH: HashState = HashState {
+    walk: UnsafeCell::new(Walk::new()),
+    seal: UnsafeCell::new(Seal::new()),
+    check: UnsafeCell::new(Check::new()),
+};
+
+/// The job the thread has taken and runs a unit at a time.
+#[derive(Clone, Copy)]
+struct Running {
+    place: usize,
+    order: JobOrder,
+}
+
 /// The raw handles the thread works with, set before it starts.
 static DONE: AtomicU64 = AtomicU64::new(0);
 static JOBS: AtomicU64 = AtomicU64::new(0);
@@ -169,6 +294,8 @@ pub struct Start<'a> {
     pub data: Handle<Channel>,
     /// The loop's channel and level: the notification that says a copy ended.
     pub done: Handle<Channel>,
+    /// The budget `work` of init's table, if the record has one.
+    pub budget: Option<Handle<rt::handle::Budget>>,
 }
 
 /// Starts the thread: the window made and given to the data file service, the thread created. The
@@ -206,10 +333,13 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
     if cfg!(feature = "break-layerd-copy-in-loop") {
         return Ok(Some(kick));
     }
+    // The thread that has the budget stands on CPU 1 (the budget's CPU, which init gives only to an
+    // instance that may use it); a thread with none stands on the CPU of the loop.
+    let on = if start.budget.is_some() { 2 } else { 0 };
     // SAFETY: STACK is the thread's alone, and the page after the registrar's message buffer is
     // free.
-    let thread = unsafe {
-        sys::thread_create(
+    let create = |cpu: u8| unsafe {
+        sys::thread_create_on(
             start.process,
             run,
             STACK.top(),
@@ -217,9 +347,20 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
             LEVEL,
             abi::Policy::RoundRobin,
             MSGBUF,
+            None,
+            cpu,
         )
-    }
-    .map_err(|_| "no thread")?;
+    };
+    let (thread, budget) = match create(on) {
+        Ok(thread) => (thread, start.budget),
+        // CPU 1 is not up for this process: the thread stands on the loop's CPU and the budget,
+        // which is for CPU 1, goes unused.
+        Err(_) if on != 0 => (create(0).map_err(|_| "no thread")?, None),
+        Err(_) => return Err("no thread"),
+    };
+    // The budget is bound before the thread begins. A kernel that refuses it leaves the thread at
+    // its level with no limit, as it ran before the budget: the line says so.
+    let _ = rt::budget::bind("layerd", "the worker", budget, &thread);
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
     core::mem::forget(thread);
     Ok(Some(kick))
@@ -373,8 +514,11 @@ extern "C" fn run(_: u64) -> ! {
     let done = Handle::<Channel>::borrowed(abi::Handle(DONE.load(Acquire)));
     let mut moves = Moves::from_statics();
     let mut copier = Copier::new();
+    let mut turns = Turns::new();
+    let mut running: Option<Running> = None;
     loop {
         take_orders(&mut copier);
+        // A write of COMPOSITION goes first.
         if let Some(order) = take_freeze() {
             let ended = freeze::commit(&mut moves, &order);
             // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
@@ -383,20 +527,187 @@ extern "C" fn run(_: u64) -> ! {
             let _ = sys::notify(&done, 1);
             continue;
         }
-        if copier.busy() == 0 {
-            // Nothing to do: wait for the loop's kick. A kick that came since the look at the orders
-            // is still pending.
-            let _ = sys::receive(&jobs);
-            continue;
-        }
-        if let Some(ended) = copier.turn(&mut moves) {
-            let place = &ORDERS.0[usize::from(ended.place)];
-            // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
-            unsafe { *place.ended.get() = Some(ended) };
-            place.state.store(ENDED, Release);
-            let _ = sys::notify(&done, 1);
+        let hash = running.is_some() || waiting_job().is_some();
+        match turns.next(copier.busy() > 0, hash) {
+            Turn::Idle => {
+                // Nothing to do: wait for the loop's kick. A kick that came since the look at the
+                // orders is still pending.
+                let _ = sys::receive(&jobs);
+            }
+            Turn::Hash => {
+                if hash_turn(&mut moves, &mut running) {
+                    let _ = sys::notify(&done, 1);
+                }
+            }
+            Turn::Copy => {
+                if let Some(ended) = copier.turn(&mut moves) {
+                    let place = &ORDERS.0[usize::from(ended.place)];
+                    // SAFETY: the place is TAKEN: the loop does not look at it before the store
+                    // below.
+                    unsafe { *place.ended.get() = Some(ended) };
+                    place.state.store(ENDED, Release);
+                    let _ = sys::notify(&done, 1);
+                }
+            }
         }
     }
+}
+
+/// The place of the job to take next: a seal before a check, each in the order they came.
+fn waiting_job() -> Option<usize> {
+    let waiting: [Option<(Kind, u64)>; turns::PLACES] = core::array::from_fn(|i| {
+        let place = &JOB_PLACES.0[i];
+        if place.state.load(Acquire) != ORDERED {
+            return None;
+        }
+        // SAFETY: ORDERED is the loop's last word on the place, after its write.
+        unsafe { *place.order.get() }.map(|o| (o.kind, o.seq))
+    });
+    turns::pick(&waiting)
+}
+
+/// One unit of the hash job (taking one first when none runs); true when a job ended.
+fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
+    // SAFETY: only this thread touches the state of the hash jobs.
+    let (walk, seal, check) = unsafe {
+        (
+            &mut *HASH.walk.get(),
+            &mut *HASH.seal.get(),
+            &mut *HASH.check.get(),
+        )
+    };
+    let Some(job) = *running else {
+        let Some(place) = waiting_job() else {
+            return false;
+        };
+        let slot = &JOB_PLACES.0[place];
+        if slot
+            .state
+            .compare_exchange(ORDERED, TAKEN, Acquire, Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        // SAFETY: the loop wrote the order before the release store of ORDERED, and does not look
+        // at the place while it is TAKEN.
+        let Some(order) = (unsafe { (*slot.order.get()).take() }) else {
+            slot.state.store(FREE, Release);
+            return false;
+        };
+        if slot.cancel.load(Acquire) {
+            end_job(place, &order, JobResult::Cancelled, &[]);
+            return true;
+        }
+        match order.kind {
+            Kind::Seal => {
+                seal.start(order.layer);
+                RUNNING.store(1, Release);
+            }
+            Kind::Check => {
+                check.start(order.layer, order.root);
+                RUNNING.store(2, Release);
+            }
+        }
+        PROGRESS.store(0, Release);
+        *running = Some(Running { place, order });
+        return false;
+    };
+    let slot = &JOB_PLACES.0[job.place];
+    // A seal waits behind nothing: a check that runs gives way to one and starts again later.
+    if job.order.kind == Kind::Check {
+        let stop = slot.cancel.load(Acquire);
+        let seal_waits = (0..turns::PLACES).any(|i| {
+            let p = &JOB_PLACES.0[i];
+            // SAFETY: as in `waiting_job`.
+            p.state.load(Acquire) == ORDERED
+                && unsafe { *p.order.get() }.is_some_and(|o| o.kind == Kind::Seal)
+        });
+        if stop || seal_waits {
+            check.abort(walk, moves);
+            *running = None;
+            RUNNING.store(0, Release);
+            if stop {
+                end_job(job.place, &job.order, JobResult::Cancelled, &[]);
+                return true;
+            }
+            // SAFETY: the place is TAKEN: the loop does not look at it.
+            unsafe { *slot.order.get() = Some(job.order) };
+            slot.state.store(ORDERED, Release);
+            return false;
+        }
+    }
+    match job.order.kind {
+        Kind::Seal => match seal.step(walk, moves) {
+            Ok(layerd::seal::Progress::More) => {
+                PROGRESS.store(walk.files, Release);
+                false
+            }
+            Ok(layerd::seal::Progress::Done { root, bytes, .. }) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                end_job(
+                    job.place,
+                    &job.order,
+                    JobResult::Sealed { root, bytes },
+                    &[],
+                );
+                true
+            }
+            Err(status) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                let code = layerd::commit::code_of(status);
+                end_job(job.place, &job.order, JobResult::Failed(code), &[]);
+                true
+            }
+        },
+        Kind::Check => match check.step(walk, moves) {
+            Ok(layerd::check::Progress::More) => {
+                PROGRESS.store(walk.files, Release);
+                false
+            }
+            Ok(layerd::check::Progress::Clean { files }) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                end_job(job.place, &job.order, JobResult::Clean { files }, &[]);
+                true
+            }
+            Ok(layerd::check::Progress::Bad) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                let path = check.bad();
+                end_job(job.place, &job.order, JobResult::Bad, path);
+                true
+            }
+            Err(status) => {
+                *running = None;
+                RUNNING.store(0, Release);
+                let code = layerd::commit::code_of(status);
+                end_job(job.place, &job.order, JobResult::Failed(code), &[]);
+                true
+            }
+        },
+    }
+}
+
+/// Writes how a job ended and marks the place ENDED.
+fn end_job(place: usize, order: &JobOrder, result: JobResult, path: &[u8]) {
+    let mut ended = JobEnded {
+        place,
+        kind: order.kind,
+        layer: order.layer,
+        seq: order.seq,
+        result,
+        path: [0; layerd::manifest::PATH_MAX],
+        path_len: 0,
+    };
+    let n = path.len().min(ended.path.len());
+    ended.path[..n].copy_from_slice(&path[..n]);
+    ended.path_len = n;
+    let slot = &JOB_PLACES.0[place];
+    // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
+    unsafe { *slot.ended.get() = Some(ended) };
+    slot.state.store(ENDED, Release);
 }
 
 /// The orders the loop has written become copies of the copier, while it has a place for them.
