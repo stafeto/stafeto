@@ -207,6 +207,8 @@ pub trait Bulk {
     fn stat(&mut self, path: &[u8]) -> R<Stat>;
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
     fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize>;
+    /// The descriptions of the data file service open for writing at `path` or under it (WRITERS).
+    fn writers(&mut self, path: &[u8]) -> R<u32>;
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()>;
     fn unlink(&mut self, path: &[u8]) -> R<()>;
     fn rmdir(&mut self, path: &[u8]) -> R<()>;

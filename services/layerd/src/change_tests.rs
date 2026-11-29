@@ -4262,7 +4262,7 @@ fn a_freeze_is_busy_with_a_writer_a_copy_in_work_or_a_change_that_runs() {
         .volume
         .open(b"/.layers/00/etc/passwd", d::WRITE, 0)
         .unwrap();
-    assert_eq!(core.freeze_begin(b"").err(), Some(proto_layer::BUSY));
+    assert_eq!(freeze_with(&mut core, b""), Err(proto_layer::BUSY));
     assert!(!core.change_locked(), "a refusal lets the lock go");
     core.volume.close(h).unwrap();
     // A read open does not count, and a file of another layer does not.
@@ -4329,6 +4329,7 @@ fn a_freeze_that_fails_before_the_rename_leaves_the_old_composition_and_no_direc
             composition: order.composition,
             code: proto_layer::IO,
             committed: false,
+            sync_failed: false,
         }),
         Err(proto_layer::IO)
     );
@@ -4404,4 +4405,29 @@ fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
     core.status(&mut w).unwrap();
     let stat = proto_layer::Stat::read(w.as_bytes()).unwrap();
     assert_eq!((stat.live, stat.frozen, stat.deferred), (6, 6, 0));
+}
+
+#[test]
+fn an_open_for_writing_waits_while_a_freeze_is_ordered_and_goes_on_after_it() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    // The plain open of a file of the live layer, with the lock of the freeze held: STARTING.
+    let busy = Some(st(crate::starting::code(crate::starting::Cause::Lock)));
+    assert_eq!(open(&mut core, 0, f::READ_WRITE, "/etc/passwd").err(), busy);
+    assert_eq!(open(&mut core, 0, f::WRITE_ONLY | f::APPEND, "/etc/passwd").err(), busy);
+    // A read open is not held back.
+    assert!(open(&mut core, 0, f::READ_ONLY, "/etc/passwd").is_ok());
+    // The worker ends the job, the loop switches the layer.
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert_eq!(core.freeze_done(&ended), Ok((0, 1)));
+    // The file is the frozen layer's now: the write open copies it up.
+    let (reply, _) = open(&mut core, 0, f::READ_WRITE, "/etc/passwd").unwrap();
+    assert!(copying(&reply) != 0);
+    settle(&mut core);
+    assert!(node(&core, "/.layers/01/etc/passwd").is_some());
 }

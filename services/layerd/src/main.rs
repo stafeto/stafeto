@@ -1045,6 +1045,9 @@ impl Layerd {
         let Some(ended) = worker::collect_freeze() else {
             return;
         };
+        if ended.sync_failed {
+            rt::println!("layerd: the sync of COMPOSITION after the rename failed");
+        }
         let result = self.core.freeze_done(&ended);
         match result {
             Ok((frozen, live)) => {

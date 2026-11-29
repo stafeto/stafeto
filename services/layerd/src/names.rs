@@ -396,6 +396,17 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     // ------------------------------------------------------------------ FREEZE
 
+    /// A FREEZE is ordered: no description may be opened for writing in the live layer until the
+    /// worker has ended it, since the opens that take no lock (a plain open of a file of the layer,
+    /// the calls that go on after it, a file that was made meanwhile) would pass the check of the
+    /// writers. The answer is STARTING, which the client asks again.
+    pub(crate) fn freeze_refuses(&self, flags: u32) -> R<()> {
+        if n::open_writes(flags) && self.work.held_by(FREEZE_LOCK) {
+            return Err(st(crate::starting::code(crate::starting::Cause::Lock)));
+        }
+        Ok(())
+    }
+
     /// The decision of FREEZE, under the lock of the changes: the order for the worker, or the code
     /// of the refusal (BUSY while a change job runs, while a copy up is in work, or while a
     /// description is open for writing in the live layer; TOO_MANY at the limit of layers). The
@@ -427,18 +438,6 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         if self.copies.in_work() > 0 {
             return Err(l::BUSY);
-        }
-        // The deliberate break `break-layerd-freeze-writers` does not ask: a file open for writing
-        // is frozen under its writer.
-        if !cfg!(feature = "break-layerd-freeze-writers") {
-            let mut live = [0u8; 16];
-            let len = self.live_len;
-            live[..len].copy_from_slice(self.live_path());
-            match self.volume.writers(&live[..len]) {
-                Ok(0) => {}
-                Ok(_) => return Err(l::BUSY),
-                Err(_) => return Err(l::IO),
-            }
         }
         Ok(())
     }
@@ -1133,6 +1132,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if flags & proto_fs::DIRECTORY_ONLY != 0 || trailing {
             return Err(st(proto_fs::NOT_DIRECTORY));
         }
+        self.freeze_refuses(flags)?;
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
         if stepwise {
@@ -1215,6 +1215,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 Ok(Done::Continue(cont))
             }
             OpenPhase::Open => {
+                self.freeze_refuses(cont.flags)?;
                 cont.handle = self
                     .volume
                     .open(path, Self::wire_flags(cont.flags), 0)

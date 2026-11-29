@@ -1039,6 +1039,11 @@ impl Bulk for FakeBulk<'_> {
         self.volume.write(handle, bytes)
     }
 
+    fn writers(&mut self, path: &[u8]) -> R<u32> {
+        self.call("writers")?;
+        self.volume.writers(path)
+    }
+
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
         self.call("rename")?;
         self.volume.rename(from, to)

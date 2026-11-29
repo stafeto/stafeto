@@ -333,6 +333,10 @@ impl Bulk for Moves {
         self.data.write(handle, bytes)
     }
 
+    fn writers(&mut self, path: &[u8]) -> R<u32> {
+        Volume::writers(&mut self.data, path)
+    }
+
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
         self.data.rename(from, to)
     }

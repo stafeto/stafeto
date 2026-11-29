@@ -3639,6 +3639,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         job: &mut ChangeJob<V, L>,
         check: bool,
     ) -> F<Flow> {
+        // A job that holds no lock (the file was there already) must not open a writer while a
+        // FREEZE is ordered.
+        if job.lockless && (job.dsub == 0 || job.dsub == 10) {
+            self.freeze_refuses(job.flags).map_err(Stop::Status)?;
+        }
         match job.dsub {
             0 if check => {
                 // A file that was there: the rights of the open are read from the volume.

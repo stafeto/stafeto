@@ -35,6 +35,9 @@ pub struct Ended {
     pub composition: Composition,
     pub code: u32,
     pub committed: bool,
+    /// The sync after the rename failed: the composition is the new one, and its rename may not
+    /// be durable yet.
+    pub sync_failed: bool,
 }
 
 fn code_of(status: Status) -> u32 {
@@ -55,7 +58,19 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         composition: order.composition,
         code,
         committed: false,
+        sync_failed: false,
     };
+    // The first call: a description open for writing in the live layer is BUSY. The loop refuses
+    // the opens for writing from the order on (`Core::freeze_refuses`), so no writer comes after
+    // this look. The deliberate break `break-layerd-freeze-writers` does not look.
+    if !cfg!(feature = "break-layerd-freeze-writers") {
+        let live = layer_root(order.composition.live().number);
+        match bulk.writers(&live) {
+            Ok(0) => {}
+            Ok(_) => return failed(l::BUSY),
+            Err(_) => return failed(l::IO),
+        }
+    }
     let dir = layer_root(order.composition.next);
     if bulk.mkdir(&dir, 0o755).is_err() {
         return failed(l::IO);
@@ -107,15 +122,19 @@ pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         return undo(bulk, code_of(e));
     }
     // The rename is made: whatever fails now cannot undo it. The sync of the new file makes the
-    // rename durable before the reply.
-    let _ = bulk.open(COMPOSITION, d::WRITE, 0).and_then(|h| {
-        let s = bulk.fsync(h);
-        let c = bulk.close(h);
-        s.and(c)
-    });
+    // rename durable before the reply; its failure is told in `sync_failed` (the loop prints it).
+    let sync_failed = bulk
+        .open(COMPOSITION, d::WRITE, 0)
+        .and_then(|h| {
+            let s = bulk.fsync(h);
+            let c = bulk.close(h);
+            s.and(c)
+        })
+        .is_err();
     Ended {
         composition: next,
         code: 0,
         committed: true,
+        sync_failed,
     }
 }
