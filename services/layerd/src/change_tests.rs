@@ -4468,3 +4468,88 @@ fn an_opaque_directory_takes_out_the_lower_names_whatever_the_order_of_its_listi
     assert!(entry_at(&core, "/o2/zz").is_none());
     assert!(!core.index.pruning());
 }
+
+#[test]
+fn a_cancel_while_the_worker_has_the_freeze_is_answered_when_it_ends() {
+    use crate::freeze::{Cancel, cancel_later, cancel_now};
+    // Before the worker takes the order: CANCELLED, and nothing is done.
+    assert_eq!(cancel_now(true, None), Cancel::Cancelled);
+    // The worker has it: the answer waits.
+    assert_eq!(cancel_now(false, None), Cancel::Later);
+    // The job ends in the commit: the late answer is READY with the layers.
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    let result = core.freeze_done(&ended);
+    assert_eq!(cancel_later(result), Cancel::Ready((0, 1)));
+    // A cancel after the end finds the result at once.
+    assert_eq!(cancel_now(false, Some(result)), Cancel::Ready((0, 1)));
+    // The job fails before its commit: CANCELLED, whatever the failure, and the composition is as
+    // it was.
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let order = core.freeze_begin(b"").unwrap();
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        bulk.fail = Some(("rename", st(d::IO)));
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert!(!ended.committed);
+    let result = core.freeze_done(&ended);
+    assert_eq!(result, Err(proto_layer::IO));
+    assert_eq!(cancel_later(result), Cancel::Cancelled);
+    assert_eq!(core.composition.live().number, 0);
+}
+
+#[test]
+fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
+    use crate::changejob::ChangeStep;
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    // The name is there: the job finds it, lets the lock go and goes on to open it with no lock.
+    let mut job = creating_job(&core, 0, "/etc/passwd");
+    let mut steps = 0;
+    assert!(matches!(
+        step_job_quiet(&mut core, &mut job),
+        ChangeStep::More
+    ));
+    assert!(job.holds_lock());
+    while job.holds_lock() {
+        assert!(matches!(
+            step_job_quiet(&mut core, &mut job),
+            ChangeStep::More
+        ));
+        steps += 1;
+        assert!(steps < 100);
+    }
+    // A freeze is ordered now; the next step of the job is refused with STARTING.
+    let order = core.freeze_begin(b"").unwrap();
+    let answer = loop {
+        match step_job_quiet(&mut core, &mut job) {
+            ChangeStep::More => {}
+            ChangeStep::Done(r) => break r,
+            ChangeStep::Wait => panic!("a job with no lock does not wait"),
+        }
+    };
+    assert_eq!(
+        answer.err(),
+        Some(st(crate::starting::code(crate::starting::Cause::Lock)))
+    );
+    // The freeze goes on, and the open of the file goes through after it (as a copy up).
+    let ended = {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        crate::freeze::commit(&mut bulk, &order)
+    };
+    assert!(core.freeze_done(&ended).is_ok());
+}
+
+fn step_job_quiet(core: &mut C<'_>, job: &mut J) -> crate::changejob::ChangeStep<Vec<u8>> {
+    step_job(core, 0, job)
+}

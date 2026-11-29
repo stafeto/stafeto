@@ -1066,13 +1066,13 @@ impl Layerd {
                 // The client cancelled while the worker had the job: READY with what is done, or
                 // CANCELLED when the job failed before its commit.
                 let mut w = proto_wire::Writer::new();
-                let reply = match result {
-                    Ok(done) => {
+                let reply = match layerd::freeze::cancel_later(result) {
+                    layerd::freeze::Cancel::Ready(done) => {
                         let mut body = proto_wire::Writer::new();
                         let _ = freeze_record(done).write(&mut body);
                         proto_wire::long::Reply::Ready(body.as_bytes()).write(&mut w)
                     }
-                    Err(_) => proto_wire::long::Reply::Cancelled.write(&mut w),
+                    _ => proto_wire::long::Reply::Cancelled.write(&mut w),
                 };
                 if let Some(rec) = self.sessions[place].as_mut() {
                     self.ops.finish(&mut rec.long, label, key);
@@ -1199,7 +1199,9 @@ impl Layerd {
         if self.freeze_cancel.is_some() {
             return st(l::BUSY);
         }
-        if !worker::withdraw_freeze() {
+        if layerd::freeze::cancel_now(worker::withdraw_freeze(), None)
+            == layerd::freeze::Cancel::Later
+        {
             // The worker has the job: the reply comes when it ends (`freeze_ended`).
             let Some(pending) = r.defer() else {
                 return Answer::Status(Status::BadSize);

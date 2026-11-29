@@ -40,6 +40,35 @@ pub struct Ended {
     pub sync_failed: bool,
 }
 
+/// What a CANCEL gets when it comes: the worker has not taken the order (`withdrawn`: nothing is
+/// done), has ended it (the result), or has it still (the answer comes when it ends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancel {
+    Cancelled,
+    Ready((u8, u8)),
+    /// The job failed before its commit: nothing was done.
+    Failed(u32),
+    Later,
+}
+
+pub fn cancel_now(withdrawn: bool, ended: Option<Result<(u8, u8), u32>>) -> Cancel {
+    match (withdrawn, ended) {
+        (_, Some(Ok(done))) => Cancel::Ready(done),
+        (_, Some(Err(code))) => Cancel::Failed(code),
+        (true, None) => Cancel::Cancelled,
+        (false, None) => Cancel::Later,
+    }
+}
+
+/// The answer to a CANCEL that waited for the end of the job: READY with what is done, or
+/// CANCELLED when the job failed before its commit.
+pub fn cancel_later(result: Result<(u8, u8), u32>) -> Cancel {
+    match result {
+        Ok(done) => Cancel::Ready(done),
+        Err(_) => Cancel::Cancelled,
+    }
+}
+
 fn code_of(status: Status) -> u32 {
     match status {
         Status::Unknown(c) if c == d::NO_SPACE => l::NO_SPACE,
