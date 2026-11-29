@@ -4435,7 +4435,10 @@ fn an_open_for_writing_waits_while_a_freeze_is_ordered_and_goes_on_after_it() {
     // The plain open of a file of the live layer, with the lock of the freeze held: STARTING.
     let busy = Some(st(crate::starting::code(crate::starting::Cause::Lock)));
     assert_eq!(open(&mut core, 0, f::READ_WRITE, "/etc/passwd").err(), busy);
-    assert_eq!(open(&mut core, 0, f::WRITE_ONLY | f::APPEND, "/etc/passwd").err(), busy);
+    assert_eq!(
+        open(&mut core, 0, f::WRITE_ONLY | f::APPEND, "/etc/passwd").err(),
+        busy
+    );
     // A read open is not held back.
     assert!(open(&mut core, 0, f::READ_ONLY, "/etc/passwd").is_ok());
     // The worker ends the job, the loop switches the layer.

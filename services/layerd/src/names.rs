@@ -535,7 +535,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         for i in 0..self.stack_len {
             let number = self.stack[i];
-            if self.composition.layer(number).is_some_and(|l| l.state == LayerState::Frozen) {
+            if self
+                .composition
+                .layer(number)
+                .is_some_and(|l| l.state == LayerState::Frozen)
+            {
                 self.volume.read_only(&layer_root(number)).map_err(failed)?;
             }
         }
@@ -598,17 +602,34 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// before its commit: it is removed when it is empty, and a line is printed when it is not (a
     /// directory of the volume that holds files is never deleted without a row of COMPOSITION).
     fn remove_empty_unnamed(&mut self) -> R<()> {
-        for n in 0..=99u8 {
-            if self.composition.layer(n).is_some() {
+        // One listing of `/.layers`: the directories with a two-digit name that no row names.
+        let mut unnamed = [false; 100];
+        let h = self.volume.open(LAYERS_DIR, d::READ | d::DIRECTORY, 0)?;
+        let composition = self.composition;
+        let listed = loop {
+            let more = self.volume.read_dir(h, &mut |_, kind, name| {
+                if let [a @ b'0'..=b'9', b @ b'0'..=b'9'] = name
+                    && kind == d::KIND_DIRECTORY
+                {
+                    let n = (a - b'0') * 10 + (b - b'0');
+                    if composition.layer(n).is_none() {
+                        unnamed[usize::from(n)] = true;
+                    }
+                }
+            });
+            match more {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = self.volume.close(h);
+        listed?;
+        for n in 0..100u8 {
+            if !unnamed[usize::from(n)] {
                 continue;
             }
-            let path = layer_root(n);
-            match self.volume.stat(&path) {
-                Ok(s) if s.kind == d::KIND_DIRECTORY => {}
-                Ok(_) | Err(Status::Unknown(d::NO_ENTRY)) => continue,
-                Err(e) => return Err(e),
-            }
-            match self.volume.rmdir(&path) {
+            match self.volume.rmdir(&layer_root(n)) {
                 Ok(()) => self.unnamed_removed += 1,
                 Err(Status::Unknown(d::NOT_EMPTY)) => self.unnamed_kept += 1,
                 Err(e) => return Err(e),

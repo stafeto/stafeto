@@ -1450,6 +1450,21 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     read_checks(&second.lines, &FREEZE_REREAD_CHECKS, PASSED_FREEZE_REREAD)?;
     read_work_empty(&second.lines)?;
+    // The file COMPOSITION on the disk is version 2 with the two frozen layers and the live one.
+    let text = crate::data_image::read_volume_file(&disk.0, b"/.layers/COMPOSITION")?;
+    let text = String::from_utf8_lossy(&text);
+    for want in [
+        "STAFLAYR 2\n",
+        "layer 00 frozen unsealed",
+        "layer 01 frozen unsealed",
+        "layer 02 live unsealed",
+    ] {
+        if !text.contains(want) {
+            return Err(format!(
+                "layer-posix freeze: COMPOSITION on the disk lacks {want:?}: {text:?}"
+            ));
+        }
+    }
     qemu::expect_stopped_on(
         &second,
         "init: layer-posix ended: exit code 0, not restarted",

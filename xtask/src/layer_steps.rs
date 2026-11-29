@@ -65,7 +65,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 18] = [
+pub const CHECKS: [&str; 21] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -84,6 +84,16 @@ pub const CHECKS: [&str; 18] = [
     "links with long names made and removed make the arena compact",
     "a directory that mixes 200 names and 200 marks lists whole",
     "status counts the names after the changes",
+    "a file of 64 MiB of a frozen layer is copied up",
+    "the live layer is frozen",
+    "a rename of a directory with a frozen one below it is EXDEV",
+];
+
+/// The checks of the stack of layers, which need the copy (they run with it).
+const FROZEN_CHECKS: [&str; 3] = [
+    "a file of 64 MiB of a frozen layer is copied up",
+    "the live layer is frozen",
+    "a rename of a directory with a frozen one below it is EXDEV",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
@@ -244,7 +254,7 @@ fn read_checks(lines: &[String], copy: bool) -> Result<(), String> {
     let due: Vec<&str> = CHECKS
         .iter()
         .copied()
-        .filter(|c| copy || *c != COPY_CHECK)
+        .filter(|c| copy || (*c != COPY_CHECK && !FROZEN_CHECKS.contains(c)))
         .collect();
     if oks != due {
         return Err(format!(

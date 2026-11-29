@@ -126,8 +126,13 @@ fn a_description_of_a_file_under_a_read_only_directory_changes_nothing() {
     assert_eq!(rig.call(ROOT, |w| p::fchmod(f, 0o644, w)).map(drop), erofs);
     assert_eq!(rig.call(ROOT, |w| p::fchown(f, 5, 6, w)).map(drop), erofs);
     assert_eq!(
-        rig.call(ROOT, |w| p::futimens(f, p::TimeSpec::Now, p::TimeSpec::Now, w))
-            .map(drop),
+        rig.call(ROOT, |w| p::futimens(
+            f,
+            p::TimeSpec::Now,
+            p::TimeSpec::Now,
+            w
+        ))
+        .map(drop),
         erofs
     );
     // A file beside the prefix is not under it.
@@ -147,7 +152,8 @@ fn programs_leave_the_last_files_to_a_native_client() {
     // Two sessions of programs open the files that are open at once (a session holds 32).
     for i in 0..crate::FILES - keep {
         let who = if i < 32 { OWNER } else { GROUP };
-        rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0).unwrap();
+        rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
+            .unwrap();
     }
     // Another program is refused the next one, the native client is not, and a name that is open
     // already needs no place.

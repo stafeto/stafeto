@@ -48,6 +48,9 @@ const COPY: bool = match option_env!("STAFETO_LAYER_NAMES_COPY") {
 const COPIED_NAMES: u32 = if COPY { 2 } else { 0 };
 const NAMES_AFTER: u32 = NAMES + LOW_DEPTH + 2 - 1 + COPIED_NAMES + 1 + LOWMIX;
 const BIG: &str = "/lowbig/big";
+/// The file of 64 MiB the volume holds in the frozen layer 00 (`xtask::data_image`): the probe writes
+/// it, which copies it up from the frozen layer, with the same bytes as `BIG`.
+const FROZEN_BIG: &str = "/frozenbig";
 const BIG_BYTES: u64 = 64 << 20;
 const LISTED: usize = 1024;
 const CHAIN: usize = 246;
@@ -158,9 +161,9 @@ fn list_count(names: &Handle<Channel>, path: &str) -> Option<(u32, u32)> {
 }
 
 /// The write of the lower file of 64 MiB begins its copy: the ticket of COPYING.
-fn begin_copy(names: &Handle<Channel>) -> Result<u64, u32> {
+fn begin_copy(names: &Handle<Channel>, path: &str) -> Result<u64, u32> {
     let mut w = Writer::new();
-    n::write_open(proto_fs::WRITE_ONLY, BIG.as_bytes(), &mut w).map_err(|_| u32::MAX)?;
+    n::write_open(proto_fs::WRITE_ONLY, path.as_bytes(), &mut w).map_err(|_| u32::MAX)?;
     let a = call(names, w.as_bytes(), rt::handle::Outgoing::new()).ok_or(u32::MAX)?;
     match n::read_copying(a.all()) {
         Some(Ok(ticket)) => Ok(ticket),
@@ -194,13 +197,14 @@ fn wait_copy(names: &Handle<Channel>, ticket: u64) -> u32 {
 fn big_copy_is_there(
     data: &Handle<Channel>,
     names: &Handle<Channel>,
+    path: &str,
 ) -> Result<(), core::fmt::Arguments<'static>> {
-    match stat(names, BIG) {
+    match stat(names, path) {
         Ok(info) if info.kind == 2 && info.size == BIG_BYTES => {}
         Ok(_) => return Err(format_args!("the copy is not a file of 64 MiB")),
         Err(_) => return Err(format_args!("no STAT of the copy")),
     }
-    let Opened::Pass(pass) = open(names, proto_fs::READ_ONLY, BIG) else {
+    let Opened::Pass(pass) = open(names, proto_fs::READ_ONLY, path) else {
         return Err(format_args!("the copy gives no pass"));
     };
     let mut buf = [0u8; 128];
@@ -249,7 +253,7 @@ pub fn run() -> i32 {
         },
     );
     // The copy of a lower file of 64 MiB goes on while the checks that follow are made.
-    let ticket = if COPY { begin_copy(&names) } else { Ok(0) };
+    let ticket = if COPY { begin_copy(&names, BIG) } else { Ok(0) };
     if ticket.is_err() {
         say(format_args!(
             "a lower file of 64 MiB is written: no COPYING"
@@ -323,7 +327,7 @@ pub fn run() -> i32 {
     match ticket {
         Ok(_) if !COPY => {}
         Ok(ticket) => match wait_copy(&names, ticket) {
-            0 => t.check(name, big_copy_is_there(&data, &names)),
+            0 => t.check(name, big_copy_is_there(&data, &names, BIG)),
             status => t.fail(
                 name,
                 format_args!("the copy ended with the status {status}"),
@@ -332,12 +336,41 @@ pub fn run() -> i32 {
         Err(status) => t.fail(name, format_args!("the write was answered {status}")),
     }
     changes(&mut t, &names, &control, &data);
+    if COPY {
+        frozen(&mut t, &names, &data);
+    }
     if t.failed == 0 {
         say(format_args!("scale checks passed"));
         0
     } else {
         say(format_args!("{} checks failed", t.failed));
         1
+    }
+}
+
+/// The stack of layers (C5 part A): a file of 64 MiB of a frozen layer is written (copied up), the
+/// live layer is frozen, and a rename of a directory that has a frozen one below it is EXDEV.
+fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
+    let name = "a file of 64 MiB of a frozen layer is copied up";
+    match begin_copy(names, FROZEN_BIG) {
+        Ok(ticket) => match wait_copy(names, ticket) {
+            0 => t.check(name, big_copy_is_there(data, names, FROZEN_BIG)),
+            status => t.fail(
+                name,
+                format_args!("the copy ended with the status {status}"),
+            ),
+        },
+        Err(status) => t.fail(name, format_args!("the write was answered {status}")),
+    }
+    let name = "the live layer is frozen";
+    match super::freeze::freeze(b"steps") {
+        0 => t.ok(name),
+        code => t.fail(name, format_args!("the freeze ended with {code}")),
+    }
+    let name = "a rename of a directory with a frozen one below it is EXDEV";
+    match change(names, n::ChangeOp::Rename, 0, "/d02", "/d02x") {
+        status if status == proto_fs::CROSS_DEVICE => t.ok(name),
+        status => t.fail(name, format_args!("the rename was answered {status}")),
     }
 }
 

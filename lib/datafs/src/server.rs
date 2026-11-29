@@ -667,8 +667,8 @@ impl Server {
         self.descriptions.iter().filter(|d| d.used).count()
     }
 
-    /// The peaks so far, and whether any of them grew since the last call (the service prints a
-    /// line when one does).
+    /// The peaks so far, when one of them passed 50, 75 or 90 percent of its table since the last
+    /// call (the service prints a line then).
     pub fn take_peaks(&mut self) -> Option<Peaks> {
         let now = Peaks {
             sessions: self.session_count(),
@@ -681,7 +681,18 @@ impl Server {
             descriptions: was.descriptions.max(now.descriptions),
             files: was.files.max(now.files),
         };
-        (self.peaks != was).then_some(self.peaks)
+        // Told at 50, 75 and 90 percent of a table, not at each step up.
+        let level = |v: usize, limit: usize| match v * 100 / limit {
+            90.. => 3,
+            75.. => 2,
+            50.. => 1,
+            _ => 0,
+        };
+        let (a, b) = (self.peaks, was);
+        let raised = level(a.sessions, SESSIONS) > level(b.sessions, SESSIONS)
+            || level(a.descriptions, DESCRIPTIONS) > level(b.descriptions, DESCRIPTIONS)
+            || level(a.files, FILES) > level(b.files, FILES);
+        raised.then_some(self.peaks)
     }
 
     /// The sessions the server knows.
@@ -1237,7 +1248,15 @@ impl Server {
                 }
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, true, (flags, mode, Some(ino)), &path[..n], w)
+                self.do_open(
+                    fs,
+                    si,
+                    &caller,
+                    true,
+                    (flags, mode, Some(ino)),
+                    &path[..n],
+                    w,
+                )
             }
             Method::Seek => {
                 let di = self.find(si, r.u32()?)?;
@@ -2204,9 +2223,7 @@ impl Server {
         }
         // The last places are kept for the native clients: the layered file service must always be
         // able to open a file, whatever the programs hold.
-        if !native
-            && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS
-        {
+        if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
             return Err(p::code(p::TABLE_FULL));
         }
         let di = self

@@ -243,6 +243,8 @@ pub struct Index {
     /// top: `prune_step` takes the children out (a child directory that has children adds its key).
     prune: [u32; PRUNE_MAX],
     prune_len: usize,
+    /// The keys of directories the pruning had no room for (see `orphan`).
+    pub prune_lost: u32,
     /// The `Gone` entries, and the sweep that takes them out: where it stands, and whether a
     /// listing let go since it started.
     pending: u32,
@@ -335,6 +337,7 @@ impl Index {
             walkers: [0; SLOTS],
             prune: [0; PRUNE_MAX],
             prune_len: 0,
+            prune_lost: 0,
             pending: 0,
             sweep_at: None,
             sweep_dirty: false,
@@ -1248,8 +1251,9 @@ impl Index {
             self.prune_len += 1;
         } else {
             // No room for the key: its children stay as entries nobody reaches (and the key is
-            // never given back). The table of keys is the loser; the build counts a directory a
-            // step at most, so this does not happen.
+            // never given back). The build takes a directory out of the way in each step before
+            // it goes on, so this does not happen; the count says if it ever does.
+            self.prune_lost += 1;
         }
     }
 
@@ -1273,6 +1277,8 @@ impl Index {
         } else if self.prune_len < PRUNE_MAX {
             self.prune[self.prune_len] = key;
             self.prune_len += 1;
+        } else {
+            self.prune_lost += 1;
         }
     }
 
@@ -1306,6 +1312,10 @@ impl Index {
         let e = self.slots[slot];
         if e.kind == Kind::Gone {
             self.free_slot(slot);
+        } else if e.kind == Kind::Dir && self.prune_len >= PRUNE_MAX && e.flags & HAS_CHILDREN != 0
+        {
+            self.prune_lost += 1;
+            self.take_out(slot as u32 + 1, true);
         } else if e.kind == Kind::Dir && self.prune_len < PRUNE_MAX {
             // The directory goes with its key, which the stack holds until its children are out.
             let key = e.dkey;

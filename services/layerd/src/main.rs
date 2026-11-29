@@ -1815,7 +1815,11 @@ impl Service<0> for Layerd {
         serve_line();
         self.core.gone(label);
         self.waiters.drop_owner(label);
-        if self.freeze_cancel.as_ref().is_some_and(|(l0, _)| *l0 == label) {
+        if self
+            .freeze_cancel
+            .as_ref()
+            .is_some_and(|(l0, _)| *l0 == label)
+        {
             self.freeze_cancel = None;
         }
         if let Some(place) = self.slot_of(label) {
@@ -1960,6 +1964,12 @@ impl Service<0> for Layerd {
                             );
                         }
                     }
+                }
+                if self.core.index.prune_lost != 0 {
+                    rt::println!(
+                        "layerd: the pruning had no room for {} directories: their names stay in the index",
+                        self.core.index.prune_lost
+                    );
                 }
                 let (names, marks) = self.core.left_out();
                 if names + marks != 0 {
