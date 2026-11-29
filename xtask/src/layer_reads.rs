@@ -156,7 +156,7 @@ pub fn measure() -> Result<Reads, String> {
     let dir = std::env::temp_dir().join(format!("stafeto-layer-reads-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("volume.img");
-    let made = data_image::make_layer_steps_volume(&file, 128 << 20);
+    let made = data_image::make_layer_steps_volume(&file, crate::layer_steps::DISK_BYTES);
     let medium = made.and_then(|()| std::fs::read(&file).map_err(|e| e.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
     let medium = medium?;
@@ -173,9 +173,19 @@ pub fn measure() -> Result<Reads, String> {
         fs: &mut fs,
         calls: [0; 64],
     };
+    // The stack of the scale volume from the bottom up: the frozen layers 00 and 01, then the live
+    // layer 02, as the layer service builds it.
+    let stack: [u8; 3] = [0, 1, 2];
+    let mut at = 0;
     loop {
-        match scan.step(&mut index, &mut direct, b"/.layers/00", 0) {
+        let layer = stack[at];
+        let root = format!("/.layers/{layer:02}");
+        match scan.step(&mut index, &mut direct, root.as_bytes(), layer) {
             Ok(Progress::More) => {}
+            Ok(Progress::Done) if at + 1 < stack.len() => {
+                at += 1;
+                scan.next_layer();
+            }
             Ok(Progress::Done) => break,
             Err(Failure::Volume(s)) => return Err(format!("the volume answered {s:?}")),
             Err(f) => return Err(format!("the build failed: {f:?}")),

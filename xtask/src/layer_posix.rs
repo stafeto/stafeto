@@ -2161,6 +2161,8 @@ mod tests {
             .chain(&CUT_CHECKS)
             .chain(&SCRIPT_CHECKS)
             .chain(&BARE_CHECKS)
+            .chain(&FREEZE_CHECKS)
+            .chain(&FREEZE_REREAD_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -2178,6 +2180,8 @@ mod tests {
                 + CUT_CHECKS.len()
                 + SCRIPT_CHECKS.len()
                 + BARE_CHECKS.len()
+                + FREEZE_CHECKS.len()
+                + FREEZE_REREAD_CHECKS.len()
         );
         for (feature, check) in SCRIPT_BREAKS {
             assert!(SCRIPT_CHECKS.contains(&check), "{feature}");
@@ -2207,6 +2211,17 @@ mod tests {
             Ok((false, true))
         );
         assert!(CUT_BREAK.0.starts_with("break-layerd-copy-"));
+        // The breaks of the freeze probe name a check of the phase they are caught in.
+        for (feature, program, reread, check) in FREEZE_BREAKS {
+            let checks: &[&str] = if reread {
+                &FREEZE_REREAD_CHECKS
+            } else {
+                &FREEZE_CHECKS
+            };
+            assert!(checks.contains(&check), "{feature}");
+            assert!(["layerd", "datafsd"].contains(&program), "{feature}");
+            assert!(feature.starts_with("break-layerd-") || feature.starts_with("break-datafs-"));
+        }
         // The breaks of the write probe name a check of its phase.
         for (feature, reread, check) in WRITE_BREAKS {
             let checks: &[&str] = if reread {

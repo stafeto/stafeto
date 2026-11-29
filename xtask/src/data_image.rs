@@ -974,14 +974,16 @@ mod tests {
     fn the_scale_volume_has_8192_names_and_the_chain_the_volume_allows() {
         let entries = layer_steps_entries();
         let under = |dir: &str| entries.iter().filter(|e| e.path.starts_with(dir)).count();
-        // The names, the marks and the marker of the opaque directory.
+        // The live layer is 02: the names (the opaque directory and its marker among them) and
+        // the marks.
         assert_eq!(
-            entries
-                .iter()
-                .filter(|e| e.path.starts_with("/.layers/00/"))
-                .count(),
-            STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS + 1
+            under("/.layers/02/"),
+            STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS
         );
+        // The frozen layers 00 and 01 hold the shadows and the frozen file, and nothing else.
+        assert!(under("/.layers/00/") > 0 && under("/.layers/01/") > 0);
+        assert!(entries.iter().any(|e| e.path == "/.layers/00/frozenbig"
+            && e.bytes.map(|b| b.len()) == Some(STEPS_FROZEN_BYTES)));
         let mut seen = std::collections::HashSet::new();
         for e in &entries {
             assert!(seen.insert(e.path), "{} twice", e.path);
@@ -989,10 +991,15 @@ mod tests {
             assert!(parent.is_empty() || seen.contains(parent), "{}", e.path);
             assert!(e.path.len() <= 506, "{}", e.path);
         }
+        // The listing of `/etc` lies in the live layer and in 00, the directories in the live
+        // layer, and the ones the probe does not rename in 01 too.
+        assert_eq!(under("/.layers/02/etc/"), STEPS_LISTED);
         assert_eq!(under("/.layers/00/etc/"), STEPS_LISTED);
         for d in ["d00", "d01"] {
-            assert_eq!(under(&format!("/.layers/00/{d}/")), 1024);
+            assert_eq!(under(&format!("/.layers/02/{d}/")), 1024);
+            assert_eq!(under(&format!("/.layers/01/{d}/")), 0);
         }
+        assert_eq!(under("/.layers/01/d02/"), 1024);
         let deep = entries
             .iter()
             .find(|e| e.path.ends_with("/a/f"))
@@ -1006,7 +1013,7 @@ mod tests {
     #[test]
     fn the_scale_volume_is_made_on_a_disk_of_the_probes_size() {
         let path = temp("steps");
-        let made = make_layer_steps_volume(&path, 128 << 20);
+        let made = make_layer_steps_volume(&path, crate::layer_steps::DISK_BYTES);
         let _ = std::fs::remove_file(&path);
         made.unwrap();
     }
