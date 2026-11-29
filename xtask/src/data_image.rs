@@ -458,8 +458,13 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
             0o600,
             0,
             0,
-            b"STAFLAYR 1\nnext 01\nino 9000\nlower -\nlayer 00 live unsealed - -\n",
+            b"STAFLAYR 2\nnext 03\nino 9000\nlower -\n\
+              layer 00 frozen unsealed - - - ok 100 0 -\n\
+              layer 01 frozen unsealed - - 00 ok 200 0 -\n\
+              layer 02 live unsealed - - 01 ok 0 0 -\n",
         ),
+        LayerEntry::dir("/.layers/01", 0o755, 0, 0),
+        LayerEntry::dir("/.layers/02", 0o755, 0, 0),
     ];
     let mut names = 0;
     let mut dir = String::from("/.layers/00");
@@ -552,6 +557,42 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
         }
         d += 1;
     }
+    // The stack of layers (C5 part A): the live layer is 02, and the frozen layers 00 and 01 hold
+    // the same names again (the chain of directories and the files of `/etc` in 00, the directories
+    // `d00` and on with their files in 01), so the build reads three layers, the merged index has
+    // the 8,192 names, and a path of 247 components, the listing of 1,024 names and the directories
+    // `d00` and on lie in all three.
+    let shadows: Vec<LayerEntry> = out
+        .iter()
+        .filter_map(|e| {
+            let rest = e.path.strip_prefix("/.layers/00/")?;
+            let first = rest.split('/').next()?;
+            let layer = if first == "a" || rest.starts_with("etc") {
+                "00"
+            } else if first.starts_with('d')
+                && first[1..].bytes().all(|b| b.is_ascii_digit())
+                && !["d00", "d01", "d03"].contains(&first)
+            {
+                // The directories the probe renames stay in the live layer alone: a directory
+                // with a frozen one below it is EXDEV for a rename.
+                "01"
+            } else {
+                return None;
+            };
+            if e.path.ends_with("/f") && first == "a" {
+                return None;
+            }
+            let mut copy = e.clone();
+            copy.path = leak(format!("/.layers/{layer}/{rest}"));
+            Some(copy)
+        })
+        .collect();
+    for e in &mut out {
+        if let Some(rest) = e.path.strip_prefix("/.layers/00/") {
+            e.path = leak(format!("/.layers/02/{rest}"));
+        }
+    }
+    out.extend(shadows);
     out
 }
 

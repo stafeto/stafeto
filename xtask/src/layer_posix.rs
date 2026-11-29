@@ -343,6 +343,13 @@ fn last_word(line: &str) -> &str {
 /// names of the layer of the user and of the lower set and the sizes of the layer's files, then the
 /// lines of the rest of the script, in order (`ls -1` of `/many` is in the same reverse order).
 pub fn read_ash(lines: &[String]) -> Result<(), String> {
+    // The line of the data file service at a new peak of its tables comes at any time.
+    let kept: Vec<String> = lines
+        .iter()
+        .filter(|l| !l.contains("datafs: peak "))
+        .cloned()
+        .collect();
+    let lines = &kept[..];
     let at = lines
         .iter()
         .position(|l| l == "layer-shell-ready")
