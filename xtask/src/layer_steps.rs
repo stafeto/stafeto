@@ -477,8 +477,11 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The break: the service that walks the whole layer in one step must fail the gate.
-pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
+pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
     for (feature, gate_only) in BREAKS {
+        if only.is_some_and(|f| f != feature) {
+            continue;
+        }
         let features: &'static [&'static str] =
             Box::leak(vec!["steps", feature].into_boxed_slice());
         let (output, seconds) = boot(machine, features)?;
@@ -542,7 +545,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(machine),
         Some("nocopy") if args.len() == 1 => nocopy(machine),
-        Some("breaks") if args.len() == 1 => breaks(machine),
+        Some("breaks") if args.len() <= 2 => breaks(machine, args.get(1).map(String::as_str)),
         Some(other) => Err(format!(
             "layer-steps [breaks | nocopy]: unknown argument {other}"
         )),
