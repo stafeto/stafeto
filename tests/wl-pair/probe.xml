@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="wl_pair_probe">
+
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright (C) 2026 Sergey Subbotin
+  </copyright>
+
+  <interface name="wl_pair" version="1">
+    <description summary="the probe's own interface">
+      The server of the probe reads a buffer a client made from a pool of
+      the wl_shm global and answers with the result of a CRC-32 check, so
+      the pixels the client wrote are seen to have crossed the process
+      boundary through the shared memory of the pool.
+    </description>
+
+    <request name="submit">
+      <description summary="check the pixels of a buffer">
+        The server computes the CRC-32 of the width times height words of the
+        buffer and compares it with the one the client sent.
+      </description>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+      <arg name="crc" type="uint"/>
+    </request>
+
+    <request name="finish">
+      <description summary="the client is done; the server answers and leaves"/>
+    </request>
+
+    <event name="result">
+      <description summary="the answer to a submit">
+        matches is 1 when the CRC-32 of the pixels is the one the client
+        sent, 0 when it is not.
+      </description>
+      <arg name="matches" type="uint"/>
+    </event>
+  </interface>
+
+</protocol>
