@@ -1190,9 +1190,9 @@ impl Layerd {
             }
         }
         if worker::commit_free()
-            && let Some(order) = self.core.write_wanted()
+            && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_freeze(&order) {
+            if worker::publish_commit(&self.core.composition, kind) {
                 kicked = true;
             } else {
                 self.core.write_abandoned();
@@ -1234,9 +1234,9 @@ impl Layerd {
     /// The raise of the root during the build: the write of COMPOSITION goes to the worker.
     fn pump_raise(&mut self) {
         if worker::commit_free()
-            && let Some(order) = self.core.write_wanted()
+            && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_freeze(&order) {
+            if worker::publish_commit(&self.core.composition, kind) {
                 if let Some(kick) = &self.kick {
                     let _ = sys::notify(kick, 1);
                 }
@@ -1284,8 +1284,8 @@ impl Layerd {
         if self.freeze_op.is_some() || self.core.hash.committing || !worker::commit_free() {
             return st(l::BUSY);
         }
-        let order = match self.core.freeze_begin(note) {
-            Ok(order) => order,
+        let kind = match self.core.freeze_start(note) {
+            Ok(kind) => kind,
             Err(code) => return st(code),
         };
         let Some(rec) = self.sessions[place].as_mut() else {
@@ -1296,7 +1296,7 @@ impl Layerd {
             self.core.freeze_abort();
             return st(l::BUSY);
         };
-        if !worker::publish_freeze(&order) {
+        if !worker::publish_commit(&self.core.composition, kind) {
             self.ops.finish(&mut rec.long, label, key);
             self.core.freeze_abort();
             return st(l::BUSY);

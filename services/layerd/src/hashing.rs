@@ -282,6 +282,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// nothing is to be written. The order goes to the worker's commit place, and `write_done` ends
     /// it.
     pub fn write_wanted(&mut self) -> Option<Order> {
+        let kind = self.write_kind()?;
+        Some(Order {
+            composition: self.composition,
+            kind,
+        })
+    }
+
+    /// `write_wanted` without the copy of the composition, which the caller gives the worker from
+    /// `Core::composition` (`worker::publish_commit`).
+    pub fn write_kind(&mut self) -> Option<Write> {
         if self.hash.committing {
             return None;
         }
@@ -291,10 +301,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         self.hash.committing = true;
         self.hash.in_flight = Some(kind);
-        Some(Order {
-            composition: self.composition,
-            kind,
-        })
+        Some(kind)
     }
 
     fn next_write(&mut self) -> Option<Write> {

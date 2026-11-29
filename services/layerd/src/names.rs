@@ -426,6 +426,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// description is open for writing in the live layer; TOO_MANY at the limit of layers). The
     /// lock stays with the freeze until `freeze_done` or `freeze_abort`.
     pub fn freeze_begin(&mut self, note: &[u8]) -> Result<crate::freeze::Order, u32> {
+        let kind = self.freeze_start(note)?;
+        Ok(crate::freeze::Order {
+            composition: self.composition,
+            kind,
+        })
+    }
+
+    /// `freeze_begin` without the copy of the composition: what the order holds besides it (the
+    /// loop's step does not copy 3 KiB more than it must).
+    pub fn freeze_start(&mut self, note: &[u8]) -> Result<crate::commit::Kind, u32> {
         if let Err(Status::Unknown(code)) = self.gate() {
             return Err(code);
         }
@@ -433,12 +443,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if !self.work.lock(FREEZE_LOCK) {
             return Err(l::BUSY);
         }
-        let checked = self.freeze_checks();
-        match checked {
-            Ok(()) => Ok(crate::freeze::Order {
-                composition: self.composition,
-                kind: crate::commit::Kind::Freeze(note),
-            }),
+        match self.freeze_checks() {
+            Ok(()) => Ok(crate::commit::Kind::Freeze(note)),
             Err(code) => {
                 self.work.unlock(FREEZE_LOCK);
                 Err(code)

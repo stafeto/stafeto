@@ -112,6 +112,26 @@ pub fn publish_freeze(order: &freeze::Order) -> bool {
     true
 }
 
+/// The loop's side: `publish_freeze` of the order made in the place, with one copy of the
+/// composition.
+pub fn publish_commit(
+    composition: &layerd::composition::Composition,
+    kind: layerd::commit::Kind,
+) -> bool {
+    if FREEZE.state.load(Acquire) != FREE {
+        return false;
+    }
+    // SAFETY: the place is FREE: the thread does not look at it before the store below.
+    unsafe {
+        *FREEZE.order.get() = Some(freeze::Order {
+            composition: *composition,
+            kind,
+        })
+    };
+    FREEZE.state.store(ORDERED, Release);
+    true
+}
+
 /// The loop's side: the order is taken back while the thread has not taken it.
 pub fn withdraw_freeze() -> bool {
     FREEZE
