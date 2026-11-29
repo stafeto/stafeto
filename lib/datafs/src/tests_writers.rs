@@ -3,7 +3,7 @@
 
 //! WRITERS (45): the descriptions open for writing under a path.
 
-use crate::tests_perm::{OWNER, ROOT, Rig};
+use crate::tests_perm::{GROUP, OTHER, OWNER, ROOT, Rig};
 use proto_data as p;
 use proto_wire::Status;
 
@@ -134,4 +134,31 @@ fn a_description_of_a_file_under_a_read_only_directory_changes_nothing() {
     rig.call(ROOT, |w| p::fchmod(g, 0o600, w)).unwrap();
     // The change by a path of a native client is the service's own and is not refused.
     rig.call(ROOT, |w| p::chmod(b"/l/01/f", 0o640, w)).unwrap();
+}
+
+#[test]
+fn programs_leave_the_last_files_to_a_native_client() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/m", 0o777).unwrap();
+    for i in 0..crate::FILES {
+        rig.put(ROOT, format!("/m/f{i}").as_bytes(), 0o666, b"x");
+    }
+    let keep = crate::server::NATIVE_FILES;
+    // Two sessions of programs open the files that are open at once (a session holds 32).
+    for i in 0..crate::FILES - keep {
+        let who = if i < 32 { OWNER } else { GROUP };
+        rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0).unwrap();
+    }
+    // Another program is refused the next one, the native client is not, and a name that is open
+    // already needs no place.
+    let next = format!("/m/f{}", crate::FILES - keep);
+    assert_eq!(
+        rig.open(OTHER, next.as_bytes(), p::READ, 0),
+        Err(p::code(p::TABLE_FULL))
+    );
+    assert!(rig.open(OTHER, b"/m/f0", p::READ, 0).is_ok());
+    for i in 0..keep {
+        let name = format!("/m/f{}", crate::FILES - keep + i);
+        rig.open(ROOT, name.as_bytes(), p::READ, 0).unwrap();
+    }
 }

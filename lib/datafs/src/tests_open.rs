@@ -638,6 +638,48 @@ mod served {
     }
 
     #[test]
+    fn more_than_64_descriptions_are_held_cloned_and_passed_with_the_wide_masks() {
+        let mut state = Storage::boxed();
+        let mut t = Rig::new(&mut state);
+        // Four sessions of four trees hold 30 descriptions each of 30 files: 120 descriptions
+        // (the bits above 63 of the masks), over 30 nodes.
+        let mut held = Vec::new();
+        for owner in 1..=4u64 {
+            let mut mine = Vec::new();
+            for i in 0..30 {
+                mine.push(t.open(owner, std::format!("/w{i}").as_bytes(), RW));
+            }
+            held.push(mine);
+        }
+        assert_eq!(t.server.open_count(), 120);
+        // The last session clones its last descriptions (indexes 90 and over) into a child.
+        let last = &held[3];
+        let birth = word(&t.call(4, 400, |w| p::clone(&last[20..30], w)).unwrap(), 0);
+        let _ = birth;
+        t.write(4, last[29], b"high");
+        t.close(4, last[29]).unwrap();
+        // The child holds the description the parent let go of, and reads what was written.
+        t.seek(400, last[29], 0, p::SEEK_SET).unwrap();
+        assert_eq!(t.read(400, last[29], 4), b"high");
+        // The tree of the parent and the child hold the same descriptions once.
+        for h in &last[20..29] {
+            t.close(4, *h).unwrap();
+        }
+        assert_eq!(t.server.open_count(), 120);
+        // A pass of a description with a high index is spent by another session.
+        let h = last[25];
+        t.call(400, 900, |w| p::handle_call(p::Method::Export, h, w))
+            .unwrap();
+        let adopted = t.call(5, 900, p::adopt).unwrap();
+        assert_eq!(word(&adopted, 4), p::KIND_FILE);
+        // Every session that goes gives its descriptions back, whatever the bit.
+        for owner in [1u64, 2, 3, 4, 400, 5] {
+            t.server.gone(&mut t.fs, owner);
+        }
+        assert_eq!(t.server.open_count(), 0);
+    }
+
+    #[test]
     fn the_open_files_of_the_service_are_a_table_that_fills_for_everyone() {
         let mut state = Storage::boxed();
         let mut t = Rig::new(&mut state);

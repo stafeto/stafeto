@@ -101,6 +101,10 @@ pub const DIRS_MAX: u64 = p::DIRS_MAX;
 pub const PASSES: usize = 16;
 /// The directories whose count of entries the server remembers.
 const COUNT_CACHE: usize = 8;
+/// The descriptions and the files of the volume that only a native client may take the last of: a
+/// process tree of programs cannot take the whole table.
+pub const NATIVE_DESCRIPTIONS: usize = 8;
+pub const NATIVE_FILES: usize = 4;
 /// The paths READ_ONLY keeps.
 pub const READ_ONLY_MAX: usize = 16;
 /// The hidden directory of the files that are unlinked and still open.
@@ -1135,7 +1139,7 @@ impl Server {
                 let (flags, mode, raw) = p::read_open(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, (flags, mode, None), &path[..n], w)
+                self.do_open(fs, si, &caller, native, (flags, mode, None), &path[..n], w)
             }
             Method::Close => {
                 let di = self.find(si, r.u32()?)?;
@@ -1233,7 +1237,7 @@ impl Server {
                 }
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, (flags, mode, Some(ino)), &path[..n], w)
+                self.do_open(fs, si, &caller, true, (flags, mode, Some(ino)), &path[..n], w)
             }
             Method::Seek => {
                 let di = self.find(si, r.u32()?)?;
@@ -2184,6 +2188,7 @@ impl Server {
         fs: &mut Fs<'_, D>,
         si: usize,
         caller: &Caller,
+        native: bool,
         (flags, mode, number): (u32, u32, Option<u64>),
         path: &[u8],
         w: &mut Writer,
@@ -2196,6 +2201,13 @@ impl Server {
             || tree.count_ones() as usize >= ROOT_DESCRIPTIONS
         {
             return Err(p::code(p::TOO_MANY_OPEN));
+        }
+        // The last places are kept for the native clients: the layered file service must always be
+        // able to open a file, whatever the programs hold.
+        if !native
+            && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS
+        {
+            return Err(p::code(p::TABLE_FULL));
         }
         let di = self
             .descriptions
@@ -2314,6 +2326,10 @@ impl Server {
                 let (ni, fresh) = match self.node_at(path) {
                     Some(ni) => (ni, false),
                     None => {
+                        if !native && self.nodes.iter().filter(|n| !n.used).count() <= NATIVE_FILES
+                        {
+                            return Err(p::code(p::TABLE_FULL));
+                        }
                         let ni = self
                             .nodes
                             .iter()
