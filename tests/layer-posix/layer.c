@@ -2499,6 +2499,13 @@ static int run_helper(const char *a1, const char *a2, const char *a3) {
     return wait_ok(pid);
 }
 
+static int run_helper4(const char *a1, const char *a2, const char *a3, const char *a4) {
+    char *argv[] = {"layer-names", (char *)a1, (char *)a2, (char *)a3, (char *)a4, NULL};
+    pid_t pid = 0;
+    if (posix_spawn(&pid, "/bin/layer-names", NULL, NULL, argv, environ) != 0) return -1;
+    return wait_ok(pid);
+}
+
 static int make_file(const char *path, const char *bytes) {
     int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd < 0) return -1;
@@ -2794,7 +2801,7 @@ static int the_names_of_three_layers_and_a_live_one_are_made(void) {
     LP_CHECK(run_helper("freeze", "L2", NULL) == 0);
     LP_CHECK(make_file("/rb/d", "d3\n") == 0);
     LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/d", "d3\n"));
-    LP_CHECK(run_helper("list", "3", "3", "0") == 0);
+    LP_CHECK(run_helper4("list", "3", "3", "0") == 0);
     return 0;
 }
 
@@ -2811,7 +2818,7 @@ static int a_rollback_to_the_lowest_layer_takes_the_names_above_it_away(void) {
     LP_CHECK(readdir(old) == NULL && errno == EIO);
     closedir(old);
     /* The stack: one frozen layer, the old ones deferred (the live layer held a name), a new live. */
-    LP_CHECK(run_helper("list", "1", "4", "3") == 0);
+    LP_CHECK(run_helper4("list", "1", "4", "3") == 0);
     return 0;
 }
 
@@ -2823,7 +2830,7 @@ static int a_rollback_forward_brings_every_name_back_with_its_bytes(void) {
     LP_CHECK(has_bytes("/rb/d", "d3\n") && has_bytes("/rb/dir/x", "x0\n") && has_bytes("/rb/dir/y", "y2\n"));
     LP_CHECK(stat("/rb/dir", &st) == 0 && S_ISDIR(st.st_mode));
     /* The live layer 04 was empty: it is gone, and the new live layer is the next number. */
-    LP_CHECK(run_helper("list", "4", "5", "0") == 0);
+    LP_CHECK(run_helper4("list", "4", "5", "0") == 0);
     /* A write goes to the new live layer; the rollback of a layer that is live is refused. */
     LP_CHECK(make_file("/rb/e", "e5\n") == 0);
     LP_CHECK(run_helper("rollback", "5", NULL) != 0);
@@ -2841,7 +2848,7 @@ static int a_removal_takes_a_deferred_subtree_and_leaves_the_rest(void) {
     LP_CHECK(run_helper("remove", "0", NULL) != 0);
     LP_CHECK(run_helper("remove", "2", NULL) == 0);
     LP_CHECK(run_helper("status", "wait", NULL) == 0);
-    LP_CHECK(run_helper("list", "2", "6", "0") == 0);
+    LP_CHECK(run_helper4("list", "2", "6", "0") == 0);
     LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n"));
     LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
     LP_CHECK(make_file("/rb/f", "f6\n") == 0);
@@ -2872,7 +2879,7 @@ static int the_stack_after_a_rollback_and_a_removal_is_the_same_after_a_restart(
     LP_CHECK(has_bytes("/rb/dir/x", "x0\n"));
     LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
     LP_CHECK(FAILS(stat("/rb/e", &st), ENOENT) && FAILS(stat("/rb/dir/y", &st), ENOENT));
-    LP_CHECK(run_helper("list", "2", "6", "0") == 0);
+    LP_CHECK(run_helper4("list", "2", "6", "0") == 0);
     return 0;
 }
 

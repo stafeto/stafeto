@@ -59,6 +59,8 @@ fn main() {
     for (feature, name) in [
         ("CARGO_FEATURE_PHASE_SCRIPT", "script"),
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
+        ("CARGO_FEATURE_PHASE_ROLLBACK", "rollback"),
+        ("CARGO_FEATURE_PHASE_ROLLBACKREREAD", "rollbackreread"),
         ("CARGO_FEATURE_PHASE_COPYRACE", "copyrace"),
         ("CARGO_FEATURE_PHASE_COPYFULL", "copyfull"),
         ("CARGO_FEATURE_PHASE_COPYFULLREREAD", "copyfullreread"),
