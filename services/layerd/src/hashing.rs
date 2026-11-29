@@ -360,6 +360,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             if let Write::Raise { .. } = kind {
                 self.hash.raise = None;
+                self.raising = false;
+                self.state = State::Failed(ended.code);
             }
             return Err(ended.code);
         }
@@ -385,6 +387,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.hash.degraded = true;
                 let live = self.composition.live().number;
                 self.hash.event(Event::Raised(layer, live));
+                // The build starts again over the new stack.
+                self.restart_build();
             }
             _ => {}
         }

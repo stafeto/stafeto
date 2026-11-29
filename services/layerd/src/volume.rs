@@ -62,6 +62,29 @@ pub trait Volume {
     fn read_dir_attr_raw(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)>;
     /// The pass of the description `handle`.
     fn export(&mut self, handle: u32) -> R<Self::Pass>;
+    /// Starts the load of the sealed layer `layer` from its MANIFEST (the worker reads
+    /// `NN.MANIFEST` and `NN.INODES`, `feed`): `root` is the root COMPOSITION has. False when
+    /// the volume has no loader and the layer is read by its directories.
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        let _ = (layer, root);
+        Ok(false)
+    }
+    /// The next chunk of the load, copied into `chunk`.
+    fn load_poll(&mut self, chunk: &mut crate::feed::Chunk) -> R<LoadPoll> {
+        let _ = chunk;
+        Ok(LoadPoll::Done)
+    }
+    /// Whether the directory of the line `line` of the MANIFEST holds the opaque marker, and
+    /// whether the root of the layer does (known from the first chunk on).
+    fn load_opaque(&self, line: u64) -> bool {
+        let _ = line;
+        false
+    }
+    fn load_root_opaque(&self) -> bool {
+        false
+    }
+    /// The load stops before its end: the worker lets go of what it holds.
+    fn load_cancel(&mut self) {}
     /// One batch of the entries of the directory description `handle` as the bytes of the reply
     /// after its `more` word (`proto_data::read_dir_reply`: for each entry the number u64, the kind
     /// u32, the length of the name u32 and the name) copied to `out`; the length and whether more
@@ -86,6 +109,19 @@ pub trait Volume {
         }
         Ok((len, more))
     }
+}
+
+/// What the load of a sealed layer from its MANIFEST (`feed`) has for the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadPoll {
+    /// The worker has no chunk yet: it tells the loop when it has.
+    Wait,
+    /// A chunk was copied into the one given.
+    Chunk,
+    /// The layer does not match its manifest.
+    Mismatch,
+    /// Every chunk was taken.
+    Done,
 }
 
 /// The bytes of a batch of a listing: a message less its status and its `more` word.

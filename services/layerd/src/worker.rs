@@ -32,6 +32,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
 use layerd::check::Check;
 use layerd::copy::{Copier, Ended, Order, PLACES};
+use layerd::feed::{Chunk, Feeder, Opaque, Out};
 use layerd::freeze;
 use layerd::hashing::{JobEnded, JobOrder, JobResult};
 use layerd::seal::Seal;
@@ -230,6 +231,155 @@ pub fn commit_free() -> bool {
     FREEZE.state.load(Acquire) == FREE
 }
 
+// The load of a sealed layer from its MANIFEST (`layerd::feed`): the loop orders it with
+// `load_begin`, the thread reads the MANIFEST twice and gives the loop a chunk of lines at a time
+// (state FULL, until the loop has copied it), and says how it ended. The loop waits for the
+// notification the thread gives when it has a chunk or an end.
+const LOAD_NONE: u8 = 0;
+const LOAD_ORDERED: u8 = 1;
+const LOAD_RUNNING: u8 = 2;
+const LOAD_FULL: u8 = 3;
+const LOAD_DONE: u8 = 4;
+const LOAD_MISMATCH: u8 = 5;
+const LOAD_FAILED: u8 = 6;
+
+static LOAD_STATE: AtomicU8 = AtomicU8::new(LOAD_NONE);
+static LOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+static LOAD_LAYER: AtomicU8 = AtomicU8::new(0);
+static LOAD_ROOT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+struct LoadStatics {
+    feeder: UnsafeCell<Feeder>,
+    chunk: UnsafeCell<Chunk>,
+    opaque: UnsafeCell<Opaque>,
+}
+
+// SAFETY: the thread owns the statics while the state is ORDERED or RUNNING, the loop while it is
+// FULL (the chunk) or at rest (the notes of the opaque directories, which the thread wrote before
+// the first chunk and does not touch again until the next load).
+unsafe impl Sync for LoadStatics {}
+
+static LOAD: LoadStatics = LoadStatics {
+    feeder: UnsafeCell::new(Feeder::new()),
+    chunk: UnsafeCell::new(Chunk::new()),
+    opaque: UnsafeCell::new(Opaque::new()),
+};
+
+/// The raw handle of the kick, for the loop's calls that have none at hand.
+static KICK: AtomicU64 = AtomicU64::new(0);
+
+fn kick() {
+    let raw = KICK.load(Acquire);
+    if raw != 0 {
+        let kick = Handle::<Channel>::borrowed(abi::Handle(raw));
+        let _ = sys::notify(&kick, 1);
+    }
+}
+
+/// The loop's side: orders the load of the sealed layer `layer` whose root is `root`; false when
+/// there is no thread to do it.
+pub fn load_begin(layer: u8, root: &[u8; 32]) -> bool {
+    if KICK.load(Acquire) == 0 || LOAD_STATE.load(Acquire) != LOAD_NONE {
+        return false;
+    }
+    for (i, word) in LOAD_ROOT.iter().enumerate() {
+        let bytes: [u8; 8] = root[8 * i..8 * i + 8].try_into().unwrap_or([0; 8]);
+        word.store(u64::from_le_bytes(bytes), Release);
+    }
+    LOAD_LAYER.store(layer, Release);
+    LOAD_CANCEL.store(false, Release);
+    LOAD_STATE.store(LOAD_ORDERED, Release);
+    kick();
+    true
+}
+
+/// The loop's side: the next chunk, copied into `out`, or how the load stands.
+pub fn load_poll(out: &mut Chunk) -> layerd::volume::LoadPoll {
+    use layerd::volume::LoadPoll;
+    match LOAD_STATE.load(Acquire) {
+        LOAD_FULL => {
+            // SAFETY: FULL is the thread's word that the chunk is whole; it does not touch it
+            // before the store below.
+            let c = unsafe { &*LOAD.chunk.get() };
+            out.text[..c.len].copy_from_slice(&c.text[..c.len]);
+            out.inodes[..8 * c.lines].copy_from_slice(&c.inodes[..8 * c.lines]);
+            (out.len, out.lines, out.first, out.last) = (c.len, c.lines, c.first, c.last);
+            LOAD_STATE.store(LOAD_RUNNING, Release);
+            kick();
+            LoadPoll::Chunk
+        }
+        LOAD_DONE => {
+            LOAD_STATE.store(LOAD_NONE, Release);
+            LoadPoll::Done
+        }
+        LOAD_MISMATCH | LOAD_FAILED => {
+            LOAD_STATE.store(LOAD_NONE, Release);
+            LoadPoll::Mismatch
+        }
+        _ => LoadPoll::Wait,
+    }
+}
+
+pub fn load_opaque(line: u64) -> bool {
+    // SAFETY: see `LoadStatics`: the notes are whole when the first chunk is.
+    unsafe { (*LOAD.opaque.get()).get(line) }
+}
+
+pub fn load_root_opaque() -> bool {
+    // SAFETY: as `load_opaque`.
+    unsafe { (*LOAD.opaque.get()).root }
+}
+
+/// The loop's side: the load stops. The thread lets go of what it holds at its next turn.
+pub fn load_cancel() {
+    if LOAD_STATE.load(Acquire) != LOAD_NONE {
+        LOAD_CANCEL.store(true, Release);
+        kick();
+    }
+}
+
+/// Whether the load has work for the thread (not while a chunk waits for the loop).
+fn load_active() -> bool {
+    matches!(LOAD_STATE.load(Acquire), LOAD_ORDERED | LOAD_RUNNING) || LOAD_CANCEL.load(Acquire)
+}
+
+/// One unit of the load; true when the thread has told the loop something.
+fn load_turn(moves: &mut Moves) -> bool {
+    // SAFETY: the thread owns the statics while the load is ORDERED or RUNNING.
+    let (feeder, chunk, opaque) = unsafe {
+        (
+            &mut *LOAD.feeder.get(),
+            &mut *LOAD.chunk.get(),
+            &mut *LOAD.opaque.get(),
+        )
+    };
+    if LOAD_CANCEL.swap(false, Acquire) {
+        feeder.abort(moves);
+        LOAD_STATE.store(LOAD_NONE, Release);
+        return false;
+    }
+    if LOAD_STATE.load(Acquire) == LOAD_ORDERED {
+        let mut root = [0u8; 32];
+        for (i, word) in LOAD_ROOT.iter().enumerate() {
+            root[8 * i..8 * i + 8].copy_from_slice(&word.load(Acquire).to_le_bytes());
+        }
+        feeder.start(LOAD_LAYER.load(Acquire), root, opaque);
+        LOAD_STATE.store(LOAD_RUNNING, Release);
+        return false;
+    }
+    let told = |state: u8| {
+        LOAD_STATE.store(state, Release);
+        true
+    };
+    match feeder.step(moves, chunk, opaque) {
+        Ok(Out::More) => false,
+        Ok(Out::Chunk) => told(LOAD_FULL),
+        Ok(Out::Loaded) => told(LOAD_DONE),
+        Ok(Out::Mismatch) => told(LOAD_MISMATCH),
+        Err(_) => told(LOAD_FAILED),
+    }
+}
+
 /// The state of the hash jobs the thread runs, in statics because of its size: the walk of a layer
 /// (a listing of 1,024 names), the seal and the check.
 struct HashState {
@@ -323,6 +473,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
     let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, LEVEL)
         .map_err(|_| "no kick for the thread")?;
     DONE.store(start.done.into_raw().0, Release);
+    // The loop's kick, for the calls that order work from where the handle is not at hand.
     JOBS.store(jobs.into_raw().0, Release);
     // The Files and the data session are kept for the thread's life.
     FILES.store(start.files.sessions().0.raw().0, Release);
@@ -363,6 +514,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
     let _ = rt::budget::bind("layerd", "the worker", budget, &thread);
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
     core::mem::forget(thread);
+    KICK.store(kick.raw().0, Release);
     Ok(Some(kick))
 }
 
@@ -527,7 +679,7 @@ extern "C" fn run(_: u64) -> ! {
             let _ = sys::notify(&done, 1);
             continue;
         }
-        let hash = running.is_some() || waiting_job().is_some();
+        let hash = running.is_some() || waiting_job().is_some() || load_active();
         match turns.next(copier.busy() > 0, hash) {
             Turn::Idle => {
                 // Nothing to do: wait for the loop's kick. A kick that came since the look at the
@@ -535,7 +687,13 @@ extern "C" fn run(_: u64) -> ! {
                 let _ = sys::receive(&jobs);
             }
             Turn::Hash => {
-                if hash_turn(&mut moves, &mut running) {
+                // The loop waits for a load: it goes first.
+                let told = if load_active() {
+                    load_turn(&mut moves)
+                } else {
+                    hash_turn(&mut moves, &mut running)
+                };
+                if told {
                     let _ = sys::notify(&done, 1);
                 }
             }

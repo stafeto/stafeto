@@ -4810,4 +4810,196 @@ mod hashing_tests {
         core.check_depart(7, |_, _| {});
         assert!(core.hash.jobs.get(s.place).is_some_and(|m| !m.cancelled));
     }
+
+    /// The fields of an entry of the index that do not depend on the order the names went in.
+    fn shape(core: &C<'_>, path: &str) -> Option<std::string::String> {
+        entry_at(core, path).map(|e| {
+            std::format!(
+                "{:?} layer {} flags {} number {} uid {} gid {} mode {:o} live {}",
+                e.kind,
+                e.layer,
+                e.flags,
+                e.number,
+                e.uid,
+                e.gid,
+                e.mode,
+                e.live_children
+            )
+        })
+    }
+
+    /// Every path the layers of the volume hold, as the merged view names it.
+    fn paths_of(v: &FakeVolume) -> std::collections::BTreeSet<std::string::String> {
+        let mut out = std::collections::BTreeSet::new();
+        for k in v.nodes.keys() {
+            let text = std::string::String::from_utf8_lossy(k).to_string();
+            let Some(rest) = text.strip_prefix("/.layers/") else {
+                continue;
+            };
+            let Some((n, path)) = rest.split_once('/') else {
+                continue;
+            };
+            if n.len() == 2 && n.bytes().all(|c| c.is_ascii_digit()) {
+                // A mark or a link file names the name it hides or holds.
+                let mut p = std::string::String::new();
+                for part in path.split('/') {
+                    p.push('/');
+                    if let Some(t) = part.strip_prefix(".wh..wh.lnk.") {
+                        p.push_str(t);
+                    } else if part.starts_with(".wh..wh..") {
+                        p.pop();
+                    } else if let Some(t) = part.strip_prefix(".wh.") {
+                        p.push_str(t);
+                    } else {
+                        p.push_str(part);
+                    }
+                }
+                out.insert(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_sealed_stack_builds_from_its_manifests_to_the_index_the_directories_give() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        assert!(!core.has_unsealed() || core.composition.layer(2).is_some());
+        let volume = core.volume;
+        let paths = paths_of(&volume);
+        let mut by_dirs = FakeVolume::new();
+        by_dirs.nodes = volume.nodes.clone();
+        by_dirs.no_loader = true;
+        let mut w1 = World::new();
+        let mut a = w1.core(by_dirs);
+        ready(&mut a);
+        let mut by_manifest = FakeVolume::new();
+        by_manifest.nodes = volume.nodes.clone();
+        let mut w2 = World::new();
+        let mut b = w2.core(by_manifest);
+        ready(&mut b);
+        // The layers 00 and 01 were read from their manifests, with no listing of them.
+        assert_eq!(b.volume.loaded, [0, 1]);
+        assert!(a.volume.loaded.is_empty());
+        let lists = |c: &C<'_>| {
+            c.volume
+                .opens
+                .iter()
+                .filter(|(p, f)| p.starts_with(b"/.layers/0") && f & d::DIRECTORY != 0)
+                .map(|(p, _)| String::from_utf8_lossy(p).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            lists(&b).iter().all(|p| p.starts_with("/.layers/02")),
+            "{:?}",
+            lists(&b)
+        );
+        assert!(lists(&a).iter().any(|p| p.starts_with("/.layers/00")));
+        assert!(paths.len() > 20);
+        for p in &paths {
+            assert_eq!(shape(&a, p), shape(&b, p), "{p}");
+        }
+        assert_eq!(b.index.names(), a.index.names());
+    }
+
+    #[test]
+    fn a_name_that_sorts_before_the_opaque_marker_does_not_keep_the_names_below_it() {
+        let mut v = FakeVolume::new();
+        v.dir("/.layers", 0o700, 0)
+            .dir("/.layers/work", 0o700, 0)
+            .dir("/.layers/00", 0o755, 0)
+            .dir("/.layers/01", 0o755, 0)
+            .dir("/.layers/02", 0o755, 0)
+            .file(
+                "/.layers/COMPOSITION",
+                0o600,
+                0,
+                b"STAFLAYR 2\nnext 03\nino 1\nlower -\n\
+                  layer 00 frozen unsealed - - - ok 100 0 -\n\
+                  layer 01 frozen unsealed - - 00 ok 200 0 -\n\
+                  layer 02 live unsealed - - 01 ok 0 0 -\n",
+            );
+        v.dir("/.layers/00/o", 0o755, 0)
+            .dir("/.layers/00/o/.cfg", 0o755, 0)
+            .file("/.layers/00/o/.cfg/lower", 0o644, 0, b"l")
+            .file("/.layers/00/o/gone", 0o644, 0, b"g")
+            .dir("/.layers/01/o", 0o755, 0)
+            .file("/.layers/01/o/.wh..wh..opq", 0o000, 0, b"")
+            .dir("/.layers/01/o/.cfg", 0o755, 0)
+            .file("/.layers/01/o/.cfg/new", 0o644, 0, b"n")
+            .file("/.layers/01/o/kept", 0o644, 0, b"k");
+        let mut world = World::new();
+        let mut core = world.core(v);
+        ready(&mut core);
+        settle_hash(&mut core);
+        let mut again = FakeVolume::new();
+        again.nodes = core.volume.nodes.clone();
+        let mut w2 = World::new();
+        let mut b = w2.core(again);
+        ready(&mut b);
+        assert_eq!(b.volume.loaded, [0, 1]);
+        assert!(shape(&b, "/o/.cfg/new").is_some());
+        assert!(shape(&b, "/o/kept").is_some());
+        assert!(
+            shape(&b, "/o/.cfg/lower").is_none(),
+            "the lower name shows through"
+        );
+        assert!(shape(&b, "/o/gone").is_none());
+        assert_eq!(shape(&b, "/o/.cfg"), shape(&core, "/o/.cfg"));
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_match_raises_the_root_to_the_layer_below() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        let mut v = FakeVolume::new();
+        v.nodes = core.volume.nodes.clone();
+        // One byte of the MANIFEST of layer 01.
+        v.nodes
+            .get_mut(b"/.layers/01.MANIFEST".as_slice())
+            .unwrap()
+            .data[3] ^= 1;
+        let mut w2 = World::new();
+        let mut b = w2.core(v);
+        b.prepare();
+        let mut steps = 0;
+        while !b.raising() {
+            assert!(!b.build_step(), "the build ended with no raise");
+            steps += 1;
+            assert!(steps < 2000);
+        }
+        // The build waits for the write of COMPOSITION.
+        assert!(b.build_waits());
+        let order = b.write_wanted().unwrap();
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut b.volume, &mut b.lower);
+            commit::run(&mut bulk, &order)
+        };
+        assert!(b.write_done(&ended).is_ok());
+        let mut steps = 0;
+        while !b.build_step() {
+            steps += 1;
+            assert!(steps < 4000);
+        }
+        assert_eq!(b.state, State::Ready);
+        assert!(b.hash.degraded);
+        assert_eq!(events(&mut b), [Event::Raised(1, 3)]);
+        use crate::composition::State as S;
+        let c = b.composition;
+        assert_eq!(c.layer(1).unwrap().state, S::Deferred);
+        assert_eq!(c.layer(2).unwrap().state, S::Deferred);
+        assert_eq!(c.live().number, 3);
+        assert_eq!(c.live().parent, Some(0));
+        assert_eq!(c.layer(0).unwrap().state, S::Frozen);
+        // The names of layer 00 read as before, those of 01 and of the old live layer are gone.
+        assert!(shape(&b, "/fz/m").is_some());
+        assert!(shape(&b, "/fz/n/n1").is_none());
+        assert!(shape(&b, "/fz/live").is_none());
+        // The mark of layer 01 over /fz/b is gone: layer 00's file shows.
+        assert!(shape(&b, "/fz/b").unwrap().starts_with("File layer 0"));
+        // The layers below the layer that did not match were read from their manifests again.
+        assert_eq!(b.volume.loaded, [0, 1, 0]);
+    }
 }

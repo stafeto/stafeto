@@ -1056,6 +1056,9 @@ impl Layerd {
             }
         }
         self.freeze_ended();
+        if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
+            let _ = sys::notify(&self.step, 1);
+        }
         self.hash_pump();
         self.next_commit();
     }
@@ -1076,6 +1079,20 @@ impl Layerd {
         if self.core.hash.committing {
             if let Err(code) = self.core.write_done(&ended) {
                 rt::println!("layerd: the write of COMPOSITION failed with the code {code}");
+            }
+            // The root raised during the build: the lines, and the build goes on.
+            while let Some(e) = self.core.hash.pop_event() {
+                if let layerd::hashing::Event::Raised(n, live) = e {
+                    rt::println!(
+                        "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
+                    );
+                } else {
+                    self.core.hash.push_event(e);
+                    break;
+                }
+            }
+            if self.core.state == State::Starting {
+                let _ = sys::notify(&self.step, 1);
             }
             self.hash_pump();
             return;
@@ -1204,6 +1221,21 @@ impl Layerd {
             }
         }
         self.hash_tell();
+    }
+
+    /// The raise of the root during the build: the write of COMPOSITION goes to the worker.
+    fn pump_raise(&mut self) {
+        if worker::commit_free()
+            && let Some(order) = self.core.write_wanted()
+        {
+            if worker::publish_freeze(&order) {
+                if let Some(kick) = &self.kick {
+                    let _ = sys::notify(kick, 1);
+                }
+            } else {
+                self.core.write_abandoned();
+            }
+        }
     }
 
     /// The clients that wait for a seal (FREEZE) or a check are told when it is there.
@@ -2261,7 +2293,14 @@ impl Service<0> for Layerd {
                 }
             }
         } else {
-            let _ = sys::notify(&self.step, 1);
+            if self.core.raising() {
+                self.pump_raise();
+            }
+            // A load with no chunk yet and the raise of the root wait for the worker, which tells
+            // the loop (`copies_ended`).
+            if !self.core.build_waits() {
+                let _ = sys::notify(&self.step, 1);
+            }
         }
     }
 }

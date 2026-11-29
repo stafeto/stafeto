@@ -47,6 +47,14 @@ pub struct FakeVolume {
     pub read_only: Vec<Vec<u8>>,
     /// A listing gives the names back to front.
     pub reverse_listing: bool,
+    /// The loads of sealed layers from their MANIFEST (`Volume::load_begin`): off, the layers are
+    /// read by their directories.
+    pub no_loader: bool,
+    /// The layers a load was begun for.
+    pub loaded: Vec<u8>,
+    chunks: std::collections::VecDeque<crate::feed::Chunk>,
+    load_end: Option<crate::feed::Out>,
+    opaque: Option<std::boxed::Box<crate::feed::Opaque>>,
 }
 
 impl FakeVolume {
@@ -502,6 +510,64 @@ impl Volume for FakeVolume {
         }
         self.handles.get_mut(&handle).unwrap().1 = end;
         Ok((len, end < all.len()))
+    }
+
+    fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
+        use crate::feed::{Chunk, Feeder, Opaque, Out};
+        if self.no_loader {
+            return Ok(false);
+        }
+        self.loaded.push(layer);
+        self.chunks.clear();
+        let mut feeder = std::boxed::Box::new(Feeder::new());
+        let mut chunk = std::boxed::Box::new(Chunk::new());
+        let mut opaque = std::boxed::Box::new(Opaque::new());
+        feeder.start(layer, *root, &mut opaque);
+        let mut lower = FakeLower::new();
+        let end = {
+            let mut bulk = FakeBulk::new(self, &mut lower);
+            loop {
+                match feeder.step(&mut bulk, &mut chunk, &mut opaque) {
+                    Ok(Out::More) => {}
+                    Ok(Out::Chunk) => {
+                        let mut copy = Chunk::new();
+                        copy.text[..chunk.len].copy_from_slice(&chunk.text[..chunk.len]);
+                        copy.inodes[..8 * chunk.lines]
+                            .copy_from_slice(&chunk.inodes[..8 * chunk.lines]);
+                        (copy.len, copy.lines, copy.first, copy.last) =
+                            (chunk.len, chunk.lines, chunk.first, chunk.last);
+                        bulk.volume.chunks.push_back(copy);
+                    }
+                    Ok(end) => break end,
+                    Err(_) => break Out::Mismatch,
+                }
+            }
+        };
+        self.load_end = Some(end);
+        self.opaque = Some(opaque);
+        Ok(true)
+    }
+
+    fn load_poll(&mut self, out: &mut crate::feed::Chunk) -> R<crate::volume::LoadPoll> {
+        use crate::volume::LoadPoll;
+        if let Some(c) = self.chunks.pop_front() {
+            out.text[..c.len].copy_from_slice(&c.text[..c.len]);
+            out.inodes[..8 * c.lines].copy_from_slice(&c.inodes[..8 * c.lines]);
+            (out.len, out.lines, out.first, out.last) = (c.len, c.lines, c.first, c.last);
+            return Ok(LoadPoll::Chunk);
+        }
+        match self.load_end {
+            Some(crate::feed::Out::Loaded) => Ok(LoadPoll::Done),
+            _ => Ok(LoadPoll::Mismatch),
+        }
+    }
+
+    fn load_opaque(&self, line: u64) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.get(line))
+    }
+
+    fn load_root_opaque(&self) -> bool {
+        self.opaque.as_ref().is_some_and(|o| o.root)
     }
 
     fn export(&mut self, handle: u32) -> R<Vec<u8>> {

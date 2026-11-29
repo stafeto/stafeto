@@ -163,6 +163,11 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub unnamed_kept: u32,
     /// The hash jobs: seals, checks and the writes of COMPOSITION they lead to (`hashing`).
     pub hash: crate::hashing::Hashing,
+    /// The layer the build is at has been looked at for a load from its manifest, and it is.
+    layer_decided: bool,
+    loading: bool,
+    /// The manifest of a layer did not match and the root is not raised yet.
+    pub(crate) raising: bool,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -362,6 +367,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             unnamed_removed: 0,
             unnamed_kept: 0,
             hash: crate::hashing::Hashing::new(),
+            layer_decided: false,
+            loading: false,
+            raising: false,
         }
     }
 
@@ -513,21 +521,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let number = self.composition.live().number;
         self.live[..11].copy_from_slice(&layer_root(number));
         self.live_len = 11;
-        // The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
-        // layers are no part of the merged view (a later part), and every layer of the stack
-        // must be on the volume.
-        self.stack_len = 0;
-        for l in self.composition.layers() {
-            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
-                self.stack[self.stack_len] = l.number;
-                self.stack_len += 1;
-            }
-        }
-        // The deliberate break `break-layerd-build-order`: the layers are read top first.
-        if cfg!(feature = "break-layerd-build-order") {
-            self.stack[..self.stack_len].reverse();
-        }
-        self.build_at = 0;
+        self.make_stack();
         for i in 0..self.stack_len {
             let root = layer_root(self.stack[i]);
             match self.volume.stat(&root) {
@@ -548,6 +542,49 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         self.remove_empty_unnamed().map_err(failed)?;
         self.clear_work().map_err(failed)
+    }
+
+    /// The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
+    /// layers are no part of the merged view, and every layer of the stack must be on the volume.
+    fn make_stack(&mut self) {
+        self.stack_len = 0;
+        for l in self.composition.layers() {
+            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
+                self.stack[self.stack_len] = l.number;
+                self.stack_len += 1;
+            }
+        }
+        // The deliberate break `break-layerd-build-order`: the layers are read top first.
+        if cfg!(feature = "break-layerd-build-order") {
+            self.stack[..self.stack_len].reverse();
+        }
+        self.build_at = 0;
+    }
+
+    /// The manifest of a sealed layer did not match: the root is raised (a write of COMPOSITION the
+    /// worker makes) before the build goes on. True while that is not done.
+    pub fn raising(&self) -> bool {
+        self.raising
+    }
+
+    /// Whether the loop has nothing to do until the worker tells it something (a load with no
+    /// chunk yet, the raise of the root).
+    pub fn build_waits(&self) -> bool {
+        self.raising || self.scan.waits()
+    }
+
+    /// The raise of the root is written: the build starts again over the new stack, with a new
+    /// empty live layer over the last layer that matched.
+    pub fn restart_build(&mut self) {
+        self.raising = false;
+        self.volume.load_cancel();
+        let number = self.composition.live().number;
+        self.live[..11].copy_from_slice(&layer_root(number));
+        self.live_len = 11;
+        self.make_stack();
+        self.layer_decided = false;
+        self.loading = false;
+        self.clearing = Some(0);
     }
 
     pub(crate) fn read_file(&mut self, path: &[u8], out: &mut [u8]) -> R<usize> {
@@ -726,12 +763,47 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             return false;
         }
+        if self.raising {
+            return false;
+        }
         let layer = self.stack[self.build_at.min(self.stack_len.saturating_sub(1))];
         let root = layer_root(layer);
-        let mut stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
+        // A sealed frozen layer is read from its MANIFEST when the volume has a loader (`feed`).
+        if !self.layer_decided {
+            self.layer_decided = true;
+            let sealed = self
+                .composition
+                .layer(layer)
+                .filter(|l| l.state == LayerState::Frozen)
+                .and_then(|l| l.root);
+            if let Some(sealed) = sealed {
+                match self.volume.load_begin(layer, &sealed) {
+                    Ok(true) => self.loading = true,
+                    Ok(false) => {}
+                    Err(Status::Unknown(d::NOT_READY)) => {
+                        self.state = State::NoStore;
+                        return true;
+                    }
+                    Err(_) => {
+                        self.state = State::Failed(l::IO);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        let mut stepped = if self.loading {
+            self.scan.load_step(self.index, &mut self.volume, layer)
+        } else {
+            self.scan.step(self.index, &mut self.volume, &root, layer)
+        };
         // The deliberate break: the whole layer in one step.
         while cfg!(feature = "break-layerd-one-step") && stepped == Ok(Progress::More) {
-            stepped = self.scan.step(self.index, &mut self.volume, &root, layer);
+            stepped = if self.loading {
+                self.scan.load_step(self.index, &mut self.volume, layer)
+            } else {
+                self.scan.step(self.index, &mut self.volume, &root, layer)
+            };
         }
         match stepped {
             Ok(Progress::More) => false,
@@ -739,6 +811,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             Ok(Progress::Done) if self.build_at + 1 < self.stack_len => {
                 self.build_at += 1;
                 self.scan.next_layer();
+                self.layer_decided = false;
+                self.loading = false;
                 false
             }
             Ok(Progress::Done) => {
@@ -755,6 +829,17 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                     .set_seed(next_seed(self.index.seed(), u64::from(self.reseeds)));
                 self.clearing = Some(0);
                 self.build_at = 0;
+                self.layer_decided = false;
+                self.loading = false;
+                self.volume.load_cancel();
+                false
+            }
+            Err(Failure::Mismatch) => {
+                // The layer does not match its manifest: the root is raised to the layer below it
+                // (the worker writes COMPOSITION), and the build starts again.
+                self.volume.load_cancel();
+                self.hash.raise = Some(layer);
+                self.raising = true;
                 false
             }
             Err(Failure::NoSpace) => {
