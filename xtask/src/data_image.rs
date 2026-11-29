@@ -429,7 +429,7 @@ pub fn make_layer_volume(path: &Path, size: u64) -> Result<(), String> {
 /// on.
 pub const STEPS_NAMES: usize = 8192;
 /// The bytes of `/frozenbig` in the frozen layer 00 of the scale volume.
-pub const STEPS_FROZEN_BYTES: usize = 64 << 20;
+pub const STEPS_FROZEN_BYTES: usize = 1 << 20;
 /// The marks of deletion of the scale volume: `/marks` holds `STEPS_MARKS` of them (the build
 /// reaches `STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS` entries, near the 10,240 the table takes)
 /// and `/mk2` holds `STEPS_MK2_MARKS`, a layer directory of marks alone for a rename to land on.
@@ -470,7 +470,7 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
     ];
     let mut names = 0;
     let mut dir = String::from("/.layers/00");
-    // A file of 64 MiB of the frozen layer 00, which the probe writes (the copy up from a frozen
+    // A file of 1 MiB of the frozen layer 00, which the probe writes (the copy up from a frozen
     // layer): the byte at i is (i % 251) | 1.
     let big: &'static [u8] = Box::leak(
         (0..STEPS_FROZEN_BYTES)

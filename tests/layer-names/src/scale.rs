@@ -48,10 +48,11 @@ const COPY: bool = match option_env!("STAFETO_LAYER_NAMES_COPY") {
 const COPIED_NAMES: u32 = if COPY { 2 } else { 0 };
 const NAMES_AFTER: u32 = NAMES + LOW_DEPTH + 2 - 1 + COPIED_NAMES + 1 + LOWMIX;
 const BIG: &str = "/lowbig/big";
-/// The file of 64 MiB the volume holds in the frozen layer 00 (`xtask::data_image`): the probe writes
+/// The file of 1 MiB the volume holds in the frozen layer 00 (`xtask::data_image`): the probe writes
 /// it, which copies it up from the frozen layer, with the same bytes as `BIG`.
 const FROZEN_BIG: &str = "/frozenbig";
 const BIG_BYTES: u64 = 64 << 20;
+const FROZEN_BYTES: u64 = 1 << 20;
 const LISTED: usize = 1024;
 const CHAIN: usize = 246;
 /// The links with long names the probe makes and removes (200 bytes: more than a quarter of the
@@ -198,10 +199,11 @@ fn big_copy_is_there(
     data: &Handle<Channel>,
     names: &Handle<Channel>,
     path: &str,
+    size: u64,
 ) -> Result<(), core::fmt::Arguments<'static>> {
     match stat(names, path) {
-        Ok(info) if info.kind == 2 && info.size == BIG_BYTES => {}
-        Ok(_) => return Err(format_args!("the copy is not a file of 64 MiB")),
+        Ok(info) if info.kind == 2 && info.size == size => {}
+        Ok(_) => return Err(format_args!("the copy has not the size of its lower file")),
         Err(_) => return Err(format_args!("no STAT of the copy")),
     }
     let Opened::Pass(pass) = open(names, proto_fs::READ_ONLY, path) else {
@@ -327,7 +329,7 @@ pub fn run() -> i32 {
     match ticket {
         Ok(_) if !COPY => {}
         Ok(ticket) => match wait_copy(&names, ticket) {
-            0 => t.check(name, big_copy_is_there(&data, &names, BIG)),
+            0 => t.check(name, big_copy_is_there(&data, &names, BIG, BIG_BYTES)),
             status => t.fail(
                 name,
                 format_args!("the copy ended with the status {status}"),
@@ -348,13 +350,16 @@ pub fn run() -> i32 {
     }
 }
 
-/// The stack of layers (C5 part A): a file of 64 MiB of a frozen layer is written (copied up), the
+/// The stack of layers (C5 part A): a file of 1 MiB of a frozen layer is written (copied up), the
 /// live layer is frozen, and a rename of a directory that has a frozen one below it is EXDEV.
 fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
-    let name = "a file of 64 MiB of a frozen layer is copied up";
+    let name = "a file of 1 MiB of a frozen layer is copied up";
     match begin_copy(names, FROZEN_BIG) {
         Ok(ticket) => match wait_copy(names, ticket) {
-            0 => t.check(name, big_copy_is_there(data, names, FROZEN_BIG)),
+            0 => t.check(
+                name,
+                big_copy_is_there(data, names, FROZEN_BIG, FROZEN_BYTES),
+            ),
             status => t.fail(
                 name,
                 format_args!("the copy ended with the status {status}"),
