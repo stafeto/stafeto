@@ -214,9 +214,18 @@ fn tools(run: &mut qemu::Run) -> Result<(), String> {
     check(
         run,
         "adduser",
-        "adduser -D -h /home/bob -s /bin/ash bob 2>&1; addgroup staff 2>&1; grep '^bob:' /etc/passwd; grep '^bob:' /etc/shadow | cut -c1-12; ls -ld /home/bob",
-        &["bob:x:100", "drwx"],
-        &["adduser:", "addgroup:"],
+        "adduser -D -h /home/bob -s /bin/ash bob 2>&1; addgroup staff 2>&1; grep '^bob:' /etc/passwd; grep '^bob:' /etc/shadow | cut -c1-12; ls -ld /home/bob; grep -c '^bob:' /etc/passwd- ; ls -ln /etc/passwd-",
+        &["bob:x:100", "drwx", "-rw-r--r--"],
+        &["adduser:", "addgroup:", "No such file", "backup"],
+    )?;
+    // link() answers EMLINK on the layered root (stafeto#674): cp -a of a source with two
+    // names on the RAM /tmp copies the data.
+    check(
+        run,
+        "cp -a of two names",
+        "mkdir -p /home/cpa; cd /tmp; echo linked > l1; ln l1 l2; cp -a l1 l2 /home/cpa 2>&1; echo rc=$?; cat /home/cpa/l1 /home/cpa/l2; cd /",
+        &["rc=0", "linked"],
+        &["can't create link", "rc=1"],
     )?;
     check(
         run,

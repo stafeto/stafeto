@@ -280,6 +280,66 @@ def build(utilities: bool, suid: bool = False) -> None:
             "# undef HAVE_MEMPCPY\n# undef HAVE_STRVERSCMP\n# undef HAVE_UNLOCKED_STDIO\n"
             "# undef HAVE_UNLOCKED_LINE_OPS\n#endif\n\n"
             "#if defined(ANDROID) || defined(__ANDROID__)\n# if __ANDROID_API__ < 8")
+    # The layered root and /data keep one name per file: link() answers
+    # EMLINK there (docs/posix-coverage.md). The backup of /etc/passwd and
+    # the sibling files is then a copy, and cp -a copies the data of a
+    # source that has several names, as GNU cp does on a file system
+    # without hard links.
+    replace(SOURCE / "libbb/update_passwd.c",
+            "\tif (i || link(filename, fnamesfx))\n"
+            "\t\tbb_perror_msg(\"warning: can't create backup copy '%s'\",\n"
+            "\t\t\t\tfnamesfx);\n",
+            "\tif (i || link(filename, fnamesfx)) {\n"
+            "\t\tint copied = 0;\n"
+            "\t\tif (!i && (errno == EMLINK || errno == EPERM || errno == EXDEV)) {\n"
+            "\t\t\tint src = open(filename, O_RDONLY);\n"
+            "\t\t\tint dst = src >= 0 ? open(fnamesfx, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;\n"
+            "\t\t\tif (dst >= 0) {\n"
+            "\t\t\t\tcopied = bb_copyfd_eof(src, dst) >= 0;\n"
+            "\t\t\t\tif (fstat(old_fd, &sb) == 0) {\n"
+            "\t\t\t\t\tfchmod(dst, sb.st_mode & 0777);\n"
+            "\t\t\t\t\tfchown(dst, sb.st_uid, sb.st_gid);\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (close(dst) != 0)\n"
+            "\t\t\t\t\tcopied = 0;\n"
+            "\t\t\t}\n"
+            "\t\t\tif (src >= 0)\n"
+            "\t\t\t\tclose(src);\n"
+            "\t\t}\n"
+            "\t\tif (!copied)\n"
+            "\t\t\tbb_perror_msg(\"warning: can't create backup copy '%s'\",\n"
+            "\t\t\t\t\tfnamesfx);\n"
+            "\t}\n")
+    replace(SOURCE / "libbb/copy_file.c",
+            "\t\t\tif (link_target) {\n"
+            "\t\t\t\tif (link(link_target, dest) < 0) {\n"
+            "\t\t\t\t\tovr = ask_and_unlink(dest, flags);\n"
+            "\t\t\t\t\tif (ovr <= 0)\n"
+            "\t\t\t\t\t\treturn ovr;\n"
+            "\t\t\t\t\tif (link(link_target, dest) < 0) {\n"
+            "\t\t\t\t\t\tbb_perror_msg(\"can't create link '%s'\", dest);\n"
+            "\t\t\t\t\t\treturn -1;\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\treturn 0;\n"
+            "\t\t\t}\n"
+            "\t\t\tadd_to_ino_dev_hashtable(&source_stat, dest);\n",
+            "\t\t\tif (link_target) {\n"
+            "\t\t\t\tif (link(link_target, dest) == 0)\n"
+            "\t\t\t\t\treturn 0;\n"
+            "\t\t\t\tif (errno != EMLINK) {\n"
+            "\t\t\t\t\tovr = ask_and_unlink(dest, flags);\n"
+            "\t\t\t\t\tif (ovr <= 0)\n"
+            "\t\t\t\t\t\treturn ovr;\n"
+            "\t\t\t\t\tif (link(link_target, dest) < 0) {\n"
+            "\t\t\t\t\t\tbb_perror_msg(\"can't create link '%s'\", dest);\n"
+            "\t\t\t\t\t\treturn -1;\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t\treturn 0;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\t/* No second name on this file system: copy the data. */\n"
+            "\t\t\t} else\n"
+            "\t\t\t\tadd_to_ino_dev_hashtable(&source_stat, dest);\n")
     # Interactive input returns to ash's trap evaluation after a signal.
     # The terminal service supplies canonical input with Editing disabled.
     replace(SOURCE / "shell/ash.c",
