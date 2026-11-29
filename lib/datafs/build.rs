@@ -54,6 +54,12 @@ fn main() {
         build.define("LFS_CTZ_HINTS_NO_DROP", None);
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_CTZ_HINTS");
+    // The break `break-datafs-files-24`: the old table of open files (the probe of the layers opens
+    // 60 files at once and gets ENFILE).
+    if env::var_os("CARGO_FEATURE_BREAK_DATAFS_FILES_24").is_some() {
+        build.define("DATAFS_FILES", "24");
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_FILES_24");
     if env::var_os("CARGO_FEATURE_BREAK_DATAFS_TRUST_PROG").is_some() {
         build.define("LFS_TRUST_PROG_NO_COPY", None);
     }

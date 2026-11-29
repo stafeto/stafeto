@@ -63,7 +63,11 @@ pub const BLOCK: usize = 4096;
 /// The sectors of a block.
 pub const BLOCK_SECTORS: u64 = (BLOCK / SECTOR) as u64;
 /// The files and directories open at once.
-pub const FILES: usize = 64;
+pub const FILES: usize = if cfg!(feature = "break-datafs-files-24") {
+    24
+} else {
+    64
+};
 pub const DIRS: usize = 32;
 /// The longest name of one component, in bytes.
 pub const NAME_MAX: usize = 255;

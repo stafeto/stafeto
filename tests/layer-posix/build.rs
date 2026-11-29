@@ -47,6 +47,13 @@ fn main() {
     if env::var_os("CARGO_FEATURE_PHASE_COPYREREAD").is_some() {
         mode = "copyreread".to_owned();
     }
+    // The probe of the stack of layers (`cargo xtask layer-posix freeze`).
+    if env::var_os("CARGO_FEATURE_PHASE_FREEZE").is_some() {
+        mode = "freeze".to_owned();
+    }
+    if env::var_os("CARGO_FEATURE_PHASE_FREEZEREREAD").is_some() {
+        mode = "freezereread".to_owned();
+    }
     // The probes of the races, of the full volume and of the cut (`cargo xtask layer-posix copy
     // race|full`, `cargo xtask layer-cut copy`).
     for (feature, name) in [

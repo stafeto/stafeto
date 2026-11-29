@@ -53,6 +53,9 @@ break-datafs-append-end = []
 break-datafs-numbered-any = []
 # `break-datafs-writers-any`: WRITERS answers a POSIX session too.
 break-datafs-writers-any = []
+# `break-datafs-files-24`: the table of open files has the 24 places it had before the stack of
+# layers (`cargo xtask layer-posix freeze breaks`: 60 files of the layer open at once).
+break-datafs-files-24 = []
 # `break-datafs-cache-stale`: the cache of metadata blocks keeps a block after it is rewritten (a program
 # does not update the copy and an erase does not drop it), so a read after a commit returns the old pair.
 break-datafs-cache-stale = []

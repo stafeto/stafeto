@@ -203,6 +203,8 @@ fn programs(build: Build) -> Vec<ImageProgram> {
         ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
         ("pipe", "pipe", crate::PIPE_STACK_SIZE, &[]),
         ("loader", "loader", 0, loader),
+        // The helper the probe of the stack of layers starts (`/bin/layer-names freeze|list`).
+        ("layer-names", "layer-names", crate::POSIX_STACK_SIZE, &[]),
         (
             "virtio-blk",
             "virtio-blk",
@@ -262,8 +264,10 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "breaks" => copy_breaks(machine),
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
+        Some("freeze") if args.len() == 1 => freeze(machine),
+        Some("freeze") if args.len() == 2 && args[1] == "breaks" => freeze_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | freeze [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1341,6 +1345,162 @@ pub fn copy_breaks(machine: &qemu::Machine) -> Result<(), String> {
             }
         }
         println!("layer-posix copy breaks: {feature} is caught by {checks:?} (in {seconds} s)");
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------- freeze
+
+const PASSED_FREEZE: &str = "layer-posix: freeze checks passed";
+const PASSED_FREEZE_REREAD: &str = "layer-posix: freeze reread checks passed";
+
+/// The checks of the freeze phase (`cargo xtask layer-posix freeze`), in the order the probe runs
+/// them: the C probe makes names, the helper `/bin/layer-names freeze` freezes the live layer, and the
+/// probe works on the names of the frozen layer.
+pub const FREEZE_CHECKS: [&str; 10] = [
+    "the live layer is frozen with its names in it",
+    "the names read the same after the freeze",
+    "a write to a frozen file copies it up",
+    "an unlink of a frozen name hides it",
+    "a rename of a frozen name gives the new name and hides the old",
+    "a directory made over a removed frozen one is empty",
+    "a freeze with a writer is busy and without one goes through",
+    "sixty files of the layer are open at once in three processes",
+    "the directory of the layers and its files are hidden",
+    "LIST offers the frozen layers and the live one",
+];
+
+/// The check of the second boot, on the disk the first one left.
+pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same after a restart"];
+
+/// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
+/// `datafsd`), whether the check is of the second boot, and the check that must fail.
+pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 5] = [
+    // The unlink of a frozen name leaves no mark: the name is back after a restart.
+    (
+        "break-layerd-frozen-no-mark",
+        "layerd",
+        true,
+        "the stack of layers is the same after a restart",
+    ),
+    // The copy up of a frozen file reads the lower set.
+    (
+        "break-layerd-frozen-copy-source",
+        "layerd",
+        false,
+        "a write to a frozen file copies it up",
+    ),
+    // FREEZE does not ask for the writers.
+    (
+        "break-layerd-freeze-writers",
+        "layerd",
+        false,
+        "a freeze with a writer is busy and without one goes through",
+    ),
+    // The build reads the layers top first: an opaque directory keeps what lies below it.
+    (
+        "break-layerd-build-order",
+        "layerd",
+        true,
+        "the stack of layers is the same after a restart",
+    ),
+    // The table of open files has 24 places.
+    (
+        "break-datafs-files-24",
+        "datafsd",
+        false,
+        "sixty files of the layer are open at once in three processes",
+    ),
+];
+
+const FREEZE_PROBE: &[&str] = &["phase-freeze"];
+const FREEZE_REREAD_PROBE: &[&str] = &["phase-freezereread"];
+
+/// The probe of the stack of layers: a freeze and the names over the frozen layer (one boot), and a
+/// second boot on the disk the first one left, which builds the stack from the volume.
+pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    let (first, first_seconds) = boot_on(
+        machine,
+        Build {
+            probe: FREEZE_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    read_checks(&first.lines, &FREEZE_CHECKS, PASSED_FREEZE)?;
+    qemu::expect_stopped_on(
+        &first,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    let (second, second_seconds) = boot_on(
+        machine,
+        Build {
+            probe: FREEZE_REREAD_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    read_checks(&second.lines, &FREEZE_REREAD_CHECKS, PASSED_FREEZE_REREAD)?;
+    read_work_empty(&second.lines)?;
+    qemu::expect_stopped_on(
+        &second,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s: ok",
+        machine.name,
+        FREEZE_CHECKS.len(),
+        FREEZE_REREAD_CHECKS.len(),
+    );
+    Ok(())
+}
+
+/// Each break of the stack, one or two boots each: the probe must fail and name the check the break is
+/// for.
+pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, program, second, check) in FREEZE_BREAKS {
+        let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+        let build = |probe: &'static [&'static str]| {
+            let mut b = Build {
+                probe,
+                ..Build::default()
+            };
+            if program == "layerd" {
+                b.layerd = features;
+            } else {
+                b.datafs = features;
+            }
+            b
+        };
+        let disk = new_disk()?;
+        let (output, seconds) = if second {
+            // The first boot must pass as it does without the break, and the second one fails.
+            let (first, _) = boot_on(machine, build(FREEZE_PROBE), &disk)?;
+            let _ = first;
+            boot_on(machine, build(FREEZE_REREAD_PROBE), &disk)?
+        } else {
+            boot_on(machine, build(FREEZE_PROBE), &disk)?
+        };
+        let mine = mine(&output.lines);
+        let passed = if second {
+            &PASSED_FREEZE_REREAD[PREFIX.len()..]
+        } else {
+            &PASSED_FREEZE[PREFIX.len()..]
+        };
+        if mine.iter().any(|l| *l == passed) {
+            return Err(format!(
+                "layer-posix freeze breaks: {feature} did not fail the probe"
+            ));
+        }
+        let failed: Vec<&&str> = mine.iter().filter(|l| l.contains(" FAILED")).collect();
+        let wanted = format!("{check} FAILED");
+        if !failed.iter().any(|l| l.starts_with(&wanted)) {
+            return Err(format!(
+                "layer-posix freeze breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
+            ));
+        }
+        println!("layer-posix freeze breaks: {feature} is caught by {check:?} (in {seconds} s)");
     }
     Ok(())
 }

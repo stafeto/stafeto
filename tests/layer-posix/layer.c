@@ -2475,6 +2475,259 @@ static int bare_first(void) {
     return 0;
 }
 
+/* ---- the stack of layers (the roles "freeze" and "freezereread", `cargo xtask layer-posix freeze`) ----
+ *
+ * The probe makes names, freezes the live layer with the helper `/bin/layer-names freeze` (a Rust
+ * program that speaks to the layer service: exit 0 when the layer was frozen, 3 for BUSY) and
+ * works on the names of the frozen layer. The second boot, on the same disk, reads what the layers
+ * left. */
+
+#define FZ_MANY 60
+#define FZ_PROCESSES 3
+
+static int run_helper(const char *a1, const char *a2, const char *a3) {
+    char *argv[] = {"layer-names", (char *)a1, (char *)a2, (char *)a3, NULL};
+    pid_t pid = 0;
+    if (posix_spawn(&pid, "/bin/layer-names", NULL, NULL, argv, environ) != 0) return -1;
+    return wait_ok(pid);
+}
+
+static int make_file(const char *path, const char *bytes) {
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t n = strlen(bytes);
+    int ok = write(fd, bytes, n) == (ssize_t)n;
+    return (close(fd) == 0 && ok) ? 0 : -1;
+}
+
+static dev_t fz_dev;
+static ino_t fz_ino_a;
+
+static int the_layer_is_frozen_with_its_names_in_it(void) {
+    char name[64];
+    LP_CHECK(mkdir("/fz", 0755) == 0 && mkdir("/fz/dir", 0755) == 0 && mkdir("/fz/empty", 0755) == 0);
+    LP_CHECK(mkdir("/fz/odir", 0755) == 0 && mkdir("/fz/many", 0755) == 0);
+    LP_CHECK(make_file("/fz/a", "alpha\n") == 0 && make_file("/fz/b", "bravo\n") == 0);
+    LP_CHECK(make_file("/fz/dir/c", "charlie\n") == 0 && make_file("/fz/odir/x", "x\n") == 0);
+    for (int i = 0; i < FZ_MANY; i++) {
+        snprintf(name, sizeof name, "/fz/many/f%02d", i);
+        LP_CHECK(make_file(name, "m\n") == 0);
+    }
+    /* A lower name the layer deletes before the freeze stays deleted after it. */
+    LP_CHECK(unlink("/etc/layer-lower") == 0);
+    struct stat st;
+    LP_CHECK(stat("/fz/a", &st) == 0);
+    fz_dev = st.st_dev;
+    fz_ino_a = st.st_ino;
+    LP_CHECK(run_helper("freeze", "first", NULL) == 0);
+    LP_CHECK(run_helper("list", "1", "1") == 0);
+    return 0;
+}
+
+static int the_names_read_the_same_after_the_freeze(void) {
+    struct stat st;
+    LP_CHECK(has_bytes("/fz/a", "alpha\n") && has_bytes("/fz/b", "bravo\n"));
+    LP_CHECK(has_bytes("/fz/dir/c", "charlie\n"));
+    LP_CHECK(stat("/fz/a", &st) == 0);
+    LP_CHECK(st.st_ino == fz_ino_a && st.st_dev == fz_dev && st.st_dev == LAYERED_DEVICE);
+    LP_CHECK(FAILS(stat("/etc/layer-lower", &st), ENOENT));
+    return 0;
+}
+
+static int a_write_to_a_frozen_file_copies_it_up(void) {
+    struct stat st;
+    int fd = open("/fz/a", O_WRONLY | O_APPEND);
+    LP_CHECK(fd >= 0 && write(fd, "more\n", 5) == 5 && close(fd) == 0);
+    LP_CHECK(has_bytes("/fz/a", "alpha\nmore\n"));
+    LP_CHECK(stat("/fz/a", &st) == 0 && st.st_ino == fz_ino_a && st.st_dev == LAYERED_DEVICE);
+    /* The number is kept for the second boot to compare. */
+    char text[32];
+    snprintf(text, sizeof text, "%llx\n", (unsigned long long)st.st_ino);
+    LP_CHECK(make_file("/fz/ino-a", text) == 0);
+    return 0;
+}
+
+static int an_unlink_of_a_frozen_name_hides_it(void) {
+    struct stat st;
+    LP_CHECK(unlink("/fz/b") == 0);
+    LP_CHECK(FAILS(stat("/fz/b", &st), ENOENT));
+    DIR *d = opendir("/fz");
+    LP_CHECK(d != NULL);
+    struct names list;
+    LP_CHECK(collect(d, &list) == 0);
+    closedir(d);
+    LP_CHECK(occurrences(&list, "b") == 0 && occurrences(&list, "a") == 1);
+    return 0;
+}
+
+static int a_rename_of_a_frozen_name_gives_the_new_name_and_hides_the_old(void) {
+    struct stat st;
+    LP_CHECK(rename("/fz/dir/c", "/fz/dir/c2") == 0);
+    LP_CHECK(has_bytes("/fz/dir/c2", "charlie\n"));
+    LP_CHECK(FAILS(stat("/fz/dir/c", &st), ENOENT));
+    DIR *d = opendir("/fz/dir");
+    LP_CHECK(d != NULL);
+    struct names list;
+    LP_CHECK(collect(d, &list) == 0);
+    closedir(d);
+    LP_CHECK(occurrences(&list, "c") == 0 && occurrences(&list, "c2") == 1);
+    return 0;
+}
+
+static int a_directory_made_over_a_removed_frozen_one_is_empty(void) {
+    struct stat st;
+    LP_CHECK(rmdir("/fz/empty") == 0 && FAILS(stat("/fz/empty", &st), ENOENT));
+    LP_CHECK(mkdir("/fz/empty", 0755) == 0);
+    DIR *d = opendir("/fz/empty");
+    LP_CHECK(d != NULL);
+    struct names list;
+    LP_CHECK(collect(d, &list) == 0);
+    closedir(d);
+    LP_CHECK(list.count == 2);
+    /* A directory with a file of the frozen layer: the file goes, the directory goes, and the one
+     * made in its place has only what is made in it (the layer marks it opaque). */
+    LP_CHECK(unlink("/fz/odir/x") == 0 && rmdir("/fz/odir") == 0 && mkdir("/fz/odir", 0755) == 0);
+    LP_CHECK(make_file("/fz/odir/y", "y\n") == 0);
+    LP_CHECK(FAILS(stat("/fz/odir/x", &st), ENOENT));
+    return 0;
+}
+
+static int a_freeze_with_a_writer_is_busy_and_without_one_goes_through(void) {
+    int fd = open("/fz/live", O_CREAT | O_WRONLY, 0644);
+    LP_CHECK(fd >= 0 && write(fd, "w\n", 2) == 2);
+    LP_CHECK(run_helper("freeze", "busy", NULL) == 3);
+    LP_CHECK(close(fd) == 0);
+    LP_CHECK(run_helper("freeze", "second", NULL) == 0);
+    LP_CHECK(has_bytes("/fz/live", "w\n"));
+    LP_CHECK(run_helper("list", "2", "2") == 0);
+    return 0;
+}
+
+static int sixty_files_of_the_layer_are_open_at_once_in_three_processes(void) {
+    int up[2], go[2];
+    LP_CHECK(pipe(up) == 0 && pipe(go) == 0);
+    pid_t pids[FZ_PROCESSES];
+    for (int k = 0; k < FZ_PROCESSES; k++) {
+        pids[k] = fork();
+        LP_CHECK(pids[k] >= 0);
+        if (pids[k] == 0) {
+            int fds[FZ_MANY / FZ_PROCESSES];
+            char name[64], tell = 'o', fail = 'f', go_on;
+            for (int i = 0; i < FZ_MANY / FZ_PROCESSES; i++) {
+                snprintf(name, sizeof name, "/fz/many/f%02d", k * (FZ_MANY / FZ_PROCESSES) + i);
+                fds[i] = open(name, O_RDONLY);
+                if (fds[i] < 0) {
+                    (void)!write(up[1], &fail, 1);
+                    _exit(10 + (errno & 15));
+                }
+            }
+            (void)!write(up[1], &tell, 1);
+            if (read(go[0], &go_on, 1) != 1) _exit(30);
+            for (int i = 0; i < FZ_MANY / FZ_PROCESSES; i++) {
+                char c;
+                if (read(fds[i], &c, 1) != 1 || c != 'm') _exit(31);
+            }
+            _exit(0);
+        }
+    }
+    int opened = 0, failed = 0;
+    for (int k = 0; k < FZ_PROCESSES; k++) {
+        char c;
+        if (read(up[0], &c, 1) != 1) break;
+        if (c == 'o') opened++;
+        else failed++;
+    }
+    for (int k = 0; k < FZ_PROCESSES; k++) {
+        char go_on = 'g';
+        (void)!write(go[1], &go_on, 1);
+    }
+    int bad = 0;
+    for (int k = 0; k < FZ_PROCESSES; k++)
+        if (wait_ok(pids[k]) != 0) bad++;
+    LP_CHECK(opened == FZ_PROCESSES && failed == 0 && bad == 0);
+    return 0;
+}
+
+static int the_directory_of_the_layers_and_its_files_are_hidden(void) {
+    struct stat st;
+    LP_CHECK(FAILS(stat("/data/.layers/01", &st), ENOENT));
+    LP_CHECK(FAILS(stat("/data/.layers/01.MANIFEST", &st), ENOENT));
+    LP_CHECK(FAILS(open("/data/.layers/COMPOSITION", O_RDONLY), ENOENT));
+    LP_CHECK(FAILS(open("/data/.layers/01/fz/a", O_RDONLY), ENOENT));
+    return 0;
+}
+
+static int list_offers_the_frozen_layers_and_the_live_one(void) {
+    LP_CHECK(run_helper("list", "2", "2") == 0);
+    LP_CHECK(run_helper("list", "1", "2") != 0);
+    return 0;
+}
+
+static int freeze_first(void) {
+    if (lp_session() != 0) {
+        printf("layer-posix: the program started with a session\n");
+        failures++;
+    }
+    run_check("the live layer is frozen with its names in it", the_layer_is_frozen_with_its_names_in_it);
+    run_check("the names read the same after the freeze", the_names_read_the_same_after_the_freeze);
+    run_check("a write to a frozen file copies it up", a_write_to_a_frozen_file_copies_it_up);
+    run_check("an unlink of a frozen name hides it", an_unlink_of_a_frozen_name_hides_it);
+    run_check("a rename of a frozen name gives the new name and hides the old", a_rename_of_a_frozen_name_gives_the_new_name_and_hides_the_old);
+    run_check("a directory made over a removed frozen one is empty", a_directory_made_over_a_removed_frozen_one_is_empty);
+    run_check("a freeze with a writer is busy and without one goes through", a_freeze_with_a_writer_is_busy_and_without_one_goes_through);
+    run_check("sixty files of the layer are open at once in three processes", sixty_files_of_the_layer_are_open_at_once_in_three_processes);
+    run_check("the directory of the layers and its files are hidden", the_directory_of_the_layers_and_its_files_are_hidden);
+    run_check("LIST offers the frozen layers and the live one", list_offers_the_frozen_layers_and_the_live_one);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: freeze checks passed\n");
+    return 0;
+}
+
+/* The second boot: the stack is built from the volume and shows what the first boot left. */
+static int the_stack_is_the_same_after_a_restart(void) {
+    struct stat st;
+    char name[64];
+    LP_CHECK(has_bytes("/fz/a", "alpha\nmore\n"));
+    char text[32];
+    LP_CHECK(read_file("/fz/ino-a", text, sizeof text) > 0);
+    LP_CHECK(stat("/fz/a", &st) == 0 && (unsigned long long)st.st_ino == strtoull(text, NULL, 16));
+    LP_CHECK(st.st_dev == LAYERED_DEVICE);
+    LP_CHECK(FAILS(stat("/fz/b", &st), ENOENT));
+    LP_CHECK(FAILS(stat("/fz/dir/c", &st), ENOENT));
+    LP_CHECK(has_bytes("/fz/dir/c2", "charlie\n"));
+    LP_CHECK(has_bytes("/fz/live", "w\n"));
+    LP_CHECK(FAILS(stat("/etc/layer-lower", &st), ENOENT));
+    DIR *d = opendir("/fz/empty");
+    LP_CHECK(d != NULL);
+    struct names list;
+    LP_CHECK(collect(d, &list) == 0 && list.count == 2);
+    closedir(d);
+    d = opendir("/fz/odir");
+    LP_CHECK(d != NULL);
+    LP_CHECK(collect(d, &list) == 0);
+    closedir(d);
+    LP_CHECK(occurrences(&list, "y") == 1 && occurrences(&list, "x") == 0);
+    for (int i = 0; i < FZ_MANY; i++) {
+        snprintf(name, sizeof name, "/fz/many/f%02d", i);
+        LP_CHECK(has_bytes(name, "m\n"));
+    }
+    LP_CHECK(run_helper("list", "2", "2") == 0);
+    return 0;
+}
+
+static int freezereread_first(void) {
+    run_check("the stack of layers is the same after a restart", the_stack_is_the_same_after_a_restart);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: freeze reread checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
@@ -2505,6 +2758,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();
     if (argc > 1 && strcmp(argv[1], "copy") == 0) return copy_first();
     if (argc > 1 && strcmp(argv[1], "copyreread") == 0) return copyreread_first();
+    if (argc > 1 && strcmp(argv[1], "freeze") == 0) return freeze_first();
+    if (argc > 1 && strcmp(argv[1], "freezereread") == 0) return freezereread_first();
     if (argc > 1 && strcmp(argv[1], "copyrace") == 0) return race_first();
     if (argc > 1 && strcmp(argv[1], "copyfull") == 0) return full_first();
     if (argc > 1 && strcmp(argv[1], "copyfullreread") == 0) return fullreread_first();
