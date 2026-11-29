@@ -11544,6 +11544,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
         }),
+        // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
+        // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
+        // and a second boot that builds the stack from the volume; and its breaks.
+        job("layer-posix freeze", || layer_posix::freeze(&qemu::VIRT)),
+        job("layer-posix freeze breaks", || {
+            layer_posix::freeze_breaks(&qemu::VIRT)
+        }),
         job("layer-cut copy", || {
             layer_posix::cut(&["copy".to_owned()], &qemu::VIRT)
         }),

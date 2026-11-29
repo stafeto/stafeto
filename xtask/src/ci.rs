@@ -334,6 +334,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy breaks", 60),
     ("layer-posix copy race", 20),
     ("layer-posix copy full", 20),
+    ("layer-posix freeze", 30),
+    ("layer-posix freeze breaks", 45),
     ("layer-cut copy", 45),
     ("layer-cut breaks", 12),
     ("layer-posix ash", 12),
