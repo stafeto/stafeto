@@ -1057,6 +1057,7 @@ impl Layerd {
                 // COMPOSITION: it goes to the worker now that the lock is free.
                 if self.core.hash.ino_wanted.is_some() {
                     self.hash_pump();
+                    self.press();
                 }
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
@@ -1108,10 +1109,14 @@ impl Layerd {
         );
     }
 
-    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held)
-    /// or the table of the copies is full.
+    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held),
+    /// the table of the copies is full, or a change waits for the write of the counter of numbers.
     fn press(&self) {
-        worker::press(!self.waiters.is_empty() || self.core.copies.full());
+        worker::press(
+            !self.waiters.is_empty()
+                || self.core.copies.full()
+                || self.core.hash.ino_wanted.is_some(),
+        );
     }
 
     /// The worker has ended copies: the table is told, and the commit job starts for the first.
@@ -1160,6 +1165,10 @@ impl Layerd {
             }
             if self.core.state == State::Starting {
                 let _ = sys::notify(&self.step, 1);
+            }
+            // The lock of the changes is free: a change that waited for it goes on.
+            if self.has_jobs() {
+                let _ = sys::notify(&self.walk_step, 1);
             }
             self.hash_pump();
             return;

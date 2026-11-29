@@ -27,6 +27,20 @@ pub const SEAL_MID: u8 = 7;
 /// the layer is unsealed.
 pub const SEAL_RENAMED: u8 = 8;
 
+/// COMPOSITION was written under its temporary name and synced, and the rename that commits it
+/// is not made (FREEZE, ROLLBACK, REMOVE and SQUASH).
+pub const COMMIT_WRITTEN: u8 = 9;
+/// The rename of COMPOSITION is made, and the loop does not know it yet.
+pub const COMMIT_RENAMED: u8 = 10;
+/// The lines of a SQUASH are in `work/q<NN>` whole, and no commit has named the new layer.
+pub const SQUASH_LISTED: u8 = 11;
+/// Half the moves of a SQUASH are made.
+pub const SQUASH_MID: u8 = 12;
+/// `N.MANIFEST` and `N.INODES` of a SQUASH are in place and COMPOSITION still says `squash`.
+pub const SQUASH_WRITTEN: u8 = 13;
+/// Half the files of a layer being removed are gone.
+pub const REMOVE_MID: u8 = 14;
+
 /// The point of the build, 0 for none.
 pub const AT: u8 = if cfg!(feature = "probe-cut") {
     match option_env!("STAFETO_LAYERD_CUT_AT") {
@@ -67,6 +81,12 @@ mod tests {
             MOVED,
             SEAL_MID,
             SEAL_RENAMED,
+            COMMIT_WRITTEN,
+            COMMIT_RENAMED,
+            SQUASH_LISTED,
+            SQUASH_MID,
+            SQUASH_WRITTEN,
+            REMOVE_MID,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(*a != 0);
