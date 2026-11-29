@@ -15,8 +15,8 @@
 //! * The session comes when it is first needed: TakeRoot asks the process service for the root of
 //!   the service, SESSION with a copy of the process's identity session gives a session that is
 //!   bound to the process. While the service has no root yet (UNREGISTERED) the layer asks again every
-//!   millisecond for five seconds, and while it says STARTING (it builds its index) for a minute
-//!   (`BUSY_TRIES`, temporary until the fast build of the index), then answers EIO. A root the
+//!   millisecond for five seconds, and while it says STARTING (it builds its index) for 6.2 s
+//!   (`BUSY_TRIES`), then answers EIO. A root the
 //!   table of init does not have (ABSENT: an image with no layer service) is remembered at the
 //!   first path with no wait, and no path of the process goes to the service after it. A service
 //!   with no data volume answers SESSION with NO_STORE and is treated the same way: the paths of
@@ -326,14 +326,17 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
-/// The calls repeated for a service that is busy or builds its index, a millisecond apart: a
-/// second for a busy service, five for the first requests of a service that starts. The longest
-/// wait the service itself asks for is a compaction of its arena of names that a new name waits for
-/// (STARTING for every such change until it ends): a step moves at most 48 blocks, and each step is
-/// a few microseconds of a CPU under the 50 microseconds in 10 ms of the loop's budget, so the
-/// arena of 256 KiB takes under a second at the worst (names of one byte) and about 0.3 s with
-/// names of 100 bytes: the window covers it five times over.
-const BUSY_TRIES: u32 = 60_000;
+/// The calls repeated for a service that is busy or builds its index (STARTING), a millisecond
+/// apart: 6.2 s in all (the window of the measurement below). The longest other wait the service
+/// asks for is a compaction of its arena of names that a new name waits for (STARTING for every such
+/// change until it ends): a step moves at most 48 blocks, and each step is a few microseconds of a
+/// CPU under the 50 microseconds in 10 ms of the loop's budget, so the arena of 256 KiB takes under
+/// a second at the worst (names of one byte) and about 0.3 s with names of 100 bytes.
+///
+/// The window is max(5 s, 2 times the longest time from the READY of the data service to that of the
+/// layer service) rounded up, 6.2 s: the measurement of the design report
+/// `2026-11-28-layered-fs-c4-aws-2.md` (t4g.small, 8,192 names, three boots) gives 3,068 ms at most.
+const BUSY_TRIES: u32 = 6_200;
 
 /// The same for a process service that has no root of the layer service yet (UNREGISTERED): the
 /// service registers its root before it builds its index. A root that does not come in five

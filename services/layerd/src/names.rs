@@ -619,10 +619,13 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     // ------------------------------------------------------------------ proto_layer
 
-    /// The code a request of the names answers while the service cannot serve.
+    /// The code a request of the names answers while the service cannot serve: STARTING until the
+    /// index is built and the RAM file service has accepted GUARD (`guard_lower`), so that no name is
+    /// served while a write can still pass the layers.
     pub(crate) fn gate(&self) -> Result<(), Status> {
         match self.state {
-            State::Ready => Ok(()),
+            State::Ready if self.guard_sent => Ok(()),
+            State::Ready => Err(st(crate::starting::code(crate::starting::Cause::Build))),
             State::Starting => Err(st(crate::starting::code(crate::starting::Cause::Build))),
             State::NoStore => Err(st(l::NO_STORE)),
             State::Damaged => Err(st(l::DAMAGED)),
@@ -635,6 +638,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let flags = match self.state {
             State::Starting => l::STATUS_STARTING,
             State::NoStore => l::STATUS_NO_STORE,
+            State::Ready if !self.guard_sent => l::STATUS_STARTING,
             State::Ready if self.partial => l::STATUS_PARTIAL,
             State::Ready => 0,
             State::Damaged => return Err(st(l::DAMAGED)),

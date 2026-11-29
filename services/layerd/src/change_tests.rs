@@ -150,6 +150,7 @@ fn ready(core: &mut C<'_>) {
         assert!(steps < 2000);
     }
     assert_eq!(core.state, State::Ready);
+    assert_eq!(core.guard_lower(), Ok(true));
 }
 
 fn who(uid: u32) -> Vouched {

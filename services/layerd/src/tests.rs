@@ -112,6 +112,7 @@ fn ready(core: &mut Core<'_, FakeVolume, FakeLower>) {
         assert!(steps < 1000);
     }
     assert_eq!(core.state, State::Ready);
+    assert_eq!(core.guard_lower(), Ok(true));
 }
 
 fn who(uid: u32) -> Vouched {
@@ -333,7 +334,19 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
     assert_eq!(core.lower.guards, 0);
     while !core.build_step() {}
     assert!(!core.passes_all());
+    // No name is served before GUARD is accepted: STARTING, in the answers and in STATUS.
+    assert_eq!(
+        open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
+        Some(st(l::STARTING))
+    );
+    let mut w = Writer::new();
+    core.status(&mut w).unwrap();
+    assert_eq!(
+        l::Stat::read(w.as_bytes()).unwrap().flags,
+        l::STATUS_STARTING
+    );
     assert_eq!(core.guard_lower(), Ok(true));
+    assert!(open(&mut core, 0, f::READ_ONLY, "/etc/passwd").is_ok());
     assert_eq!(core.guard_lower(), Ok(true));
     assert_eq!(
         core.lower.guards, 1,
@@ -377,6 +390,7 @@ fn until_the_index_is_built_the_names_answer_starting() {
     }
     assert!(steps >= 6, "{steps}");
     assert_eq!(core.state, State::Ready);
+    assert_eq!(core.guard_lower(), Ok(true));
     let mut w = Writer::new();
     core.status(&mut w).unwrap();
     let stat = l::Stat::read(w.as_bytes()).unwrap();
@@ -1238,6 +1252,7 @@ fn a_step_of_the_build_makes_a_bounded_number_of_calls_to_the_volume() {
         }
     }
     assert_eq!(core.state, State::Ready);
+    assert_eq!(core.guard_lower(), Ok(true));
     // 4,000 names in batches of 59 and the directories: many steps, none of them long.
     assert!(steps >= 4000 / 59, "{steps}");
 }
@@ -1250,6 +1265,7 @@ fn build_to_the_end(core: &mut Core<'_, FakeVolume, FakeLower>) -> u32 {
         steps += 1;
         assert!(steps < 200_000);
     }
+    let _ = core.guard_lower();
     steps
 }
 

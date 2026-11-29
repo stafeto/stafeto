@@ -1143,27 +1143,32 @@ fn shell_program_list() -> Vec<ImageProgram> {
 /// reads where EC2's has the boot seed.
 pub(crate) fn aws_qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        let mut programs = aws_programs().to_vec();
-        programs[0].3 = if layered_root() {
-            &["table-aws-qemu", "layered-root"]
-        } else {
-            &["table-aws-qemu"]
-        };
-        programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
-        programs
-    })
+    LIST.get_or_init(|| aws_qemu_program_list(layered_root(), layer_time()))
 }
 
-/// Whether the shell images are built with the layer service: `STAFETO_LAYERED_ROOT=1` gives init
-/// its feature `layered-root` (the tables with `layerd` and the launcher that waits for it) and adds
-/// the program `layerd`. Off by default until the index of a large layer builds fast (issue 657).
+/// The list of `aws_qemu_programs` for the layered root (`layered`) and the measurement of it
+/// (`timed`): the choice is a parameter, so that a probe that boots both kinds of image
+/// (`net-try`) holds both lists in one process and sets no variable of the environment.
+pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
+    let mut programs = aws_program_list(layered, timed);
+    programs[0].3 = if layered {
+        &["table-aws-qemu", "layered-root"]
+    } else {
+        &["table-aws-qemu"]
+    };
+    programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    programs
+}
+
+/// Whether the shell images are built with the layer service: init gets its feature `layered-root`
+/// (the tables with `layerd` and the launcher that waits for it) and the list has the program
+/// `layerd`. On by default; `STAFETO_LAYERED_ROOT=0` builds the plain images.
 /// `libc.so` and the packaged programs are built with the feature `layer` of `posix-crt` whatever the
 /// image (`tools/layer-features.txt`): in an image with no layer service their first path learns it
 /// at once (ABSENT of the process service). An image that has the layer service checks that every
 /// POSIX program has the mark of the layer client (`layer_client::check`).
 pub(crate) fn layered_root() -> bool {
-    std::env::var("STAFETO_LAYERED_ROOT").as_deref() == Ok("1")
+    std::env::var("STAFETO_LAYERED_ROOT").as_deref() != Ok("0")
 }
 
 /// Whether the image of the shell on EC2 and its QEMU twin carry the measurement of the layered root
@@ -2624,6 +2629,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
             with a probe key, `pkg update` and `pkg search`, and the image check (no host key

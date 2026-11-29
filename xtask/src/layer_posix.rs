@@ -693,9 +693,10 @@ pub const SCRIPT_CHECKS: [&str; 5] = [
 ];
 
 /// The checks of a machine with no data volume (`cargo xtask layer-posix boot`).
-pub const BARE_CHECKS: [&str; 2] = [
+pub const BARE_CHECKS: [&str; 3] = [
     "the root is the file service's alone",
     "a write to the root goes to memory",
+    "the links of the root are followed by the file service",
 ];
 
 /// The deliberate breaks of the scripts and the check each fails: the interpreter's path is not
@@ -831,36 +832,43 @@ pub fn boot_check(machine: &qemu::Machine) -> Result<(), String> {
 
 /// The break of the guard: the RAM file service guards from its start, so a machine with no volume
 /// cannot write. The probe of that machine must fail the check of the write.
-pub const BOOT_BREAK: (&str, &str) = (
-    "break-ramfs-guard-early",
-    "a write to the root goes to memory",
-);
+pub const BOOT_BREAKS: [(&str, &str); 2] = [
+    (
+        "break-ramfs-guard-early",
+        "a write to the root goes to memory",
+    ),
+    (
+        "break-ramfs-bounce-early",
+        "the links of the root are followed by the file service",
+    ),
+];
 
 pub fn boot_breaks(machine: &qemu::Machine) -> Result<(), String> {
-    let (feature, check) = BOOT_BREAK;
-    let ramfs: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
-    let (output, seconds) = bare_boot(
-        machine,
-        Build {
-            probe: BARE_PROBE,
-            ramfs,
-            ..Build::default()
-        },
-    )?;
-    let mine = mine(&output.lines);
-    if mine.iter().any(|l| *l == &PASSED_BARE[PREFIX.len()..]) {
-        return Err(format!(
-            "layer-posix boot breaks: {feature} did not fail the probe"
-        ));
+    for (feature, check) in BOOT_BREAKS {
+        let ramfs: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+        let (output, seconds) = bare_boot(
+            machine,
+            Build {
+                probe: BARE_PROBE,
+                ramfs,
+                ..Build::default()
+            },
+        )?;
+        let mine = mine(&output.lines);
+        if mine.iter().any(|l| *l == &PASSED_BARE[PREFIX.len()..]) {
+            return Err(format!(
+                "layer-posix boot breaks: {feature} did not fail the probe"
+            ));
+        }
+        let failed: Vec<&&str> = mine.iter().filter(|l| l.contains(" FAILED")).collect();
+        let wanted = format!("{check} FAILED");
+        if !failed.iter().any(|l| l.starts_with(&wanted)) {
+            return Err(format!(
+                "layer-posix boot breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
+            ));
+        }
+        println!("layer-posix boot breaks: {feature} is caught by {check:?} (in {seconds} s)");
     }
-    let failed: Vec<&&str> = mine.iter().filter(|l| l.contains(" FAILED")).collect();
-    let wanted = format!("{check} FAILED");
-    if !failed.iter().any(|l| l.starts_with(&wanted)) {
-        return Err(format!(
-            "layer-posix boot breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
-        ));
-    }
-    println!("layer-posix boot breaks: {feature} is caught by {check:?} (in {seconds} s)");
     Ok(())
 }
 
@@ -1992,7 +2000,9 @@ mod tests {
         for (feature, check) in SCRIPT_BREAKS {
             assert!(SCRIPT_CHECKS.contains(&check), "{feature}");
         }
-        assert!(BARE_CHECKS.contains(&BOOT_BREAK.1));
+        for (_, check) in BOOT_BREAKS {
+            assert!(BARE_CHECKS.contains(&check));
+        }
         // The breaks of the copy probe name checks of its phase.
         for (feature, checks) in COPY_BREAKS {
             assert!(
