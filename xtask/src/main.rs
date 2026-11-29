@@ -11621,9 +11621,6 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // components, a merged listing of 1,024 names), none over 0.9 B; the break that walks the
         // layer in one step must fail the gate.
         job("layer-steps", || layer_steps::probe(&qemu::VIRT)),
-        job("layer-steps breaks", || {
-            layer_steps::breaks(&qemu::VIRT, None)
-        }),
         // The layer service and the data file service end and come back under a program that
         // keeps working (STALE for the descriptions of the old instance); the break that gives
         // every instance one epoch must fail it.
@@ -11878,6 +11875,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             fast_switch::probe(fast_switch::Scenario::Frames)
         }),
     ];
+    // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
+    // boots take about 22 minutes on a host and 55 on a runner of the CI, so a single job would
+    // keep its group beyond the limit of an hour.
+    for (feature, _) in layer_steps::BREAKS {
+        let short = feature.trim_start_matches("break-layerd-");
+        list.push(job(&format!("layer-steps break {short}"), move || {
+            layer_steps::breaks(&qemu::VIRT, Some(feature))
+        }));
+    }
     // os-test (a boot a suite) within its time budget; its passing tests
     // (tests/os-test/pass.txt) still pass (`ostest::finish`). Its boots
     // come after `ls`.

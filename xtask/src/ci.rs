@@ -162,11 +162,11 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("ramfs", 10),
     ("posix-abi", 75),
     ("posix-orphans", 11),
-    ("posix-threads", 63),
+    ("posix-threads", 94),
     ("posix-cancel-input", 28),
     ("posix-shared", 40),
     ("posix-input", 50),
-    ("posix-interrupt", 14),
+    ("posix-interrupt", 54),
     ("posix-tty", 22),
     ("posix-tty-control-steps", 29),
     ("posix-tty-steps", 30),
@@ -175,10 +175,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("cxx-probe", 20),
     ("gles-probe", 130),
     ("gles-probe steps", 72),
-    ("deqp-smoke", 150),
+    ("deqp-smoke", 186),
     ("posix-files", 29),
     ("posix-files steps", 31),
-    ("posix-procs", 69),
+    ("posix-procs", 103),
     ("posix-procs EL2", 52),
     ("posix-map EL2", 14),
     ("posix-interrupt EL2", 10),
@@ -321,11 +321,18 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-fast", 75),
     ("data-atomic", 235),
     ("data-steps", 195),
+    ("layer-probe steps", 63),
+    ("efi breaks", 53),
     ("layer-names-probe", 12),
     ("layer-names-probe breaks", 20),
-    ("layer-steps", 370),
+    ("layer-steps", 725),
     // Measured (29 November): the six breaks took 3, 316, 333, 21, 295 and 356 s.
-    ("layer-steps breaks", 1400),
+    ("layer-steps break one-step", 6),
+    ("layer-steps break slots", 620),
+    ("layer-steps break compact-one-step", 653),
+    ("layer-steps break change-one-step", 41),
+    ("layer-steps break copy-in-loop", 578),
+    ("layer-steps break hash-in-loop", 698),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -1113,7 +1120,8 @@ mod tests {
         assert!(*loads.iter().max().unwrap() <= mean + biggest, "{loads:?}");
         assert!(weight("layer-posix freeze") >= 50);
         assert!(weight("layer-posix freeze breaks") >= 90);
-        assert!(weight("layer-steps breaks") >= 1000);
+        assert!(weight("layer-steps break hash-in-loop") >= 500);
+        assert!(weight("layer-steps") >= 700);
     }
 
     /// The timing boots and the os-test boots are not among the probes
