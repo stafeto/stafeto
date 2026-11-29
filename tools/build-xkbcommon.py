@@ -36,6 +36,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 
 import cport
 import pkgdesc
@@ -164,6 +165,11 @@ def keymap(tool_path: Path, xkc: Path, log: Path) -> Path:
 
 
 def main() -> None:
+    # The rules generator of xkeyboard-config 2.49 uses StrEnum and Self (rules/meson.build:
+    # MINIMUM_PYTHON_VERSION).
+    if sys.version_info < (3, 11):
+        raise SystemExit(f"build-xkbcommon.py needs Python 3.11 or newer for the rules generator of "
+                         f"xkeyboard-config, this one is {sys.version.split()[0]}")
     libc = cport.check_sysroot()
     script = sha256(Path(__file__).read_bytes()).hexdigest()
     stamp = WORK / "stamp"

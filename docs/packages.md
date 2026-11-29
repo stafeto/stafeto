@@ -115,7 +115,8 @@ them for the licence notes of the image.
   those of xkbcommon the COPYING of xkeyboard-config (whose compiled keymap the package uses), and
   those of weston the licence texts of the libdrm files and of the header of the key codes.
   `python3 tools/test_build_{libffi,wayland,xkbcommon,weston}.py` compare the file lists with the
-  meson.build files of the archives and check the patches and the configuration.
+  meson.build files of the archives and check the patches and the configuration. The four are in
+  `BUILD_ONLY` of `xtask/src/packages.rs`: built and checked in ci, listed in no image before series 0.8.
 - libc++ (`packages/libcxx.toml`, Apache-2.0 WITH LLVM-exception OR MIT OR NCSA, 23.1.6) is an
   optional package of the games image that installs no file: C++ programs
   link it. `tools/build-libcxx.py` fetches the release archive of the LLVM

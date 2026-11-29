@@ -62,6 +62,12 @@ pub enum Group {
     Net,
 }
 
+/// The packages that are built and checked (their descriptions, notices, build
+/// scripts and tests) and listed in no image: the Wayland stack of plan G8v,
+/// which needs the system calls of series 0.8 before weston can start. The
+/// constant empties when the series opens and the packages get their programs.
+pub const BUILD_ONLY: &[&str] = &["libffi", "wayland", "xkbcommon", "weston"];
+
 /// The packages that install nothing and are linked into a service of the
 /// base system, which is no package itself (pixman, linked into the
 /// composition service by `lib/pixman`), or into the programs of the system
@@ -795,6 +801,13 @@ pub fn without(all: Vec<Package>, name: &str) -> Result<Vec<Package>, String> {
 /// the games image the games with the shell's. The other
 /// images are probes that list the few files they use and hold no package.
 pub fn of_image(name: &str) -> Result<Vec<Package>, String> {
+    Ok(of_image_with_build_only(name)?
+        .into_iter()
+        .filter(|p| !BUILD_ONLY.contains(&p.name.as_str()))
+        .collect())
+}
+
+fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
     let of = |groups: &[Group]| -> Result<Vec<Package>, String> {
         Ok(load()?
             .into_iter()
@@ -1255,6 +1268,26 @@ files = [
             let held = of_image(image).unwrap();
             assert!(held.iter().any(|p| p.name == "nginx-fast"), "{image}");
             assert!(held.iter().any(|p| p.name == "nginx"), "{image}");
+        }
+    }
+
+    #[test]
+    fn the_build_only_packages_are_in_no_image() {
+        let all = load().unwrap();
+        for name in BUILD_ONLY {
+            assert!(all.iter().any(|p| p.name == *name), "{name}");
+        }
+        for image in [
+            "boot-full.img",
+            "boot-doom.img",
+            "boot-base.img",
+            "boot-ash-dialog.img",
+        ] {
+            let held = of_image(image).unwrap();
+            assert!(
+                held.iter().all(|p| !BUILD_ONLY.contains(&p.name.as_str())),
+                "{image}"
+            );
         }
     }
 

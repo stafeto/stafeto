@@ -3,6 +3,15 @@
 
 # The Wayland stack
 
+This page is for series 0.8. None of these packages is in the 0.7 image or in any image: weston
+cannot start before steps 1 and 2 of plan G8v add the system calls it needs. The build scripts,
+the package records, the tests and `cargo xtask weston` are in the tree, and `cargo xtask ci`
+builds the whole chain on the runner (the group `build`, step "Wayland stack"), so the digest of
+the keymap and the generator of xkeyboard-config (Python 3.11 or newer; the script stops with a
+message that names the version it found) are checked on Linux. `BUILD_ONLY` in
+`xtask/src/packages.rs` names the four packages and keeps them out of every image; it empties when
+the series opens.
+
 weston 16.0.2 and the libraries under it, built for programs on relibc (plan G8v). This page
 covers the build half: the scripts, what they produce, what the C library still lacks and where
 each missing function is used. The guest half (the system calls the plan adds in its steps 1 and 2,
@@ -64,9 +73,8 @@ stays undefined that libc.a, libm.a or the local shim does not define.
   `ports/wayland/patches/0001-fds-out-eight.patch` sets the descriptors in one message to 8.
 - The package records `libffi`, `wayland`, `xkbcommon` and `weston` install no file. libffi,
   wayland and xkbcommon are named in `build_depends`, and `weston` is in `SERVICE_LIBRARIES` of
-  `xtask/src/packages.rs` until a package with its programs exists. The package service lists
-  up to `IMAGE_MAX` packages of the boot image; the four records bring it to 35, so the limit is
-  40.
+  `xtask/src/packages.rs` until a package with its programs exists. The four are in `BUILD_ONLY`,
+  so no image lists them and the limit `IMAGE_MAX` of the package service stays at 32.
 
 ## What the C library lacks
 
