@@ -4557,3 +4557,255 @@ fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
 fn step_job_quiet(core: &mut C<'_>, job: &mut J) -> crate::changejob::ChangeStep<Vec<u8>> {
     step_job(core, 0, job)
 }
+
+// ---------------------------------------------------------------------- seal and check
+
+mod hashing_tests {
+    use super::*;
+    use crate::check;
+    use crate::commit;
+    use crate::hashing::{Event, JobEnded, JobOrder, JobResult};
+    use crate::manifest::PATH_MAX;
+    use crate::seal;
+    use crate::testkit::FakeBulk;
+    use crate::turns::Kind;
+    use crate::walk::Walk;
+
+    /// What the worker does with an order, run to its end over the volume of the core.
+    fn run_job(core: &mut C<'_>, o: &JobOrder) -> JobEnded {
+        let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+        let mut walk = Box::new(Walk::new());
+        let mut path = [0u8; PATH_MAX];
+        let mut path_len = 0;
+        let result = match o.kind {
+            Kind::Seal => {
+                let mut job = Box::new(seal::Seal::new());
+                job.start(o.layer);
+                loop {
+                    match job.step(&mut walk, &mut bulk) {
+                        Ok(seal::Progress::More) => {}
+                        Ok(seal::Progress::Done { root, bytes, .. }) => {
+                            break JobResult::Sealed { root, bytes };
+                        }
+                        Err(_) => break JobResult::Failed(proto_layer::IO),
+                    }
+                }
+            }
+            Kind::Check => {
+                let mut job = Box::new(check::Check::new());
+                job.start(o.layer, o.root);
+                loop {
+                    match job.step(&mut walk, &mut bulk) {
+                        Ok(check::Progress::More) => {}
+                        Ok(check::Progress::Clean { files }) => break JobResult::Clean { files },
+                        Ok(check::Progress::Bad) => {
+                            path_len = job.bad().len();
+                            path[..path_len].copy_from_slice(job.bad());
+                            break JobResult::Bad;
+                        }
+                        Err(_) => break JobResult::Failed(proto_layer::IO),
+                    }
+                }
+            }
+        };
+        JobEnded {
+            place: o.place,
+            kind: o.kind,
+            layer: o.layer,
+            result,
+            path,
+            path_len,
+        }
+    }
+
+    /// The loop and the worker, until nothing is left to do: seals queued, run and committed.
+    fn settle_hash(core: &mut C<'_>) {
+        for _ in 0..100 {
+            let mut moved = false;
+            if let Some(o) = core.seal_wanted() {
+                core.job_started(o.place);
+                let e = run_job(core, &o);
+                core.job_ended(&e);
+                moved = true;
+            }
+            if let Some(o) = core.check_wanted() {
+                core.job_started(o.place);
+                let e = run_job(core, &o);
+                core.job_ended(&e);
+                moved = true;
+            }
+            if let Some(order) = core.write_wanted() {
+                let ended = {
+                    let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+                    commit::run(&mut bulk, &order)
+                };
+                assert!(core.write_done(&ended).is_ok());
+                moved = true;
+            }
+            if !moved {
+                return;
+            }
+        }
+        panic!("the work does not end");
+    }
+
+    fn events(core: &mut C<'_>) -> Vec<Event> {
+        let mut out = Vec::new();
+        while let Some(e) = core.hash.pop_event() {
+            out.push(e);
+        }
+        out
+    }
+
+    #[test]
+    fn a_frozen_layer_is_sealed_and_each_chain_id_comes_from_its_parent() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b"one"), Ok((0, 1)));
+        assert!(core.has_unsealed());
+        settle_hash(&mut core);
+        assert_eq!(events(&mut core), [Event::Sealed(0)]);
+        assert!(!core.has_unsealed());
+        let l0 = *core.composition.layer(0).unwrap();
+        assert!(l0.sealed && l0.bytes > 0);
+        // The layer at the bottom has its root for chain.
+        assert_eq!(l0.chain, l0.root);
+        // A second layer: its chain id is the hash of the text of the parent's chain and its root.
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/second").unwrap();
+        assert_eq!(freeze_with(&mut core, b"two"), Ok((1, 2)));
+        settle_hash(&mut core);
+        let l1 = *core.composition.layer(1).unwrap();
+        assert!(l1.sealed);
+        assert_ne!(l1.chain, l1.root);
+        assert_eq!(
+            l1.chain,
+            Some(crate::manifest::chain(l0.chain.as_ref(), &l1.root.unwrap()))
+        );
+        // The composition on the volume says so, and `work/` is empty.
+        let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
+        assert_eq!(Composition::parse(&text), Ok(core.composition));
+        assert!(node(&core, "/.layers/00.MANIFEST").is_some());
+        assert!(node(&core, "/.layers/01.INODES").is_some());
+        assert!(
+            !core
+                .volume
+                .nodes
+                .keys()
+                .any(|k| k.starts_with(b"/.layers/work/"))
+        );
+    }
+
+    #[test]
+    fn a_seal_that_fails_leaves_the_layer_unsealed_and_is_not_tried_again_in_this_instance() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        let o = core.seal_wanted().unwrap();
+        core.job_started(o.place);
+        core.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Seal,
+            layer: o.layer,
+            result: JobResult::Failed(proto_layer::NO_SPACE),
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+        assert_eq!(
+            events(&mut core),
+            [Event::SealFailed(0, proto_layer::NO_SPACE)]
+        );
+        assert!(core.seal_wanted().is_none());
+        assert!(core.has_unsealed());
+        // The layer above waits for its parent's chain: its seal is not queued either.
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        assert!(core.seal_wanted().is_none());
+    }
+
+    #[test]
+    fn a_check_of_a_clean_layer_finds_nothing_and_one_byte_names_the_file() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        settle_hash(&mut core);
+        events(&mut core);
+        // The live layer and an unsealed layer are refused, an unknown number is not found.
+        assert_eq!(
+            core.check_begin(&proto_layer::Selector::Number(1), Some(7)),
+            Err(proto_layer::NOT_FROZEN)
+        );
+        assert_eq!(
+            core.check_begin(&proto_layer::Selector::Number(40), Some(7)),
+            Err(proto_layer::NOT_FOUND)
+        );
+        core.check_begin(&proto_layer::Selector::All, Some(7))
+            .unwrap();
+        // A second session's check is BUSY while the first runs.
+        assert_eq!(
+            core.check_begin(&proto_layer::Selector::All, Some(8)),
+            Err(proto_layer::BUSY)
+        );
+        settle_hash(&mut core);
+        let done = core.check_take(7).unwrap();
+        assert_eq!((done.checked, done.bad.is_none()), (1, true));
+        assert!(done.files > 0);
+        assert!(matches!(events(&mut core)[..], [Event::Clean(0, _)]));
+        // One byte of a file of the layer.
+        core.volume
+            .nodes
+            .get_mut(b"/.layers/00/etc/passwd".as_slice())
+            .unwrap()
+            .data[0] ^= 1;
+        core.check_begin(&proto_layer::Selector::Number(0), Some(7))
+            .unwrap();
+        settle_hash(&mut core);
+        let done = core.check_take(7).unwrap();
+        let (layer, len, path) = done.bad.unwrap();
+        assert_eq!((layer, &path[..len]), (0, b"/etc/passwd".as_slice()));
+        assert_eq!(events(&mut core), [Event::Damaged(0)]);
+        assert!(core.composition.layer(0).unwrap().damaged);
+        // The root is the same: a check never raises it. A clean check afterwards clears the flag.
+        core.volume
+            .nodes
+            .get_mut(b"/.layers/00/etc/passwd".as_slice())
+            .unwrap()
+            .data[0] ^= 1;
+        core.check_begin(&proto_layer::Selector::Number(0), Some(7))
+            .unwrap();
+        settle_hash(&mut core);
+        assert!(core.check_take(7).unwrap().bad.is_none());
+        assert!(!core.composition.layer(0).unwrap().damaged);
+    }
+
+    #[test]
+    fn the_session_that_goes_cancels_its_check_and_a_seal_outlives_a_cancel() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        settle_hash(&mut core);
+        core.check_begin(&proto_layer::Selector::All, Some(7))
+            .unwrap();
+        let o = core.check_wanted().unwrap();
+        // The worker has not taken the check: it is gone at once.
+        let mut told = Vec::new();
+        core.check_depart(7, |place, freed| told.push((place, freed)));
+        assert_eq!(told, [(o.place, true)]);
+        assert!(!core.check_of(7));
+        assert!(core.check_wanted().is_none());
+        // A check the worker has: it is told to stop, and its end is nobody's.
+        core.check_begin(&proto_layer::Selector::All, Some(7))
+            .unwrap();
+        let o = core.check_wanted().unwrap();
+        core.job_started(o.place);
+        core.check_depart(7, |place, freed| told.push((place, freed)));
+        assert_eq!(told[1], (o.place, false));
+        // A seal queued for a session that goes is not touched.
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        let s = core.seal_wanted().unwrap();
+        core.check_depart(7, |_, _| {});
+        assert!(core.hash.jobs.get(s.place).is_some_and(|m| !m.cancelled));
+    }
+}

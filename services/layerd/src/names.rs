@@ -161,6 +161,8 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// left (not empty).
     pub unnamed_removed: u32,
     pub unnamed_kept: u32,
+    /// The hash jobs: seals, checks and the writes of COMPOSITION they lead to (`hashing`).
+    pub hash: crate::hashing::Hashing,
 }
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
@@ -359,6 +361,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             cleared: 0,
             unnamed_removed: 0,
             unnamed_kept: 0,
+            hash: crate::hashing::Hashing::new(),
         }
     }
 
