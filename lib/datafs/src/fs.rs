@@ -19,8 +19,10 @@ pub const CACHE_BLOCKS: usize = 512;
 /// The bytes of memory a volume uses at most (`Storage`); the C structure is checked against it.
 /// The cache of metadata blocks is 2 MiB of it (the statics of the service grow by 512 pages). The 168
 /// KiB of the last term (the state of the C side grew by 187,016 bytes in all, with the larger tables) are the 40 more open files and 16 more directories of the limits FILES 64 and
-/// DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute).
-pub const STORAGE_BYTES: usize = (56 + 68 + 128 + 48 + 168) * 1024 + CACHE_BLOCKS * 4096 + 8 * 1024;
+/// DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute). The second 128 KiB hold the
+/// window while a walk runs, for a walk that is stopped (stafeto#683).
+pub const STORAGE_BYTES: usize =
+    (56 + 68 + 128 + 128 + 48 + 168) * 1024 + CACHE_BLOCKS * 4096 + 8 * 1024;
 
 unsafe extern "C" {
     fn datafs_state_size() -> usize;

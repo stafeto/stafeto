@@ -62,6 +62,8 @@ struct datafs {
     uint8_t read_cache[BLOCK];
     uint8_t prog_cache[BLOCK];
     uint8_t lookahead[LOOKAHEAD_MAX];
+    // The window as a walk found it: a walk that is stopped puts it back (datafs_walk).
+    uint8_t lookahead_kept[LOOKAHEAD_MAX];
     uint32_t orphans[ORPHAN_CELLS * 3u];
     lfs_file_t file[DATAFS_FILES];
     struct lfs_file_config file_cfg[DATAFS_FILES];
@@ -419,6 +421,18 @@ int64_t datafs_window_free(const struct datafs *d)
 int datafs_walk(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    // A window that holds blocks is kept for a walk that does not end: a request that takes a block
+    // from an empty window walks the whole volume inside itself, so a try that a queued job stops
+    // must not leave the window empty for that request to pay for (stafeto#683). The bits are kept
+    // as they were, which is safe: they say what was in use at the last walk and what the allocator
+    // handed out since, and the blocks given back since are the walk's to find.
+    const uint32_t had = d->lfs.lookahead.size;
+    const lfs_block_t had_start = d->lfs.lookahead.start;
+    const lfs_block_t had_next = d->lfs.lookahead.next;
+    const lfs_block_t had_ckpoint = d->lfs.lookahead.ckpoint;
+    if (had != 0) {
+        memcpy(d->lookahead_kept, d->lfs.lookahead.buffer, d->cfg.lookahead_size);
+    }
     d->lfs.lookahead.size = 0;
     d->lfs.lookahead.next = 0;
     d->lfs.lookahead.ckpoint = d->lfs.block_count;
@@ -427,8 +441,15 @@ int datafs_walk(struct datafs *d, void *ctx)
     d->walking = 0;
     if (err) {
         // A walk that failed (or was stopped) leaves the window empty (littlefs drops it) and
-        // no cache labelled with a block it did not load.
+        // no cache labelled with a block it did not load. The window it found comes back.
         d->lfs.rcache.block = NO_BLOCK;
+        if (had != 0) {
+            memcpy(d->lfs.lookahead.buffer, d->lookahead_kept, d->cfg.lookahead_size);
+            d->lfs.lookahead.start = had_start;
+            d->lfs.lookahead.next = had_next;
+            d->lfs.lookahead.size = had;
+            d->lfs.lookahead.ckpoint = had_ckpoint;
+        }
     }
     return err;
 }

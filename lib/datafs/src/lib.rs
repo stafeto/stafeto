@@ -46,6 +46,8 @@ mod tests_scale;
 #[cfg(test)]
 mod tests_tail;
 #[cfg(test)]
+mod tests_walk;
+#[cfg(test)]
 mod tests_window;
 #[cfg(test)]
 mod tests_writers;
