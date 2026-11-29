@@ -467,7 +467,7 @@ pub const DATAFS_BUDGETS: &[Budget] = &[
 /// service. Its request thread works at 36 under a budget, above the clients of POSIX (ceiling 31) and
 /// below the disk service (39) whose client its worker is, at 30. Its quota is the worker's stack, the
 /// disk buffer and room over. The allocator's window (one bit for
-/// each block, 128 KiB for a volume of 4 GiB, 32 pages) and the cache of 512 metadata blocks (2 MiB, 512 pages, for the build of the
+/// each block, 128 KiB for a volume of 4 GiB, 32 pages, and the same again for the copy a walk keeps) and the cache of 512 metadata blocks (2 MiB, 512 pages, for the build of the
 /// layer index: stafeto#657) are in the volume's memory, which is a static of the program in `.bss`: the loader pays for the pages when it makes the process
 /// (`rt::loader`, `kernel/src/memory.rs`) and init counts them as a segment at the load
 /// (`quota::need_pages` counts the segments of the program besides the quota), so the quota stays

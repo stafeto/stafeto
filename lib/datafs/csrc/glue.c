@@ -62,6 +62,8 @@ struct datafs {
     uint8_t read_cache[BLOCK];
     uint8_t prog_cache[BLOCK];
     uint8_t lookahead[LOOKAHEAD_MAX];
+    // The window as a walk found it: a walk that is stopped puts it back (datafs_walk).
+    uint8_t lookahead_kept[LOOKAHEAD_MAX];
     uint32_t orphans[ORPHAN_CELLS * 3u];
     lfs_file_t file[DATAFS_FILES];
     struct lfs_file_config file_cfg[DATAFS_FILES];
@@ -82,6 +84,9 @@ struct datafs {
     uint32_t mc_off;
     // Set while datafs_walk runs: a read the cache answers asks the device for its stop points.
     uint32_t walking;
+    // The programs and erases littlefs has asked for: a walk that wrote (the repair of a half-done
+    // remove or rename that lfs_fs_gc makes first) cannot give its saved window back (datafs_walk).
+    uint32_t writes;
     uint8_t mc_data[MCACHE_BLOCKS][BLOCK];
 };
 
@@ -216,6 +221,7 @@ static int dev_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off
                     const void *buffer, lfs_size_t size)
 {
     struct datafs *d = c->context;
+    d->writes++;
     int err = datafs_rs_prog(d->ctx, block, off, buffer, size);
 #ifndef DATAFS_BREAK_CACHE_STALE
     int slot = mc_find(d, block);
@@ -236,6 +242,7 @@ static int dev_erase(const struct lfs_config *c, lfs_block_t block)
 {
     struct datafs *d = c->context;
     d->erases++;
+    d->writes++;
 #ifndef DATAFS_BREAK_CACHE_STALE
     mc_drop(d, block);
 #endif
@@ -415,20 +422,44 @@ int64_t datafs_window_free(const struct datafs *d)
 // done between two steps: the part copied is counted through f->block and f->pos, the old list
 // through the directory entry). The window is dropped first, so the walk is made
 // whether or not the window was full. lfs_fs_gc compacts no metadata here (`compact_thresh` is
-// off), so the walk only reads.
+// off), so the walk reads and writes only when it repairs a half-done operation.
 int datafs_walk(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    // A window that holds blocks is kept for a walk that does not end: a request that takes a block
+    // from an empty window walks the whole volume inside itself, so a try that a queued job stops
+    // must not leave the window empty for that request to pay for (stafeto#683). The bits are kept
+    // as they were, which is safe: they say what was in use at the last walk and what the allocator
+    // handed out since, and the blocks given back since are the walk's to find.
+    const uint32_t had = d->lfs.lookahead.size;
+    const lfs_block_t had_start = d->lfs.lookahead.start;
+    const lfs_block_t had_next = d->lfs.lookahead.next;
+    const lfs_block_t had_ckpoint = d->lfs.lookahead.ckpoint;
+    if (had != 0) {
+        memcpy(d->lookahead_kept, d->lfs.lookahead.buffer, d->cfg.lookahead_size);
+    }
     d->lfs.lookahead.size = 0;
     d->lfs.lookahead.next = 0;
     d->lfs.lookahead.ckpoint = d->lfs.block_count;
+    const uint32_t writes = d->writes;
     d->walking = 1;
     int err = lfs_fs_gc(&d->lfs);
     d->walking = 0;
     if (err) {
         // A walk that failed (or was stopped) leaves the window empty (littlefs drops it) and
-        // no cache labelled with a block it did not load.
+        // no cache labelled with a block it did not load. The window it found comes back when the
+        // walk wrote nothing.
         d->lfs.rcache.block = NO_BLOCK;
+        // Only when the walk wrote nothing: lfs_fs_gc first finishes a move or an orphan that a
+        // failed commit left in memory, and that repair may take a block from the emptied window and
+        // make it live; the saved bits do not know it, so they would hand it out a second time.
+        if (had != 0 && d->writes == writes) {
+            memcpy(d->lfs.lookahead.buffer, d->lookahead_kept, d->cfg.lookahead_size);
+            d->lfs.lookahead.start = had_start;
+            d->lfs.lookahead.next = had_next;
+            d->lfs.lookahead.size = had;
+            d->lfs.lookahead.ckpoint = had_ckpoint;
+        }
     }
     return err;
 }

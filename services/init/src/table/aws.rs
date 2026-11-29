@@ -944,11 +944,11 @@ mod tests {
         // The segments of the programs are paid at the load besides the quotas, and the 96 MiB of
         // the image are the files; the zeroed statics are not in them. The data file service's
         // statics: the memory of the volume (`datafs::Storage`, 2.3 MiB: the caches of 24 open
-        // files, the allocator's window of 128 KiB for a volume of 4 GiB, the 48 KiB table of the
+        // files, the allocator's window of 128 KiB for a volume of 4 GiB and the copy of it a walk keeps, 128 KiB more, the 48 KiB table of the
         // repair of orphans, and the cache of 512 metadata blocks, 2 MiB), 61 pages more than the first
         // release's 56 KiB and 512 for the cache, and the server's tables (about 65 KiB, with the
         // 16 KiB table of a walk of a path), 21 pages.
-        const DATAFS_STATICS_PAGES: u64 = 61 + 512 + 21;
+        const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 21;
         let need = held + IMAGE_PAGES + KERNEL_PAGES + INIT_FREE + DATAFS_STATICS_PAGES;
         assert!(
             need <= T4G_SMALL_PAGES,

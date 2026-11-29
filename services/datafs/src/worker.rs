@@ -821,7 +821,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 .then(|| Handle::<Memory>::from_raw(abi::Handle(job.aux)));
             match (&mut volume, job.kind) {
                 // At the stop a job that would take blocks from an empty window would walk the
-                // whole volume inside the 3 s of the stop (an aborted walk empties the window):
+                // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
                 // it gets the status the service gives every request after the notice.
                 (Some(fs), REQUEST)
                     if STOPPING.load(Acquire)
@@ -1244,8 +1244,8 @@ enum Walked {
         reads: u64,
         ms: u64,
     },
-    /// A queued job (or the stop) ended it at a read: the window is empty and the walk is tried
-    /// again later.
+    /// A queued job (or the stop) ended it at a read: the window is as it was (empty only when the
+    /// walk had written), and the walk is tried again later.
     Yielded {
         reads: u64,
     },
