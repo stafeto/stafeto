@@ -1,0 +1,13 @@
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -63,7 +63,9 @@
+ 	uint32_t max_size_bits;  /* 0 for unlimited */
+ };
+ 
+-#define MAX_FDS_OUT	28
++/* The descriptors one message of the stafeto socket service carries (plan G8v,
++ * decision 20: 8 per message, the limit of its queue of descriptions). */
++#define MAX_FDS_OUT	8
+ #define CLEN		(CMSG_LEN(MAX_FDS_OUT * sizeof(int32_t)))
+ 
+ struct wl_connection {

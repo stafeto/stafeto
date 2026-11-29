@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+#
+# libffi: the foreign function interface libwayland sends its events and
+# requests through (ffi_call). tools/build-libffi.py builds the AArch64 files
+# of the pinned release archive as one static library, target/libffi/libffi.a,
+# with no closures (ports/libffi/closures.c: ffi_closure_alloc answers NULL,
+# libwayland makes no closure); the package installs no file of its own, and
+# the package wayland links it and names it in build_depends. The archive is
+# the asset of the release v3.8.1 on github.com/libffi/libffi; the licence
+# text is the file LICENSE of the archive (MIT, a few files of the source tree
+# carry the notices of the GNU libtool and configure scripts, which the build
+# does not read).
+# Format: docs/packages.md.
+
+name = "libffi"
+version = "3.8.1"
+kind = "optional"
+image = "games"
+release = "1"
+summary = "libffi foreign function interface, linked into libwayland"
+url = "https://github.com/libffi/libffi/releases/download/v3.8.1/libffi-3.8.1.tar.gz"
+sha256 = "81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40"
+license = "MIT"
+license_file = "LICENSE"
+build = "tools/build-libffi.py"
+files = []

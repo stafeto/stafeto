@@ -24,6 +24,15 @@ with no test of the CPU (pixman-arm.c: "neon is a part of aarch64"), so the
 choice is made here, at build time, and nothing reads /proc or the auxiliary
 vector.
 
+`--posix` builds the second variant for the programs that link relibc (weston,
+plan G8v): the whole of `pixman_files` of the meson.build (the two files the
+service leaves out and pixman-implementation.c as upstream has it), the same
+NEON paths, compiled against the sysroot of relibc with threads and
+thread-local storage as pixman's meson.build configures them for Linux
+(HAVE_PTHREADS, TLS=__thread, the constructor and destructor attributes), into
+target/pixman-posix/libpixman.a with the headers in target/pixman-posix/include
+and COPYING. The service's build is unchanged.
+
 pixman is under the MIT licence: the archive is fetched at build time with
 its SHA-256 checked, as the other C ports are, and the notice of the package
 names it. The list of the files pixman compiles is the one of its
@@ -42,6 +51,7 @@ import sys
 import tarfile
 from urllib.request import urlopen
 
+import cport
 import pkgdesc
 
 
@@ -73,6 +83,34 @@ SOURCES = [
 ]
 # Cortex-A53 erratum 835769 (the PinePhone's A64), as the other objects.
 A53_ERRATA = "-mfix-cortex-a53-835769"
+# The second variant, for programs on relibc (`--posix`).
+POSIX = "--posix" in sys.argv[1:]
+POSIX_WORK = ROOT / "target" / "pixman-posix"
+# The files of `pixman_files` the service build leaves to its shim.
+POSIX_EXTRA = ["pixman-access-accessors", "pixman-combine-float", "pixman-implementation"]
+# What pixman's meson.build writes into pixman-config.h on aarch64 Linux
+# (meson.build:330, 418, 493-505, 536-562, 571-587, 590).
+POSIX_CONFIG = """\
+#define PACKAGE "pixman"
+#define USE_ARM_A64_NEON 1
+#define USE_GCC_INLINE_ASM 1
+#define HAVE_PTHREADS 1
+#define HAVE_SIGACTION 1
+#define HAVE_MPROTECT 1
+#define HAVE_GETPAGESIZE 1
+#define HAVE_MMAP 1
+#define HAVE_GETTIMEOFDAY 1
+#define HAVE_POSIX_MEMALIGN 1
+#define HAVE_SYS_MMAN_H 1
+#define HAVE_FENV_H 1
+#define HAVE_UNISTD_H 1
+#define TLS __thread
+#define TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR 1
+#define TOOLCHAIN_SUPPORTS_ATTRIBUTE_DESTRUCTOR 1
+#define HAVE_BUILTIN_CLZ 1
+#define HAVE_GCC_VECTOR_EXTENSIONS 1
+#define SIZEOF_LONG 8
+"""
 
 
 def tool(name: str, brew_formula: str | None = None) -> Path:
@@ -100,7 +138,62 @@ def run(log: Path, *args, cwd: Path | None = None) -> None:
         raise SystemExit(f"command failed: {' '.join(map(str, args))}")
 
 
+def main_posix() -> None:
+    """The second variant: pixman on relibc for POSIX programs."""
+    libc = cport.check_sysroot()
+    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    output = POSIX_WORK / "libpixman.a"
+    stamp = POSIX_WORK / "stamp"
+    text = f"{VERSION} {SHA256} {script} {sha256(libc.read_bytes()).hexdigest()}\n"
+    if stamp.exists() and stamp.read_text() == text and output.exists():
+        print(f"pixman (posix) ready: {output}")
+        return
+    shutil.rmtree(POSIX_WORK, ignore_errors=True)
+    POSIX_WORK.mkdir(parents=True)
+    log = POSIX_WORK / "build.log"
+    log.write_text("")
+    archive = cport.fetch(URL, SHA256, ROOT / "target" / "pixman-src")
+    source = cport.unpack(archive, POSIX_WORK / "src")
+    clang, ar = tool("clang", "llvm"), tool("llvm-ar", "llvm")
+    nm_tool, lld = tool("llvm-nm", "llvm"), tool("ld.lld", "lld")
+    include = POSIX_WORK / "include"
+    include.mkdir()
+    major, minor, micro = VERSION.split(".")
+    template = (source / "pixman" / "pixman-version.h.in").read_text()
+    for key, value in (("MAJOR", major), ("MINOR", minor), ("MICRO", micro)):
+        template = template.replace(f"@PIXMAN_VERSION_{key}@", value)
+    (include / "pixman-version.h").write_text(template)
+    (include / "pixman-config.h").write_text(POSIX_CONFIG)
+    shutil.copy(source / "pixman" / "pixman.h", include / "pixman.h")
+    shutil.copy(source / "COPYING", POSIX_WORK / "COPYING")
+    cc = cport.target_cc(clang, "-O2", "-w", "-DHAVE_CONFIG_H", f"-I{include}",
+                         f"-I{source / 'pixman'}")
+    (POSIX_WORK / "obj").mkdir()
+    objects = []
+    for name in SOURCES + POSIX_EXTRA + [NEON_C]:
+        obj = POSIX_WORK / "obj" / f"{name}.o"
+        run(log, *cc, "-c", source / "pixman" / f"{name}.c", "-o", obj)
+        objects.append(obj)
+    for name in NEON_ASM:
+        obj = POSIX_WORK / "obj" / f"{name}.o"
+        run(log, *cc, "-c", source / "pixman" / f"{name}.S", "-o", obj)
+        objects.append(obj)
+    found = cport.build_path_violations(objects)
+    undefined = cport.undefined_names(log, lld, nm_tool, objects, POSIX_WORK)
+    print("pixman (posix): undefined names: " + " ".join(undefined))
+    found += [f"{n} (libc.a or libm.a of relibc does not define it)"
+              for n in cport.missing_names(undefined, cport.libc_names(nm_tool))]
+    if found:
+        raise SystemExit("pixman (posix): " + "; ".join(found))
+    run(log, ar, "rcs", output, *objects)
+    stamp.write_text(text)
+    print(f"pixman (posix) ready: {output}")
+
+
 def main() -> None:
+    if POSIX:
+        main_posix()
+        return
     script = sha256(Path(__file__).read_bytes()).hexdigest()
     port = sha256(b"".join(p.read_bytes() for p in sorted(PORT.rglob("*")) if p.is_file())).hexdigest()
     stamp = WORK / "stamp"

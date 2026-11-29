@@ -2283,6 +2283,9 @@ commands:
             by address, iostreams, locales, static constructors and terminate
   mesa      build Mesa's EGL and OpenGL ES on the softpipe driver for stafeto against
             relibc and libc++ (tools/build-mesa.py) into target/mesa
+  weston    build libffi, libwayland, libxkbcommon, pixman for POSIX programs and weston with its
+            clients for stafeto against relibc (tools/build-{libffi,wayland,xkbcommon,pixman,weston}.py)
+            into target/{libffi,wayland,xkbcommon,pixman-posix,weston}; the host only, no guest run
   mesa-reference build the same Mesa for Linux and run the cube on it, then compare its ten CRCs
             with the ones gles-pbuffer expects (tools/build-mesa-reference.py; arm64 Linux only,
             as on the runners of probe.yml)
@@ -2828,6 +2831,7 @@ fn main() {
         Some("cxx-probe") => cxx_probe::probe(&qemu::VIRT),
         Some("mesa") => mesa(),
         Some("mesa-reference") => mesa_reference(),
+        Some("weston") => weston(),
         Some("deqp") => deqp::probe(&qemu::VIRT_1G, &args[1..]),
         Some("deqp-reference") => deqp::reference(&args[1..]),
         Some("gles-pbuffer") => gles_pbuffer::probe(&qemu::VIRT_1G),
@@ -5597,6 +5601,7 @@ static RELIBC_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
 static LIBCXX_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
 static MESA_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
 static DEQP_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
+static WESTON_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
 static LIBC_SO_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
 static DYNAMIC_BUILT: Mutex<Vec<(String, ())>> = Mutex::new(Vec::new());
 static BUSYBOX_BUILT: Mutex<Vec<((), ())>> = Mutex::new(Vec::new());
@@ -5625,6 +5630,23 @@ fn mesa() -> Result<(), String> {
     once(&MESA_BUILT, (), || {
         libcxx()?;
         run_cmd(&mut build_script(root().join("tools/build-mesa.py")))
+    })
+}
+
+/// The Wayland stack built for programs on relibc (plan G8v), once in a run of
+/// xtask, each part after those it links: libffi, libwayland with its scanner
+/// for the host, libxkbcommon with the compiled keymap, pixman for POSIX
+/// programs, and weston with the clients weston-simple-shm and
+/// weston-simple-damage. The outputs are in target/{libffi,wayland,xkbcommon,
+/// pixman-posix,weston}; no guest runs them yet.
+fn weston() -> Result<(), String> {
+    once(&WESTON_BUILT, (), || {
+        relibc()?;
+        for script in ["build-libffi.py", "build-wayland.py", "build-xkbcommon.py"] {
+            run_cmd(&mut build_script(root().join("tools").join(script)))?;
+        }
+        run_cmd(build_script(root().join("tools/build-pixman.py")).arg("--posix"))?;
+        run_cmd(&mut build_script(root().join("tools/build-weston.py")))
     })
 }
 
@@ -5725,9 +5747,11 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 }
 
 /// The scripts of the packages `wanted` accepts, as above.
+/// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
+/// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
-    for package in packages::load()?.iter().filter(|p| wanted(p)) {
-        package_script(package)?;
+    for package in packages::buildable(packages::load()?, wanted) {
+        package_script(&package)?;
     }
     Ok(())
 }
@@ -11779,6 +11803,10 @@ fn host_tests() -> Result<(), String> {
         "tools/test_build_deqp.py",
         "tools/test_build_deqp_reference.py",
         "tools/test_build_lvgl.py",
+        "tools/test_build_libffi.py",
+        "tools/test_build_wayland.py",
+        "tools/test_build_xkbcommon.py",
+        "tools/test_build_weston.py",
         "tools/test_lvgl_port.py",
         "tools/test_desk_port.py",
         "tools/test_build_libc_so.py",

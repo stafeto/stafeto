@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+#
+# libxkbcommon: the keyboard keymap library weston compiles and serves its
+# keymaps with (plan G8v). tools/build-xkbcommon.py builds the files of
+# libxkbcommon_sources of the archive's meson.build as one static library for
+# the target, with no X11, no registry library, no tools and no documents, and
+# builds for the host the tool xkbcli-compile-keymap, which compiles the us
+# layout (rules evdev, model pc105) into target/xkbcommon/keymap-us.xkb from
+# the data of xkeyboard-config 2.49 (a second pinned archive, used at build
+# time only; no data of it reaches an image). The licence text is the file
+# LICENSE of the archive (MIT, with MIT/X11 and public-domain files); the
+# notices carry COPYING of xkeyboard-config, whose compiled output the keymap
+# file is. The parser of the library is the output of bison, whose skeleton
+# in parser.c is GPL-3.0-or-later with the Bison exception 2.2 (the exception
+# lets the output be used under the terms of the library), so the expression
+# lists it. The package installs no file of its own: the package weston links
+# it and names it in build_depends.
+# Format: docs/packages.md.
+
+name = "xkbcommon"
+version = "1.13.2"
+kind = "optional"
+image = "games"
+release = "1"
+summary = "libxkbcommon keymap library, linked into weston"
+url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz"
+sha256 = "acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528"
+license = "MIT AND MIT-open-group AND HPND AND HPND-sell-variant AND ISC AND LicenseRef-digital-equipment-corporation AND GPL-3.0-or-later WITH Bison-exception-2.2"
+license_file = "LICENSE"
+notices = ["COPYING-xkeyboard-config = target:xkbcommon/COPYING.xkeyboard-config"]
+build = "tools/build-xkbcommon.py"
+files = []

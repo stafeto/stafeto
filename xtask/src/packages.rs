@@ -62,13 +62,27 @@ pub enum Group {
     Net,
 }
 
+/// The packages that are built and checked (their descriptions, notices, build
+/// scripts and tests) and listed in no image: the Wayland stack of plan G8v,
+/// which needs the system calls of series 0.8 before weston can start. The
+/// constant empties when the series opens and the packages get their programs.
+pub const BUILD_ONLY: &[&str] = &["libffi", "wayland", "xkbcommon", "weston"];
+
+/// The packages whose scripts an image or release build runs: those `wanted` accepts, without
+/// `BUILD_ONLY`.
+pub fn buildable(packages: Vec<Package>, wanted: impl Fn(&Package) -> bool) -> Vec<Package> {
+    packages
+        .into_iter()
+        .filter(|p| !BUILD_ONLY.contains(&p.name.as_str()) && wanted(p))
+        .collect()
+}
+
 /// The packages that install nothing and are linked into a service of the
 /// base system, which is no package itself (pixman, linked into the
 /// composition service by `lib/pixman`), or into the programs of the system
 /// that are written in C++ (libcxx: libc++, libc++abi and libunwind, linked by
 /// tests/cxx-probe) or draw with OpenGL ES (mesa: EGL and the softpipe driver,
-/// linked by apps/gles-cube): their description, their notice and their pinned
-/// source are all they have.
+/// linked by apps/gles-cube): their description, their notice and their pinned source are all they have.
 pub const SERVICE_LIBRARIES: &[&str] = &["pixman", "libcxx", "mesa"];
 
 /// The packages that only build a program the image holds as a file of the system (a set-user-ID
@@ -474,6 +488,7 @@ fn validate_set(packages: &[Package], root: Option<&Path>) -> Result<(), String>
         // service of the system does (SERVICE_LIBRARIES).
         if !installs(p)
             && !SERVICE_LIBRARIES.contains(&p.name.as_str())
+            && !BUILD_ONLY.contains(&p.name.as_str())
             && !packages.iter().any(|q| q.build_depends.contains(&p.name))
         {
             return Err(format!(
@@ -794,6 +809,13 @@ pub fn without(all: Vec<Package>, name: &str) -> Result<Vec<Package>, String> {
 /// the games image the games with the shell's. The other
 /// images are probes that list the few files they use and hold no package.
 pub fn of_image(name: &str) -> Result<Vec<Package>, String> {
+    Ok(of_image_with_build_only(name)?
+        .into_iter()
+        .filter(|p| !BUILD_ONLY.contains(&p.name.as_str()))
+        .collect())
+}
+
+fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
     let of = |groups: &[Group]| -> Result<Vec<Package>, String> {
         Ok(load()?
             .into_iter()
@@ -1258,9 +1280,33 @@ files = [
     }
 
     #[test]
+    fn the_build_only_packages_are_in_no_image() {
+        let all = load().unwrap();
+        for name in BUILD_ONLY {
+            assert!(all.iter().any(|p| p.name == *name), "{name}");
+        }
+        // The scripts of the games, which every image build runs, skip them.
+        let games = buildable(load().unwrap(), |p| p.group() == Group::Game);
+        assert!(games.iter().any(|p| p.name == "mesa"));
+        assert!(games.iter().all(|p| !BUILD_ONLY.contains(&p.name.as_str())));
+        for image in [
+            "boot-full.img",
+            "boot-doom.img",
+            "boot-base.img",
+            "boot-ash-dialog.img",
+        ] {
+            let held = of_image(image).unwrap();
+            assert!(
+                held.iter().all(|p| !BUILD_ONLY.contains(&p.name.as_str())),
+                "{image}"
+            );
+        }
+    }
+
+    #[test]
     fn the_descriptions_of_the_workspace_are_good() {
         let packages = load().unwrap();
-        assert_eq!(packages.len(), 31);
+        assert_eq!(packages.len(), 35);
         let get = |n: &str| packages.iter().find(|p| p.name == n).unwrap();
         // FreeType: the library of the text of stage G4, no file of its own.
         let freetype = get("freetype");
@@ -1290,6 +1336,16 @@ files = [
         assert_eq!(mesa.group(), Group::Game);
         assert_eq!(mesa.build_depends, ["libcxx"]);
         assert!(mesa.files.is_empty());
+        // The Wayland stack (plan G8v): libwayland links libffi, weston links
+        // libwayland and libxkbcommon; none installs a file yet.
+        assert_eq!(get("wayland").build_depends, ["libffi"]);
+        let weston = get("weston");
+        assert_eq!(weston.build_depends, ["wayland", "xkbcommon"]);
+        assert_eq!(weston.group(), Group::Game);
+        for name in ["libffi", "wayland", "xkbcommon", "weston"] {
+            assert!(get(name).files.is_empty(), "{name}");
+            assert_eq!(get(name).group(), Group::Game, "{name}");
+        }
         assert_eq!(get("busybox").group(), Group::Base);
         assert_eq!(get("nano").group(), Group::Addon);
         assert_eq!(get("f-stack").group(), Group::Fstack);

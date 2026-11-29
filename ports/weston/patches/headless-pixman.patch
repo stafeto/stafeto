@@ -1,0 +1,211 @@
+--- a/libweston/backend-headless/headless.c
++++ b/libweston/backend-headless/headless.c
+@@ -41,12 +41,20 @@
+ #include "linux-explicit-synchronization.h"
+ #include "pixel-formats.h"
+ #include "pixman-renderer.h"
++#if defined(ENABLE_EGL)
+ #include "renderer-gl/gl-renderer.h"
++#endif
++#if defined(ENABLE_VULKAN)
+ #include "renderer-vulkan/vulkan-renderer.h"
++#endif
++#if defined(ENABLE_EGL)
+ #include "renderer-borders.h"
++#endif
+ #include "shared/weston-drm-fourcc.h"
++#if defined(ENABLE_EGL)
+ #include "shared/weston-egl-ext.h"
+ #include "shared/cairo-util.h"
++#endif
+ #include "shared/xalloc.h"
+ #include "shared/timespec-util.h"
+ #include "linux-dmabuf.h"
+@@ -88,7 +96,9 @@
+ 	weston_renderbuffer_t renderbuffer;
+ 
+ 	struct frame *frame;
++#if defined(ENABLE_EGL)
+ 	struct weston_renderer_borders borders;
++#endif
+ };
+ 
+ static const uint32_t headless_formats[] = {
+@@ -145,6 +155,7 @@
+ 	return 1;
+ }
+ 
++#if defined(ENABLE_EGL)
+ static void
+ headless_output_update_renderer_border(struct headless_output *output)
+ {
+@@ -156,6 +167,7 @@
+ 	weston_renderer_borders_update(&output->borders, output->frame,
+ 				       &output->base);
+ }
++#endif
+ 
+ static int
+ headless_output_repaint(struct weston_output *output_base)
+@@ -168,7 +180,9 @@
+ 
+ 	ec = output->base.compositor;
+ 
++#if defined(ENABLE_EGL)
+ 	headless_output_update_renderer_border(output);
++#endif
+ 
+ 	pixman_region32_init(&damage);
+ 
+@@ -184,6 +198,7 @@
+ 	return 0;
+ }
+ 
++#if defined(ENABLE_EGL)
+ static void
+ headless_output_disable_gl(struct headless_output *output)
+ {
+@@ -202,6 +217,9 @@
+ 	}
+ }
+ 
++#endif
++
++#if defined(ENABLE_VULKAN)
+ static void
+ headless_output_disable_vulkan(struct headless_output *output)
+ {
+@@ -220,6 +238,8 @@
+ 	}
+ }
+ 
++#endif
++
+ static void
+ headless_output_disable_pixman(struct headless_output *output)
+ {
+@@ -247,10 +267,14 @@
+ 
+ 	switch (b->compositor->renderer->type) {
+ 	case WESTON_RENDERER_GL:
++#if defined(ENABLE_EGL)
+ 		headless_output_disable_gl(output);
++#endif
+ 		break;
+ 	case WESTON_RENDERER_VULKAN:
++#if defined(ENABLE_VULKAN)
+ 		headless_output_disable_vulkan(output);
++#endif
+ 		break;
+ 	case WESTON_RENDERER_PIXMAN:
+ 		headless_output_disable_pixman(output);
+@@ -278,6 +302,7 @@
+ 	free(output);
+ }
+ 
++#if defined(ENABLE_EGL)
+ static int
+ headless_output_enable_gl(struct headless_output *output)
+ {
+@@ -335,6 +360,9 @@
+ 	return -1;
+ }
+ 
++#endif
++
++#if defined(ENABLE_VULKAN)
+ static int
+ headless_output_enable_vulkan(struct headless_output *output)
+ {
+@@ -392,6 +420,8 @@
+ 	return -1;
+ }
+ 
++#endif
++
+ static int
+ headless_output_enable_pixman(struct headless_output *output)
+ {
+@@ -445,10 +475,18 @@
+ 
+ 	switch (b->compositor->renderer->type) {
+ 	case WESTON_RENDERER_GL:
++#if defined(ENABLE_EGL)
+ 		ret = headless_output_enable_gl(output);
++#else
++		ret = -1;
++#endif
+ 		break;
+ 	case WESTON_RENDERER_VULKAN:
++#if defined(ENABLE_VULKAN)
+ 		ret = headless_output_enable_vulkan(output);
++#else
++		ret = -1;
++#endif
+ 		break;
+ 	case WESTON_RENDERER_PIXMAN:
+ 		ret = headless_output_enable_pixman(output);
+@@ -635,8 +673,10 @@
+ 			headless_head_destroy(base);
+ 	}
+ 
++#if defined(ENABLE_EGL)
+ 	if (b->theme)
+ 		theme_destroy(b->theme);
++#endif
+ 
+ 	if (b->use_fake_seat)
+ 		headless_input_destroy(b);
+@@ -684,11 +724,16 @@
+ 	b->decorate = config->decorate;
+ 	b->output_fb_alpha_encoding = config->output_fb_alpha_encoding;
+ 	if (b->decorate) {
++#if defined(ENABLE_EGL)
+ 		b->theme = theme_create();
+ 		if (!b->theme) {
+ 			weston_log("Error: could not load decorations theme.\n");
+ 			goto err_free;
+ 		}
++#else
++		weston_log("Error: this build has no output decorations.\n");
++		goto err_free;
++#endif
+ 	}
+ 
+ 	b->formats_count = ARRAY_LENGTH(headless_formats);
+@@ -708,6 +753,7 @@
+ 
+ 	if (!compositor->renderer) {
+ 		switch (config->renderer) {
++#if defined(ENABLE_EGL)
+ 		case WESTON_RENDERER_GL: {
+ 			const struct gl_renderer_display_options options = {
+ 				.egl_platform = EGL_PLATFORM_SURFACELESS_MESA,
+@@ -720,6 +766,8 @@
+ 							      &options.base);
+ 			break;
+ 		}
++#endif
++#if defined(ENABLE_VULKAN)
+ 		case WESTON_RENDERER_VULKAN: {
+ 			const struct vulkan_renderer_display_options options = {
+ 				.formats = b->formats,
+@@ -730,6 +778,7 @@
+ 							      &options.base);
+ 			break;
+ 		}
++#endif
+ 		case WESTON_RENDERER_PIXMAN:
+ 			if (config->decorate) {
+ 				weston_log("Error: Pixman renderer does not support decorations.\n");
+@@ -774,8 +823,10 @@
+ 	return b;
+ 
+ err_input:
++#if defined(ENABLE_EGL)
+ 	if (b->theme)
+ 		theme_destroy(b->theme);
++#endif
+ err_free:
+ 	if (b->use_fake_seat)
+ 		headless_input_destroy(b);
