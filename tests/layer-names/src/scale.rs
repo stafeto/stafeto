@@ -394,6 +394,65 @@ fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
         status if status == proto_fs::CROSS_DEVICE => t.ok(name),
         status => t.fail(name, format_args!("the rename was answered {status}")),
     }
+    if SEAL {
+        stack_operations(t);
+    }
+}
+
+/// The operations on the stack of layers (C5 part C), while the steps of the loop are measured: the
+/// layers 00 and 01 (sealed by the host, thousands of names each) and 02 (frozen above, sealed by the
+/// freeze) are on the stack, and the live layer is 03. A SQUASH of 00 and 01 makes the layer 04 and
+/// the loop moves their names into it, a step each; a ROLLBACK to the layer 04 closes the layer 02
+/// away (the index is built again in place), and the REMOVE of 02 takes its files in the background.
+fn stack_operations(t: &mut Checks) {
+    let before = super::freeze::names_count();
+    let name = "a squash of two sealed layers keeps the names";
+    match super::freeze::squash(b"0", b"1") {
+        0 => {
+            let waited = super::freeze::status(true);
+            let after = super::freeze::names_count();
+            if waited == 0 && before.is_some() && after == before {
+                t.ok(name);
+            } else {
+                t.fail(
+                    name,
+                    format_args!("status {waited}, the names {before:?} before and {after:?} after"),
+                );
+            }
+        }
+        code => t.fail(name, format_args!("the squash ended with {code}")),
+    }
+    let name = "a rollback to the squashed layer builds the index again";
+    match super::freeze::rollback(b"4") {
+        0 => {
+            let after = super::freeze::names_count();
+            match (before, after) {
+                (Some(b), Some(a)) if a > 1000 && a < b => t.ok(name),
+                _ => t.fail(
+                    name,
+                    format_args!("the names were {before:?} and are {after:?}"),
+                ),
+            }
+        }
+        code => t.fail(name, format_args!("the rollback ended with {code}")),
+    }
+    let name = "a removal takes the layer that is deferred";
+    let kept = super::freeze::names_count();
+    match super::freeze::remove(b"2") {
+        0 => {
+            let waited = super::freeze::status(true);
+            let after = super::freeze::names_count();
+            if waited == 0 && after == kept {
+                t.ok(name);
+            } else {
+                t.fail(
+                    name,
+                    format_args!("status {waited}, the names {kept:?} before and {after:?} after"),
+                );
+            }
+        }
+        code => t.fail(name, format_args!("the removal ended with {code}")),
+    }
 }
 
 /// A change by its operation, with the status it answered; a busy service (STARTING: the table of

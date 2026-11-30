@@ -356,6 +356,27 @@ pub fn status(wait: bool) -> i32 {
     1
 }
 
+/// The number of names STATUS counts, asking again while the service starts.
+pub fn names_count() -> Option<u32> {
+    let s = open_session()?;
+    let mut w = Writer::new();
+    l::write_empty(l::Method::Status, &mut w).ok()?;
+    for _ in 0..12_000 {
+        let a = call(&s, w.as_bytes(), rt::handle::Outgoing::new())?;
+        match l::Stat::read(a.all()) {
+            Ok(st) if st.flags & l::STATUS_STARTING == 0 => return Some(st.names),
+            _ => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+        }
+    }
+    None
+}
+
 pub fn list(frozen: u32, live: u32, deferred: Option<u32>) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("list FAILED: no session"));

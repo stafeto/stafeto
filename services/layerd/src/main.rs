@@ -480,6 +480,8 @@ fn main(_: u64) -> u64 {
         sessions: [const { None }; SESSIONS],
         ready: false,
         rebuilding: false,
+        commit_at: 0,
+        hold_max: 0,
         report: None,
         longest_step: 0,
         longest_method: 0,
@@ -644,6 +646,10 @@ struct Layerd {
     ready: bool,
     /// The index is being built again after a ROLLBACK.
     rebuilding: bool,
+    /// When the write of COMPOSITION at the copy thread was ordered, and the longest time the lock
+    /// of the changes was held for one (ticks).
+    commit_at: u64,
+    hold_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
     /// The longest step of the build by the clock (ticks), and the method of the longest call it
@@ -1219,6 +1225,7 @@ impl Layerd {
         let Some(ended) = worker::collect_freeze() else {
             return;
         };
+        self.note_hold();
         if ended.sync_failed {
             rt::println!("layerd: the sync of COMPOSITION after the rename failed");
         }
@@ -1316,6 +1323,28 @@ impl Layerd {
                 chain,
             },
             live: u32::from(live),
+        }
+    }
+
+    /// Orders a write of COMPOSITION at the copy thread; the time the lock of the changes is held
+    /// for it starts here.
+    fn send_commit(&mut self, kind: layerd::commit::Kind) -> bool {
+        let sent = worker::publish_commit(&self.core.composition, kind);
+        if sent {
+            self.commit_at = rt::time::now();
+        }
+        sent
+    }
+
+    /// The write ended: how long the lock was held for it, told when it is the longest so far (the
+    /// gate of `cargo xtask layer-steps` reads the line).
+    fn note_hold(&mut self) {
+        let held = rt::time::now().saturating_sub(self.commit_at);
+        if held > self.hold_max {
+            self.hold_max = held;
+            if cfg!(feature = "steps") {
+                rt::println!("layerd: commit hold {held} ticks");
+            }
         }
     }
 
@@ -1420,7 +1449,9 @@ impl Layerd {
             release(&mut self.core);
             return st(l::BUSY);
         };
-        if !worker::publish_commit(&self.core.composition, write) {
+        let sent = worker::publish_commit(&self.core.composition, write);
+        self.commit_at = rt::time::now();
+        if !sent {
             self.ops.finish(&mut rec.long, label, key);
             release(&mut self.core);
             return st(l::BUSY);
@@ -1596,7 +1627,7 @@ impl Layerd {
         if worker::commit_free()
             && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_commit(&self.core.composition, kind) {
+            if self.send_commit(kind) {
                 commit = true;
             } else {
                 self.core.write_abandoned();
@@ -1651,7 +1682,7 @@ impl Layerd {
         if worker::commit_free()
             && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_commit(&self.core.composition, kind) {
+            if self.send_commit(kind) {
                 if let Some(kick) = &self.kick {
                     let _ = sys::notify(kick, 1);
                 }
@@ -1712,7 +1743,9 @@ impl Layerd {
             self.core.freeze_abort();
             return st(l::BUSY);
         };
-        if !worker::publish_commit(&self.core.composition, kind) {
+        let sent = worker::publish_commit(&self.core.composition, kind);
+        self.commit_at = rt::time::now();
+        if !sent {
             self.ops.finish(&mut rec.long, label, key);
             self.core.freeze_abort();
             return st(l::BUSY);

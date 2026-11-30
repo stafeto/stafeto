@@ -72,7 +72,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 22] = [
+pub const CHECKS: [&str; 25] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -95,25 +95,34 @@ pub const CHECKS: [&str; 22] = [
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The checks of the stack of layers, which need the copy (they run with it).
-const FROZEN_CHECKS: [&str; 4] = [
+const FROZEN_CHECKS: [&str; 7] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The checks of the freeze and the seal, which a break that aims at another path leaves out.
-const SEAL_CHECKS: [&str; 2] = [
+const SEAL_CHECKS: [&str; 5] = [
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 6] = [
+pub const BREAKS: [(&str, bool); 7] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -125,7 +134,14 @@ pub const BREAKS: [(&str, bool); 6] = [
     // The seal of the frozen layer (64 MiB and about 8,000 files) hashed in the step of the loop: the
     // step gate, or the watch of init when the service is silent for the time of the seal.
     ("break-layerd-hash-in-loop", true),
+    // The writes of COMPOSITION under the budget of the hasher: the lock of the changes is held for
+    // long (the gate of the hold, `hold_gate`).
+    ("break-layerd-commit-budgeted", false),
 ];
+
+/// The longest time the lock of the changes may be held for a write of COMPOSITION, in ticks: 50 ms
+/// of the clock of the guest (62.5 MHz), which `-icount` ties to the instructions it runs.
+const HOLD_MAX_TICKS: u64 = 3_125_000;
 
 /// The check that makes the copy.
 const COPY_CHECK: &str = "a lower file of 64 MiB is copied up while the checks run";
@@ -319,6 +335,27 @@ pub fn gate(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String> {
     Ok(rows)
 }
 
+/// The gate of the hold: the lines `layerd: commit hold N ticks` of the service (the build with
+/// `steps`) name the longest time the lock of the changes was held for a write of COMPOSITION; at
+/// least one is due (a FREEZE is made), and the longest is at most `HOLD_MAX_TICKS`. The longest.
+pub fn hold_gate(lines: &[String]) -> Result<u64, String> {
+    let key = "layerd: commit hold ";
+    let longest = lines
+        .iter()
+        .filter_map(|l| {
+            let at = l.find(key)?;
+            l[at + key.len()..].split_whitespace().next()?.parse::<u64>().ok()
+        })
+        .max()
+        .ok_or("layer-steps: the service told no hold of the lock of the changes for a write of COMPOSITION")?;
+    if longest > HOLD_MAX_TICKS {
+        return Err(format!(
+            "layer-steps: the lock of the changes was held for {longest} ticks by a write of COMPOSITION, over {HOLD_MAX_TICKS} (50 ms)"
+        ));
+    }
+    Ok(longest)
+}
+
 /// The reads of the copy in the RAM file service (kind 63, the step of READ_AT_FD_INTO of 12 KiB):
 /// none over B, at most 0.9 B and seen at all, so that the copy of the lower file of 64 MiB was made
 /// through them. The longest of the kind, in ticks. Every other kind of the service is judged against B
@@ -478,6 +515,8 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     let rows = gate(&output.lines)?;
     let read = ram_gate(&output.lines)?;
     let (part_ticks, wait63) = copy_gate(&output.lines)?;
+    let hold = hold_gate(&output.lines)?;
+    println!("layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks");
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
@@ -514,13 +553,31 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
         }
         let features: &'static [&'static str] =
             Box::leak(vec!["steps", feature].into_boxed_slice());
-        let seal = feature == "break-layerd-hash-in-loop";
+        let seal = matches!(
+            feature,
+            "break-layerd-hash-in-loop" | "break-layerd-commit-budgeted"
+        );
         let (output, seconds) = boot_with(machine, features, true, seal)?;
         // A step the watch of init finds too long kills the service (`went silent`).
         let silent = output
             .lines
             .iter()
             .find(|l| l.contains("layerd went silent"));
+        if feature == "break-layerd-commit-budgeted" {
+            match hold_gate(&output.lines) {
+                Err(why) if why.contains("held for") => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught by the gate of the hold ({why}) in {seconds} s"
+                    );
+                    continue;
+                }
+                other => {
+                    return Err(format!(
+                        "layer-steps breaks: {feature} passed the gate of the hold: {other:?}"
+                    ));
+                }
+            }
+        }
         match gate(&output.lines) {
             Err(why) if why.contains("kind 6") || why.contains("over 0.9 B") => {
                 println!(
