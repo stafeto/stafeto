@@ -38,11 +38,10 @@ use crate::change::{
     F, INO_BLOCK, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed, reserved,
     split,
 };
-use crate::composition::{Composition, MAX_TEXT};
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;
 use crate::lookup::{Hidden, Outcome, STEP, Step, Walk, normalize_dots};
-use crate::names::{COMPOSITION, COMPOSITION_TMP, Client, Core, Done, attr_of, from_volume, st};
+use crate::names::{Client, Core, Done, attr_of, from_volume, st};
 use crate::scan::{LINK_PREFIX, OPAQUE_NAME, WHITEOUT_PREFIX};
 use crate::starting::{self, Cause};
 use crate::volume::{Lower, LowerStat, R, Volume};
@@ -404,9 +403,6 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     /// The frozen layer of the directory `Ensure` is making.
     ens_layer: u8,
     ens_created: Created,
-    ctext: [u8; MAX_TEXT],
-    clen: usize,
-    cnext: Option<Composition>,
     link: LinkRead,
     attr: AttrPlan,
     pass: Option<V::Pass>,
@@ -421,7 +417,6 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     commit_of: Option<(u8, u32)>,
     /// The state of the counter of numbers (`next_number`), the number of the directory of the lower
     /// set a copy of one keeps, and the read of the text of a link of the lower set.
-    csub: u8,
     ens_ino: u64,
     /// The times (access, modification) of the lower directory a copy of one keeps: of the
     /// directory `stage_ensure` is making, of the leaf of an attribute operation, and the ones
@@ -505,9 +500,6 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 uid: 0,
                 gid: 0,
             },
-            ctext: [0; MAX_TEXT],
-            clen: 0,
-            cnext: None,
             link: LinkRead {
                 which: 0,
                 id: 0,
@@ -533,7 +525,6 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             copy_src: None,
             ticket: 0,
             commit_of: None,
-            csub: 0,
             ens_ino: 0,
             ens_times: (0, 0),
             leaf_times: (0, 0),
@@ -569,7 +560,6 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.attr = NO_ATTR;
         self.ticket = 0;
         self.commit_of = None;
-        self.csub = 0;
         self.ens_ino = 0;
         self.lprobe = None;
         self.copy_visible = false;
@@ -3278,94 +3268,60 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     /// The next number of a name the service makes, `UPPER_INO_TAG | n` of the counter of
-    /// COMPOSITION, which is written back, in steps, when its block is used up. None while the
-    /// write goes on (a call was made; the stage asks again in its next step).
-    fn next_number(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<u64>> {
-        loop {
-            match job.csub {
-                0 => {
-                    if !self.writes.started {
-                        self.writes.ino_next = self.composition.ino;
-                        self.writes.ino_limit = self.composition.ino;
-                        self.writes.started = true;
-                    }
-                    if self.writes.ino_next >= self.writes.ino_limit {
-                        let limit = self.writes.ino_next + INO_BLOCK;
-                        if limit >= UPPER_INO_TAG {
-                            return fail(proto_fs::NO_SPACE);
-                        }
-                        let mut next = self.composition;
-                        next.ino = limit;
-                        job.clen = next.render(&mut job.ctext);
-                        job.cnext = Some(next);
-                        job.csub = 20;
-                    } else {
-                        let ino = UPPER_INO_TAG | self.writes.ino_next;
-                        self.writes.ino_next += 1;
-                        return Ok(Some(ino));
-                    }
-                }
-                20 => {
-                    job.handle = self
-                        .volume
-                        .open(COMPOSITION_TMP, d::WRITE | d::CREATE | d::TRUNCATE, 0o600)
-                        .map_err(from_volume)?;
-                    job.written = 0;
-                    job.err = None;
-                    job.csub = 21;
-                    return Ok(None);
-                }
-                21 => {
-                    match self
-                        .volume
-                        .write(job.handle, &job.ctext[job.written..job.clen])
-                    {
-                        Ok(0) => {
-                            job.err = Some(st(d::NO_SPACE));
-                            job.csub = 23;
-                        }
-                        Ok(k) => {
-                            job.written += k;
-                            if job.written >= job.clen {
-                                job.csub = 22;
-                            }
-                        }
-                        Err(e) => {
-                            job.err = Some(e);
-                            job.csub = 23;
-                        }
-                    }
-                    return Ok(None);
-                }
-                22 => {
-                    if let Err(e) = self.volume.fsync(job.handle) {
-                        job.err = Some(e);
-                    }
-                    job.csub = 23;
-                    return Ok(None);
-                }
-                23 => {
-                    let closed = self.volume.close(job.handle);
-                    if let Some(e) = job.err.take() {
-                        job.csub = 0;
-                        return Err(Stop::Status(from_volume(e)));
-                    }
-                    closed.map_err(from_volume)?;
-                    job.csub = 24;
-                    return Ok(None);
-                }
-                _ => {
-                    self.volume
-                        .rename(COMPOSITION_TMP, COMPOSITION)
-                        .map_err(from_volume)?;
-                    if let Some(next) = job.cnext.take() {
-                        self.writes.ino_limit = next.ino;
-                        self.composition = next;
-                    }
-                    job.csub = 0;
-                    return Ok(None);
-                }
-            }
+    /// COMPOSITION. When its block is used up the change asks for the next block (the commit helper
+    /// writes COMPOSITION at the worker, `commit::Kind::Ino`) and answers STARTING: the client asks
+    /// again once the write is done.
+    fn next_number(&mut self, _job: &mut ChangeJob<V, L>) -> F<Option<u64>> {
+        self.ino_prefetch();
+        if self.writes.ino_next < self.writes.ino_limit {
+            let ino = UPPER_INO_TAG | self.writes.ino_next;
+            self.writes.ino_next += 1;
+            return Ok(Some(ino));
+        }
+        // A write of the counter that failed: its code is the answer.
+        if let Some(code) = self.hash.ino_error.take() {
+            return fail(if code == proto_layer::NO_SPACE {
+                proto_fs::NO_SPACE
+            } else {
+                proto_layer::IO
+            });
+        }
+        if self.hash.ino_wanted.is_none() && self.writes.ino_limit + INO_BLOCK >= UPPER_INO_TAG {
+            return fail(proto_fs::NO_SPACE);
+        }
+        fail(crate::starting::code(crate::starting::Cause::Lock))
+    }
+
+    /// Asks for the next block of numbers when none is left (the first one at the start, when none
+    /// is held): the write of COMPOSITION is made at the copy thread, and the loop orders it when no
+    /// change runs, so that the calls of the write to the data file service do not meet the steps of
+    /// a change.
+    pub fn ino_prefetch(&mut self) {
+        self.ino_ask(false);
+    }
+
+    /// The first block of numbers, asked for after READY so that the first change does not wait
+    /// for it; the later blocks are asked for by the change that finds none left (the write is
+    /// made while that change's client waits, and no step of the loop meets the calls of the write
+    /// to the data file service).
+    pub fn ino_first(&mut self) {
+        if !self.writes.started {
+            self.ino_ask(true);
+        }
+    }
+
+    fn ino_ask(&mut self, _first: bool) {
+        if !self.writes.started {
+            self.writes.ino_next = self.composition.ino;
+            self.writes.ino_limit = self.composition.ino;
+            self.writes.started = true;
+        }
+        if self.hash.ino_wanted.is_none()
+            && self.hash.ino_error.is_none()
+            && self.writes.ino_next >= self.writes.ino_limit
+            && self.writes.ino_limit + INO_BLOCK < UPPER_INO_TAG
+        {
+            self.hash.ino_wanted = Some(self.writes.ino_limit + INO_BLOCK);
         }
     }
 

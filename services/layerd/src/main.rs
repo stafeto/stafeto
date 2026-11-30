@@ -38,7 +38,9 @@
 #![no_main]
 
 mod data;
+mod hasher;
 mod lower;
+mod moves;
 mod notary;
 mod worker;
 
@@ -324,7 +326,7 @@ fn main(_: u64) -> u64 {
         files: worker_files,
         data: worker_data,
         done: copied,
-        budget: work,
+        budget: None,
     }) {
         Ok(kick) => kick,
         Err(why) => {
@@ -332,6 +334,31 @@ fn main(_: u64) -> u64 {
             return NOT_CONNECTED;
         }
     };
+    // The hasher thread: a session of its own with the data file service and its own notification
+    // of the loop; it starts when the copy thread did (the data file service has a volume).
+    if kick.is_some() {
+        let Ok(hasher_data) = rt::service::connect(&s.parent, "datafs") else {
+            rt::println!("layerd: no third session with the data file service for the hashing");
+            return NOT_CONNECTED;
+        };
+        let Ok(hashed) = sys::handle_label(
+            &channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            LABEL_COPY,
+            level,
+        ) else {
+            return NOT_REGISTERED;
+        };
+        if let Err(why) = hasher::start(hasher::Start {
+            process: &s.process,
+            data: hasher_data,
+            done: hashed,
+            budget: work,
+        }) {
+            rt::println!("layerd: no thread for the hashing: {why}");
+            return NOT_CONNECTED;
+        }
+    }
     PARENT.store(s.parent.raw().0, Release);
     CHANNEL.store(channel.raw().0, Release);
     LEVEL.store(u64::from(level), Release);
@@ -401,6 +428,19 @@ fn main(_: u64) -> u64 {
         ),
         other => rt::println!("layerd: not serving: {other:?}"),
     }
+    if core.squash.phase != layerd::ops::SqPhase::Idle {
+        rt::println!(
+            "layerd: a squash of layers {:02} to {:02} into layer {:02} goes on from its list",
+            core.squash.from,
+            core.squash.to,
+            core.squash.n
+        );
+    } else if let Some(t) = core.composition.squash_target() {
+        rt::println!(
+            "layerd: layer {:02} is in the state squash and no squash can go on from it",
+            t.number
+        );
+    }
     let mut service = Layerd {
         core,
         parent: Handle::borrowed(s.parent.raw()),
@@ -419,6 +459,7 @@ fn main(_: u64) -> u64 {
         freeze_result: None,
         freeze_frozen: None,
         check_op: None,
+        layer_op: None,
         last_check_ns: 0,
         ready_ns: 0,
         last_request_ns: 0,
@@ -431,6 +472,15 @@ fn main(_: u64) -> u64 {
         next_birth: 1,
         sessions: [const { None }; SESSIONS],
         ready: false,
+        rebuilding: false,
+        commit_at: 0,
+        squash_longest: 0,
+        squash_turn: true,
+        hold_max: 0,
+        hold_line: None,
+        kind_line: None,
+        kind_max: [0; 9],
+        wait_max: 0,
         report: None,
         longest_step: 0,
         longest_method: 0,
@@ -508,6 +558,39 @@ enum JobKind {
     Change,
 }
 
+/// What a ROLLBACK or a REMOVE has to do: the write of COMPOSITION at the copy thread, then for a
+/// ROLLBACK the build of the index again in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpKind {
+    Rollback,
+    Remove,
+    Squash,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpPhase {
+    /// The write is ordered or at the copy thread.
+    Commit,
+    /// The write is made and the index is built again.
+    Rebuild,
+    /// A SQUASH runs in the core (`Core::squash`); the loop tells the client when it ends.
+    Running,
+}
+
+/// The long operation of a ROLLBACK or a REMOVE: the session and key that wait, where it stands,
+/// and how it ended (the number of the new live layer, or the layers removed; or the code of the
+/// refusal). A session that goes leaves the operation to run to its end (`label` is then 0).
+#[derive(Clone, Copy)]
+struct LayerOp {
+    label: u64,
+    key: u64,
+    kind: OpKind,
+    phase: OpPhase,
+    result: Option<Result<u32, u32>>,
+    /// The layers a REMOVE takes, for its reply.
+    count: u32,
+}
+
 struct Layerd {
     core: Core<'static, data::Data, lower::Ram>,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
@@ -536,6 +619,8 @@ struct Layerd {
     freeze_frozen: Option<(u8, u8)>,
     /// The session that has a CHECK under way and its key.
     check_op: Option<(u64, u64)>,
+    /// The ROLLBACK or REMOVE under way (one at a time).
+    layer_op: Option<LayerOp>,
     /// The time of the last check of all the layers the service queued itself, in nanoseconds of
     /// uptime.
     last_check_ns: u64,
@@ -558,6 +643,21 @@ struct Layerd {
     next_birth: u32,
     sessions: [Option<Record>; SESSIONS],
     ready: bool,
+    /// The index is being built again after a ROLLBACK.
+    rebuilding: bool,
+    /// When the write of COMPOSITION at the copy thread was ordered, and the longest time the lock
+    /// of the changes was held for one (ticks).
+    commit_at: u64,
+    squash_longest: u64,
+    /// The moves of a SQUASH and the jobs take turns, a step each.
+    squash_turn: bool,
+    hold_max: u64,
+    /// The line of the longest hold, told in a step of its own.
+    hold_line: Option<(u64, u64)>,
+    /// The longest hold of the lock for each kind of write, and the line that tells a new one.
+    kind_max: [u64; 9],
+    kind_line: Option<(usize, u64)>,
+    wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
     /// The longest step of the build by the clock (ticks), and the method of the longest call it
@@ -909,15 +1009,94 @@ impl Layerd {
     /// the open of its file; a job that is done is answered. A job of a session that went is
     /// dropped (its reply goes to nobody, the description it holds closes).
     fn walk_job(&mut self) {
+        if let Some((kind, held)) = self.kind_line.take() {
+            rt::println!(
+                "layerd: write of {} held the lock {held} ticks",
+                worker::KIND_NAMES[kind]
+            );
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
+        if let Some((held, waited)) = self.hold_line.take() {
+            rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         #[cfg(feature = "break-layerd-hash-in-loop")]
         if self.ready {
-            let more = worker::inline_turn();
-            while let Some(e) = worker::collect_job() {
+            let more = hasher::inline_turn();
+            while let Some(e) = hasher::collect_job() {
                 self.core.job_ended(&e);
             }
             if more {
                 let _ = sys::notify(&self.walk_step, 1);
             }
+        }
+        // The write of the counter of numbers a change waits for is ordered in a step of its own.
+        if self.core.hash.ino_wanted.is_some()
+            && self.core.state == State::Ready
+            && !self.core.hash.committing
+            && !self.has_jobs()
+            && !self.core.change_locked()
+            && worker::commit_free()
+        {
+            self.hash_pump();
+            self.press();
+            // The write is ordered: the jobs go on in the next step.
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
+        // The moves of a SQUASH take a step of their own.
+        let others = self.has_jobs() || self.core.reaping();
+        if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
+            self.squash_turn = false;
+            let began = rt::time::now();
+            let stepped = self.core.squash_step();
+            if cfg!(feature = "steps") {
+                let took = rt::time::now().saturating_sub(began);
+                if took > self.squash_longest {
+                    self.squash_longest = took;
+                    rt::println!(
+                        "layerd: a step of the moves took {took} ticks, got to {}",
+                        self.core.squash.phase_seen
+                    );
+                }
+            }
+            match stepped {
+                layerd::ops::SquashStep::More => {
+                    let _ = sys::notify(&self.walk_step, 1);
+                    // The step is the move: the jobs take the next one.
+                    return;
+                }
+                layerd::ops::SquashStep::Wait => {
+                    // A change job or a copy is in the way: its end asks again (`kick_squash`).
+                    if self.has_jobs() {
+                        let _ = sys::notify(&self.walk_step, 1);
+                    }
+                }
+                layerd::ops::SquashStep::Moved => {
+                    self.hash_pump();
+                    let _ = sys::notify(&self.walk_step, 1);
+                    return;
+                }
+                layerd::ops::SquashStep::Failed(code) => {
+                    rt::println!(
+                        "layerd: the moves of the squash failed with the code {code}: {:?}",
+                        self.core.squash.failure
+                    );
+                    self.squash_tell();
+                    let _ = sys::notify(&self.walk_step, 1);
+                    return;
+                }
+                layerd::ops::SquashStep::Idle => {}
+            }
+        }
+        self.squash_turn = true;
+        // A write of COMPOSITION is at the copy thread: the calls it makes to the data file service
+        // are served at a level above the loop, and a step of a job that meets them is longer by
+        // what they take. The jobs go on when the write ends (`freeze_ended` asks).
+        if self.core.hash.committing {
+            return;
         }
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
@@ -1011,14 +1190,25 @@ impl Layerd {
         let stepped = self.core.change_step(&c, &mut self.changes[place], &mut w);
         let none = rt::handle::Outgoing::new;
         match stepped {
-            ChangeStep::Wait | ChangeStep::More => {}
+            ChangeStep::Wait => self.press(),
+            ChangeStep::More => {}
             ChangeStep::Done(result) => {
                 let Some(job) = self.jobs[place].take() else {
                     return;
                 };
+                self.press();
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
                 self.pump();
+                // A change that needs a new block of file numbers has asked for the write of
+                // COMPOSITION: it goes to the worker now that the lock is free.
+                // The write of the counter of numbers a change asked for goes to the copy thread in
+                // a step of its own (the copy of the composition into the order is a few thousand
+                // ticks).
+                if self.core.hash.ino_wanted.is_some() {
+                    let _ = sys::notify(&self.walk_step, 1);
+                }
+                self.kick_squash();
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
                     Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
@@ -1069,15 +1259,34 @@ impl Layerd {
         );
     }
 
-    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held)
-    /// or the table of the copies is full.
+    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held),
+    /// the table of the copies is full, or a change waits for the write of the counter of numbers.
     fn press(&self) {
-        worker::press(!self.waiters.is_empty() || self.core.copies.full());
+        worker::press(
+            !self.waiters.is_empty()
+                || self.core.copies.full()
+                || self.core.hash.ino_wanted.is_some()
+                || self.change_waits_for_a_write(),
+        );
+    }
+
+    /// A change job waits for the lock while a write of COMPOSITION holds it (a FREEZE, a ROLLBACK or
+    /// REMOVE, or a commit of the hasher's): the worker goes at the level of the programs.
+    fn change_waits_for_a_write(&self) -> bool {
+        let held = self.core.holder();
+        self.jobs.iter().any(Option::is_some)
+            && (held == layerd::names::FREEZE_LOCK + 1 || held == layerd::hashing::COMMIT_LOCK + 1)
     }
 
     /// The worker has ended copies: the table is told, and the commit job starts for the first.
     fn copies_ended(&mut self) {
         while let Some(ended) = worker::collect() {
+            if ended.code != 0 {
+                rt::println!(
+                    "layerd: the copy of a file up failed with the code {}",
+                    ended.code
+                );
+            }
             if !self.core.copies.ended(ended) {
                 rt::println!("layerd: a copy that is not in work ended");
             }
@@ -1089,6 +1298,7 @@ impl Layerd {
         }
         self.hash_pump();
         self.next_commit();
+        self.kick_squash();
     }
 
     /// The worker has ended a write of COMPOSITION. A FREEZE switches the live layer, lets the lock
@@ -1098,6 +1308,9 @@ impl Layerd {
         let Some(ended) = worker::collect_freeze() else {
             return;
         };
+        self.note_hold();
+        // The hasher waits while a write is ordered or under way: it goes on now.
+        hasher::kick();
         if ended.sync_failed {
             rt::println!("layerd: the sync of COMPOSITION after the rename failed");
         }
@@ -1108,6 +1321,8 @@ impl Layerd {
             if let Err(code) = self.core.write_done(&ended) {
                 rt::println!("layerd: the write of COMPOSITION failed with the code {code}");
             }
+            // The place of the write goes back to the thread: the next order may be made.
+            drop(ended);
             // The root raised during the build: the lines, and the build goes on.
             while let Some(e) = self.core.hash.pop_event() {
                 if let layerd::hashing::Event::Raised(n, live) = e {
@@ -1122,10 +1337,25 @@ impl Layerd {
             if self.core.state == State::Starting {
                 let _ = sys::notify(&self.step, 1);
             }
+            // The lock of the changes is free: a change that waited for it goes on, and so do the
+            // moves of a SQUASH.
+            if self.has_jobs() {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
             self.hash_pump();
+            self.kick_squash();
+            return;
+        }
+        if self
+            .layer_op
+            .as_ref()
+            .is_some_and(|o| o.phase == OpPhase::Commit)
+        {
+            self.layer_op_committed(ended);
             return;
         }
         let result = self.core.freeze_done(&ended);
+        drop(ended);
         match result {
             Ok((frozen, live)) => {
                 rt::println!("layerd: froze layer {frozen:02}, live layer {live:02}")
@@ -1190,6 +1420,283 @@ impl Layerd {
         }
     }
 
+    /// Orders a write of COMPOSITION at the copy thread; the time the lock of the changes is held
+    /// for it starts here.
+    fn send_commit(&mut self, kind: layerd::commit::Kind) -> bool {
+        let sent = worker::publish_commit(&self.core.composition, kind);
+        if sent {
+            self.commit_at = rt::time::now();
+        }
+        sent
+    }
+
+    /// The write ended: how long the lock was held for it (from the order to the end), and how
+    /// long of that the order waited for the thread; told when either is the longest so far (the
+    /// gate of `cargo xtask layer-steps` reads the lines).
+    fn note_hold(&mut self) {
+        let now = rt::time::now();
+        let held = now.saturating_sub(self.commit_at);
+        let waited = worker::commit_taken()
+            .saturating_sub(self.commit_at)
+            .min(held);
+        // The longest hold of each kind of write, told apart: a SQUASH and the drops of a removal
+        // hold the lock longer than the writes of a freeze, and the lines say how long.
+        let kind = worker::commit_kind();
+        if held > self.kind_max[kind] && cfg!(feature = "steps") {
+            self.kind_line = Some((kind, held));
+            let _ = sys::notify(&self.walk_step, 1);
+        }
+        self.kind_max[kind] = self.kind_max[kind].max(held);
+        if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
+            // The line goes out in a step of its own (a line of the console is a few thousand
+            // ticks).
+            self.hold_line = Some((held, waited));
+            let _ = sys::notify(&self.walk_step, 1);
+        }
+        self.hold_max = self.hold_max.max(held);
+        self.wait_max = self.wait_max.max(waited);
+    }
+
+    /// The write of a ROLLBACK or a REMOVE is made at the copy thread.
+    fn layer_op_committed(&mut self, ended: worker::EndedRef) {
+        let Some(op) = self.layer_op else {
+            return;
+        };
+        let read_only_failed = ended.read_only_failed;
+        let mut pump = false;
+        match op.kind {
+            OpKind::Rollback => match self.core.rollback_done(&ended) {
+                Ok(live) => {
+                    rt::println!(
+                        "layerd: rolled back, live layer {live:02}, building the index again"
+                    );
+                    if let Some(o) = self.layer_op.as_mut() {
+                        o.phase = OpPhase::Rebuild;
+                    }
+                    self.rebuilding = true;
+                    let _ = sys::notify(&self.step, 1);
+                }
+                Err(code) => {
+                    rt::println!("layerd: the rollback failed with the code {code}");
+                    self.layer_op_result(Err(code));
+                }
+            },
+            OpKind::Squash => {}
+            OpKind::Remove => match self.core.remove_done(&ended) {
+                Ok(()) => {
+                    rt::println!("layerd: {} layers are being removed", op.count);
+                    self.layer_op_result(Ok(op.count));
+                    pump = true;
+                }
+                Err(code) => {
+                    rt::println!("layerd: the removal failed with the code {code}");
+                    self.layer_op_result(Err(code));
+                }
+            },
+        }
+        drop(ended);
+        if pump {
+            self.hash_pump();
+        }
+        if read_only_failed {
+            rt::println!("layerd: READ_ONLY for a layer was refused");
+        }
+    }
+
+    /// The operation ended: its result waits for the TAKE of the session, or nobody takes it.
+    fn layer_op_result(&mut self, result: Result<u32, u32>) {
+        let Some(op) = self.layer_op.as_mut() else {
+            return;
+        };
+        op.result = Some(result);
+        if op.label == 0 {
+            self.layer_op = None;
+        } else {
+            let (label, key) = (op.label, op.key);
+            self.ops.tell(label, key);
+        }
+    }
+
+    /// ROLLBACK and REMOVE: the selector, the decision under the lock of the changes, the order to
+    /// the copy thread, and the key of the long operation (WAIT).
+    fn layer_change(&mut self, kind: OpKind, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let selector = match l::read_select(r.body(), l::ALLOW_STACK) {
+            Ok(s) => s,
+            Err(e) => return Answer::Status(e),
+        };
+        if self.kick.is_none() {
+            return st(l::NO_STORE);
+        }
+        if self.layer_op.is_some()
+            || self.freeze_op.is_some()
+            || self.check_op.is_some()
+            || self.core.hash.committing
+            || !worker::commit_free()
+            || self.has_jobs()
+            || self.core.reaping()
+        {
+            return st(l::BUSY);
+        }
+        let (write, count) = match kind {
+            OpKind::Rollback => match self.core.rollback_start(&selector) {
+                Ok(w) => (w, 0),
+                Err(code) => return st(code),
+            },
+            OpKind::Remove => match self.core.remove_start(&selector) {
+                Ok(x) => x,
+                Err(code) => {
+                    self.cancel_seals();
+                    return st(code);
+                }
+            },
+            OpKind::Squash => return st(l::INVALID),
+        };
+        let release = |core: &mut Core<'static, data::Data, lower::Ram>| {
+            if kind == OpKind::Rollback {
+                core.rebuilt();
+            }
+        };
+        let Some(rec) = self.sessions[place].as_mut() else {
+            release(&mut self.core);
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            release(&mut self.core);
+            return st(l::BUSY);
+        };
+        let sent = worker::publish_commit(&self.core.composition, write);
+        self.commit_at = rt::time::now();
+        if !sent {
+            self.ops.finish(&mut rec.long, label, key);
+            release(&mut self.core);
+            return st(l::BUSY);
+        }
+        self.layer_op = Some(LayerOp {
+            label,
+            key,
+            kind,
+            phase: OpPhase::Commit,
+            result: None,
+            count,
+        });
+        if let Some(kick) = &self.kick {
+            let _ = sys::notify(kick, 1);
+        }
+        long_answer(r, proto_wire::long::Reply::Wait(key))
+    }
+
+    /// SQUASH: the decision, the merge as a job of the hasher, and the key of the long operation.
+    /// The rest goes by itself: the write that names the new layer, the moves in the steps of the
+    /// loop, the files of the new layer, the write that puts it in the place of the range.
+    fn squash(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let (from, to) = match l::read_squash(r.body()) {
+            Ok(x) => x,
+            Err(e) => return Answer::Status(e),
+        };
+        if self.kick.is_none() {
+            return st(l::NO_STORE);
+        }
+        if self.layer_op.is_some()
+            || self.freeze_op.is_some()
+            || self.check_op.is_some()
+            || self.core.hash.committing
+            || !worker::commit_free()
+        {
+            return st(l::BUSY);
+        }
+        if let Err(code) = self.core.squash_start(&from, &to, Some(label)) {
+            return st(code);
+        }
+        let Some(rec) = self.sessions[place].as_mut() else {
+            self.core.squash_over(Err(l::NOT_ALLOWED), false);
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            self.core.squash_over(Err(l::BUSY), false);
+            return st(l::BUSY);
+        };
+        self.layer_op = Some(LayerOp {
+            label,
+            key,
+            kind: OpKind::Squash,
+            phase: OpPhase::Running,
+            result: None,
+            count: 0,
+        });
+        self.hash_pump();
+        long_answer(r, proto_wire::long::Reply::Wait(key))
+    }
+
+    /// The moves of a SQUASH go on in the steps of the loop: this asks for the next one.
+    fn kick_squash(&self) {
+        if self.core.squash.phase == layerd::ops::SqPhase::Moving {
+            let _ = sys::notify(&self.walk_step, 1);
+        }
+    }
+
+    /// The SQUASH of a client ended: its client is told.
+    fn squash_tell(&mut self) {
+        let Some(op) = self.layer_op else {
+            return;
+        };
+        if op.kind != OpKind::Squash || op.result.is_some() {
+            return;
+        }
+        match self.core.squash.result.take() {
+            Some(Ok(())) => {
+                let n = u32::from(self.core.squash.n);
+                self.layer_op_result(Ok(n));
+            }
+            Some(Err(code)) => self.layer_op_result(Err(code)),
+            None => {}
+        }
+    }
+
+    /// The reply of a finished ROLLBACK or REMOVE: READY with its record, or the refusal.
+    fn layer_op_reply(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
+        let Some(op) = self.layer_op else {
+            return st(l::NO_JOB);
+        };
+        let Some(result) = op.result else {
+            return st(l::BUSY);
+        };
+        if let Some(rec) = self.sessions[place].as_mut() {
+            self.ops.finish(&mut rec.long, op.label, op.key);
+        }
+        self.layer_op = None;
+        let value = match result {
+            Ok(v) => v,
+            Err(code) => return st(code),
+        };
+        let mut body = proto_wire::Writer::new();
+        let written = match op.kind {
+            OpKind::Rollback => l::write_live(value, &mut body),
+            OpKind::Remove => l::write_removed(value, &mut body),
+            OpKind::Squash => {
+                let layer = self.core.composition.layer(value as u8);
+                let (root, chain) = layer
+                    .and_then(|x| x.root.zip(x.chain))
+                    .unwrap_or(([0; l::DIGEST_LEN], [0; l::DIGEST_LEN]));
+                l::Sealed {
+                    number: value,
+                    root,
+                    chain,
+                }
+                .write(&mut body)
+            }
+        };
+        if written.is_err() {
+            return st(l::INVALID);
+        }
+        long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()))
+    }
+
     /// Moves the hash work between the table of the loop and the thread: the jobs that ended are
     /// taken, the seals and the check that are wanted are ordered, a write of COMPOSITION that is
     /// wanted goes to the commit place, the lines are printed, and the clients that wait for a seal
@@ -1198,12 +1705,33 @@ impl Layerd {
         if !self.ready || self.tail != TAIL_NONE {
             return;
         }
-        while let Some(e) = worker::collect_job() {
+        while let Some(e) = hasher::collect_job() {
             self.core.job_ended(&e);
         }
+        // The first block of file numbers is asked for at the start, and written when no change runs.
+        self.core.ino_first();
+        self.core.hash.ino_hold = self.has_jobs();
         let mut kicked = false;
+        let mut commit = false;
         while let Some(order) = self.core.seal_wanted() {
-            if worker::publish_job(&order) {
+            if hasher::publish_job(&order) {
+                kicked = true;
+            } else {
+                self.core.hash.jobs.free(order.place);
+                break;
+            }
+        }
+        while let Some(order) = self.core.squash_wanted() {
+            if hasher::publish_job(&order) {
+                kicked = true;
+            } else {
+                self.core.hash.jobs.free(order.place);
+                self.core.squash.job = None;
+                break;
+            }
+        }
+        while let Some(order) = self.core.remove_wanted() {
+            if hasher::publish_job(&order) {
                 kicked = true;
             } else {
                 self.core.hash.jobs.free(order.place);
@@ -1211,7 +1739,7 @@ impl Layerd {
             }
         }
         if let Some(order) = self.core.check_wanted() {
-            if worker::publish_job(&order) {
+            if hasher::publish_job(&order) {
                 kicked = true;
             } else {
                 self.core.hash.jobs.free(order.place);
@@ -1220,13 +1748,17 @@ impl Layerd {
         if worker::commit_free()
             && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_commit(&self.core.composition, kind) {
-                kicked = true;
+            if self.send_commit(kind) {
+                commit = true;
             } else {
                 self.core.write_abandoned();
             }
         }
-        if kicked && let Some(kick) = &self.kick {
+        // The hash jobs go to the hasher thread and the writes of COMPOSITION to the copy thread.
+        if kicked {
+            hasher::kick();
+        }
+        if commit && let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
         // The deliberate break `break-layerd-hash-in-loop`: a unit of the job is run in each step of the loop (`walk_job`).
@@ -1251,9 +1783,18 @@ impl Layerd {
                 Event::Raised(n, live) => rt::println!(
                     "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
                 ),
+                Event::Removed(n) => rt::println!("layerd: layer {n:02} removed"),
+                Event::Squashed(Ok(n)) => rt::println!("layerd: layers squashed into layer {n:02}"),
+                Event::Squashed(Err(code)) => {
+                    rt::println!("layerd: the squash ended with the code {code}")
+                }
+                Event::RemoveFailed(n, code) => {
+                    rt::println!("layerd: the removal of layer {n:02} failed with the code {code}")
+                }
             }
         }
         self.hash_tell();
+        self.squash_tell();
     }
 
     /// The raise of the root during the build: the write of COMPOSITION goes to the worker.
@@ -1261,7 +1802,7 @@ impl Layerd {
         if worker::commit_free()
             && let Some(kind) = self.core.write_kind()
         {
-            if worker::publish_commit(&self.core.composition, kind) {
+            if self.send_commit(kind) {
                 if let Some(kick) = &self.kick {
                     let _ = sys::notify(kick, 1);
                 }
@@ -1322,7 +1863,9 @@ impl Layerd {
             self.core.freeze_abort();
             return st(l::BUSY);
         };
-        if !worker::publish_commit(&self.core.composition, kind) {
+        let sent = worker::publish_commit(&self.core.composition, kind);
+        self.commit_at = rt::time::now();
+        if !sent {
             self.ops.finish(&mut rec.long, label, key);
             self.core.freeze_abort();
             return st(l::BUSY);
@@ -1378,6 +1921,13 @@ impl Layerd {
         {
             return self.freeze_reply(place, label, key, result, r);
         }
+        if self
+            .layer_op
+            .as_ref()
+            .is_some_and(|o| (o.label, o.key) == (label, key) && o.result.is_some())
+        {
+            return self.layer_op_reply(place, r);
+        }
         if self.check_op == Some((label, key))
             && let Some(done) = self.core.check_take(label)
         {
@@ -1408,6 +1958,40 @@ impl Layerd {
         }
         if self.check_op == Some((label, key)) {
             return self.cancel_check(place, label, key, r);
+        }
+        if let Some(op) = self.layer_op
+            && (op.label, op.key) == (label, key)
+        {
+            // Before the write is taken nothing is done; after it the operation runs to its end.
+            if op.result.is_some() {
+                return self.layer_op_reply(place, r);
+            }
+            // A SQUASH is cancelled while its merge has not been taken by the hasher.
+            if op.kind == OpKind::Squash
+                && self.core.squash.phase == layerd::ops::SqPhase::Merge
+                && let Some(job) = self.core.squash.job
+                && hasher::withdraw_job(job)
+            {
+                self.core.hash.jobs.free(job);
+                self.core.squash_over(Err(l::IO), false);
+                self.core.squash.result = None;
+                if let Some(rec) = self.sessions[place].as_mut() {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                self.layer_op = None;
+                return long_answer(r, proto_wire::long::Reply::Cancelled);
+            }
+            if op.phase == OpPhase::Commit && worker::withdraw_freeze() {
+                if op.kind == OpKind::Rollback {
+                    self.core.rebuilt();
+                }
+                if let Some(rec) = self.sessions[place].as_mut() {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                self.layer_op = None;
+                return long_answer(r, proto_wire::long::Reply::Cancelled);
+            }
+            return st(l::BUSY);
         }
         if self.freeze_op != Some((label, key)) {
             return st(l::NO_JOB);
@@ -1466,7 +2050,7 @@ impl Layerd {
         // The check the service queued itself gives way: its job at the worker is told to stop.
         for place in 0..layerd::turns::PLACES {
             if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
-                worker::cancel_job(place);
+                hasher::cancel_job(place);
             }
         }
         let Some(rec) = self.sessions[place].as_mut() else {
@@ -1527,10 +2111,35 @@ impl Layerd {
         long_answer(r, proto_wire::long::Reply::Cancelled)
     }
 
+    /// The seals a REMOVE asked to stop: one the hasher has not taken is taken back, one it runs is
+    /// told to stop (its layer stays unsealed and is not sealed again).
+    fn cancel_seals(&mut self) {
+        let mask = core::mem::take(&mut self.core.hash.seal_cancel);
+        if mask == 0 {
+            return;
+        }
+        self.sync_jobs();
+        for place in 0..layerd::turns::PLACES {
+            let Some(m) = self.core.hash.jobs.get(place) else {
+                continue;
+            };
+            if m.kind != layerd::turns::Kind::Seal || mask >> m.layer & 1 == 0 {
+                continue;
+            }
+            let (layer, started) = (m.layer, m.started);
+            if started {
+                hasher::cancel_job(place);
+            } else if hasher::withdraw_job(place) {
+                self.core.hash.jobs.free(place);
+                self.core.no_retry_layer_of(layer);
+            }
+        }
+    }
+
     /// Tells the loop's table which jobs the worker has taken.
     fn sync_jobs(&mut self) {
         for place in 0..layerd::turns::PLACES {
-            if worker::job_taken(place) {
+            if hasher::job_taken(place) {
                 self.core.job_started(place);
             }
         }
@@ -1541,8 +2150,8 @@ impl Layerd {
     fn depart_checks(&mut self, label: u64) {
         self.sync_jobs();
         self.core.check_depart(label, |place, freed| {
-            if !(freed && worker::withdraw_job(place)) {
-                worker::cancel_job(place);
+            if !(freed && hasher::withdraw_job(place)) {
+                hasher::cancel_job(place);
             }
         });
     }
@@ -1590,6 +2199,9 @@ impl Layerd {
                 let of = self.changes[JOBS].commit_of();
                 // A failure the waiters must hear (the volume is full, an I/O error); a name that
                 // changed meanwhile is no failure of the copy: the program asks again.
+                if let Err(Status::Unknown(code)) = &result {
+                    rt::println!("layerd: the commit of a copy ended with the code {code}");
+                }
                 let failed = match result {
                     Ok(_) => None,
                     Err(Status::Unknown(
@@ -2022,7 +2634,7 @@ impl Layerd {
                 if r.body().finish().is_err() {
                     return Answer::Status(Status::BadSize);
                 }
-                reply_of(self.core.status(r.reply(), worker::running().1))
+                reply_of(self.core.status(r.reply(), hasher::running().1))
             }
             l::Method::Freeze => {
                 let Ok(note) = l::read_freeze(r.body()) else {
@@ -2042,16 +2654,9 @@ impl Layerd {
                 Err(e) => Answer::Status(e),
             },
             l::Method::Check => self.check(label, r),
-            l::Method::Rollback | l::Method::Remove => {
-                match l::read_select(r.body(), l::ALLOW_LIVE | l::ALLOW_STACK | l::ALLOW_ALL) {
-                    Ok(_) => st(l::NOT_FOUND),
-                    Err(e) => Answer::Status(e),
-                }
-            }
-            l::Method::Squash => match l::read_squash(r.body()) {
-                Ok(_) => st(l::NOT_FOUND),
-                Err(e) => Answer::Status(e),
-            },
+            l::Method::Rollback => self.layer_change(OpKind::Rollback, label, r),
+            l::Method::Remove => self.layer_change(OpKind::Remove, label, r),
+            l::Method::Squash => self.squash(label, r),
             l::Method::Export => match l::read_export(r.body()) {
                 Ok(_) => st(l::NOT_FOUND),
                 Err(e) => Answer::Status(e),
@@ -2174,6 +2779,17 @@ impl Service<0> for Layerd {
             self.depart_checks(label);
             self.check_op = None;
         }
+        // A rollback or a removal under way runs to its end with nobody to tell.
+        if let Some(op) = self.layer_op.as_mut()
+            && op.label == label
+        {
+            if op.result.is_some() {
+                self.layer_op = None;
+            } else {
+                op.label = 0;
+            }
+            self.core.squash.owner = None;
+        }
         if let Some(place) = self.slot_of(label) {
             // A freeze the worker has not taken is taken back; one it has ends, and nobody takes
             // its result.
@@ -2246,6 +2862,11 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_REPORT => {
+                if core::mem::take(&mut self.core.squash.resume_refused) {
+                    rt::println!(
+                        "layerd: the squash line of COMPOSITION names a range that does not hold, the moves are not resumed"
+                    );
+                }
                 if let Some(r) = self.report.take() {
                     rt::println!(
                         "layerd: index of {} names and {} deletions built in {} ms, {} steps, {} overruns, READY at {} ms of uptime",
@@ -2280,6 +2901,8 @@ impl Service<0> for Layerd {
             TAIL_STARTING => {
                 starting_line(true);
                 self.tail = TAIL_NONE;
+                // A SQUASH that a cut left goes on from the list of its moves.
+                self.kick_squash();
                 return;
             }
             _ => {}
@@ -2293,6 +2916,29 @@ impl Service<0> for Layerd {
                 self.longest_step = took;
                 self.longest_method = self.core.volume.stats.step_method();
             }
+        }
+        if finished && self.ready && self.rebuilding {
+            // The build after a ROLLBACK is over: the lock of the changes goes and the client is
+            // told.
+            self.rebuilding = false;
+            self.core.rebuilt();
+            let live = u32::from(self.core.live_number());
+            match self.core.state {
+                State::Ready => {
+                    rt::println!(
+                        "layerd: index of {} names built again in {} steps, live layer {live:02}",
+                        self.core.index.names(),
+                        self.core.build_steps()
+                    );
+                    self.layer_op_result(Ok(live));
+                    self.hash_pump();
+                }
+                other => {
+                    rt::println!("layerd: not serving after the rollback: {other:?}");
+                    self.layer_op_result(Err(l::IO));
+                }
+            }
+            return;
         }
         if finished {
             if !self.ready {

@@ -251,6 +251,19 @@ impl<D> Table<D> {
         self.retarget(dir, GONE);
     }
 
+    /// The next description at all, taken out of the table (a rollback closes every description of
+    /// directories: the epoch grows and the old handles answer STALE).
+    pub fn take_any(&mut self) -> Option<Description<D>> {
+        let place = self.slots.iter().position(Option::is_some)?;
+        self.slots[place].take()
+    }
+
+    /// A new epoch: a handle of the old one is STALE. The table holds no description when it is
+    /// called (`take_any` first).
+    pub fn next_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+    }
+
     /// The session `owner` went: the descriptions it was the last holder of, one by one (the
     /// others lose one holder and live on).
     pub fn take_owned(&mut self, owner: u64) -> Option<Description<D>> {

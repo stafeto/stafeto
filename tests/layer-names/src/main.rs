@@ -345,15 +345,20 @@ fn number(text: &[u8]) -> Option<u32> {
     core::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// The series named by the arguments: `freeze [note]`, `list <frozen> <live>`.
+/// The series named by the arguments: `freeze [note]`, `rollback <n>`, `remove <n>`, `squash <from>
+/// <to>`, `list <frozen> <live> [<deferred>]`.
 fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
         b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
         b"check" => Some(freeze::check(arg(argc, argv, 2).unwrap_or(b"all"))),
         b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
+        b"rollback" => Some(freeze::rollback(arg(argc, argv, 2)?)),
+        b"remove" => Some(freeze::remove(arg(argc, argv, 2)?)),
+        b"squash" => Some(freeze::squash(arg(argc, argv, 2)?, arg(argc, argv, 3)?)),
         b"list" => {
             let (frozen, live) = (number(arg(argc, argv, 2)?)?, number(arg(argc, argv, 3)?)?);
-            Some(freeze::list(frozen, live))
+            let deferred = arg(argc, argv, 4).and_then(number);
+            Some(freeze::list(frozen, live, deferred))
         }
         _ => None,
     }

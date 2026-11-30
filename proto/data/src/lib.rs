@@ -84,6 +84,7 @@
 //! | MKDIR_NUMBERED (43) | `mode` u32, `ino` u64, the path | none |
 //! | WRITERS (45) | the path | `count` u32 |
 //! | READ_ONLY (46) | the path | none |
+//! | READ_WRITE (47) | the path | none |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -456,6 +457,10 @@
 //! service is the only one that changes them, and it does not. Only a native client may send it (any
 //! other session is PERMISSION); the table holds 16 paths, a repeat changes nothing, and a service
 //! that starts again is told again.
+//!
+//! READ_WRITE takes a path out of the READ_ONLY table (no error when it is not there): a layer
+//! whose files were removed, and a number that a new layer takes again, are no longer read only. Only
+//! a native client may send it (any other session is PERMISSION).
 //!
 //! # Where the standard was checked
 //!
@@ -832,10 +837,11 @@ pub enum Method {
     ReaddirAttr = 44,
     Writers = 45,
     ReadOnly = 46,
+    ReadWrite = 47,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 46;
+pub const METHOD_COUNT: usize = 47;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -885,6 +891,7 @@ impl Method {
         Method::ReaddirAttr,
         Method::Writers,
         Method::ReadOnly,
+        Method::ReadWrite,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1817,7 +1824,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(47), None);
+        assert_eq!(Method::from_number(48), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -1830,10 +1837,11 @@ mod tests {
             (Method::ReaddirAttr, 44),
             (Method::Writers, 45),
             (Method::ReadOnly, 46),
+            (Method::ReadWrite, 47),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 46);
+        assert_eq!(METHOD_COUNT, 47);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2693,6 +2701,7 @@ mod tests {
             Method::ReaddirAttr,
             Method::Writers,
             Method::ReadOnly,
+            Method::ReadWrite,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));

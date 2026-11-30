@@ -59,6 +59,8 @@ fn main() {
     for (feature, name) in [
         ("CARGO_FEATURE_PHASE_SCRIPT", "script"),
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
+        ("CARGO_FEATURE_PHASE_ROLLBACK", "rollback"),
+        ("CARGO_FEATURE_PHASE_ROLLBACKREREAD", "rollbackreread"),
         ("CARGO_FEATURE_PHASE_COPYRACE", "copyrace"),
         ("CARGO_FEATURE_PHASE_COPYFULL", "copyfull"),
         ("CARGO_FEATURE_PHASE_COPYFULLREREAD", "copyfullreread"),
@@ -70,6 +72,11 @@ fn main() {
         ("CARGO_FEATURE_PHASE_TAMPERCHAIN", "tamperchain"),
         ("CARGO_FEATURE_PHASE_CUTSEAL", "cutseal"),
         ("CARGO_FEATURE_PHASE_CUTSEALVERIFY", "cutsealverify"),
+        ("CARGO_FEATURE_PHASE_CUTFREEZE", "cutfreeze"),
+        ("CARGO_FEATURE_PHASE_CUTROLLBACK", "cutrollback"),
+        ("CARGO_FEATURE_PHASE_CUTSQUASH", "cutsquash"),
+        ("CARGO_FEATURE_PHASE_CUTREMOVE", "cutremove"),
+        ("CARGO_FEATURE_PHASE_CUTOPSVERIFY", "cutopsverify"),
     ] {
         if env::var_os(feature).is_some() {
             mode = name.to_owned();

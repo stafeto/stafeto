@@ -37,6 +37,9 @@ pub struct JobOrder {
     pub roots: [[u8; 32]; l::LAYERS_MAX],
     pub roots_n: u8,
     pub chain: Option<[u8; 32]>,
+    /// For a merge: the layers of the range, bottom first.
+    pub layers: [u8; l::LAYERS_MAX],
+    pub layers_n: u8,
 }
 
 /// What a job ended with.
@@ -48,6 +51,20 @@ pub enum JobResult {
     },
     Clean {
         files: u64,
+    },
+    /// The files of a removed layer are gone (the count of the names removed).
+    Removed {
+        files: u64,
+    },
+    /// The list of the moves of a SQUASH is whole in `work/qtmp` (the lines it holds).
+    Merged {
+        lines: u64,
+    },
+    /// The files of the layer a SQUASH made are in place.
+    Joined {
+        root: [u8; 32],
+        bytes: u64,
+        lines: u64,
     },
     /// A difference: the path is in `JobEnded::path`.
     Bad,
@@ -81,6 +98,12 @@ pub enum Event {
     CheckFailed(u8, u32),
     /// The manifest of the layer does not match: the root is raised to the new live layer.
     Raised(u8, u8),
+    /// The layer was removed (its files and its line).
+    Removed(u8),
+    /// The removal of a layer failed with this code: it stays `removing` in this instance.
+    RemoveFailed(u8, u32),
+    /// A SQUASH ended: the layer it made, or the code of its failure.
+    Squashed(Result<u8, u32>),
 }
 
 /// The run of a CHECK: the layers it goes through one after the other, and how far it is.
@@ -119,6 +142,10 @@ pub struct Hashing {
     flags: [Option<(u8, bool)>; RESULTS],
     /// The layers whose seal failed in this instance (a bit for each number).
     no_retry: u128,
+    /// The list `q<N>` of the SQUASH that ended, taken away by the next removal job.
+    pub q_gone: Option<u8>,
+    /// The layers whose seal a REMOVE asks to stop (the loop tells the hasher).
+    pub seal_cancel: u128,
     /// A commit of the loop is at the worker.
     pub committing: bool,
     in_flight: Option<Write>,
@@ -130,6 +157,17 @@ pub struct Hashing {
     events: [Option<Event>; EVENTS],
     /// The code of a write of the flag `damaged` that failed, told to the check that asked for it.
     flag_error: Option<u32>,
+    /// The end of the block of file numbers a change job asked for (`Write::Ino`), and the code of
+    /// the write when it failed (told to the change that asks again).
+    pub ino_wanted: Option<u64>,
+    /// Changes run: the write of the counter waits for a step with none (its calls to the data file
+    /// service would meet the steps of the changes).
+    pub ino_hold: bool,
+    pub ino_error: Option<u32>,
+    /// The layers whose files are gone and whose line waits to be dropped (`Write::Dropped`).
+    dropped: [Option<u8>; RESULTS],
+    /// The layers whose removal failed in this instance (a bit for each number).
+    pub(crate) remove_failed: u128,
 }
 
 impl Hashing {
@@ -139,6 +177,8 @@ impl Hashing {
             results: [None; RESULTS],
             flags: [None; RESULTS],
             no_retry: 0,
+            q_gone: None,
+            seal_cancel: 0,
             committing: false,
             in_flight: None,
             check: None,
@@ -146,10 +186,15 @@ impl Hashing {
             raise: None,
             events: [None; EVENTS],
             flag_error: None,
+            ino_wanted: None,
+            ino_hold: false,
+            ino_error: None,
+            dropped: [None; RESULTS],
+            remove_failed: 0,
         }
     }
 
-    fn event(&mut self, e: Event) {
+    pub(crate) fn event(&mut self, e: Event) {
         if let Some(slot) = self.events.iter_mut().find(|s| s.is_none()) {
             *slot = Some(e);
         }
@@ -213,7 +258,7 @@ impl CheckRun {
 }
 
 impl<V: Volume, L: Lower> Core<'_, V, L> {
-    fn serving(&self) -> bool {
+    pub(crate) fn serving(&self) -> bool {
         self.state == State::Ready
     }
 
@@ -223,7 +268,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let c = &self.composition;
         c.layers().iter().find_map(|x| {
             let n = x.number;
-            let wanted = x.state == LayerState::Frozen
+            let wanted = matches!(x.state, LayerState::Frozen | LayerState::Deferred)
                 && !x.sealed
                 && !self.hash.jobs.holds(Kind::Seal, n)
                 && !self.hash.seal_pending(n)
@@ -255,7 +300,55 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots: [[0; 32]; l::LAYERS_MAX],
             roots_n: 0,
             chain: None,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
         })
+    }
+
+    /// A removal to queue: the next layer in the state `removing` that has no job, no failure in
+    /// this instance and no write of its line waiting. The place is taken in the table; the order
+    /// goes to the hasher.
+    pub fn remove_wanted(&mut self) -> Option<JobOrder> {
+        if !self.serving() {
+            return None;
+        }
+        // A layer goes after the layers that stand on it: a line is written only after its
+        // children's lines are gone, so that every COMPOSITION on the volume parses (a parent line
+        // comes first).
+        let layers = self.composition.layers();
+        let layer = layers.iter().find_map(|x| {
+            (x.state == LayerState::Removing
+                && !layers.iter().any(|y| y.parent == Some(x.number))
+                && !self.hash.jobs.holds(Kind::Remove, x.number)
+                && self.hash.remove_failed >> x.number & 1 == 0
+                && !self.hash.dropped.contains(&Some(x.number)))
+            .then_some(x.number)
+        })?;
+        let place = self.hash.jobs.add(Kind::Remove, layer, None).ok()?;
+        let seq = self.hash.jobs.get(place)?.seq;
+        let mut layers = [0; l::LAYERS_MAX];
+        let mut layers_n = 0;
+        if let Some(n) = self.hash.q_gone.take() {
+            layers[0] = n;
+            layers_n = 1;
+        }
+        Some(JobOrder {
+            place,
+            kind: Kind::Remove,
+            layer,
+            root: [0; 32],
+            seq,
+            roots: [[0; 32]; l::LAYERS_MAX],
+            roots_n: 0,
+            chain: None,
+            layers,
+            layers_n,
+        })
+    }
+
+    /// The layer is not sealed again by this instance (its seal was stopped).
+    pub fn no_retry_layer_of(&mut self, layer: u8) {
+        self.hash.no_retry |= 1u128 << layer;
     }
 
     /// The worker ended a job.
@@ -283,6 +376,19 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.hash.no_retry |= 1u128 << e.layer;
             }
             (Kind::Check, _) => self.check_ended(e),
+            (Kind::Remove, JobResult::Removed { .. }) => {
+                if let Some(slot) = self.hash.dropped.iter_mut().find(|s| s.is_none()) {
+                    *slot = Some(e.layer);
+                }
+            }
+            (Kind::Remove, JobResult::Failed(code)) => {
+                self.hash.remove_failed |= 1u128 << e.layer;
+                self.hash.event(Event::RemoveFailed(e.layer, code));
+            }
+            (Kind::Remove, _) => {
+                self.hash.remove_failed |= 1u128 << e.layer;
+            }
+            (Kind::Merge | Kind::Join, result) => self.squash_job_ended(e.kind, result),
         }
     }
 
@@ -354,6 +460,17 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if !self.serving() {
             return None;
         }
+        if let Some(limit) = self.hash.ino_wanted
+            && !self.hash.ino_hold
+        {
+            return Some(Write::Ino { limit });
+        }
+        if let Some(layer) = self.hash.dropped.iter().flatten().next() {
+            return Some(Write::Dropped { layer: *layer });
+        }
+        if let Some(w) = self.squash_write() {
+            return Some(w);
+        }
         for i in 0..self.hash.results.len() {
             let Some((layer, root, bytes)) = self.hash.results[i] else {
                 continue;
@@ -409,6 +526,22 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     }
                 }
             }
+            if let Write::Ino { .. } = kind {
+                self.hash.ino_wanted = None;
+                self.hash.ino_error = Some(ended.code);
+            }
+            if matches!(kind, Write::SquashBegin { .. } | Write::SquashEnd { .. }) {
+                self.squash_written(&kind, ended.code);
+            }
+            if let Write::Dropped { layer } = kind {
+                // The line stays `removing`: a start goes on with it.
+                self.hash.remove_failed |= 1u128 << layer;
+                for r in self.hash.dropped.iter_mut() {
+                    if *r == Some(layer) {
+                        *r = None;
+                    }
+                }
+            }
             if let Write::Raise { .. } = kind {
                 self.hash.raise = None;
                 self.raising = false;
@@ -432,6 +565,23 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         *f = None;
                     }
                 }
+            }
+            Write::Ino { limit } => {
+                self.hash.ino_wanted = None;
+                self.writes.ino_limit = limit;
+            }
+            Write::SquashBegin { .. } | Write::SquashEnd { .. } => {
+                self.squash_written(&kind, 0);
+            }
+            Write::Dropped { layer } => {
+                for r in self.hash.dropped.iter_mut() {
+                    if *r == Some(layer) {
+                        *r = None;
+                    }
+                }
+                // A seal that failed for lack of room is tried again: a removal made some.
+                self.hash.no_retry = 0;
+                self.hash.event(Event::Removed(layer));
             }
             Write::Raise { layer } => {
                 self.hash.raise = None;
@@ -469,6 +619,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     pub fn check_begin(&mut self, selector: &l::Selector, owner: Option<u64>) -> Result<(), u32> {
         if !self.serving() {
             return Err(l::STARTING);
+        }
+        // The layers of a SQUASH change under a check.
+        if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
         }
         if self.hash.check.as_ref().is_some_and(|r| r.owner.is_some()) {
             return Err(l::BUSY);
@@ -562,6 +716,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots,
             roots_n: n as u8,
             chain,
+            layers: [0; l::LAYERS_MAX],
+            layers_n: 0,
         })
     }
 
@@ -670,32 +826,57 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The jobs for STATUS: the kind that runs (a seal first), the jobs that wait.
     pub fn job_summary(&self) -> (u32, u32) {
+        let code = |k: Kind| match k {
+            Kind::Seal => l::JOB_SEAL,
+            Kind::Check => l::JOB_CHECK,
+            Kind::Remove => l::JOB_REMOVE,
+            Kind::Merge | Kind::Join => l::JOB_SQUASH,
+        };
+        // The order jobs show in: a seal, a SQUASH, a removal, a check.
+        let rank = |job: u32| match job {
+            l::JOB_SEAL => 0,
+            l::JOB_SQUASH => 1,
+            l::JOB_REMOVE => 2,
+            _ => 3,
+        };
         let mut running = l::JOB_NONE;
+        let mut waiting = l::JOB_NONE;
         let mut queued = 0;
         for place in 0..crate::turns::PLACES {
             let Some(m) = self.hash.jobs.get(place) else {
                 continue;
             };
+            let job = code(m.kind);
             if m.started {
-                let job = match m.kind {
-                    Kind::Seal => l::JOB_SEAL,
-                    Kind::Check => l::JOB_CHECK,
-                };
-                if running == l::JOB_NONE || job == l::JOB_SEAL {
+                if running == l::JOB_NONE || rank(job) < rank(running) {
                     running = job;
                 }
             } else {
                 queued += 1;
+                if waiting == l::JOB_NONE || rank(job) < rank(waiting) {
+                    waiting = job;
+                }
             }
         }
-        // A seal that waits shows as the running job while none runs (the worker takes it next).
+        // A job that waits shows as the running job while none runs (the worker takes it next).
         if running == l::JOB_NONE && queued > 0 {
-            running = if self.hash.jobs.holds_kind(Kind::Seal) {
-                l::JOB_SEAL
-            } else {
-                l::JOB_CHECK
-            };
+            running = waiting;
             queued -= 1;
+        }
+        // A SQUASH that is between its jobs, and layers that go while their lines stay, show too.
+        if self.squash.phase != crate::ops::SqPhase::Idle
+            && (running == l::JOB_NONE || rank(running) > rank(l::JOB_SQUASH))
+        {
+            running = l::JOB_SQUASH;
+        }
+        if running == l::JOB_NONE
+            && self
+                .composition
+                .layers()
+                .iter()
+                .any(|x| x.state == LayerState::Removing)
+        {
+            running = l::JOB_REMOVE;
         }
         (running, queued)
     }
@@ -717,7 +898,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.composition
             .layers()
             .iter()
-            .any(|x| x.state == LayerState::Frozen && !x.sealed)
+            .any(|x| matches!(x.state, LayerState::Frozen | LayerState::Deferred) && !x.sealed)
     }
 
     /// Marks the worker's taking of a job.

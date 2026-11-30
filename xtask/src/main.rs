@@ -94,6 +94,7 @@ mod jobs;
 mod kernel_size;
 mod keys;
 mod layer_client;
+mod layer_cut_ops;
 mod layer_names;
 mod layer_posix;
 mod layer_probe;
@@ -2736,11 +2737,12 @@ commands:
   posix-random-net-two the same with two stack instances of the network service on two CPUs: a socket homed on the second instance survives
   posix-random-net-two-steps the same under -icount, the steps of both instances
   posix-random-net-steps the same under -icount with the network service's steps counted: VerifySession against the margin
-  layer-posix run the C probe of the POSIX layer on the layered root (open, read, stat, readdir, chdir, openat, fork, spawn and exec of the descriptions of the layer service, the rights of another user, EROFS for writes to the lower set, the session in the slot of a set-ID program) over the layer service on a volume made offline, in QEMU; with the argument breaks: the probe built with each deliberate break of the layer (no path routed to the service, no session for a child, no session check in the loader), which it must catch; with the argument ash: BusyBox's ash on the layered root (`ls -la /etc` and reads of names of the layers); with the argument script: a script that starts with `#!` in a layer of the user runs through its interpreter (exec and spawn, the interpreter checked as every program is; with script breaks: an interpreter not checked, which the probe must catch); with the argument boot: the write guard of the RAM file service is on after READY of the layer service, and a machine with no data volume has the root in memory with no guard (with boot breaks: the guard on from the start, which must fail the write); with the argument write: the changes of names on the layer (create, write, mkdir, unlink and rmdir of lower names as marks of deletion, an opaque directory, rename, symbolic links, the rights of another user, a sticky directory) and a second boot on the same disk that must see the same names; with write breaks: the same with each deliberate break of the layer service (no mark of deletion on the volume, no sticky check), which it must catch; with the argument copy: the copy up of a lower file on its first write (the number, owner, mode and times kept, an empty copy for `O_TRUNC`, a lower directory and a lower link, a program that is never copied, two writers and one copy, a signal during the wait of a copy of 16 MiB: EINTR without SA_RESTART, success with it) and a second boot on the same disk that sees the copies and finds `work/` empty; with copy breaks: the same with each deliberate break of the copy (numbers of the counter, no attributes, a program copied, a rename that leaves the old name unmarked), which it must catch; with copy race: names deleted and made during the copy of a rename, two renames of one file, fourteen files for the twelve places of the table of copies; with copy full: a copy of a file of 20 MiB on a volume of 16 MiB (ENOSPC for every waiter, the lower file whole, work/ empty on the next boot)
+  layer-posix run the C probe of the POSIX layer on the layered root (open, read, stat, readdir, chdir, openat, fork, spawn and exec of the descriptions of the layer service, the rights of another user, EROFS for writes to the lower set, the session in the slot of a set-ID program) over the layer service on a volume made offline, in QEMU; with the argument breaks: the probe built with each deliberate break of the layer (no path routed to the service, no session for a child, no session check in the loader), which it must catch; with the argument ash: BusyBox's ash on the layered root (`ls -la /etc` and reads of names of the layers); with the argument script: a script that starts with `#!` in a layer of the user runs through its interpreter (exec and spawn, the interpreter checked as every program is; with script breaks: an interpreter not checked, which the probe must catch); with the argument boot: the write guard of the RAM file service is on after READY of the layer service, and a machine with no data volume has the root in memory with no guard (with boot breaks: the guard on from the start, which must fail the write); with the argument write: the changes of names on the layer (create, write, mkdir, unlink and rmdir of lower names as marks of deletion, an opaque directory, rename, symbolic links, the rights of another user, a sticky directory) and a second boot on the same disk that must see the same names; with write breaks: the same with each deliberate break of the layer service (no mark of deletion on the volume, no sticky check), which it must catch; with the argument copy: the copy up of a lower file on its first write (the number, owner, mode and times kept, an empty copy for `O_TRUNC`, a lower directory and a lower link, a program that is never copied, two writers and one copy, a signal during the wait of a copy of 16 MiB: EINTR without SA_RESTART, success with it) and a second boot on the same disk that sees the copies and finds `work/` empty; with copy breaks: the same with each deliberate break of the copy (numbers of the counter, no attributes, a program copied, a rename that leaves the old name unmarked), which it must catch; with copy race: names deleted and made during the copy of a rename, two renames of one file, fourteen files for the twelve places of the table of copies; with copy full: a copy of a file of 20 MiB on a volume of 16 MiB (ENOSPC for every waiter, the lower file whole, work/ empty on the next boot); with rollback [breaks]: three frozen layers and a live one, a rollback to the lowest and a rollback forward to the deferred layer that held the live names (every name back with its bytes), the removal of a deferred subtree and the squash of two layers, and a second boot on the same disk (the break that drops the live layer at a rollback and the one that moves a squash down into the lowest layer of its range must be caught)
   layer-reads the reads of the device the build of the layer index takes on the volume of the scale probe, in memory (the host cost of a build; the gate is 5,000)
   layer-steps run the steps of the layer service at the scale of its limits under -icount on one CPU (a volume of 8,192 names in the live layer: a chain of 246 directories with a file at its end, a path of 253 components, a merged listing of 1,024 names): the probe passes and no step of the service is over 0.9 B, while a lower file of 64 MiB is copied up meanwhile (the reads of the copy in the RAM file service are under the gate too); with the argument breaks [FEATURE]: the service that walks the whole layer in one step, the one that copies in its own step and the one that hashes the seal of a layer in its own step (or the one named), which the gate must fail
   layer-cut copy [N] the power cut during a copy up and between the steps of the rename of a lower file: the layer service built with the feature probe-cut stops at each of six points (the file in work/ made, its first cell written, the file whole and closed, the copy renamed into the layer, the old name of the rename marked, the volume with the new name) and the machine is killed on the line; the same disk is started again and a probe must find the copied file whole with the lower attributes, the renamed file under the old name or the new and never both and never torn, the cut rename done again, and work/ cleared at the start (held where the cut left a file in it); with the argument breaks: the layer service that makes the copy at its final name, which the probe after a cut in the middle of the copy must catch
   layer-cut seal [N] the power cut during the seal of a frozen layer: the layer service built with the feature probe-cut stops in the middle of the seal (point 7: the second file of the layer is hashed) and between the renames of the MANIFEST and INODES and the COMPOSITION that says the layer is sealed (point 8) and the machine is killed on the line; the same disk is started again and the layer must end sealed with the root the host computed with code of its own for the same files, and work/ must be empty
+  layer-cut freeze|rollback|squash|remove [N] the power cut during an operation on the layers: the layer service built with the feature probe-cut stops at a point of the write of COMPOSITION (written and synced, renamed), of the list of a squash, of its moves or of the removal of the files of a layer, and the machine is killed on the line; the same disk is started again and the names must be one of the two views whole (before the operation or after it), the operation must end by itself, and no line of COMPOSITION may say squash or removing and work/ must be empty
   layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
   layer-names-probe run the probe of the names of the layered root (a POSIX program of the root that speaks to the layer service directly: TakeRoot, SESSION, redirects of lower names, the pass of a file of the layer and its bytes, merged listings, marks of deletion, an opaque directory, the numbers of stat, EACCES for another user and EROFS) over a volume made offline, in QEMU; with the argument breaks: the same against the layer service built with each deliberate break, which it must catch; with the argument steps: under -icount on one CPU with the steps of the service told
@@ -3208,6 +3210,14 @@ fn main() {
         Some("layer-posix") => layer_posix::command(&args[1..], &qemu::VIRT),
         Some("layer-cut") if args.get(1).map(String::as_str) == Some("seal") => {
             layer_tamper::cut(&args[2..], &qemu::VIRT)
+        }
+        Some("layer-cut")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("freeze" | "rollback" | "squash" | "remove")
+            ) =>
+        {
+            layer_cut_ops::cut(&args[1], &args[2..], &qemu::VIRT)
         }
         Some("layer-cut") => layer_posix::cut(&args[1..], &qemu::VIRT),
         Some("layer-tamper") if args.get(1).map(String::as_str) == Some("breaks") => {
@@ -11674,6 +11684,27 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-tamper", || layer_tamper::tamper(&qemu::VIRT)),
         job("layer-tamper breaks", || layer_tamper::breaks(&qemu::VIRT)),
         job("layer-cut seal", || layer_tamper::cut(&[], &qemu::VIRT)),
+        // ROLLBACK, REMOVE and SQUASH: three layers and a live one, a rollback and a rollback
+        // forward, a removal and a squash, and a second boot; and each operation cut at the
+        // points of its writes and of its moves, a boot pair for each.
+        job("layer-posix rollback", || {
+            layer_posix::rollback(&qemu::VIRT)
+        }),
+        job("layer-posix rollback breaks", || {
+            layer_posix::rollback_breaks(&qemu::VIRT)
+        }),
+        job("layer-cut freeze", || {
+            layer_cut_ops::cut("freeze", &[], &qemu::VIRT)
+        }),
+        job("layer-cut rollback", || {
+            layer_cut_ops::cut("rollback", &[], &qemu::VIRT)
+        }),
+        job("layer-cut squash", || {
+            layer_cut_ops::cut("squash", &[], &qemu::VIRT)
+        }),
+        job("layer-cut remove", || {
+            layer_cut_ops::cut("remove", &[], &qemu::VIRT)
+        }),
         job("layer-cut copy", || {
             layer_posix::cut(&["copy".to_owned()], &qemu::VIRT)
         }),
