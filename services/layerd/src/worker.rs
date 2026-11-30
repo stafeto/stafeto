@@ -132,12 +132,22 @@ pub fn publish_commit(
     if FREEZE.state.load(Acquire) != FREE {
         return false;
     }
-    // SAFETY: the place is FREE: the thread does not look at it before the store below.
+    // SAFETY: the place is FREE: the thread does not look at it before the store below. The order
+    // is written where it lies (one copy of the composition: it is a few kilobytes, and a step of
+    // the loop is short).
     unsafe {
-        *FREEZE.order.get() = Some(freeze::Order {
-            composition: *composition,
-            kind,
-        })
+        match &mut *FREEZE.order.get() {
+            Some(order) => {
+                order.composition = *composition;
+                order.kind = kind;
+            }
+            slot => {
+                *slot = Some(freeze::Order {
+                    composition: *composition,
+                    kind,
+                })
+            }
+        }
     };
     FREEZE.state.store(ORDERED, Release);
     // The break `break-layerd-commit-budgeted` has the hasher write COMPOSITION.
@@ -154,15 +164,33 @@ pub fn withdraw_freeze() -> bool {
         .is_ok()
 }
 
-/// The loop's side: how the FREEZE ended, once; None while it has not.
-pub fn collect_freeze() -> Option<freeze::Ended> {
+/// How a write of COMPOSITION ended, read where it lies: the place goes back to the thread when
+/// the loop lets go of it.
+pub struct EndedRef(&'static freeze::Ended);
+
+impl core::ops::Deref for EndedRef {
+    type Target = freeze::Ended;
+    fn deref(&self) -> &freeze::Ended {
+        self.0
+    }
+}
+
+impl Drop for EndedRef {
+    fn drop(&mut self) {
+        FREEZE.state.store(FREE, Release);
+    }
+}
+
+/// The loop's side: how the FREEZE ended, once; None while it has not. The record stays in its
+/// place (no copy of the composition) until the guard is dropped.
+pub fn collect_freeze() -> Option<EndedRef> {
     if FREEZE.state.load(Acquire) != ENDED {
         return None;
     }
-    // SAFETY: ENDED is the thread's last word on the place, after its write.
-    let ended = unsafe { (*FREEZE.ended.get()).take() };
-    FREEZE.state.store(FREE, Release);
-    ended
+    // SAFETY: ENDED is the thread's last word on the place, after its write; the place is not given
+    // back (FREE) before the guard goes.
+    let ended = unsafe { (*FREEZE.ended.get()).as_ref() }?;
+    Some(EndedRef(ended))
 }
 
 /// When the thread took the last order of a write of COMPOSITION (ticks of the counter).
@@ -182,7 +210,7 @@ pub fn take_commit() -> Option<freeze::Order> {
     COMMIT_TAKEN.store(rt::time::now(), Release);
     // SAFETY: the loop wrote the order before the release store of ORDERED, and does not look at the
     // place while it is TAKEN.
-    unsafe { (*FREEZE.order.get()).take() }
+    unsafe { (*FREEZE.order.get()).as_ref().copied() }
 }
 
 /// Whether a write of COMPOSITION is ordered and not taken.

@@ -477,6 +477,7 @@ fn main(_: u64) -> u64 {
         squash_longest: 0,
         squash_turn: true,
         hold_max: 0,
+        hold_line: None,
         wait_max: 0,
         report: None,
         longest_step: 0,
@@ -649,6 +650,8 @@ struct Layerd {
     /// The moves of a SQUASH and the jobs take turns, a step each.
     squash_turn: bool,
     hold_max: u64,
+    /// The line of the longest hold, told in a step of its own.
+    hold_line: Option<(u64, u64)>,
     wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
@@ -1001,6 +1004,11 @@ impl Layerd {
     /// the open of its file; a job that is done is answered. A job of a session that went is
     /// dropped (its reply goes to nobody, the description it holds closes).
     fn walk_job(&mut self) {
+        if let Some((held, waited)) = self.hold_line.take() {
+            rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         #[cfg(feature = "break-layerd-hash-in-loop")]
         if self.ready {
             let more = hasher::inline_turn();
@@ -1287,6 +1295,8 @@ impl Layerd {
             if let Err(code) = self.core.write_done(&ended) {
                 rt::println!("layerd: the write of COMPOSITION failed with the code {code}");
             }
+            // The place of the write goes back to the thread: the next order may be made.
+            drop(ended);
             // The root raised during the build: the lines, and the build goes on.
             while let Some(e) = self.core.hash.pop_event() {
                 if let layerd::hashing::Event::Raised(n, live) = e {
@@ -1315,10 +1325,11 @@ impl Layerd {
             .as_ref()
             .is_some_and(|o| o.phase == OpPhase::Commit)
         {
-            self.layer_op_committed(&ended);
+            self.layer_op_committed(ended);
             return;
         }
         let result = self.core.freeze_done(&ended);
+        drop(ended);
         match result {
             Ok((frozen, live)) => {
                 rt::println!("layerd: froze layer {frozen:02}, live layer {live:02}")
@@ -1403,19 +1414,24 @@ impl Layerd {
             .saturating_sub(self.commit_at)
             .min(held);
         if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
-            rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
+            // The line goes out in a step of its own (a line of the console is a few thousand
+            // ticks).
+            self.hold_line = Some((held, waited));
+            let _ = sys::notify(&self.walk_step, 1);
         }
         self.hold_max = self.hold_max.max(held);
         self.wait_max = self.wait_max.max(waited);
     }
 
     /// The write of a ROLLBACK or a REMOVE is made at the copy thread.
-    fn layer_op_committed(&mut self, ended: &layerd::freeze::Ended) {
+    fn layer_op_committed(&mut self, ended: worker::EndedRef) {
         let Some(op) = self.layer_op else {
             return;
         };
+        let read_only_failed = ended.read_only_failed;
+        let mut pump = false;
         match op.kind {
-            OpKind::Rollback => match self.core.rollback_done(ended) {
+            OpKind::Rollback => match self.core.rollback_done(&ended) {
                 Ok(live) => {
                     rt::println!(
                         "layerd: rolled back, live layer {live:02}, building the index again"
@@ -1432,11 +1448,11 @@ impl Layerd {
                 }
             },
             OpKind::Squash => {}
-            OpKind::Remove => match self.core.remove_done(ended) {
+            OpKind::Remove => match self.core.remove_done(&ended) {
                 Ok(()) => {
                     rt::println!("layerd: {} layers are being removed", op.count);
                     self.layer_op_result(Ok(op.count));
-                    self.hash_pump();
+                    pump = true;
                 }
                 Err(code) => {
                     rt::println!("layerd: the removal failed with the code {code}");
@@ -1444,7 +1460,11 @@ impl Layerd {
                 }
             },
         }
-        if ended.read_only_failed {
+        drop(ended);
+        if pump {
+            self.hash_pump();
+        }
+        if read_only_failed {
             rt::println!("layerd: READ_ONLY for a layer was refused");
         }
     }
