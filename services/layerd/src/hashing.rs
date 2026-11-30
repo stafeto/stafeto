@@ -142,6 +142,8 @@ pub struct Hashing {
     flags: [Option<(u8, bool)>; RESULTS],
     /// The layers whose seal failed in this instance (a bit for each number).
     no_retry: u128,
+    /// The list `q<N>` of the SQUASH that ended, taken away by the next removal job.
+    pub q_gone: Option<u8>,
     /// A commit of the loop is at the worker.
     pub committing: bool,
     in_flight: Option<Write>,
@@ -173,6 +175,7 @@ impl Hashing {
             results: [None; RESULTS],
             flags: [None; RESULTS],
             no_retry: 0,
+            q_gone: None,
             committing: false,
             in_flight: None,
             check: None,
@@ -320,6 +323,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         })?;
         let place = self.hash.jobs.add(Kind::Remove, layer, None).ok()?;
         let seq = self.hash.jobs.get(place)?.seq;
+        let mut layers = [0; l::LAYERS_MAX];
+        let mut layers_n = 0;
+        if let Some(n) = self.hash.q_gone.take() {
+            layers[0] = n;
+            layers_n = 1;
+        }
         Some(JobOrder {
             place,
             kind: Kind::Remove,
@@ -329,8 +338,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             roots: [[0; 32]; l::LAYERS_MAX],
             roots_n: 0,
             chain: None,
-            layers: [0; l::LAYERS_MAX],
-            layers_n: 0,
+            layers,
+            layers_n,
         })
     }
 

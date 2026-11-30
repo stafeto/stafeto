@@ -4680,6 +4680,7 @@ mod hashing_tests {
             Kind::Remove => {
                 let mut job = Box::new(crate::remove::Remove::new());
                 job.start(o.layer);
+                job.with_list(o.layers[..usize::from(o.layers_n)].first().copied());
                 loop {
                     match job.step(&mut bulk) {
                         Ok(crate::remove::Progress::More) => {}

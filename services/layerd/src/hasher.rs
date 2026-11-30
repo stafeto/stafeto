@@ -438,7 +438,12 @@ extern "C" fn run(_: u64) -> ! {
         // The break `break-layerd-hash-in-loop` leaves the hash jobs to the loop (`inline_turn`).
         let job = !cfg!(feature = "break-layerd-hash-in-loop")
             && (running.is_some() || waiting_job().is_some());
-        let told = match turns::hash_turn(load_active(), job) {
+        // A write of COMPOSITION is ordered or under way: no new call to the data file service goes
+        // out from here until it ends (the loop kicks this thread then). The break
+        // `break-layerd-commit-budgeted` writes it from this thread, so it has no pause.
+        let paused =
+            !cfg!(feature = "break-layerd-commit-budgeted") && crate::worker::commit_busy();
+        let told = match turns::hash_turn(load_active() && !paused, job && !paused) {
             // The loop waits for a load: it goes first.
             HashTurn::Load => load_turn(&mut moves),
             HashTurn::Job => hash_turn(&mut moves, &mut running),
@@ -515,6 +520,7 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
             }
             Kind::Remove => {
                 remove.start(order.layer);
+                remove.with_list(order.layers[..usize::from(order.layers_n)].first().copied());
                 RUNNING.store(3, Release);
             }
             Kind::Merge => {

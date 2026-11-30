@@ -236,6 +236,12 @@ pub fn finish_commit(ended: freeze::Ended) {
     let _ = sys::notify(&done, 1);
 }
 
+/// Whether a write of COMPOSITION is ordered or under way: the hasher makes no new call to the data
+/// file service meanwhile, so the write waits for at most the call the hasher has in progress.
+pub fn commit_busy() -> bool {
+    matches!(FREEZE.state.load(Acquire), ORDERED | TAKEN)
+}
+
 /// Whether the place of the commits is free for the loop's order.
 pub fn commit_free() -> bool {
     FREEZE.state.load(Acquire) == FREE

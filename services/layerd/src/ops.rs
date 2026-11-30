@@ -318,7 +318,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             (Write::SquashBegin { .. }, code) => self.squash_over(Err(code), false),
             (Write::SquashEnd { .. }, 0) => {
+                let n = self.squash.n;
                 self.squash_over(Ok(()), false);
+                self.hash.q_gone = Some(n);
                 self.hash.remove_failed = 0;
                 // The layers of the range are gone from the stack: the new layer stands in their
                 // place.

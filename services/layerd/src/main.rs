@@ -1285,6 +1285,8 @@ impl Layerd {
             return;
         };
         self.note_hold();
+        // The hasher waits while a write is ordered or under way: it goes on now.
+        hasher::kick();
         if ended.sync_failed {
             rt::println!("layerd: the sync of COMPOSITION after the rename failed");
         }

@@ -56,6 +56,9 @@ pub struct Remove {
     batch: [u8; BATCH_BYTES],
     phase: Phase,
     fails: u8,
+    /// The list of the moves of a SQUASH whose second write went in: this job takes it away first
+    /// (the commit helper holds the lock of the changes and does not make the call).
+    list: Option<u8>,
     /// The files and directories removed so far.
     pub files: u64,
 }
@@ -74,6 +77,7 @@ impl Remove {
             batch: [0; BATCH_BYTES],
             phase: Phase::Idle,
             fails: 0,
+            list: None,
             files: 0,
         }
     }
@@ -87,7 +91,13 @@ impl Remove {
         self.layer = layer;
         self.fails = 0;
         self.files = 0;
+        self.list = None;
         self.phase = Phase::Open;
+    }
+
+    /// The list `q<n>` of a SQUASH goes with the first unit of the job.
+    pub fn with_list(&mut self, n: Option<u8>) {
+        self.list = n;
     }
 
     /// Gives back the description a job that stops early holds.
@@ -121,6 +131,10 @@ impl Remove {
             Phase::Idle => Err(Status::BadSize),
             Phase::Done => Ok(Progress::Done),
             Phase::Open => {
+                if let Some(n) = self.list.take() {
+                    let _ = bulk.unlink(&crate::squash::q_path(n));
+                    return Ok(Progress::More);
+                }
                 match bulk.open(&self.path[..self.plen], d::READ | d::DIRECTORY, 0) {
                     Ok(h) => self.phase = Phase::Read(h),
                     // Not there: the layer is gone already (a job that goes on after a cut).
