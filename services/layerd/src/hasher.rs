@@ -424,9 +424,11 @@ extern "C" fn run(_: u64) -> ! {
     let mut moves = moves();
     let mut running: Option<Running> = None;
     loop {
-        // The break `break-layerd-commit-budgeted` has this thread write COMPOSITION, behind the
-        // unit of hashing it is in and under its budget.
+        // The break `break-layerd-commit-budgeted` has this thread write COMPOSITION, once the jobs
+        // it has are done (a thread that spent its budget gets its turn when the programs let it).
         if cfg!(feature = "break-layerd-commit-budgeted")
+            && running.is_none()
+            && waiting_job().is_none()
             && let Some(order) = crate::worker::take_commit()
         {
             let ended = layerd::freeze::commit(&mut moves, &order);

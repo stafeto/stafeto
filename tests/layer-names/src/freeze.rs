@@ -249,6 +249,63 @@ pub fn squash(from: &[u8], to: &[u8]) -> i32 {
     }
 }
 
+/// A CHECK of layer `which` that is started and not waited for: its session and its key. The check
+/// goes on in the hasher thread while the probe asks for other things.
+pub fn check_async(which: &[u8]) -> Option<(rt::handle::Handle<rt::handle::Channel>, u64)> {
+    let s = open_session()?;
+    let selector = selector(which)?;
+    let mut w = Writer::new();
+    l::write_select(
+        l::Method::Check,
+        &selector,
+        l::ALLOW_STACK | l::ALLOW_ALL,
+        &mut w,
+    )
+    .ok()?;
+    let a = call(&s, w.as_bytes(), rt::handle::Outgoing::new())?;
+    if a.status() != 0 {
+        return None;
+    }
+    match long::Reply::read(a.all()) {
+        Ok(long::Reply::Wait(key)) => Some((s, key)),
+        _ => None,
+    }
+}
+
+/// The end of a CHECK started with `check_async`: 0 when it found nothing.
+pub fn check_wait(s: &rt::handle::Handle<rt::handle::Channel>, key: u64) -> i32 {
+    let mut take = Writer::new();
+    if l::write_key(l::Method::Take, key, &mut take).is_err() {
+        return 1;
+    }
+    for _ in 0..LONG_POLLS {
+        let Some(a) = call(s, take.as_bytes(), rt::handle::Outgoing::new()) else {
+            return 1;
+        };
+        if a.status() != 0 {
+            return code_of(a.status());
+        }
+        match long::Reply::read(a.all()) {
+            Ok(long::Reply::Ready(bytes)) => {
+                return match l::Checked::read(bytes) {
+                    Ok(c) if c.first_bad.is_none() => 0,
+                    Ok(_) => 4,
+                    Err(_) => 1,
+                };
+            }
+            Ok(long::Reply::Armed) => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            _ => return 1,
+        }
+    }
+    1
+}
+
 /// `check [<n>|all]`.
 pub fn check(which: &[u8]) -> i32 {
     let Some(s) = open_session() else {
