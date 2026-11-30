@@ -350,7 +350,9 @@ fn configures(lines: &[String]) -> Vec<(String, u64, u64)> {
 /// at most once in a period of the frame clock, and the memory the manager had when it was
 /// ready.
 fn desk_verdict(lines: &[String]) -> Result<(), String> {
-    let count = |text: &str| lines.iter().filter(|l| l.starts_with(text)).count();
+    // A line may have another program's text before it (the console is shared), so the lines
+    // are counted where they begin or not.
+    let count = |text: &str| lines.iter().map(|l| l.matches(text).count()).sum::<usize>();
     let clients = 3 + desk_scenario::LAUNCHED.len();
     let started = count(desk_scenario::STARTED);
     if started != clients {
@@ -1087,6 +1089,19 @@ mod tests {
         let err = desk_verdict(&lines).unwrap_err();
         assert!(err.contains("7 clients came up"), "{err}");
         lines.push(whole);
+        assert_eq!(desk_verdict(&lines), Ok(()));
+    }
+
+    /// A line of the manager with another program's text before it is counted all the same.
+    #[test]
+    fn a_manager_line_with_another_programs_text_before_it_is_counted() {
+        let mut lines = desk_run();
+        for l in lines
+            .iter_mut()
+            .filter(|l| l.starts_with(desk_scenario::STARTED))
+        {
+            *l = format!("service frame: 17 n 5{l}");
+        }
         assert_eq!(desk_verdict(&lines), Ok(()));
     }
 

@@ -397,12 +397,14 @@ pub struct Driver<'a> {
     pub within: Duration,
 }
 
-/// The last line of the run that starts with `prefix`, after it.
+/// What follows `prefix` in the last line of the run that has it. The console is one stream of
+/// bytes shared by the programs, so a line may have another program's text before it (the
+/// manager says its lines again every second against a line cut in the middle).
 fn last_line<'a>(run: &'a Run, prefix: &str) -> Option<&'a str> {
     run.lines()
         .iter()
         .rev()
-        .find_map(|l| l.strip_prefix(prefix))
+        .find_map(|l| l.rfind(prefix).map(|at| &l[at + prefix.len()..]))
 }
 
 /// The step ends with the list `desk` makes, and, when the screen is judged, with the screen
@@ -412,10 +414,10 @@ fn step(run: &mut Run, d: &mut Driver, what: &str, desk: &Desk) -> Result<(), St
     let want = format!("desk: state {}", desk.state());
     let line = run.expect_line(
         what,
-        |l| l == want || crate::desk::said_failure(l),
+        |l| l.ends_with(&want) || crate::desk::said_failure(l),
         d.within,
     )?;
-    if line != want {
+    if !line.ends_with(&want) {
         return Err(format!("while waiting for {what}: the run said {line:?}"));
     }
     let Some((scratch, reference)) = d.screen else {
