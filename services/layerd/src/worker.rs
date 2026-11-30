@@ -132,6 +132,7 @@ pub fn publish_commit(
     if FREEZE.state.load(Acquire) != FREE {
         return false;
     }
+    COMMIT_KIND.store(kind_index(&kind), Release);
     // SAFETY: the place is FREE: the thread does not look at it before the store below. The order
     // is written where it lies (one copy of the composition: it is a few kilobytes, and a step of
     // the loop is short).
@@ -200,6 +201,34 @@ pub fn collect_freeze() -> Option<EndedRef> {
     // back (FREE) before the guard goes.
     let ended = unsafe { (*FREEZE.ended.get()).as_ref() }?;
     Some(EndedRef(ended))
+}
+
+/// The kind of the last write ordered, as an index into `KIND_NAMES`.
+static COMMIT_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// The names of the kinds of write the hold of the lock is told by.
+pub const KIND_NAMES: [&str; 9] = [
+    "Freeze", "Seal", "Damaged", "Raise", "Ino", "Rollback", "Remove", "Dropped", "Squash",
+];
+
+fn kind_index(kind: &layerd::commit::Kind) -> u8 {
+    use layerd::commit::Kind as K;
+    match kind {
+        K::Freeze(_) => 0,
+        K::Seal { .. } => 1,
+        K::Damaged { .. } => 2,
+        K::Raise { .. } => 3,
+        K::Ino { .. } => 4,
+        K::Rollback { .. } => 5,
+        K::Remove { .. } => 6,
+        K::Dropped { .. } => 7,
+        _ => 8,
+    }
+}
+
+/// The index of the kind of the last write ordered.
+pub fn commit_kind() -> usize {
+    usize::from(COMMIT_KIND.load(Acquire))
 }
 
 /// When the thread took the last order of a write of COMPOSITION (ticks of the counter).

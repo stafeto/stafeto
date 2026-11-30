@@ -478,6 +478,8 @@ fn main(_: u64) -> u64 {
         squash_turn: true,
         hold_max: 0,
         hold_line: None,
+        kind_line: None,
+        kind_max: [0; 9],
         wait_max: 0,
         report: None,
         longest_step: 0,
@@ -652,6 +654,9 @@ struct Layerd {
     hold_max: u64,
     /// The line of the longest hold, told in a step of its own.
     hold_line: Option<(u64, u64)>,
+    /// The longest hold of the lock for each kind of write, and the line that tells a new one.
+    kind_max: [u64; 9],
+    kind_line: Option<(usize, u64)>,
     wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
@@ -1004,6 +1009,14 @@ impl Layerd {
     /// the open of its file; a job that is done is answered. A job of a session that went is
     /// dropped (its reply goes to nobody, the description it holds closes).
     fn walk_job(&mut self) {
+        if let Some((kind, held)) = self.kind_line.take() {
+            rt::println!(
+                "layerd: write of {} held the lock {held} ticks",
+                worker::KIND_NAMES[kind]
+            );
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         if let Some((held, waited)) = self.hold_line.take() {
             rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
             let _ = sys::notify(&self.walk_step, 1);
@@ -1426,6 +1439,14 @@ impl Layerd {
         let waited = worker::commit_taken()
             .saturating_sub(self.commit_at)
             .min(held);
+        // The longest hold of each kind of write, told apart: a SQUASH and the drops of a removal
+        // hold the lock longer than the writes of a freeze, and the lines say how long.
+        let kind = worker::commit_kind();
+        if held > self.kind_max[kind] && cfg!(feature = "steps") {
+            self.kind_line = Some((kind, held));
+            let _ = sys::notify(&self.walk_step, 1);
+        }
+        self.kind_max[kind] = self.kind_max[kind].max(held);
         if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
             // The line goes out in a step of its own (a line of the console is a few thousand
             // ticks).
