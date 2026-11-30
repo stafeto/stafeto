@@ -139,11 +139,12 @@ pub const BREAKS: [(&str, bool); 7] = [
     ("break-layerd-commit-budgeted", false),
 ];
 
-/// The longest time a write of COMPOSITION may wait for its thread, in ticks: 50 ms of the clock of
-/// the guest (62.5 MHz), which `-icount` ties to the instructions it runs. The lock of the changes is
-/// held from the order of the write to its end; the calls of the write to the data file service are
-/// its own time (the first FREEZE after the copy of 64 MiB waits 200 ms in the FSYNC that makes the
-/// copy durable on the host), and what a thread that is starved adds is the wait for the thread.
+/// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
+/// ticks: 50 ms of the clock of the guest (62.5 MHz), which `-icount` ties to the instructions it
+/// runs. This is the part of the hold of the lock of the changes that the scheduling of the threads
+/// decides. The rest of the hold is the write itself, whose calls to the data file service run at
+/// their own pace (the host's FSYNC after the copy of 64 MiB takes 200 ms, and the commits of a
+/// SQUASH 1.7 s), so the gate does not bound the whole hold.
 const HOLD_MAX_TICKS: u64 = 3_125_000;
 
 /// The check that makes the copy.

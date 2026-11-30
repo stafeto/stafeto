@@ -5661,7 +5661,11 @@ mod ops_tests {
         while let Some(o) = core.seal_wanted() {
             orders.push(o);
         }
-        let o = orders.iter().find(|o| o.layer == 3).copied().expect("a seal of 03");
+        let o = orders
+            .iter()
+            .find(|o| o.layer == 3)
+            .copied()
+            .expect("a seal of 03");
         core.job_started(o.place);
         assert_eq!(core.remove_start(&number(3)).err(), Some(l::BUSY));
         assert_eq!(core.hash.seal_cancel & (1 << 3), 1 << 3);

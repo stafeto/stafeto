@@ -2841,6 +2841,11 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_REPORT => {
+                if core::mem::take(&mut self.core.squash.resume_refused) {
+                    rt::println!(
+                        "layerd: the squash line of COMPOSITION names a range that does not hold, the moves are not resumed"
+                    );
+                }
                 if let Some(r) = self.report.take() {
                     rt::println!(
                         "layerd: index of {} names and {} deletions built in {} ms, {} steps, {} overruns, READY at {} ms of uptime",

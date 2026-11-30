@@ -350,6 +350,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return;
         };
         let Ok(mask) = self.composition.squash_range(from, to) else {
+            // The range of the line does not hold (a line that was edited): the moves do not go on,
+            // and the loop says so once.
+            self.squash.resume_refused = true;
             return;
         };
         let run = &mut self.squash;
@@ -640,6 +643,8 @@ pub struct SquashRun {
     stage: SqStage,
     /// The lock of the changes is held from the call of a move to the step of the index.
     locked: bool,
+    /// A start found a `squash` line whose range does not hold.
+    pub resume_refused: bool,
     cur: SqCur,
     pend_path: [u8; 512],
 }
@@ -699,6 +704,7 @@ impl SquashRun {
             phase_seen: 0,
             stage: SqStage::Next,
             locked: false,
+            resume_refused: false,
             cur: SqCur {
                 layer: 0,
                 ino: 0,

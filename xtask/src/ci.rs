@@ -325,8 +325,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("efi breaks", 53),
     ("layer-names-probe", 12),
     ("layer-names-probe breaks", 20),
-    ("layer-steps", 800),
-    // Measured (29 November): the six breaks took 3, 316, 333, 21, 295 and 356 s.
+    ("layer-steps", 1000),
+    // Measured (30 November): the seven breaks took 2, 284, 285, 29, 311, 421 and 408 s.
     ("layer-steps break one-step", 6),
     ("layer-steps break slots", 565),
     ("layer-steps break compact-one-step", 565),
