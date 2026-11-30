@@ -24,7 +24,9 @@ int stafeto_watch_full_pipe(uint32_t, uint32_t);
 int stafeto_watch_full_tty(uint32_t, uint32_t);
 void stafeto_watch_close_channel(void);
 int stafeto_watch_stats(uint32_t, uint32_t);
+int stafeto_watch_kill_pipe(uint32_t);
 int stafeto_poll_level(uint32_t);
+uint64_t stafeto_poll_leaks(void);
 uint64_t stafeto_poll_queued(void);
 #define CHECK(c) do { if (!(c)) { printf("posix-poll: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
 #define IN 1u
@@ -595,6 +597,47 @@ static int lifecycle_resume(char **argv) {
     return 0;
 }
 
+/* The pipe service ends while a poll watches one of its descriptors: the poll returns
+   with POLLERR (it does not panic, it does not fail), and so does the next one. */
+static void *gone_wait(void *arg) {
+    struct pollfd *item = arg;
+    return (void *)(intptr_t)poll(item, 1, 5000);
+}
+static int server_gone(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    struct pollfd item = {ends[0], POLLIN, 0};
+    pthread_t waiter;
+    CHECK(pthread_create(&waiter, NULL, gone_wait, &item) == 0);
+    struct timespec delay = {0, 100000000};
+    CHECK(nanosleep(&delay, NULL) == 0);
+    /* Another process ends the service. */
+    pid_t killer = fork();
+    CHECK(killer >= 0);
+    if (killer == 0) _exit(stafeto_watch_kill_pipe(ends[0]) == 0 ? 0 : 1);
+    int status;
+    CHECK(waitpid(killer, &status, 0) == killer && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    void *outcome;
+    CHECK(pthread_join(waiter, &outcome) == 0);
+    CHECK((intptr_t)outcome == 1 && (item.revents & POLLERR) != 0);
+    struct pollfd again = {ends[0], POLLIN, 0};
+    CHECK(poll(&again, 1, 0) == 1 && (again.revents & POLLERR) != 0);
+    /* select reports both bits of an error, and a read fails with EIO. */
+    fd_set reads, writes;
+    FD_ZERO(&reads); FD_ZERO(&writes);
+    FD_SET(ends[0], &reads); FD_SET(ends[1], &writes);
+    struct timeval none = {0, 0};
+    int top = (ends[0] > ends[1] ? ends[0] : ends[1]) + 1;
+    CHECK(select(top, &reads, &writes, NULL, &none) == 2);
+    CHECK(FD_ISSET(ends[0], &reads) && FD_ISSET(ends[1], &writes));
+    char byte;
+    errno = 0;
+    CHECK(read(ends[0], &byte, 1) == -1 && errno == EIO);
+    printf("posix-poll: watch cleanups left to exit: %d\n", (int)stafeto_poll_leaks());
+    printf("posix-poll: server gone reports POLLERR, no panic\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* A file-loaded image supplies the region map required by fork. */
     if (argc == 1) {
@@ -622,6 +665,7 @@ int main(int argc, char **argv) {
     CHECK(stafeto_watch_stats(ends[0], tty) == 0);
     CHECK(close(ends[0]) == 0 && close(ends[1]) == 0 && close(tty) == 0);
     stafeto_watch_close_channel();
+    CHECK(server_gone() == 0);
     printf("posix-poll: ok\n");
     fflush(stdout);
     return 0;
