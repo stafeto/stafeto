@@ -142,6 +142,8 @@ table-posix-dialog-vz = []
 table-tty = []
 table-tty-vz = []
 table-tty-steps = []
+# The probe of whole lines on the console (xtask console-lines).
+table-console-lines = []
 # The probe of the time budgets of the RAM, pipe and terminal services (xtask service-budget).
 table-service-budget = []
 # The probe of the terminal in C (xtask posix-tty, posix-tty-vz).
