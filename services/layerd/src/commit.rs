@@ -214,6 +214,8 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     let mut freezes = None;
     // The directory of a live layer that was empty, removed after the commit.
     let mut dropped = None;
+    // The layer whose list of moves is no more use after the commit.
+    let mut list_gone = None;
     let makes_dir = matches!(
         order.kind,
         Kind::Freeze(_) | Kind::Raise { .. } | Kind::Rollback { .. } | Kind::SquashBegin { .. }
@@ -315,6 +317,7 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
             Kind::Dropped { layer } => Some(c.without(layer)),
             Kind::SquashEnd { mask, root, bytes } => {
                 freezes = c.squash_target().map(|t| t.number);
+                list_gone = freezes;
                 c.squashed(mask, root, bytes)
             }
             _ => None,
@@ -342,6 +345,9 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     // goes if it is empty (a start removes an empty directory that no line names).
     if let Some(n) = dropped {
         let _ = bulk.rmdir(&layer_root(n));
+    }
+    if let Some(n) = list_gone {
+        let _ = bulk.unlink(&crate::squash::q_path(n));
     }
     Ended {
         composition: next,

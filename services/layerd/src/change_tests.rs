@@ -5653,7 +5653,8 @@ mod ops_tests {
         // The old layers have no files left: they were removed in the background.
         assert!(node(&core, "/.layers/00").is_none() && node(&core, "/.layers/01").is_none());
         assert!(node(&core, "/.layers/work/qtmp").is_none());
-        assert!(node(&core, &format!("/.layers/work/q{nn}")).is_some());
+        // Nothing is left in `work/`: the list of the moves went with the second write.
+        assert!(core.volume.children(b"/.layers/work").is_empty());
         // The composition on the volume is the one in memory, and a start from it sees the names.
         let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
         assert_eq!(Composition::parse(&text), Ok(core.composition));
