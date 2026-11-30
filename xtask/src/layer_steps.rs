@@ -36,6 +36,33 @@ const IMAGE: &str = "boot-layer-steps.img";
 static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The runs of this process, for the names of the files of a run.
 static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The directory of the disk of a run: `/dev/shm` when it has room for twice the image (the image
+/// is a sparse file, but the copy of 64 MiB and the volume fill part of it), else the temporary
+/// directory. Under `-icount` with `sleep=on` the idle time of the guest runs at the real time of the
+/// host, so the latency of the host's disk would leak into the ticks of the waits the probe gates.
+fn disk_dir() -> std::path::PathBuf {
+    let shm = std::path::Path::new("/dev/shm");
+    let room = std::process::Command::new("df")
+        .args(["-Pk", "/dev/shm"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.lines()
+                .nth(1)?
+                .split_whitespace()
+                .nth(3)?
+                .parse::<u64>()
+                .ok()
+        })
+        .is_some_and(|kib| kib * 1024 >= 2 * DISK_BYTES);
+    if room && shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
 pub(crate) const DISK_BYTES: u64 = 512 << 20;
@@ -53,9 +80,12 @@ const RAM_READ_KIND: usize = 63;
 /// The kind of the RAM file service that counts RESOLVE_START.
 const RAM_RESOLVE_KIND: usize = 21;
 /// The longest wait of the loop in a call that is a notification step (kind 63 of the layer service)
-/// without the copy, in ticks (`layer-steps nocopy`, 28 November): what the same run with the copy
-/// may exceed by one part of the copy and `WAIT_MARGIN`.
-const NOCOPY_WAIT_63: u64 = 6_500_235;
+/// without the copy, in ticks (`layer-steps nocopy`): what the same run with the copy may exceed by
+/// one part of the copy and `WAIT_MARGIN`. The wait is that of the window before the copy check
+/// (`waits_until` with `NOCOPY_END`), the largest of four runs: 5,300,287 and 5,350,034 on the Mac,
+/// and 5,096,970 twice on a runner (probe.yml run 46356200474). Mac 2 runs, runner run 46356200474
+/// twice, 30 November, window before the copy check, cache=unsafe on tmpfs where it exists.
+const NOCOPY_WAIT_63: u64 = 5_350_034;
 const WAIT_MARGIN: u64 = 1_000_000;
 /// The longest part of the copy in the data file service (a PWRITE_FROM of 64 KiB), in
 /// microseconds: about 31 ms on the Mac and on the GitHub runners (28 November), since littlefs
@@ -63,7 +93,9 @@ const WAIT_MARGIN: u64 = 1_000_000;
 /// adds to the loop. The FSYNC at the end of the copy is told only: it is the flush of 64 MiB
 /// through virtio-blk to the host disk (12 to 13 ms on the Mac, 199 to 221 ms on the runners in
 /// `layer-steps` and in `data-steps`), while the worker's own stretches in it stay under 1 ms, so a
-/// bound on it would judge the runner's disk; its effect on the loop is the wait of kind 63.
+/// bound on it would judge the runner's disk; its effect on the loop is the wait of kind 63. The
+/// disk of the probe is `cache=unsafe` on tmpfs (`/dev/shm`, where it exists), so a FLUSH never
+/// reaches a host disk and the figures above are those of the runs before this change.
 const COPY_PART_MAX_US: u64 = 100_000;
 
 /// Ticks of the counter for `us` microseconds (62.5 MHz).
@@ -146,6 +178,12 @@ pub const BREAKS: [(&str, bool); 7] = [
 /// their own pace (the host's FSYNC after the copy of 64 MiB takes 200 ms, and the commits of a
 /// SQUASH 1.7 s), so the gate does not bound the whole hold.
 const HOLD_MAX_TICKS: u64 = 3_125_000;
+
+/// The line of the check that ends the copy: the waits of the loop before it are the window the
+/// copy gate judges.
+const COPY_END: &str = "layer-names: a lower file of 64 MiB is copied up while the checks run ok";
+/// The line of the check before the copy check: the end of the window of a run without the copy.
+const NOCOPY_END: &str = "layer-names: a merged listing of 1,024 names of the layer ok";
 
 /// The check that makes the copy.
 const COPY_CHECK: &str = "a lower file of 64 MiB is copied up while the checks run";
@@ -277,11 +315,10 @@ fn boot_with(
         std::fs::copy(&image, &own).map_err(|e| format!("{}: {e}", image.display()))?;
     }
     let image = layer_names::Disk(own);
-    let disk =
-        layer_names::Disk(std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}.img")));
+    let disk = layer_names::Disk(disk_dir().join(format!("stafeto-layer-steps-{tag}.img")));
     crate::data_image::make_layer_steps_volume(&disk.0, DISK_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image.0));
-    cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
+    cmd.args(qemu::HEADLESS).args(qemu::store_unsafe(&disk.0));
     cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);
     let started = std::time::Instant::now();
     let output = run_until(cmd, LIMIT, Some(ENDS), &kernel.elf)?;
@@ -403,6 +440,14 @@ pub fn ram_gate(lines: &[String]) -> Result<u64, String> {
 
 /// The longest wait of the loop in a call of another service, by kind of step: the lines
 /// `service wait: 18 kind K W ticks of A`, W the wait, in ticks.
+pub fn waits_until(lines: &[String], end: &str) -> Vec<(usize, u64)> {
+    let at = lines
+        .iter()
+        .position(|l| l.contains(end))
+        .unwrap_or(lines.len());
+    waits(&lines[..at])
+}
+
 pub fn waits(lines: &[String]) -> Vec<(usize, u64)> {
     let key = format!("service wait: {STEP_TAG} kind ");
     let mut out: Vec<(usize, u64)> = Vec::new();
@@ -447,6 +492,11 @@ pub fn ram_row(lines: &[String], kind: usize) -> u64 {
         .map_or(0, |r| r.1)
 }
 
+/// Waits after the copy are not gated: under `-icount` with `sleep=on` the idle time of the guest
+/// follows the host's I/O and load, so a long call of the loop to the data file service late in the
+/// run, such as the removal of a directory of 2,000 marks (#646, #663), is reported only. The wait
+/// of the window (the lines before the check that ends the copy) is the one judged.
+///
 /// The gate of the copy: the longest part of the data file service at most `COPY_PART_MAX_US`,
 /// and the longest wait of the loop in a call of kind 63 at most the wait without the copy and one
 /// part more (`WAIT_MARGIN` besides). The part and the wait, in ticks.
@@ -460,7 +510,13 @@ pub fn copy_gate(lines: &[String]) -> Result<(u64, u64), String> {
             "layer-steps: the longest part of the copy took {part} us, over {COPY_PART_MAX_US}"
         ));
     }
-    let wait = waits(lines).iter().find(|w| w.0 == 63).map_or(0, |w| w.1);
+    if !lines.iter().any(|l| l.contains(COPY_END)) {
+        return Err("layer-steps: the copy did not end during the checks".into());
+    }
+    let wait = waits_until(lines, COPY_END)
+        .iter()
+        .find(|w| w.0 == 63)
+        .map_or(0, |w| w.1);
     let bound = NOCOPY_WAIT_63 + ticks_of(part) + WAIT_MARGIN;
     if wait > bound {
         return Err(format!(
@@ -545,8 +601,9 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "layer-steps: the arena of names was compacted: {dead} dead bytes in {compact_steps} steps"
     );
     println!(
-        "layer-steps: longest wait of the loop in a call (kind, ticks) {:?} (kind 63 {wait63}, one part {part_ticks} ticks); longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks",
+        "layer-steps: longest wait of the loop in a call (kind, ticks) {:?} (not gated: host I/O and load) and in the window of the copy {:?} (kind 63 {wait63}, one part {part_ticks} ticks); longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks",
         waits(&output.lines),
+        waits_until(&output.lines, COPY_END),
         longest_job_us(&output.lines, "PwriteFrom"),
         longest_job_us(&output.lines, "Fsync"),
         longest_job_us(&output.lines, "Chown"),
@@ -634,9 +691,10 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     let rows = gate(&output.lines)?;
     println!(
-        "layer-steps nocopy on {}: steps of the layer service {rows:?}; longest wait of the loop in a call (kind, ticks) {:?}; longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks, in {seconds} s",
+        "layer-steps nocopy on {}: steps of the layer service {rows:?}; longest wait of the loop in a call (kind, ticks) {:?} (not gated: host I/O and load), in the window before the copy check {:?}; longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks, in {seconds} s",
         machine.name,
         waits(&output.lines),
+        waits_until(&output.lines, NOCOPY_END),
         longest_job_us(&output.lines, "PwriteFrom"),
         longest_job_us(&output.lines, "Fsync"),
         longest_job_us(&output.lines, "Chown"),
@@ -706,6 +764,12 @@ mod tests {
                 format!("datafs: job PwriteFrom longest {part} us"),
                 format!("datafs: job Fsync longest {fsync} us"),
                 format!("service wait: {STEP_TAG} kind 63 {wait} ticks of {wait}"),
+                COPY_END.to_owned(),
+                // After the copy: reported, not gated.
+                format!(
+                    "service wait: {STEP_TAG} kind 63 {} ticks of 1",
+                    wait + 50_000_000
+                ),
             ]
         };
         // One part (32 ms) over the wait without the copy, inside the margin.
@@ -725,6 +789,35 @@ mod tests {
         let over = lines(32_000, 14_000, NOCOPY_WAIT_63 + 6_000_000);
         assert!(copy_gate(&over).unwrap_err().contains("kind 63"));
         assert!(copy_gate(&[]).is_err());
+        // A run that never printed the end of the copy fails for it.
+        let mut cut = lines(32_000, 14_000, 1);
+        cut.retain(|l| l != COPY_END);
+        assert!(copy_gate(&cut).unwrap_err().contains("did not end"));
+    }
+
+    #[test]
+    fn the_ends_of_the_windows_are_the_ok_lines_of_the_checks() {
+        let at = CHECKS.iter().position(|c| *c == COPY_CHECK).unwrap();
+        assert_eq!(COPY_END, format!("layer-names: {COPY_CHECK} ok"));
+        assert_eq!(NOCOPY_END, format!("layer-names: {} ok", CHECKS[at - 1]));
+    }
+
+    #[test]
+    fn the_waits_of_the_window_are_those_before_its_end_line() {
+        let lines: Vec<String> = [
+            "service wait: 18 kind 63 10 ticks of 10",
+            "service wait: 18 kind 64 500 ticks of 500",
+            "service wait: 18 kind 63 40 ticks of 40",
+            "layer-names: a lower file of 64 MiB is copied up while the checks run ok",
+            "service wait: 18 kind 63 9000 ticks of 9000",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(waits_until(&lines, COPY_END), [(63, 40), (64, 500)]);
+        assert_eq!(waits(&lines), [(63, 9000), (64, 500)]);
+        // No end line: the whole run.
+        assert_eq!(waits_until(&lines, "no such line"), waits(&lines));
     }
 
     #[test]

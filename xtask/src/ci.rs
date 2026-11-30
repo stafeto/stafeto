@@ -354,7 +354,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-cut freeze", 50),
     ("layer-cut rollback", 48),
     ("layer-cut squash", 120),
-    ("layer-cut remove", 70),
+    ("layer-cut remove", 93),
     ("layer-cut copy", 170),
     ("layer-cut breaks", 65),
     ("layer-posix ash", 12),
