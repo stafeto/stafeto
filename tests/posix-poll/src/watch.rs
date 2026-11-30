@@ -186,6 +186,24 @@ pub extern "C" fn stafeto_watch_keyed(
     .unwrap_or_else(|error| -error)
 }
 
+/// Ends the pipe service of the description `fd` (the probe image builds the service with
+/// `die-probe`). The caller sees the reply's error: the service dies in the request.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_watch_kill_pipe(fd: u32) -> i32 {
+    service(fd, |channel, _, terminal| {
+        if terminal {
+            return Err(22);
+        }
+        let mut w = Writer::new();
+        proto_wire::Header::new(0x7ff0, proto_pipe::VERSION)
+            .write(&mut w)
+            .map_err(|_| 5)?;
+        let _ = sys::send(channel, w.as_bytes());
+        Ok(0)
+    })
+    .unwrap_or_else(|error| -error)
+}
+
 /// Sixteen armed registrations of a fresh ordinary session fill two ends.
 fn fill_pipe(parent: &Handle<Channel>, clone: &[u8], count: usize) -> Result<Handle<Channel>, i32> {
     let channel = rt::service::clone_session(parent, clone).map_err(|_| 5)?;

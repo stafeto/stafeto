@@ -155,6 +155,9 @@ struct Subscription {
     label: u64,
     set: proto_pipe::WatchSet,
     original: [u8; watch::MAX],
+    /// The service of this watch went away (its channel is closed or its handle is stale):
+    /// the descriptors of the watch report POLLERR from now on and nothing is left to cancel.
+    gone: bool,
 }
 impl Subscription {
     const BLANK: Self = Self {
@@ -166,7 +169,17 @@ impl Subscription {
         label: 0,
         set: proto_pipe::WatchSet::new(),
         original: [0; watch::MAX],
+        gone: false,
     };
+    /// The service is gone: its descriptors say POLLERR, no key is held.
+    fn lose(&mut self, ready: &mut [u32; LIMIT]) {
+        self.gone = true;
+        self.key = 0;
+        self.armed = false;
+        for index in &self.original[..self.set.len] {
+            ready[usize::from(*index)] |= watch::ERR;
+        }
+    }
     fn add(&mut self, description: u32, events: u32, index: usize) {
         self.add_endpoint(
             proto_pipe::Endpoint {
@@ -204,7 +217,7 @@ impl Subscription {
                 .map_err(|refused| refused.error),
             None => sys::send(&owner, request),
         }
-        .map_err(kernel_error)?;
+        .map_err(gone_or_kernel)?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
         match long::Reply::read(result.bytes(&mut buffer)) {
             Ok(long::Reply::Wait(key)) => Ok(Reply::Wait(key)),
@@ -213,7 +226,7 @@ impl Subscription {
                 .map(Reply::Ready)
                 .map_err(|_| EIO),
             Err(Status::Kernel(Error::LimitReached)) => Err(EAGAIN),
-            Err(Status::Kernel(error)) => Err(kernel_error(error)),
+            Err(Status::Kernel(error)) => Err(gone_or_kernel(error)),
             Err(Status::Unknown(code)) if code == proto_pipe::AGAIN => Err(EAGAIN),
             _ => Err(EIO),
         }
@@ -222,6 +235,19 @@ impl Subscription {
         if self.set.len == 0 {
             return Ok(());
         }
+        if self.gone {
+            self.lose(ready);
+            return Ok(());
+        }
+        match self.start_call(ready) {
+            Err(GONE) => {
+                self.lose(ready);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    fn start_call(&mut self, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
         let mut body = Writer::new();
         self.service.method(0).write(&mut body).map_err(|_| EIO)?;
         match self.service {
@@ -252,6 +278,24 @@ impl Subscription {
         Ok(body)
     }
     fn take(
+        &mut self,
+        channel: &Handle<Channel>,
+        level: u8,
+        ready: &mut [u32; LIMIT],
+    ) -> Result<(), i32> {
+        if self.gone {
+            self.lose(ready);
+            return Ok(());
+        }
+        match self.take_call(channel, level, ready) {
+            Err(GONE) => {
+                self.lose(ready);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    fn take_call(
         &mut self,
         channel: &Handle<Channel>,
         level: u8,
@@ -289,7 +333,7 @@ impl Subscription {
         }
     }
     fn cancel(&mut self, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
-        if self.key == 0 {
+        if self.key == 0 || self.gone {
             return Ok(());
         }
         let body = self.keyed(2)?;
@@ -297,6 +341,11 @@ impl Subscription {
             match self.call(body.as_bytes(), None) {
                 // Interrupted means the request never reached the service.
                 Err(EINTR) => continue,
+                // The service went away: its registrations went with it.
+                Err(GONE) => {
+                    self.lose(ready);
+                    return Ok(());
+                }
                 Ok(Reply::Ready(value)) => {
                     self.key = 0;
                     return self.merge(value, ready);
@@ -309,10 +358,11 @@ impl Subscription {
 }
 impl Drop for Subscription {
     fn drop(&mut self) {
-        if self.key != 0 && self.cancel(&mut [0; LIMIT]).is_err() {
-            // No owner/key is discarded after an unconfirmed cleanup.
-            // A fatal protocol failure closes this process's sessions.
-            panic!("readiness watch cleanup was not confirmed");
+        // `Watching::close` reports an unconfirmed cleanup to the caller; a drop that
+        // meets one has no caller to tell. The registration of a live service dies
+        // with this process's session, that of a dead one is already gone.
+        if self.key != 0 {
+            let _ = self.cancel(&mut [0; LIMIT]);
         }
     }
 }
@@ -321,6 +371,19 @@ enum Reply {
     Armed,
     Ready(watch::Ready),
 }
+/// The refusal of a call whose service went away: no errno of the program, the watch
+/// turns it into POLLERR of its descriptors.
+const GONE: i32 = -0x474f;
+
+/// A kernel error of a call to a service; the closed channel of a dead service (or a
+/// handle that no longer names it) is `GONE`.
+fn gone_or_kernel(error: Error) -> i32 {
+    match error {
+        Error::PeerClosed | Error::BadHandle | Error::WrongType => GONE,
+        other => kernel_error(other),
+    }
+}
+
 fn kernel_error(error: Error) -> i32 {
     match error {
         Error::Interrupted => EINTR,
@@ -373,6 +436,9 @@ fn net_refusal(status: Status) -> i32 {
 /// the wire (`netd::zero`): no errno of the program, the wait asks again (`NetWait::more`).
 const NET_BUSY: i32 = -0x4e42;
 
+/// The service of the wait went away: only the cancelling sees it (nothing is left to cancel).
+const NET_GONE: i32 = -0x4e47;
+
 /// How many times a wait that cannot block asks again after BUSY. A place is held for three steps
 /// of waking at most, so a few rounds free one.
 const BUSY_ROUNDS: u32 = 64;
@@ -391,7 +457,17 @@ impl NetWait {
         }
     }
 
+    /// A call whose service went away is EIO for the caller of a wait.
     fn call(
+        &self,
+        request: &proto_net::sockets::Request<'_>,
+        notify: Option<Handle<Channel>>,
+    ) -> Result<NetReply, i32> {
+        self.call_raw(request, notify)
+            .map_err(|errno| if errno == NET_GONE { EIO } else { errno })
+    }
+
+    fn call_raw(
         &self,
         request: &proto_net::sockets::Request<'_>,
         notify: Option<Handle<Channel>>,
@@ -406,7 +482,10 @@ impl NetWait {
                 .map_err(|refused| refused.error),
             None => sys::send(&owner, body.as_bytes()),
         }
-        .map_err(kernel_error)?;
+        .map_err(|error| match error {
+            Error::PeerClosed | Error::BadHandle | Error::WrongType => NET_GONE,
+            other => kernel_error(other),
+        })?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
         match long::Reply::read(result.bytes(&mut buffer)) {
             Ok(long::Reply::Wait(key)) => Ok(NetReply::Wait(key)),
@@ -523,7 +602,7 @@ impl NetWait {
         }
         let request = proto_net::sockets::Request::Cancel(self.key);
         loop {
-            match self.call(&request, None) {
+            match self.call_raw(&request, None) {
                 Err(EINTR) => continue,
                 Ok(NetReply::Cancelled) => {
                     self.key = 0;
@@ -531,6 +610,11 @@ impl NetWait {
                 }
                 // The set went (EPOLL_DROP, or the session): nothing waits.
                 Err(EBADF) => {
+                    self.key = 0;
+                    return Ok(());
+                }
+                // The service went away: nothing waits.
+                Err(code) if code == NET_GONE => {
                     self.key = 0;
                     return Ok(());
                 }

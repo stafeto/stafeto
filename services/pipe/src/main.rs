@@ -1894,7 +1894,15 @@ fn end_body(r: &Request<'_>, word: bool) -> Result<(Endpoint, u32), Answer> {
 impl Service<0> for PipeService {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = {
-        #[cfg(feature = "steps")]
+        #[cfg(feature = "die-probe")]
+        {
+            &[
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+                45, 46, 0x7ff0,
+            ]
+        }
+        #[cfg(all(feature = "steps", not(feature = "die-probe")))]
         {
             &[
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
@@ -1902,7 +1910,7 @@ impl Service<0> for PipeService {
                 45, 46,
             ]
         }
-        #[cfg(not(feature = "steps"))]
+        #[cfg(not(any(feature = "steps", feature = "die-probe")))]
         {
             proto_pipe::METHODS
         }
@@ -1915,6 +1923,10 @@ impl Service<0> for PipeService {
         // other request.
         if (r.label() == proto_pipe::ROOT) != (r.method() == Method::VerifySession as u16) {
             return Answer::Status(Status::Kernel(Error::AccessDenied));
+        }
+        #[cfg(feature = "die-probe")]
+        if r.method() == 0x7ff0 {
+            rt::sys::process_exit(0);
         }
         #[cfg(feature = "steps")]
         if r.method() == 17 {

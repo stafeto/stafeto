@@ -24,6 +24,7 @@ int stafeto_watch_full_pipe(uint32_t, uint32_t);
 int stafeto_watch_full_tty(uint32_t, uint32_t);
 void stafeto_watch_close_channel(void);
 int stafeto_watch_stats(uint32_t, uint32_t);
+int stafeto_watch_kill_pipe(uint32_t);
 int stafeto_poll_level(uint32_t);
 uint64_t stafeto_poll_queued(void);
 #define CHECK(c) do { if (!(c)) { printf("posix-poll: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
@@ -595,6 +596,30 @@ static int lifecycle_resume(char **argv) {
     return 0;
 }
 
+/* The pipe service ends while a poll watches one of its descriptors: the poll returns
+   with POLLERR (it does not panic, it does not fail), and so does the next one. */
+static void *gone_wait(void *arg) {
+    struct pollfd *item = arg;
+    return (void *)(intptr_t)poll(item, 1, 5000);
+}
+static int server_gone(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    struct pollfd item = {ends[0], POLLIN, 0};
+    pthread_t waiter;
+    CHECK(pthread_create(&waiter, NULL, gone_wait, &item) == 0);
+    struct timespec delay = {0, 100000000};
+    CHECK(nanosleep(&delay, NULL) == 0);
+    CHECK(stafeto_watch_kill_pipe(ends[0]) == 0);
+    void *outcome;
+    CHECK(pthread_join(waiter, &outcome) == 0);
+    CHECK((intptr_t)outcome == 1 && (item.revents & POLLERR) != 0);
+    struct pollfd again = {ends[0], POLLIN, 0};
+    CHECK(poll(&again, 1, 0) == 1 && (again.revents & POLLERR) != 0);
+    printf("posix-poll: server gone reports POLLERR, no panic\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* A file-loaded image supplies the region map required by fork. */
     if (argc == 1) {
@@ -622,6 +647,7 @@ int main(int argc, char **argv) {
     CHECK(stafeto_watch_stats(ends[0], tty) == 0);
     CHECK(close(ends[0]) == 0 && close(ends[1]) == 0 && close(tty) == 0);
     stafeto_watch_close_channel();
+    CHECK(server_gone() == 0);
     printf("posix-poll: ok\n");
     fflush(stdout);
     return 0;

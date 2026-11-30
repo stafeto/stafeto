@@ -6035,7 +6035,7 @@ fn posix_poll_probe() -> Result<(), String> {
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("tty", "tty", TTY_STACK_SIZE, &["quiet-steps"]),
         POSIX_PROCS_PROGRAMS[1],
-        ("pipe", "pipe", PIPE_STACK_SIZE, &["quiet-steps"]),
+        ("pipe", "pipe", PIPE_STACK_SIZE, &["quiet-steps", "die-probe"]),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
         ("posix-poll", "posix-poll", POSIX_STACK_SIZE, &[]),
@@ -6053,6 +6053,7 @@ fn posix_poll_probe() -> Result<(), String> {
         &kernel.elf,
     )?;
     qemu::expect_marker(&output, "posix-poll: poll and select of 64 descriptions ok")?;
+    qemu::expect_marker(&output, "posix-poll: server gone reports POLLERR, no panic")?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
         &output,
