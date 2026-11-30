@@ -1637,8 +1637,8 @@ impl Layerd {
         while let Some(e) = hasher::collect_job() {
             self.core.job_ended(&e);
         }
-        // The block of file numbers is asked for at the start, and written when no change runs.
-        self.core.ino_prefetch();
+        // The first block of file numbers is asked for at the start, and written when no change runs.
+        self.core.ino_first();
         self.core.hash.ino_hold = self.has_jobs();
         let mut kicked = false;
         let mut commit = false;
