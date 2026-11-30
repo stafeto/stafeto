@@ -1891,18 +1891,68 @@ fn end_body(r: &Request<'_>, word: bool) -> Result<(Endpoint, u32), Answer> {
     Ok((end, value))
 }
 
+/// The methods of an image that adds the snapshot of the steps (17) or the end of the
+/// service (0x7ff0, `die-probe`) to the protocol's.
+#[cfg(any(feature = "steps", feature = "die-probe"))]
+const PROBE_METHODS: &[u16] = &[
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    #[cfg(feature = "die-probe")]
+    0x7ff0,
+];
+
 impl Service<0> for PipeService {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = {
-        #[cfg(feature = "steps")]
+        #[cfg(any(feature = "steps", feature = "die-probe"))]
         {
-            &[
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-                24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
-                45, 46,
-            ]
+            PROBE_METHODS
         }
-        #[cfg(not(feature = "steps"))]
+        #[cfg(not(any(feature = "steps", feature = "die-probe")))]
         {
             proto_pipe::METHODS
         }
@@ -1915,6 +1965,10 @@ impl Service<0> for PipeService {
         // other request.
         if (r.label() == proto_pipe::ROOT) != (r.method() == Method::VerifySession as u16) {
             return Answer::Status(Status::Kernel(Error::AccessDenied));
+        }
+        #[cfg(feature = "die-probe")]
+        if r.method() == 0x7ff0 {
+            rt::sys::process_exit(0);
         }
         #[cfg(feature = "steps")]
         if r.method() == 17 {

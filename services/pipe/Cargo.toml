@@ -30,6 +30,10 @@ quiet-steps = ["steps"]
 # for a diagnostic run only, off in every image.
 watch-readout = ["steps"]
 
+# A request that ends the service (method 0x7ff0), for the probe that polls a descriptor
+# whose service goes away (tests/posix-poll): off in every image.
+die-probe = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 proto-init = { path = "../../proto/init" }
