@@ -321,19 +321,12 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
-    // The budget `work` is the hasher's. The break `break-layerd-commit-budgeted` gives it to the
-    // thread that writes COMPOSITION (`cargo xtask layer-steps breaks`) and leaves the hasher none.
-    let (worker_budget, hasher_budget) = if cfg!(feature = "break-layerd-commit-budgeted") {
-        (work, None)
-    } else {
-        (None, work)
-    };
     let kick = match worker::start(worker::Start {
         process: &s.process,
         files: worker_files,
         data: worker_data,
         done: copied,
-        budget: worker_budget,
+        budget: None,
     }) {
         Ok(kick) => kick,
         Err(why) => {
@@ -360,7 +353,7 @@ fn main(_: u64) -> u64 {
             process: &s.process,
             data: hasher_data,
             done: hashed,
-            budget: hasher_budget,
+            budget: work,
         }) {
             rt::println!("layerd: no thread for the hashing: {why}");
             return NOT_CONNECTED;
@@ -481,7 +474,9 @@ fn main(_: u64) -> u64 {
         ready: false,
         rebuilding: false,
         commit_at: 0,
+        squash_longest: 0,
         hold_max: 0,
+        wait_max: 0,
         report: None,
         longest_step: 0,
         longest_method: 0,
@@ -649,7 +644,9 @@ struct Layerd {
     /// When the write of COMPOSITION at the copy thread was ordered, and the longest time the lock
     /// of the changes was held for one (ticks).
     commit_at: u64,
+    squash_longest: u64,
     hold_max: u64,
+    wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
     /// The longest step of the build by the clock (ticks), and the method of the longest call it
@@ -1011,9 +1008,34 @@ impl Layerd {
                 let _ = sys::notify(&self.walk_step, 1);
             }
         }
+        // The write of the counter of numbers a change waits for is ordered in a step of its own.
+        if self.core.hash.ino_wanted.is_some()
+            && self.core.state == State::Ready
+            && !self.core.hash.committing
+            && !self.core.change_locked()
+            && worker::commit_free()
+        {
+            self.hash_pump();
+            self.press();
+            // The write is ordered: the jobs go on in the next step.
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         // The moves of a SQUASH take a step of their own.
         if self.core.squash.phase == layerd::ops::SqPhase::Moving {
-            match self.core.squash_step() {
+            let began = rt::time::now();
+            let stepped = self.core.squash_step();
+            if cfg!(feature = "steps") {
+                let took = rt::time::now().saturating_sub(began);
+                if took > self.squash_longest {
+                    self.squash_longest = took;
+                    rt::println!(
+                        "layerd: a step of the moves took {took} ticks, got to {}",
+                        self.core.squash.phase_seen
+                    );
+                }
+            }
+            match stepped {
                 layerd::ops::SquashStep::More => {
                     let _ = sys::notify(&self.walk_step, 1);
                 }
@@ -1136,9 +1158,11 @@ impl Layerd {
                 self.pump();
                 // A change that needs a new block of file numbers has asked for the write of
                 // COMPOSITION: it goes to the worker now that the lock is free.
+                // The write of the counter of numbers a change asked for goes to the copy thread in
+                // a step of its own (the copy of the composition into the order is a few thousand
+                // ticks).
                 if self.core.hash.ino_wanted.is_some() {
-                    self.hash_pump();
-                    self.press();
+                    let _ = sys::notify(&self.walk_step, 1);
                 }
                 self.kick_squash();
                 let _ = match result {
@@ -1339,16 +1363,18 @@ impl Layerd {
         sent
     }
 
-    /// The write ended: how long the lock was held for it, told when it is the longest so far (the
-    /// gate of `cargo xtask layer-steps` reads the line).
+    /// The write ended: how long the lock was held for it (from the order to the end), and how
+    /// long of that the order waited for the thread; told when either is the longest so far (the
+    /// gate of `cargo xtask layer-steps` reads the lines).
     fn note_hold(&mut self) {
-        let held = rt::time::now().saturating_sub(self.commit_at);
-        if held > self.hold_max {
-            self.hold_max = held;
-            if cfg!(feature = "steps") {
-                rt::println!("layerd: commit hold {held} ticks");
-            }
+        let now = rt::time::now();
+        let held = now.saturating_sub(self.commit_at);
+        let waited = worker::commit_taken().saturating_sub(self.commit_at).min(held);
+        if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
+            rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
         }
+        self.hold_max = self.hold_max.max(held);
+        self.wait_max = self.wait_max.max(waited);
     }
 
     /// The write of a ROLLBACK or a REMOVE is made at the copy thread.

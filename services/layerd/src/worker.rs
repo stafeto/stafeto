@@ -140,6 +140,9 @@ pub fn publish_commit(
         })
     };
     FREEZE.state.store(ORDERED, Release);
+    // The break `break-layerd-commit-budgeted` has the hasher write COMPOSITION.
+    #[cfg(feature = "break-layerd-commit-budgeted")]
+    crate::hasher::kick();
     true
 }
 
@@ -162,15 +165,38 @@ pub fn collect_freeze() -> Option<freeze::Ended> {
     ended
 }
 
-/// The thread's side: the order of a FREEZE, taken.
-fn take_freeze() -> Option<freeze::Order> {
+/// When the thread took the last order of a write of COMPOSITION (ticks of the counter).
+static COMMIT_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// When the last write of COMPOSITION was taken: the end of its wait in the queue of the thread.
+pub fn commit_taken() -> u64 {
+    COMMIT_TAKEN.load(Acquire)
+}
+
+/// The thread's side: the order of a write of COMPOSITION, taken.
+pub fn take_commit() -> Option<freeze::Order> {
     FREEZE
         .state
         .compare_exchange(ORDERED, TAKEN, Acquire, Acquire)
         .ok()?;
+    COMMIT_TAKEN.store(rt::time::now(), Release);
     // SAFETY: the loop wrote the order before the release store of ORDERED, and does not look at the
     // place while it is TAKEN.
     unsafe { (*FREEZE.order.get()).take() }
+}
+
+/// Whether a write of COMPOSITION is ordered and not taken.
+pub fn commit_ordered() -> bool {
+    FREEZE.state.load(Acquire) == ORDERED
+}
+
+/// The thread's side: how the write ended, and the loop is told.
+pub fn finish_commit(ended: freeze::Ended) {
+    // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
+    unsafe { *FREEZE.ended.get() = Some(ended) };
+    FREEZE.state.store(ENDED, Release);
+    let done = Handle::<Channel>::borrowed(abi::Handle(DONE.load(Acquire)));
+    let _ = sys::notify(&done, 1);
 }
 
 /// Whether the place of the commits is free for the loop's order.
@@ -218,9 +244,7 @@ pub struct Start<'a> {
     pub data: Handle<Channel>,
     /// The loop's channel and level: the notification that says a copy ended.
     pub done: Handle<Channel>,
-    /// A budget for the thread: none, except in the build of the break
-    /// `break-layerd-commit-budgeted`, which puts the commits under the budget `work` as part B
-    /// had them.
+    /// A budget for the thread: none (the writes of COMPOSITION hold the lock of the changes).
     pub budget: Option<Handle<rt::handle::Budget>>,
 }
 
@@ -306,18 +330,16 @@ extern "C" fn run(_: u64) -> ! {
     let mut copier = Copier::new();
     loop {
         take_orders(&mut copier);
-        let commit = FREEZE.state.load(Acquire) == ORDERED;
+        // The break `break-layerd-commit-budgeted` leaves the writes to the hasher.
+        let commit = !cfg!(feature = "break-layerd-commit-budgeted") && commit_ordered();
         match copy_turn(commit, copier.busy() > 0) {
             // A write of COMPOSITION goes first.
             Turn::Commit => {
-                let Some(order) = take_freeze() else {
+                let Some(order) = take_commit() else {
                     continue;
                 };
                 let ended = freeze::commit(&mut moves, &order);
-                // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
-                unsafe { *FREEZE.ended.get() = Some(ended) };
-                FREEZE.state.store(ENDED, Release);
-                let _ = sys::notify(&done, 1);
+                finish_commit(ended);
             }
             Turn::Copy => {
                 if let Some(ended) = copier.turn(&mut moves) {

@@ -70,9 +70,9 @@ break-layerd-copy-attrs = []
 break-layerd-copy-in-loop = []
 break-layerd-copy-elf = []
 break-layerd-copy-recheck = []
-# `break-layerd-commit-budgeted`: the thread that writes COMPOSITION works under the budget `work` (the
-# hasher has none), so a write that is ordered after the budget is spent waits behind the programs and
-# the lock of the changes is held for long (`cargo xtask layer-steps breaks`: the hold of the lock).
+# `break-layerd-commit-budgeted`: the hasher thread writes COMPOSITION (behind the unit of hashing it is
+# in, under its budget) and the copy thread does not, so the lock of the changes is held for long
+# (`cargo xtask layer-steps breaks`: the gate of the hold).
 break-layerd-commit-budgeted = []
 # `break-layerd-rollback-drop-live`: a ROLLBACK drops the live layer whatever it holds, so a rollback
 # forward finds the old live names gone (`cargo xtask layer-posix rollback breaks`, the host tests).

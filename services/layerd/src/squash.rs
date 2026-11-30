@@ -881,10 +881,15 @@ impl Mover {
             let Some(end) = rest.iter().position(|&c| c == b'\n') else {
                 return true;
             };
-            let Some(e) = parse_entry(&rest[..end]) else {
+            // The path is the last of the six fields after the prefix: only it is looked at.
+            let line = &rest[..end];
+            let Some(path) = line
+                .get(PREFIX..)
+                .and_then(|text| text.splitn(6, |&c| c == b' ').nth(5))
+            else {
                 return false;
             };
-            if !matches!(special(e.line.path), Special::Plain) == self.marks {
+            if !matches!(special(path), Special::Plain) == self.marks {
                 return true;
             }
             self.pos += end + 1;

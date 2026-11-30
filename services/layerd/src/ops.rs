@@ -358,6 +358,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return SquashStep::Idle;
         }
         let n = self.squash.n;
+        self.squash.phase_seen = 0;
         if !self.squash.ro_sent {
             self.squash.ro_sent = true;
             // The layer is read only for descriptions from the first move on.
@@ -366,6 +367,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 Err(e) => self.squash_failure(e),
             };
         }
+        self.squash.phase_seen = 1;
         let Some(h) = self.squash.handle else {
             return match self.volume.open(&crate::squash::q_path(n), proto_data::READ, 0) {
                 Ok(h) => {
@@ -375,11 +377,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 Err(e) => self.squash_failure(e),
             };
         };
+        self.squash.phase_seen = 2;
         if !self.squash.mover.settle() {
             return self.squash_failure(proto_wire::Status::BadSize);
         }
+        self.squash.phase_seen = 3;
         match self.squash.mover.peek() {
             Ok(None) => {
+                self.squash.phase_seen = 4;
                 let n_read = {
                     let space = self.squash.mover.space();
                     self.volume.read(h, space)
@@ -408,6 +413,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             Err(false) => self.squash_failure(proto_wire::Status::BadSize),
             Ok(Some((e, used))) => {
+                self.squash.phase_seen = 5;
                 // The line is copied out of the piece so that the calls may borrow the core.
                 let (layer, ino, uid, gid, mode) = (
                     e.layer,
@@ -442,8 +448,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
                 let lowest = self.squash.layers[0];
                 let into = crate::squash::into_layer(n, lowest);
+                self.squash.phase_seen = 6;
                 let done = move_step(&mut self.volume, into, &entry, &mut self.squash.sub);
                 self.work.unlock(SQUASH_LOCK);
+                self.squash.phase_seen = 7;
                 match done {
                     Ok(false) => SquashStep::More,
                     Ok(true) => {
@@ -550,6 +558,8 @@ pub struct SquashRun {
     pub result: Option<Result<(), u32>>,
     /// The status of the call that failed the moves.
     pub failure: Option<proto_wire::Status>,
+    /// Where the last step of the moves got to (for the line of the steps).
+    pub phase_seen: u8,
 }
 
 impl SquashRun {
@@ -580,6 +590,7 @@ impl SquashRun {
             active: false,
             result: None,
             failure: None,
+            phase_seen: 0,
         }
     }
 }

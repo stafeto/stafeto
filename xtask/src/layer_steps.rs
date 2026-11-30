@@ -139,8 +139,11 @@ pub const BREAKS: [(&str, bool); 7] = [
     ("break-layerd-commit-budgeted", false),
 ];
 
-/// The longest time the lock of the changes may be held for a write of COMPOSITION, in ticks: 50 ms
-/// of the clock of the guest (62.5 MHz), which `-icount` ties to the instructions it runs.
+/// The longest time a write of COMPOSITION may wait for its thread, in ticks: 50 ms of the clock of
+/// the guest (62.5 MHz), which `-icount` ties to the instructions it runs. The lock of the changes is
+/// held from the order of the write to its end; the calls of the write to the data file service are
+/// its own time (the first FREEZE after the copy of 64 MiB waits 200 ms in the FSYNC that makes the
+/// copy durable on the host), and what a thread that is starved adds is the wait for the thread.
 const HOLD_MAX_TICKS: u64 = 3_125_000;
 
 /// The check that makes the copy.
@@ -335,22 +338,34 @@ pub fn gate(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String> {
     Ok(rows)
 }
 
-/// The gate of the hold: the lines `layerd: commit hold N ticks` of the service (the build with
-/// `steps`) name the longest time the lock of the changes was held for a write of COMPOSITION; at
-/// least one is due (a FREEZE is made), and the longest is at most `HOLD_MAX_TICKS`. The longest.
-pub fn hold_gate(lines: &[String]) -> Result<u64, String> {
+/// The gate of the hold: the lines `layerd: commit hold H ticks, waited W ticks for the thread` of the
+/// service (the build with `steps`) name the longest time the lock of the changes was held for a
+/// write of COMPOSITION and the longest time a write waited for its thread; at least one is due (a
+/// FREEZE is made), and the longest wait is at most `HOLD_MAX_TICKS`. The longest hold and wait.
+pub fn hold_gate(lines: &[String]) -> Result<(u64, u64), String> {
     let key = "layerd: commit hold ";
-    let longest = lines
-        .iter()
-        .filter_map(|l| {
-            let at = l.find(key)?;
-            l[at + key.len()..].split_whitespace().next()?.parse::<u64>().ok()
-        })
-        .max()
-        .ok_or("layer-steps: the service told no hold of the lock of the changes for a write of COMPOSITION")?;
-    if longest > HOLD_MAX_TICKS {
+    let mut longest = (0u64, 0u64);
+    let mut any = false;
+    for line in lines {
+        let Some(at) = line.find(key) else { continue };
+        // `<H> ticks, waited <W> ticks for the thread`
+        let words: Vec<&str> = line[at + key.len()..].split_whitespace().collect();
+        let (Some(h), Some(w)) = (
+            words.first().and_then(|t| t.parse::<u64>().ok()),
+            words.get(3).and_then(|t| t.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        any = true;
+        longest = (longest.0.max(h), longest.1.max(w));
+    }
+    if !any {
+        return Err("layer-steps: the service told no hold of the lock of the changes for a write of COMPOSITION".into());
+    }
+    if longest.1 > HOLD_MAX_TICKS {
         return Err(format!(
-            "layer-steps: the lock of the changes was held for {longest} ticks by a write of COMPOSITION, over {HOLD_MAX_TICKS} (50 ms)"
+            "layer-steps: a write of COMPOSITION waited {} ticks for its thread (the lock of the changes held {} ticks), over {HOLD_MAX_TICKS} (50 ms)",
+            longest.1, longest.0
         ));
     }
     Ok(longest)
@@ -515,8 +530,10 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     let rows = gate(&output.lines)?;
     let read = ram_gate(&output.lines)?;
     let (part_ticks, wait63) = copy_gate(&output.lines)?;
-    let hold = hold_gate(&output.lines)?;
-    println!("layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks");
+    let (hold, waited) = hold_gate(&output.lines)?;
+    println!(
+        "layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks, the longest wait of a write for its thread {waited} ticks (at most {HOLD_MAX_TICKS})"
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
@@ -565,7 +582,7 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             .find(|l| l.contains("layerd went silent"));
         if feature == "break-layerd-commit-budgeted" {
             match hold_gate(&output.lines) {
-                Err(why) if why.contains("held for") => {
+                Err(why) if why.contains("for its thread") => {
                     println!(
                         "layer-steps breaks: {feature} is caught by the gate of the hold ({why}) in {seconds} s"
                     );
@@ -727,6 +744,21 @@ mod tests {
         assert_eq!(longest_job_us(&lines, "PwriteFrom"), 3400);
         assert_eq!(longest_job_us(&lines, "Fsync"), 50);
         assert_eq!(longest_job_us(&lines, "Chown"), 0);
+    }
+
+    #[test]
+    fn the_hold_of_the_lock_is_gated_by_the_wait_of_a_write_for_its_thread() {
+        let line = |held: u64, waited: u64| {
+            format!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread")
+        };
+        // A hold of 200 ms in the FSYNC of the host is no wait for the thread.
+        let ok = vec![line(3_700_000, 1_000), line(12_450_000, 20_000)];
+        assert_eq!(hold_gate(&ok), Ok((12_450_000, 20_000)));
+        // A write that waited 60 ms for its thread fails.
+        let slow = vec![line(5_000_000, 3_750_000)];
+        assert!(hold_gate(&slow).unwrap_err().contains("for its thread"));
+        assert!(hold_gate(&[]).is_err());
+        assert!(hold_gate(&["layerd: commit hold x".to_owned()]).is_err());
     }
 
     #[test]

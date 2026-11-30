@@ -426,6 +426,15 @@ extern "C" fn run(_: u64) -> ! {
     let mut moves = moves();
     let mut running: Option<Running> = None;
     loop {
+        // The break `break-layerd-commit-budgeted` has this thread write COMPOSITION, behind the
+        // unit of hashing it is in and under its budget.
+        if cfg!(feature = "break-layerd-commit-budgeted")
+            && let Some(order) = crate::worker::take_commit()
+        {
+            let ended = layerd::freeze::commit(&mut moves, &order);
+            crate::worker::finish_commit(ended);
+            continue;
+        }
         // The break `break-layerd-hash-in-loop` leaves the hash jobs to the loop (`inline_turn`).
         let job = !cfg!(feature = "break-layerd-hash-in-loop")
             && (running.is_some() || waiting_job().is_some());
