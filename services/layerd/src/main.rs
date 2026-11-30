@@ -1177,11 +1177,13 @@ impl Layerd {
         let stepped = self.core.change_step(&c, &mut self.changes[place], &mut w);
         let none = rt::handle::Outgoing::new;
         match stepped {
-            ChangeStep::Wait | ChangeStep::More => {}
+            ChangeStep::Wait => self.press(),
+            ChangeStep::More => {}
             ChangeStep::Done(result) => {
                 let Some(job) = self.jobs[place].take() else {
                     return;
                 };
+                self.press();
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
                 self.pump();
@@ -1250,8 +1252,17 @@ impl Layerd {
         worker::press(
             !self.waiters.is_empty()
                 || self.core.copies.full()
-                || self.core.hash.ino_wanted.is_some(),
+                || self.core.hash.ino_wanted.is_some()
+                || self.change_waits_for_a_write(),
         );
+    }
+
+    /// A change job waits for the lock while a write of COMPOSITION holds it (a FREEZE, a ROLLBACK or
+    /// REMOVE, or a commit of the hasher's): the worker goes at the level of the programs.
+    fn change_waits_for_a_write(&self) -> bool {
+        let held = self.core.holder();
+        self.jobs.iter().any(Option::is_some)
+            && (held == layerd::names::FREEZE_LOCK + 1 || held == layerd::hashing::COMMIT_LOCK + 1)
     }
 
     /// The worker has ended copies: the table is told, and the commit job starts for the first.
