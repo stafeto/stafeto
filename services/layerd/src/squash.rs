@@ -872,31 +872,43 @@ impl Mover {
         self.eof = n == 0;
     }
 
-    /// The next line of this pass: `Ok(Some((entry, bytes)))` for a line (`advance(bytes)` goes
-    /// past it and the lines of the other pass before it), `Ok(None)` when the piece holds none and
-    /// the list goes on (read again), `Err(true)` at the end, `Err(false)` for a line that is not
-    /// one. The line borrows from the piece.
-    pub fn peek(&self) -> Result<Option<(Entry<'_>, usize)>, bool> {
-        let mut at = self.pos;
+    /// Goes past the lines of the other pass that stand first in the piece (the marks of the first
+    /// pass, the names of the second), so that a piece that holds nothing else is given back to
+    /// `space`. False for a line that is not one.
+    pub fn settle(&mut self) -> bool {
         loop {
-            let rest = &self.buf[at..self.len];
+            let rest = &self.buf[self.pos..self.len];
             let Some(end) = rest.iter().position(|&c| c == b'\n') else {
-                return if self.eof && rest.is_empty() {
-                    Err(true)
-                } else if self.eof || rest.len() >= self.buf.len() {
-                    Err(false)
-                } else {
-                    Ok(None)
-                };
+                return true;
             };
             let Some(e) = parse_entry(&rest[..end]) else {
-                return Err(false);
+                return false;
             };
-            let special = !matches!(special(e.line.path), Special::Plain);
-            if special == self.marks {
-                return Ok(Some((e, at - self.pos + end + 1)));
+            if !matches!(special(e.line.path), Special::Plain) == self.marks {
+                return true;
             }
-            at += end + 1;
+            self.pos += end + 1;
+        }
+    }
+
+    /// The next line of this pass (after `settle`): `Ok(Some((entry, bytes)))` for a line
+    /// (`advance(bytes)` goes past it), `Ok(None)` when the piece holds none and the list goes on
+    /// (read again), `Err(true)` at the end, `Err(false)` for a line that is not one. The line
+    /// borrows from the piece.
+    pub fn peek(&self) -> Result<Option<(Entry<'_>, usize)>, bool> {
+        let rest = &self.buf[self.pos..self.len];
+        let Some(end) = rest.iter().position(|&c| c == b'\n') else {
+            return if self.eof && rest.is_empty() {
+                Err(true)
+            } else if self.eof || rest.len() >= self.buf.len() {
+                Err(false)
+            } else {
+                Ok(None)
+            };
+        };
+        match parse_entry(&rest[..end]) {
+            Some(e) => Ok(Some((e, end + 1))),
+            None => Err(false),
         }
     }
 

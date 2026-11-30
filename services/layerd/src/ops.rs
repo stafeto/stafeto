@@ -375,6 +375,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 Err(e) => self.squash_failure(e),
             };
         };
+        if !self.squash.mover.settle() {
+            return self.squash_failure(proto_wire::Status::BadSize);
+        }
         match self.squash.mover.peek() {
             Ok(None) => {
                 let n_read = {

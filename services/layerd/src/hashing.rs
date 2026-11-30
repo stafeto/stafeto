@@ -551,6 +551,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         *r = None;
                     }
                 }
+                // A seal that failed for lack of room is tried again: a removal made some.
+                self.hash.no_retry = 0;
                 self.hash.event(Event::Removed(layer));
             }
             Write::Raise { layer } => {

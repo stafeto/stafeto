@@ -442,9 +442,9 @@ fn make_layer_of(names: &Handle<Channel>, dir: &str, count: u32) -> bool {
 /// freeze) are on the stack, and the live layer is 03. The probe makes two small layers of its own
 /// (03 and 04, 60 names each), a SQUASH of them makes the layer 06, a ROLLBACK to the layer 02
 /// puts the layer 06 away and the index of 8,000 names is built again in place (the figure of
-/// stafeto#675), and the REMOVE of the layer 06 takes its files in the background. A SQUASH of
-/// layers of thousands of directories needs room for those directories on the volume (it holds
-/// 1,024 directories, and the scale volume is near the limit with the three layers it has).
+/// stafeto#675), and the REMOVE of the layer 06 takes its files in the background. The layers are
+/// small so that the run stays within its time: the moves of a SQUASH of the layers of thousands of
+/// names are a step each.
 fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
     let before = super::freeze::names_count();
     let name = "a squash of two sealed layers keeps the names";

@@ -5695,6 +5695,64 @@ mod ops_tests {
     }
 
     #[test]
+    fn a_listing_of_1024_names_across_the_range_loses_nothing_while_the_moves_run() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        mkdir(&mut core, 0, "/lst", 0o755).unwrap();
+        for i in 0..512 {
+            let p = format!("/lst/a{i:04}");
+            open(&mut core, 0, creating(f::READ_WRITE, 0o644), &p).unwrap();
+        }
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        for i in 0..512 {
+            let p = format!("/lst/b{i:04}");
+            open(&mut core, 0, creating(f::READ_WRITE, 0o644), &p).unwrap();
+        }
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        settle_hash(&mut core);
+        core.squash_start(&number(0), &number(1), None).unwrap();
+        settle_until(&mut core, |c| c.squash.phase == crate::ops::SqPhase::Moving);
+        // The listing is open before the moves and is read in pieces between their steps.
+        let (reply, _) = open(&mut core, 0, f::READ_ONLY | f::DIRECTORY_ONLY, "/lst").unwrap();
+        let h = match OpenAnswer::read(&reply).unwrap() {
+            OpenAnswer::Directory { handle } => handle,
+            other => panic!("{other:?}"),
+        };
+        let mut names = Vec::new();
+        let mut steps = 0;
+        loop {
+            let (bytes, len) = core.read_dir(40, h).unwrap();
+            let (more, _, entries) = n::read_dir_reply(&bytes[..len]).unwrap();
+            for e in entries {
+                let name = e.unwrap().name.to_vec();
+                if name != b"." && name != b".." {
+                    names.push(name);
+                }
+            }
+            // Eight steps of the moves between two pieces of the listing.
+            for _ in 0..8 {
+                core.squash_step();
+                steps += 1;
+            }
+            if !more {
+                break;
+            }
+        }
+        assert!(steps > 0);
+        names.sort();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len(), "a name came twice");
+        assert_eq!(names.len(), 1024);
+        // The moves went on during the listing and end with the same names.
+        settle_hash(&mut core);
+        assert_eq!(core.squash.result, Some(Ok(())), "{:?}", core.squash.failure);
+        core.close(40, h).unwrap();
+        assert_eq!(listing(&mut core, "/lst").len(), 1024);
+    }
+
+    #[test]
     fn a_squash_that_was_cut_goes_on_at_the_start_and_gives_the_same_layer() {
         // The run with no cut, for the layer it makes.
         let whole = {
