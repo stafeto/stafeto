@@ -80,9 +80,11 @@ const RAM_READ_KIND: usize = 63;
 /// The kind of the RAM file service that counts RESOLVE_START.
 const RAM_RESOLVE_KIND: usize = 21;
 /// The longest wait of the loop in a call that is a notification step (kind 63 of the layer service)
-/// without the copy, in ticks (`layer-steps nocopy`, 28 November): what the same run with the copy
-/// may exceed by one part of the copy and `WAIT_MARGIN`.
-const NOCOPY_WAIT_63: u64 = 6_500_235;
+/// without the copy, in ticks (`layer-steps nocopy`): what the same run with the copy may exceed by
+/// one part of the copy and `WAIT_MARGIN`. The largest of five runs: 5,336,234, 5,315,579 and
+/// 5,331,498 on the Mac, and 5,096,528 and 5,096,749 on a runner (probe.yml run 46341442240); Mac 3
+/// runs and runner run 46341442240 twice, 30 November, cache=unsafe on tmpfs where it exists.
+const NOCOPY_WAIT_63: u64 = 5_336_234;
 const WAIT_MARGIN: u64 = 1_000_000;
 /// The longest part of the copy in the data file service (a PWRITE_FROM of 64 KiB), in
 /// microseconds: about 31 ms on the Mac and on the GitHub runners (28 November), since littlefs
