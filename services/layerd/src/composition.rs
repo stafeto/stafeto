@@ -566,7 +566,11 @@ impl Composition {
             layers[count] = x;
             count += 1;
         }
-        let mut c = Composition { layers, count, ..*self };
+        let mut c = Composition {
+            layers,
+            count,
+            ..*self
+        };
         // The chain ids above the new layer, in the order of the lines (a parent is on an earlier
         // line).
         let mut changed = 1u128 << new.number;
@@ -1141,7 +1145,12 @@ mod tests {
         for n in 0..frozen {
             c = c.frozen(u64::from(n), Note::NONE).unwrap();
             let d = [n + 1; 32];
-            let below = c.layer(n).unwrap().parent.and_then(|p| c.layer(p)).and_then(|p| p.chain);
+            let below = c
+                .layer(n)
+                .unwrap()
+                .parent
+                .and_then(|p| c.layer(p))
+                .and_then(|p| p.chain);
             c = c
                 .sealed(n, d, crate::manifest::chain(below.as_ref(), &d), 10)
                 .unwrap();
@@ -1150,7 +1159,10 @@ mod tests {
     }
 
     fn states(c: &Composition) -> std::vec::Vec<(u8, State, Option<u8>)> {
-        c.layers().iter().map(|l| (l.number, l.state, l.parent)).collect()
+        c.layers()
+            .iter()
+            .map(|l| (l.number, l.state, l.parent))
+            .collect()
     }
 
     #[test]
@@ -1238,7 +1250,13 @@ mod tests {
         let r = c.removing(mask);
         assert_eq!(r.layer(2).unwrap().state, State::Removing);
         assert_eq!(r.held(), c.held());
-        assert_eq!(c.removal(2).unwrap(), r.removal(2).map_err(|_| ()).unwrap_or(0).max(c.removal(2).unwrap()));
+        assert_eq!(
+            c.removal(2).unwrap(),
+            r.removal(2)
+                .map_err(|_| ())
+                .unwrap_or(0)
+                .max(c.removal(2).unwrap())
+        );
         let d = r.without(3).without(2).without(1);
         assert_eq!(d.layers().len(), 2);
         assert_eq!(Composition::parse(&render(&d)), Ok(d));
@@ -1265,9 +1283,7 @@ mod tests {
         let mut e = stack(3).rolled_back(1, true, 0).unwrap();
         // Main: 00, 01; deferred: 02 (on 01), 03 (on 02, the old live layer).
         e = e.frozen(0, Note::NONE).unwrap();
-        e = e
-            .sealed(4, [9; 32], [9; 32], 1)
-            .unwrap();
+        e = e.sealed(4, [9; 32], [9; 32], 1).unwrap();
         // 04 frozen over 01, 02 deferred over 01: the range 00..01 has a deferred layer on 01.
         assert!(e.squash_range(0, 1).is_ok());
         assert_eq!(e.squash_range(0, 4), Err(SquashError::BadRange));
@@ -1301,7 +1317,10 @@ mod tests {
             ]
         );
         let new = end.layer(n).unwrap();
-        assert_eq!((new.parent, new.bytes, new.sealed, new.time), (Some(0), 77, true, 5));
+        assert_eq!(
+            (new.parent, new.bytes, new.sealed, new.time),
+            (Some(0), 77, true, 5)
+        );
         assert_eq!(end.layer(3).unwrap().parent, Some(n));
         let want = crate::manifest::chain(new.chain.as_ref(), &[4; 32]);
         assert_eq!(end.layer(3).unwrap().chain, Some(want));
@@ -1313,9 +1332,16 @@ mod tests {
         assert_eq!(Composition::parse(&render(&end)), Ok(end));
         // The range at the bottom has no parent.
         let mask0 = c.squash_range(0, 1).unwrap();
-        let end0 = c.squash_begun(1, 0).unwrap().squashed(mask0, root, 1).unwrap();
+        let end0 = c
+            .squash_begun(1, 0)
+            .unwrap()
+            .squashed(mask0, root, 1)
+            .unwrap();
         assert_eq!(end0.layers()[0].parent, None);
-        assert_eq!(end0.layers()[0].chain, Some(crate::manifest::chain(None, &root)));
+        assert_eq!(
+            end0.layers()[0].chain,
+            Some(crate::manifest::chain(None, &root))
+        );
         assert_eq!(Composition::parse(&render(&end0)), Ok(end0));
     }
 

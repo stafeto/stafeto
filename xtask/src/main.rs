@@ -94,6 +94,7 @@ mod jobs;
 mod kernel_size;
 mod keys;
 mod layer_client;
+mod layer_cut_ops;
 mod layer_names;
 mod layer_posix;
 mod layer_probe;
@@ -101,7 +102,6 @@ mod layer_reads;
 mod layer_restart;
 mod layer_seal;
 mod layer_steps;
-mod layer_cut_ops;
 mod layer_tamper;
 mod layer_time;
 mod linux_guest;
@@ -11681,7 +11681,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // ROLLBACK, REMOVE and SQUASH: three layers and a live one, a rollback and a rollback
         // forward, a removal and a squash, and a second boot; and each operation cut at the
         // points of its writes and of its moves, a boot pair for each.
-        job("layer-posix rollback", || layer_posix::rollback(&qemu::VIRT)),
+        job("layer-posix rollback", || {
+            layer_posix::rollback(&qemu::VIRT)
+        }),
         job("layer-posix rollback breaks", || {
             layer_posix::rollback_breaks(&qemu::VIRT)
         }),

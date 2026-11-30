@@ -1650,7 +1650,11 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
         },
         &disk,
     )?;
-    read_checks(&second.lines, &ROLLBACK_REREAD_CHECKS, PASSED_ROLLBACK_REREAD)?;
+    read_checks(
+        &second.lines,
+        &ROLLBACK_REREAD_CHECKS,
+        PASSED_ROLLBACK_REREAD,
+    )?;
     read_work_empty(&second.lines)?;
     // COMPOSITION on the disk: the two layers that stay, the new live layer, and no line of a layer
     // that goes; the layers that went have no directory, MANIFEST or INODES.
@@ -1670,7 +1674,8 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
         }
     }
     for gone in [
-        "removing", "deferred", "squash", "layer 02", "layer 03", "layer 05", "layer 06", "layer 07",
+        "removing", "deferred", "squash", "layer 02", "layer 03", "layer 05", "layer 06",
+        "layer 07",
     ] {
         if text.contains(gone) {
             return Err(format!(

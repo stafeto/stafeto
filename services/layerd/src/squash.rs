@@ -217,9 +217,9 @@ impl Marks {
         // Of equal keys the last one (the highest layer) stays.
         let mut kept = 0;
         for i in 0..entries.len() {
-            let same_next = entries.get(i + 1).is_some_and(|n| {
-                key(n) == key(&entries[i]) && n.opaque == entries[i].opaque
-            });
+            let same_next = entries
+                .get(i + 1)
+                .is_some_and(|n| key(n) == key(&entries[i]) && n.opaque == entries[i].opaque);
             if !same_next {
                 entries[kept] = entries[i];
                 kept += 1;
@@ -446,7 +446,9 @@ enum Phase {
 pub enum Progress {
     More,
     /// The list is whole in `work/qtmp`; the lines it holds.
-    Done { lines: u64 },
+    Done {
+        lines: u64,
+    },
 }
 
 pub struct Merge {
@@ -598,11 +600,7 @@ impl Merge {
                 Ok(Progress::More)
             }
             Phase::OpenList => {
-                self.list = Some(bulk.open(
-                    QTMP,
-                    d::WRITE | d::CREATE | d::TRUNCATE,
-                    0o600,
-                )?);
+                self.list = Some(bulk.open(QTMP, d::WRITE | d::CREATE | d::TRUNCATE, 0o600)?);
                 self.phase = Phase::Merging;
                 Ok(Progress::More)
             }
@@ -767,7 +765,10 @@ impl Merge {
                 if line.is_dir()
                     && let Some(f) = replacer
                     && f < w
-                    && !self.marks.highest(path, true).is_some_and(|k| k as usize > f)
+                    && !self
+                        .marks
+                        .highest(path, true)
+                        .is_some_and(|k| k as usize > f)
                 {
                     return Err(Status::Unknown(proto_layer::BAD_RANGE));
                 }
@@ -1401,8 +1402,10 @@ mod tests {
                         .map(|n| n.dir)
                 })
             };
-            let lower_mark = (0..l)
-                .any(|m| v.nodes.contains_key(format!("/.layers/{m:02}{path}/.wh.{name}").as_bytes()));
+            let lower_mark = (0..l).any(|m| {
+                v.nodes
+                    .contains_key(format!("/.layers/{m:02}{path}/.wh.{name}").as_bytes())
+            });
             match kind {
                 0 => {}
                 1 | 2 => {
@@ -1516,7 +1519,10 @@ mod tests {
         let mut seen = BTreeSet::new();
         for e in entries(&list) {
             assert!(seen.insert(e.1));
-            assert_eq!(v.nodes[&root(e.0, std::str::from_utf8(&e.2).unwrap())].ino, e.1);
+            assert_eq!(
+                v.nodes[&root(e.0, std::str::from_utf8(&e.2).unwrap())].ino,
+                e.1
+            );
         }
     }
 
@@ -1582,7 +1588,9 @@ mod tests {
         let mut job = Box::new(Merge::new());
         let list = merged(&mut job, &mut v, &[0, 1]);
         v.dir("/.layers/05", 0o755, 0);
-        moves(&mut v, 5, &list, None, |v| assert_eq!(view(v, &[0, 1, 5]), before));
+        moves(&mut v, 5, &list, None, |v| {
+            assert_eq!(view(v, &[0, 1, 5]), before)
+        });
         // The new layer alone is the same view.
         assert_eq!(view(&v, &[5]), before);
     }

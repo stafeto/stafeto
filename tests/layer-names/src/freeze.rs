@@ -239,7 +239,9 @@ pub fn squash(from: &[u8], to: &[u8]) -> i32 {
                 0
             }
             _ => {
-                say(format_args!("squash FAILED: the record is none or unsealed"));
+                say(format_args!(
+                    "squash FAILED: the record is none or unsealed"
+                ));
                 1
             }
         },

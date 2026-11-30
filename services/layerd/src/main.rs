@@ -1229,7 +1229,10 @@ impl Layerd {
     fn copies_ended(&mut self) {
         while let Some(ended) = worker::collect() {
             if ended.code != 0 {
-                rt::println!("layerd: the copy of a file up failed with the code {}", ended.code);
+                rt::println!(
+                    "layerd: the copy of a file up failed with the code {}",
+                    ended.code
+                );
             }
             if !self.core.copies.ended(ended) {
                 rt::println!("layerd: a copy that is not in work ended");
@@ -1284,7 +1287,11 @@ impl Layerd {
             self.hash_pump();
             return;
         }
-        if self.layer_op.as_ref().is_some_and(|o| o.phase == OpPhase::Commit) {
+        if self
+            .layer_op
+            .as_ref()
+            .is_some_and(|o| o.phase == OpPhase::Commit)
+        {
             self.layer_op_committed(&ended);
             return;
         }
@@ -1369,7 +1376,9 @@ impl Layerd {
     fn note_hold(&mut self) {
         let now = rt::time::now();
         let held = now.saturating_sub(self.commit_at);
-        let waited = worker::commit_taken().saturating_sub(self.commit_at).min(held);
+        let waited = worker::commit_taken()
+            .saturating_sub(self.commit_at)
+            .min(held);
         if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
             rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
         }
@@ -1698,9 +1707,9 @@ impl Layerd {
                 Event::Squashed(Err(code)) => {
                     rt::println!("layerd: the squash ended with the code {code}")
                 }
-                Event::RemoveFailed(n, code) => rt::println!(
-                    "layerd: the removal of layer {n:02} failed with the code {code}"
-                ),
+                Event::RemoveFailed(n, code) => {
+                    rt::println!("layerd: the removal of layer {n:02} failed with the code {code}")
+                }
             }
         }
         self.hash_tell();

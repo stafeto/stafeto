@@ -393,4 +393,3 @@ pub fn inline() {
     }
     core::mem::forget(moves);
 }
-

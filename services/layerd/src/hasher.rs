@@ -330,7 +330,6 @@ struct Running {
     order: JobOrder,
 }
 
-
 /// The raw handles the thread works with, set before it starts.
 static DONE: AtomicU64 = AtomicU64::new(0);
 static JOBS: AtomicU64 = AtomicU64::new(0);
@@ -372,8 +371,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
     )
     .map_err(|_| "the window did not map")?;
     let mut data = Data::new(start.data);
-    data.window(&memory)
-        .map_err(|_| "the window was refused")?;
+    data.window(&memory).map_err(|_| "the window was refused")?;
     let jobs = sys::channel_create(LEVEL).map_err(|_| "no channel for the thread")?;
     let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, LEVEL)
         .map_err(|_| "no kick for the thread")?;
@@ -688,4 +686,3 @@ pub fn inline_turn() -> bool {
     core::mem::forget(moves);
     running.is_some() || waiting_job().is_some()
 }
-

@@ -152,7 +152,10 @@ fn read_write_takes_a_path_out_of_the_table_and_the_table_fills_again() {
     let f = rig.open(ROOT, b"/l/01/f", p::READ, 0).unwrap();
     let erofs = Err(p::code(p::READ_ONLY));
     // Forgetting a path that is not there is no error, and a POSIX session cannot send it.
-    assert_eq!(call_path(&mut rig, ROOT, p::Method::ReadWrite, b"/l/01"), Ok(()));
+    assert_eq!(
+        call_path(&mut rig, ROOT, p::Method::ReadWrite, b"/l/01"),
+        Ok(())
+    );
     assert_eq!(
         call_path(&mut rig, OWNER, p::Method::ReadWrite, b"/l/01"),
         Err(p::code(p::PERMISSION))

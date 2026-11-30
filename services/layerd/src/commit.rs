@@ -482,7 +482,13 @@ mod tests {
     fn go(v: &mut FakeVolume, c: Composition, kind: Kind) -> Ended {
         let mut lower = FakeLower::new();
         let mut bulk = FakeBulk::new(v, &mut lower);
-        run(&mut bulk, &Order { composition: c, kind })
+        run(
+            &mut bulk,
+            &Order {
+                composition: c,
+                kind,
+            },
+        )
     }
 
     fn drop_layer(v: &mut FakeVolume, n: u8) {
@@ -504,11 +510,7 @@ mod tests {
             if c.held() >= 8 {
                 let oldest = c.layers()[0].number;
                 // Rolled back over the oldest and removed with the ones that stand on it.
-                let back = go(
-                    &mut v,
-                    c,
-                    Kind::Rollback { target: oldest },
-                );
+                let back = go(&mut v, c, Kind::Rollback { target: oldest });
                 assert!(back.committed, "rollback {i}: {}", back.code);
                 c = back.composition;
                 let first_deferred = c

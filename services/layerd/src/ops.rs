@@ -10,11 +10,11 @@
 //! hasher (`remove`), and a second write drops each line.
 
 use crate::commit::{Ended, Kind as Write};
+use crate::composition::{Removal, SquashError, State as LayerState};
 use crate::hashing::{JobOrder, JobResult};
+use crate::names::{Core, FREEZE_LOCK, State};
 use crate::squash::{Mover, Special, move_step, special};
 use crate::turns::Kind as JobKind;
-use crate::composition::{Removal, SquashError, State as LayerState};
-use crate::names::{Core, FREEZE_LOCK, State};
 use crate::volume::{Lower, Volume};
 use proto_layer as l;
 
@@ -46,7 +46,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             || self.hash.check.is_some()
             || self.hash.jobs.holds_kind(crate::turns::Kind::Check)
             || self.composition.squash_target().is_some()
-            || self.composition.layers().iter().any(|x| x.state == LayerState::Removing)
+            || self
+                .composition
+                .layers()
+                .iter()
+                .any(|x| x.state == LayerState::Removing)
         {
             return Err(l::BUSY);
         }
@@ -369,7 +373,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         self.squash.phase_seen = 1;
         let Some(h) = self.squash.handle else {
-            return match self.volume.open(&crate::squash::q_path(n), proto_data::READ, 0) {
+            return match self
+                .volume
+                .open(&crate::squash::q_path(n), proto_data::READ, 0)
+            {
                 Ok(h) => {
                     self.squash.handle = Some(h);
                     SquashStep::More
@@ -415,13 +422,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Ok(Some((e, used))) => {
                 self.squash.phase_seen = 5;
                 // The line is copied out of the piece so that the calls may borrow the core.
-                let (layer, ino, uid, gid, mode) = (
-                    e.layer,
-                    e.ino,
-                    e.line.uid,
-                    e.line.gid,
-                    e.line.mode,
-                );
+                let (layer, ino, uid, gid, mode) =
+                    (e.layer, e.ino, e.line.uid, e.line.gid, e.line.mode);
                 let mut path = [0u8; 512];
                 let len = e.line.path.len();
                 path[..len].copy_from_slice(e.line.path);

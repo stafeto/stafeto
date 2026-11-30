@@ -35,8 +35,8 @@
 //! both.
 
 use crate::change::{
-    F, INO_BLOCK, INO_LOW, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed, reserved,
-    split,
+    F, INO_BLOCK, INO_LOW, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed,
+    reserved, split,
 };
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;

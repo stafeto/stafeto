@@ -600,7 +600,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 order[n] = l.number;
                 n += 1;
                 for t in self.composition.layers() {
-                    if t.state == LayerState::Squash && t.parent == Some(l.number) && n < MAX_LINES {
+                    if t.state == LayerState::Squash && t.parent == Some(l.number) && n < MAX_LINES
+                    {
                         order[n] = t.number;
                         n += 1;
                     }

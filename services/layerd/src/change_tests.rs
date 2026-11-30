@@ -1343,7 +1343,8 @@ fn by_steps(
             crate::changejob::ChangeStep::Done(r) => {
                 while core.reap_step() {}
                 // A change that asked for a block of numbers is asked again once it is written.
-                if matches!(r, Err(Status::Unknown(crate::starting::STARTING_CODE))) && ino_settle(core)
+                if matches!(r, Err(Status::Unknown(crate::starting::STARTING_CODE)))
+                    && ino_settle(core)
                 {
                     job = J::new();
                     job.start(0, op, a, 0, first.as_bytes(), second.as_bytes())
@@ -5421,9 +5422,9 @@ fn lchown_of_a_link_of_a_frozen_layer_copies_it_and_the_request_again_changes_th
 mod ops_tests {
     use super::hashing_tests::{events, settle_hash, settle_until};
     use super::*;
-    use crate::hashing::Event;
     use crate::commit;
     use crate::composition::State as LayerState;
+    use crate::hashing::Event;
     use crate::testkit::FakeBulk;
     use proto_layer as l;
 
@@ -5470,7 +5471,13 @@ mod ops_tests {
     /// /etc/d; all sealed.
     fn three(core: &mut C<'_>) {
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
-            open(core, 0, creating(f::READ_WRITE, 0o644), &format!("/etc/{name}")).unwrap();
+            open(
+                core,
+                0,
+                creating(f::READ_WRITE, 0o644),
+                &format!("/etc/{name}"),
+            )
+            .unwrap();
             assert_eq!(freeze_with(core, b""), Ok((i as u8, i as u8 + 1)));
         }
         open(core, 0, creating(f::READ_WRITE, 0o644), "/etc/d").unwrap();
@@ -5516,7 +5523,10 @@ mod ops_tests {
             );
         }
         assert!(at(&mut core, "e").is_none());
-        assert_eq!(core.composition.layer(4).unwrap().state, LayerState::Deferred);
+        assert_eq!(
+            core.composition.layer(4).unwrap().state,
+            LayerState::Deferred
+        );
         // The composition on the volume is the one in memory.
         let text = node(&core, "/.layers/COMPOSITION").unwrap().data.clone();
         assert_eq!(Composition::parse(&text), Ok(core.composition));
@@ -5587,7 +5597,10 @@ mod ops_tests {
             commit::run(&mut bulk, &order)
         };
         core.remove_done(&ended).unwrap();
-        assert_eq!(core.composition.layer(2).unwrap().state, LayerState::Removing);
+        assert_eq!(
+            core.composition.layer(2).unwrap().state,
+            LayerState::Removing
+        );
         // Until the jobs end the layers count against 16.
         assert_eq!(core.composition.held(), 5);
         assert!(node(&core, "/.layers/02/etc/c").is_some());
@@ -5607,9 +5620,17 @@ mod ops_tests {
         assert!(node(&core, "/.layers/01/etc/b").is_some());
         assert!(node(&core, "/.layers/work").is_some());
         let seen = events(&mut core);
-        assert!(seen.ends_with(&[Event::Removed(2), Event::Removed(3)]), "{seen:?}");
+        assert!(
+            seen.ends_with(&[Event::Removed(2), Event::Removed(3)]),
+            "{seen:?}"
+        );
         // The data file service was told READ_WRITE for them (the fake table forgot the paths).
-        assert!(core.volume.read_only.iter().all(|p| p != b"/.layers/02" && p != b"/.layers/03"));
+        assert!(
+            core.volume
+                .read_only
+                .iter()
+                .all(|p| p != b"/.layers/02" && p != b"/.layers/03")
+        );
         // A BUSY seal: a layer whose seal runs is not taken.
         let c = core.composition;
         assert_eq!(c.layers().len(), 3);
@@ -5627,22 +5648,26 @@ mod ops_tests {
         // The layer 01 changes a file of 00 (the copy up) and deletes another.
         let chain_before = core.composition.layer(2).unwrap().chain;
         assert!(chain_before.is_some());
-        assert_eq!(
-            core.squash_start(&number(0), &number(1), Some(7)),
-            Ok(())
-        );
+        assert_eq!(core.squash_start(&number(0), &number(1), Some(7)), Ok(()));
         settle_hash(&mut core);
         assert_eq!(core.squash.result, Some(Ok(())));
         let c = core.composition;
         // 00 and 01 are gone, the new layer is in their place with their names, and the layer above
         // it has a new chain id over the new layer.
         assert!(c.layer(0).is_none() && c.layer(1).is_none());
-        let n = c.layers().iter().find(|x| x.sealed && x.parent.is_none()).unwrap();
+        let n = c
+            .layers()
+            .iter()
+            .find(|x| x.sealed && x.parent.is_none())
+            .unwrap();
         assert_eq!(c.layer(2).unwrap().parent, Some(n.number));
         assert_ne!(c.layer(2).unwrap().chain, chain_before);
         assert_eq!(
             c.layer(2).unwrap().chain,
-            Some(crate::manifest::chain(n.chain.as_ref(), &c.layer(2).unwrap().root.unwrap()))
+            Some(crate::manifest::chain(
+                n.chain.as_ref(),
+                &c.layer(2).unwrap().root.unwrap()
+            ))
         );
         let at = |c: &mut C<'_>, name: &str| layer_of(c, &format!("/etc/{name}"));
         let nn = format!("{:02}", n.number);
@@ -5689,7 +5714,9 @@ mod ops_tests {
         frozen_copy(&mut core, 0, f::READ_WRITE, "/rbx/g");
         assert!(node(&core, &format!("/.layers/{live:02}/rbx/g")).is_some());
         assert_eq!(
-            node(&core, &format!("/.layers/{live:02}/rbx/g")).unwrap().data,
+            node(&core, &format!("/.layers/{live:02}/rbx/g"))
+                .unwrap()
+                .data,
             Vec::<u8>::new()
         );
     }
@@ -5747,7 +5774,12 @@ mod ops_tests {
         assert_eq!(names.len(), 1024);
         // The moves went on during the listing and end with the same names.
         settle_hash(&mut core);
-        assert_eq!(core.squash.result, Some(Ok(())), "{:?}", core.squash.failure);
+        assert_eq!(
+            core.squash.result,
+            Some(Ok(())),
+            "{:?}",
+            core.squash.failure
+        );
         core.close(40, h).unwrap();
         assert_eq!(listing(&mut core, "/lst").len(), 1024);
     }
@@ -5762,8 +5794,20 @@ mod ops_tests {
             three(&mut core);
             core.squash_start(&number(0), &number(2), None).unwrap();
             settle_hash(&mut core);
-            let n = core.composition.layers().iter().find(|x| x.parent.is_none()).unwrap().number;
-            (n, node(&core, &format!("/.layers/{n:02}.MANIFEST")).unwrap().data.clone())
+            let n = core
+                .composition
+                .layers()
+                .iter()
+                .find(|x| x.parent.is_none())
+                .unwrap()
+                .number;
+            (
+                n,
+                node(&core, &format!("/.layers/{n:02}.MANIFEST"))
+                    .unwrap()
+                    .data
+                    .clone(),
+            )
         };
         for cut_after in [0u64, 1, 3, 6, 10] {
             let mut world = World::new();
@@ -5775,25 +5819,37 @@ mod ops_tests {
             settle_until(&mut core, |c| {
                 c.squash.phase == crate::ops::SqPhase::Moving && c.squash.moved_lines() >= cut_after
             });
-            assert_eq!(core.composition.squash_target().map(|t| t.number), Some(whole.0));
+            assert_eq!(
+                core.composition.squash_target().map(|t| t.number),
+                Some(whole.0)
+            );
             // The machine stops; a new instance starts on the same volume.
             let v = core.volume;
             let mut again = World::new();
             let mut core = again.core(v);
             ready(&mut core);
-            assert_eq!(core.squash.phase, crate::ops::SqPhase::Moving, "after {cut_after}");
+            assert_eq!(
+                core.squash.phase,
+                crate::ops::SqPhase::Moving,
+                "after {cut_after}"
+            );
             assert!(core.squash_active());
             settle_hash(&mut core);
             assert_eq!(core.squash.phase, crate::ops::SqPhase::Idle);
             assert_eq!(core.squash.result, Some(Ok(())), "after {cut_after}");
             assert_eq!(
-                node(&core, &format!("/.layers/{:02}.MANIFEST", whole.0)).unwrap().data,
+                node(&core, &format!("/.layers/{:02}.MANIFEST", whole.0))
+                    .unwrap()
+                    .data,
                 whole.1,
                 "after {cut_after}"
             );
             // The names read from the new layer.
             let name = layer_of(&mut core, "/etc/a").unwrap();
-            assert!(name.starts_with(&format!("/.layers/{:02}/", whole.0)), "{name}");
+            assert!(
+                name.starts_with(&format!("/.layers/{:02}/", whole.0)),
+                "{name}"
+            );
             assert!(node(&core, "/.layers/00").is_none() && node(&core, "/.layers/02").is_none());
         }
     }
@@ -5804,19 +5860,37 @@ mod ops_tests {
         let mut core = world.core(volume());
         ready(&mut core);
         three(&mut core);
-        assert_eq!(core.squash_start(&number(1), &number(1), None), Err(l::BAD_RANGE));
-        assert_eq!(core.squash_start(&number(2), &number(1), None), Err(l::BAD_RANGE));
-        assert_eq!(core.squash_start(&number(0), &number(3), None), Err(l::NOT_FROZEN));
-        assert_eq!(core.squash_start(&number(0), &number(9), None), Err(l::NOT_FOUND));
+        assert_eq!(
+            core.squash_start(&number(1), &number(1), None),
+            Err(l::BAD_RANGE)
+        );
+        assert_eq!(
+            core.squash_start(&number(2), &number(1), None),
+            Err(l::BAD_RANGE)
+        );
+        assert_eq!(
+            core.squash_start(&number(0), &number(3), None),
+            Err(l::NOT_FROZEN)
+        );
+        assert_eq!(
+            core.squash_start(&number(0), &number(9), None),
+            Err(l::NOT_FOUND)
+        );
         // A layer that is unsealed.
         open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/z").unwrap();
         assert!(core.freeze_begin(b"").is_ok());
         core.freeze_abort();
         // A rollback makes a deferred layer: a range over it is no range of the main stack.
         assert_eq!(rollback(&mut core, number(0)), Ok(4));
-        assert_eq!(core.squash_start(&number(0), &number(2), None), Err(l::BAD_RANGE));
+        assert_eq!(
+            core.squash_start(&number(0), &number(2), None),
+            Err(l::BAD_RANGE)
+        );
         // And nothing else may change while one runs.
-        assert_eq!(core.squash_start(&number(0), &number(0), None), Err(l::BAD_RANGE));
+        assert_eq!(
+            core.squash_start(&number(0), &number(0), None),
+            Err(l::BAD_RANGE)
+        );
     }
 
     #[test]

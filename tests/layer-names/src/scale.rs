@@ -466,7 +466,9 @@ fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
             } else {
                 t.fail(
                     name,
-                    format_args!("status {waited}, the names {before:?} before and {after:?} after"),
+                    format_args!(
+                        "status {waited}, the names {before:?} before and {after:?} after"
+                    ),
                 );
             }
         }

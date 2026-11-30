@@ -28,31 +28,58 @@ pub const POINTS: [(&str, &[(u8, &str)]); 4] = [
     (
         "freeze",
         &[
-            (9, "COMPOSITION is written and synced, the rename is not made"),
-            (10, "the rename of COMPOSITION is made, the loop does not know"),
+            (
+                9,
+                "COMPOSITION is written and synced, the rename is not made",
+            ),
+            (
+                10,
+                "the rename of COMPOSITION is made, the loop does not know",
+            ),
         ],
     ),
     (
         "rollback",
         &[
-            (9, "COMPOSITION is written and synced, the rename is not made"),
-            (10, "the rename of COMPOSITION is made, the loop does not know"),
+            (
+                9,
+                "COMPOSITION is written and synced, the rename is not made",
+            ),
+            (
+                10,
+                "the rename of COMPOSITION is made, the loop does not know",
+            ),
         ],
     ),
     (
         "squash",
         &[
-            (11, "the list of the moves is whole and no commit names the new layer"),
-            (9, "the first COMPOSITION is written and synced, the rename is not made"),
-            (10, "the rename of the first COMPOSITION is made, no name has moved"),
+            (
+                11,
+                "the list of the moves is whole and no commit names the new layer",
+            ),
+            (
+                9,
+                "the first COMPOSITION is written and synced, the rename is not made",
+            ),
+            (
+                10,
+                "the rename of the first COMPOSITION is made, no name has moved",
+            ),
             (12, "half the names have moved"),
-            (13, "the files of the new layer are in place and COMPOSITION says squash"),
+            (
+                13,
+                "the files of the new layer are in place and COMPOSITION says squash",
+            ),
         ],
     ),
     (
         "remove",
         &[
-            (9, "COMPOSITION is written and synced, the rename is not made"),
+            (
+                9,
+                "COMPOSITION is written and synced, the rename is not made",
+            ),
             (10, "the rename of COMPOSITION is made, no file is removed"),
             (14, "half the files of a layer are removed"),
         ],
