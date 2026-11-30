@@ -158,6 +158,12 @@ pub const BREAKS: [(&str, bool); 6] = [
     ("break-layerd-hash-in-loop", true),
 ];
 
+/// The line of the check that ends the copy: the waits of the loop before it are the window the
+/// copy gate judges.
+const COPY_END: &str = "layer-names: a lower file of 64 MiB is copied up while the checks run ok";
+/// The line of the check before the copy check: the end of the window of a run without the copy.
+const NOCOPY_END: &str = "layer-names: a merged listing of 1,024 names of the layer ok";
+
 /// The check that makes the copy.
 const COPY_CHECK: &str = "a lower file of 64 MiB is copied up while the checks run";
 
@@ -380,6 +386,14 @@ pub fn ram_gate(lines: &[String]) -> Result<u64, String> {
 
 /// The longest wait of the loop in a call of another service, by kind of step: the lines
 /// `service wait: 18 kind K W ticks of A`, W the wait, in ticks.
+pub fn waits_until(lines: &[String], end: &str) -> Vec<(usize, u64)> {
+    let at = lines
+        .iter()
+        .position(|l| l.contains(end))
+        .unwrap_or(lines.len());
+    waits(&lines[..at])
+}
+
 pub fn waits(lines: &[String]) -> Vec<(usize, u64)> {
     let key = format!("service wait: {STEP_TAG} kind ");
     let mut out: Vec<(usize, u64)> = Vec::new();
@@ -424,6 +438,11 @@ pub fn ram_row(lines: &[String], kind: usize) -> u64 {
         .map_or(0, |r| r.1)
 }
 
+/// Waits after the copy are not gated: under `-icount` with `sleep=on` the idle time of the guest
+/// follows the host's I/O and load, so a long call of the loop to the data file service late in the
+/// run, such as the removal of a directory of 2,000 marks (#646, #663), is reported only. The wait
+/// of the window (the lines before the check that ends the copy) is the one judged.
+///
 /// The gate of the copy: the longest part of the data file service at most `COPY_PART_MAX_US`,
 /// and the longest wait of the loop in a call of kind 63 at most the wait without the copy and one
 /// part more (`WAIT_MARGIN` besides). The part and the wait, in ticks.
@@ -437,7 +456,13 @@ pub fn copy_gate(lines: &[String]) -> Result<(u64, u64), String> {
             "layer-steps: the longest part of the copy took {part} us, over {COPY_PART_MAX_US}"
         ));
     }
-    let wait = waits(lines).iter().find(|w| w.0 == 63).map_or(0, |w| w.1);
+    if !lines.iter().any(|l| l.contains(COPY_END)) {
+        return Err("layer-steps: the copy did not end during the checks".into());
+    }
+    let wait = waits_until(lines, COPY_END)
+        .iter()
+        .find(|w| w.0 == 63)
+        .map_or(0, |w| w.1);
     let bound = NOCOPY_WAIT_63 + ticks_of(part) + WAIT_MARGIN;
     if wait > bound {
         return Err(format!(
@@ -518,8 +543,9 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "layer-steps: the arena of names was compacted: {dead} dead bytes in {compact_steps} steps"
     );
     println!(
-        "layer-steps: longest wait of the loop in a call (kind, ticks) {:?} (kind 63 {wait63}, one part {part_ticks} ticks); longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks",
+        "layer-steps: longest wait of the loop in a call (kind, ticks) {:?} (not gated: host I/O and load) and in the window of the copy {:?} (kind 63 {wait63}, one part {part_ticks} ticks); longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks",
         waits(&output.lines),
+        waits_until(&output.lines, COPY_END),
         longest_job_us(&output.lines, "PwriteFrom"),
         longest_job_us(&output.lines, "Fsync"),
         longest_job_us(&output.lines, "Chown"),
@@ -589,9 +615,10 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     let rows = gate(&output.lines)?;
     println!(
-        "layer-steps nocopy on {}: steps of the layer service {rows:?}; longest wait of the loop in a call (kind, ticks) {:?}; longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks, in {seconds} s",
+        "layer-steps nocopy on {}: steps of the layer service {rows:?}; longest wait of the loop in a call (kind, ticks) {:?} (not gated: host I/O and load), in the window before the copy check {:?}; longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks, in {seconds} s",
         machine.name,
         waits(&output.lines),
+        waits_until(&output.lines, NOCOPY_END),
         longest_job_us(&output.lines, "PwriteFrom"),
         longest_job_us(&output.lines, "Fsync"),
         longest_job_us(&output.lines, "Chown"),
@@ -661,6 +688,12 @@ mod tests {
                 format!("datafs: job PwriteFrom longest {part} us"),
                 format!("datafs: job Fsync longest {fsync} us"),
                 format!("service wait: {STEP_TAG} kind 63 {wait} ticks of {wait}"),
+                COPY_END.to_owned(),
+                // After the copy: reported, not gated.
+                format!(
+                    "service wait: {STEP_TAG} kind 63 {} ticks of 1",
+                    wait + 50_000_000
+                ),
             ]
         };
         // One part (32 ms) over the wait without the copy, inside the margin.
@@ -680,6 +713,35 @@ mod tests {
         let over = lines(32_000, 14_000, NOCOPY_WAIT_63 + 6_000_000);
         assert!(copy_gate(&over).unwrap_err().contains("kind 63"));
         assert!(copy_gate(&[]).is_err());
+        // A run that never printed the end of the copy fails for it.
+        let mut cut = lines(32_000, 14_000, 1);
+        cut.retain(|l| l != COPY_END);
+        assert!(copy_gate(&cut).unwrap_err().contains("did not end"));
+    }
+
+    #[test]
+    fn the_ends_of_the_windows_are_the_ok_lines_of_the_checks() {
+        let at = CHECKS.iter().position(|c| *c == COPY_CHECK).unwrap();
+        assert_eq!(COPY_END, format!("layer-names: {COPY_CHECK} ok"));
+        assert_eq!(NOCOPY_END, format!("layer-names: {} ok", CHECKS[at - 1]));
+    }
+
+    #[test]
+    fn the_waits_of_the_window_are_those_before_its_end_line() {
+        let lines: Vec<String> = [
+            "service wait: 18 kind 63 10 ticks of 10",
+            "service wait: 18 kind 64 500 ticks of 500",
+            "service wait: 18 kind 63 40 ticks of 40",
+            "layer-names: a lower file of 64 MiB is copied up while the checks run ok",
+            "service wait: 18 kind 63 9000 ticks of 9000",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(waits_until(&lines, COPY_END), [(63, 40), (64, 500)]);
+        assert_eq!(waits(&lines), [(63, 9000), (64, 500)]);
+        // No end line: the whole run.
+        assert_eq!(waits_until(&lines, "no such line"), waits(&lines));
     }
 
     #[test]
