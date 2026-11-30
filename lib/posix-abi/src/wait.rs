@@ -370,10 +370,8 @@ impl Drop for Subscription {
         // leaks until this process exits (its session closes and the service drops the
         // registration); `probe_watch_leaks` counts these. That of a dead service is
         // already gone.
-        if self.key != 0 {
-            if self.cancel(&mut [0; LIMIT]).is_err() {
-                LEAKS.fetch_add(1, Ordering::Relaxed);
-            }
+        if self.key != 0 && self.cancel(&mut [0; LIMIT]).is_err() {
+            LEAKS.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
