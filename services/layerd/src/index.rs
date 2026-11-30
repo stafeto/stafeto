@@ -428,11 +428,13 @@ impl Index {
             self.dslot[from..to].fill(0);
             self.prev[from..to].fill(0);
             self.next[from..to].fill(0);
+            self.head[from..to].fill(0);
+            self.walkers[from..to].fill(0);
             return Some(to);
         }
+        // The tables of the places are cleared with the places (a step of the whole of them is
+        // over the bound of a step).
         self.loads.fill(0);
-        self.head.fill(0);
-        self.walkers.fill(0);
         self.prune_len = 0;
         self.pending = 0;
         self.sweep_at = None;
