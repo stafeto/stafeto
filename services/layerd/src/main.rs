@@ -1025,7 +1025,10 @@ impl Layerd {
                 }
                 layerd::ops::SquashStep::Moved => self.hash_pump(),
                 layerd::ops::SquashStep::Failed(code) => {
-                    rt::println!("layerd: the moves of the squash failed with the code {code}");
+                    rt::println!(
+                        "layerd: the moves of the squash failed with the code {code}: {:?}",
+                        self.core.squash.failure
+                    );
                     self.squash_tell();
                 }
                 layerd::ops::SquashStep::Idle => {}
@@ -1590,6 +1593,8 @@ impl Layerd {
         while let Some(e) = hasher::collect_job() {
             self.core.job_ended(&e);
         }
+        // The block of file numbers is asked for before a change needs it.
+        self.core.ino_prefetch();
         let mut kicked = false;
         let mut commit = false;
         while let Some(order) = self.core.seal_wanted() {

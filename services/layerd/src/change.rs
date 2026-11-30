@@ -52,6 +52,8 @@ use proto_wire::{Status, Writer};
 
 /// The numbers the counter of COMPOSITION reserves in one write.
 pub(crate) const INO_BLOCK: u64 = 256;
+/// The block of numbers is asked for again when this many are left.
+pub(crate) const INO_LOW: u64 = 32;
 /// The mode of a symbolic link, as on Linux.
 pub(crate) const LINK_MODE: u32 = 0o777;
 

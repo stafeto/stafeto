@@ -1264,7 +1264,6 @@ impl Default for Join {
 mod tests {
     use super::*;
     use crate::testkit::{FakeBulk, FakeLower, FakeVolume};
-    use crate::volume::Volume;
     use std::boxed::Box;
     use std::collections::{BTreeMap, BTreeSet};
     use std::string::String;

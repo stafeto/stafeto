@@ -35,7 +35,7 @@
 //! both.
 
 use crate::change::{
-    F, INO_BLOCK, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed, reserved,
+    F, INO_BLOCK, INO_LOW, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed, reserved,
     split,
 };
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
@@ -3272,11 +3272,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// writes COMPOSITION at the worker, `commit::Kind::Ino`) and answers STARTING: the client asks
     /// again once the write is done.
     fn next_number(&mut self, _job: &mut ChangeJob<V, L>) -> F<Option<u64>> {
-        if !self.writes.started {
-            self.writes.ino_next = self.composition.ino;
-            self.writes.ino_limit = self.composition.ino;
-            self.writes.started = true;
-        }
+        self.ino_prefetch();
         if self.writes.ino_next < self.writes.ino_limit {
             let ino = UPPER_INO_TAG | self.writes.ino_next;
             self.writes.ino_next += 1;
@@ -3290,14 +3286,28 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 proto_layer::IO
             });
         }
-        if self.hash.ino_wanted.is_none() {
-            let limit = self.writes.ino_next + INO_BLOCK;
-            if limit >= UPPER_INO_TAG {
-                return fail(proto_fs::NO_SPACE);
-            }
-            self.hash.ino_wanted = Some(limit);
+        if self.hash.ino_wanted.is_none() && self.writes.ino_limit + INO_BLOCK >= UPPER_INO_TAG {
+            return fail(proto_fs::NO_SPACE);
         }
         fail(crate::starting::code(crate::starting::Cause::Lock))
+    }
+
+    /// Asks for the next block of numbers while the present one has `INO_LOW` left or fewer (the
+    /// first one, at the start, when none is held): the write of COMPOSITION is made at the copy
+    /// thread before the change that would have waited for it asks.
+    pub fn ino_prefetch(&mut self) {
+        if !self.writes.started {
+            self.writes.ino_next = self.composition.ino;
+            self.writes.ino_limit = self.composition.ino;
+            self.writes.started = true;
+        }
+        if self.hash.ino_wanted.is_none()
+            && self.hash.ino_error.is_none()
+            && self.writes.ino_limit - self.writes.ino_next <= INO_LOW
+            && self.writes.ino_limit + INO_BLOCK < UPPER_INO_TAG
+        {
+            self.hash.ino_wanted = Some(self.writes.ino_limit + INO_BLOCK);
+        }
     }
 
     /// A file or a link at the leaf of the first leg, with the text of a link for its bytes,

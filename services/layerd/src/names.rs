@@ -465,6 +465,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if self.composition.held() >= crate::composition::MAX_LAYERS {
             return Err(l::TOO_MANY);
         }
+        // A SQUASH moves names between the layers: no layer is frozen over it.
+        if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
+        }
         if self.copies.in_work() > 0 {
             return Err(l::BUSY);
         }

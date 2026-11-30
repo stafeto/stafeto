@@ -2742,6 +2742,7 @@ commands:
   layer-steps run the steps of the layer service at the scale of its limits under -icount on one CPU (a volume of 8,192 names in the live layer: a chain of 246 directories with a file at its end, a path of 253 components, a merged listing of 1,024 names): the probe passes and no step of the service is over 0.9 B, while a lower file of 64 MiB is copied up meanwhile (the reads of the copy in the RAM file service are under the gate too); with the argument breaks [FEATURE]: the service that walks the whole layer in one step, the one that copies in its own step and the one that hashes the seal of a layer in its own step (or the one named), which the gate must fail
   layer-cut copy [N] the power cut during a copy up and between the steps of the rename of a lower file: the layer service built with the feature probe-cut stops at each of six points (the file in work/ made, its first cell written, the file whole and closed, the copy renamed into the layer, the old name of the rename marked, the volume with the new name) and the machine is killed on the line; the same disk is started again and a probe must find the copied file whole with the lower attributes, the renamed file under the old name or the new and never both and never torn, the cut rename done again, and work/ cleared at the start (held where the cut left a file in it); with the argument breaks: the layer service that makes the copy at its final name, which the probe after a cut in the middle of the copy must catch
   layer-cut seal [N] the power cut during the seal of a frozen layer: the layer service built with the feature probe-cut stops in the middle of the seal (point 7: the second file of the layer is hashed) and between the renames of the MANIFEST and INODES and the COMPOSITION that says the layer is sealed (point 8) and the machine is killed on the line; the same disk is started again and the layer must end sealed with the root the host computed with code of its own for the same files, and work/ must be empty
+  layer-cut freeze|rollback|squash|remove [N] the power cut during an operation on the layers: the layer service built with the feature probe-cut stops at a point of the write of COMPOSITION (written and synced, renamed), of the list of a squash, of its moves or of the removal of the files of a layer, and the machine is killed on the line; the same disk is started again and the names must be one of the two views whole (before the operation or after it), the operation must end by itself, and no line of COMPOSITION may say squash or removing and work/ must be empty
   layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
   layer-names-probe run the probe of the names of the layered root (a POSIX program of the root that speaks to the layer service directly: TakeRoot, SESSION, redirects of lower names, the pass of a file of the layer and its bytes, merged listings, marks of deletion, an opaque directory, the numbers of stat, EACCES for another user and EROFS) over a volume made offline, in QEMU; with the argument breaks: the same against the layer service built with each deliberate break, which it must catch; with the argument steps: under -icount on one CPU with the steps of the service told
@@ -11677,6 +11678,25 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-tamper", || layer_tamper::tamper(&qemu::VIRT)),
         job("layer-tamper breaks", || layer_tamper::breaks(&qemu::VIRT)),
         job("layer-cut seal", || layer_tamper::cut(&[], &qemu::VIRT)),
+        // ROLLBACK, REMOVE and SQUASH: three layers and a live one, a rollback and a rollback
+        // forward, a removal and a squash, and a second boot; and each operation cut at the
+        // points of its writes and of its moves, a boot pair for each.
+        job("layer-posix rollback", || layer_posix::rollback(&qemu::VIRT)),
+        job("layer-posix rollback breaks", || {
+            layer_posix::rollback_breaks(&qemu::VIRT)
+        }),
+        job("layer-cut freeze", || {
+            layer_cut_ops::cut("freeze", &[], &qemu::VIRT)
+        }),
+        job("layer-cut rollback", || {
+            layer_cut_ops::cut("rollback", &[], &qemu::VIRT)
+        }),
+        job("layer-cut squash", || {
+            layer_cut_ops::cut("squash", &[], &qemu::VIRT)
+        }),
+        job("layer-cut remove", || {
+            layer_cut_ops::cut("remove", &[], &qemu::VIRT)
+        }),
         job("layer-cut copy", || {
             layer_posix::cut(&["copy".to_owned()], &qemu::VIRT)
         }),

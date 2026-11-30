@@ -395,19 +395,69 @@ fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
         status => t.fail(name, format_args!("the rename was answered {status}")),
     }
     if SEAL {
-        stack_operations(t);
+        stack_operations(t, names);
     }
+}
+
+/// A file made empty, asked again while the service answers STARTING (a change that waits for a
+/// write of COMPOSITION, or the table of jobs).
+fn make_empty(names: &Handle<Channel>, path: &str) -> bool {
+    let flags = n::with_permissions(
+        proto_fs::WRITE_ONLY | proto_fs::CREATE | proto_fs::EXCLUSIVE,
+        0o644,
+    );
+    for _ in 0..3000 {
+        match open(names, flags, path) {
+            Opened::Pass(_) => return true,
+            Opened::Status(l::STARTING) => {
+                // SAFETY: a plain call of relibc.
+                unsafe { usleep(10_000) };
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A directory of `count` empty files in the live layer.
+fn make_layer_of(names: &Handle<Channel>, dir: &str, count: u32) -> bool {
+    if change(names, n::ChangeOp::Mkdir, 0o755, dir, "") != 0 {
+        return false;
+    }
+    for i in 0..count {
+        let mut path = Text::new();
+        {
+            use core::fmt::Write as _;
+            let _ = write!(path, "{dir}/f{i:03}");
+        }
+        if !make_empty(names, path.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The operations on the stack of layers (C5 part C), while the steps of the loop are measured: the
 /// layers 00 and 01 (sealed by the host, thousands of names each) and 02 (frozen above, sealed by the
-/// freeze) are on the stack, and the live layer is 03. A SQUASH of 00 and 01 makes the layer 04 and
-/// the loop moves their names into it, a step each; a ROLLBACK to the layer 04 closes the layer 02
-/// away (the index is built again in place), and the REMOVE of 02 takes its files in the background.
-fn stack_operations(t: &mut Checks) {
+/// freeze) are on the stack, and the live layer is 03. The probe makes two small layers of its own
+/// (03 and 04, 60 names each), a SQUASH of them makes the layer 06, a ROLLBACK to the layer 02
+/// puts the layer 06 away and the index of 8,000 names is built again in place (the figure of
+/// stafeto#675), and the REMOVE of the layer 06 takes its files in the background. A SQUASH of
+/// layers of thousands of directories needs room for those directories on the volume (it holds
+/// 1,024 directories, and the scale volume is near the limit with the three layers it has).
+fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
     let before = super::freeze::names_count();
     let name = "a squash of two sealed layers keeps the names";
-    match super::freeze::squash(b"0", b"1") {
+    let made = make_layer_of(names, "/sqa", 60)
+        && super::freeze::freeze(b"sqa") == 0
+        && make_layer_of(names, "/sqb", 60)
+        && super::freeze::freeze(b"sqb") == 0;
+    if !made {
+        t.fail(name, format_args!("the two layers were not made"));
+        return;
+    }
+    let before = super::freeze::names_count().max(before);
+    match super::freeze::squash(b"3", b"4") {
         0 => {
             let waited = super::freeze::status(true);
             let after = super::freeze::names_count();
@@ -423,7 +473,7 @@ fn stack_operations(t: &mut Checks) {
         code => t.fail(name, format_args!("the squash ended with {code}")),
     }
     let name = "a rollback to the squashed layer builds the index again";
-    match super::freeze::rollback(b"4") {
+    match super::freeze::rollback(b"2") {
         0 => {
             let after = super::freeze::names_count();
             match (before, after) {
@@ -438,7 +488,7 @@ fn stack_operations(t: &mut Checks) {
     }
     let name = "a removal takes the layer that is deferred";
     let kept = super::freeze::names_count();
-    match super::freeze::remove(b"2") {
+    match super::freeze::remove(b"6") {
         0 => {
             let waited = super::freeze::status(true);
             let after = super::freeze::names_count();

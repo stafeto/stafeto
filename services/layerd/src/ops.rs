@@ -464,6 +464,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
+        self.squash.failure = Some(e);
         let code = crate::commit::code_of(e);
         self.squash_over(Err(code), true);
         SquashStep::Failed(code)
@@ -544,6 +545,8 @@ pub struct SquashRun {
     pub active: bool,
     /// How the SQUASH ended in this instance.
     pub result: Option<Result<(), u32>>,
+    /// The status of the call that failed the moves.
+    pub failure: Option<proto_wire::Status>,
 }
 
 impl SquashRun {
@@ -573,6 +576,7 @@ impl SquashRun {
             ro_sent: false,
             active: false,
             result: None,
+            failure: None,
         }
     }
 }
