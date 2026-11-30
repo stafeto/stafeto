@@ -475,6 +475,7 @@ fn main(_: u64) -> u64 {
         rebuilding: false,
         commit_at: 0,
         squash_longest: 0,
+        squash_turn: true,
         hold_max: 0,
         wait_max: 0,
         report: None,
@@ -645,6 +646,8 @@ struct Layerd {
     /// of the changes was held for one (ticks).
     commit_at: u64,
     squash_longest: u64,
+    /// The moves of a SQUASH and the jobs take turns, a step each.
+    squash_turn: bool,
     hold_max: u64,
     wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
@@ -1023,7 +1026,9 @@ impl Layerd {
             return;
         }
         // The moves of a SQUASH take a step of their own.
-        if self.core.squash.phase == layerd::ops::SqPhase::Moving {
+        let others = self.has_jobs() || self.core.reaping();
+        if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
+            self.squash_turn = false;
             let began = rt::time::now();
             let stepped = self.core.squash_step();
             if cfg!(feature = "steps") {
@@ -1039,6 +1044,8 @@ impl Layerd {
             match stepped {
                 layerd::ops::SquashStep::More => {
                     let _ = sys::notify(&self.walk_step, 1);
+                    // The step is the move: the jobs take the next one.
+                    return;
                 }
                 layerd::ops::SquashStep::Wait => {
                     // A change job or a copy is in the way: its end asks again (`kick_squash`).
@@ -1046,17 +1053,24 @@ impl Layerd {
                         let _ = sys::notify(&self.walk_step, 1);
                     }
                 }
-                layerd::ops::SquashStep::Moved => self.hash_pump(),
+                layerd::ops::SquashStep::Moved => {
+                    self.hash_pump();
+                    let _ = sys::notify(&self.walk_step, 1);
+                    return;
+                }
                 layerd::ops::SquashStep::Failed(code) => {
                     rt::println!(
                         "layerd: the moves of the squash failed with the code {code}: {:?}",
                         self.core.squash.failure
                     );
                     self.squash_tell();
+                    let _ = sys::notify(&self.walk_step, 1);
+                    return;
                 }
                 layerd::ops::SquashStep::Idle => {}
             }
         }
+        self.squash_turn = true;
         // A write of COMPOSITION is at the copy thread: the calls it makes to the data file service
         // are served at a level above the loop, and a step of a job that meets them is longer by
         // what they take. The jobs go on when the write ends (`freeze_ended` asks).
