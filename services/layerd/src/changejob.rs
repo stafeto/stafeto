@@ -3297,6 +3297,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// change runs, so that the calls of the write to the data file service do not meet the steps of
     /// a change.
     pub fn ino_prefetch(&mut self) {
+        self.ino_ask(false);
+    }
+
+    /// The first block of numbers, asked for after READY so that the first change does not wait
+    /// for it; the later blocks are asked for by the change that finds none left (the write is
+    /// made while that change's client waits, and no step of the loop meets the calls of the write
+    /// to the data file service).
+    pub fn ino_first(&mut self) {
+        if !self.writes.started {
+            self.ino_ask(true);
+        }
+    }
+
+    fn ino_ask(&mut self, _first: bool) {
         if !self.writes.started {
             self.writes.ino_next = self.composition.ino;
             self.writes.ino_limit = self.composition.ino;

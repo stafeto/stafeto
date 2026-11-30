@@ -309,7 +309,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 run.mover.reset();
                 run.mid = false;
                 run.ro_sent = false;
-                run.pend = None;
+                run.stage = SqStage::Next;
                 self.set_ranks();
             }
             (Write::SquashBegin { .. }, code) => self.squash_over(Err(code), false),
@@ -350,7 +350,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         run.mover.reset();
         run.mid = true;
         run.ro_sent = false;
-        run.pend = None;
+        run.stage = SqStage::Next;
         run.job = None;
         run.result = None;
         run.lines = 0;
@@ -391,19 +391,25 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 Err(e) => self.squash_failure(e),
             };
         };
-        if let Some((layer, len, used)) = self.squash.pend.take() {
-            let path = self.squash.pend_path;
-            self.squash_index(layer, n, &path[..len]);
-            self.squash.mover.advance(used);
-            let half = (self.squash.lines / 2).max(1);
-            if !self.squash.mid
-                && self.squash.mover.lines >= half
-                && crate::cut::armed(crate::cut::SQUASH_MID)
-            {
-                self.squash.mid = true;
-                self.volume.cut(crate::cut::SQUASH_MID);
+        match self.squash.stage {
+            SqStage::Call => return self.squash_call(),
+            SqStage::Index => {
+                let c = self.squash.cur;
+                let path = self.squash.pend_path;
+                self.squash_index(c.layer, n, &path[..c.len]);
+                self.squash.mover.advance(c.used);
+                self.squash.stage = SqStage::Next;
+                let half = (self.squash.lines / 2).max(1);
+                if !self.squash.mid
+                    && self.squash.mover.lines >= half
+                    && crate::cut::armed(crate::cut::SQUASH_MID)
+                {
+                    self.squash.mid = true;
+                    self.volume.cut(crate::cut::SQUASH_MID);
+                }
+                return SquashStep::More;
             }
-            return SquashStep::More;
+            SqStage::Next => {}
         }
         self.squash.phase_seen = 2;
         if !self.squash.mover.settle() {
@@ -442,53 +448,69 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Err(false) => self.squash_failure(proto_wire::Status::BadSize),
             Ok(Some((e, used))) => {
                 self.squash.phase_seen = 5;
-                // The line is copied out of the piece so that the calls may borrow the core.
-                let (layer, ino, uid, gid, mode) =
-                    (e.layer, e.ino, e.line.uid, e.line.gid, e.line.mode);
-                let mut path = [0u8; 512];
+                // The line is kept for the steps that follow, which borrow the core.
                 let len = e.line.path.len();
-                path[..len].copy_from_slice(e.line.path);
-                let (sum, size) = (e.line.sum, e.line.size);
-                let line = crate::manifest::Line {
-                    sum,
-                    size,
-                    mode,
-                    uid,
-                    gid,
-                    path: &path[..len],
+                let cur = SqCur {
+                    layer: e.layer,
+                    ino: e.ino,
+                    uid: e.line.uid,
+                    gid: e.line.gid,
+                    mode: e.line.mode,
+                    len,
+                    used,
                 };
-                let entry = crate::squash::Entry { layer, ino, line };
-                // The changes of names take turns with the moves, a step each; a name that is being
-                // copied up waits for the end of its copy.
-                if !self.work.lock(SQUASH_LOCK) {
-                    return SquashStep::Wait;
-                }
-                if matches!(special(&path[..len]), Special::Plain)
-                    && self.copies.find(&path[..len]).is_some()
-                {
-                    self.work.unlock(SQUASH_LOCK);
-                    return SquashStep::Wait;
-                }
-                let lowest = self.squash.layers[0];
-                let into = crate::squash::into_layer(n, lowest);
-                self.squash.phase_seen = 6;
-                let done = move_step(&mut self.volume, into, &entry, &mut self.squash.sub);
-                self.work.unlock(SQUASH_LOCK);
-                self.squash.phase_seen = 7;
-                match done {
-                    Ok(false) => SquashStep::More,
-                    Ok(true) => {
-                        // The index follows in the next step: the call and the entry in the index
-                        // are each a step of their own (their cost together is over a step).
-                        let run = &mut self.squash;
-                        run.pend_path[..len].copy_from_slice(&path[..len]);
-                        run.pend = Some((layer, len, used));
-                        run.sub = 0;
-                        SquashStep::More
-                    }
-                    Err(e) => self.squash_failure(e),
-                }
+                self.squash.pend_path[..len].copy_from_slice(e.line.path);
+                self.squash.cur = cur;
+                self.squash.stage = SqStage::Call;
+                SquashStep::More
             }
+        }
+    }
+
+    /// The call of the move of the line kept by the step before: the lock of the changes for this
+    /// step alone, one call to the data file service.
+    fn squash_call(&mut self) -> SquashStep {
+        let n = self.squash.n;
+        let c = self.squash.cur;
+        let path = self.squash.pend_path;
+        let path = &path[..c.len];
+        // The changes of names take turns with the moves, a step each; a name that is being copied
+        // up waits for the end of its copy.
+        if !self.work.lock(SQUASH_LOCK) {
+            return SquashStep::Wait;
+        }
+        if matches!(special(path), Special::Plain) && self.copies.find(path).is_some() {
+            self.work.unlock(SQUASH_LOCK);
+            return SquashStep::Wait;
+        }
+        let line = crate::manifest::Line {
+            sum: None,
+            size: 0,
+            mode: c.mode,
+            uid: c.uid,
+            gid: c.gid,
+            path,
+        };
+        let entry = crate::squash::Entry {
+            layer: c.layer,
+            ino: c.ino,
+            line,
+        };
+        let lowest = self.squash.layers[0];
+        let into = crate::squash::into_layer(n, lowest);
+        self.squash.phase_seen = 6;
+        let done = move_step(&mut self.volume, into, &entry, &mut self.squash.sub);
+        self.work.unlock(SQUASH_LOCK);
+        match done {
+            Ok(false) => SquashStep::More,
+            Ok(true) => {
+                // The entry in the index follows in the next step: the parse of the line, the call
+                // and the index are each a step of their own (together they are over one).
+                self.squash.sub = 0;
+                self.squash.stage = SqStage::Index;
+                SquashStep::More
+            }
+            Err(e) => self.squash_failure(e),
         }
     }
 
@@ -578,10 +600,34 @@ pub struct SquashRun {
     pub failure: Option<proto_wire::Status>,
     /// Where the last step of the moves got to (for the line of the steps).
     pub phase_seen: u8,
-    /// The line whose call is made and whose entry in the index is next: the layer it came from,
-    /// the length of its path (in `pend_path`) and the bytes of the list it takes.
-    pend: Option<(u8, usize, usize)>,
+    /// The stage of the line the moves hold, and the line.
+    stage: SqStage,
+    cur: SqCur,
     pend_path: [u8; 512],
+}
+
+/// What the next step of the moves does with the line it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqStage {
+    /// Read the next line of the list.
+    Next,
+    /// Make the call of its move.
+    Call,
+    /// Enter the new layer in the index.
+    Index,
+}
+
+/// The line of the list the moves hold between their steps (its path is `pend_path`).
+#[derive(Clone, Copy)]
+struct SqCur {
+    layer: u8,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    len: usize,
+    /// The bytes of the list the line takes.
+    used: usize,
 }
 
 impl SquashRun {
@@ -613,7 +659,16 @@ impl SquashRun {
             result: None,
             failure: None,
             phase_seen: 0,
-            pend: None,
+            stage: SqStage::Next,
+            cur: SqCur {
+                layer: 0,
+                ino: 0,
+                uid: 0,
+                gid: 0,
+                mode: 0,
+                len: 0,
+                used: 0,
+            },
             pend_path: [0; 512],
         }
     }
