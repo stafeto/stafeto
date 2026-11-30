@@ -764,7 +764,7 @@ static unsigned run_actions(void)
 /* The panel as the manager has it: the clock, the launchers, and the cells in the order the windows
  * were made (each title, `:f` for the window with the focus, `:h` for a minimized one). The
  * probe's reference program draws the panel from this line. */
-static void trace_panel(void)
+static void trace_panel(int again)
 {
     static char last[1024];
     char line[1024];
@@ -785,15 +785,24 @@ static void trace_panel(void)
                          w->id == policy.focus ? ":f" : "", w->hidden ? ":h" : "");
         at += wrote > 0 ? (size_t)wrote : 0;
     }
-    if (strcmp(line, last) != 0) {
+    if (again || strcmp(line, last) != 0) {
         snprintf(last, sizeof last, "%s", line);
         say("panel %s", line);
     }
 }
 
+/* The console is one stream of bytes shared with the other programs, and a line of the manager may
+ * come with another program's text before or in the middle of it (the long lines of the list most
+ * of all). The probe reads whole lines and reads only changes, so a change that was cut would be
+ * lost for good: the manager says its panel and its list again once a second while nothing changes. */
+#define TRACE_AGAIN_MS 1000
+
 static void trace(const struct stafeto_manager_window *list, int n)
 {
-    trace_panel();
+    static long said_at_ms;
+    long now = now_ms();
+    int again = now - said_at_ms >= TRACE_AGAIN_MS;
+    trace_panel(again);
     static char last[2048];
     char line[2048];
     size_t at = 0;
@@ -819,9 +828,10 @@ static void trace(const struct stafeto_manager_window *list, int n)
         }
         at += (size_t)wrote;
     }
-    if (strcmp(line, last) != 0) {
+    if (again || strcmp(line, last) != 0) {
         snprintf(last, sizeof last, "%s", line);
         say("state %s", n ? line : "(no windows)");
+        said_at_ms = now;
     }
 }
 
