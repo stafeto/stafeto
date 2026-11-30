@@ -102,6 +102,8 @@ pub enum Event {
     Removed(u8),
     /// The removal of a layer failed with this code: it stays `removing` in this instance.
     RemoveFailed(u8, u32),
+    /// A SQUASH ended: the layer it made, or the code of its failure.
+    Squashed(Result<u8, u32>),
 }
 
 /// The run of a CHECK: the layers it goes through one after the other, and how far it is.
@@ -182,7 +184,7 @@ impl Hashing {
         }
     }
 
-    fn event(&mut self, e: Event) {
+    pub(crate) fn event(&mut self, e: Event) {
         if let Some(slot) = self.events.iter_mut().find(|s| s.is_none()) {
             *slot = Some(e);
         }
@@ -794,41 +796,49 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The jobs for STATUS: the kind that runs (a seal first), the jobs that wait.
     pub fn job_summary(&self) -> (u32, u32) {
+        let code = |k: Kind| match k {
+            Kind::Seal => l::JOB_SEAL,
+            Kind::Check => l::JOB_CHECK,
+            Kind::Remove => l::JOB_REMOVE,
+            Kind::Merge | Kind::Join => l::JOB_SQUASH,
+        };
+        // The order jobs show in: a seal, a SQUASH, a removal, a check.
+        let rank = |job: u32| match job {
+            l::JOB_SEAL => 0,
+            l::JOB_SQUASH => 1,
+            l::JOB_REMOVE => 2,
+            _ => 3,
+        };
         let mut running = l::JOB_NONE;
+        let mut waiting = l::JOB_NONE;
         let mut queued = 0;
         for place in 0..crate::turns::PLACES {
             let Some(m) = self.hash.jobs.get(place) else {
                 continue;
             };
+            let job = code(m.kind);
             if m.started {
-                let job = match m.kind {
-                    Kind::Seal => l::JOB_SEAL,
-                    Kind::Check => l::JOB_CHECK,
-                    Kind::Remove => l::JOB_REMOVE,
-                    Kind::Merge | Kind::Join => l::JOB_SQUASH,
-                };
-                if running == l::JOB_NONE || job == l::JOB_SEAL {
+                if running == l::JOB_NONE || rank(job) < rank(running) {
                     running = job;
                 }
             } else {
                 queued += 1;
+                if waiting == l::JOB_NONE || rank(job) < rank(waiting) {
+                    waiting = job;
+                }
             }
         }
-        // A seal that waits shows as the running job while none runs (the worker takes it next).
+        // A job that waits shows as the running job while none runs (the worker takes it next).
         if running == l::JOB_NONE && queued > 0 {
-            running = if self.hash.jobs.holds_kind(Kind::Seal) {
-                l::JOB_SEAL
-            } else if self.hash.jobs.holds_kind(Kind::Remove) {
-                l::JOB_REMOVE
-            } else {
-                l::JOB_CHECK
-            };
+            running = waiting;
             queued -= 1;
         }
-        if running == l::JOB_NONE && self.squash.phase != crate::ops::SqPhase::Idle {
+        // A SQUASH that is between its jobs, and layers that go while their lines stay, show too.
+        if self.squash.phase != crate::ops::SqPhase::Idle
+            && (running == l::JOB_NONE || rank(running) > rank(l::JOB_SQUASH))
+        {
             running = l::JOB_SQUASH;
         }
-        // Layers that go count as the removal while their lines stay.
         if running == l::JOB_NONE
             && self
                 .composition

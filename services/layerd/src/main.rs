@@ -435,6 +435,19 @@ fn main(_: u64) -> u64 {
         ),
         other => rt::println!("layerd: not serving: {other:?}"),
     }
+    if core.squash.phase != layerd::ops::SqPhase::Idle {
+        rt::println!(
+            "layerd: a squash of layers {:02} to {:02} into layer {:02} goes on from its list",
+            core.squash.from,
+            core.squash.to,
+            core.squash.n
+        );
+    } else if let Some(t) = core.composition.squash_target() {
+        rt::println!(
+            "layerd: layer {:02} is in the state squash and no squash can go on from it",
+            t.number
+        );
+    }
     let mut service = Layerd {
         core,
         parent: Handle::borrowed(s.parent.raw()),
@@ -1489,13 +1502,9 @@ impl Layerd {
         match self.core.squash.result.take() {
             Some(Ok(())) => {
                 let n = u32::from(self.core.squash.n);
-                rt::println!("layerd: layers squashed into layer {n:02}");
                 self.layer_op_result(Ok(n));
             }
-            Some(Err(code)) => {
-                rt::println!("layerd: the squash failed with the code {code}");
-                self.layer_op_result(Err(code));
-            }
+            Some(Err(code)) => self.layer_op_result(Err(code)),
             None => {}
         }
     }
@@ -1623,6 +1632,10 @@ impl Layerd {
                     "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
                 ),
                 Event::Removed(n) => rt::println!("layerd: layer {n:02} removed"),
+                Event::Squashed(Ok(n)) => rt::println!("layerd: layers squashed into layer {n:02}"),
+                Event::Squashed(Err(code)) => {
+                    rt::println!("layerd: the squash ended with the code {code}")
+                }
                 Event::RemoveFailed(n, code) => rt::println!(
                     "layerd: the removal of layer {n:02} failed with the code {code}"
                 ),
@@ -2466,10 +2479,6 @@ impl Layerd {
             l::Method::Rollback => self.layer_change(OpKind::Rollback, label, r),
             l::Method::Remove => self.layer_change(OpKind::Remove, label, r),
             l::Method::Squash => self.squash(label, r),
-            l::Method::Squash => match l::read_squash(r.body()) {
-                Ok(_) => st(l::NOT_FOUND),
-                Err(e) => Answer::Status(e),
-            },
             l::Method::Export => match l::read_export(r.body()) {
                 Ok(_) => st(l::NOT_FOUND),
                 Err(e) => Answer::Status(e),

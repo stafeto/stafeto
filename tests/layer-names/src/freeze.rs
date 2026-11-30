@@ -304,7 +304,7 @@ pub fn check(which: &[u8]) -> i32 {
 }
 
 /// `status [wait]`: with `wait` the call is made again until no layer is unsealed (STATUS_UNSEALED
-/// clear), no layer is being removed and the service is no longer starting, up to about a minute.
+/// clear), no layer is being removed or squashed and the service is no longer starting, up to about a minute.
 pub fn status(wait: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("status FAILED: no session"));
@@ -323,7 +323,8 @@ pub fn status(wait: bool) -> i32 {
             Ok(st)
                 if wait
                     && (st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0
-                        || st.job == l::JOB_REMOVE) =>
+                        || st.job == l::JOB_REMOVE
+                        || st.job == l::JOB_SQUASH) =>
             {
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;

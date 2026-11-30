@@ -259,6 +259,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// The SQUASH ended in this instance, with its result; `stuck` leaves the layer of the SQUASH
     /// in COMPOSITION (a start goes on with it) and nothing else may change until then.
     pub fn squash_over(&mut self, result: Result<(), u32>, stuck: bool) {
+        let n = self.squash.n;
+        self.hash
+            .push_event(crate::hashing::Event::Squashed(result.map(|()| n)));
         self.squash.result = Some(result);
         self.squash.active = false;
         if let Some(h) = self.squash.handle.take() {
