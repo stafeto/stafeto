@@ -455,6 +455,21 @@ fn status_run(wait: bool) -> i32 {
             return 1;
         };
         match l::Stat::read(a.all()) {
+            // Unsealed layers that no seal is running or waiting for stay unsealed for the life of
+            // the instance (a seal that failed, and the layers above it): the wait ends.
+            Ok(st)
+                if wait
+                    && st.flags & l::STATUS_STARTING == 0
+                    && st.flags & l::STATUS_UNSEALED != 0
+                    && st.job != l::JOB_SEAL
+                    && st.queued == 0 =>
+            {
+                say(format_args!(
+                    "status FAILED: the layers stay unsealed (job={} queued={} frozen={} live={})",
+                    st.job, st.queued, st.frozen, st.live
+                ));
+                return 1;
+            }
             Ok(st)
                 if wait
                     && (st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0
@@ -491,8 +506,33 @@ fn status_run(wait: bool) -> i32 {
             }
         }
     }
-    say(format_args!("status FAILED: the layers stay unsealed"));
+    say(format_args!("status FAILED: the wait for the layers ended"));
     1
+}
+
+/// `die`: one OPEN of `/.die` on a session of its own (the feature `probe-restart` of the layer
+/// service ends it), with no resend on the new instance. Prints `die sent at <ms> ms of uptime` and,
+/// when the session closes, `die ended at <ms> ms of uptime: the service went`; 0 for that.
+pub fn die() -> i32 {
+    let Some(s) = open_session() else {
+        say(format_args!("die FAILED: no session"));
+        return 1;
+    };
+    say(format_args!("die sent at {} ms of uptime", up_ms()));
+    let mut w = Writer::new();
+    if proto_fs::names::write_open(proto_fs::READ_ONLY, b"/.die", &mut w).is_err() {
+        return 1;
+    }
+    if call(&s, w.as_bytes(), rt::handle::Outgoing::new()).is_none() {
+        say(format_args!(
+            "die ended at {} ms of uptime: the service went",
+            up_ms()
+        ));
+        0
+    } else {
+        say(format_args!("die FAILED: the service answered"));
+        1
+    }
 }
 
 /// The number of names STATUS counts, asking again while the service starts.

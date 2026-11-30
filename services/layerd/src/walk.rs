@@ -179,8 +179,10 @@ impl Walk {
         let mut at = 0;
         while at < len {
             let (_, next) = d::dir_attr_entry(&self.batch[..len], at).ok_or(Status::BadSize)?;
+            // A directory the data file service would not let be made (a volume made offline): the
+            // listing of the walk holds no more than the service allows.
             if self.count == d::DIR_ENTRIES_MAX || self.used + (next - at) > ARENA {
-                return Err(Status::Unknown(d::NO_SPACE));
+                return Err(Status::Unknown(d::TOO_BIG));
             }
             self.arena[self.used..self.used + (next - at)].copy_from_slice(&self.batch[at..next]);
             self.order[self.count] = self.used as u32;
@@ -490,6 +492,39 @@ mod tests {
             [(0, CELL), (CELL as u64, CELL), (2 * CELL as u64, CELL)]
         );
         assert_eq!(bulk.open_fds(), 0);
+    }
+
+    #[test]
+    fn a_directory_of_more_than_the_maximum_entries_is_too_big_and_the_maximum_is_walked() {
+        for (entries, ok) in [(d::DIR_ENTRIES_MAX, true), (d::DIR_ENTRIES_MAX + 1, false)] {
+            let mut v = FakeVolume::new();
+            v.dir("/.layers", 0o700, 0).dir("/.layers/01", 0o755, 0);
+            v.dir("/.layers/01/many", 0o755, 0);
+            for k in 0..entries {
+                v.file(&format!("/.layers/01/many/f{k:04}"), 0o644, 0, b"");
+            }
+            let mut lower = FakeLower::new();
+            let mut bulk = FakeBulk::new(&mut v, &mut lower);
+            let mut walk = std::boxed::Box::new(Walk::new());
+            walk.start(b"/.layers/01");
+            let mut outcome = None;
+            for _ in 0..100_000 {
+                match walk.step(&mut bulk) {
+                    Err(e) => {
+                        outcome = Some(e);
+                        break;
+                    }
+                    Ok(Step::Done) => break,
+                    Ok(_) => {}
+                }
+            }
+            if ok {
+                assert_eq!(outcome, None);
+            } else {
+                assert_eq!(outcome, Some(Status::Unknown(d::TOO_BIG)));
+            }
+            assert_eq!(bulk.open_fds(), 0);
+        }
     }
 
     #[test]

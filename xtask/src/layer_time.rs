@@ -37,6 +37,7 @@ pub fn report(lines: &[String]) -> Vec<String> {
                 || l.contains("layerd: index of ")
                 || l.starts_with("layer-names: ")
                 || l.contains("layerd: commit ")
+                || failure_of_the_service(l)
                 || l.contains("layerd: layer ")
                 || l.contains("layerd: rolled back")
                 || l.contains("layerd: probe-restart")
@@ -63,13 +64,21 @@ const DUE: [&str; 10] = [
     END,
 ];
 
-/// The line of `status wait` that gives up after its polls while a seal goes on: under the emulation of
-/// the host a seal of the layers of the C5 steps takes longer than the wait, and the lines of the
-/// series are all there. It fails nothing here; the measurement on EC2 reads the times.
-const SLOW_SEAL: [&str; 1] = ["status FAILED: the layers stay unsealed"];
+/// Whether a line of the layer service tells a seal, a check or a commit that failed.
+fn failure_of_the_service(l: &str) -> bool {
+    l.starts_with("layerd: ")
+        && (l.contains(" failed with the code ")
+            || l.contains("found layer")
+            || l.contains("does not match its manifest")
+            || l.contains("GUARD refused")
+            || l.contains("READY refused")
+            || l.contains("not serving"))
+}
 
 /// The lines of the steps of C5, each at least once (`tools/rc/layer-time`).
-const DUE_C5: [&str; 14] = [
+const DUE_C5: [&str; 16] = [
+    "layer-names: die sent at ",
+    " sealed at ",
     "layer-names: freeze c5-load-1 sent at ",
     "layer-names: freeze c5-load-3 ended at ",
     "layer-names: freeze c5-quiet sent at ",
@@ -117,12 +126,24 @@ pub fn check(lines: &[String]) -> Result<(), String> {
             ));
         }
     }
-    if let Some(bad) = lines.iter().find(|l| {
-        l.starts_with("layer-names: ")
-            && (l.contains("FAILED") || l.contains("refused"))
-            && !SLOW_SEAL.iter().any(|s| l.contains(s))
-    }) {
+    if let Some(bad) = lines
+        .iter()
+        .find(|l| l.starts_with("layer-names: ") && (l.contains("FAILED") || l.contains("refused")))
+    {
         return Err(format!("a series failed: {bad}"));
+    }
+    if let Some(bad) = lines.iter().find(|l| failure_of_the_service(l)) {
+        return Err(format!("the layer service reports a failure: {bad}"));
+    }
+    // The service ends once, on the one OPEN of `/.die`.
+    let ends = lines
+        .iter()
+        .filter(|l| l.starts_with("layerd: probe-restart"))
+        .count();
+    if ends != 1 {
+        return Err(format!(
+            "the layer service ended {ends} times, once was due"
+        ));
     }
     if let Some(bad) = lines
         .iter()
@@ -280,6 +301,8 @@ mod tests {
                 "layer-names: {s} ended at 140 ms of uptime, 2 STARTING answers"
             ));
         }
+        v.push("layer-names: die sent at 155 ms of uptime".to_owned());
+        v.push("layerd: layer 02 sealed at 110 ms of uptime".to_owned());
         v.push("layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 105 ms of uptime".to_owned());
         v.push("layerd: index of 8190 names built again in 700 steps, live layer 02, in 300 ms, READY at 150 ms of uptime".to_owned());
         v.push(
@@ -306,10 +329,22 @@ mod tests {
         let mut v = lines();
         v.push("layer-names: freeze FAILED: no session".to_owned());
         assert!(check(&v).is_err());
-        // The wait for the seals that gives up on the emulation is told and passes.
+        // The wait for the seals that gives up, a failed seal, a failed check and a second end of
+        // the service fail the run.
+        for bad in [
+            "layer-names: status FAILED: the layers stay unsealed (job=0 queued=0 frozen=4 live=5)",
+            "layerd: the seal of layer 02 failed with the code 1308",
+            "layerd: the check of layer 01 failed with the code 1210",
+            "layerd: the check found layer 01 damaged",
+            "layerd: probe-restart: the service ends with the exit code 1 at 170 ms of uptime",
+        ] {
+            let mut v = lines();
+            v.push(bad.to_owned());
+            assert!(check(&v).is_err(), "{bad}");
+        }
         let mut v = lines();
-        v.push("layer-names: status FAILED: the layers stay unsealed".to_owned());
-        assert!(check(&v).is_ok());
+        v.retain(|l| !l.contains(" sealed at "));
+        assert!(check(&v).is_err());
         let mut v = lines();
         v.push("layer-time: open of /x failed, errno 2".to_owned());
         assert!(check(&v).is_err());
@@ -329,5 +364,8 @@ mod tests {
         let mut v = lines();
         v.push("net: lease 10.0.0.2".to_owned());
         assert_eq!(report(&v).len(), lines().len());
+        // The lines of a failed seal, check or commit stay in the report.
+        v.push("layerd: the seal of layer 02 failed with the code 1308".to_owned());
+        assert_eq!(report(&v).len(), lines().len() + 1);
     }
 }

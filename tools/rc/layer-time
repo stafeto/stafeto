@@ -52,6 +52,6 @@ layer-names status wait
 echo "layer-time: c5 check all"
 layer-names check all
 echo "layer-time: c5 restart of the layer service"
-cat /.die
+layer-names die
 layer-names status wait
 echo "layer-time: c5 done"
