@@ -39,7 +39,7 @@ const INO_BUF: usize = 64 * 8;
 /// The bytes of the list the job gathers before one call writes them.
 const OUT: usize = 4096;
 /// The lines a unit of the merge may take before it ends (no call between them).
-const LINES_PER_UNIT: usize = 32;
+const LINES_PER_UNIT: usize = 16;
 /// The path of the list while the merge is made, and of the list of the layer `n`.
 pub const QTMP: &[u8] = b"/.layers/work/qtmp";
 
