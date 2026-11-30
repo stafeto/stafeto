@@ -322,7 +322,7 @@ fn main(_: u64) -> u64 {
         return NOT_REGISTERED;
     };
     // The budget `work` is the hasher's. The break `break-layerd-commit-budgeted` gives it to the
-    // thread that writes COMPOSITION instead (`cargo xtask layer-steps breaks`).
+    // thread that writes COMPOSITION (`cargo xtask layer-steps breaks`) and leaves the hasher none.
     let (worker_budget, hasher_budget) = if cfg!(feature = "break-layerd-commit-budgeted") {
         (work, None)
     } else {

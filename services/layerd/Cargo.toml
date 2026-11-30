@@ -79,9 +79,9 @@ break-layerd-commit-budgeted = []
 break-layerd-rollback-drop-live = []
 # `break-layerd-remove-main`: REMOVE takes a frozen layer of the main stack too (the host tests).
 break-layerd-remove-main = []
-# `break-layerd-squash-in-place`: a SQUASH moves the files down into the lowest layer of its range
-# instead of the new layer, so the merged view changes in the middle (the property test of the host
-# and `cargo xtask layer-cut squash`).
+# `break-layerd-squash-in-place`: a SQUASH moves the files down into the lowest layer of its range,
+# which the new layer should hold, so the merged view changes in the middle (the property test of the
+# host and `cargo xtask layer-posix rollback breaks`).
 break-layerd-squash-in-place = []
 # Breaks of part B: `break-layerd-copy-rename-open` the worker makes the copy at its final name in the
 # layer, so the name is there before its bytes are (`cargo xtask layer-cut copy` catches the partial
