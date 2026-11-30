@@ -153,6 +153,15 @@ pub fn publish_commit(
     // The break `break-layerd-commit-budgeted` has the hasher write COMPOSITION.
     #[cfg(feature = "break-layerd-commit-budgeted")]
     crate::hasher::kick();
+    // The break `break-layerd-copy-in-loop` has no copy thread: the loop writes COMPOSITION in the
+    // step that ordered it.
+    #[cfg(feature = "break-layerd-copy-in-loop")]
+    if let Some(order) = take_commit() {
+        let mut moves = moves();
+        let ended = freeze::commit(&mut moves, &order);
+        core::mem::forget(moves);
+        finish_commit(ended);
+    }
     true
 }
 
