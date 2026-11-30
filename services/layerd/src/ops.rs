@@ -124,14 +124,23 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Removal::Live => l::NOT_FROZEN,
             Removal::Main => l::BAD_RANGE,
         })?;
-        // A layer whose seal is queued, running or waiting for its write is not taken: its seal
-        // ends first (the client asks again).
+        // A layer whose seal is queued or running has the seal stopped (the loop tells the hasher),
+        // and one whose seal waits for its write is left to end it: the client asks again.
+        let mut busy = false;
         for n in 0..100u8 {
-            if mask >> n & 1 != 0
-                && (self.hash.jobs.holds(crate::turns::Kind::Seal, n) || self.hash.seal_pending(n))
-            {
-                return Err(l::BUSY);
+            if mask >> n & 1 == 0 {
+                continue;
             }
+            if self.hash.jobs.holds(crate::turns::Kind::Seal, n) {
+                self.hash.seal_cancel |= 1u128 << n;
+                busy = true;
+            }
+            if self.hash.seal_pending(n) {
+                busy = true;
+            }
+        }
+        if busy {
+            return Err(l::BUSY);
         }
         let count = mask.count_ones();
         Ok((Write::Remove { mask }, count))

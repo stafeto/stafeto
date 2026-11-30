@@ -539,6 +539,13 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
     let slot = &JOB_PLACES.0[job.place];
     // A check that runs keeps its turn when a seal is ordered: the seal goes ahead of the checks that
     // wait, between two layers (`turns::pick`). Only the loop's word to stop ends it early.
+    if job.order.kind == Kind::Seal && slot.cancel.load(Acquire) {
+        seal.abort(walk, moves);
+        *running = None;
+        RUNNING.store(0, Release);
+        end_job(job.place, &job.order, JobResult::Cancelled, &[]);
+        return true;
+    }
     if job.order.kind == Kind::Check && slot.cancel.load(Acquire) {
         check.abort(walk, moves);
         *running = None;

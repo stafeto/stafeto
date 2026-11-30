@@ -5650,6 +5650,37 @@ mod ops_tests {
     }
 
     #[test]
+    fn a_removal_stops_the_seal_of_its_layer_and_goes_on_when_the_seal_has_ended() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        three(&mut core);
+        assert_eq!(rollback(&mut core, number(0)), Ok(4));
+        // The seals of the layers are queued, none has run: a REMOVE asks for the seal of 03 to stop.
+        let mut orders = Vec::new();
+        while let Some(o) = core.seal_wanted() {
+            orders.push(o);
+        }
+        let o = orders.iter().find(|o| o.layer == 3).copied().expect("a seal of 03");
+        core.job_started(o.place);
+        assert_eq!(core.remove_start(&number(3)).err(), Some(l::BUSY));
+        assert_eq!(core.hash.seal_cancel & (1 << 3), 1 << 3);
+        // The hasher ended the seal as cancelled: the layer is not sealed again, and the removal
+        // is taken at the next call.
+        core.job_ended(&crate::hashing::JobEnded {
+            place: o.place,
+            kind: crate::turns::Kind::Seal,
+            layer: 3,
+            seq: o.seq,
+            result: crate::hashing::JobResult::Cancelled,
+            path: [0; crate::manifest::PATH_MAX],
+            path_len: 0,
+        });
+        assert!(core.seal_wanted().is_none_or(|n| n.layer != 3));
+        assert!(core.remove_start(&number(3)).is_ok());
+    }
+
+    #[test]
     fn a_squash_makes_one_layer_of_two_with_the_same_names_and_bytes_and_new_chains() {
         let mut world = World::new();
         let mut core = world.core(volume());

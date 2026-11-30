@@ -144,6 +144,8 @@ pub struct Hashing {
     no_retry: u128,
     /// The list `q<N>` of the SQUASH that ended, taken away by the next removal job.
     pub q_gone: Option<u8>,
+    /// The layers whose seal a REMOVE asks to stop (the loop tells the hasher).
+    pub seal_cancel: u128,
     /// A commit of the loop is at the worker.
     pub committing: bool,
     in_flight: Option<Write>,
@@ -176,6 +178,7 @@ impl Hashing {
             flags: [None; RESULTS],
             no_retry: 0,
             q_gone: None,
+            seal_cancel: 0,
             committing: false,
             in_flight: None,
             check: None,
@@ -341,6 +344,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             layers,
             layers_n,
         })
+    }
+
+    /// The layer is not sealed again by this instance (its seal was stopped).
+    pub fn no_retry_layer_of(&mut self, layer: u8) {
+        self.hash.no_retry |= 1u128 << layer;
     }
 
     /// The worker ended a job.

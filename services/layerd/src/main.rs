@@ -1526,7 +1526,10 @@ impl Layerd {
             },
             OpKind::Remove => match self.core.remove_start(&selector) {
                 Ok(x) => x,
-                Err(code) => return st(code),
+                Err(code) => {
+                    self.cancel_seals();
+                    return st(code);
+                }
             },
             OpKind::Squash => return st(l::INVALID),
         };
@@ -2085,6 +2088,31 @@ impl Layerd {
         }
         self.check_op = None;
         long_answer(r, proto_wire::long::Reply::Cancelled)
+    }
+
+    /// The seals a REMOVE asked to stop: one the hasher has not taken is taken back, one it runs is
+    /// told to stop (its layer stays unsealed and is not sealed again).
+    fn cancel_seals(&mut self) {
+        let mask = core::mem::take(&mut self.core.hash.seal_cancel);
+        if mask == 0 {
+            return;
+        }
+        self.sync_jobs();
+        for place in 0..layerd::turns::PLACES {
+            let Some(m) = self.core.hash.jobs.get(place) else {
+                continue;
+            };
+            if m.kind != layerd::turns::Kind::Seal || mask >> m.layer & 1 == 0 {
+                continue;
+            }
+            let (layer, started) = (m.layer, m.started);
+            if started {
+                hasher::cancel_job(place);
+            } else if hasher::withdraw_job(place) {
+                self.core.hash.jobs.free(place);
+                self.core.no_retry_layer_of(layer);
+            }
+        }
     }
 
     /// Tells the loop's table which jobs the worker has taken.
