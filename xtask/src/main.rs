@@ -1242,6 +1242,10 @@ fn aws_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| aws_program_list(layered_root(), layer_time()))
 }
 
+/// The features of the layer service in the image of the measurement (`cargo xtask aws image
+/// --layered`): the end of the service on an OPEN of `/.die` and the lines of the commits.
+const LAYERD_TIMED_FEATURES: [&str; 2] = ["probe-restart", "hold-lines"];
+
 /// The list of `aws_programs` for the layered root (`layered`: the layer service and init's feature
 /// `layered-root`) and the measurement of it (`timed`: the program `layer-time`). The choice is a
 /// parameter so that a test can hold both lists in one process.
@@ -1275,11 +1279,21 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // data file service and the host key service.
         programs.push(("nvme-blk", "nvme-blk", blk_probe::BLK_STACK_SIZE, &[]));
         programs.push(("datafsd", "datafsd", 32 * 1024, &[]));
+        // The measurement of the layered root rolls back, ends the layer service and tells the hold
+        // of its lock: its image alone has the features `probe-restart` and `hold-lines` of the
+        // service and the program `layer-names` that sends the long requests (the test
+        // `the_features_and_the_program_of_the_measurement_stay_out_of_other_images`).
         if layered {
-            programs.push(("layerd", "layerd", LAYERD_STACK_SIZE, &[]));
+            programs.push((
+                "layerd",
+                "layerd",
+                LAYERD_STACK_SIZE,
+                if timed { &LAYERD_TIMED_FEATURES } else { &[] },
+            ));
         }
         if layered && timed {
             programs.push(("layer-time", "layer-time", POSIX_STACK_SIZE, &[]));
+            programs.push(("layer-names", "layer-names", POSIX_STACK_SIZE, &[]));
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
         // The service of the power button (init's record `power`): the PL061 pin the EC2
@@ -2725,7 +2739,7 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
-  layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates; the local twin of `aws image --layered` and `aws boot --end layer-time: done`
+  layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
@@ -15474,7 +15488,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -15715,12 +15729,64 @@ mod tests {
         );
         let script = include_str!("../../tools/rc/layer-time");
         assert!(script.contains("/bin/layer-time"));
+        assert!(at("layer-names").is_some());
+        let layerd = layered.iter().find(|p| p.0 == "layerd").unwrap();
+        assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
         // The layer service of the EC2 table has a program to start.
         assert!(
             layered
                 .iter()
                 .any(|p| p.0 == "layerd" && p.1 == "layerd" && p.2 == super::LAYERD_STACK_SIZE)
         );
+    }
+
+    /// The features `probe-restart` and `hold-lines` of the layer service and the program
+    /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
+    /// default), the plain one and the images of the try-out and of the probes have none of them.
+    #[test]
+    fn the_features_and_the_program_of_the_measurement_stay_out_of_other_images() {
+        let check = |programs: &[super::ImageProgram], which: &str| {
+            assert!(
+                programs.iter().all(|p| p.0 != "layer-names"),
+                "{which}: layer-names"
+            );
+            for p in programs.iter().filter(|p| p.1 == "layerd") {
+                assert!(p.3.is_empty(), "{which}: layerd has {:?}", p.3);
+            }
+            assert!(
+                programs
+                    .iter()
+                    .all(|p| !p.3.contains(&"hold-lines") && !p.3.contains(&"probe-restart")),
+                "{which}: a feature of the measurement"
+            );
+        };
+        check(&super::aws_program_list(false, false), "plain");
+        check(&super::aws_program_list(true, false), "shipped");
+        check(&super::aws_qemu_program_list(false, false), "plain try-out");
+        check(
+            &super::aws_qemu_program_list(true, false),
+            "layered try-out",
+        );
+        // The timed list has them, and the QEMU twin of it too.
+        for list in [
+            super::aws_program_list(true, true),
+            super::aws_qemu_program_list(true, true),
+        ] {
+            assert!(list.iter().any(|p| p.0 == "layer-names"));
+            let layerd = list.iter().find(|p| p.1 == "layerd").unwrap();
+            assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
+        }
+        // The image gets the program's file from `layer_time_files` alone, which only the
+        // measurement's variable (`layer_time`) adds.
+        assert!(
+            super::rootfs::layer_time_files()
+                .iter()
+                .any(|f| f.path == "/bin/layer-names")
+        );
+        let rootfs = include_str!("rootfs.rs");
+        assert!(rootfs.contains(
+            "if crate::layer_time() {\n                    files.extend(layer_time_files());"
+        ));
     }
 
     /// A build script of programs sees a fixed `SOURCE_DATE_EPOCH` (also

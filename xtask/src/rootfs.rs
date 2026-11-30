@@ -131,6 +131,7 @@ pub fn layer_time_files() -> Vec<RootFile> {
     };
     vec![
         file("/bin/layer-time", 0o755, ROOT, "layer-time"),
+        file("/bin/layer-names", 0o755, ROOT, "layer-names"),
         of(
             "/etc/rc.d/layer-time",
             0o755,
@@ -2425,6 +2426,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 files.extend(try_files());
                 if crate::layer_time() {
                     files.extend(layer_time_files());
+                    // The try-out on QEMU's emulation runs the freezes with no loops (two loops
+                    // starve the services there); the image of EC2 has no such file and runs two.
+                    if std::env::var("STAFETO_LAYER_TIME_LOOPS").as_deref() == Ok("0") {
+                        files.push(of(
+                            "/etc/layer-time-loops",
+                            0o644,
+                            ROOT,
+                            Source::Bytes("layer-time-loops", b"0\n"),
+                        ));
+                    }
                 }
                 if name == "boot-aws-qemu.img" {
                     let script = crate::net_try::key_script();

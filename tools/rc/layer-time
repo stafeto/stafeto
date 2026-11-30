@@ -7,3 +7,51 @@ if [ ! -x /bin/layer-time ]; then
     exit 0
 fi
 /bin/layer-time
+# The part of step C5 (rollback, restart, check, and the freezes under load): the program
+# `layer-names` is in the image with the features `hold-lines` and `probe-restart` of the layer
+# service. Each series prints `layer-names: <series> sent at <ms> ms of uptime` and `... ended at
+# <ms> ms of uptime, <n> STARTING answers`; the layer service prints the lines of its commits.
+if [ ! -x /bin/layer-names ]; then
+    echo "layer-time: no layer-names in this image"
+    exit 0
+fi
+echo "layer-time: c5 status wait"
+layer-names status wait
+mkdir -p /c5
+# Two loops of the shell keep the general CPUs busy (the second of them is CPU 1 of a t4g.small).
+echo "layer-time: c5 freezes under load"
+# Two loops (the number in /etc/layer-time-loops, which only the try-out on QEMU's emulation sets).
+loops=2
+if [ -f /etc/layer-time-loops ]; then
+    read loops < /etc/layer-time-loops
+fi
+pids=
+n=0
+while [ $n -lt $loops ]; do
+    while :; do :; done &
+    pids="$pids $!"
+    n=$((n + 1))
+done
+for i in 1 2 3; do
+    echo "load $i" > /c5/f$i
+    layer-names freeze c5-load-$i
+done
+if [ -n "$pids" ]; then
+    kill $pids
+    wait $pids 2>/dev/null
+fi
+echo "layer-time: c5 freeze without load"
+echo "quiet" > /c5/f4
+layer-names freeze c5-quiet
+# The seals of the frozen layers end before the rollback, so that the rollback is the only job.
+echo "layer-time: c5 seals"
+layer-names status wait
+echo "layer-time: c5 rollback"
+layer-names rollback 01
+layer-names status wait
+echo "layer-time: c5 check all"
+layer-names check all
+echo "layer-time: c5 restart of the layer service"
+cat /.die
+layer-names status wait
+echo "layer-time: c5 done"

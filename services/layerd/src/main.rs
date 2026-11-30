@@ -129,6 +129,14 @@ fn serve_line() {
     );
 }
 
+/// How many lines of commits the loop keeps for the feature `hold-lines` until a step prints them.
+const HOLD_RING: usize = 32;
+
+/// The uptime in milliseconds.
+fn uptime_ms() -> u64 {
+    rt::time::ticks_to_ns(rt::time::now()) / 1_000_000
+}
+
 /// The milliseconds since the loop began and the overruns of its budget so far: the cost of the build
 /// of the index, which the measurement on the machines reads (0 overruns without a budget).
 fn build_time() -> (u64, u64) {
@@ -480,6 +488,11 @@ fn main(_: u64) -> u64 {
         hold_line: None,
         kind_line: None,
         kind_max: [0; 9],
+        hold_ring: [(0, 0, 0, 0); HOLD_RING],
+        hold_first: 0,
+        hold_count: 0,
+        hold_lost: 0,
+        rebuild_at: 0,
         wait_max: 0,
         report: None,
         longest_step: 0,
@@ -657,6 +670,15 @@ struct Layerd {
     /// The longest hold of the lock for each kind of write, and the line that tells a new one.
     kind_max: [u64; 9],
     kind_line: Option<(usize, u64)>,
+    /// The commits whose lines wait for a step (the feature `hold-lines`): kind, hold and wait in
+    /// ticks, the uptime in ms; the lines go out one per step, and `hold_lost` counts those that
+    /// found the ring full.
+    hold_ring: [(u8, u64, u64, u64); HOLD_RING],
+    hold_first: usize,
+    hold_count: usize,
+    hold_lost: u32,
+    /// When the build after the last ROLLBACK began (ticks).
+    rebuild_at: u64,
     wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
@@ -1016,6 +1038,29 @@ impl Layerd {
             );
             let _ = sys::notify(&self.walk_step, 1);
             return;
+        }
+        if cfg!(feature = "hold-lines") {
+            if self.hold_count != 0 {
+                let (kind, held, waited, up) = self.hold_ring[self.hold_first];
+                self.hold_first = (self.hold_first + 1) % HOLD_RING;
+                self.hold_count -= 1;
+                rt::println!(
+                    "layerd: commit {} held the lock {} us, waited {} us for the thread, at {up} ms of uptime",
+                    worker::KIND_NAMES[usize::from(kind)],
+                    rt::time::ticks_to_ns(held) / 1000,
+                    rt::time::ticks_to_ns(waited) / 1000
+                );
+                let _ = sys::notify(&self.walk_step, 1);
+                return;
+            }
+            if self.hold_lost != 0 {
+                rt::println!(
+                    "layerd: {} commit lines were lost for a full ring",
+                    core::mem::take(&mut self.hold_lost)
+                );
+                let _ = sys::notify(&self.walk_step, 1);
+                return;
+            }
         }
         if let Some((held, waited)) = self.hold_line.take() {
             rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
@@ -1446,6 +1491,16 @@ impl Layerd {
             self.kind_line = Some((kind, held));
             let _ = sys::notify(&self.walk_step, 1);
         }
+        if cfg!(feature = "hold-lines") {
+            if self.hold_count < HOLD_RING {
+                let at = (self.hold_first + self.hold_count) % HOLD_RING;
+                self.hold_ring[at] = (kind as u8, held, waited, uptime_ms());
+                self.hold_count += 1;
+                let _ = sys::notify(&self.walk_step, 1);
+            } else {
+                self.hold_lost += 1;
+            }
+        }
         self.kind_max[kind] = self.kind_max[kind].max(held);
         if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
             // The line goes out in a step of its own (a line of the console is a few thousand
@@ -1474,6 +1529,7 @@ impl Layerd {
                         o.phase = OpPhase::Rebuild;
                     }
                     self.rebuilding = true;
+                    self.rebuild_at = rt::time::now();
                     let _ = sys::notify(&self.step, 1);
                 }
                 Err(code) => {
@@ -1769,11 +1825,23 @@ impl Layerd {
         while let Some(e) = self.core.hash.pop_event() {
             use layerd::hashing::Event;
             match e {
+                Event::Sealed(n) if cfg!(feature = "hold-lines") => {
+                    rt::println!(
+                        "layerd: layer {n:02} sealed at {} ms of uptime",
+                        uptime_ms()
+                    )
+                }
                 Event::Sealed(n) => rt::println!("layerd: layer {n:02} sealed"),
                 Event::SealFailed(n, code) => {
                     rt::println!("layerd: the seal of layer {n:02} failed with the code {code}")
                 }
                 Event::Damaged(n) => rt::println!("layerd: the check found layer {n:02} damaged"),
+                Event::Clean(n, files) if cfg!(feature = "hold-lines") => {
+                    rt::println!(
+                        "layerd: layer {n:02} checked, {files} files match at {} ms of uptime",
+                        uptime_ms()
+                    )
+                }
                 Event::Clean(n, files) => {
                     rt::println!("layerd: layer {n:02} checked, {files} files match")
                 }
@@ -2365,7 +2433,10 @@ impl Layerd {
                 };
                 #[cfg(feature = "probe-restart")]
                 if path.ends_with(b"/.die") {
-                    rt::println!("layerd: probe-restart: the service ends with the exit code 1");
+                    rt::println!(
+                        "layerd: probe-restart: the service ends with the exit code 1 at {} ms of uptime",
+                        uptime_ms()
+                    );
                     sys::process_exit(1);
                 }
                 // An OPEN that creates or writes is a job whatever the path: its walk is in steps and
@@ -2926,9 +2997,12 @@ impl Service<0> for Layerd {
             match self.core.state {
                 State::Ready => {
                     rt::println!(
-                        "layerd: index of {} names built again in {} steps, live layer {live:02}",
+                        "layerd: index of {} names built again in {} steps, live layer {live:02}, in {} ms, READY at {} ms of uptime",
                         self.core.index.names(),
-                        self.core.build_steps()
+                        self.core.build_steps(),
+                        rt::time::ticks_to_ns(rt::time::now().saturating_sub(self.rebuild_at))
+                            / 1_000_000,
+                        uptime_ms()
                     );
                     self.layer_op_result(Ok(live));
                     self.hash_pump();
