@@ -6035,7 +6035,12 @@ fn posix_poll_probe() -> Result<(), String> {
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("tty", "tty", TTY_STACK_SIZE, &["quiet-steps"]),
         POSIX_PROCS_PROGRAMS[1],
-        ("pipe", "pipe", PIPE_STACK_SIZE, &["quiet-steps", "die-probe"]),
+        (
+            "pipe",
+            "pipe",
+            PIPE_STACK_SIZE,
+            &["quiet-steps", "die-probe"],
+        ),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
         ("posix-poll", "posix-poll", POSIX_STACK_SIZE, &[]),
