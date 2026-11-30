@@ -4765,6 +4765,15 @@ mod hashing_tests {
                     commit::run(&mut bulk, &order)
                 };
                 assert!(core.write_done(&ended).is_ok());
+                // Every COMPOSITION a write leaves on the volume parses (a removal drops the lines
+                // of the children before their parents, a SQUASH renumbers the parents).
+                let text = node(core, "/.layers/COMPOSITION").unwrap().data.clone();
+                assert!(
+                    Composition::parse(&text).is_ok(),
+                    "{:?}: {}",
+                    order.kind,
+                    String::from_utf8_lossy(&text)
+                );
                 moved = true;
             }
             if !moved {
@@ -5621,7 +5630,7 @@ mod ops_tests {
         assert!(node(&core, "/.layers/work").is_some());
         let seen = events(&mut core);
         assert!(
-            seen.ends_with(&[Event::Removed(2), Event::Removed(3)]),
+            seen.ends_with(&[Event::Removed(3), Event::Removed(2)]),
             "{seen:?}"
         );
         // The data file service was told READ_WRITE for them (the fake table forgot the paths).

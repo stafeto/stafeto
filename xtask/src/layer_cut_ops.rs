@@ -82,6 +82,10 @@ pub const POINTS: [(&str, &[(u8, &str)]); 4] = [
             ),
             (10, "the rename of COMPOSITION is made, no file is removed"),
             (14, "half the files of a layer are removed"),
+            (
+                15,
+                "the line of one layer of the removal is dropped, the next is not",
+            ),
         ],
     ),
 ];
@@ -194,7 +198,7 @@ mod tests {
 
     #[test]
     fn the_points_are_those_of_the_service_and_each_operation_has_some() {
-        let known: [u8; 6] = [9, 10, 11, 12, 13, 14];
+        let known: [u8; 7] = [9, 10, 11, 12, 13, 14, 15];
         for (op, points) in POINTS {
             assert!(!points.is_empty(), "{op}");
             for (p, _) in points {

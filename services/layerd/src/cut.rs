@@ -40,6 +40,8 @@ pub const SQUASH_MID: u8 = 12;
 pub const SQUASH_WRITTEN: u8 = 13;
 /// Half the files of a layer being removed are gone.
 pub const REMOVE_MID: u8 = 14;
+/// The line of one removed layer is dropped, and the line of another layer of the removal is not.
+pub const REMOVE_BETWEEN: u8 = 15;
 
 /// The point of the build, 0 for none.
 pub const AT: u8 = if cfg!(feature = "probe-cut") {
@@ -87,6 +89,7 @@ mod tests {
             SQUASH_MID,
             SQUASH_WRITTEN,
             REMOVE_MID,
+            REMOVE_BETWEEN,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(*a != 0);

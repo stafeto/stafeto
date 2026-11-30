@@ -350,6 +350,17 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
             return failed(code_of(e));
         }
     };
+    // A cut between the drops of the lines of a removal: the volume has one of the lines gone and
+    // another still `removing`.
+    if matches!(order.kind, Kind::Dropped { .. })
+        && crate::cut::armed(crate::cut::REMOVE_BETWEEN)
+        && next
+            .layers()
+            .iter()
+            .any(|l| l.state == crate::composition::State::Removing)
+    {
+        bulk.cut(crate::cut::REMOVE_BETWEEN);
+    }
     // A layer that was live, or the layer a SQUASH made, is frozen now: a description of one of
     // its files changes nothing.
     let read_only_failed = freezes.is_some_and(|n| bulk.read_only(&layer_root(n)).is_err());

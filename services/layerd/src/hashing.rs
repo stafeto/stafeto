@@ -306,8 +306,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if !self.serving() {
             return None;
         }
-        let layer = self.composition.layers().iter().find_map(|x| {
+        // A layer goes after the layers that stand on it: a line is written only after its
+        // children's lines are gone, so that every COMPOSITION on the volume parses (a parent line
+        // comes first).
+        let layers = self.composition.layers();
+        let layer = layers.iter().find_map(|x| {
             (x.state == LayerState::Removing
+                && !layers.iter().any(|y| y.parent == Some(x.number))
                 && !self.hash.jobs.holds(Kind::Remove, x.number)
                 && self.hash.remove_failed >> x.number & 1 == 0
                 && !self.hash.dropped.contains(&Some(x.number)))
