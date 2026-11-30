@@ -275,6 +275,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("kernel tests 512M icount", 1),
     ("kernel tests 2G icount", 1),
     ("tty", 10),
+    ("console-lines", 6),
     ("entropy", 6),
     ("pci-walk", 4),
     ("blk-probe", 15),
