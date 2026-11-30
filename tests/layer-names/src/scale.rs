@@ -448,8 +448,16 @@ fn make_layer_of(names: &Handle<Channel>, dir: &str, count: u32) -> bool {
 fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
     let before = super::freeze::names_count();
     let name = "a squash of two sealed layers keeps the names";
-    let made = make_layer_of(names, "/sqa", 60)
+    // A check of the layer 00 runs in the hasher thread while the layer `sqa` is frozen: the write of
+    // COMPOSITION that the freeze orders must not wait behind it (the gate of the hold).
+    let made = make_layer_of(names, "/sqa", 60);
+    let checking = super::freeze::check_async(b"0");
+    let made = made
+        && checking.is_some()
         && super::freeze::freeze(b"sqa") == 0
+        && checking
+            .as_ref()
+            .is_some_and(|(s, key)| super::freeze::check_wait(s, *key) == 0)
         && make_layer_of(names, "/sqb", 60)
         && super::freeze::freeze(b"sqb") == 0;
     if !made {

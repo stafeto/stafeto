@@ -105,6 +105,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         Ok(self.composition.live().number)
     }
 
+    /// Who holds the lock of the changes plus one (0 for none).
+    pub fn holder(&self) -> u8 {
+        self.work.holder()
+    }
+
     /// The build over the new stack is READY: the lock of the changes goes.
     pub fn rebuilt(&mut self) {
         self.work.unlock(FREEZE_LOCK);

@@ -1281,11 +1281,13 @@ impl Layerd {
             if self.core.state == State::Starting {
                 let _ = sys::notify(&self.step, 1);
             }
-            // The lock of the changes is free: a change that waited for it goes on.
+            // The lock of the changes is free: a change that waited for it goes on, and so do the
+            // moves of a SQUASH.
             if self.has_jobs() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
             self.hash_pump();
+            self.kick_squash();
             return;
         }
         if self
@@ -1716,7 +1718,6 @@ impl Layerd {
         }
         self.hash_tell();
         self.squash_tell();
-        self.kick_squash();
     }
 
     /// The raise of the root during the build: the write of COMPOSITION goes to the worker.
@@ -2656,7 +2657,6 @@ impl Service<0> for Layerd {
             self.last_check_ns = now;
         }
         self.hash_pump();
-        self.kick_squash();
     }
 
     /// The client of a label went (a session that never sent a request included): its
