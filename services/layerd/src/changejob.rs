@@ -35,8 +35,8 @@
 //! both.
 
 use crate::change::{
-    F, INO_BLOCK, INO_LOW, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed,
-    reserved, split,
+    F, INO_BLOCK, LINK_MODE, Leaf, Parent, Parts, Stop, denial, fail, removal_allowed, reserved,
+    split,
 };
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;
@@ -3292,9 +3292,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         fail(crate::starting::code(crate::starting::Cause::Lock))
     }
 
-    /// Asks for the next block of numbers while the present one has `INO_LOW` left or fewer (the
-    /// first one, at the start, when none is held): the write of COMPOSITION is made at the copy
-    /// thread before the change that would have waited for it asks.
+    /// Asks for the next block of numbers when none is left (the first one at the start, when none
+    /// is held): the write of COMPOSITION is made at the copy thread, and the loop orders it when no
+    /// change runs, so that the calls of the write to the data file service do not meet the steps of
+    /// a change.
     pub fn ino_prefetch(&mut self) {
         if !self.writes.started {
             self.writes.ino_next = self.composition.ino;
@@ -3303,7 +3304,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         if self.hash.ino_wanted.is_none()
             && self.hash.ino_error.is_none()
-            && self.writes.ino_limit - self.writes.ino_next <= INO_LOW
+            && self.writes.ino_next >= self.writes.ino_limit
             && self.writes.ino_limit + INO_BLOCK < UPPER_INO_TAG
         {
             self.hash.ino_wanted = Some(self.writes.ino_limit + INO_BLOCK);

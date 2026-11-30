@@ -304,6 +304,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 run.mover.reset();
                 run.mid = false;
                 run.ro_sent = false;
+                run.pend = None;
                 self.set_ranks();
             }
             (Write::SquashBegin { .. }, code) => self.squash_over(Err(code), false),
@@ -344,6 +345,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         run.mover.reset();
         run.mid = true;
         run.ro_sent = false;
+        run.pend = None;
         run.job = None;
         run.result = None;
         run.lines = 0;
@@ -384,6 +386,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 Err(e) => self.squash_failure(e),
             };
         };
+        if let Some((layer, len, used)) = self.squash.pend.take() {
+            let path = self.squash.pend_path;
+            self.squash_index(layer, n, &path[..len]);
+            self.squash.mover.advance(used);
+            let half = (self.squash.lines / 2).max(1);
+            if !self.squash.mid
+                && self.squash.mover.lines >= half
+                && crate::cut::armed(crate::cut::SQUASH_MID)
+            {
+                self.squash.mid = true;
+                self.volume.cut(crate::cut::SQUASH_MID);
+            }
+            return SquashStep::More;
+        }
         self.squash.phase_seen = 2;
         if !self.squash.mover.settle() {
             return self.squash_failure(proto_wire::Status::BadSize);
@@ -457,17 +473,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 match done {
                     Ok(false) => SquashStep::More,
                     Ok(true) => {
-                        self.squash_index(layer, n, &path[..len]);
-                        self.squash.sub = 0;
-                        self.squash.mover.advance(used);
-                        let half = (self.squash.lines / 2).max(1);
-                        if !self.squash.mid
-                            && self.squash.mover.lines >= half
-                            && crate::cut::armed(crate::cut::SQUASH_MID)
-                        {
-                            self.squash.mid = true;
-                            self.volume.cut(crate::cut::SQUASH_MID);
-                        }
+                        // The index follows in the next step: the call and the entry in the index
+                        // are each a step of their own (their cost together is over a step).
+                        let run = &mut self.squash;
+                        run.pend_path[..len].copy_from_slice(&path[..len]);
+                        run.pend = Some((layer, len, used));
+                        run.sub = 0;
                         SquashStep::More
                     }
                     Err(e) => self.squash_failure(e),
@@ -562,6 +573,10 @@ pub struct SquashRun {
     pub failure: Option<proto_wire::Status>,
     /// Where the last step of the moves got to (for the line of the steps).
     pub phase_seen: u8,
+    /// The line whose call is made and whose entry in the index is next: the layer it came from,
+    /// the length of its path (in `pend_path`) and the bytes of the list it takes.
+    pend: Option<(u8, usize, usize)>,
+    pend_path: [u8; 512],
 }
 
 impl SquashRun {
@@ -593,6 +608,8 @@ impl SquashRun {
             result: None,
             failure: None,
             phase_seen: 0,
+            pend: None,
+            pend_path: [0; 512],
         }
     }
 }

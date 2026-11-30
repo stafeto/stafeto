@@ -156,6 +156,9 @@ pub struct Hashing {
     /// The end of the block of file numbers a change job asked for (`Write::Ino`), and the code of
     /// the write when it failed (told to the change that asks again).
     pub ino_wanted: Option<u64>,
+    /// Changes run: the write of the counter waits for a step with none (its calls to the data file
+    /// service would meet the steps of the changes).
+    pub ino_hold: bool,
     pub ino_error: Option<u32>,
     /// The layers whose files are gone and whose line waits to be dropped (`Write::Dropped`).
     dropped: [Option<u8>; RESULTS],
@@ -178,6 +181,7 @@ impl Hashing {
             events: [None; EVENTS],
             flag_error: None,
             ino_wanted: None,
+            ino_hold: false,
             ino_error: None,
             dropped: [None; RESULTS],
             remove_failed: 0,
@@ -434,7 +438,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if !self.serving() {
             return None;
         }
-        if let Some(limit) = self.hash.ino_wanted {
+        if let Some(limit) = self.hash.ino_wanted
+            && !self.hash.ino_hold
+        {
             return Some(Write::Ino { limit });
         }
         if let Some(layer) = self.hash.dropped.iter().flatten().next() {

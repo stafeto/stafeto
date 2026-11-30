@@ -1012,6 +1012,7 @@ impl Layerd {
         if self.core.hash.ino_wanted.is_some()
             && self.core.state == State::Ready
             && !self.core.hash.committing
+            && !self.has_jobs()
             && !self.core.change_locked()
             && worker::commit_free()
         {
@@ -1628,8 +1629,9 @@ impl Layerd {
         while let Some(e) = hasher::collect_job() {
             self.core.job_ended(&e);
         }
-        // The block of file numbers is asked for before a change needs it.
+        // The block of file numbers is asked for at the start, and written when no change runs.
         self.core.ino_prefetch();
+        self.core.hash.ino_hold = self.has_jobs();
         let mut kicked = false;
         let mut commit = false;
         while let Some(order) = self.core.seal_wanted() {
