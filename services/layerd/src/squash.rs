@@ -643,7 +643,9 @@ impl Merge {
                     self.phase = Phase::CloseSources(k + 1);
                     return Ok(Progress::More);
                 }
-                bulk.cut(cut::SQUASH_LISTED);
+                if cut::armed(cut::SQUASH_LISTED) {
+                    bulk.cut(cut::SQUASH_LISTED);
+                }
                 self.phase = Phase::Done;
                 Ok(Progress::Done { lines: self.lines })
             }
@@ -1237,7 +1239,9 @@ impl Join {
                     &work_path(b'i', self.layer),
                     &crate::seal::inodes_path(self.layer),
                 )?;
-                bulk.cut(cut::SQUASH_WRITTEN);
+                if cut::armed(cut::SQUASH_WRITTEN) {
+                    bulk.cut(cut::SQUASH_WRITTEN);
+                }
                 let root = self.sha.take().map_or([0; 32], |s| s.finalize().into());
                 self.phase = JoinPhase::Idle;
                 Ok(Joined::Done {

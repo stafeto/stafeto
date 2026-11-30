@@ -2855,6 +2855,26 @@ static int a_removal_takes_a_deferred_subtree_and_leaves_the_rest(void) {
     return 0;
 }
 
+static int a_squash_of_two_layers_keeps_the_names_and_the_bytes(void) {
+    struct stat st;
+    /* Two more layers over the stack: 06 holds /rb/f and /rb/g, 07 holds /rb/h. */
+    LP_CHECK(make_file("/rb/g", "g6\n") == 0);
+    LP_CHECK(run_helper("freeze", "L6", NULL) == 0);
+    LP_CHECK(make_file("/rb/h", "h7\n") == 0 && make_file("/rb/a", "a8\n") == 0);
+    LP_CHECK(run_helper("freeze", "L7", NULL) == 0);
+    LP_CHECK(run_helper4("list", "4", "8", "0") == 0);
+    LP_CHECK(run_helper("squash", "6", "7") == 0);
+    LP_CHECK(run_helper("status", "wait", NULL) == 0);
+    /* Three frozen layers are left: 00, 01 and the new one, with the live layer on it. */
+    LP_CHECK(run_helper4("list", "3", "8", "0") == 0);
+    LP_CHECK(has_bytes("/rb/a", "a8\n") && has_bytes("/rb/b", "b1\n") && has_bytes("/rb/dir/x", "x0\n"));
+    LP_CHECK(has_bytes("/rb/f", "f6\n") && has_bytes("/rb/g", "g6\n") && has_bytes("/rb/h", "h7\n"));
+    LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
+    /* A write to a name that moved copies it up as to any frozen name. */
+    LP_CHECK(make_file("/rb/h", "h9\n") == 0 && has_bytes("/rb/h", "h9\n"));
+    return 0;
+}
+
 static int rollback_first(void) {
     if (lp_session() != 0) {
         printf("layer-posix: the program started with a session\n");
@@ -2864,6 +2884,7 @@ static int rollback_first(void) {
     run_check("a rollback to the lowest layer takes the names above it away", a_rollback_to_the_lowest_layer_takes_the_names_above_it_away);
     run_check("a rollback forward brings every name back with its bytes", a_rollback_forward_brings_every_name_back_with_its_bytes);
     run_check("a removal takes a deferred subtree and leaves the rest", a_removal_takes_a_deferred_subtree_and_leaves_the_rest);
+    run_check("a squash of two layers keeps the names and the bytes", a_squash_of_two_layers_keeps_the_names_and_the_bytes);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -2875,11 +2896,11 @@ static int rollback_first(void) {
 /* The second boot: the stack the first one left, built from the volume. */
 static int the_stack_after_a_rollback_and_a_removal_is_the_same_after_a_restart(void) {
     struct stat st;
-    LP_CHECK(has_bytes("/rb/a", "a1\n") && has_bytes("/rb/b", "b1\n") && has_bytes("/rb/f", "f6\n"));
-    LP_CHECK(has_bytes("/rb/dir/x", "x0\n"));
+    LP_CHECK(has_bytes("/rb/a", "a8\n") && has_bytes("/rb/b", "b1\n") && has_bytes("/rb/f", "f6\n"));
+    LP_CHECK(has_bytes("/rb/g", "g6\n") && has_bytes("/rb/h", "h9\n") && has_bytes("/rb/dir/x", "x0\n"));
     LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
     LP_CHECK(FAILS(stat("/rb/e", &st), ENOENT) && FAILS(stat("/rb/dir/y", &st), ENOENT));
-    LP_CHECK(run_helper4("list", "2", "6", "0") == 0);
+    LP_CHECK(run_helper4("list", "3", "8", "0") == 0);
     return 0;
 }
 

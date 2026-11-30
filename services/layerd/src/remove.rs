@@ -183,7 +183,7 @@ impl Remove {
                 match bulk.unlink(&self.path[..at]) {
                     Ok(()) => {
                         self.files += 1;
-                        if self.files == HALF {
+                        if self.files == HALF && crate::cut::armed(crate::cut::REMOVE_MID) {
                             bulk.cut(crate::cut::REMOVE_MID);
                         }
                     }

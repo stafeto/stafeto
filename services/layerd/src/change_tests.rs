@@ -5665,6 +5665,35 @@ mod ops_tests {
     }
 
     #[test]
+    fn a_write_to_a_name_in_a_directory_only_the_layers_have_copies_it_up_after_a_squash() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        mkdir(&mut core, 0, "/rbx", 0o755).unwrap();
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/rbx/f").unwrap();
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/rbx/g").unwrap();
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/rbx/h").unwrap();
+        assert_eq!(freeze_with(&mut core, b""), Ok((2, 3)));
+        settle_hash(&mut core);
+        core.squash_start(&number(1), &number(2), None).unwrap();
+        settle_hash(&mut core);
+        assert_eq!(core.squash.result, Some(Ok(())));
+        frozen_copy(&mut core, 0, f::READ_WRITE, "/rbx/h");
+        let live = core.composition.live().number;
+        assert!(node(&core, &format!("/.layers/{live:02}/rbx/h")).is_some());
+        // A second name of the same directory: the directory is there in the live layer already
+        // (the live layer has a lower number than the new layer, which stands under it).
+        frozen_copy(&mut core, 0, f::READ_WRITE, "/rbx/g");
+        assert!(node(&core, &format!("/.layers/{live:02}/rbx/g")).is_some());
+        assert_eq!(
+            node(&core, &format!("/.layers/{live:02}/rbx/g")).unwrap().data,
+            Vec::<u8>::new()
+        );
+    }
+
+    #[test]
     fn a_squash_that_was_cut_goes_on_at_the_start_and_gives_the_same_layer() {
         // The run with no cut, for the layer it makes.
         let whole = {

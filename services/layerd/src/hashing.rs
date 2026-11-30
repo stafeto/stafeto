@@ -588,6 +588,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if !self.serving() {
             return Err(l::STARTING);
         }
+        // The layers of a SQUASH change under a check.
+        if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
+        }
         if self.hash.check.as_ref().is_some_and(|r| r.owner.is_some()) {
             return Err(l::BUSY);
         }
@@ -820,6 +824,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 l::JOB_CHECK
             };
             queued -= 1;
+        }
+        if running == l::JOB_NONE && self.squash.phase != crate::ops::SqPhase::Idle {
+            running = l::JOB_SQUASH;
         }
         // Layers that go count as the removal while their lines stay.
         if running == l::JOB_NONE

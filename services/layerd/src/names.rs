@@ -488,6 +488,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             self.stack[self.stack_len] = live;
             self.stack_len += 1;
         }
+        self.set_ranks();
         Ok((frozen, live))
     }
 
@@ -569,7 +570,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
     /// layers are no part of the merged view, and every layer of the stack must be on the volume.
-    fn make_stack(&mut self) {
+    pub(crate) fn make_stack(&mut self) {
         self.stack_len = 0;
         for l in self.composition.layers() {
             if matches!(l.state, LayerState::Frozen | LayerState::Live) {
@@ -582,6 +583,30 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             self.stack[..self.stack_len].reverse();
         }
         self.build_at = 0;
+        self.set_ranks();
+    }
+
+    /// The order of the layers of the names: the stack, and the layer of a SQUASH over the layer it
+    /// stands on (its moves put names in it, over the layers of the range).
+    pub(crate) fn set_ranks(&mut self) {
+        let mut order = [0u8; MAX_LINES];
+        let mut n = 0;
+        for l in self.composition.layers() {
+            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
+                order[n] = l.number;
+                n += 1;
+                for t in self.composition.layers() {
+                    if t.state == LayerState::Squash && t.parent == Some(l.number) && n < MAX_LINES {
+                        order[n] = t.number;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if cfg!(feature = "break-layerd-build-order") {
+            order[..n].reverse();
+        }
+        self.index.set_ranks(&order[..n]);
     }
 
     /// The manifest of a sealed layer did not match: the root is raised (a write of COMPOSITION the

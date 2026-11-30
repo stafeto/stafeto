@@ -258,7 +258,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The SQUASH ended in this instance, with its result; `stuck` leaves the layer of the SQUASH
     /// in COMPOSITION (a start goes on with it) and nothing else may change until then.
-    pub(crate) fn squash_over(&mut self, result: Result<(), u32>, stuck: bool) {
+    pub fn squash_over(&mut self, result: Result<(), u32>, stuck: bool) {
         self.squash.result = Some(result);
         self.squash.active = false;
         if let Some(h) = self.squash.handle.take() {
@@ -297,11 +297,15 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 run.mover.reset();
                 run.mid = false;
                 run.ro_sent = false;
+                self.set_ranks();
             }
             (Write::SquashBegin { .. }, code) => self.squash_over(Err(code), false),
             (Write::SquashEnd { .. }, 0) => {
                 self.squash_over(Ok(()), false);
                 self.hash.remove_failed = 0;
+                // The layers of the range are gone from the stack: the new layer stands in their
+                // place.
+                self.make_stack();
             }
             (Write::SquashEnd { .. }, code) => self.squash_over(Err(code), true),
             _ => {}
@@ -441,7 +445,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         self.squash.sub = 0;
                         self.squash.mover.advance(used);
                         let half = (self.squash.lines / 2).max(1);
-                        if !self.squash.mid && self.squash.mover.lines >= half {
+                        if !self.squash.mid
+                            && self.squash.mover.lines >= half
+                            && crate::cut::armed(crate::cut::SQUASH_MID)
+                        {
                             self.squash.mid = true;
                             self.volume.cut(crate::cut::SQUASH_MID);
                         }

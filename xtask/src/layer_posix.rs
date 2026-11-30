@@ -1590,13 +1590,14 @@ const PASSED_ROLLBACK: &str = "layer-posix: rollback checks passed";
 const PASSED_ROLLBACK_REREAD: &str = "layer-posix: rollback reread checks passed";
 
 /// The checks of the rollback phase (`cargo xtask layer-posix rollback`), in the order the probe runs
-/// them: three frozen layers and a live one, a rollback to the lowest, a rollback forward and a
-/// removal of a deferred subtree.
-pub const ROLLBACK_CHECKS: [&str; 4] = [
+/// them: three frozen layers and a live one, a rollback to the lowest, a rollback forward, a
+/// removal of a deferred subtree and a squash of two layers.
+pub const ROLLBACK_CHECKS: [&str; 5] = [
     "the names of three layers and a live one are made",
     "a rollback to the lowest layer takes the names above it away",
     "a rollback forward brings every name back with its bytes",
     "a removal takes a deferred subtree and leaves the rest",
+    "a squash of two layers keeps the names and the bytes",
 ];
 
 /// The check of the second boot, on the disk the first one left.
@@ -1604,13 +1605,20 @@ pub const ROLLBACK_REREAD_CHECKS: [&str; 1] =
     ["the stack after a rollback and a removal is the same after a restart"];
 
 /// The breaks the rollback probe must catch.
-pub const ROLLBACK_BREAKS: [(&str, &str, bool, &str); 1] = [
+pub const ROLLBACK_BREAKS: [(&str, &str, bool, &str); 2] = [
     // The live layer is dropped whatever it holds: the rollback forward finds /rb/d gone.
     (
         "break-layerd-rollback-drop-live",
         "layerd",
         false,
         "a rollback forward brings every name back with its bytes",
+    ),
+    // The squash moves the files down into the lowest layer of its range, which is removed after.
+    (
+        "break-layerd-squash-in-place",
+        "layerd",
+        false,
+        "a squash of two layers keeps the names and the bytes",
     ),
 ];
 
@@ -1652,7 +1660,8 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
         "STAFLAYR 2\n",
         "layer 00 frozen sealed",
         "layer 01 frozen sealed",
-        "layer 06 live unsealed",
+        "layer 09 frozen sealed",
+        "layer 08 live unsealed",
     ] {
         if !text.contains(want) {
             return Err(format!(
@@ -1660,7 +1669,9 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
     }
-    for gone in ["removing", "deferred", "layer 02", "layer 03", "layer 05"] {
+    for gone in [
+        "removing", "deferred", "squash", "layer 02", "layer 03", "layer 05", "layer 06", "layer 07",
+    ] {
         if text.contains(gone) {
             return Err(format!(
                 "layer-posix rollback: COMPOSITION on the disk still has {gone:?}: {text:?}"
@@ -1671,6 +1682,8 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
         &b"/.layers/02.MANIFEST"[..],
         b"/.layers/03.MANIFEST",
         b"/.layers/05.MANIFEST",
+        b"/.layers/06.MANIFEST",
+        b"/.layers/07.MANIFEST",
         b"/.layers/02.INODES",
     ] {
         if crate::data_image::read_volume_file(&disk.0, file).is_ok_and(|b| !b.is_empty()) {
