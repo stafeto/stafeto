@@ -5731,6 +5731,39 @@ mod ops_tests {
     }
 
     #[test]
+    fn a_name_that_has_moved_is_seen_and_changed_only_after_its_step_of_the_index() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        mkdir(&mut core, 0, "/mv", 0o755).unwrap();
+        for i in 0..6 {
+            let p = format!("/mv/a{i}");
+            open(&mut core, 0, creating(f::READ_WRITE, 0o644), &p).unwrap();
+        }
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/mv/b0").unwrap();
+        assert_eq!(freeze_with(&mut core, b""), Ok((1, 2)));
+        settle_hash(&mut core);
+        core.squash_start(&number(0), &number(1), None).unwrap();
+        settle_until(&mut core, |c| c.squash_pending().is_some());
+        let path = String::from_utf8(core.squash_pending().expect("a name has moved")).unwrap();
+        // The name is gone from its old layer and the index still says so: a read of it is not
+        // ENOENT (the loop answers STARTING until the index follows), and no change of names can
+        // take the lock of the changes.
+        let seen = stat(&mut core, 0, &path, 0);
+        let enoent = Status::Unknown(proto_fs::NO_ENTRY);
+        assert!(seen.is_ok() || seen != Err(enoent), "{seen:?}");
+        assert!(core.change_locked());
+        // The step of the index lets the lock go, and the name is read in its new layer.
+        assert_eq!(core.squash_step(), crate::ops::SquashStep::More);
+        assert!(core.squash_pending().is_none());
+        assert!(!core.change_locked());
+        assert!(stat(&mut core, 0, &path, 0).is_ok());
+        settle_hash(&mut core);
+        assert_eq!(core.squash.result, Some(Ok(())));
+    }
+
+    #[test]
     fn a_listing_of_1024_names_across_the_range_loses_nothing_while_the_moves_run() {
         let mut world = World::new();
         let mut core = world.core(volume());

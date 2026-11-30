@@ -1521,7 +1521,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         };
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         let is_link = self.index.entry(id).is_some_and(|e| e.kind == Kind::Link);
         if walked.trailing && (stat.kind != d::KIND_DIRECTORY || is_link) {
             return Err(st(proto_fs::NOT_DIRECTORY));
@@ -1571,7 +1575,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         };
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         posix_perm::access(
             c.who.ids,
             c.who.groups(),
@@ -1632,7 +1640,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         let mut vp = [0u8; 512];
         let len = self.vpath(dir, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         n::write_info(&node_from(&stat)?, w)
     }
 

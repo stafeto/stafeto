@@ -273,6 +273,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             .push_event(crate::hashing::Event::Squashed(result.map(|()| n)));
         self.squash.result = Some(result);
         self.squash.active = false;
+        if self.squash.locked {
+            self.squash.locked = false;
+            self.work.unlock(SQUASH_LOCK);
+        }
         if let Some(h) = self.squash.handle.take() {
             let _ = self.volume.close(h);
         }
@@ -399,6 +403,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.squash_index(c.layer, n, &path[..c.len]);
                 self.squash.mover.advance(c.used);
                 self.squash.stage = SqStage::Next;
+                if self.squash.locked {
+                    self.squash.locked = false;
+                    self.work.unlock(SQUASH_LOCK);
+                }
                 let half = (self.squash.lines / 2).max(1);
                 if !self.squash.mid
                     && self.squash.mover.lines >= half
@@ -504,7 +512,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let into = crate::squash::into_layer(n, lowest);
         self.squash.phase_seen = 6;
         let done = move_step(&mut self.volume, into, &entry, &mut self.squash.sub);
-        self.work.unlock(SQUASH_LOCK);
+        // The lock stays through the next step when the name has moved: until the index says the new
+        // layer, a change of the name (a copy up from the old layer) would find it gone.
+        if done != Ok(true) {
+            self.work.unlock(SQUASH_LOCK);
+        } else {
+            self.squash.locked = true;
+        }
         match done {
             Ok(false) => SquashStep::More,
             Ok(true) => {
@@ -516,6 +530,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             Err(e) => self.squash_failure(e),
         }
+    }
+
+    /// The path of the name that has moved and waits for its step of the index (tests).
+    #[cfg(test)]
+    pub(crate) fn squash_pending(&self) -> Option<Vec<u8>> {
+        (self.squash.stage == SqStage::Index && self.squash.locked)
+            .then(|| self.squash.pend_path[..self.squash.cur.len].to_vec())
     }
 
     fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
@@ -606,6 +627,8 @@ pub struct SquashRun {
     pub phase_seen: u8,
     /// The stage of the line the moves hold, and the line.
     stage: SqStage,
+    /// The lock of the changes is held from the call of a move to the step of the index.
+    locked: bool,
     cur: SqCur,
     pend_path: [u8; 512],
 }
@@ -664,6 +687,7 @@ impl SquashRun {
             failure: None,
             phase_seen: 0,
             stage: SqStage::Next,
+            locked: false,
             cur: SqCur {
                 layer: 0,
                 ino: 0,
