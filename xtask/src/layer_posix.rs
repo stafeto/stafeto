@@ -266,8 +266,10 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
         Some("freeze") if args.len() == 2 && args[1] == "breaks" => freeze_breaks(machine),
+        Some("rollback") if args.len() == 1 => rollback(machine),
+        Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | freeze [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1518,7 +1520,25 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
 /// Each break of the stack, one or two boots each: the probe must fail and name the check the break is
 /// for.
 pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
-    for (feature, program, second, check) in FREEZE_BREAKS {
+    two_boot_breaks(
+        machine,
+        "freeze",
+        &FREEZE_BREAKS,
+        (FREEZE_PROBE, FREEZE_REREAD_PROBE),
+        (PASSED_FREEZE, PASSED_FREEZE_REREAD),
+    )
+}
+
+/// The breaks of a probe of one boot or two: the feature, the program it is a feature of, whether
+/// the check is of the second boot, and the check that must fail.
+fn two_boot_breaks(
+    machine: &qemu::Machine,
+    name: &str,
+    breaks: &[(&'static str, &'static str, bool, &'static str)],
+    (probe, reread): (&'static [&'static str], &'static [&'static str]),
+    (passed_first, passed_second): (&str, &str),
+) -> Result<(), String> {
+    for &(feature, program, second, check) in breaks {
         let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
         let build = |probe: &'static [&'static str]| {
             let mut b = Build {
@@ -1535,33 +1555,170 @@ pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
         let disk = new_disk()?;
         let (output, seconds) = if second {
             // The first boot must pass as it does without the break, and the second one fails.
-            let (first, _) = boot_on(machine, build(FREEZE_PROBE), &disk)?;
+            let (first, _) = boot_on(machine, build(probe), &disk)?;
             let _ = first;
-            boot_on(machine, build(FREEZE_REREAD_PROBE), &disk)?
+            boot_on(machine, build(reread), &disk)?
         } else {
-            boot_on(machine, build(FREEZE_PROBE), &disk)?
+            boot_on(machine, build(probe), &disk)?
         };
         let mine = mine(&output.lines);
         let passed = if second {
-            &PASSED_FREEZE_REREAD[PREFIX.len()..]
+            &passed_second[PREFIX.len()..]
         } else {
-            &PASSED_FREEZE[PREFIX.len()..]
+            &passed_first[PREFIX.len()..]
         };
         if mine.contains(&passed) {
             return Err(format!(
-                "layer-posix freeze breaks: {feature} did not fail the probe"
+                "layer-posix {name} breaks: {feature} did not fail the probe"
             ));
         }
         let failed: Vec<&&str> = mine.iter().filter(|l| l.contains(" FAILED")).collect();
         let wanted = format!("{check} FAILED");
         if !failed.iter().any(|l| l.starts_with(&wanted)) {
             return Err(format!(
-                "layer-posix freeze breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
+                "layer-posix {name} breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
             ));
         }
-        println!("layer-posix freeze breaks: {feature} is caught by {check:?} (in {seconds} s)");
+        println!("layer-posix {name} breaks: {feature} is caught by {check:?} (in {seconds} s)");
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------------------------- rollback
+
+const PASSED_ROLLBACK: &str = "layer-posix: rollback checks passed";
+const PASSED_ROLLBACK_REREAD: &str = "layer-posix: rollback reread checks passed";
+
+/// The checks of the rollback phase (`cargo xtask layer-posix rollback`), in the order the probe runs
+/// them: three frozen layers and a live one, a rollback to the lowest, a rollback forward, a
+/// removal of a deferred subtree and a squash of two layers.
+pub const ROLLBACK_CHECKS: [&str; 5] = [
+    "the names of three layers and a live one are made",
+    "a rollback to the lowest layer takes the names above it away",
+    "a rollback forward brings every name back with its bytes",
+    "a removal takes a deferred subtree and leaves the rest",
+    "a squash of two layers keeps the names and the bytes",
+];
+
+/// The check of the second boot, on the disk the first one left.
+pub const ROLLBACK_REREAD_CHECKS: [&str; 1] =
+    ["the stack after a rollback and a removal is the same after a restart"];
+
+/// The breaks the rollback probe must catch.
+pub const ROLLBACK_BREAKS: [(&str, &str, bool, &str); 2] = [
+    // The live layer is dropped whatever it holds: the rollback forward finds /rb/d gone.
+    (
+        "break-layerd-rollback-drop-live",
+        "layerd",
+        false,
+        "a rollback forward brings every name back with its bytes",
+    ),
+    // The squash moves the files down into the lowest layer of its range, which is removed after.
+    (
+        "break-layerd-squash-in-place",
+        "layerd",
+        false,
+        "a squash of two layers keeps the names and the bytes",
+    ),
+];
+
+const ROLLBACK_PROBE: &[&str] = &["phase-rollback"];
+const ROLLBACK_REREAD_PROBE: &[&str] = &["phase-rollbackreread"];
+
+/// The probe of ROLLBACK and REMOVE: the names across a rollback and a rollback forward (one boot), and a
+/// second boot on the disk the first one left.
+pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    let (first, first_seconds) = boot_on(
+        machine,
+        Build {
+            probe: ROLLBACK_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    read_checks(&first.lines, &ROLLBACK_CHECKS, PASSED_ROLLBACK)?;
+    qemu::expect_stopped_on(
+        &first,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    let (second, second_seconds) = boot_on(
+        machine,
+        Build {
+            probe: ROLLBACK_REREAD_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    read_checks(
+        &second.lines,
+        &ROLLBACK_REREAD_CHECKS,
+        PASSED_ROLLBACK_REREAD,
+    )?;
+    read_work_empty(&second.lines)?;
+    // COMPOSITION on the disk: the two layers that stay, the new live layer, and no line of a layer
+    // that goes; the layers that went have no directory, MANIFEST or INODES.
+    let text = crate::data_image::read_volume_file(&disk.0, b"/.layers/COMPOSITION")?;
+    let text = String::from_utf8_lossy(&text);
+    for want in [
+        "STAFLAYR 2\n",
+        "layer 00 frozen sealed",
+        "layer 01 frozen sealed",
+        "layer 09 frozen sealed",
+        "layer 08 live unsealed",
+    ] {
+        if !text.contains(want) {
+            return Err(format!(
+                "layer-posix rollback: COMPOSITION on the disk lacks {want:?}: {text:?}"
+            ));
+        }
+    }
+    for gone in [
+        "removing", "deferred", "squash", "layer 02", "layer 03", "layer 05", "layer 06",
+        "layer 07",
+    ] {
+        if text.contains(gone) {
+            return Err(format!(
+                "layer-posix rollback: COMPOSITION on the disk still has {gone:?}: {text:?}"
+            ));
+        }
+    }
+    for file in [
+        &b"/.layers/02.MANIFEST"[..],
+        b"/.layers/03.MANIFEST",
+        b"/.layers/05.MANIFEST",
+        b"/.layers/06.MANIFEST",
+        b"/.layers/07.MANIFEST",
+        b"/.layers/02.INODES",
+    ] {
+        if crate::data_image::read_volume_file(&disk.0, file).is_ok_and(|b| !b.is_empty()) {
+            return Err(format!(
+                "layer-posix rollback: {} is still on the disk",
+                String::from_utf8_lossy(file)
+            ));
+        }
+    }
+    qemu::expect_stopped_on(
+        &second,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix rollback on {}: {} checks of the rollbacks in {first_seconds} s, {} check after a restart in {second_seconds} s: ok",
+        machine.name,
+        ROLLBACK_CHECKS.len(),
+        ROLLBACK_REREAD_CHECKS.len(),
+    );
+    Ok(())
+}
+
+pub fn rollback_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    two_boot_breaks(
+        machine,
+        "rollback",
+        &ROLLBACK_BREAKS,
+        (ROLLBACK_PROBE, ROLLBACK_REREAD_PROBE),
+        (PASSED_ROLLBACK, PASSED_ROLLBACK_REREAD),
+    )
 }
 
 // ------------------------------------------------------------------ races, full volume and cut
@@ -2200,6 +2357,9 @@ mod tests {
             .chain(&BARE_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
+            .chain(&ROLLBACK_CHECKS)
+            .chain(&ROLLBACK_REREAD_CHECKS)
+            .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
@@ -2220,6 +2380,9 @@ mod tests {
                 + BARE_CHECKS.len()
                 + FREEZE_CHECKS.len()
                 + FREEZE_REREAD_CHECKS.len()
+                + ROLLBACK_CHECKS.len()
+                + ROLLBACK_REREAD_CHECKS.len()
+                + crate::layer_cut_ops::CUT_OPS_CHECKS.len()
                 + crate::layer_tamper::TAMPER_CHECKS.len()
         );
         for (feature, check) in SCRIPT_BREAKS {
@@ -2260,6 +2423,16 @@ mod tests {
             assert!(checks.contains(&check), "{feature}");
             assert!(["layerd", "datafsd"].contains(&program), "{feature}");
             assert!(feature.starts_with("break-layerd-") || feature.starts_with("break-datafs-"));
+        }
+        for (feature, program, reread, check) in ROLLBACK_BREAKS {
+            let checks: &[&str] = if reread {
+                &ROLLBACK_REREAD_CHECKS
+            } else {
+                &ROLLBACK_CHECKS
+            };
+            assert!(checks.contains(&check), "{feature}");
+            assert_eq!(program, "layerd");
+            assert!(feature.starts_with("break-layerd-"));
         }
         // The breaks of the write probe name a check of its phase.
         for (feature, reread, check) in WRITE_BREAKS {

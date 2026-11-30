@@ -141,6 +141,59 @@ fn a_description_of_a_file_under_a_read_only_directory_changes_nothing() {
     rig.call(ROOT, |w| p::chmod(b"/l/01/f", 0o640, w)).unwrap();
 }
 
+fn call_path(rig: &mut Rig, who: u64, method: p::Method, path: &[u8]) -> Result<(), Status> {
+    rig.call(who, |w| p::path_call(method, path, w)).map(drop)
+}
+
+#[test]
+fn read_write_takes_a_path_out_of_the_table_and_the_table_fills_again() {
+    let mut rig = tree();
+    rig.put(ROOT, b"/l/01/f", 0o644, b"x");
+    let f = rig.open(ROOT, b"/l/01/f", p::READ, 0).unwrap();
+    let erofs = Err(p::code(p::READ_ONLY));
+    // Forgetting a path that is not there is no error, and a POSIX session cannot send it.
+    assert_eq!(
+        call_path(&mut rig, ROOT, p::Method::ReadWrite, b"/l/01"),
+        Ok(())
+    );
+    assert_eq!(
+        call_path(&mut rig, OWNER, p::Method::ReadWrite, b"/l/01"),
+        Err(p::code(p::PERMISSION))
+    );
+    call_path(&mut rig, ROOT, p::Method::ReadOnly, b"/l/01").unwrap();
+    assert_eq!(rig.call(ROOT, |w| p::fchmod(f, 0o600, w)).map(drop), erofs);
+    // Forgotten: the description changes its file again; forgotten twice is no error.
+    for _ in 0..2 {
+        call_path(&mut rig, ROOT, p::Method::ReadWrite, b"/l/01").unwrap();
+    }
+    rig.call(ROOT, |w| p::fchmod(f, 0o600, w)).unwrap();
+    // The table holds its 16 paths, is full for a 17th, and a forget makes room again; the paths
+    // that stay keep their mark.
+    let names: Vec<Vec<u8>> = (0..crate::server::READ_ONLY_MAX)
+        .map(|i| format!("/l/p{i}").into_bytes())
+        .collect();
+    for n in &names {
+        call_path(&mut rig, ROOT, p::Method::ReadOnly, n).unwrap();
+    }
+    assert_eq!(
+        call_path(&mut rig, ROOT, p::Method::ReadOnly, b"/l/01"),
+        Err(p::code(p::TABLE_FULL))
+    );
+    call_path(&mut rig, ROOT, p::Method::ReadWrite, &names[3]).unwrap();
+    call_path(&mut rig, ROOT, p::Method::ReadOnly, b"/l/01").unwrap();
+    assert_eq!(rig.call(ROOT, |w| p::fchmod(f, 0o644, w)).map(drop), erofs);
+    // The layer's number is used again: the path leaves and joins, and the other 15 stay.
+    call_path(&mut rig, ROOT, p::Method::ReadWrite, b"/l/01").unwrap();
+    rig.call(ROOT, |w| p::fchmod(f, 0o644, w)).unwrap();
+    for n in names.iter().filter(|n| **n != names[3]) {
+        call_path(&mut rig, ROOT, p::Method::ReadOnly, n).unwrap();
+    }
+    assert_eq!(
+        call_path(&mut rig, ROOT, p::Method::ReadOnly, b"/l/01"),
+        Ok(())
+    );
+}
+
 #[test]
 fn programs_leave_the_last_files_to_a_native_client() {
     let mut rig = Rig::new();

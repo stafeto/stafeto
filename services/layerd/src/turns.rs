@@ -13,8 +13,6 @@ use proto_layer::JOBS_MAX;
 
 /// The places of the table.
 pub const PLACES: usize = JOBS_MAX as usize;
-/// A hash job gets a turn after this many turns of copies while copies wait.
-pub const COPY_TURNS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -22,6 +20,12 @@ pub enum Kind {
     Seal,
     /// The check of a sealed layer against its MANIFEST.
     Check,
+    /// The removal of the files of a layer that goes (JOB_REMOVE).
+    Remove,
+    /// The merge of the MANIFESTs of the layers of a SQUASH into the list of its moves.
+    Merge,
+    /// The files `N.MANIFEST` and `N.INODES` of the layer a SQUASH made.
+    Join,
 }
 
 /// The table is full.
@@ -149,7 +153,7 @@ impl Default for Table {
 }
 
 /// The job to run next among the ones waiting: the first seal in the order they came, else the
-/// first check.
+/// first removal, else the first check.
 pub fn pick(waiting: &[Option<(Kind, u64)>]) -> Option<usize> {
     let first = |kind: Kind| {
         waiting
@@ -159,40 +163,51 @@ pub fn pick(waiting: &[Option<(Kind, u64)>]) -> Option<usize> {
             .min_by_key(|&(_, seq)| seq)
             .map(|(i, _)| i)
     };
-    first(Kind::Seal).or_else(|| first(Kind::Check))
+    first(Kind::Seal)
+        .or_else(|| first(Kind::Merge))
+        .or_else(|| first(Kind::Join))
+        .or_else(|| first(Kind::Remove))
+        .or_else(|| first(Kind::Check))
 }
 
-/// What a turn of the worker is.
+/// What a turn of the copy thread is: a write of COMPOSITION goes first, then a unit of a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
+    Commit,
     Copy,
-    Hash,
     /// Nothing waits.
     Idle,
 }
 
-/// The count of the turns of copies since the last turn of a hash job.
-#[derive(Default)]
-pub struct Turns {
-    copies: u8,
+/// The next turn of the copy thread. The hash jobs are the other thread's and have no place here:
+/// a write of COMPOSITION that is ordered while the hasher has spent its budget waits for nothing
+/// but the unit of copy the thread is in.
+pub fn copy_turn(commit: bool, copies: bool) -> Turn {
+    if commit {
+        Turn::Commit
+    } else if copies {
+        Turn::Copy
+    } else {
+        Turn::Idle
+    }
 }
 
-impl Turns {
-    pub const fn new() -> Turns {
-        Turns { copies: 0 }
-    }
+/// What a turn of the hasher is: the load of a layer at the start goes first (the loop waits for
+/// it), then a unit of a hash job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HashTurn {
+    Load,
+    Job,
+    Idle,
+}
 
-    /// The next turn, given whether copies wait and whether a hash job does.
-    pub fn next(&mut self, copies: bool, hash: bool) -> Turn {
-        if hash && (!copies || self.copies >= COPY_TURNS) {
-            self.copies = 0;
-            Turn::Hash
-        } else if copies {
-            self.copies = self.copies.saturating_add(1);
-            Turn::Copy
-        } else {
-            Turn::Idle
-        }
+pub fn hash_turn(load: bool, job: bool) -> HashTurn {
+    if load {
+        HashTurn::Load
+    } else if job {
+        HashTurn::Job
+    } else {
+        HashTurn::Idle
     }
 }
 
@@ -201,16 +216,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hash_job_gets_every_fourth_turn_while_copies_wait_and_every_turn_when_none_do() {
-        let mut t = Turns::new();
-        let turns: std::vec::Vec<Turn> = (0..8).map(|_| t.next(true, true)).collect();
-        use Turn::*;
-        assert_eq!(turns, [Copy, Copy, Copy, Hash, Copy, Copy, Copy, Hash]);
-        // No copy waits: each turn is a hash turn.
-        assert!((0..5).all(|_| t.next(false, true) == Hash));
-        // Nothing to hash: copies have every turn; nothing at all is idle.
-        assert!((0..5).all(|_| t.next(true, false) == Copy));
-        assert_eq!(t.next(false, false), Idle);
+    fn a_commit_goes_before_a_copy_and_waits_for_no_hash_job() {
+        assert_eq!(copy_turn(true, true), Turn::Commit);
+        assert_eq!(copy_turn(true, false), Turn::Commit);
+        assert_eq!(copy_turn(false, true), Turn::Copy);
+        assert_eq!(copy_turn(false, false), Turn::Idle);
+        // The load of a layer goes before a hash job, and the hasher's queue has no say in the
+        // copy thread's turn: a commit is ordered while a job of the hasher runs and the hasher
+        // has spent its budget, and the copy thread's next turn is the commit.
+        assert_eq!(hash_turn(true, true), HashTurn::Load);
+        assert_eq!(hash_turn(false, true), HashTurn::Job);
+        assert_eq!(hash_turn(false, false), HashTurn::Idle);
+        let hasher_busy = hash_turn(false, true);
+        assert_eq!(hasher_busy, HashTurn::Job);
+        assert_eq!(copy_turn(true, true), Turn::Commit);
     }
 
     #[test]

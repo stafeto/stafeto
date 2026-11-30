@@ -134,7 +134,9 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub state: State,
     /// The builds that started again under another seed, and the place of the clearing between
     /// two of them (`Index::clear_step`).
-    reseeds: u8,
+    pub(crate) reseeds: u8,
+    /// The SQUASH under way (`ops`).
+    pub squash: crate::ops::SquashRun,
     clearing: Option<usize>,
     /// The build left names out for the buckets: the root is served read-only.
     pub partial: bool,
@@ -171,7 +173,7 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The sealed layers the build read from their manifests.
     pub manifest_layers: u32,
     /// The builds that started again because a MANIFEST changed under the build.
-    restarts: u8,
+    pub(crate) restarts: u8,
     /// The chain id of the layer the build read last, worked out from the roots.
     chain_below: Option<[u8; 32]>,
 }
@@ -357,6 +359,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             composition: Composition::first(),
             state: State::Starting,
             reseeds: 0,
+            squash: crate::ops::SquashRun::new(),
             clearing: None,
             partial: false,
             guard_sent: false,
@@ -462,6 +465,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if self.composition.held() >= crate::composition::MAX_LAYERS {
             return Err(l::TOO_MANY);
         }
+        // A SQUASH moves names between the layers: no layer is frozen over it.
+        if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
+        }
         if self.copies.in_work() > 0 {
             return Err(l::BUSY);
         }
@@ -485,6 +492,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             self.stack[self.stack_len] = live;
             self.stack_len += 1;
         }
+        self.set_ranks();
         Ok((frozen, live))
     }
 
@@ -537,6 +545,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.live[..11].copy_from_slice(&layer_root(number));
         self.live_len = 11;
         self.make_stack();
+        self.squash_resume();
         for i in 0..self.stack_len {
             let root = layer_root(self.stack[i]);
             match self.volume.stat(&root) {
@@ -545,14 +554,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 Err(e) => return Err(failed(e)),
             }
         }
-        for i in 0..self.stack_len {
-            let number = self.stack[i];
-            if self
-                .composition
-                .layer(number)
-                .is_some_and(|l| l.state == LayerState::Frozen)
-            {
-                self.volume.read_only(&layer_root(number)).map_err(failed)?;
+        // Every layer that is not live and not the target of a SQUASH is read only for descriptions:
+        // the frozen, deferred and removing ones (a table of at most 16 paths in the data file
+        // service).
+        for i in 0..self.composition.layers().len() {
+            let l = self.composition.layers()[i];
+            if matches!(
+                l.state,
+                LayerState::Frozen | LayerState::Deferred | LayerState::Removing
+            ) {
+                self.volume
+                    .read_only(&layer_root(l.number))
+                    .map_err(failed)?;
             }
         }
         self.remove_empty_unnamed().map_err(failed)?;
@@ -561,7 +574,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
     /// layers are no part of the merged view, and every layer of the stack must be on the volume.
-    fn make_stack(&mut self) {
+    pub(crate) fn make_stack(&mut self) {
         self.stack_len = 0;
         for l in self.composition.layers() {
             if matches!(l.state, LayerState::Frozen | LayerState::Live) {
@@ -574,6 +587,31 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             self.stack[..self.stack_len].reverse();
         }
         self.build_at = 0;
+        self.set_ranks();
+    }
+
+    /// The order of the layers of the names: the stack, and the layer of a SQUASH over the layer it
+    /// stands on (its moves put names in it, over the layers of the range).
+    pub(crate) fn set_ranks(&mut self) {
+        let mut order = [0u8; MAX_LINES];
+        let mut n = 0;
+        for l in self.composition.layers() {
+            if matches!(l.state, LayerState::Frozen | LayerState::Live) {
+                order[n] = l.number;
+                n += 1;
+                for t in self.composition.layers() {
+                    if t.state == LayerState::Squash && t.parent == Some(l.number) && n < MAX_LINES
+                    {
+                        order[n] = t.number;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if cfg!(feature = "break-layerd-build-order") {
+            order[..n].reverse();
+        }
+        self.index.set_ranks(&order[..n]);
     }
 
     /// The manifest of a sealed layer did not match: the root is raised (a write of COMPOSITION the
@@ -703,7 +741,26 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             Err(e) => return Err(e),
         }
-        self.remove_inside(WORK_DIR)
+        // The list of the moves of a SQUASH that was cut is the one thing in `work/` that is not
+        // left over: it steps out of the directory while the rest is removed.
+        let keep = self
+            .composition
+            .squash_target()
+            .map(|t| crate::squash::q_path(t.number));
+        let aside: &[u8] = b"/.layers/q.keep";
+        let kept = match keep {
+            Some(q) => match self.volume.rename(&q, aside) {
+                Ok(()) => true,
+                Err(Status::Unknown(d::NO_ENTRY)) => false,
+                Err(e) => return Err(e),
+            },
+            None => false,
+        };
+        let cleared = self.remove_inside(WORK_DIR);
+        if kept && let Some(q) = keep {
+            self.volume.rename(aside, &q)?;
+        }
+        cleared
     }
 
     /// Removes everything below `root`, depth first with no recursion: the path of the directory
@@ -1330,11 +1387,13 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }));
         }
         let path = &vp[..len];
-        self.open_rights(c, path, flags)?;
+        self.open_rights(c, path, flags)
+            .map_err(|e| self.moving(e))?;
         let handle = self
             .volume
             .open(path, Self::wire_flags(flags), 0)
-            .map_err(from_volume)?;
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         self.open_pass(handle, w)
     }
 
@@ -1396,7 +1455,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let path = &cont.vp[..cont.len];
         match cont.phase {
             OpenPhase::Stat => {
-                self.open_rights(c, path, cont.flags)?;
+                self.open_rights(c, path, cont.flags)
+                    .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Open;
                 Ok(Done::Continue(cont))
             }
@@ -1405,12 +1465,23 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 cont.handle = self
                     .volume
                     .open(path, Self::wire_flags(cont.flags), 0)
-                    .map_err(from_volume)?;
+                    .map_err(from_volume)
+                    .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Export;
                 Ok(Done::Continue(cont))
             }
             OpenPhase::Export => self.open_pass(cont.handle, w),
         }
+    }
+
+    /// The status of a call about a file of a frozen layer: while a SQUASH moves names, a file that is
+    /// gone from the layer the index named has moved, and the client asks again (the index says
+    /// the new layer by then).
+    pub(crate) fn moving(&self, e: Status) -> Status {
+        if self.squash.active && e == st(proto_fs::NO_ENTRY) {
+            return st(crate::starting::code(crate::starting::Cause::Lock));
+        }
+        e
     }
 
     /// An OPEN given up between its calls (its client went): the description it holds closes.
@@ -1450,7 +1521,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         };
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         let is_link = self.index.entry(id).is_some_and(|e| e.kind == Kind::Link);
         if walked.trailing && (stat.kind != d::KIND_DIRECTORY || is_link) {
             return Err(st(proto_fs::NOT_DIRECTORY));
@@ -1500,7 +1575,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         };
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         posix_perm::access(
             c.who.ids,
             c.who.groups(),
@@ -1561,7 +1640,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         let mut vp = [0u8; 512];
         let len = self.vpath(dir, &mut vp)?;
-        let stat = self.volume.stat(&vp[..len]).map_err(from_volume)?;
+        let stat = self
+            .volume
+            .stat(&vp[..len])
+            .map_err(from_volume)
+            .map_err(|e| self.moving(e))?;
         n::write_info(&node_from(&stat)?, w)
     }
 
@@ -1699,7 +1782,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The lower directory of a description that went closes; one that was being opened frees its
     /// place among the listings that resolve.
-    fn give_back(&mut self, dir: Option<L::Dir>, opening: bool) {
+    pub(crate) fn give_back(&mut self, dir: Option<L::Dir>, opening: bool) {
         if let Some(dir) = dir {
             self.lower.close_dir(dir);
             if opening {

@@ -76,6 +76,7 @@ pub fn method_name(method: u16) -> &'static str {
         Some(Method::Mkdir | Method::MkdirNumbered) => "MKDIR",
         Some(Method::Writers) => "WRITERS",
         Some(Method::ReadOnly) => "READ_ONLY",
+        Some(Method::ReadWrite) => "READ_WRITE",
         Some(_) => "other call",
         None if method == 0 => "no call (the CPU)",
         None => "unknown",
@@ -304,6 +305,11 @@ impl Volume for Data {
             .map(drop)
     }
 
+    fn read_write(&mut self, path: &[u8]) -> R<()> {
+        self.call(|w| p::path_call(Method::ReadWrite, path, w))
+            .map(drop)
+    }
+
     fn writers(&mut self, path: &[u8]) -> R<u32> {
         let buf = self.call(|w| p::path_call(Method::Writers, path, w))?;
         let mut r = p::reply(&buf.bytes[..buf.len])?;
@@ -347,31 +353,31 @@ impl Volume for Data {
     }
 
     fn load_begin(&mut self, layer: u8, root: &[u8; 32]) -> R<bool> {
-        Ok(crate::worker::load_begin(layer, root))
+        Ok(crate::hasher::load_begin(layer, root))
     }
 
     fn load_poll(&mut self) -> R<layerd::volume::LoadPoll> {
-        Ok(crate::worker::load_poll())
+        Ok(crate::hasher::load_poll())
     }
 
     fn load_chunk(&self) -> Option<&layerd::feed::Chunk> {
-        crate::worker::load_chunk()
+        crate::hasher::load_chunk()
     }
 
     fn load_release(&mut self) {
-        crate::worker::load_release()
+        crate::hasher::load_release()
     }
 
     fn load_opaque(&self, line: u64) -> bool {
-        crate::worker::load_opaque(line)
+        crate::hasher::load_opaque(line)
     }
 
     fn load_root_opaque(&self) -> bool {
-        crate::worker::load_root_opaque()
+        crate::hasher::load_root_opaque()
     }
 
     fn load_cancel(&mut self) {
-        crate::worker::load_cancel()
+        crate::hasher::load_cancel()
     }
 
     fn export(&mut self, handle: u32) -> R<Self::Pass> {

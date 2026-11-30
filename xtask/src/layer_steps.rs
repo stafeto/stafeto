@@ -104,7 +104,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 22] = [
+pub const CHECKS: [&str; 25] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -127,25 +127,34 @@ pub const CHECKS: [&str; 22] = [
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The checks of the stack of layers, which need the copy (they run with it).
-const FROZEN_CHECKS: [&str; 4] = [
+const FROZEN_CHECKS: [&str; 7] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
     "a rename of a directory with a frozen one below it is EXDEV",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The checks of the freeze and the seal, which a break that aims at another path leaves out.
-const SEAL_CHECKS: [&str; 2] = [
+const SEAL_CHECKS: [&str; 5] = [
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
+    "a squash of two sealed layers keeps the names",
+    "a rollback to the squashed layer builds the index again",
+    "a removal takes the layer that is deferred",
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 6] = [
+pub const BREAKS: [(&str, bool); 7] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -157,7 +166,18 @@ pub const BREAKS: [(&str, bool); 6] = [
     // The seal of the frozen layer (64 MiB and about 8,000 files) hashed in the step of the loop: the
     // step gate, or the watch of init when the service is silent for the time of the seal.
     ("break-layerd-hash-in-loop", true),
+    // The writes of COMPOSITION under the budget of the hasher: the lock of the changes is held for
+    // long (the gate of the hold, `hold_gate`).
+    ("break-layerd-commit-budgeted", false),
 ];
+
+/// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
+/// ticks: 50 ms of the clock of the guest (62.5 MHz), which `-icount` ties to the instructions it
+/// runs. This is the part of the hold of the lock of the changes that the scheduling of the threads
+/// decides. The rest of the hold is the write itself, whose calls to the data file service run at
+/// their own pace (the host's FSYNC after the copy of 64 MiB takes 200 ms, and the commits of a
+/// SQUASH 1.7 s), so the gate does not bound the whole hold.
+const HOLD_MAX_TICKS: u64 = 3_125_000;
 
 /// The line of the check that ends the copy: the waits of the loop before it are the window the
 /// copy gate judges.
@@ -356,6 +376,39 @@ pub fn gate(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String> {
     Ok(rows)
 }
 
+/// The gate of the hold: the lines `layerd: commit hold H ticks, waited W ticks for the thread` of the
+/// service (the build with `steps`) name the longest time the lock of the changes was held for a
+/// write of COMPOSITION and the longest time a write waited for its thread; at least one is due (a
+/// FREEZE is made), and the longest wait is at most `HOLD_MAX_TICKS`. The longest hold and wait.
+pub fn hold_gate(lines: &[String]) -> Result<(u64, u64), String> {
+    let key = "layerd: commit hold ";
+    let mut longest = (0u64, 0u64);
+    let mut any = false;
+    for line in lines {
+        let Some(at) = line.find(key) else { continue };
+        // `<H> ticks, waited <W> ticks for the thread`
+        let words: Vec<&str> = line[at + key.len()..].split_whitespace().collect();
+        let (Some(h), Some(w)) = (
+            words.first().and_then(|t| t.parse::<u64>().ok()),
+            words.get(3).and_then(|t| t.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        any = true;
+        longest = (longest.0.max(h), longest.1.max(w));
+    }
+    if !any {
+        return Err("layer-steps: the service told no hold of the lock of the changes for a write of COMPOSITION".into());
+    }
+    if longest.1 > HOLD_MAX_TICKS {
+        return Err(format!(
+            "layer-steps: a write of COMPOSITION waited {} ticks for its thread (the lock of the changes held {} ticks), over {HOLD_MAX_TICKS} (50 ms)",
+            longest.1, longest.0
+        ));
+    }
+    Ok(longest)
+}
+
 /// The reads of the copy in the RAM file service (kind 63, the step of READ_AT_FD_INTO of 12 KiB):
 /// none over B, at most 0.9 B and seen at all, so that the copy of the lower file of 64 MiB was made
 /// through them. The longest of the kind, in ticks. Every other kind of the service is judged against B
@@ -534,6 +587,10 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     let rows = gate(&output.lines)?;
     let read = ram_gate(&output.lines)?;
     let (part_ticks, wait63) = copy_gate(&output.lines)?;
+    let (hold, waited) = hold_gate(&output.lines)?;
+    println!(
+        "layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks, the longest wait of a write for its thread {waited} ticks (at most {HOLD_MAX_TICKS})"
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
@@ -571,13 +628,31 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
         }
         let features: &'static [&'static str] =
             Box::leak(vec!["steps", feature].into_boxed_slice());
-        let seal = feature == "break-layerd-hash-in-loop";
+        let seal = matches!(
+            feature,
+            "break-layerd-hash-in-loop" | "break-layerd-commit-budgeted"
+        );
         let (output, seconds) = boot_with(machine, features, true, seal)?;
         // A step the watch of init finds too long kills the service (`went silent`).
         let silent = output
             .lines
             .iter()
             .find(|l| l.contains("layerd went silent"));
+        if feature == "break-layerd-commit-budgeted" {
+            match hold_gate(&output.lines) {
+                Err(why) if why.contains("for its thread") => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught by the gate of the hold ({why}) in {seconds} s"
+                    );
+                    continue;
+                }
+                other => {
+                    return Err(format!(
+                        "layer-steps breaks: {feature} passed the gate of the hold: {other:?}"
+                    ));
+                }
+            }
+        }
         match gate(&output.lines) {
             Err(why) if why.contains("kind 6") || why.contains("over 0.9 B") => {
                 println!(
@@ -763,6 +838,21 @@ mod tests {
         assert_eq!(longest_job_us(&lines, "PwriteFrom"), 3400);
         assert_eq!(longest_job_us(&lines, "Fsync"), 50);
         assert_eq!(longest_job_us(&lines, "Chown"), 0);
+    }
+
+    #[test]
+    fn the_hold_of_the_lock_is_gated_by_the_wait_of_a_write_for_its_thread() {
+        let line = |held: u64, waited: u64| {
+            format!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread")
+        };
+        // A hold of 200 ms in the FSYNC of the host is no wait for the thread.
+        let ok = vec![line(3_700_000, 1_000), line(12_450_000, 20_000)];
+        assert_eq!(hold_gate(&ok), Ok((12_450_000, 20_000)));
+        // A write that waited 60 ms for its thread fails.
+        let slow = vec![line(5_000_000, 3_750_000)];
+        assert!(hold_gate(&slow).unwrap_err().contains("for its thread"));
+        assert!(hold_gate(&[]).is_err());
+        assert!(hold_gate(&["layerd: commit hold x".to_owned()]).is_err());
     }
 
     #[test]

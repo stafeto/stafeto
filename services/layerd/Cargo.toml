@@ -70,6 +70,19 @@ break-layerd-copy-attrs = []
 break-layerd-copy-in-loop = []
 break-layerd-copy-elf = []
 break-layerd-copy-recheck = []
+# `break-layerd-commit-budgeted`: the hasher thread writes COMPOSITION (behind the unit of hashing it is
+# in, under its budget) and the copy thread does not, so the lock of the changes is held for long
+# (`cargo xtask layer-steps breaks`: the gate of the hold).
+break-layerd-commit-budgeted = []
+# `break-layerd-rollback-drop-live`: a ROLLBACK drops the live layer whatever it holds, so a rollback
+# forward finds the old live names gone (`cargo xtask layer-posix rollback breaks`, the host tests).
+break-layerd-rollback-drop-live = []
+# `break-layerd-remove-main`: REMOVE takes a frozen layer of the main stack too (the host tests).
+break-layerd-remove-main = []
+# `break-layerd-squash-in-place`: a SQUASH moves the files down into the lowest layer of its range,
+# which the new layer should hold, so the merged view changes in the middle (the property test of the
+# host and `cargo xtask layer-posix rollback breaks`).
+break-layerd-squash-in-place = []
 # Breaks of part B: `break-layerd-copy-rename-open` the worker makes the copy at its final name in the
 # layer, so the name is there before its bytes are (`cargo xtask layer-cut copy` catches the partial
 # file after a cut); `break-layerd-rename-no-mark` the rename of a lower file leaves its old name

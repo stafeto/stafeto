@@ -259,6 +259,12 @@ pub struct Index {
     /// The seed of the hash, chosen at each start of the service (`reseed`): the names of a layer
     /// cannot be made to collide offline.
     seed: u64,
+    /// The place of each layer in the stack, from 1 at the bottom (0 for a layer that is none of it):
+    /// the layer of a name that lies above another is the one with the greater rank, whatever its
+    /// number is (the numbers wrap, and the layer of a SQUASH has a number of its own). While no
+    /// stack is set (`set_ranks`) the numbers are the ranks.
+    ranks: [u8; 100],
+    ranked: bool,
     /// A test hook: this many of the next insertions fail with `Error::Buckets`.
     #[cfg(test)]
     pub fail_inserts: u32,
@@ -346,6 +352,8 @@ impl Index {
             free_keys: [0; SLOTS],
             free_len: 0,
             seed: 0,
+            ranks: [0; 100],
+            ranked: false,
             #[cfg(test)]
             fail_inserts: 0,
             // All zeros, so that the static of the program is `.bss`: the build of the index
@@ -357,6 +365,26 @@ impl Index {
                 mode: 0,
                 flags: 0,
             },
+        }
+    }
+
+    /// The layers of the stack, bottom first: their order is the order of the layers of the names.
+    pub fn set_ranks(&mut self, stack: &[u8]) {
+        self.ranks = [0; 100];
+        for (i, &n) in stack.iter().enumerate() {
+            if let Some(r) = self.ranks.get_mut(usize::from(n)) {
+                *r = i as u8 + 1;
+            }
+        }
+        self.ranked = true;
+    }
+
+    /// The place of the layer in the stack.
+    fn rank(&self, layer: u8) -> u8 {
+        if self.ranked {
+            self.ranks.get(usize::from(layer)).copied().unwrap_or(0)
+        } else {
+            layer
         }
     }
 
@@ -400,11 +428,13 @@ impl Index {
             self.dslot[from..to].fill(0);
             self.prev[from..to].fill(0);
             self.next[from..to].fill(0);
+            self.head[from..to].fill(0);
+            self.walkers[from..to].fill(0);
             return Some(to);
         }
+        // The tables of the places are cleared with the places (a step of the whole of them is
+        // over the bound of a step).
         self.loads.fill(0);
-        self.head.fill(0);
-        self.walkers.fill(0);
         self.prune_len = 0;
         self.pending = 0;
         self.sweep_at = None;
@@ -1133,10 +1163,10 @@ impl Index {
         let old = self.slots[slot];
         // The merged view of the layers: the name of the higher layer wins, and one of a lower
         // layer (a build that goes top first, or a repeat) changes nothing.
-        if f.layer < old.layer {
+        if self.rank(f.layer) < self.rank(old.layer) {
             return Ok(slot as u32 + 1);
         }
-        if f.layer > old.layer {
+        if self.rank(f.layer) > self.rank(old.layer) {
             return self.replace_above(slot, f, keep);
         }
         match (old.kind, f.kind) {
@@ -1352,7 +1382,7 @@ impl Index {
             let next = self.next[slot];
             let e = self.slots[slot];
             if matches!(e.kind, Kind::File | Kind::Dir | Kind::Link | Kind::Whiteout)
-                && e.layer < layer
+                && self.rank(e.layer) < self.rank(layer)
             {
                 self.prune_child(slot);
                 // A pruning started by a directory waits: the caller drains it first.
@@ -1396,6 +1426,16 @@ impl Index {
             return None;
         }
         (self.dslot[pkey as usize & (SLOTS - 1)] as usize).checked_sub(1)
+    }
+
+    /// The layer an entry lies in (a SQUASH moves the name into its new layer).
+    pub fn set_layer(&mut self, id: u32, layer: u8) {
+        if let Some(e) = (id as usize)
+            .checked_sub(1)
+            .and_then(|s| self.slots.get_mut(s))
+        {
+            e.layer = layer;
+        }
     }
 
     /// Sets and clears flags of a directory (id 0 is the root).

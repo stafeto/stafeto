@@ -153,6 +153,11 @@ impl Workers {
         self.lock == who + 1
     }
 
+    /// Who holds the lock plus one (0 for none).
+    pub fn holder(&self) -> u8 {
+        self.lock
+    }
+
     /// Whether some job holds the lock.
     pub fn locked(&self) -> bool {
         self.lock != 0
