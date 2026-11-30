@@ -53,6 +53,11 @@ phase-tamperreread = []
 phase-tamperchain = []
 phase-cutseal = []
 phase-cutsealverify = []
+phase-cutfreeze = []
+phase-cutrollback = []
+phase-cutsquash = []
+phase-cutremove = []
+phase-cutopsverify = []
 
 [[bin]]
 name = "layer-posix-probe"

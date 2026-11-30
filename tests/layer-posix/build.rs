@@ -72,6 +72,11 @@ fn main() {
         ("CARGO_FEATURE_PHASE_TAMPERCHAIN", "tamperchain"),
         ("CARGO_FEATURE_PHASE_CUTSEAL", "cutseal"),
         ("CARGO_FEATURE_PHASE_CUTSEALVERIFY", "cutsealverify"),
+        ("CARGO_FEATURE_PHASE_CUTFREEZE", "cutfreeze"),
+        ("CARGO_FEATURE_PHASE_CUTROLLBACK", "cutrollback"),
+        ("CARGO_FEATURE_PHASE_CUTSQUASH", "cutsquash"),
+        ("CARGO_FEATURE_PHASE_CUTREMOVE", "cutremove"),
+        ("CARGO_FEATURE_PHASE_CUTOPSVERIFY", "cutopsverify"),
     ] {
         if env::var_os(feature).is_some() {
             mode = name.to_owned();

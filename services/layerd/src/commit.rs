@@ -88,7 +88,7 @@ pub fn code_of(status: Status) -> u32 {
 
 /// Writes `composition` as the COMPOSITION of the volume; `Ok(sync_failed)` once the rename was
 /// made. A failure before the rename leaves no temporary file.
-pub fn write<B: Bulk>(bulk: &mut B, composition: &Composition) -> R<bool> {
+pub fn write<B: Bulk>(bulk: &mut B, composition: &Composition, cut: bool) -> R<bool> {
     let mut text = [0u8; MAX_TEXT];
     let len = composition.render(&mut text);
     let undo = |bulk: &mut B, e: Status| {
@@ -119,8 +119,14 @@ pub fn write<B: Bulk>(bulk: &mut B, composition: &Composition) -> R<bool> {
     if let Err(e) = sync(bulk, COMPOSITION_TMP) {
         return undo(bulk, e);
     }
+    if cut && crate::cut::armed(crate::cut::COMMIT_WRITTEN) {
+        bulk.cut(crate::cut::COMMIT_WRITTEN);
+    }
     if let Err(e) = bulk.rename(COMPOSITION_TMP, COMPOSITION) {
         return undo(bulk, e);
+    }
+    if cut && crate::cut::armed(crate::cut::COMMIT_RENAMED) {
+        bulk.cut(crate::cut::COMMIT_RENAMED);
     }
     // The rename is made: whatever fails now cannot undo it.
     Ok(sync(bulk, COMPOSITION).is_err())
@@ -329,7 +335,13 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         }
         return failed(l::TOO_MANY);
     };
-    let sync_failed = match write(bulk, &next) {
+    // The commits that start an operation have cut points: the others (a seal, a flag, a block of
+    // numbers, the end of a removal or of a SQUASH) are written in steps nobody cuts.
+    let cut = matches!(
+        order.kind,
+        Kind::Freeze(_) | Kind::Rollback { .. } | Kind::Remove { .. } | Kind::SquashBegin { .. }
+    );
+    let sync_failed = match write(bulk, &next, cut) {
         Ok(s) => s,
         Err(e) => {
             if let Some(dir) = new_dir {

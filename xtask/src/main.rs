@@ -101,6 +101,7 @@ mod layer_reads;
 mod layer_restart;
 mod layer_seal;
 mod layer_steps;
+mod layer_cut_ops;
 mod layer_tamper;
 mod layer_time;
 mod linux_guest;
@@ -3208,6 +3209,14 @@ fn main() {
         Some("layer-posix") => layer_posix::command(&args[1..], &qemu::VIRT),
         Some("layer-cut") if args.get(1).map(String::as_str) == Some("seal") => {
             layer_tamper::cut(&args[2..], &qemu::VIRT)
+        }
+        Some("layer-cut")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("freeze" | "rollback" | "squash" | "remove")
+            ) =>
+        {
+            layer_cut_ops::cut(&args[1], &args[2..], &qemu::VIRT)
         }
         Some("layer-cut") => layer_posix::cut(&args[1..], &qemu::VIRT),
         Some("layer-tamper") if args.get(1).map(String::as_str) == Some("breaks") => {

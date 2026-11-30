@@ -2354,6 +2354,7 @@ mod tests {
             .chain(&FREEZE_REREAD_CHECKS)
             .chain(&ROLLBACK_CHECKS)
             .chain(&ROLLBACK_REREAD_CHECKS)
+            .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
@@ -2376,6 +2377,7 @@ mod tests {
                 + FREEZE_REREAD_CHECKS.len()
                 + ROLLBACK_CHECKS.len()
                 + ROLLBACK_REREAD_CHECKS.len()
+                + crate::layer_cut_ops::CUT_OPS_CHECKS.len()
                 + crate::layer_tamper::TAMPER_CHECKS.len()
         );
         for (feature, check) in SCRIPT_BREAKS {

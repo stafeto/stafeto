@@ -3043,6 +3043,84 @@ static int cutsealverify_first(void) {
     return 0;
 }
 
+/* ---- the cut of the operations on layers (the roles "cutfreeze", "cutrollback", "cutsquash",
+ * "cutremove" and "cutopsverify", `cargo xtask layer-cut freeze|rollback|squash|remove`) ----
+ *
+ * Two frozen layers of known files and a live one with a file; then the operation, which the host
+ * cuts at a point of the service (the machine is killed on the line). The boot on the same disk
+ * must show one of the two views of the names, whole: the one before the operation or the one
+ * after it, and the operation ends by itself. */
+
+#define CO_FILES 6
+
+static int cut_setup(void) {
+    char name[32];
+    if (mkdir("/co", 0755) != 0) return -1;
+    if (make_file("/co/a", "a0\n") != 0 || make_file("/co/b", "b0\n") != 0) return -1;
+    if (run_helper("freeze", "L0", NULL) != 0) return -1;
+    if (make_file("/co/a", "a1\n") != 0) return -1;
+    for (int i = 1; i <= CO_FILES; i++) {
+        snprintf(name, sizeof name, "/co/c%d", i);
+        if (make_file(name, "c1\n") != 0) return -1;
+    }
+    if (run_helper("freeze", "L1", NULL) != 0) return -1;
+    return make_file("/co/d", "d2\n");
+}
+
+static int cut_op(const char *op) {
+    if (cut_setup() != 0) return 20;
+    if (strcmp(op, "remove") == 0) {
+        /* The layers 01 and 02 become deferred, and the removal of 01 takes both. */
+        if (run_helper("rollback", "0", NULL) != 0 || run_helper("status", "wait", NULL) != 0) return 20;
+    }
+    printf("layer-posix: cut %s begins\n", op);
+    fflush(stdout);
+    int code = 0;
+    if (strcmp(op, "freeze") == 0) code = run_helper("freeze", "cut", NULL);
+    else if (strcmp(op, "rollback") == 0) code = run_helper("rollback", "0", NULL);
+    else if (strcmp(op, "squash") == 0) code = run_helper("squash", "0", "1");
+    else code = run_helper("remove", "1", NULL);
+    printf("layer-posix: cut %s ended with %d\n", op, code);
+    return 0;
+}
+
+static int cutfreeze_first(void) { return cut_op("freeze"); }
+static int cutrollback_first(void) { return cut_op("rollback"); }
+static int cutsquash_first(void) { return cut_op("squash"); }
+static int cutremove_first(void) { return cut_op("remove"); }
+
+static int the_names_are_one_of_the_two_views_whole_and_the_operation_ends(void) {
+    struct stat st;
+    char name[32];
+    LP_CHECK(run_helper("status", "wait", NULL) == 0);
+    char text[32];
+    LP_CHECK(read_file("/co/a", text, sizeof text) > 0);
+    LP_CHECK(has_bytes("/co/b", "b0\n"));
+    if (strcmp(text, "a1\n") == 0) {
+        /* The view before a rollback, and the view of a freeze and of a squash. */
+        for (int i = 1; i <= CO_FILES; i++) {
+            snprintf(name, sizeof name, "/co/c%d", i);
+            LP_CHECK(has_bytes(name, "c1\n"));
+        }
+        LP_CHECK(has_bytes("/co/d", "d2\n"));
+    } else {
+        /* The view of the lowest layer, which a rollback and a removal of the layers above it give. */
+        LP_CHECK(strcmp(text, "a0\n") == 0);
+        LP_CHECK(FAILS(stat("/co/c1", &st), ENOENT) && FAILS(stat("/co/d", &st), ENOENT));
+    }
+    return 0;
+}
+
+static int cutopsverify_first(void) {
+    run_check("the names are one of the two views whole and the operation ends", the_names_are_one_of_the_two_views_whole_and_the_operation_ends);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: cut ops verify checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
@@ -3088,5 +3166,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "tamperchain") == 0) return tamperchain_first();
     if (argc > 1 && strcmp(argv[1], "cutseal") == 0) return cutseal_first();
     if (argc > 1 && strcmp(argv[1], "cutsealverify") == 0) return cutsealverify_first();
+    if (argc > 1 && strcmp(argv[1], "cutfreeze") == 0) return cutfreeze_first();
+    if (argc > 1 && strcmp(argv[1], "cutrollback") == 0) return cutrollback_first();
+    if (argc > 1 && strcmp(argv[1], "cutsquash") == 0) return cutsquash_first();
+    if (argc > 1 && strcmp(argv[1], "cutremove") == 0) return cutremove_first();
+    if (argc > 1 && strcmp(argv[1], "cutopsverify") == 0) return cutopsverify_first();
     return launcher();
 }
