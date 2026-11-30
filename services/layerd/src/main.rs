@@ -1057,6 +1057,12 @@ impl Layerd {
                 layerd::ops::SquashStep::Idle => {}
             }
         }
+        // A write of COMPOSITION is at the copy thread: the calls it makes to the data file service
+        // are served at a level above the loop, and a step of a job that meets them is longer by
+        // what they take. The jobs go on when the write ends (`freeze_ended` asks).
+        if self.core.hash.committing {
+            return;
+        }
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
