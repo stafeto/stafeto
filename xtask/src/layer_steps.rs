@@ -36,6 +36,33 @@ const IMAGE: &str = "boot-layer-steps.img";
 static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The runs of this process, for the names of the files of a run.
 static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The directory of the disk of a run: `/dev/shm` when it has room for twice the image (the image
+/// is a sparse file, but the copy of 64 MiB and the volume fill part of it), else the temporary
+/// directory. Under `-icount` with `sleep=on` the idle time of the guest runs at the real time of the
+/// host, so the latency of the host's disk would leak into the ticks of the waits the probe gates.
+fn disk_dir() -> std::path::PathBuf {
+    let shm = std::path::Path::new("/dev/shm");
+    let room = std::process::Command::new("df")
+        .args(["-Pk", "/dev/shm"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.lines()
+                .nth(1)?
+                .split_whitespace()
+                .nth(3)?
+                .parse::<u64>()
+                .ok()
+        })
+        .is_some_and(|kib| kib * 1024 >= 2 * DISK_BYTES);
+    if room && shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 /// The disk of the run: the volume of 8,192 names takes a few MiB of the data partition, and the
 /// copy of the lower file of 64 MiB the rest of it.
 pub(crate) const DISK_BYTES: u64 = 512 << 20;
@@ -63,7 +90,9 @@ const WAIT_MARGIN: u64 = 1_000_000;
 /// adds to the loop. The FSYNC at the end of the copy is told only: it is the flush of 64 MiB
 /// through virtio-blk to the host disk (12 to 13 ms on the Mac, 199 to 221 ms on the runners in
 /// `layer-steps` and in `data-steps`), while the worker's own stretches in it stay under 1 ms, so a
-/// bound on it would judge the runner's disk; its effect on the loop is the wait of kind 63.
+/// bound on it would judge the runner's disk; its effect on the loop is the wait of kind 63. The
+/// disk of the probe is `cache=unsafe` on tmpfs (`/dev/shm`, where it exists), so a FLUSH never
+/// reaches a host disk and the figures above are those of the runs before this change.
 const COPY_PART_MAX_US: u64 = 100_000;
 
 /// Ticks of the counter for `us` microseconds (62.5 MHz).
@@ -257,11 +286,10 @@ fn boot_with(
         std::fs::copy(&image, &own).map_err(|e| format!("{}: {e}", image.display()))?;
     }
     let image = layer_names::Disk(own);
-    let disk =
-        layer_names::Disk(std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}.img")));
+    let disk = layer_names::Disk(disk_dir().join(format!("stafeto-layer-steps-{tag}.img")));
     crate::data_image::make_layer_steps_volume(&disk.0, DISK_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image.0));
-    cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
+    cmd.args(qemu::HEADLESS).args(qemu::store_unsafe(&disk.0));
     cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);
     let started = std::time::Instant::now();
     let output = run_until(cmd, LIMIT, Some(ENDS), &kernel.elf)?;
