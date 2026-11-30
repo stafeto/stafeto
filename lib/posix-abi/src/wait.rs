@@ -31,6 +31,13 @@ static BUILDS: AtomicU64 = AtomicU64::new(0);
 pub fn probe_watch_builds() -> u64 {
     BUILDS.load(Ordering::Relaxed)
 }
+/// How many subscriptions were dropped with a cleanup that was not confirmed.
+static LEAKS: AtomicU64 = AtomicU64::new(0);
+
+/// The number of cleanups that a drop could not confirm so far in this process.
+pub fn probe_watch_leaks() -> u64 {
+    LEAKS.load(Ordering::Relaxed)
+}
 const TAG: u64 = 1 << 63;
 
 /// The absolute counter deadline, taken from the invocation's start.
@@ -217,7 +224,7 @@ impl Subscription {
                 .map_err(|refused| refused.error),
             None => sys::send(&owner, request),
         }
-        .map_err(gone_or_kernel)?;
+        .map_err(transport_error)?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
         match long::Reply::read(result.bytes(&mut buffer)) {
             Ok(long::Reply::Wait(key)) => Ok(Reply::Wait(key)),
@@ -226,7 +233,7 @@ impl Subscription {
                 .map(Reply::Ready)
                 .map_err(|_| EIO),
             Err(Status::Kernel(Error::LimitReached)) => Err(EAGAIN),
-            Err(Status::Kernel(error)) => Err(gone_or_kernel(error)),
+            Err(Status::Kernel(error)) => Err(kernel_error(error)),
             Err(Status::Unknown(code)) if code == proto_pipe::AGAIN => Err(EAGAIN),
             _ => Err(EIO),
         }
@@ -359,10 +366,14 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         // `Watching::close` reports an unconfirmed cleanup to the caller; a drop that
-        // meets one has no caller to tell. The registration of a live service dies
-        // with this process's session, that of a dead one is already gone.
+        // meets one has no caller to tell. On a live service the registration then
+        // leaks until this process exits (its session closes and the service drops the
+        // registration); `probe_watch_leaks` counts these. That of a dead service is
+        // already gone.
         if self.key != 0 {
-            let _ = self.cancel(&mut [0; LIMIT]);
+            if self.cancel(&mut [0; LIMIT]).is_err() {
+                LEAKS.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -375,11 +386,13 @@ enum Reply {
 /// turns it into POLLERR of its descriptors.
 const GONE: i32 = -0x474f;
 
-/// A kernel error of a call to a service; the closed channel of a dead service (or a
-/// handle that no longer names it) is `GONE`.
-fn gone_or_kernel(error: Error) -> i32 {
+/// The transport error of a send to a service: the closed channel of a dead service is
+/// `GONE`. A status inside a reply never is (a live service answers PeerClosed for a
+/// request it dropped), and BadHandle or WrongType name a wrong handle of the program
+/// itself (a closed or reused slot): they stay EIO.
+fn transport_error(error: Error) -> i32 {
     match error {
-        Error::PeerClosed | Error::BadHandle | Error::WrongType => GONE,
+        Error::PeerClosed => GONE,
         other => kernel_error(other),
     }
 }
@@ -457,7 +470,8 @@ impl NetWait {
         }
     }
 
-    /// A call whose service went away is EIO for the caller of a wait.
+    /// A call whose service went away is EIO for the caller of a wait, and so is every later
+    /// wait on this instance (the network session is closed for good).
     fn call(
         &self,
         request: &proto_net::sockets::Request<'_>,
@@ -483,7 +497,7 @@ impl NetWait {
             None => sys::send(&owner, body.as_bytes()),
         }
         .map_err(|error| match error {
-            Error::PeerClosed | Error::BadHandle | Error::WrongType => NET_GONE,
+            Error::PeerClosed => NET_GONE,
             other => kernel_error(other),
         })?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
