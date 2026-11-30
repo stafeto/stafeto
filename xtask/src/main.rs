@@ -54,6 +54,7 @@ mod carry;
 mod ci;
 mod clock_probe;
 mod comp_probe;
+mod console_lines;
 mod cpus_dialog;
 mod cxx_probe;
 mod cyrillic;
@@ -2525,6 +2526,7 @@ commands:
             echo, INTR, raw reads with VMIN 1, output that waits for the
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
+  console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
             under -icount: fills, a restart of the driver, its longest
             steps; with --hvf under HVF on Apple's GICv3 and QEMU's GICv2
@@ -3101,6 +3103,7 @@ fn main() {
         Some("posix-tty-vz") => posix_tty_probe(true, false),
         Some("posix-tty-steps") => posix_tty_probe(false, true),
         Some("tty") => tty_probe(false),
+        Some("console-lines") => console_lines::probe(),
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
@@ -11492,6 +11495,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             kernel_tests(&qemu::VIRT_2G, Variant::TestIcount).map(drop)
         }),
         job("tty", || tty_probe(false)),
+        job("console-lines", console_lines::probe),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
         // The bus walk of QEMU's `virt` with the disk: the numbers of
@@ -15425,6 +15429,8 @@ fn ci_lints() -> Result<(), String> {
         "virtio-rng",
         "--package",
         "entropy-probe",
+        "--package",
+        "console-lines",
         "--package",
         "entropy",
         "--package",

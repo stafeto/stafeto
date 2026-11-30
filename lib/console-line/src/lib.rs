@@ -17,7 +17,8 @@
 //! The bound: a driver holds SLOTS lines of up to LINE_MAX bytes each. A
 //! line longer than LINE_MAX goes out in parts of LINE_MAX bytes at most,
 //! each whole in itself; a line whose writer stops (no LAST piece) goes
-//! out as it is after QUIET empty batches of the log; a fifth open line
+//! out as it is after QUIET empty batches of the log (about half a second
+//! at the driver's period while it holds an open line); a ninth open line
 //! sends out the oldest slot first. A driver that ended with lines open
 //! loses their held pieces (the pieces left its ring when it took them);
 //! the last piece of such a line, which comes to the next driver with no
@@ -39,11 +40,11 @@ pub const HEADER: usize = 5;
 /// The text a tagged piece carries: a record's 64 bytes less the header.
 pub const PAYLOAD: usize = 64 - HEADER;
 /// The lines the driver holds open at once.
-pub const SLOTS: usize = 4;
+pub const SLOTS: usize = 8;
 /// The longest line the driver puts out in one part.
-pub const LINE_MAX: usize = 128;
+pub const LINE_MAX: usize = 256;
 /// The empty batches of the log after which the lines still open go out.
-pub const QUIET: u8 = 2;
+pub const QUIET: u16 = 200;
 /// What goes before the text of a line whose first piece the driver did not
 /// see: the driver ended and started again, put the line out early, or took
 /// the port from the kernel in the middle of the line, whose start the kernel
@@ -153,7 +154,7 @@ struct Slot {
 pub struct Lines {
     slots: [Slot; SLOTS],
     seq: u64,
-    quiet: u8,
+    quiet: u16,
 }
 
 impl Lines {
@@ -404,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fifth_open_line_sends_the_oldest_out() {
+    fn one_open_line_past_the_slots_sends_the_oldest_out() {
         let mut records = Vec::new();
         for id in 0..=SLOTS as u32 {
             let mut out = [0; 64];
@@ -425,9 +426,66 @@ mod tests {
         lines.record(&buf[..len], &mut put);
         lines.quiet(&mut put);
         lines.record(b"x\n", &mut put);
-        lines.quiet(&mut put);
+        for _ in 0..QUIET - 1 {
+            lines.quiet(&mut put);
+        }
         lines.quiet(&mut put);
         assert_eq!(out, [b"x\n".to_vec(), b"cut here".to_vec()]);
+    }
+
+    #[test]
+    fn a_writer_held_up_for_many_batches_still_gets_its_line_whole() {
+        // The writer of A is starved for QUIET - 1 empty batches between its
+        // pieces (a writer under load a few milliseconds each), and a short
+        // line of another writer comes meanwhile.
+        let a = pieces(5, A);
+        assert!(a.len() > 1);
+        let mut lines = Lines::new();
+        let mut out = Vec::new();
+        let mut put = |b: &[u8]| out.push(b.to_vec());
+        for (i, p) in a.iter().enumerate() {
+            lines.record(p, &mut put);
+            if i + 1 < a.len() {
+                for _ in 0..QUIET - 1 {
+                    lines.quiet(&mut put);
+                }
+                lines.record(b"datafs: serve ran 2160 us\n", &mut put);
+            }
+        }
+        let mut want = vec![b"datafs: serve ran 2160 us\n".to_vec(); a.len() - 1];
+        want.push(A.to_vec());
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn the_longest_line_of_the_slots_goes_whole_among_other_writers() {
+        // LINE_MAX bytes in pieces, SLOTS writers each with one such line,
+        // their pieces round robin: every line comes out whole, once.
+        let lines_of: Vec<Vec<u8>> = (0..SLOTS)
+            .map(|w| {
+                (0..LINE_MAX - 1)
+                    .map(|i| b'a' + ((i + w) % 26) as u8)
+                    .chain(core::iter::once(b'\n'))
+                    .collect()
+            })
+            .collect();
+        let sent: Vec<Vec<Vec<u8>>> = lines_of
+            .iter()
+            .enumerate()
+            .map(|(w, l)| pieces(100 + w as u32, l))
+            .collect();
+        let rounds = sent.iter().map(Vec::len).max().unwrap();
+        let mut records = Vec::new();
+        for k in 0..rounds {
+            for p in &sent {
+                records.extend(p.get(k).cloned());
+            }
+        }
+        let out = run(&records);
+        assert_eq!(out.len(), SLOTS, "{out:?}");
+        for l in &lines_of {
+            assert!(out.contains(l));
+        }
     }
 
     #[test]
