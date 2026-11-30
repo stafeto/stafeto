@@ -412,8 +412,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             SqStage::Next => {}
         }
         self.squash.phase_seen = 2;
-        if !self.squash.mover.settle() {
-            return self.squash_failure(proto_wire::Status::BadSize);
+        match self.squash.mover.settle() {
+            crate::squash::Settle::Done => {}
+            crate::squash::Settle::Again => return SquashStep::More,
+            crate::squash::Settle::Bad => {
+                return self.squash_failure(proto_wire::Status::BadSize);
+            }
         }
         self.squash.phase_seen = 3;
         match self.squash.mover.peek() {

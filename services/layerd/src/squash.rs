@@ -38,6 +38,20 @@ const SRC_BUF: usize = 1024;
 const INO_BUF: usize = 64 * 8;
 /// The bytes of the list the job gathers before one call writes them.
 const OUT: usize = 4096;
+/// What `Mover::settle` ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// The piece starts with a line of this pass, or holds no whole line.
+    Done,
+    /// The lines of the other pass went on past the bound of a step: ask again.
+    Again,
+    /// A line that is not one.
+    Bad,
+}
+
+/// The lines of the other pass that one call of `settle` goes past.
+const SETTLE_LINES: usize = 8;
+
 /// The lines a unit of the merge may take before it ends (no call between them).
 const LINES_PER_UNIT: usize = 16;
 /// The path of the list while the merge is made, and of the list of the layer `n`.
@@ -876,11 +890,11 @@ impl Mover {
     /// Goes past the lines of the other pass that stand first in the piece (the marks of the first
     /// pass, the names of the second), so that a piece that holds nothing else is given back to
     /// `space`. False for a line that is not one.
-    pub fn settle(&mut self) -> bool {
-        loop {
+    pub fn settle(&mut self) -> Settle {
+        for _ in 0..SETTLE_LINES {
             let rest = &self.buf[self.pos..self.len];
             let Some(end) = rest.iter().position(|&c| c == b'\n') else {
-                return true;
+                return Settle::Done;
             };
             // The path is the last of the six fields after the prefix: only it is looked at.
             let line = &rest[..end];
@@ -888,13 +902,14 @@ impl Mover {
                 .get(PREFIX..)
                 .and_then(|text| text.splitn(6, |&c| c == b' ').nth(5))
             else {
-                return false;
+                return Settle::Bad;
             };
             if !matches!(special(path), Special::Plain) == self.marks {
-                return true;
+                return Settle::Done;
             }
             self.pos += end + 1;
         }
+        Settle::Again
     }
 
     /// The next line of this pass (after `settle`): `Ok(Some((entry, bytes)))` for a line
