@@ -3131,10 +3131,6 @@ static int cutopsverify_first(void) {
  * not sent again to the next instance (EIO, and the change is there once); a call that reads is
  * sent once to the next instance and answers. */
 
-/* The time the next instance of a service takes to register its root and to be ready, with room
- * for the pause init makes before it starts the service again. */
-#define RESTART_WAIT_MS 8000
-
 /* Asks again every half second, for up to two minutes, until a stat of `path` answers: the new
  * instance takes a few seconds to mount the volume and build its index. */
 static int up_after(const char *path) {
@@ -3146,17 +3142,20 @@ static int up_after(const char *path) {
     return -1;
 }
 
-/* A process of its own opens `path` for writing with O_TRUNC: the service ends on the name. The
- * process that asks holds a session of the old instance of its own. */
-static int die_child(const char *path) {
+/* A process of its own opens `path` for writing with O_TRUNC: the service ends on the name. It
+ * then waits, on a fresh session of its own, until `after` answers: the next instance is up. The
+ * parent, which has not called the service since, still holds the session of the old instance. */
+static int die_child(const char *path, const char *after) {
     errno = 0;
     int fd = open(path, O_WRONLY | O_TRUNC);
     if (fd >= 0) return 40;
-    return errno == EIO ? 0 : 41;
+    if (errno != EIO) return 41;
+    return up_after(after) == 0 ? 0 : 42;
 }
 
-static int ends_service_by(const char *path) {
-    char *argv[] = {"layer-posix", "die-child", (char *)path, NULL};
+/* Ends the service by `path` in a child that returns when the next instance answers for `after`. */
+static int ends_service_by(const char *path, const char *after) {
+    char *argv[] = {"layer-posix", "die-child", (char *)path, (char *)after, NULL};
     pid_t pid = 0;
     if (posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ) != 0) return -1;
     return wait_ok(pid);
@@ -3185,11 +3184,10 @@ static int layer_change_after_commit_rmdir(void) {
 static int layer_read_goes_on_once(void) {
     struct stat st;
     LP_CHECK(stat("/rs", &st) == 0); /* this process holds a session of this instance */
-    LP_CHECK(ends_service_by("/.die") == 0);
-    /* The next instance takes a few seconds; this process has not touched the service since it
-     * ended, so its session is the dead one. */
-    nap_ms(RESTART_WAIT_MS);
-    /* The first call after the end meets the dead session and goes on once with the next instance. */
+    LP_CHECK(ends_service_by("/.die", "/rs") == 0);
+    /* The next instance is up (the child saw it answer); this process has not touched the service
+     * since it ended, so its session is the dead one. The first call meets it and goes on once with
+     * the next instance. */
     errno = 0;
     LP_CHECK(stat("/rs", &st) == 0 && S_ISDIR(st.st_mode));
     return 0;
@@ -3226,8 +3224,7 @@ static int data_exclusive_create_after_commit(void) {
 static int data_read_goes_on_once(void) {
     struct stat st;
     LP_CHECK(stat("/data/rsd", &st) == 0);
-    LP_CHECK(ends_service_by("/data/.die") == 0);
-    nap_ms(RESTART_WAIT_MS);
+    LP_CHECK(ends_service_by("/data/.die", "/data/rsd") == 0);
     errno = 0;
     LP_CHECK(stat("/data/rsd", &st) == 0 && S_ISDIR(st.st_mode));
     return 0;
@@ -3266,7 +3263,7 @@ static int launcher(void) {
 int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "child-list") == 0) return child_list(argv);
     if (argc > 1 && strcmp(argv[1], "exit0") == 0) return 0;
-    if (argc > 2 && strcmp(argv[1], "die-child") == 0) return die_child(argv[2]);
+    if (argc > 3 && strcmp(argv[1], "die-child") == 0) return die_child(argv[2], argv[3]);
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();

@@ -183,16 +183,31 @@ impl NameMethod {
     }
 }
 
-/// What a client does with an OPEN of `flags` after the service went before it replied. An open
-/// that writes (a cut, the legacy `CHANGES` flag that stands for a create, a cut and an append) or
-/// creates exclusively is a change. An open with `CREATE` alone reads: the second execution finds
-/// the file the first one may have made and opens it, the file and its mode are the same after
-/// either, and the description the first execution made went with the instance.
-pub const fn open_replay(flags: u32) -> Replay {
+/// What a client does with an OPEN of `flags` and `mode` (the mode a file it creates gets, with
+/// the creation mask applied: `permissions_of` of the flags) after the service went before it
+/// replied. An open that writes (a cut, the legacy `CHANGES` flag that stands for a create, a cut
+/// and an append) or creates exclusively is a change. An open with `CREATE` alone may have made the
+/// file: the second execution finds it, and opens it when the owner bits of `mode` grant the access
+/// the open asks for (read for `READ_ONLY`, write for `WRITE_ONLY`, both for `READ_WRITE`). A
+/// create of a file whose mode does not grant it (`O_CREAT | O_WRONLY` with 0444 creates and opens,
+/// and a second execution answers EACCES) is a change. An open with no `CREATE` makes nothing and
+/// reads.
+pub const fn open_replay(flags: u32, mode: u32) -> Replay {
     if flags & (crate::TRUNCATE | crate::CHANGES | crate::EXCLUSIVE) != 0 {
-        Replay::Change
-    } else {
+        return Replay::Change;
+    }
+    if flags & crate::CREATE == 0 {
+        return Replay::Read;
+    }
+    let asked = match flags & OPEN_MODE {
+        crate::READ_ONLY => 0o400,
+        crate::WRITE_ONLY => 0o200,
+        _ => 0o600,
+    };
+    if mode & asked == asked {
         Replay::Read
+    } else {
+        Replay::Change
     }
 }
 
@@ -226,7 +241,7 @@ pub fn replay_of(request: &[u8]) -> Replay {
     };
     match method {
         NameMethod::Open => match r.u32() {
-            Ok(flags) => open_replay(flags),
+            Ok(flags) => open_replay(flags, permissions_of(flags)),
             Err(_) => Replay::Change,
         },
         NameMethod::Change => match Change::read(r) {
@@ -1266,6 +1281,7 @@ mod tests {
             write_open(flags, b"/a", &mut w).unwrap();
             replay_of(w.as_bytes())
         };
+        let open_mode = |flags, mode| open_class(with_permissions(flags, mode));
         assert_eq!(open_class(crate::READ_ONLY), Replay::Read);
         assert_eq!(open_class(crate::WRITE_ONLY), Replay::Read);
         assert_eq!(
@@ -1276,7 +1292,37 @@ mod tests {
             open_class(crate::WRITE_ONLY | crate::NO_FOLLOW),
             Replay::Read
         );
-        assert_eq!(open_class(crate::WRITE_ONLY | crate::CREATE), Replay::Read);
+        assert_eq!(
+            open_mode(crate::WRITE_ONLY | crate::CREATE, 0o644),
+            Replay::Read
+        );
+        // A create is a read only when the owner bits of its mode grant the access it asks for:
+        // the second execution finds the file and must be able to open it.
+        assert_eq!(
+            open_mode(crate::WRITE_ONLY | crate::CREATE, 0o444),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_ONLY | crate::CREATE, 0o200),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_ONLY | crate::CREATE, 0o444),
+            Replay::Read
+        );
+        assert_eq!(
+            open_mode(crate::READ_WRITE | crate::CREATE, 0o400),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_WRITE | crate::CREATE, 0o600),
+            Replay::Read
+        );
+        assert_eq!(
+            open_replay(crate::WRITE_ONLY | crate::CREATE, 0),
+            Replay::Change
+        );
+        assert_eq!(open_replay(crate::WRITE_ONLY, 0), Replay::Read);
         assert_eq!(
             open_class(crate::WRITE_ONLY | crate::CREATE | crate::EXCLUSIVE),
             Replay::Change

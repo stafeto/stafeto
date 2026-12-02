@@ -18615,6 +18615,76 @@ mod entropy_in_images_tests {
         assert!(nvme_blk_features(&broken).is_some());
     }
 
+    /// Whether a feature of a program of a shipped image is built for a probe: `probe-*` hooks (the
+    /// service ends or changes behaviour on a name), `break-*` faults, `crash` and the `phase-*`
+    /// roles of a probe.
+    fn is_probe_feature(feature: &str) -> bool {
+        feature.starts_with("probe-")
+            || feature.starts_with("break-")
+            || feature.starts_with("phase-")
+            || feature == "crash"
+    }
+
+    /// The probe features of the programs of a list, as `program feature`.
+    fn probe_features(programs: &[ImageProgram]) -> Vec<String> {
+        programs
+            .iter()
+            .flat_map(|p| {
+                p.3.iter()
+                    .filter(|f| is_probe_feature(f))
+                    .map(move |f| format!("{} {f}", p.0))
+            })
+            .collect()
+    }
+
+    /// `probe-restart` of the layer service and the data file service lets any program end the
+    /// service by making a name that ends in `.die-after`, and `break-resend-all` of the C library
+    /// is a fault: no shipped image has a probe, break or crash feature in any program, and
+    /// `libc.so` (the features of `tools/layer-features.txt`) has none either.
+    #[test]
+    fn no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature() {
+        let shipped: [(&str, Vec<ImageProgram>); 8] = [
+            ("aws_programs", aws_programs().to_vec()),
+            ("aws_qemu_programs", aws_qemu_programs().to_vec()),
+            ("shell_programs", shell_programs().to_vec()),
+            ("doom::programs", crate::doom::programs().to_vec()),
+            ("aws_program_list layered", aws_program_list(true, false)),
+            ("aws_program_list plain", aws_program_list(false, false)),
+            (
+                "aws_qemu_program_list layered",
+                aws_qemu_program_list(true, false),
+            ),
+            (
+                "aws_qemu_program_list plain",
+                aws_qemu_program_list(false, false),
+            ),
+        ];
+        for (name, programs) in &shipped {
+            assert_eq!(probe_features(programs), Vec::<String>::new(), "{name}");
+        }
+        let libc = std::fs::read_to_string(root().join("tools/layer-features.txt")).unwrap();
+        let libc: Vec<&str> = libc.trim().split(',').collect();
+        assert!(libc.contains(&"layer"));
+        assert!(
+            !libc.iter().any(|f| is_probe_feature(f)),
+            "libc.so features: {libc:?}"
+        );
+        // The check sees each kind of feature, for the two services that end on a name and for the
+        // C library.
+        for (program, feature) in [
+            ("layerd", "probe-restart"),
+            ("datafsd", "probe-restart"),
+            ("layerd", "break-layerd-epoch"),
+            ("nvme-blk", "crash"),
+            ("layer-posix", "phase-restart"),
+            ("layer-posix", "break-resend-all"),
+        ] {
+            let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+            let list = [("x", program, 0, features)];
+            assert_eq!(probe_features(&list).len(), 1, "{program} {feature}");
+        }
+    }
+
     /// A failing `cargo tree` gives an error.
     #[test]
     fn the_packages_on_relibc_fail_loudly_when_cargo_tree_does() {
