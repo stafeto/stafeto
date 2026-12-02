@@ -3121,6 +3121,135 @@ static int cutopsverify_first(void) {
     return 0;
 }
 
+/* ---- the restarts of the services in the middle of a call (the role "restart", `cargo xtask
+ * layer-posix restart`) ----
+ *
+ * The layer service and the data file service are built to end on a name: a change of the name
+ * `.die-after` (the layer service) or `.data-die-after` (the data file service): a mkdir, an rmdir or
+ * an exclusive create is carried out and the service ends before it answers (the names differ,
+ * since the layer service passes its names on to the data file service), and an open for writing with O_TRUNC of `.die` ends it at once. A call that changes is
+ * not sent again to the next instance (EIO, and the change is there once); a call that reads is
+ * sent once to the next instance and answers. */
+
+/* The time the next instance of a service takes to register its root and to be ready, with room
+ * for the pause init makes before it starts the service again. */
+#define RESTART_WAIT_MS 8000
+
+/* Asks again every half second, for up to two minutes, until a stat of `path` answers: the new
+ * instance takes a few seconds to mount the volume and build its index. */
+static int up_after(const char *path) {
+    struct stat st;
+    for (int i = 0; i < 240; i++) {
+        if (stat(path, &st) == 0) return 0;
+        nap_ms(500);
+    }
+    return -1;
+}
+
+/* A process of its own opens `path` for writing with O_TRUNC: the service ends on the name. The
+ * process that asks holds a session of the old instance of its own. */
+static int die_child(const char *path) {
+    errno = 0;
+    int fd = open(path, O_WRONLY | O_TRUNC);
+    if (fd >= 0) return 40;
+    return errno == EIO ? 0 : 41;
+}
+
+static int ends_service_by(const char *path) {
+    char *argv[] = {"layer-posix", "die-child", (char *)path, NULL};
+    pid_t pid = 0;
+    if (posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ) != 0) return -1;
+    return wait_ok(pid);
+}
+
+static int layer_change_after_commit_mkdir(void) {
+    struct stat st;
+    LP_CHECK(mkdir("/rs", 0755) == 0);
+    LP_CHECK(FAILS(mkdir("/rs/.die-after", 0755), EIO));
+    LP_CHECK(up_after("/rs") == 0);
+    /* The first execution made the name: it is there once, and a second mkdir is EEXIST (a resend
+     * would have answered EEXIST to the first call). */
+    LP_CHECK(stat("/rs/.die-after", &st) == 0 && S_ISDIR(st.st_mode));
+    LP_CHECK(FAILS(mkdir("/rs/.die-after", 0755), EEXIST));
+    return 0;
+}
+
+static int layer_change_after_commit_rmdir(void) {
+    struct stat st;
+    LP_CHECK(FAILS(rmdir("/rs/.die-after"), EIO));
+    LP_CHECK(up_after("/rs") == 0);
+    LP_CHECK(FAILS(stat("/rs/.die-after", &st), ENOENT));
+    return 0;
+}
+
+static int layer_read_goes_on_once(void) {
+    struct stat st;
+    LP_CHECK(stat("/rs", &st) == 0); /* this process holds a session of this instance */
+    LP_CHECK(ends_service_by("/.die") == 0);
+    /* The next instance takes a few seconds; this process has not touched the service since it
+     * ended, so its session is the dead one. */
+    nap_ms(RESTART_WAIT_MS);
+    /* The first call after the end meets the dead session and goes on once with the next instance. */
+    errno = 0;
+    LP_CHECK(stat("/rs", &st) == 0 && S_ISDIR(st.st_mode));
+    return 0;
+}
+
+static int data_change_after_commit_mkdir(void) {
+    struct stat st;
+    LP_CHECK(mkdir("/data/rsd", 0755) == 0);
+    LP_CHECK(FAILS(mkdir("/data/rsd/.data-die-after", 0755), EIO));
+    LP_CHECK(up_after("/data/rsd") == 0);
+    LP_CHECK(stat("/data/rsd/.data-die-after", &st) == 0 && S_ISDIR(st.st_mode));
+    LP_CHECK(FAILS(mkdir("/data/rsd/.data-die-after", 0755), EEXIST));
+    return 0;
+}
+
+static int data_change_after_commit_rmdir(void) {
+    struct stat st;
+    LP_CHECK(FAILS(rmdir("/data/rsd/.data-die-after"), EIO));
+    LP_CHECK(up_after("/data/rsd") == 0);
+    LP_CHECK(FAILS(stat("/data/rsd/.data-die-after", &st), ENOENT));
+    return 0;
+}
+
+static int data_exclusive_create_after_commit(void) {
+    struct stat st;
+    errno = 0;
+    LP_CHECK(open("/data/rsd/.data-die-after", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EIO);
+    LP_CHECK(up_after("/data/rsd") == 0);
+    LP_CHECK(stat("/data/rsd/.data-die-after", &st) == 0 && S_ISREG(st.st_mode));
+    LP_CHECK(FAILS(open("/data/rsd/.data-die-after", O_WRONLY | O_CREAT | O_EXCL, 0644), EEXIST));
+    return 0;
+}
+
+static int data_read_goes_on_once(void) {
+    struct stat st;
+    LP_CHECK(stat("/data/rsd", &st) == 0);
+    LP_CHECK(ends_service_by("/data/.die") == 0);
+    nap_ms(RESTART_WAIT_MS);
+    errno = 0;
+    LP_CHECK(stat("/data/rsd", &st) == 0 && S_ISDIR(st.st_mode));
+    return 0;
+}
+
+static int restart_first(void) {
+    run_check("layer: a mkdir carried out before the service went is EIO and made once", layer_change_after_commit_mkdir);
+    run_check("layer: an rmdir carried out before the service went is EIO and done once", layer_change_after_commit_rmdir);
+    run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);
+    /* The data file service ends last: the layer service meets its end at its next call to it. */
+    run_check("data: a mkdir carried out before the service went is EIO and made once", data_change_after_commit_mkdir);
+    run_check("data: an rmdir carried out before the service went is EIO and done once", data_change_after_commit_rmdir);
+    run_check("data: an exclusive create carried out before the service went is EIO and made once", data_exclusive_create_after_commit);
+    run_check("data: a read is sent once to the next instance", data_read_goes_on_once);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: restart checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
@@ -3137,6 +3266,7 @@ static int launcher(void) {
 int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "child-list") == 0) return child_list(argv);
     if (argc > 1 && strcmp(argv[1], "exit0") == 0) return 0;
+    if (argc > 2 && strcmp(argv[1], "die-child") == 0) return die_child(argv[2]);
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
@@ -3146,6 +3276,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "script-run") == 0) return script_run(argc, argv);
     if (argc > 1 && strcmp(argv[1], "run") == 0) return first();
     if (argc > 1 && strcmp(argv[1], "script") == 0) return script_first();
+    if (argc > 1 && strcmp(argv[1], "restart") == 0) return restart_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();

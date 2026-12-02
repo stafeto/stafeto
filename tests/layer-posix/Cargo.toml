@@ -15,6 +15,12 @@ break-layer-route = ["posix-crt/break-layer-route"]
 break-layer-clone = ["posix-crt/break-layer-clone"]
 # Deliberate breakage: a change of attributes through a description is not refused.
 break-layer-fd-guard = ["posix-crt/break-layer-fd-guard"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes is sent again
+# after the service went.
+break-resend-all = ["posix-crt/break-resend-all"]
+# The probe of the restarts of the layer service and the data file service in the middle of a call
+# (`cargo xtask layer-posix restart`).
+phase-restart = []
 # The phases of the write probe (`cargo xtask layer-posix write`): the changes of names, and the
 # second boot on the same disk that reads what they left.
 # The scripts of a layer of the user, and a machine with no data volume (`cargo xtask layer-posix

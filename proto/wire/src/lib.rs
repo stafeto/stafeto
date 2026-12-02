@@ -140,6 +140,25 @@ impl Header {
     }
 }
 
+/// What a client may do with a request when the service that held it went before it replied. The
+/// client cannot tell whether the service carried the request out, so a request that changes the
+/// file system or the state a later call relies on is never sent again (the call fails with EIO),
+/// and a request that only reads may be sent once to the next instance of the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replay {
+    /// The request reads only: sending it again gives the same answer.
+    Read,
+    /// The request changes something, or may: it is not sent again.
+    Change,
+}
+
+impl Replay {
+    /// Whether a request of this class may be sent again.
+    pub const fn may_resend(self) -> bool {
+        matches!(self, Replay::Read)
+    }
+}
+
 /// A name in a message: 1 to 16 bytes, none of them zero, padded with
 /// zeros to 16. A field of 16 zeros is no name.
 #[derive(Clone, Copy, PartialEq, Eq)]

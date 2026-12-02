@@ -510,7 +510,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use abi::MESSAGE_MAX;
-use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
+use proto_wire::{HEADER_LEN, Header, Reader, Replay, Status, Writer};
 
 pub const VERSION: u16 = 4;
 
@@ -909,6 +909,97 @@ impl Method {
     /// The methods only the root channel takes (rule 15).
     pub const fn is_root_method(self) -> bool {
         matches!(self, Method::Session | Method::VerifySession)
+    }
+}
+
+impl Method {
+    /// What a client does with a request of this method after the service went before it replied
+    /// (`Replay`). OPEN depends on its flags (`open_replay`), so for it this is the answer for the
+    /// worst case, Change; the request as a whole is classified by `replay_of`. A method with no
+    /// arm of its own cannot be added: the match has no wildcard.
+    pub const fn replay(self) -> Replay {
+        match self {
+            Method::Close
+            | Method::Write
+            | Method::Fsync
+            | Method::Truncate
+            | Method::Mkdir
+            | Method::Unlink
+            | Method::Rmdir
+            | Method::Rename
+            | Method::Pwrite
+            | Method::Chmod
+            | Method::Chown
+            | Method::Fchmod
+            | Method::Fchown
+            | Method::Utimens
+            | Method::Futimens
+            | Method::WriteFrom
+            | Method::PwriteFrom
+            | Method::OpenNumbered
+            | Method::MkdirNumbered
+            | Method::ReadOnly
+            | Method::ReadWrite
+            | Method::Open => Replay::Change,
+            // The state these keep (a position, the flags of a description, a session, a window, a
+            // lease) went with the instance, and the file and its names are not touched.
+            Method::Read
+            | Method::Seek
+            | Method::Stat
+            | Method::Fstat
+            | Method::Readdir
+            | Method::Rewind
+            | Method::Statfs
+            | Method::Pread
+            | Method::Clone
+            | Method::CloneMore
+            | Method::Export
+            | Method::Adopt
+            | Method::GetFlags
+            | Method::SetFlags
+            | Method::Bind
+            | Method::Access
+            | Method::Where
+            | Method::Session
+            | Method::VerifySession
+            | Method::Window
+            | Method::ReadInto
+            | Method::PreadInto
+            | Method::Release
+            | Method::ReaddirAttr
+            | Method::Writers => Replay::Read,
+        }
+    }
+}
+
+/// What a client does with an OPEN of `flags` after the service went before it replied: an open
+/// that cuts or creates exclusively is a change. An open with `CREATE` alone reads: the second
+/// execution finds the file the first one may have made and opens it, the file and its mode are
+/// the same after either, and the description the first execution made went with the instance.
+pub const fn open_replay(flags: u32) -> Replay {
+    if flags & (TRUNCATE | EXCLUSIVE) != 0 {
+        Replay::Change
+    } else {
+        Replay::Read
+    }
+}
+
+/// The class of a whole request (its header and body): a request that is none of the methods, or
+/// whose body does not read, is a Change.
+pub fn replay_of(request: &[u8]) -> Replay {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return Replay::Change;
+    };
+    let Some(method) = Method::from_number(header.method) else {
+        return Replay::Change;
+    };
+    match method {
+        Method::Open => match r.u32() {
+            Ok(flags) => open_replay(flags),
+            Err(_) => Replay::Change,
+        },
+        other => other.replay(),
     }
 }
 
@@ -2707,5 +2798,103 @@ mod tests {
             assert_eq!(m.header(), Header::new(m.number(), 4));
         }
         assert!(Method::Session.is_root_method() && Method::VerifySession.is_root_method());
+    }
+
+    /// The class of every method, written out: a method added to `Method` fails the first test
+    /// until it has a line here, and a line cannot be added without deciding the class.
+    const REPLAY: [(Method, Replay); METHOD_COUNT] = [
+        (Method::Open, Replay::Change),
+        (Method::Close, Replay::Change),
+        (Method::Read, Replay::Read),
+        (Method::Write, Replay::Change),
+        (Method::Seek, Replay::Read),
+        (Method::Fsync, Replay::Change),
+        (Method::Truncate, Replay::Change),
+        (Method::Stat, Replay::Read),
+        (Method::Fstat, Replay::Read),
+        (Method::Mkdir, Replay::Change),
+        (Method::Unlink, Replay::Change),
+        (Method::Rmdir, Replay::Change),
+        (Method::Rename, Replay::Change),
+        (Method::Readdir, Replay::Read),
+        (Method::Rewind, Replay::Read),
+        (Method::Statfs, Replay::Read),
+        (Method::Pread, Replay::Read),
+        (Method::Pwrite, Replay::Change),
+        (Method::Clone, Replay::Read),
+        (Method::CloneMore, Replay::Read),
+        (Method::Export, Replay::Read),
+        (Method::Adopt, Replay::Read),
+        (Method::GetFlags, Replay::Read),
+        (Method::SetFlags, Replay::Read),
+        (Method::Bind, Replay::Read),
+        (Method::Chmod, Replay::Change),
+        (Method::Chown, Replay::Change),
+        (Method::Fchmod, Replay::Change),
+        (Method::Fchown, Replay::Change),
+        (Method::Utimens, Replay::Change),
+        (Method::Futimens, Replay::Change),
+        (Method::Access, Replay::Read),
+        (Method::Where, Replay::Read),
+        (Method::Session, Replay::Read),
+        (Method::VerifySession, Replay::Read),
+        (Method::Window, Replay::Read),
+        (Method::ReadInto, Replay::Read),
+        (Method::PreadInto, Replay::Read),
+        (Method::WriteFrom, Replay::Change),
+        (Method::PwriteFrom, Replay::Change),
+        (Method::Release, Replay::Read),
+        (Method::OpenNumbered, Replay::Change),
+        (Method::MkdirNumbered, Replay::Change),
+        (Method::ReaddirAttr, Replay::Read),
+        (Method::Writers, Replay::Read),
+        (Method::ReadOnly, Replay::Change),
+        (Method::ReadWrite, Replay::Change),
+    ];
+
+    #[test]
+    fn every_method_has_a_replay_class() {
+        for method in Method::ALL {
+            let listed: Vec<_> = REPLAY.iter().filter(|(m, _)| *m == method).collect();
+            assert_eq!(listed.len(), 1, "{method:?} is listed once");
+            assert_eq!(method.replay(), listed[0].1, "{method:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_classified_by_its_method_and_the_flags_of_an_open() {
+        for (method, class) in REPLAY {
+            if method == Method::Open {
+                continue;
+            }
+            let mut w = Writer::new();
+            handle_call(method, 1, &mut w).unwrap();
+            assert_eq!(replay_of(w.as_bytes()), class, "{method:?}");
+        }
+        let open_class = |flags| {
+            let mut w = Writer::new();
+            open(b"/a", flags, 0o644, &mut w).unwrap();
+            replay_of(w.as_bytes())
+        };
+        assert_eq!(open_class(READ), Replay::Read);
+        assert_eq!(open_class(READ | DIRECTORY), Replay::Read);
+        assert_eq!(open_class(WRITE), Replay::Read);
+        assert_eq!(open_class(WRITE | APPEND), Replay::Read);
+        assert_eq!(open_class(WRITE | CREATE), Replay::Read);
+        assert_eq!(open_class(WRITE | CREATE | EXCLUSIVE), Replay::Change);
+        assert_eq!(open_class(WRITE | TRUNCATE), Replay::Change);
+        assert_eq!(open_class(WRITE | CREATE | TRUNCATE), Replay::Change);
+    }
+
+    #[test]
+    fn a_request_that_does_not_read_is_a_change() {
+        assert_eq!(replay_of(&[]), Replay::Change);
+        assert_eq!(replay_of(&[1, 0, 4, 0]), Replay::Change);
+        // A method that is none, and an OPEN with no flags.
+        assert_eq!(
+            replay_of(&Header::new(999, VERSION).bytes()),
+            Replay::Change
+        );
+        assert_eq!(replay_of(&Method::Open.header().bytes()), Replay::Change);
     }
 }
