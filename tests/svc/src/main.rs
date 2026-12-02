@@ -18,7 +18,8 @@
 //! overruns), `q` a service that ignores init's stop notice and `p` the
 //! stand-in of the power button's service, which asks init to stop the
 //! system (stopper.rs, the table `table-shutdown`), `w` the same after the file written by `W` to
-//! `/data`, which keeps its session open (the table `table-stop-handlers`). A service registers
+//! `/data`, which keeps its session open (the table `table-stop-handlers`), `L`, `E`, `K` and `D` the
+//! services and the client of the probe `late-connect` (late.rs). A service registers
 //! its channel with init (rt::service::register) and serves it with its
 //! heartbeat (rt::service::run). The program ends with the code of its
 //! role, or FAILED when its start data did not come.
@@ -30,6 +31,7 @@ mod burner;
 mod checker;
 mod device;
 mod echo;
+mod late;
 mod long;
 mod silent;
 mod sink;
@@ -61,6 +63,10 @@ const QUIET: u8 = b'q';
 const POWER: u8 = b'p';
 const POWER_DATA: u8 = b'w';
 const WRITER: u8 = b'W';
+const LATE: u8 = b'L';
+const EARLY_CONNECT: u8 = b'E';
+const EARLY_WORK: u8 = b'K';
+const WINDOW: u8 = b'D';
 
 /// The code of a role that could not do its part.
 const FAILED: u64 = 1;
@@ -115,6 +121,10 @@ fn main(_: u64) -> u64 {
         Some(&POWER) => stopper::power(s),
         Some(&POWER_DATA) => stopper::power_data(s),
         Some(&WRITER) => stopper::writer(s),
+        Some(&LATE) => late::late(s),
+        Some(&EARLY_CONNECT) => late::early_connect(s),
+        Some(&EARLY_WORK) => late::early_work(s),
+        Some(&WINDOW) => late::window(s),
         _ => FAILED,
     }
 }

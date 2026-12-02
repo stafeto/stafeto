@@ -307,6 +307,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-probe", 12),
     ("data-crash", 130),
     ("init-wait", 55),
+    // Measured on the Mac under the load of other QEMUs (4.3 s and 7.7 s, 2.46 times faster than a runner, over 1.24).
+    ("late-connect", 9),
+    ("late-connect breaks", 15),
     ("pkg-slot", 12),
     ("gpu-probe", 8),
     ("input-probe", 40),

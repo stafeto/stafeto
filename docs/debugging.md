@@ -124,6 +124,18 @@
    working directory. xtask reads the records out of such a file
    (`xtask/src/ring.rs`) and does so in its check of the ELF boot.
 
+## A service is reported silent
+
+Init keeps a watchdog for each service: the service sends HEARTBEAT every period of its record, and init finds it silent when two expiries in a row (one period apart) pass with no heartbeat. The watchdog counts from the start of the service until its REGISTER, and from the REGISTER on. The line `init: NAME silent service at T ms, ...` says what init knew at that moment. Its fields:
+
+- `registered at T ms` and `held connect answered at T ms` (or `never`): the instant of the service's REGISTER and of the last answer to a CONNECT that init held back because the target had not registered yet. A service that waits for that answer cannot send a heartbeat, so init pauses its watchdog while it holds such a CONNECT (and the thread that sends the heartbeats waits for the answer) and gives the service a full deadline from the answer. When the loop of a service starts, it sends one heartbeat at once, before the first receive.
+- `heartbeats refused R, last accepted at T ms|never`: the HEARTBEATs answered BAD_STATE since the REGISTER, and the instant of the last one accepted.
+- the thread's state, its levels and budgets, the queue of its channel, and what each CPU did while the service was silent.
+
+A silent service whose record is restarted is killed and started again on every image. A record that is never restarted is killed on the test images, which the probes of init rely on (`mute`, `quiet`, `layerd`). On the images that ship, init prints the line once, marks the service silent and goes on waiting: the next heartbeat ends the mark, with the line `init: NAME recovered after N ms`. On the AWS image, 30 s of silence in a row end with the line `init: NAME silent for N ms and never restarted: resetting the system` and an orderly stop of the system with a reset.
+
+`cargo xtask late-connect` is the probe of the pause and of the first heartbeat: three services whose loops start more than their deadline after their REGISTER must not be found silent, and `cargo xtask late-connect breaks` runs it with each of the two fixes undone.
+
 ## On Apple VZ
 
 `cargo xtask vz` boots the image that ships with a boot image whose

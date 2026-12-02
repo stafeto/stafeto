@@ -94,6 +94,7 @@ mod input_probe;
 mod jobs;
 mod kernel_size;
 mod keys;
+mod late_connect;
 mod layer_client;
 mod layer_cut_ops;
 mod layer_names;
@@ -2782,6 +2783,7 @@ commands:
             level with a budget leaves a lower level its share; the boost of a request stays and a
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
+  late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
   log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
@@ -2871,6 +2873,11 @@ fn main() {
         }
         Some("budget-break-unbound") => budget_hog::unbound_break(),
         Some("budget-journal") => budget_journal::run(&args[1..]),
+        Some("late-connect") => match args.get(1).map(String::as_str) {
+            None => late_connect::run(&args[1..]),
+            Some("breaks") => late_connect::breaks(),
+            Some(other) => Err(format!("late-connect: unknown argument {other:?}")),
+        },
         Some("log-quiet") => log_quiet::run(&args[1..]),
         Some("log-wake-break") => log_quiet::breaks(),
         Some("rtbench") => match &args[1..] {
@@ -11602,6 +11609,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // A record that waits for the package service's READY starts after it, at the
         // deadline of the wait, and when the service ends first.
         job("init-wait", || init_wait::command(&[])),
+        // Services whose loops start later than the watchdog allows after their REGISTER (a
+        // CONNECT init holds back; a long start of the loop) are not found silent, and each of
+        // the two fixes undone fails the probe.
+        job("late-connect", || late_connect::run(&[])),
+        job("late-connect breaks", late_connect::breaks),
         // The place Packages of the start area in fork, spawn and exec, and the right of the
         // superuser alone through it.
         job("pkg-slot", || pkg_slot::probe(&qemu::VIRT)),
