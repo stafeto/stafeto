@@ -171,7 +171,7 @@ mod tests {
             mixed.extend_from_slice(piece);
         }
         for (stream, want) in [
-            (stream, [&other[..], &line[..]].concat()),
+            (stream, [&other.repeat(p.len() - 1)[..], &line[..]].concat()),
             (mixed, [&line[..], &second[..]].concat()),
         ] {
             // Fed whole, and in cuts through every header and text.

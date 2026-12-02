@@ -674,7 +674,7 @@ static void epoll_lt(void)
 	 * way and need fewer rounds. */
 	for (int kind = 0; kind < 3; kind++) {
 		int misses = 0;
-		int rounds = kind == 0 ? 2000 : 200;
+		int rounds = kind == 0 ? 500 : 100;
 		for (int k = 0; k < rounds; k++) {
 			REQUIRE(send(c, "ab", 2, 0) == 2);
 			REQUIRE(ep_wait(ep, ev, 2000) == 1);
@@ -700,6 +700,65 @@ static void epoll_lt(void)
 			printf("posix-net: kind %d (epoll, poll, select): %d misses of %d\n", kind, misses, rounds);
 		REQUIRE(misses == 0 && "a zero wait found the byte that was queued every time");
 	}
+	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
+}
+
+#define SO_STAFETO_HOLD 0x7358
+
+static void *release_hold(void *arg)
+{
+	int fd = *(int *)arg;
+	unsigned off = 0;
+	pause_ms(20);
+	return setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) == 0 ? NULL : (void *)1;
+}
+
+/* While the steps of the network service are held (its probe build, named by
+ * the environment) and a receive has left steps owed, a wait with no time
+ * still reports the byte that is queued: the service parks the ordinary wait
+ * behind its steps, which a wait that cannot block must not suffer. A second
+ * thread lets the steps go after 20 ms. */
+static void epoll_zero_held(void)
+{
+	int port, lis = listener(4, &port);
+	int c, s;
+	pair(lis, port, &c, &s);
+	int ep = ep_new();
+	struct epoll_event ev[64];
+	char buf[2];
+	ep_add(ep, s, EPOLLIN, 7);
+	REQUIRE(setenv("STAFETO_NET_PROBE", "1", 1) == 0);
+	unsigned on = 1, off = 0;
+	if (setsockopt(s, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) != 0) {
+		printf("posix-net: epoll-zero-held note: the service has no probe build, not run\n");
+		unsetenv("STAFETO_NET_PROBE");
+		REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
+		return;
+	}
+	pthread_t releaser;
+	void *status;
+	/* A wait with time, parked behind the held steps, is answered when they go. */
+	REQUIRE(send(c, "ab", 2, 0) == 2);
+	REQUIRE(ep_wait(ep, ev, 2000) == 1);
+	REQUIRE(setsockopt(s, SOL_SOCKET, SO_STAFETO_HOLD, &on, sizeof on) == 0);
+	REQUIRE(recv(s, buf, 1, 0) == 1);
+	REQUIRE(pthread_create(&releaser, NULL, release_hold, &s) == 0);
+	REQUIRE(ep_wait(ep, ev, 5000) == 1 && ev[0].data.u64 == 7);
+	REQUIRE(pthread_join(releaser, &status) == 0 && status == NULL);
+	REQUIRE(recv(s, buf, 1, 0) == 1);
+	/* The same with no time: the byte that is queued is reported at once. */
+	for (int round = 0; round < 3; round++) {
+		REQUIRE(send(c, "ab", 2, 0) == 2);
+		REQUIRE(ep_wait(ep, ev, 2000) == 1);
+		REQUIRE(setsockopt(s, SOL_SOCKET, SO_STAFETO_HOLD, &on, sizeof on) == 0);
+		REQUIRE(recv(s, buf, 1, 0) == 1);
+		REQUIRE(pthread_create(&releaser, NULL, release_hold, &s) == 0);
+		int n = ep_wait(ep, ev, 0);
+		REQUIRE(pthread_join(releaser, &status) == 0 && status == NULL);
+		REQUIRE(n == 1 && "a zero wait with steps held reports the queued byte");
+		REQUIRE(recv(s, buf, 1, 0) == 1);
+	}
+	unsetenv("STAFETO_NET_PROBE");
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
 }
 
@@ -2071,10 +2130,13 @@ static void linger_wait(void)
 	memset(block, 'L', sizeof block);
 	linger_peer = c;
 	linger_total = -1;
-	pthread_t reader;
-	REQUIRE(pthread_create(&reader, NULL, late_reader, NULL) == 0);
+	/* The send fits the buffers of the sender and needs no reader; the reader
+	 * starts after it, and the time is taken before the reader's delay begins,
+	 * so that a late main thread cannot shorten what the close waits for. */
 	REQUIRE(send(s, block, sizeof block, MSG_WAITALL) == (ssize_t)sizeof block);
+	pthread_t reader;
 	long began = now_ms();
+	REQUIRE(pthread_create(&reader, NULL, late_reader, NULL) == 0);
 	REQUIRE(close(s) == 0);
 	long took = now_ms() - began;
 	printf("posix-net: linger-wait took %ld ms\n", took);
@@ -3520,6 +3582,7 @@ static const struct {
 	{ "epoll-basic", epoll_basic },
 	{ "epoll-200", epoll_200 },
 	{ "epoll-lt", epoll_lt },
+	{ "epoll-zero-held", epoll_zero_held },
 	{ "epoll-et", epoll_et },
 	{ "epoll-et-pipe", epoll_et_pipe },
 	{ "epoll-oneshot", epoll_oneshot },

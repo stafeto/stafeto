@@ -551,6 +551,12 @@ impl NetWait {
                         self.ready = ready;
                         return Ok(());
                     }
+                    // The service does not park a wait that cannot block today; a key it
+                    // gave is kept, so that the wait is taken or cancelled as any other.
+                    Ok(NetReply::Wait(key)) => {
+                        self.key = key;
+                        return Ok(());
+                    }
                     Ok(_) => return Err(EIO),
                     Err(NET_BUSY) => {
                         let _ = sys::yield_now();
