@@ -12,41 +12,24 @@ runs:
         name: ci-build-tree
         path: ${{ runner.temp }}/ci-build-tree
 
+    # No build is made in a test job: a job of this size cannot do it within its
+    # limit, and a half-restored cache would make it rebuild everything.
+    - name: Stop when the artifact is gone
+      if: steps.download.outcome != 'success'
+      shell: bash
+      run: |
+        echo "::error title=ci: the build artifact expired::the build artifact of this run expired: use Re-run all jobs"
+        exit 1
+
     - name: Unpack the build
-      if: steps.download.outcome == 'success'
       shell: bash
       run: |
         tar -I zstd -xf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C /
         rm -rf "$RUNNER_TEMP/ci-build-tree"
 
-    # The artifact is gone (older than its retention) or the download failed:
-    # the newest caches of the same toolchain and lock file stand in, and this
-    # job builds what they lack, as probe.yml does. A miss costs a longer job
-    # and fails nothing.
-    - name: Restore the caches (no artifact)
-      if: steps.download.outcome != 'success'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          ~/.rustup/toolchains
-          target
-        key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
-        restore-keys: |
-          ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
-          ci3-${{ runner.arch }}-
-
     - name: Install the pinned toolchain
       shell: bash
       run: rustup toolchain install
-
-    - name: Build what the artifact would have carried (no artifact)
-      if: steps.download.outcome != 'success'
-      shell: bash
-      run: |
-        echo "::warning title=ci: no build artifact::the artifact ci-build-tree is not available; this job builds the groups' inputs itself"
-        cargo xtask ci --group build --jobs "$CI_JOBS"
 
     - name: Date the sources before the build
       # The build job compiled these very sources. Cargo takes a source
