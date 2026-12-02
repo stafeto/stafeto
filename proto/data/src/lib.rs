@@ -498,7 +498,8 @@
 //! `HELD_MAX` descriptions per session, `ROOT_DESCRIPTIONS` distinct descriptions, `ROOT_CLONES`
 //! live clones and `PASSES_MAX` unspent passes per process tree, and `DIR_ENTRIES_MAX` entries per
 //! directory are minimums the service guarantees: it may raise them inside the frozen series, and a
-//! client must not depend on the value. Past them TOO_MANY_OPEN (NO_SPACE for a directory). A table
+//! client must not depend on the value, except `DIR_ENTRIES_MAX`, on which `layerd` relies as the
+//! maximum (see "The size of a directory"). Past them TOO_MANY_OPEN (NO_SPACE for a directory). A table
 //! of the service that is full as a whole answers TABLE_FULL. The fixed bounds, which are layout and
 //! never change, are `CLONE_MAX`, `MAX_PATH`, `NAME_MAX`, `STAT_LEN`, `MAX_READ` and `MAX_WRITE`.
 //!

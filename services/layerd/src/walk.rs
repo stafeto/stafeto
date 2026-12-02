@@ -508,18 +508,23 @@ mod tests {
             let mut walk = std::boxed::Box::new(Walk::new());
             walk.start(b"/.layers/01");
             let mut outcome = None;
+            let mut done = false;
             for _ in 0..100_000 {
                 match walk.step(&mut bulk) {
                     Err(e) => {
                         outcome = Some(e);
                         break;
                     }
-                    Ok(Step::Done) => break,
+                    Ok(Step::Done) => {
+                        done = true;
+                        break;
+                    }
                     Ok(_) => {}
                 }
             }
             if ok {
                 assert_eq!(outcome, None);
+                assert!(done, "the walk ran out of its steps before its end");
             } else {
                 assert_eq!(outcome, Some(Status::Unknown(d::TOO_BIG)));
             }

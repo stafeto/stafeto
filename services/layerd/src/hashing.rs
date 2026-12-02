@@ -869,6 +869,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         {
             running = l::JOB_SQUASH;
         }
+        // A seal that ended and waits for its commit of COMPOSITION is a seal in progress: the
+        // layer stays unsealed until the worker writes it.
+        if running == l::JOB_NONE && self.hash.results.iter().any(|r| r.is_some()) {
+            running = l::JOB_SEAL;
+        }
         if running == l::JOB_NONE
             && self
                 .composition

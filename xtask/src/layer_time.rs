@@ -108,6 +108,32 @@ pub fn check(lines: &[String]) -> Result<(), String> {
             return Err(format!("the line {due:?} did not come"));
         }
     }
+    // What the measurement on AWS reads from the console: the seal time of each layer the freezes
+    // sealed (02 to 05), the hold of the lock by kind, and the first build of the index of both
+    // instances (the boot and the restarted one).
+    for layer in ["02", "03", "04", "05"] {
+        let due = format!("layerd: layer {layer} sealed at ");
+        if !lines.iter().any(|l| l.contains(&due)) {
+            return Err(format!("the line {due:?} did not come"));
+        }
+    }
+    for kind in ["Freeze", "Seal", "Rollback"] {
+        let due = format!("layerd: commit {kind} held the lock ");
+        if !lines.iter().any(|l| l.contains(&due)) {
+            return Err(format!("the line {due:?} did not come"));
+        }
+    }
+    let first_builds = lines
+        .iter()
+        .filter(|l| {
+            l.contains("layerd: index of ") && l.contains(" built in ") && l.contains("READY at ")
+        })
+        .count();
+    if first_builds < 2 {
+        return Err(format!(
+            "{first_builds} first builds of the index came with READY at, the boot and the restart were due"
+        ));
+    }
     // Four freezes, one rollback, one check, four waits for the status.
     for (series, times) in [
         ("freeze", 4),
@@ -302,7 +328,13 @@ mod tests {
             ));
         }
         v.push("layer-names: die sent at 155 ms of uptime".to_owned());
-        v.push("layerd: layer 02 sealed at 110 ms of uptime".to_owned());
+        for (n, at) in [("02", 110), ("03", 111), ("04", 112), ("05", 113)] {
+            v.push(format!("layerd: layer {n} sealed at {at} ms of uptime"));
+        }
+        for kind in ["Seal", "Rollback"] {
+            v.push(format!("layerd: commit {kind} held the lock 800 us, waited 9 us for the thread, at 106 ms of uptime"));
+        }
+        v.push("layerd: index of 8190 names and 0 deletions built in 200 ms, 700 steps, 1 overruns, READY at 170 ms of uptime".to_owned());
         v.push("layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 105 ms of uptime".to_owned());
         v.push("layerd: index of 8190 names built again in 700 steps, live layer 02, in 300 ms, READY at 150 ms of uptime".to_owned());
         v.push(
@@ -344,6 +376,24 @@ mod tests {
         }
         let mut v = lines();
         v.retain(|l| !l.contains(" sealed at "));
+        assert!(check(&v).is_err());
+        // Each line the measurement of the session reads is demanded on its own.
+        for gone in [
+            "layer 02 sealed at",
+            "layer 03 sealed at",
+            "layer 04 sealed at",
+            "layer 05 sealed at",
+            "commit Freeze held",
+            "commit Seal held",
+            "commit Rollback held",
+        ] {
+            let mut v = lines();
+            v.retain(|l| !l.contains(gone));
+            assert!(check(&v).is_err(), "{gone}");
+        }
+        // One first build of the index is the boot only: the restart has none.
+        let mut v = lines();
+        v.retain(|l| !(l.contains("index of 8190 names and 0 deletions")));
         assert!(check(&v).is_err());
         let mut v = lines();
         v.push("layer-time: open of /x failed, errno 2".to_owned());
