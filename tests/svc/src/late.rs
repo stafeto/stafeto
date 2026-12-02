@@ -11,7 +11,11 @@
 //! * `early-work` registers, works (sleeps) 1100 ms, and starts its loop: the second expiry of
 //!   its watchdog comes at 1250 ms, 150 ms later, so only a heartbeat at the start of the loop
 //!   saves it.
-//! * `window` connects to `late`, waits 3000 ms after the answer and ends the probe.
+//! * `hold` registers, then connects to `ghost` and waits for ever in that CONNECT, which init
+//!   holds back because `ghost` never registers: the watchdog pauses for it, and after the
+//!   bound of the pause it must find `hold` silent. `ghost` starts and sleeps, with a watchdog
+//!   too long to matter.
+//! * `window` connects to `late`, waits 7000 ms after the answer and ends the probe.
 //!
 //! Their watchdogs are 250 ms and 1000 ms (`late`: 4000 ms for its sleep before the REGISTER).
 //! Every line the roles print is whole and starts with the name of the role.
@@ -29,7 +33,7 @@ const LATE_NS: u64 = 1500 * MS;
 /// How long `early-work` works between its REGISTER and its loop.
 const WORK_NS: u64 = 1100 * MS;
 /// How long `window` waits after `late` registered.
-const WINDOW_NS: u64 = 3000 * MS;
+const WINDOW_NS: u64 = 7000 * MS;
 
 /// The line the probe ends on.
 pub const OVER: &str = "late-connect: window over";
@@ -125,4 +129,28 @@ pub fn window(mut s: Startup) -> u64 {
     }
     rt::println!("{OVER}");
     0
+}
+
+/// `ghost`: never registers, never ends.
+pub fn ghost(s: Startup) -> u64 {
+    let Ok(wait) = sys::channel_create_wait(base(&s)) else {
+        return FAILED;
+    };
+    loop {
+        let _ = sys::receive(&wait);
+    }
+}
+
+/// `hold`: registers and waits in a CONNECT that is never answered, with no loop.
+pub fn hold(mut s: Startup) -> u64 {
+    console(&mut s);
+    let Ok(channel) = sys::channel_create(base(&s)) else {
+        return FAILED;
+    };
+    if rt::service::register(&s.parent, &channel).is_err() {
+        return FAILED;
+    }
+    rt::println!("hold: connecting to ghost");
+    let _ = rt::service::connect(&s.parent, "ghost");
+    FAILED
 }
