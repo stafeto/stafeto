@@ -205,7 +205,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pathconf and fpathconf answer 1 for _PC_LINK_MAX on the layered root and
 # /data (st_dev of the file), and <limits.h> defines no LINK_MAX; tagged
 # pin-1a018155.
-COMMIT = "1a018155d1e9a397b336433537de4dffcd4e3d6e"
+# EWOULDBLOCK is EAGAIN (11) as on Linux (it was 41, a number the platform
+# layer never returns), slot 41 of the message table reads as an unknown error;
+# tagged pin-d30e1e51.
+COMMIT = "d30e1e51042eb490347e04837825598b6dd42e6f"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
