@@ -1327,6 +1327,18 @@ pub fn run_until_staged(
     }
 }
 
+/// The line that ended a run, for a failure message: the last line of init
+/// that says a program ended (`init: <program> ended: exit code 20`), or
+/// else the last line.
+fn end_line(lines: &[String]) -> &str {
+    lines
+        .iter()
+        .rev()
+        .find(|l| is_init_end_marker(l))
+        .or(lines.last())
+        .map_or("(no line)", String::as_str)
+}
+
 fn tail(lines: &[String]) -> &[String] {
     &lines[lines.len().saturating_sub(10)..]
 }
@@ -1341,7 +1353,8 @@ pub fn expect_stopped_on(o: &Outcome, line: &str) -> Result<(), String> {
         || (is_init_end_marker(line) && o.lines.iter().any(|l| l == line));
     if !o.stopped_on_marker || !stopped {
         return Err(format!(
-            "QEMU was not stopped on {line:?}; last lines: {:?}",
+            "QEMU was not stopped on {line:?}; the end line it got: {:?}; last lines: {:?}",
+            end_line(&o.lines),
             tail(&o.lines)
         ));
     }
@@ -2644,6 +2657,29 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
             ..started.clone()
         };
         assert!(expect_stopped_on(&off, "init: services started").is_err());
+        let failed_end = Outcome {
+            lines: lines(&[
+                "probe: step 3",
+                "init: probe ended: exit code 20",
+                "probe: late",
+            ]),
+            stopped_on_marker: false,
+            ..off.clone()
+        };
+        let message = expect_stopped_on(&failed_end, "init: probe ended: exit code 0").unwrap_err();
+        assert!(
+            message.contains("the end line it got: \"init: probe ended: exit code 20\""),
+            "{message}"
+        );
+        let plain_end = Outcome {
+            lines: lines(&["boot complete", "last words"]),
+            ..failed_end.clone()
+        };
+        let message = expect_stopped_on(&plain_end, "init: probe ended: exit code 0").unwrap_err();
+        assert!(
+            message.contains("the end line it got: \"last words\""),
+            "{message}"
+        );
         let panicked = stopped(&["KERNEL PANIC: boom", "init: services started"]);
         assert!(expect_stopped_on(&panicked, "init: services started").is_err());
         let judge = |o: &Outcome| counted_verdict(o, &parse_report(&o.lines), None);
