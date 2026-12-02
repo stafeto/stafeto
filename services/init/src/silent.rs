@@ -128,6 +128,9 @@ pub struct Diag<'a> {
     /// (the watchdog counts from the first and stands while init holds a CONNECT of the service).
     pub registered_us: Option<u64>,
     pub connect_answered_us: Option<u64>,
+    /// How long a CONNECT of the service has been held back, when one still is: a service whose
+    /// watchdog was paused for it and found silent after the bound of the pause.
+    pub held_us: Option<u64>,
     pub refused: u32,
     pub last_beat_us: Option<u64>,
     /// None when init holds no channel to the service or the call failed.
@@ -372,6 +375,9 @@ impl fmt::Display for Diag<'_> {
                 Some(us) => write!(f, "; {what} at {}", Ms(us))?,
                 None => write!(f, "; {what} never")?,
             }
+        }
+        if let Some(us) = self.held_us {
+            write!(f, "; connect held {}", Ms(us))?;
         }
         write!(f, "; heartbeats refused {}, last accepted ", self.refused)?;
         match self.last_beat_us {
@@ -672,6 +678,7 @@ mod tests {
             diag: Some(Diag {
                 registered_us: Some(1_000),
                 connect_answered_us: Some(1_400_000),
+                held_us: None,
                 refused: 3,
                 last_beat_us: Some(1_100_250),
                 channel: Some(ChannelLook {
@@ -700,6 +707,7 @@ mod tests {
         let diag = Diag {
             registered_us: None,
             connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,
@@ -755,6 +763,7 @@ mod tests {
         let diag = Diag {
             registered_us: None,
             connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,
@@ -996,6 +1005,7 @@ mod tests {
         let diag = Diag {
             registered_us: None,
             connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,

@@ -40,6 +40,13 @@ break-bar-offset = []
 # The planted fault of the probe `late-connect` (xtask late-connect): the watchdog of a service
 # counts the wait for a CONNECT init holds back as silence.
 break-watch-through-connect = []
+# The planted fault of the probe `late-connect`: a pause of the watchdog for a held CONNECT has no bound.
+break-no-pause-bound = []
+# The planted fault of the probe `never-policy`: a silent service that is never restarted is killed on every image.
+break-never-policy = []
+# The probe of the policy of a service that is never restarted on the AWS image (xtask never-policy): the
+# reset comes after 3 s of silence. Never in an image that ships.
+never-policy-probe = []
 break-measure-twice = []
 break-no-enable = []
 break-no-start = []
@@ -48,6 +55,8 @@ break-master-left = []
 table-test = []
 # The probe of a service whose loop starts late because init holds back its CONNECT (xtask late-connect).
 table-late-connect = []
+# The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
+table-never-policy = []
 table-cycle = []
 table-ceiling = []
 # The probes of the kernel's end of the system (xtask init-end): init exits at once with

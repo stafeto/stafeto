@@ -79,7 +79,10 @@ pub const WAITING_MAX: usize = 4;
 /// A CONNECT that waits in init for its target to register: the request, the base priority of its
 /// client, the session it will get, and the place of the client's record (whose watchdog stands
 /// while the request waits).
-type Waiting = (Pending, u8, Grant, u8);
+type Waiting = (Pending, u8, Grant, u8, u16);
+
+/// The places of a table fit the bits of a word.
+const _: () = assert!(MAX_RECORDS <= 32);
 /// The line init prints once the first start of each record is done.
 const STARTED: &str = "init: services started";
 /// The priority and the ceiling of init's main thread (spec 8, 13.3).
@@ -740,7 +743,7 @@ impl Init {
             entry.adopting = false;
             entry.offered = false;
             let mut clients = [None; WAITING_MAX];
-            for (n, (pending, _, _, client)) in entry
+            for (n, (pending, _, _, client, epoch)) in entry
                 .waiting
                 .iter_mut()
                 .filter_map(Option::take)
@@ -748,7 +751,7 @@ impl Init {
             {
                 let status = proto_wire::reply(Status::Kernel(Error::BadState));
                 let _ = pending.answer(&status, Outgoing::new());
-                clients[n] = Some(client);
+                clients[n] = Some((client, epoch));
             }
             // A record with no instance and no job is done: it waits for a
             // pause, for quota or for a gate, and starts no more.
@@ -761,8 +764,8 @@ impl Init {
                 entry.watch = None;
                 entry.deadline = None;
             }
-            for client in clients.into_iter().flatten() {
-                self.resumed(client);
+            for (client, epoch) in clients.into_iter().flatten() {
+                self.resumed(client, epoch);
             }
         }
         self.advance();
@@ -1194,7 +1197,9 @@ impl Init {
         instance.started = started;
         // The watchdog of a service counts from its start until its
         // REGISTER (spec 13.4); a client has none.
-        let watch = record.watch().map(|w| w.arm(started));
+        let watch = record
+            .watch()
+            .map(|w| w.arm(started).in_epoch(self.entries[place].restarts as u16));
         let deadline = watch.map(|w| w.deadline());
         let entry = &mut self.entries[place];
         entry.watch = watch;
@@ -1634,6 +1639,11 @@ impl Init {
             Diag {
                 registered_us: registered.map(|ns| ns / 1000),
                 connect_answered_us: answered.map(|ns| ns / 1000),
+                held_us: self.entries[place]
+                    .watch
+                    .as_ref()
+                    .and_then(|w| w.held_for(now()))
+                    .map(|ns| ns / 1000),
                 refused,
                 last_beat_us: last.map(|ns| ns / 1000),
                 channel,
@@ -1910,6 +1920,7 @@ impl Init {
                             self.nudge_and_note(place);
                         }
                     }
+                    Some((Action::Paused { recheck }, _)) => self.set_deadline(place, recheck),
                     Some((Action::Silent, _)) => self.silent(place, now),
                     _ => {}
                 }
@@ -1931,12 +1942,12 @@ impl Init {
 
     /// A CONNECT of the service at `client` that init held back is answered or dropped: its
     /// watchdog, paused for it, starts over from now once no other is held.
-    fn resumed(&mut self, client: u8) {
+    fn resumed(&mut self, client: u8, epoch: u16) {
         let (client, now) = (usize::from(client), now());
         let at = self.entries[client]
             .watch
             .as_mut()
-            .and_then(|w| w.resume(now));
+            .and_then(|w| w.resume(now, epoch));
         if let Some(at) = at {
             self.set_deadline(client, at);
         }
@@ -1945,9 +1956,9 @@ impl Init {
     /// The held CONNECT requests of a record that ended or broke: dropped (their clients get
     /// PEER_CLOSED), and the watchdogs of the clients start over.
     fn release_waiting(&mut self, dropped: [Option<Waiting>; WAITING_MAX]) {
-        for (pending, _, _, client) in dropped.into_iter().flatten() {
+        for (pending, _, _, client, epoch) in dropped.into_iter().flatten() {
             drop(pending);
-            self.resumed(client);
+            self.resumed(client, epoch);
         }
     }
 
@@ -2074,7 +2085,7 @@ impl Init {
         } = self;
         let entry = &mut entries[place];
         let mut clients = [None; WAITING_MAX];
-        for (n, (p, priority, grant, client)) in entry
+        for (n, (p, priority, grant, client, epoch)) in entry
             .waiting
             .iter_mut()
             .filter_map(Option::take)
@@ -2084,7 +2095,7 @@ impl Init {
                 Ok(copy) => p.answer(&proto_wire::reply(Status::Ok), [copy.erase()]),
                 Err(e) => p.answer(&proto_wire::reply(Status::Kernel(e)), Outgoing::new()),
             };
-            clients[n] = Some(client);
+            clients[n] = Some((client, epoch));
         }
         if let Some(instance) = entry.held.running_mut() {
             instance.channel = Some(channel);
@@ -2094,15 +2105,17 @@ impl Init {
         // service that init still holds back stays held.
         let at = now();
         let deadline = record.watch().map(|w| {
-            let mut armed = entry.watch.unwrap_or_else(|| w.arm(at));
+            let mut armed = entry
+                .watch
+                .unwrap_or_else(|| w.arm(at).in_epoch(entry.restarts as u16));
             let deadline = armed.register(at);
             entry.watch = Some(armed);
             deadline
         });
         // The answers above end the wait of the services that asked: their watchdogs start
         // over from now.
-        for client in clients.into_iter().flatten() {
-            self.resumed(client);
+        for (client, epoch) in clients.into_iter().flatten() {
+            self.resumed(client, epoch);
         }
         if let Some(at) = deadline {
             self.set_deadline(place, at);
@@ -2300,6 +2313,7 @@ impl Init {
         let Init {
             entries, labels, ..
         } = self;
+        let epoch = entries[place].restarts as u16;
         let service = &mut entries[to];
         if matches!(service.state, State::Broken | State::Ended) {
             return refuse(Error::PeerClosed);
@@ -2317,10 +2331,10 @@ impl Init {
             return refuse(Error::LimitReached);
         };
         if let Some(pending) = r.defer() {
-            *free = Some((pending, client.priority, grant, place as u8));
+            *free = Some((pending, client.priority, grant, place as u8, epoch));
             // The service cannot beat while init keeps it waiting for this answer.
             if let Some(w) = entries[place].watch.as_mut() {
-                w.pause();
+                w.pause(now(), epoch);
             }
         }
         Answer::Deferred
@@ -2553,19 +2567,15 @@ impl Service<1> for Init {
         if self.adoption.as_ref().is_some_and(|p| p.label() == label) {
             self.adoption = None;
         }
-        // The places of the clients whose requests left, as bits (a table has MAX_RECORDS places).
-        let mut clients = 0u32;
-        for entry in &mut self.entries {
-            for slot in &mut entry.waiting {
-                if slot.as_ref().is_some_and(|(p, _, _, _)| p.label() == label)
-                    && let Some((_, _, _, client)) = slot.take()
-                {
-                    clients |= 1 << client;
+        for to in 0..self.entries.len() {
+            for k in 0..WAITING_MAX {
+                let ours = self.entries[to].waiting[k]
+                    .as_ref()
+                    .is_some_and(|(p, _, _, _, _)| p.label() == label);
+                if ours && let Some((_, _, _, client, epoch)) = self.entries[to].waiting[k].take() {
+                    self.resumed(client, epoch);
                 }
             }
-        }
-        for client in (0..MAX_RECORDS as u8).filter(|c| clients & (1 << c) != 0) {
-            self.resumed(client);
         }
     }
 

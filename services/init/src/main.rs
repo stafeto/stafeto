@@ -38,10 +38,10 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // xtask), and `Init::new` holds the structure twice (the one it builds and
 // the one it returns): the limit keeps 2 x size well below the stack, so that
 // the frames of the handlers, the start of the services and the stop of the
-// system have room. `Init` measures 23 330 bytes (the handles of the eight
+// system have room. `Init` measures 23 200 bytes (the handles of the eight
 // DMA objects of each record's instance, table::MAX_DMA, for the network
 // service with two devices, are most of it, and the state of the stop of the
-// system, shutdown::Stop in an Option, about 40 bytes): 2 x 23 330 is 46 KiB
+// system, shutdown::Stop in an Option, about 40 bytes): 2 x 23 200 is 46 KiB
 // of the 64, and the limit of 23 KiB allows 46.
 const _: () = assert!(core::mem::size_of::<serve::Init>() <= 23 * 1024);
 

@@ -10,7 +10,10 @@
 //!   the loop starts more than 1000 ms after the REGISTER.
 //! * `early-work` (`K`) registers, works 1100 ms and starts its loop: 150 ms before the second
 //!   expiry of its watchdog.
-//! * `window` (`D`) connects to `late`, waits 3 s after the answer and ends the probe.
+//! * `hold` (`H`) registers and connects to `ghost` (`G`), which starts and never registers (its
+//!   watchdog is 600 s): the CONNECT is held for good, the watchdog pauses for it, and after the
+//!   bound of the pause (4 s) `hold` must be found silent, with the time held in the line.
+//! * `window` (`D`) connects to `late`, waits 7 s after the answer and ends the probe.
 //!
 //! The watchdog of the three services is 250 ms for the period and 1000 ms for the deadline
 //! (that of `late` has 4000 ms for the sleep before its REGISTER), and their policy is never: on
@@ -51,6 +54,25 @@ pub const TABLE: &[Record] = &[
         restart: Restart::Never,
         console: true,
         ..echo("early-work", 40, WATCH, b"K")
+    },
+    Record {
+        restart: Restart::Never,
+        console: true,
+        ..echo(
+            "ghost",
+            40,
+            Watch {
+                period_ns: 250 * MS,
+                deadline_ns: 600_000 * MS,
+            },
+            b"G",
+        )
+    },
+    Record {
+        restart: Restart::Never,
+        console: true,
+        connects: &["ghost"],
+        ..echo("hold", 40, WATCH, b"H")
     },
     Record {
         kind: Kind::Client,
