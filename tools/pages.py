@@ -25,7 +25,10 @@ of stafeto/packages.
   check-addresses every address of the index answers with the size it says
   publish         the index of a release, signed again with a serial above the
                   one on the pages, into the branch
-  weekly          every series of series.txt signed again, in one commit
+  weekly          the supported series of series.txt signed again, in one commit;
+                  a series out of support leaves series.txt (the policy of
+                  `supported`: the current series and the previous one for 30
+                  days after the current one opened)
 """
 
 import argparse
@@ -49,6 +52,8 @@ STORAGE = "https://github.com/stafeto/packages/releases/download"
 RELEASES = "https://github.com/stafeto/stafeto/releases/download"
 ARCH = "aarch64"
 EXPIRES_MIN_DAYS = 14
+# The previous series is signed this many days after the current one opened.
+SUPPORT_DAYS = 30
 AUTHOR = ("Sergey Subbotin", "ssubbotin@gmail.com")
 FINAL = re.compile(r"v\d+\.\d+\.\d+")
 # A packages-only update of a series: `v<series>-pkgs.<k>`, k counting from 1.
@@ -493,12 +498,38 @@ def publish(pages: Path, version: str, index_dir: Path, revoked: Path, command: 
     return serial
 
 
+def opened_at(series: str, releases: list[dict]) -> datetime.datetime | None:
+    """When `series` opened: the publication of its release `v<series>.0`, or
+    None when the list of releases does not say."""
+    for r in releases:
+        if r.get("tag_name") == f"v{series}.0" and not r.get("draft") and not r.get("prerelease") and r.get("published_at"):
+            return datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
+    return None
+
+
+def supported(series: list[str], releases: list[dict], now: datetime.datetime) -> list[str]:
+    """The series that get a weekly signature: the newest of the list, and the
+    one before it until `SUPPORT_DAYS` days after the newest opened. No other
+    series is signed, so the list holds at most two. When the date of the
+    opening is unknown the previous series stays (one signature too many is
+    the safer error)."""
+    ordered = sorted(series, key=lambda s: tuple(int(x) for x in s.split(".")))
+    if len(ordered) < 2:
+        return ordered
+    opened = opened_at(ordered[-1], releases)
+    if opened is not None and now >= opened + datetime.timedelta(days=SUPPORT_DAYS):
+        return ordered[-1:]
+    return ordered[-2:]
+
+
 def weekly(pages: Path, revoked: Path, command: str, push: bool, releases: list[dict], anchors: Path,
            now: datetime.datetime | None = None, get=download) -> dict[str, int]:
-    series = listed(pages)
-    if not series:
+    everything = listed(pages)
+    if not everything:
         raise Refusal("series.txt lists no series")
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    series = supported(everything, releases, now)
+    dropped = [s for s in everything if s not in series]
     signed: dict[str, tuple[str, bytes, int]] = {}
     with tempfile.TemporaryDirectory() as work:
         for s in series:
@@ -513,7 +544,12 @@ def weekly(pages: Path, revoked: Path, command: str, push: bool, releases: list[
             signed[s] = (text, signature, serial)
     for s, (text, signature, _) in signed.items():
         place(pages, s, text, signature, revoked)
-    commit(pages, "resign " + ", ".join(f"{s}: serial {n}" for s, (_, _, n) in signed.items()), push)
+    message = "resign " + ", ".join(f"{s}: serial {n}" for s, (_, _, n) in signed.items())
+    if dropped:
+        # The files of a series out of support stay on the pages: its index runs out by itself.
+        (pages / "series.txt").write_text("".join(f"{s}\n" for s in sorted(series)))
+        message += "; out of support: " + ", ".join(dropped)
+    commit(pages, message, push)
     return {s: n for s, (_, _, n) in signed.items()}
 
 

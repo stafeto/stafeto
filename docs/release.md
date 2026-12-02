@@ -149,6 +149,42 @@ neither the line nor the pages know the series, and stops when the pages list
 a series the file does not record. Add the line in the request after the first
 publication of a series.
 
+## Support of series
+
+A series is supported while its index gets the weekly signature (below). The policy:
+
+- The current series (the newest in `series.txt`) is always supported.
+- The previous series is supported for 30 days after the current one opened, that is after
+  `v<current>.0` was published. A system of the previous series has that month to move to
+  the new image.
+- No other series is supported. `series.txt` holds at most two series.
+- The minor version is raised by the goal of a release (the close of a subproject, a part of
+  the roadmap), as in "Versions". A change of the ABI that no goal needs stays in
+  `0.N.0-pre.K` while the series is `open`; the series is frozen at `0.N.0` and not before.
+  Every new series is one more branch `release-0.N` to maintain for 30 days at least, so
+  releases are not cut for the sake of a number.
+
+The weekly job applies the policy by itself: `tools/pages.py weekly` signs the series that
+`supported` returns, writes the list again without the others and says so in the message of
+its commit (`resign 0.5: serial 16, 0.6: serial 17; out of support: 0.3, 0.4`). When the
+date of the opening is not known (the release `v<current>.0` is not in the list of
+releases) the previous series is kept: one signature too many is the safer error. The files
+of a series that left stay on the pages and the storage releases stay in `stafeto/packages`;
+nothing is deleted, the index of the series runs out 30 days after its last signature.
+
+What a system of a series that left sees. Until the index expires, `pkg update` takes the
+last signed index and still offers what it lists (for the series 0.3 and 0.4 that is nginx
+1.30.6, which has nine known flaws fixed in 1.30.7). After `expires` every command that
+reads the index (`pkg update`, and `list`, `search`, `info` over the cache) refuses it with
+one line per repository on the standard error, for example
+`pkg: stafeto: index expired at 2026-12-30T13:56:29Z, clock says 2027-01-02T09:00:00Z`, and
+exits with 1 (`apps/pkg/src/verify.rs`, `Fault::Expired`; `clock` accepts a time strictly
+before `expires`). `pkg install` and `pkg upgrade` refuse as a whole while a repository is
+refused, so nothing new is installed or upgraded. What is installed keeps working. A system
+cannot move to a newer series with `pkg`: its index header names its own series (`WRONG_SERIES`),
+so the way forward is the image of the current release. The notes of a release that ends the
+support of a series say so in these words.
+
 ## Packages-only updates
 
 A package of a published series can change without a new version of the system:
@@ -350,8 +386,8 @@ not signed again, and it refuses to sign with a key that the list names. It
 moves nothing but `serial` and `expires`. The job fails, and GitHub mails the
 owner, when the certificate of the release key ends in under 35 days, when a
 series of `series.txt` has no release that carries an index, or when the pages
-cannot be read. Take a series out of `series.txt` to stop its support: its
-index runs out 30 days later. A push to `main` that changes `keys/revoked` runs
+cannot be read. The weekly job takes a series out of `series.txt` when the policy
+("Support of series") ends its support: its index runs out 30 days after its last signature. A push to `main` that changes `keys/revoked` runs
 the job at once, so the new list reaches every series.
 
 GitHub switches off a schedule after 60 days without activity in a public

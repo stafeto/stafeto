@@ -490,6 +490,13 @@ names ascending. Times are `YYYY-MM-DDThh:mm:ssZ`. Both parsers are strict and
 name the line of a mistake (`BadIndex(n)`, `BadRevoked(n)`); the writers read
 their own output back.
 
+The `series` of an index is the `major.minor` of the system it serves, and a system accepts
+the index of its own series only. A series is signed every week while it is supported: the
+current series, and the previous one for 30 days after the current one opened (docs/release.md,
+"Support of series"). When a series leaves, its index is not signed again and runs out 30 days
+after the last signature; `pkg` then refuses it with the line `index expired at <time>, clock
+says <time>` and the system keeps what it has installed.
+
 ### Keys
 
 A public key is one line, `ed25519 <base64 of 32 bytes> <name>`, in a file
