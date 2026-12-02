@@ -40,7 +40,7 @@
 //! handle of an instance (worker.rs).
 
 use crate::worker::{Kept, Loaded, Worker};
-use abi::{Error, ObjectKind, ProcessState, Rights, Source};
+use abi::{Error, ObjectKind, ProcessState, Rights, Source, ThreadState};
 use bootimg::Program;
 use core::fmt;
 use core::mem;
@@ -57,7 +57,7 @@ use init::silent::{
 };
 use init::table::{self, MAX_RECORDS, Record, Restart};
 use init::waits::{self, Gate, Release, Standing, Step};
-use init::watch::{Action, Watched};
+use init::watch::{Action, Response, Watched};
 use init::work::{Job, Jobs, WORKER_IDLE, worker_level};
 use proto_init::{
     Adoption, BUDGET_ASK, BUDGET_RELEASE, BUDGET_SHARES, BudgetAsk, BudgetRelease, BudgetSharesAsk,
@@ -76,6 +76,10 @@ use rt::{Handle, println, sys, time};
 
 /// The CONNECT requests that wait for one service at most.
 pub const WAITING_MAX: usize = 4;
+/// A CONNECT that waits in init for its target to register: the request, the base priority of its
+/// client, the session it will get, and the place of the client's record (whose watchdog stands
+/// while the request waits).
+type Waiting = (Pending, u8, Grant, u8);
 /// The line init prints once the first start of each record is done.
 const STARTED: &str = "init: services started";
 /// The priority and the ceiling of init's main thread (spec 8, 13.3).
@@ -227,7 +231,7 @@ struct Entry {
     watch: Option<Watched>,
     /// Each with the client's base priority and whether its session is a
     /// notary session of the process service (`connect`).
-    waiting: [Option<(Pending, u8, Grant)>; WAITING_MAX],
+    waiting: [Option<Waiting>; WAITING_MAX],
     /// The record's timer on init's channel, its slot at the record's
     /// ceiling, and its deadline: the watchdog deadline (STARTING,
     /// RUNNING), the end of the pause before a restart (STOPPING, PAUSED)
@@ -735,9 +739,16 @@ impl Init {
             entry.gate = None;
             entry.adopting = false;
             entry.offered = false;
-            for (pending, _, _) in entry.waiting.iter_mut().filter_map(Option::take) {
+            let mut clients = [None; WAITING_MAX];
+            for (n, (pending, _, _, client)) in entry
+                .waiting
+                .iter_mut()
+                .filter_map(Option::take)
+                .enumerate()
+            {
                 let status = proto_wire::reply(Status::Kernel(Error::BadState));
                 let _ = pending.answer(&status, Outgoing::new());
+                clients[n] = Some(client);
             }
             // A record with no instance and no job is done: it waits for a
             // pause, for quota or for a gate, and starts no more.
@@ -749,6 +760,9 @@ impl Init {
             if entry.watch.is_none() || !matches!(entry.held, Held::Running(_)) {
                 entry.watch = None;
                 entry.deadline = None;
+            }
+            for client in clients.into_iter().flatten() {
+                self.resumed(client);
             }
         }
         self.advance();
@@ -1487,6 +1501,39 @@ impl Init {
     /// instance from, above its ceiling and below its clients (init::work).
     /// Its later exit notification is skipped (`ended`).
     fn silent(&mut self, place: usize, at: u64) {
+        let record = &table::table()[place];
+        let never = record.restart == Restart::Never;
+        let response = self.entries[place]
+            .watch
+            .as_mut()
+            .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+        match response {
+            Response::Kill => {}
+            Response::Hold { first, deadline } => {
+                if first {
+                    self.describe_silence(place, at);
+                    println!(
+                        "init: {} is silent and not restarted: kept, its heartbeat is awaited",
+                        record.name
+                    );
+                }
+                self.set_deadline(place, deadline);
+                return;
+            }
+            Response::Reset { silent_ns } => {
+                if self.stopping.is_none() {
+                    println!(
+                        "init: {} silent for {} ms and never restarted: resetting the system",
+                        record.name,
+                        silent_ns / MS
+                    );
+                    self.begin_stop(SHUTDOWN_RESET);
+                }
+                let period = record.watch().map_or(0, |w| w.period_ns);
+                self.set_deadline(place, at.saturating_add(period));
+                return;
+            }
+        }
         self.describe_silence(place, at);
         let job = Job::new(Work::Kill, place, &table::table()[place]);
         let level = worker_level(Some(job), self.jobs.queue());
@@ -1580,7 +1627,13 @@ impl Init {
                     queued: c.queued,
                     receivers: c.receivers,
                 });
+            let (registered, answered) = self.entries[place]
+                .watch
+                .as_ref()
+                .map_or((None, None), |w| w.marks());
             Diag {
+                registered_us: registered.map(|ns| ns / 1000),
+                connect_answered_us: answered.map(|ns| ns / 1000),
                 refused,
                 last_beat_us: last.map(|ns| ns / 1000),
                 channel,
@@ -1716,15 +1769,16 @@ impl Init {
         entry.watch = None;
         entry.adopting = false;
         entry.offered = false;
+        let mut dropped = [const { None }; WAITING_MAX];
         let deadline = match verdict {
             None => {
                 entry.state = State::Ended;
-                entry.waiting = [const { None }; WAITING_MAX];
+                dropped = mem::replace(&mut entry.waiting, [const { None }; WAITING_MAX]);
                 None
             }
             Some(Verdict::Broken) => {
                 entry.state = State::Broken;
-                entry.waiting = [const { None }; WAITING_MAX];
+                dropped = mem::replace(&mut entry.waiting, [const { None }; WAITING_MAX]);
                 None
             }
             Some(Verdict::Restart { pause_ns }) => {
@@ -1738,6 +1792,7 @@ impl Init {
                 Some(now.saturating_add(pause_ns))
             }
         };
+        self.release_waiting(dropped);
         if let Some(at) = deadline {
             self.set_deadline(place, at);
         }
@@ -1772,8 +1827,9 @@ impl Init {
         if crate::worker::take_stuck(place) {
             let entry = &mut self.entries[place];
             entry.state = State::Broken;
-            entry.waiting = [const { None }; WAITING_MAX];
+            let dropped = mem::replace(&mut entry.waiting, [const { None }; WAITING_MAX]);
             entry.deadline = None;
+            self.release_waiting(dropped);
             println!(
                 "init: {} did not stop; broken, its DMA memory stays with init",
                 table::table()[place].name
@@ -1837,7 +1893,15 @@ impl Init {
                 self.launch(place);
             }
             State::Starting | State::Running => {
-                match entry.watch.as_mut().map(|w| w.expired_first(now)) {
+                // A CONNECT init holds back pauses the watchdog while the thread that beats
+                // waits for the answer.
+                let paused = entry.watch.as_ref().is_some_and(Watched::paused);
+                let blocked = !paused || self.loop_awaits_reply(place);
+                match self.entries[place]
+                    .watch
+                    .as_mut()
+                    .map(|w| w.expired_first_while(now, blocked))
+                {
                     Some((Action::Suspect { deadline }, first)) => {
                         self.set_deadline(place, deadline);
                         // The first miss: a nudge, so that the line of a silence that follows
@@ -1851,6 +1915,39 @@ impl Init {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether the thread of the instance at `place` that runs its loop waits for a reply: the
+    /// state AWAITING_REPLY. A thread that cannot be read does not.
+    fn loop_awaits_reply(&self, place: usize) -> bool {
+        self.entries[place]
+            .held
+            .running()
+            .and_then(|instance| instance.thread.as_ref())
+            .and_then(|thread| sys::thread_info(thread).ok())
+            .is_some_and(|info| info.state == ThreadState::AwaitingReply)
+    }
+
+    /// A CONNECT of the service at `client` that init held back is answered or dropped: its
+    /// watchdog, paused for it, starts over from now once no other is held.
+    fn resumed(&mut self, client: u8) {
+        let (client, now) = (usize::from(client), now());
+        let at = self.entries[client]
+            .watch
+            .as_mut()
+            .and_then(|w| w.resume(now));
+        if let Some(at) = at {
+            self.set_deadline(client, at);
+        }
+    }
+
+    /// The held CONNECT requests of a record that ended or broke: dropped (their clients get
+    /// PEER_CLOSED), and the watchdogs of the clients start over.
+    fn release_waiting(&mut self, dropped: [Option<Waiting>; WAITING_MAX]) {
+        for (pending, _, _, client) in dropped.into_iter().flatten() {
+            drop(pending);
+            self.resumed(client);
         }
     }
 
@@ -1976,22 +2073,37 @@ impl Init {
             entries, labels, ..
         } = self;
         let entry = &mut entries[place];
-        for (p, priority, grant) in entry.waiting.iter_mut().filter_map(Option::take) {
+        let mut clients = [None; WAITING_MAX];
+        for (n, (p, priority, grant, client)) in entry
+            .waiting
+            .iter_mut()
+            .filter_map(Option::take)
+            .enumerate()
+        {
             let _ = match session(labels, &channel, priority, grant) {
                 Ok(copy) => p.answer(&proto_wire::reply(Status::Ok), [copy.erase()]),
                 Err(e) => p.answer(&proto_wire::reply(Status::Kernel(e)), Outgoing::new()),
             };
+            clients[n] = Some(client);
         }
         if let Some(instance) = entry.held.running_mut() {
             instance.channel = Some(channel);
         }
         entry.state = State::Running;
-        // From REGISTER on, the watchdog counts the heartbeats (spec 13.4).
+        // From REGISTER on, the watchdog counts the heartbeats (spec 13.4); a CONNECT of the
+        // service that init still holds back stays held.
+        let at = now();
         let deadline = record.watch().map(|w| {
-            let armed = w.arm(now());
+            let mut armed = entry.watch.unwrap_or_else(|| w.arm(at));
+            let deadline = armed.register(at);
             entry.watch = Some(armed);
-            armed.deadline()
+            deadline
         });
+        // The answers above end the wait of the services that asked: their watchdogs start
+        // over from now.
+        for client in clients.into_iter().flatten() {
+            self.resumed(client);
+        }
         if let Some(at) = deadline {
             self.set_deadline(place, at);
         }
@@ -2205,7 +2317,11 @@ impl Init {
             return refuse(Error::LimitReached);
         };
         if let Some(pending) = r.defer() {
-            *free = Some((pending, client.priority, grant));
+            *free = Some((pending, client.priority, grant, place as u8));
+            // The service cannot beat while init keeps it waiting for this answer.
+            if let Some(w) = entries[place].watch.as_mut() {
+                w.pause();
+            }
         }
         Answer::Deferred
     }
@@ -2227,7 +2343,15 @@ impl Init {
             }
             return refuse(Error::BadState);
         }
-        if let Some(at) = entry.watch.as_mut().map(|w| w.beat(now())) {
+        let at = now();
+        if let Some(silent_ns) = entry.watch.as_mut().and_then(|w| w.recovered(at)) {
+            println!(
+                "init: {} recovered after {} ms",
+                table::table()[place].name,
+                silent_ns / MS
+            );
+        }
+        if let Some(at) = self.entries[place].watch.as_mut().map(|w| w.beat(at)) {
             self.set_deadline(place, at);
         }
         self.flush_overruns(place);
@@ -2429,12 +2553,19 @@ impl Service<1> for Init {
         if self.adoption.as_ref().is_some_and(|p| p.label() == label) {
             self.adoption = None;
         }
+        // The places of the clients whose requests left, as bits (a table has MAX_RECORDS places).
+        let mut clients = 0u32;
         for entry in &mut self.entries {
             for slot in &mut entry.waiting {
-                if slot.as_ref().is_some_and(|(p, _, _)| p.label() == label) {
-                    *slot = None;
+                if slot.as_ref().is_some_and(|(p, _, _, _)| p.label() == label)
+                    && let Some((_, _, _, client)) = slot.take()
+                {
+                    clients |= 1 << client;
                 }
             }
+        }
+        for client in (0..MAX_RECORDS as u8).filter(|c| clients & (1 << c) != 0) {
+            self.resumed(client);
         }
     }
 

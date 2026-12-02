@@ -37,12 +37,17 @@ break-record-free = []
 break-overrun-ignore = []
 break-overrun-log-each = []
 break-bar-offset = []
+# The planted fault of the probe `late-connect` (xtask late-connect): the watchdog of a service
+# counts the wait for a CONNECT init holds back as silence.
+break-watch-through-connect = []
 break-measure-twice = []
 break-no-enable = []
 break-no-start = []
 break-keep-master = []
 break-master-left = []
 table-test = []
+# The probe of a service whose loop starts late because init holds back its CONNECT (xtask late-connect).
+table-late-connect = []
 table-cycle = []
 table-ceiling = []
 # The probes of the kernel's end of the system (xtask init-end): init exits at once with

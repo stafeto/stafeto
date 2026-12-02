@@ -1631,6 +1631,7 @@ pub mod gpu;
 pub mod input;
 #[cfg(feature = "table-budget-journal")]
 pub mod journal;
+pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
 pub mod lock_ring;
 pub mod lvgl;
@@ -1647,6 +1648,7 @@ pub mod window;
 
 /// The table features of the build: one at most.
 const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
+    + cfg!(feature = "table-late-connect") as usize
     + cfg!(feature = "table-cycle") as usize
     + cfg!(feature = "table-ceiling") as usize
     + cfg!(feature = "table-budget-journal") as usize
@@ -1763,6 +1765,15 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-stop-handlers") as usize
     + cfg!(feature = "table-power-button") as usize
     + cfg!(feature = "table-aws-qemu") as usize;
+/// The kind of image this build is: the AWS image, the image that ships (no table feature), or a
+/// probe image (`watch::Image`).
+pub const IMAGE: crate::watch::Image = if cfg!(feature = "table-aws") {
+    crate::watch::Image::Aws
+} else if TABLE_FEATURES == 0 {
+    crate::watch::Image::Release
+} else {
+    crate::watch::Image::Probe
+};
 const _: () = assert!(
     matches!(TABLE_FEATURES, 0 | 1),
     "init builds with one table feature at a time"
@@ -1773,6 +1784,7 @@ const _: () = assert!(
 /// the one it starts.
 #[cfg(not(any(
     feature = "table-test",
+    feature = "table-late-connect",
     feature = "table-cycle",
     feature = "table-ceiling",
     feature = "table-budget-journal",
@@ -1999,6 +2011,8 @@ pub const TABLE: &[Record] = ramfs::RTBENCH_POSIX_TABLE;
 pub const TABLE: &[Record] = vz::RTBENCH_POSIX_TABLE;
 #[cfg(feature = "table-test")]
 pub const TABLE: &[Record] = test::TABLE;
+#[cfg(feature = "table-late-connect")]
+pub const TABLE: &[Record] = late::TABLE;
 #[cfg(feature = "table-cycle")]
 pub const TABLE: &[Record] = cycle::TABLE;
 #[cfg(feature = "table-ceiling")]
@@ -2152,6 +2166,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     cycle::TABLE,
     ceiling::TABLE,
     test::TABLE,
+    late::TABLE,
     doom::TABLE,
     doom::FREE_TABLE,
     base::BASE_TABLE,
@@ -4293,6 +4308,11 @@ mod tests {
         assert_eq!(
             order_of(input::TABLE),
             ["input", "gpu", "input-probe", "input-probe-x"]
+        );
+        // The services whose loops start late come after `late`, which they wait for.
+        assert_eq!(
+            order_of(late::TABLE),
+            ["late", "early-connect", "early-work", "window"]
         );
         assert_eq!(
             refused(cycle::TABLE),
