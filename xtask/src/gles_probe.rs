@@ -734,7 +734,7 @@ fn run_image(
     name: &'static str,
     programs: &'static [ImageProgram],
 ) -> Result<qemu::Outcome, String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -1079,7 +1079,7 @@ pub fn probe(machine: &qemu::Machine, with_steps: bool) -> Result<(), String> {
 /// frames.
 fn scene(machine: &qemu::Machine) -> Result<(), String> {
     crate::mesa()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gles.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

@@ -30,8 +30,8 @@ use crate::sockets::{
     MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, Message, SO_ACCEPTCONN, SO_BROADCAST, SO_DOMAIN,
     SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_RCVBUF, SO_RCVTIMEO, SO_REUSEADDR, SO_REUSEPORT,
     SO_SNDBUF, SO_SNDTIMEO, SO_STAFETO_BUFFERED, SO_STAFETO_BUFFERS, SO_STAFETO_CALLS,
-    SO_STAFETO_COUNT, SO_STAFETO_HOME, SO_STAFETO_HOMING, SO_STAFETO_REMOTE, SO_TYPE, SOCK_DGRAM,
-    SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    SO_STAFETO_COUNT, SO_STAFETO_HOLD, SO_STAFETO_HOME, SO_STAFETO_HOMING, SO_STAFETO_REMOTE,
+    SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
 };
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1088,6 +1088,20 @@ pub fn setsockopt(fd: i32, level: i32, name: i32, value: &[u8]) -> Result<(), i3
         return with_socket(fd, |_| {
             HOMING.store(if on { ASKING } else { ASKED }, Ordering::Release);
             Ok(())
+        });
+    }
+    // A probe of the zero wait: HOLD of the service's steps (1) or its release (0).
+    if level == SOL_SOCKET && name == SO_STAFETO_HOLD && probe_on() {
+        if value.len() < 4 {
+            return Err(EINVAL);
+        }
+        let hold = u32::from_ne_bytes([value[0], value[1], value[2], value[3]]);
+        let mut w = Writer::new();
+        proto_net::write_hold(hold, &mut w).map_err(|_| EIO)?;
+        return with_socket(fd, |_| match switch_call(&w, None, &mut [0; MESSAGE_MAX]) {
+            Ok(_) => Ok(()),
+            Err(Status::UnknownMethod) => Err(ENOPROTOOPT),
+            Err(_) => Err(EIO),
         });
     }
     if let Some(number) = structured(level, name) {

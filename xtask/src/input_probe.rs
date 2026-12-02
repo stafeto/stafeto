@@ -269,7 +269,7 @@ fn drive(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
 /// `machine`, the keys of the monitor, and, on QEMU's own emulation, the
 /// steps of the service under -icount.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-input.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let cmd = command(machine, &image, &kernel.image, &scratch);
@@ -292,7 +292,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 /// asks, and the service's steps are read from its lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
     const WITHIN: Duration = Duration::from_secs(300);
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-input-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = command(machine, &image, &kernel.image, &scratch);

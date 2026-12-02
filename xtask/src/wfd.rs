@@ -348,7 +348,7 @@ pub fn trace_verdict(events: &[GpuTrace]) -> Result<(), String> {
 /// `cargo xtask wfd-probe` and its boot in `test`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-wfd.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -423,7 +423,7 @@ pub fn steps_verdict(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String>
 /// The run under -icount: the demo does not pause for the monitor, and the
 /// driver's steps are read from its lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-wfd-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

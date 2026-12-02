@@ -11863,6 +11863,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // descriptors, 1 000 sockets, a fork and an exec with many of them.
         // Also in the group `net`.
         job("posix-net", || posix_net::probe(&qemu::VIRT, false)),
+        // The same checks under -icount on the image of netd and the pipe service that count their
+        // steps (the probe build, which the check `epoll-zero-held` needs): the steps are judged.
+        // Also in the group `net`.
+        job("posix-net steps", || posix_net::probe(&qemu::VIRT, true)),
         // Many waits with late answers on two CPUs: none fails with EAGAIN.
         job("posix-net wait-churn smp 2", posix_net::wait_churn_smp),
         job("posix-net instances smp 2", posix_net::instances_smp),

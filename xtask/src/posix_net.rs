@@ -26,7 +26,7 @@ use crate::{
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
 /// program runs them.
-pub const CHECKS: [&str; 69] = [
+pub const CHECKS: [&str; 70] = [
     "limits",
     "nofile-low",
     "rcvbuf-tiers",
@@ -41,6 +41,7 @@ pub const CHECKS: [&str; 69] = [
     "epoll-basic",
     "epoll-200",
     "epoll-lt",
+    "epoll-zero-held",
     "epoll-et",
     "epoll-et-pipe",
     "epoll-oneshot",
@@ -479,7 +480,7 @@ struct Reap {
 }
 
 /// The counters of the accept queue of the check `reap-queue`, from its note
-/// `port P resets N` and the line `net: listener place X port P syn_dropped D
+/// `port P resets N` and the line `net: listener place X port P [syn_seen S] syn_dropped D
 /// queue_reaped R embryo_recycled E` that the build with the feature `probe`
 /// prints while the listener stands. The one SYN that finds the queue full is
 /// dropped, and each of the N resets of queue sockets is replaced by the SYN
@@ -502,7 +503,11 @@ fn reap_counters(lines: &[String]) -> Result<Reap, String> {
     let reap = lines
         .iter()
         .filter_map(|l| {
-            let w: Vec<&str> = l.split_whitespace().collect();
+            let mut w: Vec<&str> = l.split_whitespace().collect();
+            // The service counts the SYNs it saw before the ones it dropped.
+            if w.get(6) == Some(&"syn_seen") {
+                w.drain(6..8);
+            }
             let [
                 "net:",
                 "listener",
@@ -729,7 +734,7 @@ mod tests {
             vec![
                 "posix-net: reap-queue note: port 40001 resets 16".to_owned(),
                 format!(
-                    "net: listener place 9 port {port} syn_dropped {dropped} queue_reaped {reaped} embryo_recycled 0"
+                    "net: listener place 9 port {port} syn_seen 40 syn_dropped {dropped} queue_reaped {reaped} embryo_recycled 0"
                 ),
             ]
         };

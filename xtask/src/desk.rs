@@ -260,7 +260,7 @@ fn verdict(lines: &[String]) -> Result<(), String> {
 /// `cargo xtask desk-probe --api` and its boot in `test`.
 pub fn api(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-desk-api.img", &API_PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -512,7 +512,7 @@ const DESK_COMP_KINDS: [(usize, &str); 8] = [
 /// (0.9 of term B for a step, the bands and portions under the gate).
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-desk.img", &PROGRAMS, BOOT_PROFILE)?;
     let reference = Reference::prepare()?;
     let lines = run_desk(machine, &kernel.image, &image, &[], Some(&reference))
@@ -673,7 +673,7 @@ fn many_run(
 /// the service, the eighth frame refused by the manager's share of eight.
 fn many(machine: &qemu::Machine, sixteen: bool) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let (clients, frames, name) = if sixteen {
         (8, 7, "sixteen")
     } else {
@@ -707,7 +707,7 @@ fn many(machine: &qemu::Machine, sixteen: bool) -> Result<(), String> {
 /// judged by the gates (the step of a band of 13 stacked windows among them).
 fn many_steps(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image(
         "boot-desk-many-steps.img",
         &MANY_STEPS_PROGRAMS,
