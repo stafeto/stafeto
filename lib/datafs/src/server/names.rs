@@ -268,9 +268,14 @@ impl Server {
             return Err(p::code(p::NO_SPACE));
         }
         let pairs = match (fs.pairs_from_map(), self.pairs.dirs) {
-            // The map of predecessors holds the pairs of the list: the count needs no read. The
-            // directories are the ones the service follows (the count of a walk would tell the
-            // same, or the mismatch line of the next walk says it does not).
+            // The map of predecessors holds the pairs of the list: the count needs no read. It
+            // does not count the directories, so the line of the mismatch between the directories
+            // the service follows and the ones on the disk (`take_dirs_mismatch`) is not made
+            // here: the recount of the mount and of each refresh walk (`recount`, a walk of the
+            // list) still makes it. The cheap count is kept because the recount at the cap costs
+            // a walk of the list on each creation that reaches the cap, which is the cost this
+            // map takes away, and the mismatch line is a report that a refresh walk gives within
+            // minutes.
             (Some(pairs), Some(dirs)) => {
                 self.pairs.known = Some(pairs);
                 self.pairs.since = 0;

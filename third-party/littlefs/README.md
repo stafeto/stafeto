@@ -30,8 +30,8 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 With the change (`lfs.c` and `lfs.h` as they stand in this directory):
 
 ```
-bc12b7c2f6164f168c99bc58d57b34734285c89fa609ec4e60a0338949eac14c  lfs.c
-69d0fb94a147f8912b5cbdd003afc5bd327b018effcd9c99dbbf462546b70103  lfs.h
+399733d04f6d9bd701e7a83770de77647c69c7389cc64a7d44f42248debe485a  lfs.c
+d7e1506aeef94c5ddea45d12f51afff7240a978816d4b7f9e66f7809ddf92f39  lfs.h
 ```
 
 `SPEC.md` and `DESIGN.md` describe the on-disk format and the design, for the reader of

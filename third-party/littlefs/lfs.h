@@ -501,6 +501,9 @@ typedef struct lfs_gstate {
 } lfs_gstate_t;
 
 // The littlefs filesystem type
+// The pairs a split or a new directory wrote that no pair links yet (a change of stafeto).
+#define LFS_PRED_PENDING 8
+
 typedef struct lfs {
     lfs_cache_t rcache;
     lfs_cache_t pcache;
@@ -558,7 +561,7 @@ typedef struct lfs {
         struct lfs_pred_pending {
             lfs_block_t pair[2];
             lfs_block_t tail[2];
-        } pending[8];
+        } pending[LFS_PRED_PENDING];
     } pred;
 
 #ifdef LFS_MIGRATE

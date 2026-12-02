@@ -293,7 +293,7 @@ fn a_directory_that_loses_its_pairs_one_by_one_leaves_the_disk_of_the_walk() {
 /// The calls a cut or a failure lands in, with the sequence that follows them on both volumes.
 type Op = fn(&mut Vol);
 
-fn ops() -> [(&'static str, Op); 7] {
+fn ops() -> [(&'static str, Op); 8] {
     [
         ("mkdir", |fs| {
             let _ = fs.mkdir(b"/a3/new");
@@ -315,6 +315,24 @@ fn ops() -> [(&'static str, Op); 7] {
         }),
         ("creates that split a pair", |fs| {
             make_files(fs, "/a2", 10, 40)
+        }),
+        // An open directory that has been read to its end: when the creates split its pair, the
+        // commit refetches the tail for the open iterator, a read after the commit is on the disk.
+        ("creates that split a pair with the directory open", |fs| {
+            if let Ok(d) = fs.opendir(b"/a2") {
+                while let Ok(Some(_)) = fs.readdir(d) {}
+                // Names that sort before the ones read: the iterator moves up with each, and past
+                // the split it is on the tail.
+                for i in 0..40 {
+                    let name = format!(
+                        "/a2/0-a-name-that-is-long-enough-to-fill-a-pair-of-metadata-{i:03}"
+                    );
+                    if let Ok(f) = fs.open(name.as_bytes(), Open::WRITE.with(Open::CREATE)) {
+                        let _ = fs.close(f);
+                    }
+                }
+                let _ = fs.closedir(d);
+            }
         }),
         ("unlinks that empty a pair", |fs| {
             for i in 0..40 {
@@ -373,11 +391,22 @@ fn cut_at_every_sector(cycles: i32, only: Option<&str>) {
         let sectors = probe.device().written - before;
         for cut in 0..=sectors {
             for i in 0..SURVIVE {
-                let mut fs = mounted(&image, true, cycles);
-                fs.device().cut_after(Some(cut));
-                op(&mut fs);
-                let mut dev = retire(fs);
-                dev.power_cycle(survive_set(cut, i));
+                // The cut call runs on both volumes: a failure of the check of the map in it would
+                // stop the call early and leave another disk than the walk's.
+                let cut_run = |map: bool| {
+                    let mut fs = mounted(&image, map, cycles);
+                    fs.device().cut_after(Some(cut));
+                    op(&mut fs);
+                    let mut dev = retire(fs);
+                    dev.power_cycle(survive_set(cut, i));
+                    dev
+                };
+                let dev = cut_run(true);
+                let plain = cut_run(false);
+                assert!(
+                    dev.medium() == plain.medium(),
+                    "{name}, cut {cut} {i}: the disks differ before the mount"
+                );
                 let (l1, t1, d1) = after_cut(&dev, true, cycles);
                 let (l2, t2, d2) = after_cut(&dev, false, cycles);
                 assert!(
@@ -471,6 +500,44 @@ fn a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk() {
             assert!(l1 == l2, "{name}, flush {k}: the calls differ:\n{l1}\n{l2}");
             assert!(t1 == t2, "{name}, flush {k}: the trees differ");
             assert!(d1 == d2, "{name}, flush {k}: the disks differ");
+        }
+    }
+}
+
+#[test]
+fn a_failed_read_at_every_read_of_the_calls_that_change_the_list_leaves_a_map_that_is_the_walk() {
+    // A read that fails after a commit reached the disk (the refetch of the open directories at the
+    // end of the commit) returns an error with the list changed: the map has to be built again. The
+    // reads of the two volumes differ (that is the map's point), so the failure lands in different
+    // places and the volumes are not compared: the check of the map against the walk, which fails
+    // a commit with CORRUPT, must never fire, and the count of the map must be the walk's.
+    let image = base(-1);
+    for (name, op) in ops() {
+        // The calls whose commits refetch (the open directory) and the removals; the others take
+        // minutes with the check on.
+        if !(name.contains("directory open") || name == "rmdir" || name.starts_with("rename over"))
+        {
+            continue;
+        }
+        let mut probe = mounted(&image, true, -1);
+        // The check is on in the probe too: its reads are among the ones that fail.
+        let before = probe.device().reads;
+        op(&mut probe);
+        let reads = probe.device().reads - before;
+        for k in 0..reads {
+            let mut fs = mounted(&image, true, -1);
+            fs.device().fail_read_after(Some(k));
+            op(&mut fs);
+            fs.device().fail_read_after(None);
+            let log = follow(&mut fs);
+            assert!(
+                !log.contains("Corrupt"),
+                "{name}, read {k}: the map and the walk differ:\n{log}"
+            );
+            if let Some(pairs) = fs.pairs_from_map() {
+                assert_eq!(pairs, fs.metadata_pairs().unwrap().0, "{name}, read {k}");
+            }
+            finish(fs);
         }
     }
 }

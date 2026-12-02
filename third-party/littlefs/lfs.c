@@ -1994,7 +1994,6 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
 // is compared with a walk after every commit and a difference is LFS_ERR_CORRUPT.
 #define LFS_PRED_END 0xfffffffeU
 #define LFS_PRED_PROBES 32
-#define LFS_PRED_PENDING 8
 enum {LFS_PRED_OFF, LFS_PRED_VALID, LFS_PRED_INVALID};
 
 static lfs_block_t lfs_pred_key(const lfs_block_t pair[2]) {
@@ -5628,7 +5627,11 @@ static int lfs_fs_pred(lfs_t *lfs,
         const struct lfs_pred_cell *c = lfs_pred_get(lfs, lfs_pred_key(pair));
         if (c) {
             lfs_block_t hint[2] = {c->pair[0], c->pair[1]};
-            if (lfs_dir_fetch(lfs, pdir, hint) == 0) {
+            int ferr = lfs_dir_fetch(lfs, pdir, hint);
+            if (ferr) {
+                // the hinted pair cannot be read: the walk answers, and the map is built again
+                lfs_pred_invalid(lfs);
+            } else {
 #ifndef LFS_PRED_BREAK_TAIL
                 if (!lfs_pair_issync(pdir->tail, pair)) {
                     lfs_pred_invalid(lfs);
