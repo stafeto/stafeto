@@ -295,7 +295,7 @@ pub fn verdict_of(lines: &[String], shots: [u32; 2], end: End) -> Result<(), Str
 /// `cargo xtask gles-window`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::mesa()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gles-window.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

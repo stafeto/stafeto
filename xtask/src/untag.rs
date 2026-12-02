@@ -143,6 +143,53 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_multi_piece_line_survives_another_writers_records_between() {
+        // The line of the wfd demo that another writer's record cut in two.
+        let line = b"wfd-demo: no device while the screen of the first revision is open, and its buffer is untouched\n";
+        let p = pieces(9, line);
+        assert!(p.len() >= 2);
+        let other = b"gpu: screen released\n";
+        let mut stream = Vec::new();
+        for (i, piece) in p.iter().enumerate() {
+            stream.extend_from_slice(piece);
+            if i + 1 < p.len() {
+                stream.extend_from_slice(other);
+            }
+        }
+        // A second line of another writer comes in pieces too, between the
+        // pieces of the first.
+        let second =
+            b"virtio-net: virtio-mmio at 0xa000e00, line 55, status 0x0, mac 52:54:00:12:34:56\n";
+        let q = pieces(10, second);
+        let mut mixed = Vec::new();
+        mixed.extend_from_slice(&p[0]);
+        mixed.extend_from_slice(&q[0]);
+        for piece in &p[1..] {
+            mixed.extend_from_slice(piece);
+        }
+        for piece in &q[1..] {
+            mixed.extend_from_slice(piece);
+        }
+        for (stream, want) in [
+            (stream, [&other[..], &line[..]].concat()),
+            (mixed, [&line[..], &second[..]].concat()),
+        ] {
+            // Fed whole, and in cuts through every header and text.
+            for cut in 0..=stream.len() {
+                let mut u = Untag::default();
+                let mut out = u.feed(&stream[..cut]);
+                out.extend(u.feed(&stream[cut..]));
+                out.extend(u.finish());
+                assert_eq!(
+                    String::from_utf8_lossy(&out),
+                    String::from_utf8_lossy(&want),
+                    "cut {cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn text_without_pieces_is_as_it_is() {
         let mut u = Untag::default();
         assert_eq!(u.feed(b"plain \x1e text \x1f\n"), b"plain \x1e text \x1f\n");
