@@ -465,6 +465,8 @@ fn main(_: u64) -> u64 {
         last_request_ns: 0,
         freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
+        #[cfg(feature = "probe-restart")]
+        die_after: [false; JOBS],
         waiters: Waiters::new(),
         reap_turn: false,
         notary: notary::Notary::new(),
@@ -633,6 +635,10 @@ struct Layerd {
     freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
     copy_seen: (u32, u32, u32, u32),
+    /// The change job in a place is for a name that ends in `/.die-after`: the service ends when
+    /// the change is carried out, before it answers (`probe-restart`).
+    #[cfg(feature = "probe-restart")]
+    die_after: [bool; JOBS],
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
     waiters: Waiters<Handle<Channel>, { copy::WAITERS }>,
     /// The next step of the loop goes to the reaper when it has work (the jobs and the reaper
@@ -1196,6 +1202,15 @@ impl Layerd {
                 let Some(job) = self.jobs[place].take() else {
                     return;
                 };
+                // The probe of a change the service carried out and did not answer: the volume
+                // has the change, the program has no reply.
+                #[cfg(feature = "probe-restart")]
+                if result.is_ok() && self.die_after[place] {
+                    rt::println!(
+                        "layerd: probe-restart: the service ends after the change, before the answer"
+                    );
+                    sys::process_exit(1);
+                }
                 self.press();
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
@@ -2503,9 +2518,9 @@ impl Layerd {
                 if self.core.partial {
                     return st(proto_fs::READ_ONLY_FILESYSTEM);
                 }
-                if n::Change::read(proto_wire::Reader::new(all)).is_err() {
+                let Ok(_asked) = n::Change::read(proto_wire::Reader::new(all)) else {
                     return bad;
-                }
+                };
                 // A change is a job: the table of jobs answers busy (STARTING) when it is full or
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
@@ -2515,6 +2530,10 @@ impl Layerd {
                 };
                 if let Err(status) = self.changes[place].start_request(place as u8, all) {
                     return Answer::Status(status);
+                }
+                #[cfg(feature = "probe-restart")]
+                {
+                    self.die_after[place] = _asked.first.ends_with(b"/.die-after");
                 }
                 self.defer_at(r, place, who, label, JobKind::Change, Stage::Changing)
             }

@@ -907,6 +907,20 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                             (began, ended),
                         );
                     }
+                    // The probe of a change the service carried out and did not answer: the
+                    // volume has the change, the program has no reply. A request that changes and
+                    // ends in `/.data-die-after` (a create with CREATE alone is no change by the
+                    // classification, and does not end the service).
+                    #[cfg(feature = "probe-restart")]
+                    if request.ends_with(b"/.data-die-after")
+                        && proto_data::replay_of(request) == proto_wire::Replay::Change
+                        && reply.as_bytes().starts_with(&[0; 4])
+                    {
+                        rt::println!(
+                            "datafs: probe-restart: the service ends after the change, before the answer"
+                        );
+                        sys::process_exit(1);
+                    }
                     let bytes = reply.as_bytes();
                     job.reply[..bytes.len()].copy_from_slice(bytes);
                     job.reply_len = bytes.len();

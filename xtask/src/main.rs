@@ -2739,7 +2739,7 @@ commands:
   posix-random-net-two the same with two stack instances of the network service on two CPUs: a socket homed on the second instance survives
   posix-random-net-two-steps the same under -icount, the steps of both instances
   posix-random-net-steps the same under -icount with the network service's steps counted: VerifySession against the margin
-  layer-posix run the C probe of the POSIX layer on the layered root (open, read, stat, readdir, chdir, openat, fork, spawn and exec of the descriptions of the layer service, the rights of another user, EROFS for writes to the lower set, the session in the slot of a set-ID program) over the layer service on a volume made offline, in QEMU; with the argument breaks: the probe built with each deliberate break of the layer (no path routed to the service, no session for a child, no session check in the loader), which it must catch; with the argument ash: BusyBox's ash on the layered root (`ls -la /etc` and reads of names of the layers); with the argument script: a script that starts with `#!` in a layer of the user runs through its interpreter (exec and spawn, the interpreter checked as every program is; with script breaks: an interpreter not checked, which the probe must catch); with the argument boot: the write guard of the RAM file service is on after READY of the layer service, and a machine with no data volume has the root in memory with no guard (with boot breaks: the guard on from the start, which must fail the write); with the argument write: the changes of names on the layer (create, write, mkdir, unlink and rmdir of lower names as marks of deletion, an opaque directory, rename, symbolic links, the rights of another user, a sticky directory) and a second boot on the same disk that must see the same names; with write breaks: the same with each deliberate break of the layer service (no mark of deletion on the volume, no sticky check), which it must catch; with the argument copy: the copy up of a lower file on its first write (the number, owner, mode and times kept, an empty copy for `O_TRUNC`, a lower directory and a lower link, a program that is never copied, two writers and one copy, a signal during the wait of a copy of 16 MiB: EINTR without SA_RESTART, success with it) and a second boot on the same disk that sees the copies and finds `work/` empty; with copy breaks: the same with each deliberate break of the copy (numbers of the counter, no attributes, a program copied, a rename that leaves the old name unmarked), which it must catch; with copy race: names deleted and made during the copy of a rename, two renames of one file, fourteen files for the twelve places of the table of copies; with copy full: a copy of a file of 20 MiB on a volume of 16 MiB (ENOSPC for every waiter, the lower file whole, work/ empty on the next boot); with rollback [breaks]: three frozen layers and a live one, a rollback to the lowest and a rollback forward to the deferred layer that held the live names (every name back with its bytes), the removal of a deferred subtree and the squash of two layers, and a second boot on the same disk (the break that drops the live layer at a rollback and the one that moves a squash down into the lowest layer of its range must be caught)
+  layer-posix run the C probe of the POSIX layer on the layered root (open, read, stat, readdir, chdir, openat, fork, spawn and exec of the descriptions of the layer service, the rights of another user, EROFS for writes to the lower set, the session in the slot of a set-ID program) over the layer service on a volume made offline, in QEMU; with the argument breaks: the probe built with each deliberate break of the layer (no path routed to the service, no session for a child, no session check in the loader), which it must catch; with the argument restart: the layer service and the data file service end between the commit of a change (mkdir, rmdir, an exclusive create) and its answer, and the change is EIO and made once, while a read goes on once with the next instance (with restart breaks: a change sent again after the end, which the probe must catch); with the argument ash: BusyBox's ash on the layered root (`ls -la /etc` and reads of names of the layers); with the argument script: a script that starts with `#!` in a layer of the user runs through its interpreter (exec and spawn, the interpreter checked as every program is; with script breaks: an interpreter not checked, which the probe must catch); with the argument boot: the write guard of the RAM file service is on after READY of the layer service, and a machine with no data volume has the root in memory with no guard (with boot breaks: the guard on from the start, which must fail the write); with the argument write: the changes of names on the layer (create, write, mkdir, unlink and rmdir of lower names as marks of deletion, an opaque directory, rename, symbolic links, the rights of another user, a sticky directory) and a second boot on the same disk that must see the same names; with write breaks: the same with each deliberate break of the layer service (no mark of deletion on the volume, no sticky check), which it must catch; with the argument copy: the copy up of a lower file on its first write (the number, owner, mode and times kept, an empty copy for `O_TRUNC`, a lower directory and a lower link, a program that is never copied, two writers and one copy, a signal during the wait of a copy of 16 MiB: EINTR without SA_RESTART, success with it) and a second boot on the same disk that sees the copies and finds `work/` empty; with copy breaks: the same with each deliberate break of the copy (numbers of the counter, no attributes, a program copied, a rename that leaves the old name unmarked), which it must catch; with copy race: names deleted and made during the copy of a rename, two renames of one file, fourteen files for the twelve places of the table of copies; with copy full: a copy of a file of 20 MiB on a volume of 16 MiB (ENOSPC for every waiter, the lower file whole, work/ empty on the next boot); with rollback [breaks]: three frozen layers and a live one, a rollback to the lowest and a rollback forward to the deferred layer that held the live names (every name back with its bytes), the removal of a deferred subtree and the squash of two layers, and a second boot on the same disk (the break that drops the live layer at a rollback and the one that moves a squash down into the lowest layer of its range must be caught)
   layer-reads the reads of the device the build of the layer index takes on the volume of the scale probe, in memory (the host cost of a build; the gate is 5,000)
   layer-steps run the steps of the layer service at the scale of its limits under -icount on one CPU (a volume of 8,192 names in the live layer: a chain of 246 directories with a file at its end, a path of 253 components, a merged listing of 1,024 names): the probe passes and no step of the service is over 0.9 B, while a lower file of 64 MiB is copied up meanwhile (the reads of the copy in the RAM file service are under the gate too); with the argument breaks [FEATURE]: the service that walks the whole layer in one step, the one that copies in its own step and the one that hashes the seal of a layer in its own step (or the one named), which the gate must fail
   layer-cut copy [N] the power cut during a copy up and between the steps of the rename of a lower file: the layer service built with the feature probe-cut stops at each of six points (the file in work/ made, its first cell written, the file whole and closed, the copy renamed into the layer, the old name of the rename marked, the volume with the new name) and the machine is killed on the line; the same disk is started again and a probe must find the copied file whole with the lower attributes, the renamed file under the old name or the new and never both and never torn, the cut rename done again, and work/ cleared at the start (held where the cut left a file in it); with the argument breaks: the layer service that makes the copy at its final name, which the probe after a cut in the middle of the copy must catch
@@ -11676,6 +11676,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
         }),
+        // The layer service and the data file service end between the commit of a change and its
+        // answer: the change is EIO and made once, a read goes on once with the next instance;
+        // and the break that sends a change again.
+        job("layer-posix restart", || layer_posix::restart(&qemu::VIRT)),
+        job("layer-posix restart breaks", || {
+            layer_posix::restart_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.
@@ -18606,6 +18613,76 @@ mod entropy_in_images_tests {
         assert_eq!(nvme_blk_features(&crashing), Some(&["crash"][..]));
         let broken = [("nvme-blk", "nvme-blk", 0, &["break-nvme-identity"][..])];
         assert!(nvme_blk_features(&broken).is_some());
+    }
+
+    /// Whether a feature of a program of a shipped image is built for a probe: `probe-*` hooks (the
+    /// service ends or changes behaviour on a name), `break-*` faults, `crash` and the `phase-*`
+    /// roles of a probe.
+    fn is_probe_feature(feature: &str) -> bool {
+        feature.starts_with("probe-")
+            || feature.starts_with("break-")
+            || feature.starts_with("phase-")
+            || feature == "crash"
+    }
+
+    /// The probe features of the programs of a list, as `program feature`.
+    fn probe_features(programs: &[ImageProgram]) -> Vec<String> {
+        programs
+            .iter()
+            .flat_map(|p| {
+                p.3.iter()
+                    .filter(|f| is_probe_feature(f))
+                    .map(move |f| format!("{} {f}", p.0))
+            })
+            .collect()
+    }
+
+    /// `probe-restart` of the layer service and the data file service lets any program end the
+    /// service by making a name that ends in `.die-after`, and `break-resend-all` of the C library
+    /// is a fault: no shipped image has a probe, break or crash feature in any program, and
+    /// `libc.so` (the features of `tools/layer-features.txt`) has none either.
+    #[test]
+    fn no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature() {
+        let shipped: [(&str, Vec<ImageProgram>); 8] = [
+            ("aws_programs", aws_programs().to_vec()),
+            ("aws_qemu_programs", aws_qemu_programs().to_vec()),
+            ("shell_programs", shell_programs().to_vec()),
+            ("doom::programs", crate::doom::programs().to_vec()),
+            ("aws_program_list layered", aws_program_list(true, false)),
+            ("aws_program_list plain", aws_program_list(false, false)),
+            (
+                "aws_qemu_program_list layered",
+                aws_qemu_program_list(true, false),
+            ),
+            (
+                "aws_qemu_program_list plain",
+                aws_qemu_program_list(false, false),
+            ),
+        ];
+        for (name, programs) in &shipped {
+            assert_eq!(probe_features(programs), Vec::<String>::new(), "{name}");
+        }
+        let libc = std::fs::read_to_string(root().join("tools/layer-features.txt")).unwrap();
+        let libc: Vec<&str> = libc.trim().split(',').collect();
+        assert!(libc.contains(&"layer"));
+        assert!(
+            !libc.iter().any(|f| is_probe_feature(f)),
+            "libc.so features: {libc:?}"
+        );
+        // The check sees each kind of feature, for the two services that end on a name and for the
+        // C library.
+        for (program, feature) in [
+            ("layerd", "probe-restart"),
+            ("datafsd", "probe-restart"),
+            ("layerd", "break-layerd-epoch"),
+            ("nvme-blk", "crash"),
+            ("layer-posix", "phase-restart"),
+            ("layer-posix", "break-resend-all"),
+        ] {
+            let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+            let list = [("x", program, 0, features)];
+            assert_eq!(probe_features(&list).len(), 1, "{program} {feature}");
+        }
     }
 
     /// A failing `cargo tree` gives an error.

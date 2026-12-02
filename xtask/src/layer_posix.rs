@@ -264,12 +264,14 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "breaks" => copy_breaks(machine),
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
+        Some("restart") if args.len() == 1 => restart(machine),
+        Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
         Some("freeze") if args.len() == 2 && args[1] == "breaks" => freeze_breaks(machine),
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -966,6 +968,151 @@ pub fn write_breaks(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
         println!("layer-posix write breaks: {feature} is caught by {check:?} (in {seconds} s)");
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------- restart
+
+const PASSED_RESTART: &str = "layer-posix: restart checks passed";
+
+/// The checks of the restarts of the services in the middle of a call (`cargo xtask layer-posix
+/// restart`), in the order the probe runs them. The layer service and the data file service are
+/// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
+/// `.die` for writing with O_TRUNC.
+pub const RESTART_CHECKS: [&str; 7] = [
+    "layer: a mkdir carried out before the service went is EIO and made once",
+    "layer: an rmdir carried out before the service went is EIO and done once",
+    "layer: a read is sent once to the next instance",
+    "data: a mkdir carried out before the service went is EIO and made once",
+    "data: an rmdir carried out before the service went is EIO and done once",
+    "data: an exclusive create carried out before the service went is EIO and made once",
+    "data: a read is sent once to the next instance",
+];
+
+/// The deliberate break of the client (a request that changes is sent again) and the checks it
+/// fails: each change the layer service carried out before it went gets the answer of its second
+/// execution (EEXIST or ENOENT). The checks of the data file service do not tell the break: its
+/// client asks the process service for the new root at once, finds the root of the instance that
+/// ended and gives up (EIO) before init has registered the new one, so a second execution is never
+/// reached there (the layer's client waits for the new root).
+pub const RESTART_BREAKS: [(&str, &[&str]); 1] = [(
+    "break-resend-all",
+    &[
+        "layer: a mkdir carried out before the service went is EIO and made once",
+        "layer: an rmdir carried out before the service went is EIO and done once",
+    ],
+)];
+
+const RESTART_PROBE: &[&str] = &["phase-restart"];
+const RESTART_SERVICES: &[&str] = &["probe-restart"];
+
+/// Five restarts of each service, each with the mount of the volume and the build of the index.
+const RESTART_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+fn restart_build(probe: &'static [&'static str]) -> Build {
+    Build {
+        probe,
+        layerd: RESTART_SERVICES,
+        datafs: RESTART_SERVICES,
+        ..Build::default()
+    }
+}
+
+/// The console tells of the ends: each service ended after a change, before the answer, and on the
+/// name `.die`, and init marked none of them broken.
+pub fn read_restarts(lines: &[String]) -> Result<(), String> {
+    let count = |text: &str| lines.iter().filter(|l| l.contains(text)).count();
+    for (text, least) in [
+        (
+            "layerd: probe-restart: the service ends after the change, before the answer",
+            2,
+        ),
+        (
+            "datafs: probe-restart: the service ends after the change, before the answer",
+            3,
+        ),
+        (
+            "layerd: probe-restart: the service ends with the exit code 1",
+            1,
+        ),
+        (
+            "datafs: probe-restart: the service ends with the exit code 1",
+            1,
+        ),
+    ] {
+        let found = count(text);
+        if found < least {
+            return Err(format!(
+                "the console has {found} lines with {text:?}, at least {least} were due"
+            ));
+        }
+    }
+    if let Some(broken) = lines
+        .iter()
+        .find(|l| l.contains("marked broken") || l.contains("; broken:"))
+    {
+        return Err(format!("init marked a service broken: {broken}"));
+    }
+    Ok(())
+}
+
+/// `layer-posix restart`: a change the service carried out and did not answer is EIO and is not
+/// made again, a read goes on once with the next instance, for the layer service and for the data
+/// file service.
+pub fn restart(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        restart_build(RESTART_PROBE),
+        &new_disk()?,
+        Vec::new(),
+        RESTART_LIMIT,
+    )?;
+    read_checks(&output.lines, &RESTART_CHECKS, PASSED_RESTART)?;
+    read_restarts(&output.lines)?;
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix restart on {}: {} checks of the calls over the end of the layer service and of the data file service in {seconds} s: ok",
+        machine.name,
+        RESTART_CHECKS.len()
+    );
+    Ok(())
+}
+
+/// Each break of the client, one boot each: the probe must fail and name the checks the break is for.
+pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, checks) in RESTART_BREAKS {
+        let probe: &'static [&'static str] =
+            Box::leak(vec!["phase-restart", feature].into_boxed_slice());
+        let (output, seconds) = boot_with(
+            machine,
+            restart_build(probe),
+            &new_disk()?,
+            Vec::new(),
+            RESTART_LIMIT,
+        )?;
+        let mine = mine(&output.lines);
+        if mine.iter().any(|l| *l == &PASSED_RESTART[PREFIX.len()..]) {
+            return Err(format!(
+                "layer-posix restart breaks: {feature} did not fail the probe"
+            ));
+        }
+        let failed: Vec<&&str> = mine.iter().filter(|l| l.contains(" FAILED")).collect();
+        for check in checks {
+            let wanted = format!("{check} FAILED");
+            if !failed.iter().any(|l| l.starts_with(&wanted)) {
+                return Err(format!(
+                    "layer-posix restart breaks: {feature} did not fail {check:?}; the checks that failed: {failed:?}"
+                ));
+            }
+        }
+        println!(
+            "layer-posix restart breaks: {feature} is caught by {} checks (in {seconds} s)",
+            checks.len()
+        );
     }
     Ok(())
 }
@@ -2341,6 +2488,12 @@ mod tests {
                 "{feature}"
             );
         }
+        for (feature, checks) in RESTART_BREAKS {
+            assert!(feature.starts_with("break-"));
+            for check in checks {
+                assert!(RESTART_CHECKS.contains(check), "{feature}");
+            }
+        }
         // The checks of the file are the checks of the C program, each once.
         let source = include_str!("../../tests/layer-posix/layer.c");
         for check in CHECKS
@@ -2355,6 +2508,7 @@ mod tests {
             .chain(&CUT_CHECKS)
             .chain(&SCRIPT_CHECKS)
             .chain(&BARE_CHECKS)
+            .chain(&RESTART_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
             .chain(&ROLLBACK_CHECKS)
@@ -2368,6 +2522,7 @@ mod tests {
         assert_eq!(
             source.matches("run_check(\"").count(),
             CHECKS.len()
+                + RESTART_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()

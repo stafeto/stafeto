@@ -341,6 +341,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix breaks", 150),
     ("layer-posix write", 30),
     ("layer-posix write breaks", 45),
+    // Measured (2 December, wall clock with the build of the images cached): 8 s and 15 s.
+    ("layer-posix restart", 10),
+    ("layer-posix restart breaks", 20),
     ("layer-posix copy", 70),
     ("layer-posix copy breaks", 190),
     ("layer-posix copy race", 20),
