@@ -39,7 +39,7 @@ use proto_pkg::{
     ROOT_CLONES, STATUS_DAMAGED, STATUS_READ_ONLY, STATUS_STARTING, Stat, VERSION, code,
     read_begin, read_commit, read_info, read_remove, read_serial, read_take, read_word, read_world,
 };
-use proto_wire::clones::Clones;
+use proto_wire::clones::{Clones, PER_CLIENT, ROOT_PLACES, assert_room};
 use proto_wire::{Status, long};
 use rt::handle::{Channel, Memory, Outgoing, Process};
 use rt::service::{
@@ -63,13 +63,21 @@ const IMAGE_AT: usize = 0x50_0000_0000;
 /// no handle of the service's own (the quota of 16,896 pages pays for its slot), so the
 /// record's 512 handles hold the buffers, the layers and the objects of 64 packages with room
 /// over.
-const SESSIONS: usize = 320;
+const SESSIONS: usize = 320 + ROOT_PLACES;
 const _: () = assert!(
-    SESSIONS >= 255 + 64 && CLONES >= 255,
-    "a session for each process and its clone"
+    SESSIONS >= 255 + 64 + ROOT_PLACES && CLONES >= 255 + ROOT_PLACES,
+    "a session for each process and its clone, and the root's places"
 );
-const _: () = assert!(SESSIONS > 255 + 64, "and one for the root");
-const CLONES: usize = 320;
+const CLONES: usize = 320 + ROOT_PLACES;
+const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
+/// The places of both tables kept for the root. The feature `break-no-reserve` keeps none, for
+/// the probe that a full table of sessions still lets a set-ID program have its session
+/// (xtask pkg-slot breaks): that probe must fail with it.
+const KEPT: usize = if cfg!(feature = "break-no-reserve") {
+    0
+} else {
+    ROOT_PLACES
+};
 /// The long operations at once: one change of the store at a time.
 const OPERATIONS: usize = 4;
 
@@ -945,7 +953,9 @@ impl Pkgd {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         }
-        let given = self.clones.give(OWN, r.label());
+        let given = self
+            .clones
+            .give_within_keeping(OWN, r.label(), PER_CLIENT, KEPT);
         self.new_session(r, given)
     }
 
@@ -970,9 +980,9 @@ impl Pkgd {
         drop(offered);
         let given = match label {
             Some(label) if session::genuine(&self.clones, Some(label)) => {
-                self.clones.give(OWN, label)
+                self.clones.give_verified(OWN, label, PER_CLIENT)
             }
-            _ => self.clones.give_within(OWN, proto_pkg::ROOT, ROOT_CLONES),
+            _ => self.clones.give_verified(OWN, proto_pkg::ROOT, ROOT_CLONES),
         };
         self.new_session(r, given)
     }
@@ -1050,6 +1060,11 @@ impl Service<0> for Pkgd {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = METHODS;
     type Data = Sess;
+    const RESERVED: usize = KEPT;
+
+    fn rooted(&self, label: u64) -> bool {
+        self.clones.rooted(proto_pkg::ROOT, label)
+    }
 
     fn request(&mut self, s: &mut Session<Sess, 0>, r: &mut Request<'_>) -> Answer {
         // VERIFY_SESSION goes through the root alone, and the root has no other request.

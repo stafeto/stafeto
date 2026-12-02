@@ -35,6 +35,9 @@ short-deadline = []
 # of a service before its READY).
 exit-before-ready = []
 host = ["proto-pkg/alloc", "pkgfmt/write"]
+# `break-no-reserve`: no place of the tables of sessions and clones is kept for the root, so that
+# a client that fills the table stops the verification of a set-ID start (xtask pkg-slot breaks).
+break-no-reserve = []
 
 [dependencies]
 bootimg = { path = "../../lib/bootimg" }

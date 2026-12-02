@@ -56,7 +56,7 @@ use entropy::verify;
 use entropy::{FIRST_BYTES, Page, RESEED_NS, SEED_MAX, Source, Start};
 use proto_entropy::{Fill, Key, Method, NOT_READY, ROOT_CLONES, Seed, VERSION};
 use proto_init::ServiceArgs;
-use proto_wire::clones::Clones;
+use proto_wire::clones::{Clones, PER_CLIENT, ROOT_PLACES, assert_room};
 use proto_wire::{Status, Writer, long};
 use rt::handle::{Channel, Memory, Outgoing, Resource, Thread};
 use rt::service::{
@@ -69,10 +69,12 @@ rt::entry!(main);
 
 /// The sessions of the service's channel: every POSIX process may hold
 /// one, init's or a clone (CLONE), and the process service keeps 255 of
-/// them; room beside them, as the clock service has.
-const SESSIONS: usize = 320;
+/// them; room beside them, as the clock service has, and the places kept
+/// for the root (`ROOT_PLACES`).
+const SESSIONS: usize = 320 + ROOT_PLACES;
 /// The clones the service keeps alive at most, for all its clients.
-const CLONES: usize = 320;
+const CLONES: usize = 320 + ROOT_PLACES;
+const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
 /// The mark of the labels the service gives itself (CLONE): bit 63, which
 /// no label of init has.
 const OWN: u64 = 1 << 63;
@@ -396,7 +398,9 @@ impl Entropy {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         }
-        let given = self.clones.give(OWN, r.label());
+        let given = self
+            .clones
+            .give_within_keeping(OWN, r.label(), PER_CLIENT, ROOT_PLACES);
         self.new_session(r, given)
     }
 
@@ -417,6 +421,10 @@ impl Entropy {
         };
         let label = sys::copy_label(&self.channel, &offered).ok();
         if verify::genuine(&*self.clones, label) {
+            // The program that gets it takes its first request's place from those kept for the root.
+            if let Some(label) = label {
+                self.clones.mark_verified(label);
+            }
             if r.reply().u32(Status::Ok.code()).is_err() {
                 return Answer::Status(Status::BadSize);
             }
@@ -425,7 +433,7 @@ impl Entropy {
         drop(offered);
         let given = self
             .clones
-            .give_within(OWN, proto_entropy::ROOT, ROOT_CLONES);
+            .give_verified(OWN, proto_entropy::ROOT, ROOT_CLONES);
         self.new_session(r, given)
     }
 
@@ -530,6 +538,11 @@ impl Service<1> for Entropy {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = METHODS;
     type Data = LongSession;
+    const RESERVED: usize = ROOT_PLACES;
+
+    fn rooted(&self, label: u64) -> bool {
+        self.clones.rooted(proto_entropy::ROOT, label)
+    }
 
     fn request(&mut self, s: &mut Session<LongSession, 1>, r: &mut Request<'_>) -> Answer {
         // VERIFY_SESSION goes through the root alone, and the root has no

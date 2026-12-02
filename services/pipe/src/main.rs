@@ -27,7 +27,7 @@ use proto_pipe::sock::{
     Addr, PASS, PASSES_MAX, PASSES_PER_MESSAGE, Received, Recv, SEND_MAX, Send,
 };
 use proto_pipe::{Cancel, HELD_MAX, MAX_READ, Method, OWN, Read, VERSION, Write};
-use proto_wire::clones::Clones;
+use proto_wire::clones::{Clones, ROOT_PLACES, assert_room};
 use proto_wire::{Status, long, watch};
 use rt::abi::{Error, ObjectKind, Rights, Source};
 use rt::handle::{Channel, Handle, Memory, Outgoing, Process, Resource};
@@ -60,11 +60,13 @@ impl IoCapture {
 rt::entry!(main);
 
 /// The sessions: room for the 255 records of the process service and the
-/// services beside them, as the RAM file service has.
-const SESSIONS: usize = 320;
+/// services beside them, as the RAM file service has, and the places kept
+/// for the root (`ROOT_PLACES`).
+const SESSIONS: usize = 320 + ROOT_PLACES;
 /// The clones the service keeps alive at most, and so the clones whose
 /// sessions sent nothing yet (births).
-const CLONES: usize = 320;
+const CLONES: usize = 320 + ROOT_PLACES;
+const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
 const BIRTHS: usize = CLONES;
 /// The live clones of one root at most: one for each record of the process
 /// service, so that a tree of processes has a session each, and the
@@ -1783,7 +1785,7 @@ impl PipeService {
         if body.finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        self.new_clone(held, root, &list[..count], r)
+        self.new_clone(held, root, &list[..count], false, r)
     }
 
     /// A new session of the service's own label that holds the descriptions
@@ -1793,9 +1795,15 @@ impl PipeService {
         held: &Held,
         root: u64,
         list: &[Endpoint],
+        verified: bool,
         r: &mut Request<'_>,
     ) -> Answer {
-        if self.clones.room_within(root, ROOT_CLONES).is_err()
+        // A verification through the root may take the places kept for it.
+        let keep = if verified { 0 } else { ROOT_PLACES };
+        if self
+            .clones
+            .room_within_keeping(root, ROOT_CLONES, keep)
+            .is_err()
             || !self.pipes.ipc_inherit_room(r.label())
         {
             return Answer::Status(Status::Kernel(Error::LimitReached));
@@ -1806,7 +1814,13 @@ impl PipeService {
         };
         // The room was just checked, so the label comes; its place is the
         // birth's.
-        let Ok(label) = self.clones.give_within(OWN, root, ROOT_CLONES) else {
+        let given = if verified {
+            self.clones.give_verified(OWN, root, ROOT_CLONES)
+        } else {
+            self.clones
+                .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+        };
+        let Ok(label) = given else {
             if self.pipes.gone(&mut child) {
                 self.kick();
             }
@@ -1859,13 +1873,17 @@ impl PipeService {
         };
         let label = sys::copy_label(&self.channel, &offered).ok();
         if pipe::verify::genuine(&*self.clones, label) {
+            // The program that gets it takes its first request's place from those kept for the root.
+            if let Some(label) = label {
+                self.clones.mark_verified(label);
+            }
             if r.reply().u32(0).is_err() {
                 return Answer::Status(Status::BadSize);
             }
             return Answer::Reply([offered.erase()].into());
         }
         drop(offered);
-        self.new_clone(&Held::default(), proto_pipe::ROOT, &[], r)
+        self.new_clone(&Held::default(), proto_pipe::ROOT, &[], true, r)
     }
 }
 
@@ -1958,6 +1976,11 @@ impl Service<0> for PipeService {
         }
     };
     type Data = Client;
+    const RESERVED: usize = ROOT_PLACES;
+
+    fn rooted(&self, label: u64) -> bool {
+        self.clones.rooted(proto_pipe::ROOT, label)
+    }
 
     fn request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
         self.due();

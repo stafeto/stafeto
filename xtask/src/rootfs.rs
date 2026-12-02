@@ -3017,7 +3017,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(devices());
             files
         }
-        "boot-pkg-slot.img" => {
+        "boot-pkg-slot.img" | "boot-pkg-slot-break.img" => {
             let mut files = vec![
                 dir("/bin"),
                 file("/bin/pkg-slot", 0o755, ROOT, "pkg-slot"),
@@ -4135,6 +4135,7 @@ mod tests {
             "boot-wfd.img",
             "boot-wfd-steps.img",
             "boot-pkg-slot.img",
+            "boot-pkg-slot-break.img",
             "boot-display.img",
             "boot-posix-pty.img",
             "boot-posix-steps.img",

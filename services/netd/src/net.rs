@@ -46,8 +46,9 @@ fn peer_of(end: smoltcp::wire::IpEndpoint) -> ([u8; 4], u16) {
 const EPHEMERAL_RETRIES: u32 = 8;
 
 /// The sessions of the service's channel: room for the records of the
-/// process service and the services beside them, as the pipe service has.
-pub const SESSIONS: usize = 320;
+/// process service and the services beside them, as the pipe service has, and
+/// the places kept for the root (`ROOT_PLACES`).
+pub const SESSIONS: usize = 320 + proto_wire::clones::ROOT_PLACES;
 /// The live clones of one root at most.
 pub const ROOT_CLONES: usize = 255;
 /// The long operations that wait in the service at most.

@@ -308,6 +308,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-crash", 130),
     ("init-wait", 55),
     ("pkg-slot", 12),
+    ("pkg-slot breaks", 12),
     ("gpu-probe", 8),
     ("input-probe", 40),
     ("posix-random", 19),

@@ -39,6 +39,7 @@ extern int ps_list(void);
 extern int ps_begin(void);
 extern int ps_clone_ok(void);
 extern int ps_buffer(int mode);
+extern int ps_fill(void);
 extern void ps_hide(int hide);
 extern uint64_t ps_ns(void);
 extern int stafeto_probe_loader_start(unsigned mode);
@@ -98,6 +99,14 @@ static int forged_run(const char *path, const char *role, int *status, unsigned 
 static int forged_role(void) {
     CHECK(ps_session() == 1);
     CHECK(ps_list() != 0);
+    return 0;
+}
+
+/* The role `setid-full`, a set-ID program started while a user holds every ordinary place of the
+ * service's table of sessions: its session answers (no CLONE, which the full table refuses). */
+static int setid_full(void) {
+    CHECK(ps_session() == 1);
+    CHECK(ps_list() == 0);
     return 0;
 }
 
@@ -180,6 +189,43 @@ static int checks(void) {
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     CHECK(ps_buffer(2) == 0);
     printf("pkg-slot: BUFFER of a process that is user 1000 is BUSY when the places for any session are in use, the superuser still has one\n");
+
+    /* User 1000 fills the table of the service's sessions with clones that each send a request.
+     * The superuser's start of a set-ID program meanwhile: the CLONE of its own session for the
+     * child still comes (the clones that live are fewer than the table's places), and the
+     * verification through the root of the service needs a place for the root and one for the
+     * session the program gets: the places the service keeps for the root. */
+    int up[2], down[2];
+    CHECK(pipe(up) == 0);
+    CHECK(pipe(down) == 0);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        char b = 'x';
+        close(up[0]);
+        close(down[1]);
+        if (setuid(1000) != 0) _exit(70);
+        int filled = ps_fill();
+        if (filled < 100) _exit(71);
+        printf("pkg-slot: user 1000 holds %d sessions of the service and the table is full\n", filled);
+        if (write(up[1], &b, 1) != 1) _exit(72);
+        /* The clones stay until the parent has closed its end. */
+        (void)read(down[0], &b, 1);
+        _exit(0);
+    }
+    close(up[1]);
+    close(down[0]);
+    char got = 0;
+    CHECK(read(up[0], &got, 1) == 1);
+    int started = run_file("/bin/pkg-slot-suid", "setid-full", &status);
+    int setid_status = status;
+    close(down[1]);
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(started == 0);
+    CHECK(WIFEXITED(setid_status) && WEXITSTATUS(setid_status) == 0);
+    close(up[0]);
+    printf("pkg-slot: a set-ID program still has its session of the service when user 1000 has filled the table of sessions\n");
     return 0;
 }
 
@@ -279,6 +325,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "null") == 0) return 0;
     if (argc > 1 && strcmp(argv[1], "spawned") == 0) return has_session();
     if (argc > 1 && strcmp(argv[1], "setid") == 0) return has_session();
+    if (argc > 1 && strcmp(argv[1], "setid-full") == 0) return setid_full();
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
     if (argc > 1 && strcmp(argv[1], "execd") == 0) return has_session();
     status = argc > 1 && strcmp(argv[1], "fork") == 0 ? forker() : first();
