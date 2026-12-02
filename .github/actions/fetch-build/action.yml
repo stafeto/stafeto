@@ -1,0 +1,56 @@
+name: fetch-build
+description: The build of the job `build`, from the artifact of this run (a rerun of failed jobs finds it for as long as it lives), and the toolchain installed from it.
+
+runs:
+  using: composite
+  steps:
+    - name: Download the build
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ci-build-tree
+        path: ${{ runner.temp }}/ci-build-tree
+
+    - name: Unpack the build
+      if: steps.download.outcome == 'success'
+      shell: bash
+      run: |
+        tar -I zstd -xf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C /
+        rm -rf "$RUNNER_TEMP/ci-build-tree"
+
+    # The artifact is gone (older than its retention) or the download failed:
+    # the newest caches of the same toolchain and lock file stand in, and this
+    # job builds what they lack, as probe.yml does. A miss costs a longer job
+    # and fails nothing.
+    - name: Restore the caches (no artifact)
+      if: steps.download.outcome != 'success'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ~/.rustup/toolchains
+          target
+        key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
+        restore-keys: |
+          ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
+          ci3-${{ runner.arch }}-
+
+    - name: Install the pinned toolchain
+      shell: bash
+      run: rustup toolchain install
+
+    - name: Build what the artifact would have carried (no artifact)
+      if: steps.download.outcome != 'success'
+      shell: bash
+      run: |
+        echo "::warning title=ci: no build artifact::the artifact ci-build-tree is not available; this job builds the groups' inputs itself"
+        cargo xtask ci --group build --jobs "$CI_JOBS"
+
+    - name: Date the sources before the build
+      # The build job compiled these very sources. Cargo takes a source
+      # newer than its build for changed, and the checkout of this job is
+      # newer than the build it restored.
+      shell: bash
+      run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
