@@ -648,7 +648,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
 pub fn probe(machine: &qemu::Machine, with_steps: bool) -> Result<(), String> {
     crate::relibc()?;
     let host = wfc_ref::crcs();
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-wfc.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -776,7 +776,7 @@ pub fn steps_verdict(lines: &[String]) -> Result<(Rows, Rows), String> {
 /// The run under -icount: the demo does not pause for the monitor, and the steps
 /// of the compositor and the driver are read from their lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-wfc-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

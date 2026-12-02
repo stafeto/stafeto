@@ -169,7 +169,7 @@ fn verdict(lines: &[String], shots: [u32; 5]) -> Result<(), String> {
 /// `cargo xtask posix-window` and its boot in `test`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-posix-window.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

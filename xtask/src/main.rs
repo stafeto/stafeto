@@ -94,6 +94,7 @@ mod input_probe;
 mod jobs;
 mod kernel_size;
 mod keys;
+mod late_connect;
 mod layer_client;
 mod layer_cut_ops;
 mod layer_names;
@@ -131,6 +132,7 @@ mod net_try;
 mod net_vz;
 mod net_wget;
 mod netd_quota;
+mod never_policy;
 mod nginx_bench;
 mod nginx_probe;
 mod notices;
@@ -1243,6 +1245,10 @@ fn aws_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| aws_program_list(layered_root(), layer_time()))
 }
 
+/// The features of the layer service in the image of the measurement (`cargo xtask aws image
+/// --layered`): the end of the service on an OPEN of `/.die` and the lines of the commits.
+const LAYERD_TIMED_FEATURES: [&str; 2] = ["probe-restart", "hold-lines"];
+
 /// The list of `aws_programs` for the layered root (`layered`: the layer service and init's feature
 /// `layered-root`) and the measurement of it (`timed`: the program `layer-time`). The choice is a
 /// parameter so that a test can hold both lists in one process.
@@ -1276,11 +1282,21 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // data file service and the host key service.
         programs.push(("nvme-blk", "nvme-blk", blk_probe::BLK_STACK_SIZE, &[]));
         programs.push(("datafsd", "datafsd", 32 * 1024, &[]));
+        // The measurement of the layered root rolls back, ends the layer service and tells the hold
+        // of its lock: its image alone has the features `probe-restart` and `hold-lines` of the
+        // service and the program `layer-names` that sends the long requests (the test
+        // `the_features_and_the_program_of_the_measurement_stay_out_of_other_images`).
         if layered {
-            programs.push(("layerd", "layerd", LAYERD_STACK_SIZE, &[]));
+            programs.push((
+                "layerd",
+                "layerd",
+                LAYERD_STACK_SIZE,
+                if timed { &LAYERD_TIMED_FEATURES } else { &[] },
+            ));
         }
         if layered && timed {
             programs.push(("layer-time", "layer-time", POSIX_STACK_SIZE, &[]));
+            programs.push(("layer-names", "layer-names", POSIX_STACK_SIZE, &[]));
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
         // The service of the power button (init's record `power`): the PL061 pin the EC2
@@ -2727,7 +2743,7 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
-  layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates; the local twin of `aws image --layered` and `aws boot --end layer-time: done`
+  layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
@@ -2782,6 +2798,8 @@ commands:
             level with a budget leaves a lower level its share; the boost of a request stays and a
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
+  never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
   log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
@@ -2871,6 +2889,16 @@ fn main() {
         }
         Some("budget-break-unbound") => budget_hog::unbound_break(),
         Some("budget-journal") => budget_journal::run(&args[1..]),
+        Some("never-policy") => match args.get(1).map(String::as_str) {
+            None => never_policy::run(&args[1..]),
+            Some("breaks") => never_policy::breaks(),
+            Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
+        },
+        Some("late-connect") => match args.get(1).map(String::as_str) {
+            None => late_connect::run(&args[1..]),
+            Some("breaks") => late_connect::breaks(),
+            Some(other) => Err(format!("late-connect: unknown argument {other:?}")),
+        },
         Some("log-quiet") => log_quiet::run(&args[1..]),
         Some("log-wake-break") => log_quiet::breaks(),
         Some("rtbench") => match &args[1..] {
@@ -7035,6 +7063,14 @@ fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<
     );
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
+    // The page probe's wait of 60 s is the host's time; any other end is a fault.
+    let ended = ended.map_err(|e| {
+        if probe == LifetimeProbe::Pages && e.starts_with("timed out waiting for") {
+            format!("{}{e}", ci::TIMING_MARK)
+        } else {
+            e
+        }
+    });
     if ended? != "init: posix-procs ended: exit code 0, not restarted" {
         return Err("the PID lifetime probe failed".into());
     }
@@ -11602,6 +11638,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // A record that waits for the package service's READY starts after it, at the
         // deadline of the wait, and when the service ends first.
         job("init-wait", || init_wait::command(&[])),
+        // Services whose loops start later than the watchdog allows after their REGISTER (a
+        // CONNECT init holds back; a long start of the loop) are not found silent, and each of
+        // the two fixes undone fails the probe.
+        job("late-connect", || late_connect::run(&[])),
+        job("late-connect breaks", late_connect::breaks),
+        // The policy for a silent service that is never restarted, on the image kind of AWS.
+        job("never-policy", || never_policy::run(&[])),
+        job("never-policy breaks", never_policy::breaks),
         // The place Packages of the start area in fork, spawn and exec, and the right of the
         // superuser alone through it.
         job("pkg-slot", || pkg_slot::probe(&qemu::VIRT)),
@@ -11841,6 +11885,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // descriptors, 1 000 sockets, a fork and an exec with many of them.
         // Also in the group `net`.
         job("posix-net", || posix_net::probe(&qemu::VIRT, false)),
+        // The same checks under -icount on the image of netd and the pipe service that count their
+        // steps (the probe build, which the check `epoll-zero-held` needs): the steps are judged.
+        // Also in the group `net`.
+        job("posix-net steps", || posix_net::probe(&qemu::VIRT, true)),
         // Many waits with late answers on two CPUs: none fails with EAGAIN.
         job("posix-net wait-churn smp 2", posix_net::wait_churn_smp),
         job("posix-net instances smp 2", posix_net::instances_smp),
@@ -14149,9 +14197,13 @@ fn smp_window_break(
     let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
     let r = qemu::parse_report(&o.lines);
     if !caught(&o, &r) {
+        // Whether a kernel with its break is caught depends on the race meeting the window
+        // (stafeto#619); the 4-CPU run of the sound kernel before it is a fault when it fails.
         return Err(format!(
-            "no probe caught the kernel without {what}: the run failed {:?}, counted {:?}",
-            r.failed, r.done
+            "{}no probe caught the kernel without {what}: the run failed {:?}, counted {:?}",
+            ci::TIMING_MARK,
+            r.failed,
+            r.done
         ));
     }
     println!(
@@ -15487,7 +15539,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -15728,12 +15780,64 @@ mod tests {
         );
         let script = include_str!("../../tools/rc/layer-time");
         assert!(script.contains("/bin/layer-time"));
+        assert!(at("layer-names").is_some());
+        let layerd = layered.iter().find(|p| p.0 == "layerd").unwrap();
+        assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
         // The layer service of the EC2 table has a program to start.
         assert!(
             layered
                 .iter()
                 .any(|p| p.0 == "layerd" && p.1 == "layerd" && p.2 == super::LAYERD_STACK_SIZE)
         );
+    }
+
+    /// The features `probe-restart` and `hold-lines` of the layer service and the program
+    /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
+    /// default), the plain one and the images of the try-out and of the probes have none of them.
+    #[test]
+    fn the_features_and_the_program_of_the_measurement_stay_out_of_other_images() {
+        let check = |programs: &[super::ImageProgram], which: &str| {
+            assert!(
+                programs.iter().all(|p| p.0 != "layer-names"),
+                "{which}: layer-names"
+            );
+            for p in programs.iter().filter(|p| p.1 == "layerd") {
+                assert!(p.3.is_empty(), "{which}: layerd has {:?}", p.3);
+            }
+            assert!(
+                programs
+                    .iter()
+                    .all(|p| !p.3.contains(&"hold-lines") && !p.3.contains(&"probe-restart")),
+                "{which}: a feature of the measurement"
+            );
+        };
+        check(&super::aws_program_list(false, false), "plain");
+        check(&super::aws_program_list(true, false), "shipped");
+        check(&super::aws_qemu_program_list(false, false), "plain try-out");
+        check(
+            &super::aws_qemu_program_list(true, false),
+            "layered try-out",
+        );
+        // The timed list has them, and the QEMU twin of it too.
+        for list in [
+            super::aws_program_list(true, true),
+            super::aws_qemu_program_list(true, true),
+        ] {
+            assert!(list.iter().any(|p| p.0 == "layer-names"));
+            let layerd = list.iter().find(|p| p.1 == "layerd").unwrap();
+            assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
+        }
+        // The image gets the program's file from `layer_time_files` alone, which only the
+        // measurement's variable (`layer_time`) adds.
+        assert!(
+            super::rootfs::layer_time_files()
+                .iter()
+                .any(|f| f.path == "/bin/layer-names")
+        );
+        let rootfs = include_str!("rootfs.rs");
+        assert!(rootfs.contains(
+            "if crate::layer_time() {\n                    files.extend(layer_time_files());"
+        ));
     }
 
     /// A build script of programs sees a fixed `SOURCE_DATE_EPOCH` (also
@@ -18683,6 +18787,56 @@ mod entropy_in_images_tests {
             let list = [("x", program, 0, features)];
             assert_eq!(probe_features(&list).len(), 1, "{program} {feature}");
         }
+    }
+
+    /// The features of init in a list of programs.
+    fn init_features(programs: &[ImageProgram]) -> &'static [&'static str] {
+        programs
+            .iter()
+            .find(|p| p.1 == "init")
+            .map_or(&[][..], |p| p.3)
+    }
+
+    /// The features of init that belong to probes alone: the short silence before a reset, the
+    /// tables of the probes of the watchdog and each `break-*`.
+    fn is_probe_feature_of_init(feature: &str) -> bool {
+        feature == "never-policy-probe"
+            || feature == "table-never-policy"
+            || feature == "table-late-connect"
+            || feature.starts_with("break-")
+    }
+
+    #[test]
+    fn no_shipped_image_builds_init_with_a_probe_feature() {
+        let shipped: [(&str, &[ImageProgram]); 4] = [
+            ("aws_programs", aws_programs()),
+            ("aws_qemu_programs", aws_qemu_programs()),
+            ("shell_programs", shell_programs()),
+            ("doom::programs", crate::doom::programs()),
+        ];
+        for (name, programs) in shipped {
+            let found: Vec<&&str> = init_features(programs)
+                .iter()
+                .filter(|f| is_probe_feature_of_init(f))
+                .collect();
+            assert!(found.is_empty(), "{name}: {found:?}");
+        }
+        // The check sees the probe features.
+        let probe = [(
+            "init",
+            "init",
+            0,
+            &["table-never-policy", "never-policy-probe"][..],
+        )];
+        assert_eq!(
+            init_features(&probe)
+                .iter()
+                .filter(|f| is_probe_feature_of_init(f))
+                .count(),
+            2
+        );
+        assert!(is_probe_feature_of_init("break-watch-through-connect"));
+        assert!(!is_probe_feature_of_init("table-aws"));
     }
 
     /// A failing `cargo tree` gives an error.

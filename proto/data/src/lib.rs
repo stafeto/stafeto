@@ -307,7 +307,11 @@
 //! # The size of a directory
 //!
 //! A directory has at most `DIR_ENTRIES_MAX` entries (1024), a minimum the service guarantees; the
-//! service step may fix a different value after measurement, never a smaller one. The count does
+//! service step may fix a different value after measurement, never a smaller one. The layer
+//! service (`layerd`) also relies on it as the maximum: the listing of its walk of a layer (the seal,
+//! the check) holds `DIR_ENTRIES_MAX` entries and gives `TOO_BIG` for a directory of more, so a volume
+//! made offline must keep every directory of a layer within it, and a change of the value changes the
+//! arrays of the walk with it. The count does
 //! not live on the volume: the 48-byte attribute record has no free byte, and a second attribute
 //! on the directory would cost one more commit of it for every name that is made, removed or
 //! renamed. The service counts the entries of a directory by one scan (a few hundred device
@@ -494,7 +498,8 @@
 //! `HELD_MAX` descriptions per session, `ROOT_DESCRIPTIONS` distinct descriptions, `ROOT_CLONES`
 //! live clones and `PASSES_MAX` unspent passes per process tree, and `DIR_ENTRIES_MAX` entries per
 //! directory are minimums the service guarantees: it may raise them inside the frozen series, and a
-//! client must not depend on the value. Past them TOO_MANY_OPEN (NO_SPACE for a directory). A table
+//! client must not depend on the value, except `DIR_ENTRIES_MAX`, on which `layerd` relies as the
+//! maximum (see "The size of a directory"). Past them TOO_MANY_OPEN (NO_SPACE for a directory). A table
 //! of the service that is full as a whole answers TABLE_FULL. The fixed bounds, which are layout and
 //! never change, are `CLONE_MAX`, `MAX_PATH`, `NAME_MAX`, `STAT_LEN`, `MAX_READ` and `MAX_WRITE`.
 //!
@@ -539,7 +544,8 @@ pub const ROOT_CLONES: usize = 32;
 /// The distinct descriptions the sessions of one process tree hold together: a minimum.
 pub const ROOT_DESCRIPTIONS: usize = 48;
 /// The entries of one directory: a minimum the service guarantees and the service step may fix
-/// after measurement (never smaller). A create past it is NO_SPACE.
+/// after measurement (never smaller). A create past it is NO_SPACE. `layerd` sizes the listing of its
+/// walk of a layer to it and relies on it as the maximum.
 pub const DIR_ENTRIES_MAX: usize = 1024;
 /// The metadata pairs of one volume at which a creation stops: a minimum the service guarantees. A
 /// removal of a directory looks the pair before its own up in the list of all the pairs (about 3.2

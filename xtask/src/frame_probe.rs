@@ -36,6 +36,7 @@
 //! `counters` runs the image on QEMU's own clock (no -icount) and asks for
 //! the shape of the lines and the counts alone, with no requirement of time.
 
+use crate::ci::TIMING_MARK;
 use crate::frame_image;
 use compositor::frame::{Source, bound};
 use frame_load::phases::{ORDER, PERIODS, Phase};
@@ -650,7 +651,12 @@ fn host_late(
     if p.late == 0 {
         return Ok(false);
     }
-    let no = |why: String| Err(format!("late {} skipped {} ({why})", p.late, p.skipped));
+    let no = |why: String| {
+        Err(format!(
+            "{TIMING_MARK}late {} skipped {} ({why})",
+            p.late, p.skipped
+        ))
+    };
     if !phase.loads().cpu {
         return no("no excuse in a phase with no load".to_owned());
     }
@@ -815,15 +821,20 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                         late_said = excused_report(lines, phase);
                     } else {
                         if p.skipped != 0 {
-                            return fail(format!("late {} skipped {}", p.late, p.skipped));
+                            return fail(format!(
+                                "{TIMING_MARK}late {} skipped {}",
+                                p.late, p.skipped
+                            ));
                         }
                         if wlate != 0 || wmissed != 0 {
-                            return fail(format!("the window late {wlate} missed {wmissed}"));
+                            return fail(format!(
+                                "{TIMING_MARK}the window late {wlate} missed {wmissed}"
+                            ));
                         }
                     }
                     if p.compose_max_us > us(bound) {
                         return fail(format!(
-                            "compose max {} us over the bound {} us (the bound is wrong or the frame too long)",
+                            "{TIMING_MARK}compose max {} us over the bound {} us (the bound is wrong or the frame too long)",
                             p.compose_max_us,
                             us(bound)
                         ));
@@ -857,7 +868,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 })?;
                 if timed && p.compose_max_us > us(bound) {
                     return fail(format!(
-                        "compose max {} us over the bound {} us of the whole screen of {per} bands under all the loads: the analysis does not cover the frame (a finding for the design)",
+                        "{TIMING_MARK}compose max {} us over the bound {} us of the whole screen of {per} bands under all the loads: the analysis does not cover the frame (a finding for the design)",
                         p.compose_max_us,
                         us(bound)
                     ));
@@ -976,11 +987,14 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     {
                         late_said = excused_report(lines, phase);
                     } else if p.skipped != 0 {
-                        return fail(format!("late {} skipped {}", p.late, p.skipped));
+                        return fail(format!(
+                            "{TIMING_MARK}late {} skipped {}",
+                            p.late, p.skipped
+                        ));
                     }
                     if p.compose_max_us > us(bound) {
                         return fail(format!(
-                            "compose max {} us over the bound {} us",
+                            "{TIMING_MARK}compose max {} us over the bound {} us",
                             p.compose_max_us,
                             us(bound)
                         ));
@@ -1647,7 +1661,7 @@ mod tests {
         assert!(
             verdict(&lines, true)
                 .unwrap_err()
-                .starts_with("net: late 1")
+                .starts_with("net: TIMING: late 1")
         );
         // Without the clock of the guest the count is not judged.
         assert!(verdict(&lines, false).is_ok());
@@ -1743,7 +1757,7 @@ mod tests {
         // The same frame in a phase with no load.
         for phase in ["idle", "full"] {
             let e = verdict(&with_late(phase, &[LATE_DEVICE], 1, 0), true).unwrap_err();
-            assert!(e.starts_with(&format!("{phase}: late 1")), "{e}");
+            assert!(e.starts_with(&format!("{phase}: TIMING: late 1")), "{e}");
         }
         let cases: [(Vec<String>, &str); 7] = [
             // The cause is the compose.
@@ -1813,7 +1827,7 @@ mod tests {
         ];
         for (lines, why) in cases {
             let e = verdict(&lines, true).unwrap_err();
-            assert!(e.starts_with("cpu: late "), "{e}");
+            assert!(e.starts_with("cpu: TIMING: late "), "{e}");
             assert!(e.contains(why), "{e}: wanted {why}");
         }
         let long = "compositor: late frame period 7 take 38 us compose 414 us device 33586 us frame 34039 us (the longest: device)";
@@ -1880,7 +1894,7 @@ mod tests {
         // Two device frames in the phases with no load.
         for phase in ["idle", "full"] {
             let e = verdict(&with_late(phase, &[D23, D28], 2, 0), true).unwrap_err();
-            assert!(e.starts_with(&format!("{phase}: late 2")), "{e}");
+            assert!(e.starts_with(&format!("{phase}: TIMING: late 2")), "{e}");
         }
         // Two told frames with the window late twice and one of them too long for it.
         let mut lines = with_late("cpu", &[D23, D34], 2, 0);
@@ -2082,7 +2096,7 @@ mod tests {
         *l = l.replace("compose-max-us 2950", "compose-max-us 14900");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.starts_with("cpu: compose max 14900 us over the bound 14865 us"),
+            e.starts_with("cpu: TIMING: compose max 14900 us over the bound 14865 us"),
             "{e}"
         );
     }
@@ -2410,7 +2424,7 @@ mod tests {
         *l = l.replace("compose-max-us 10000", "compose-max-us 34000");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.starts_with("full-loaded: compose max 34000 us over the bound 33"),
+            e.starts_with("full-loaded: TIMING: compose max 34000 us over the bound 33"),
             "{e}"
         );
         assert!(e.contains("a finding for the design"));

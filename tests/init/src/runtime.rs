@@ -1577,8 +1577,16 @@ fn heartbeats_keep_their_absolute_period() -> Outcome {
             Ok(Waited::Expired) => Ok(()),
             _ => Err("a pause of the test did not end at its deadline"),
         };
-        let (_, mut token) = heartbeat(kid)?;
+        // The loop sends a HEARTBEAT when it starts, before its timer's first deadline
+        // (t0 + T): it arms nothing, and the beats that follow keep the grid.
+        let (came, first) = heartbeat(kid)?;
         let t0 = kid_mark(child::HB_T0);
+        check(
+            came < t0 + PERIOD_NS,
+            "the first HEARTBEAT did not come at the start of the loop",
+        )?;
+        beat_back(first)?;
+        let mut token = heartbeat_within(kid)?;
         for _ in 0..BEATS {
             let last = next_release(t0, PERIOD_NS, clock_now()?) - PERIOD_NS;
             wait_until(last + PERIOD_NS * 3 / 4)?;
@@ -1613,7 +1621,11 @@ fn missed_heartbeats_are_not_made_up() -> Outcome {
             Ok(Waited::Expired) => Ok(()),
             _ => Err("a pause of the test did not end at its deadline"),
         };
-        let (_, token) = heartbeat(kid)?;
+        // The HEARTBEAT of the start of the loop is answered first; the one the timer's
+        // expiry sends comes after it.
+        let (_, first) = heartbeat(kid)?;
+        beat_back(first)?;
+        let token = heartbeat_within(kid)?;
         let priority = sys::thread_info(&kid.thread).map(|i| i.priority);
         let t0 = kid_mark(child::HB_T0);
         let last = next_release(t0, PERIOD_NS, clock_now()?) - PERIOD_NS;

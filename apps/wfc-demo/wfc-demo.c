@@ -747,8 +747,16 @@ static int run_load(void) {
     waitpid(pid, &status, 0);
     close(cube_pipe);
     {
+        /* The kernel returns the image's pages to the payer a little after
+         * waitpid answers: the pool settles within a bound or the demo fails. */
         unsigned long long pool_after = stafeto_probe_pool();
-        printf("wfc-demo: load pool before %llu after %llu\n", pool_before, pool_after);
+        long settle_start = now_ms();
+        while (pool_after != pool_before && now_ms() - settle_start < 500) {
+            pause_ns(1000000L);
+            pool_after = stafeto_probe_pool();
+        }
+        printf("wfc-demo: load pool before %llu after %llu settled in %ld ms\n", pool_before, pool_after,
+               now_ms() - settle_start);
         fflush(stdout);
         CHECK(pool_before != 0 && pool_after == pool_before);
     }

@@ -28,12 +28,44 @@ fn code_of(status: u32) -> i32 {
     if status == l::BUSY { 3 } else { 1 }
 }
 
+/// The answers STARTING the series in hand has met (the long request and its TAKEs, STATUS).
+static STARTING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn starting_met() {
+    STARTING_ANSWERS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The uptime in milliseconds, from the clock of the kernel the service lines use too.
+fn up_ms() -> u64 {
+    rt::time::ticks_to_ns(rt::time::now()) / 1_000_000
+}
+
+/// A series that sends a long request, told with the uptime before it and after it (the
+/// measurement of the layered root, `tools/rc/layer-time`): `<series> sent at <ms> ms of uptime`,
+/// then `<series> ended at <ms> ms of uptime, <n> STARTING answers`.
+fn timed(series: core::fmt::Arguments<'_>, run: impl FnOnce() -> i32) -> i32 {
+    STARTING_ANSWERS.store(0, core::sync::atomic::Ordering::Relaxed);
+    say(format_args!("{series} sent at {} ms of uptime", up_ms()));
+    let code = run();
+    say(format_args!(
+        "{series} ended at {} ms of uptime, {} STARTING answers",
+        up_ms(),
+        STARTING_ANSWERS.load(core::sync::atomic::Ordering::Relaxed)
+    ));
+    code
+}
+
 fn open_session() -> Option<rt::handle::Handle<rt::handle::Channel>> {
     let root = take_root(proto_process::ROOT_LAYER)?;
     session(&root, l::Method::Session.header())
 }
 
 pub fn freeze(note: &[u8]) -> i32 {
+    let text = core::str::from_utf8(note).unwrap_or("?");
+    timed(format_args!("freeze {text}"), || freeze_run(note))
+}
+
+fn freeze_run(note: &[u8]) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("freeze FAILED: no session"));
         return 1;
@@ -98,10 +130,29 @@ fn take_long(
     request: &[u8],
     what: &str,
 ) -> Result<([u8; 600], usize), i32> {
-    let Some(a) = call(s, request, rt::handle::Outgoing::new()) else {
+    let Some(mut a) = call(s, request, rt::handle::Outgoing::new()) else {
         say(format_args!("{what} FAILED: no answer"));
         return Err(1);
     };
+    // The service that builds its index again answers STARTING: ask again, as `status wait` does.
+    for _ in 0..LONG_POLLS {
+        if a.status() != l::STARTING {
+            break;
+        }
+        starting_met();
+        unsafe extern "C" {
+            fn usleep(micros: u32) -> core::ffi::c_int;
+        }
+        // SAFETY: a plain call.
+        unsafe { usleep(5_000) };
+        a = match call(s, request, rt::handle::Outgoing::new()) {
+            Some(a) => a,
+            None => {
+                say(format_args!("{what} FAILED: no answer"));
+                return Err(1);
+            }
+        };
+    }
     if a.status() != 0 {
         say(format_args!("{what} refused with {}", a.status()));
         return Err(code_of(a.status()));
@@ -123,6 +174,15 @@ fn take_long(
             say(format_args!("{what} FAILED: no answer to TAKE"));
             return Err(1);
         };
+        if a.status() == l::STARTING {
+            starting_met();
+            unsafe extern "C" {
+                fn usleep(micros: u32) -> core::ffi::c_int;
+            }
+            // SAFETY: a plain call.
+            unsafe { usleep(5_000) };
+            continue;
+        }
         if a.status() != 0 {
             say(format_args!("{what} refused with {}", a.status()));
             return Err(code_of(a.status()));
@@ -167,6 +227,10 @@ fn selector(text: &[u8]) -> Option<l::Selector> {
 
 /// `rollback <n|chain>`: ROLLBACK to the layer, taken to READY; prints `rollback ok live=NN`.
 pub fn rollback(which: &[u8]) -> i32 {
+    timed(format_args!("rollback"), || rollback_run(which))
+}
+
+fn rollback_run(which: &[u8]) -> i32 {
     let (Some(s), Some(selector)) = (open_session(), selector(which)) else {
         say(format_args!("rollback FAILED: no session or selector"));
         return 1;
@@ -308,6 +372,10 @@ pub fn check_wait(s: &rt::handle::Handle<rt::handle::Channel>, key: u64) -> i32 
 
 /// `check [<n>|all]`.
 pub fn check(which: &[u8]) -> i32 {
+    timed(format_args!("check"), || check_run(which))
+}
+
+fn check_run(which: &[u8]) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("check FAILED: no session"));
         return 1;
@@ -363,8 +431,16 @@ pub fn check(which: &[u8]) -> i32 {
 }
 
 /// `status [wait]`: with `wait` the call is made again until no layer is unsealed (STATUS_UNSEALED
-/// clear), no layer is being removed or squashed and the service is no longer starting, up to about a minute.
+/// clear), no layer is being removed or squashed and the service is no longer starting, up to about three minutes.
 pub fn status(wait: bool) -> i32 {
+    if wait {
+        timed(format_args!("status wait"), || status_run(true))
+    } else {
+        status_run(false)
+    }
+}
+
+fn status_run(wait: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("status FAILED: no session"));
         return 1;
@@ -373,18 +449,36 @@ pub fn status(wait: bool) -> i32 {
     if l::write_empty(l::Method::Status, &mut w).is_err() {
         return 1;
     }
-    for _ in 0..if wait { 12_000 } else { 1 } {
+    for _ in 0..if wait { 36_000 } else { 1 } {
         let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
             say(format_args!("status FAILED: no answer"));
             return 1;
         };
         match l::Stat::read(a.all()) {
+            // Unsealed layers that no seal is running or waiting for stay unsealed for the life of
+            // the instance (a seal that failed, and the layers above it): the wait ends.
+            Ok(st)
+                if wait
+                    && st.flags & l::STATUS_STARTING == 0
+                    && st.flags & l::STATUS_UNSEALED != 0
+                    && st.job != l::JOB_SEAL
+                    && st.queued == 0 =>
+            {
+                say(format_args!(
+                    "status FAILED: the layers stay unsealed (job={} queued={} frozen={} live={})",
+                    st.job, st.queued, st.frozen, st.live
+                ));
+                return 1;
+            }
             Ok(st)
                 if wait
                     && (st.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) != 0
                         || st.job == l::JOB_REMOVE
                         || st.job == l::JOB_SQUASH) =>
             {
+                if st.flags & l::STATUS_STARTING != 0 {
+                    starting_met();
+                }
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;
                 }
@@ -399,6 +493,7 @@ pub fn status(wait: bool) -> i32 {
                 return 0;
             }
             Err(_) if wait && a.status() == l::STARTING => {
+                starting_met();
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;
                 }
@@ -411,8 +506,33 @@ pub fn status(wait: bool) -> i32 {
             }
         }
     }
-    say(format_args!("status FAILED: the layers stay unsealed"));
+    say(format_args!("status FAILED: the wait for the layers ended"));
     1
+}
+
+/// `die`: one OPEN of `/.die` on a session of its own (the feature `probe-restart` of the layer
+/// service ends it), with no resend on the new instance. Prints `die sent at <ms> ms of uptime` and,
+/// when the session closes, `die ended at <ms> ms of uptime: the service went`; 0 for that.
+pub fn die() -> i32 {
+    let Some(s) = open_session() else {
+        say(format_args!("die FAILED: no session"));
+        return 1;
+    };
+    say(format_args!("die sent at {} ms of uptime", up_ms()));
+    let mut w = Writer::new();
+    if proto_fs::names::write_open(proto_fs::READ_ONLY, b"/.die", &mut w).is_err() {
+        return 1;
+    }
+    if call(&s, w.as_bytes(), rt::handle::Outgoing::new()).is_none() {
+        say(format_args!(
+            "die ended at {} ms of uptime: the service went",
+            up_ms()
+        ));
+        0
+    } else {
+        say(format_args!("die FAILED: the service answered"));
+        1
+    }
 }
 
 /// The number of names STATUS counts, asking again while the service starts.

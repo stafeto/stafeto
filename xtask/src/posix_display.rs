@@ -90,7 +90,7 @@ pub fn price(lines: &[String]) -> Result<(u64, u64, u64), String> {
 /// `cargo xtask posix-display` and its boot in `test`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-posix-display.img", &PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

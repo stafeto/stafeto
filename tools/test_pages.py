@@ -259,6 +259,125 @@ class Branch(unittest.TestCase):
         self.assertEqual(git(self.origin, "log", "-1", "--format=%s", "gh-pages").strip(),
                          "resign 0.3: serial 6, 0.4: serial 8")
 
+    def four_series(self, opened: str) -> tuple[list[dict], dict]:
+        """Releases of 0.3 to 0.6 with copies; 0.6.0 was published at `opened`."""
+        texts = {f"0_{n}": index(series=f"0.{n}", serial=10 + n) for n in range(3, 7)}
+        listing, files = self.releases(**texts)
+        for r in listing:
+            r["published_at"] = opened if r["tag_name"] == "v0.6.0" else "2026-11-01T00:00:00Z"
+        return listing, files
+
+    def test_the_weekly_job_signs_at_most_two_series_and_drops_the_rest_from_the_list(self):
+        for n in range(3, 7):
+            self.publish(index(series=f"0.{n}", serial=10 + n), version=f"0.{n}.0")
+        self.assertEqual(self.remote("series.txt"), "0.3\n0.4\n0.5\n0.6\n")
+        listing, files = self.four_series("2026-11-21T00:00:00Z")
+        now = datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc)
+        done = pages.weekly(self.pages, self.revoked, self.command, True, listing, self.dir / "anchors", now=now,
+                            get=files.__getitem__)
+        self.assertEqual(sorted(done), ["0.5", "0.6"])
+        self.assertEqual(self.remote("series.txt"), "0.5\n0.6\n")
+        self.assertEqual(git(self.origin, "log", "-1", "--format=%s", "gh-pages").strip(),
+                         "resign 0.5: serial 16, 0.6: serial 17; out of support: 0.3, 0.4")
+        # The index of a series out of support stays as it was signed last: it runs out by itself.
+        self.assertIn("serial 13", self.remote("0.3/aarch64/INDEX"))
+
+    def test_the_previous_series_leaves_30_days_after_the_current_one_opened(self):
+        for n in range(5, 7):
+            self.publish(index(series=f"0.{n}", serial=10 + n), version=f"0.{n}.0")
+        listing, files = self.four_series("2026-11-21T00:00:00Z")
+        before = datetime.datetime(2026, 12, 20, 23, 59, tzinfo=datetime.timezone.utc)
+        on_the_day = datetime.datetime(2026, 12, 21, tzinfo=datetime.timezone.utc)
+        self.assertEqual(pages.supported(["0.5", "0.6"], listing, before), ["0.5", "0.6"])
+        self.assertEqual(pages.supported(["0.5", "0.6"], listing, on_the_day), ["0.6"])
+        done = pages.weekly(self.pages, self.revoked, self.command, True, listing, self.dir / "anchors", now=on_the_day,
+                            get=files.__getitem__)
+        self.assertEqual(sorted(done), ["0.6"])
+        self.assertEqual(self.remote("series.txt"), "0.6\n")
+
+    def test_a_dropped_series_still_gets_the_list_of_revocations(self):
+        for n in range(3, 7):
+            self.publish(index(series=f"0.{n}", serial=10 + n), version=f"0.{n}.0")
+        (self.revoked / "revoked").write_text("list 2\n")
+        (self.revoked / "revoked.sig").write_bytes(b"listsig2")
+        listing, files = self.four_series("2026-11-21T00:00:00Z")
+        now = datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc)
+        pages.weekly(self.pages, self.revoked, self.command, True, listing, self.dir / "anchors", now=now,
+                     get=files.__getitem__)
+        for dropped in ("0.3", "0.4"):
+            self.assertEqual(self.remote(f"{dropped}/aarch64/revoked"), "list 2\n")
+            self.assertEqual(git(self.origin, "show", f"gh-pages:{dropped}/aarch64/revoked.sig"), "listsig2")
+            self.assertIn("serial 1", self.remote(f"{dropped}/aarch64/INDEX"))  # the index is not signed again
+        # The week after, when series.txt no longer names them, they still get it.
+        (self.revoked / "revoked").write_text("list 3\n")
+        pages.weekly(self.pages, self.revoked, self.command, True, listing, self.dir / "anchors", now=now,
+                     get=files.__getitem__)
+        self.assertEqual(self.remote("0.3/aarch64/revoked"), "list 3\n")
+
+    def dated(self, **opened: str) -> list[dict]:
+        """Final releases `v<series>.<patch>` of the keys (`0_5_0`) published at the values."""
+        return [{"tag_name": "v" + k.replace("_", "."), "draft": False, "prerelease": False, "published_at": v}
+                for k, v in opened.items()]
+
+    def test_a_series_stays_until_30_days_after_its_successor_opened(self):
+        day = lambda m, d: datetime.datetime(2026, m, d, tzinfo=datetime.timezone.utc)
+        listing = self.dated(**{"0_4_0": "2026-10-01T00:00:00Z", "0_5_0": "2026-11-22T00:00:00Z",
+                                "0_6_0": "2026-11-28T00:00:00Z"})
+        # 0.5 opened 10 days ago and 0.6 four days ago: the oldest stays, 0.5 stays too.
+        self.assertEqual(pages.supported(["0.4", "0.5", "0.6"], listing, day(12, 2)), ["0.4", "0.5", "0.6"])
+        # 0.4 leaves 30 days after 0.5 opened; 0.5 stays 30 days after 0.6 opened.
+        self.assertEqual(pages.supported(["0.4", "0.5", "0.6"], listing, day(12, 22)), ["0.5", "0.6"])
+        self.assertEqual(pages.supported(["0.4", "0.5", "0.6"], listing, day(12, 28)), ["0.6"])
+        # The site of 02.12.2026 with the dates of the releases.
+        site = self.dated(**{"0_3_0": "2026-11-13T00:00:00Z", "0_4_0": "2026-11-14T00:00:00Z",
+                             "0_5_0": "2026-11-16T00:00:00Z", "0_6_0": "2026-11-21T00:00:00Z"})
+        self.assertEqual(pages.supported(["0.3", "0.4", "0.5", "0.6"], site, day(12, 21)), ["0.6"])
+        self.assertEqual(pages.supported(["0.3", "0.4", "0.5", "0.6"], site, day(12, 20)), ["0.5", "0.6"])
+        # On 02.12 the windows of 0.3 (to 14.12) and 0.4 (to 16.12) are still open by this rule.
+        self.assertEqual(pages.supported(["0.3", "0.4", "0.5", "0.6"], site, day(12, 2)), ["0.3", "0.4", "0.5", "0.6"])
+
+    def test_the_opening_of_a_series_is_its_earliest_final_release_that_is_published(self):
+        now = datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)
+        # No v0.6.0 at all: the series opened through v0.6.1.
+        listing = self.dated(**{"0_6_1": "2026-12-20T00:00:00Z"})
+        self.assertEqual(pages.opened_at("0.6", listing).day, 20)
+        self.assertEqual(pages.supported(["0.5", "0.6"], listing, now), ["0.5", "0.6"])
+        # A draft or a pre-release v0.6.0 opens nothing.
+        listing += [{"tag_name": "v0.6.0", "draft": True, "prerelease": False, "published_at": "2026-10-01T00:00:00Z"},
+                    {"tag_name": "v0.6.0", "draft": False, "prerelease": True, "published_at": "2026-10-02T00:00:00Z"},
+                    {"tag_name": "v0.6.0-pre.1", "draft": False, "prerelease": True, "published_at": "2026-10-03T00:00:00Z"}]
+        self.assertEqual(pages.opened_at("0.6", listing).day, 20)
+        # Nothing published: the date is unknown and the older series stays.
+        self.assertIsNone(pages.opened_at("0.6", listing[1:]))
+        self.assertEqual(pages.supported(["0.5", "0.6"], listing[1:], now), ["0.5", "0.6"])
+        self.assertEqual(pages.supported(["0.6"], [], now), ["0.6"])
+
+    def test_a_series_out_of_support_gets_no_packages(self):
+        self.publish(index(series="0.3", serial=5), version="0.3.0")
+        self.publish(index(series="0.4", serial=7), version="0.4.0")
+        listing, files = self.listing({"v0.3.0": index(series="0.3", serial=5), "v0.4.0": index(series="0.4", serial=7),
+                                       "v0.3.1": index(series="0.3", serial=9)})
+        for r in listing:
+            r["published_at"] = "2026-10-01T00:00:00Z"
+        before = self.head()
+        later = datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc)
+        with self.assertRaises(SystemExit) as stopped:
+            pages.publish(self.pages, "0.3.1", self.release(index(series="0.3", serial=9)), self.revoked, self.command,
+                          True, listing, files.get, now=later)
+        self.assertIn("out of support", str(stopped.exception))
+        self.assertEqual(self.head(), before)
+        # The newest series is published whatever its date.
+        pages.publish(self.pages, "0.4.1", self.release(index(series="0.4", serial=9)), self.revoked, self.command,
+                      True, self.listing({"v0.4.1": index(series="0.4", serial=9), "v0.4.0": index(series="0.4", serial=7)})[0],
+                      self.listing({"v0.4.1": index(series="0.4", serial=9), "v0.4.0": index(series="0.4", serial=7)})[1].get,
+                      now=later)
+
+    def test_series_are_listed_in_numeric_order(self):
+        for n in (10, 9, 2):
+            self.publish(index(series=f"0.{n}", serial=5), version=f"0.{n}.0")
+        self.assertEqual(self.remote("series.txt"), "0.2\n0.9\n0.10\n")
+        self.assertEqual(pages.supported(["0.10", "0.9"], [], datetime.datetime.now(datetime.timezone.utc)), ["0.9", "0.10"])
+
     def test_the_weekly_job_keeps_the_records_and_writes_the_list_again(self):
         self.publish(index(serial=5))
         records = self.remote("0.3/aarch64/INDEX").split("\n\n", 1)[1]

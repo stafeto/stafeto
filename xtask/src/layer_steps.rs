@@ -118,7 +118,7 @@ pub const CHECKS: [&str; 25] = [
     "a directory below a chain of 32 lower directories",
     "a directory of 1,024 names renamed and back",
     "a directory renamed into the opaque directory and back",
-    "a directory of 2,000 marks removed and made again",
+    "a directory of 1,000 marks removed and made again",
     "a rename onto a directory of marks alone",
     "links with long names made and removed make the arena compact",
     "a directory that mixes 200 names and 200 marks lists whole",
@@ -494,7 +494,7 @@ pub fn ram_row(lines: &[String], kind: usize) -> u64 {
 
 /// Waits after the copy are not gated: under `-icount` with `sleep=on` the idle time of the guest
 /// follows the host's I/O and load, so a long call of the loop to the data file service late in the
-/// run, such as the removal of a directory of 2,000 marks (#646, #663), is reported only. The wait
+/// run, such as the removal of a directory of 1,000 marks (#646, #663), is reported only. The wait
 /// of the window (the lines before the check that ends the copy) is the one judged.
 ///
 /// The gate of the copy: the longest part of the data file service at most `COPY_PART_MAX_US`,

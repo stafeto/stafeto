@@ -12,6 +12,11 @@ name = "test-svc"
 test = false
 bench = false
 
+# The planted fault of the probe `late-connect` (xtask late-connect breaks): the loop of every service
+# sends no HEARTBEAT when it starts.
+[features]
+break-beat-at-start = ["rt/break-beat-at-start"]
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 posix-clock = { path = "../../lib/posix-clock" }
