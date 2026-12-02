@@ -534,7 +534,31 @@ impl NetWait {
         }
     }
 
-    fn start(&mut self) -> Result<(), i32> {
+    /// The first call of a wait. `cannot_block` says the deadline has passed
+    /// already: the wait asks for the records as they stand (EPOLL_DONTWAIT),
+    /// since a parked wait is answered `Wait` while steps of the wire are owed
+    /// and would end empty with the deadline past. A service with no place to
+    /// park it (BUSY) is asked again after a yield; after the rounds the call
+    /// is the ordinary one.
+    fn start(&mut self, cannot_block: bool) -> Result<(), i32> {
+        if cannot_block {
+            for _ in 0..BUSY_ROUNDS {
+                match self.call(
+                    &self.wait_request(None, proto_net::sockets::EPOLL_DONTWAIT),
+                    None,
+                ) {
+                    Ok(NetReply::Ready(ready)) => {
+                        self.ready = ready;
+                        return Ok(());
+                    }
+                    Ok(_) => return Err(EIO),
+                    Err(NET_BUSY) => {
+                        let _ = sys::yield_now();
+                    }
+                    Err(errno) => return Err(errno),
+                }
+            }
+        }
         match self.call(&self.wait_request(None, 0), None)? {
             NetReply::Wait(key) => {
                 self.key = key;
@@ -892,7 +916,7 @@ impl Watching {
                 net.fresh = false;
                 loop {
                     let step = if net.key == 0 {
-                        net.start()
+                        net.start(until.is_some_and(|deadline| now() >= deadline))
                     } else {
                         net.fresh = true;
                         net.take(&channel, level)

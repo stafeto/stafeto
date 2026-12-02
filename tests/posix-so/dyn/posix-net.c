@@ -666,6 +666,40 @@ static void epoll_lt(void)
 	/* Nothing left: no false report, and a read finds nothing. */
 	REQUIRE(ep_wait(ep, ev, 0) == 0);
 	REQUIRE(recv(s, buf, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+	/* A wait with no time finds the byte that is queued even while the
+	 * service has steps of the wire owed after the receive: a send, a wait,
+	 * a partial receive, then the wait with a zero timeout, many times. The
+	 * three kinds of wait run in loops of their own, since each call gives
+	 * the service the time to take its steps; poll and select go the direct
+	 * way and need fewer rounds. */
+	for (int kind = 0; kind < 3; kind++) {
+		int misses = 0;
+		int rounds = kind == 0 ? 2000 : 200;
+		for (int k = 0; k < rounds; k++) {
+			REQUIRE(send(c, "ab", 2, 0) == 2);
+			REQUIRE(ep_wait(ep, ev, 2000) == 1);
+			REQUIRE(recv(s, buf, 1, 0) == 1);
+			int n;
+			if (kind == 0) {
+				n = ep_wait(ep, ev, 0);
+			} else if (kind == 1) {
+				struct pollfd pf = {.fd = s, .events = POLLIN};
+				n = poll(&pf, 1, 0);
+			} else {
+				fd_set rfds;
+				FD_ZERO(&rfds);
+				FD_SET(s, &rfds);
+				struct timeval none = {0, 0};
+				n = select(s + 1, &rfds, NULL, NULL, &none);
+			}
+			if (n != 1)
+				misses++;
+			REQUIRE(recv(s, buf, 1, 0) == 1);
+		}
+		if (misses != 0)
+			printf("posix-net: kind %d (epoll, poll, select): %d misses of %d\n", kind, misses, rounds);
+		REQUIRE(misses == 0 && "a zero wait found the byte that was queued every time");
+	}
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
 }
 
