@@ -3,12 +3,13 @@
 
 //! `cargo xtask layer-time`: the measurement of the layered root on the machine of the try-out on
 //! QEMU (EFI's machine with the second NVMe controller as the data volume), the local twin of
-//! `cargo xtask aws image --layered` followed by `cargo xtask aws boot --end "layer-time: done"`.
+//! `cargo xtask aws image --layered` followed by `cargo xtask aws boot --end "layer-time: c5 done"`.
 //! It builds the image of the try-out with the layered root and the program `layer-time`
 //! (`STAFETO_LAYERED_ROOT=1`, `STAFETO_LAYER_TIME=1`), the volume of the steps probe (8,192 names
-//! in the live layer) as the data volume, boots until the program says `layer-time: done`, and
+//! in the live layer) as the data volume, boots until the script says `layer-time: c5 done`, and
 //! prints the lines of the measurement: the build of the index of the layer service, the
-//! start of the shell, and the lines of `layer-time`. The numbers are the machine's own (TCG on the
+//! start of the shell, the lines of `layer-time` and the steps of C5 after them (freezes under load
+//! and without it, a rollback, a check, the end of the layer service) with the lines of the commits. The numbers are the machine's own (TCG on the
 //! host), so they check the program and the image and measure nothing about EC2.
 
 use crate::net_try::IMAGE;
@@ -17,12 +18,13 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-/// The line the measurement ends with.
-pub const END: &str = "layer-time: done";
+/// The line the measurement ends with (the program `layer-time` ends with `layer-time: done`, and the
+/// script goes on with the steps of C5 to this line).
+pub const END: &str = "layer-time: c5 done";
 /// The serial number of the data volume the table of the try-out asks for.
 const DATA_SERIAL: &str = "stafeto-data";
 /// The time the boot and the measurement may take on the host's emulation.
-const WITHIN: Duration = Duration::from_secs(900);
+const WITHIN: Duration = Duration::from_secs(1800);
 
 /// The lines of the measurement in the console of a boot: those that belong to it, in order.
 pub fn report(lines: &[String]) -> Vec<String> {
@@ -33,6 +35,13 @@ pub fn report(lines: &[String]) -> Vec<String> {
                 || l.contains("datafs: READY at ")
                 || l.contains("layerd: STARTING answered")
                 || l.contains("layerd: index of ")
+                || l.starts_with("layer-names: ")
+                || l.contains("layerd: commit ")
+                || failure_of_the_service(l)
+                || l.contains("layerd: layer ")
+                || l.contains("layerd: rolled back")
+                || l.contains("layerd: probe-restart")
+                || l.contains("init: layerd ended")
                 || l.contains("layerd: serve ran")
                 || l.contains("init: free pages ")
                 || l.contains("busybox-probe")
@@ -42,7 +51,7 @@ pub fn report(lines: &[String]) -> Vec<String> {
 }
 
 /// The measurements the program must have made: each of these starts a line that is there.
-const DUE: [&str; 9] = [
+const DUE: [&str; 10] = [
     "layer-time: first path of a fresh process",
     "layer-time: second path",
     "layer-time: copy up of 1 KiB",
@@ -51,7 +60,39 @@ const DUE: [&str; 9] = [
     "layer-time: open of the copy of 16 MiB again",
     "layer-time: copy of an open that truncates",
     "layer-time: answers STARTING",
+    "layer-time: done",
     END,
+];
+
+/// Whether a line of the layer service tells a seal, a check or a commit that failed.
+fn failure_of_the_service(l: &str) -> bool {
+    l.starts_with("layerd: ")
+        && (l.contains(" failed with the code ")
+            || l.contains("found layer")
+            || l.contains("does not match its manifest")
+            || l.contains("GUARD refused")
+            || l.contains("READY refused")
+            || l.contains("not serving"))
+}
+
+/// The lines of the steps of C5, each at least once (`tools/rc/layer-time`).
+const DUE_C5: [&str; 16] = [
+    "layer-names: die sent at ",
+    " sealed at ",
+    "layer-names: freeze c5-load-1 sent at ",
+    "layer-names: freeze c5-load-3 ended at ",
+    "layer-names: freeze c5-quiet sent at ",
+    "layer-names: freeze c5-quiet ended at ",
+    "layer-names: rollback sent at ",
+    "layer-names: rollback ended at ",
+    "layer-names: check sent at ",
+    "layer-names: check ended at ",
+    "layer-names: status wait sent at ",
+    "layer-names: status wait ended at ",
+    "layerd: commit Freeze held the lock ",
+    "built again in ",
+    "layerd: probe-restart: the service ends with the exit code 1 at ",
+    "ms of uptime, ",
 ];
 
 /// Whether the lines hold every measurement, each once, and no failure.
@@ -62,23 +103,93 @@ pub fn check(lines: &[String]) -> Result<(), String> {
             return Err(format!("the line {due:?} came {n} times, once was due"));
         }
     }
+    for due in DUE_C5 {
+        if !lines.iter().any(|l| l.contains(due)) {
+            return Err(format!("the line {due:?} did not come"));
+        }
+    }
+    // What the measurement on AWS reads from the console: the seal time of each layer the freezes
+    // sealed (02 to 05), the hold of the lock by kind, and the first build of the index of both
+    // instances (the boot and the restarted one).
+    for layer in ["02", "03", "04", "05"] {
+        let due = format!("layerd: layer {layer} sealed at ");
+        if !lines.iter().any(|l| l.contains(&due)) {
+            return Err(format!("the line {due:?} did not come"));
+        }
+    }
+    for kind in ["Freeze", "Seal", "Rollback"] {
+        let due = format!("layerd: commit {kind} held the lock ");
+        if !lines.iter().any(|l| l.contains(&due)) {
+            return Err(format!("the line {due:?} did not come"));
+        }
+    }
+    let first_builds = lines
+        .iter()
+        .filter(|l| {
+            l.contains("layerd: index of ") && l.contains(" built in ") && l.contains("READY at ")
+        })
+        .count();
+    if first_builds < 2 {
+        return Err(format!(
+            "{first_builds} first builds of the index came with READY at, the boot and the restart were due"
+        ));
+    }
+    // Four freezes, one rollback, one check, four waits for the status.
+    for (series, times) in [
+        ("freeze", 4),
+        ("rollback", 1),
+        ("check", 1),
+        ("status wait", 4),
+    ] {
+        let sent = format!("layer-names: {series}");
+        let n = lines
+            .iter()
+            .filter(|l| l.starts_with(&sent) && l.contains(" sent at "))
+            .count();
+        if n != times {
+            return Err(format!(
+                "{n} series of {series} were sent, {times} were due"
+            ));
+        }
+    }
+    if let Some(bad) = lines
+        .iter()
+        .find(|l| l.starts_with("layer-names: ") && (l.contains("FAILED") || l.contains("refused")))
+    {
+        return Err(format!("a series failed: {bad}"));
+    }
+    if let Some(bad) = lines.iter().find(|l| failure_of_the_service(l)) {
+        return Err(format!("the layer service reports a failure: {bad}"));
+    }
+    // The service ends once, on the one OPEN of `/.die`.
+    let ends = lines
+        .iter()
+        .filter(|l| l.starts_with("layerd: probe-restart"))
+        .count();
+    if ends != 1 {
+        return Err(format!(
+            "the layer service ended {ends} times, once was due"
+        ));
+    }
     if let Some(bad) = lines
         .iter()
         .find(|l| l.contains("layer-time:") && (l.contains("failed") || l.contains("errno")))
     {
         return Err(format!("a measurement failed: {bad}"));
     }
-    if !lines.iter().any(|l| l.contains("layerd: index of ")) {
+    if !lines
+        .iter()
+        .any(|l| l.contains("layerd: index of ") && l.contains(" built in "))
+    {
         return Err("the layer service said nothing of the build of its index".to_owned());
     }
     // The uptime at READY of both services, to read the time from one to the other.
     if !lines.iter().any(|l| l.contains("datafs: READY at ")) {
         return Err("the data file service said nothing of its uptime at READY".to_owned());
     }
-    if !lines
-        .iter()
-        .any(|l| l.contains("layerd: index of ") && l.contains("READY at "))
-    {
+    if !lines.iter().any(|l| {
+        l.contains("layerd: index of ") && l.contains(" built in ") && l.contains("READY at ")
+    }) {
         return Err("the line of the index has no uptime at READY".to_owned());
     }
     // The counts of the answers STARTING by cause: one line with the READY line, and one after
@@ -99,6 +210,9 @@ pub fn command(_args: &[String]) -> Result<(), String> {
     unsafe {
         std::env::set_var("STAFETO_LAYERED_ROOT", "1");
         std::env::set_var("STAFETO_LAYER_TIME", "1");
+        // Two busy loops starve the services of the emulation (TCG): the twin runs the freezes with
+        // none, and the loops are measured on EC2.
+        std::env::set_var("STAFETO_LAYER_TIME_LOOPS", "0");
     }
     let machine = &qemu::VIRT_2G;
     if machine.ram() < 2 << 30 {
@@ -189,6 +303,44 @@ mod tests {
             "layerd: STARTING answered 3: build 3 notary 0 jobs 0 copies 0 compaction 0 reaper 0 listing 0 lock 0".to_owned(),
         ];
         v.extend(DUE.iter().map(|d| format!("{d}: 5 us")));
+        for s in [
+            "freeze c5-load-1",
+            "freeze c5-load-2",
+            "freeze c5-load-3",
+            "freeze c5-quiet",
+        ] {
+            v.push(format!("layer-names: {s} sent at 100 ms of uptime"));
+            v.push(format!(
+                "layer-names: {s} ended at 120 ms of uptime, 0 STARTING answers"
+            ));
+        }
+        for s in [
+            "rollback",
+            "check",
+            "status wait",
+            "status wait",
+            "status wait",
+            "status wait",
+        ] {
+            v.push(format!("layer-names: {s} sent at 130 ms of uptime"));
+            v.push(format!(
+                "layer-names: {s} ended at 140 ms of uptime, 2 STARTING answers"
+            ));
+        }
+        v.push("layer-names: die sent at 155 ms of uptime".to_owned());
+        for (n, at) in [("02", 110), ("03", 111), ("04", 112), ("05", 113)] {
+            v.push(format!("layerd: layer {n} sealed at {at} ms of uptime"));
+        }
+        for kind in ["Seal", "Rollback"] {
+            v.push(format!("layerd: commit {kind} held the lock 800 us, waited 9 us for the thread, at 106 ms of uptime"));
+        }
+        v.push("layerd: index of 8190 names and 0 deletions built in 200 ms, 700 steps, 1 overruns, READY at 170 ms of uptime".to_owned());
+        v.push("layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 105 ms of uptime".to_owned());
+        v.push("layerd: index of 8190 names built again in 700 steps, live layer 02, in 300 ms, READY at 150 ms of uptime".to_owned());
+        v.push(
+            "layerd: probe-restart: the service ends with the exit code 1 at 160 ms of uptime"
+                .to_owned(),
+        );
         v
     }
 
@@ -201,6 +353,47 @@ mod tests {
     fn a_missing_measurement_or_a_failed_one_does_not() {
         let mut v = lines();
         v.remove(5);
+        assert!(check(&v).is_err());
+        // A series of C5 that never ended its line, or a failed one.
+        let mut v = lines();
+        v.retain(|l| !l.contains("rollback sent at"));
+        assert!(check(&v).is_err());
+        let mut v = lines();
+        v.push("layer-names: freeze FAILED: no session".to_owned());
+        assert!(check(&v).is_err());
+        // The wait for the seals that gives up, a failed seal, a failed check and a second end of
+        // the service fail the run.
+        for bad in [
+            "layer-names: status FAILED: the layers stay unsealed (job=0 queued=0 frozen=4 live=5)",
+            "layerd: the seal of layer 02 failed with the code 1308",
+            "layerd: the check of layer 01 failed with the code 1210",
+            "layerd: the check found layer 01 damaged",
+            "layerd: probe-restart: the service ends with the exit code 1 at 170 ms of uptime",
+        ] {
+            let mut v = lines();
+            v.push(bad.to_owned());
+            assert!(check(&v).is_err(), "{bad}");
+        }
+        let mut v = lines();
+        v.retain(|l| !l.contains(" sealed at "));
+        assert!(check(&v).is_err());
+        // Each line the measurement of the session reads is demanded on its own.
+        for gone in [
+            "layer 02 sealed at",
+            "layer 03 sealed at",
+            "layer 04 sealed at",
+            "layer 05 sealed at",
+            "commit Freeze held",
+            "commit Seal held",
+            "commit Rollback held",
+        ] {
+            let mut v = lines();
+            v.retain(|l| !l.contains(gone));
+            assert!(check(&v).is_err(), "{gone}");
+        }
+        // One first build of the index is the boot only: the restart has none.
+        let mut v = lines();
+        v.retain(|l| !(l.contains("index of 8190 names and 0 deletions")));
         assert!(check(&v).is_err());
         let mut v = lines();
         v.push("layer-time: open of /x failed, errno 2".to_owned());
@@ -221,5 +414,8 @@ mod tests {
         let mut v = lines();
         v.push("net: lease 10.0.0.2".to_owned());
         assert_eq!(report(&v).len(), lines().len());
+        // The lines of a failed seal, check or commit stay in the report.
+        v.push("layerd: the seal of layer 02 failed with the code 1308".to_owned());
+        assert_eq!(report(&v).len(), lines().len() + 1);
     }
 }
