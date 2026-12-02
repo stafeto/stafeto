@@ -499,6 +499,135 @@ answers a new index a minute or two after the push (the job waits up to ten
 minutes). A schedule may start late. The runner `ubuntu-24.04-arm` of the
 build gives 120 minutes at most for the job.
 
+## The public AWS image (AMI)
+
+The image of a release is built, registered, checked and made public by hand with
+`cargo xtask aws`; no workflow does any of it and `release.yml` neither builds nor attaches a
+disk. The tool does the build, the two snapshots, the registration and the tags of a session;
+every other step below is manual, and is marked so. This section describes what the tool does
+today. Account numbers, ids and addresses are never written in the notes, the repository or a
+report: use placeholders (`<ami>`, `<snapshot>`, `<account>`) there. The tool prints its ids
+redacted (`ami-...`); the real ids are in the files of the session under `target/aws/<session>/`,
+which a `.gitignore`d `target/` keeps out of the tree.
+
+The commands run with the profile `stafeto` in `eu-central-1` (the constants `PROFILE` and
+`REGION` of `xtask/src/aws.rs`), and the cost of an image kept is the cost of its snapshots
+(the root disk and the 2 GiB data image, a few cents a month; the budget is in the memory of
+the owner's decisions, about 15 USD a month for everything).
+
+### Publishing the image of a release
+
+Do it on the release commit (the tag, or the tip of `release-0.N` for a patch release), after the
+draft of the release is green and before it is published, so the notes can carry the image.
+
+1. **Credentials (manual).** `cargo xtask aws check` prints `credentials: ok`, whether EBS
+   encryption by default is on (the direct EBS API path wants it off), the serial console,
+   the dry run of `run-instances` and the project resources that exist. Stop on any other answer.
+2. **Build and register.** `cargo xtask aws image --session <S>` with a session id of digits and
+   dashes (the default is the date and time). It runs the check of the image
+   (`net_try::gate_aws_image`: no private key, locked accounts, ports 22, 80, 443 and 8080
+   only), builds the disk (`disk.raw`: GPT, the EFI loader, the kernel and the boot image of
+   the AWS profile), makes the data image (`data.raw`, 2 GiB, `cargo xtask data-image` code),
+   writes both into snapshots with the direct EBS API, and registers an image of arm64, UEFI,
+   ENA, IMDSv2 only, root `/dev/sda1` and the data volume `/dev/sdf` on gp3, deleted with the
+   instance. The image is named `stafeto-plain-<S>` and the id is in
+   `target/aws/<S>/ami-plain.txt`. Every resource it makes carries the tags `project=stafeto`
+   and `session=<S>` and a line in the journal of the session. The first run in a fresh
+   worktree needs the packages built once (`tools/aws/try-check.sh`, step 0).
+3. **The name of the release (manual).** The tool names the image after the session, and the notes give the name `stafeto-<version>` (`stafeto-0.6.1`). Register the image again from the
+   snapshots of the session with that name and the same settings (`aws ec2 register-image` with
+   the arguments of the first block of `docs/releases/0.4.0.md` plus the second mapping of
+   `/dev/sdf` from the data snapshot), or copy it with `aws ec2 copy-image --name`. Tag the new
+   image (manual, `aws ec2 create-tags`): `project=stafeto` (the sweep below finds it by this
+   tag), `version=<version>` and `session=<S>`.
+4. **Boot check (manual in the sense that the operator reads the result).**
+   `cargo xtask aws boot --try --ami <ami> --end "fast: nginx-fast on 8080" --serial 180
+   --session <S>` launches a t4g.small with a key pair of the session, a group open to this
+   host's address alone and a public address, and waits for the console line. Then the steps of
+   `tools/aws/try-check.sh`: `uname -r` is the release, the clock is right, `/data` mounts and
+   keeps the host key over a stop and a start, nginx answers on 80 and 443, `nginx-fast` on 8080,
+   SSH logs in, `pkg update` reports the series and a serial. Run `cargo xtask aws boot --ami
+   <ami> --no-data-volume --end "<line>"` once too: the image then comes up with no data disk
+   (`datafs: no disk`). Without `--try` the instance is terminated at the end of the command
+   (`--stop` stops it and keeps its volume); a `--try` instance lives until `clean` removes it
+   (its tag `expires` is only a mark that `check` and `sweep` print; nothing enforces it).
+5. **Remove the test machines.** `cargo xtask aws clean --session <S> --keep-image` terminates the
+   instances and deletes the volumes, the key pair and the group, and keeps the image and its
+   snapshots. Without `--keep-image` it deregisters the image too.
+6. **Make it public (manual, owner's word for the first image of a release).** The tool has no
+   step for it. Check that the account does not block public images
+   (`aws ec2 get-image-block-public-access-state`; lifting a block is the owner's decision),
+   then `aws ec2 modify-image-attribute --image-id <ami> --launch-permission
+   "Add=[{Group=all}]"`. The snapshots stay private: an image is launchable by anyone while its
+   snapshots are the owner's.
+7. **Check from another account (manual; the tool has no second-account view).** With the
+   profile of a second account `aws ec2 describe-images --image-ids <ami>` in the same Region
+   must answer with the image (name, `arm64`, `uefi`), and `aws ec2 run-instances --dry-run`
+   with it must answer `DryRunOperation`. When no second account is at hand, say so in the
+   report and read `aws ec2 describe-image-attribute --attribute launchPermission` of the owner
+   account (`Group: all`); that shows the setting, and the view of a stranger stays unchecked.
+8. **Put the number into the notes (manual).** `docs/releases/<version>.md` gets the AMI (public,
+   name, arm64, UEFI, Region) as in the notes of 0.6.1 on the `release-0.N` branch and on
+   `main`, and the text of the GitHub release gets the same line. The first draft was written
+   before the image existed, so edit the draft (`gh release edit`) before it is published.
+9. **Attach the disk image (manual).** Compress the root disk of the session
+   (`xz -9 -k target/aws/<S>/disk.raw`), name it `stafeto-<version>-aws-disk.raw.xz`, write
+   its SHA-256 beside it (`stafeto-<version>-aws-disk.raw.xz.sha256`) and upload both
+   (`gh release upload v<version> ... -R stafeto/stafeto`) to the draft before it is published.
+   The file is not in `SHA256SUMS`, which `release-check` writes from the archives of the
+   job; publish the checksum file beside it. A reader who registers the image themselves
+   unpacks it with `xz -d` and uses `cargo xtask aws image --disk FILE` (which makes the data
+   volume too) or the `register-image` block of the 0.4.0 notes. The releases 0.5.1 to 0.6.1
+   did not attach it; this step restores it.
+
+### Closing the previous image
+
+Do it when the new image is public and checked, and the notes of the new release name it.
+
+1. **Take it off the public list (manual).** `aws ec2 modify-image-attribute --image-id
+   <previous ami> --launch-permission "Remove=[{Group=all}]"`. A new launch from it by a stranger
+   is no longer possible; instances that already run are not touched.
+2. **Keep its snapshots (manual, the owner's rule).** The snapshots of a closed image stay
+   (they are a few cents a month and the only copy of that image); do not run
+   `aws ec2 delete-snapshot` on them. Do not deregister the image either, unless the owner
+   says so: a deregistered image cannot be made public again, and its snapshots would have
+   to be registered anew.
+3. **Say it in the old notes (manual).** Put one line at the top of `docs/releases/<previous>.md`
+   and of its GitHub release: the image is withdrawn on that date, with the reason and the AMI
+   that replaces it (the form of the notes of 0.5.1: "The public AWS image of 0.5.1 was withdrawn on
+   2026-11-20: ...").
+4. **Keep the journals (manual).** The journal of the session of the previous image is the only
+   place that says which snapshots belong to it; keep `target/aws/<S>/` of every released
+   image, or write the placeholders of its snapshots in the report of the release.
+
+An image whose nginx or other package has a known flaw that a later release fixed is closed in
+the same way at once, as 0.5.1 was after 0.5.2.
+
+### The cleanup check
+
+`cargo xtask aws sweep` lists every resource tagged `project=stafeto`: instances, volumes,
+snapshots, images, key pairs and groups, redacted, and exits with an error while any remains. The
+public images and their snapshots carry that tag, so after a release the list holds exactly
+them; read it, and check that the count of instances, volumes, key pairs and groups is 0 and the
+rest are the images and snapshots of the open and the closed releases that you expect. A tagged
+resource in no journal is listed and left alone by the tool, and has to be removed by hand
+after the owner looks at it.
+
+Never run `cargo xtask aws sweep --remove`, or `clean --session <S>` without `--keep-image`,
+while a released image or its snapshots are tagged and in a journal of `target/aws/`: the tool
+deletes what a journal names, and the released image would be deregistered with its snapshots.
+List with `sweep` alone. Run it after every boot check as well: an instance of a `--try` session
+is the one resource that bills by the hour.
+
+### Cost notes
+
+Every price is approximate and unverified by the tool (`xtask/src/aws.rs` says so beside the
+constants). A t4g.small instance and a public IPv4 address bill by the hour while a test
+machine runs; the data volume is 2 GiB of gp3 (about 0.19 USD a month for whoever launches the
+image) and goes with the instance. `aws boot --try` prints the hourly and daily estimate
+before the launch. The tool starts only `t4g.small` and `t4g.nano`, with credits `standard`, at
+most four instances of the project at once.
+
 ## Versions
 
 SemVer 0.x. The minor number changes at the close of a subproject, and
