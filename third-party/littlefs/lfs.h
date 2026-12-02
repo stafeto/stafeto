@@ -322,6 +322,18 @@ struct lfs_config {
     // compared, and the block it wrote stays in the read cache. Zero is the
     // release.
     lfs_size_t trust_prog;
+
+    // stafeto: optional statically allocated table of pred_size bytes (4-byte
+    // aligned) that maps each pair of the list of metadata pairs to the pair
+    // before it, so that removing or moving a directory finds that pair
+    // (lfs_fs_pred) without walking the list from its head. A cell is 12
+    // bytes, the number of cells is the largest power of two that fits, and at
+    // most 53 in 100 are used: 4,096 cells hold 2,170 pairs. A volume with
+    // more pairs, and any answer the map cannot give, is served by the walk of
+    // the release. NULL leaves the release's walk. The disk is the same with or
+    // without the table.
+    void *pred_buffer;
+    lfs_size_t pred_size;
 };
 
 // File info structure
@@ -524,6 +536,30 @@ typedef struct lfs {
     // Set while a read is for the data of a file, clear for metadata: the read function of
     // the configuration may keep metadata blocks only (a change of stafeto).
     uint8_t data_read;
+
+    // The map of predecessors (a change of stafeto, see lfs_fs_pred in lfs.c):
+    // the cells, how many there are (a power of two) and how many are used, the
+    // state (off, valid, invalid), and the pairs that a split or a new
+    // directory wrote and that no pair links yet.
+    struct lfs_pred {
+        struct lfs_pred_cell {
+            lfs_block_t key;
+            lfs_block_t pair[2];
+        } *cells;
+        lfs_size_t n;
+        lfs_size_t used;
+        uint8_t state;
+        uint8_t npending;
+        // how many times a lookup built the map again after it was made invalid
+        uint32_t builds;
+#ifdef LFS_PRED_CHECK
+        uint8_t check;
+#endif
+        struct lfs_pred_pending {
+            lfs_block_t pair[2];
+            lfs_block_t tail[2];
+        } pending[8];
+    } pred;
 
 #ifdef LFS_MIGRATE
     struct lfs1 *lfs1;

@@ -68,6 +68,32 @@ fn main() {
         build.define("DATAFS_BREAK_CACHE_STALE", None);
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_CACHE_STALE");
+    // The check of the map of predecessors against a walk of the list (lfs_pred_verify): in the
+    // builds of the host tests (the dev profile) and with the feature `pred-check` (the probes). It
+    // is switched on for a volume with `datafs_set_pred_check`.
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    if env::var_os("CARGO_FEATURE_PRED_CHECK").is_some()
+        || env::var("PROFILE").is_ok_and(|p| p == "debug")
+    {
+        build.define("LFS_PRED_CHECK", None);
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PRED_CHECK");
+    if env::var_os("CARGO_FEATURE_PRED_MAP_OFF").is_some() {
+        build.define("DATAFS_PRED_MAP_OFF", None);
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PRED_MAP_OFF");
+    // The breaks of the map of predecessors (`break-datafs-pred-*`): see Cargo.toml.
+    for (feature, define) in [
+        ("BREAK_DATAFS_PRED_RESET", "LFS_PRED_BREAK_RESET"),
+        ("BREAK_DATAFS_PRED_ERROR", "LFS_PRED_BREAK_ERROR"),
+        ("BREAK_DATAFS_PRED_TAIL", "LFS_PRED_BREAK_TAIL"),
+        ("BREAK_DATAFS_PRED_INSERT", "LFS_PRED_BREAK_INSERT"),
+    ] {
+        if env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
+            build.define(define, None);
+        }
+        println!("cargo:rerun-if-env-changed=CARGO_FEATURE_{feature}");
+    }
     build
         .file(lfs.join("lfs.c"))
         .file(lfs.join("lfs_util.c"))

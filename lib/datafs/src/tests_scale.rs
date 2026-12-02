@@ -47,7 +47,7 @@ type Res<T> = Result<T, Error>;
 
 /// The size of the allocator's window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Win {
+pub(crate) enum Win {
     /// The 128 bytes release 0.5.1 had: 1024 blocks (set by the test-only switch).
     Narrow,
     /// One bit for every block of the volume: the service's window now.
@@ -159,7 +159,7 @@ fn fresh(blocks: u64, win: Win) -> Vol {
 }
 
 /// A copy of `device` mounted with the window `win`: the state of a service that has just started.
-fn mounted(device: &MemDevice, win: Win) -> Vol {
+pub(crate) fn mounted(device: &MemDevice, win: Win) -> Vol {
     let mut fs = attach(device.clone(), win);
     fs.mount().unwrap();
     fs
@@ -2356,7 +2356,7 @@ fn many_pairs(dirs: usize, pairs: usize) -> (MemDevice, u64, u64) {
     many_pairs_in(65536, dirs, pairs)
 }
 
-fn many_pairs_in(blocks: u64, dirs: usize, pairs: usize) -> (MemDevice, u64, u64) {
+pub(crate) fn many_pairs_in(blocks: u64, dirs: usize, pairs: usize) -> (MemDevice, u64, u64) {
     // /z is made first and /w after it, so the list runs root, /w, the pairs of its files, /z, the
     // directories of /z: the parent of every directory is as far from the head as the files put it.
     let mut fs = fresh(blocks, Win::Whole);

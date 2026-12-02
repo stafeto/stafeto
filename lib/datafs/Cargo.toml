@@ -61,6 +61,21 @@ break-datafs-files-24 = []
 # `break-datafs-cache-stale`: the cache of metadata blocks keeps a block after it is rewritten (a program
 # does not update the copy and an erase does not drop it), so a read after a commit returns the old pair.
 break-datafs-cache-stale = []
+# The map of predecessors of littlefs (`lfs_fs_pred`, issue #646). `pred-check` compiles the check of
+# the map against a walk of the list (the dev profile has it always; a probe build asks for it).
+# The breaks, each caught by the check on a host test: `break-datafs-pred-reset` a removal of a pair
+# leaves its key in the map; `break-datafs-pred-insert` a pair put into the list is not entered;
+# `break-datafs-pred-error` a failed commit does not make the map invalid; `break-datafs-pred-tail`
+# a lookup does not check the tail of the pair the map names.
+pred-check = []
+# `pred-map-off`: the service gives littlefs no map of predecessors, so that the removal of a
+# directory walks the list of pairs as the release does (the measurement before the map, `STAFETO_PRED_MAP_OFF=1
+# cargo xtask layer-steps`). It is no break: the host tests pass with it.
+pred-map-off = []
+break-datafs-pred-reset = []
+break-datafs-pred-insert = []
+break-datafs-pred-error = []
+break-datafs-pred-tail = []
 
 [dependencies]
 littlefs = { path = "../../third-party/littlefs" }
