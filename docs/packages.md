@@ -492,10 +492,9 @@ their own output back.
 
 The `series` of an index is the `major.minor` of the system it serves, and a system accepts
 the index of its own series only. A series is signed every week while it is supported: the
-current series, and the previous one for 30 days after the current one opened (docs/release.md,
-"Support of series"). When a series leaves, its index is not signed again and runs out 30 days
-after the last signature; `pkg` then refuses it with the line `index expired at <time>, clock
-says <time>` and the system keeps what it has installed.
+newest series, and each older one for 30 days after its successor opened (docs/release.md,
+"Support of series"). The list of revocations goes to every series on the pages, and `publish`
+refuses the packages of a series that left.
 
 ### Keys
 

@@ -151,39 +151,28 @@ publication of a series.
 
 ## Support of series
 
-A series is supported while its index gets the weekly signature (below). The policy:
+A series is supported while its index gets the weekly signature (below). The rule, as
+`supported` in `tools/pages.py` has it:
 
-- The current series (the newest in `series.txt`) is always supported.
-- The previous series is supported for 30 days after the current one opened, that is after
-  `v<current>.0` was published. A system of the previous series has that month to move to
-  the new image.
-- No other series is supported. `series.txt` holds at most two series.
+- The newest series of `series.txt` is always supported.
+- An older series is supported until 30 days after its successor (the next series of the list)
+  opened, that is after the earliest final release of the successor (`v<successor>.<patch>`, no
+  draft, no pre-release) was published. A new series therefore never cuts the window of
+  another short. When that date is not known the older series stays: one signature too many is
+  the safer error.
 - The minor version is raised by the goal of a release (the close of a subproject, a part of
   the roadmap), as in "Versions". A change of the ABI that no goal needs stays in
   `0.N.0-pre.K` while the series is `open`; the series is frozen at `0.N.0` and not before.
-  Every new series is one more branch `release-0.N` to maintain for 30 days at least, so
-  releases are not cut for the sake of a number.
 
-The weekly job applies the policy by itself: `tools/pages.py weekly` signs the series that
-`supported` returns, writes the list again without the others and says so in the message of
-its commit (`resign 0.5: serial 16, 0.6: serial 17; out of support: 0.3, 0.4`). When the
-date of the opening is not known (the release `v<current>.0` is not in the list of
-releases) the previous series is kept: one signature too many is the safer error. The files
-of a series that left stay on the pages and the storage releases stay in `stafeto/packages`;
-nothing is deleted, the index of the series runs out 30 days after its last signature.
-
-What a system of a series that left sees. Until the index expires, `pkg update` takes the
-last signed index and still offers what it lists (for the series 0.3 and 0.4 that is nginx
-1.30.6, which has nine known flaws fixed in 1.30.7). After `expires` every command that
-reads the index (`pkg update`, and `list`, `search`, `info` over the cache) refuses it with
-one line per repository on the standard error, for example
-`pkg: stafeto: index expired at 2026-12-30T13:56:29Z, clock says 2027-01-02T09:00:00Z`, and
-exits with 1 (`apps/pkg/src/verify.rs`, `Fault::Expired`; `clock` accepts a time strictly
-before `expires`). `pkg install` and `pkg upgrade` refuse as a whole while a repository is
-refused, so nothing new is installed or upgraded. What is installed keeps working. A system
-cannot move to a newer series with `pkg`: its index header names its own series (`WRONG_SERIES`),
-so the way forward is the image of the current release. The notes of a release that ends the
-support of a series say so in these words.
+The weekly job applies the rule: `tools/pages.py weekly` signs the supported series, writes
+`series.txt` again without the others, in numeric order (0.9 before 0.10), and names them in
+the message of its commit (`resign 0.5: serial 16, 0.6: serial 17; out of support: 0.3, 0.4`).
+The list of revocations still goes into every series directory on the pages, the ones out of
+support too; only the signature of their index stops, so the index runs out 30 days after its
+last signature. The files of such a series and its storage releases stay. `publish` refuses
+the packages of a series outside the supported set, with the line "the series N is out of
+support". A series that is to leave at once is taken out of `series.txt` by hand on the branch
+`gh-pages` (the job never adds it again).
 
 ## Packages-only updates
 
@@ -386,7 +375,7 @@ not signed again, and it refuses to sign with a key that the list names. It
 moves nothing but `serial` and `expires`. The job fails, and GitHub mails the
 owner, when the certificate of the release key ends in under 35 days, when a
 series of `series.txt` has no release that carries an index, or when the pages
-cannot be read. The weekly job takes a series out of `series.txt` when the policy
+cannot be read. The weekly job takes a series out of `series.txt` when the rule
 ("Support of series") ends its support: its index runs out 30 days after its last signature. A push to `main` that changes `keys/revoked` runs
 the job at once, so the new list reaches every series.
 
@@ -575,7 +564,11 @@ draft of the release is green and before it is published, so the notes can carry
    the arguments of the first block of `docs/releases/0.4.0.md` plus the second mapping of
    `/dev/sdf` from the data snapshot), or copy it with `aws ec2 copy-image --name`. Tag the new
    image (manual, `aws ec2 create-tags`): `project=stafeto` (the sweep below finds it by this
-   tag), `version=<version>` and `session=<S>`.
+   tag), `version=<version>` and `session=<S>`. `copy-image` makes new snapshots without the
+   tags of the session unless `--copy-image-tags` is given, so without it `sweep` does not list
+   the copies. When the renamed image exists and passes the checks below, deregister the
+   tool-named image `stafeto-plain-<S>` (manual, `aws ec2 deregister-image`), so that only the
+   image of the release stays; keep the snapshots the renamed image uses.
 4. **Boot check (manual in the sense that the operator reads the result).**
    `cargo xtask aws boot --try --ami <ami> --end "fast: nginx-fast on 8080" --serial 180
    --session <S>` launches a t4g.small with a key pair of the session, a group open to this
@@ -594,7 +587,8 @@ draft of the release is green and before it is published, so the notes can carry
    step for it. Check that the account does not block public images
    (`aws ec2 get-image-block-public-access-state`; lifting a block is the owner's decision),
    then `aws ec2 modify-image-attribute --image-id <ami> --launch-permission
-   "Add=[{Group=all}]"`. The snapshots stay private: an image is launchable by anyone while its
+   "Add=[{Group=all}]"` (this command and the one before it were written from knowledge of the
+   AWS CLI and not checked against its current documentation: read that first). The snapshots stay private: an image is launchable by anyone while its
    snapshots are the owner's.
 7. **Check from another account (manual; the tool has no second-account view).** With the
    profile of a second account `aws ec2 describe-images --image-ids <ami>` in the same Region
@@ -606,8 +600,9 @@ draft of the release is green and before it is published, so the notes can carry
    name, arm64, UEFI, Region) as in the notes of 0.6.1 on the `release-0.N` branch and on
    `main`, and the text of the GitHub release gets the same line. The first draft was written
    before the image existed, so edit the draft (`gh release edit`) before it is published.
-9. **Attach the disk image (manual).** Compress the root disk of the session
-   (`xz -9 -k target/aws/<S>/disk.raw`), name it `stafeto-<version>-aws-disk.raw.xz`, write
+9. **Attach the disk image (manual).** Compress the root disk: `target/aws/<S>/disk.raw` when
+   the session built it, or the file given to `aws image --disk FILE` (then the session
+   directory holds no `disk.raw`). `xz -9 -k <disk>`, name it `stafeto-<version>-aws-disk.raw.xz`, write
    its SHA-256 beside it (`stafeto-<version>-aws-disk.raw.xz.sha256`) and upload both
    (`gh release upload v<version> ... -R stafeto/stafeto`) to the draft before it is published.
    The file is not in `SHA256SUMS`, which `release-check` writes from the archives of the

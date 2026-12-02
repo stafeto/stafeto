@@ -27,8 +27,9 @@ of stafeto/packages.
                   one on the pages, into the branch
   weekly          the supported series of series.txt signed again, in one commit;
                   a series out of support leaves series.txt (the policy of
-                  `supported`: the current series and the previous one for 30
-                  days after the current one opened)
+                  `supported`: the newest series, and each older one for 30 days
+                  after its successor opened); every series on the pages, the
+                  ones out of support too, gets the list of revocations
 """
 
 import argparse
@@ -52,7 +53,7 @@ STORAGE = "https://github.com/stafeto/packages/releases/download"
 RELEASES = "https://github.com/stafeto/stafeto/releases/download"
 ARCH = "aarch64"
 EXPIRES_MIN_DAYS = 14
-# The previous series is signed this many days after the current one opened.
+# A series stays supported this many days after its successor opened.
 SUPPORT_DAYS = 30
 AUTHOR = ("Sergey Subbotin", "ssubbotin@gmail.com")
 FINAL = re.compile(r"v\d+\.\d+\.\d+")
@@ -467,7 +468,7 @@ def serial_of(path: Path) -> int | None:
 
 
 def publish(pages: Path, version: str, index_dir: Path, revoked: Path, command: str, push: bool,
-            releases: list[dict], get=download) -> int:
+            releases: list[dict], get=download, now: datetime.datetime | None = None) -> int:
     """`version` is `0.5.1` for a release of the system and `0.5-pkgs.1` for a
     packages-only update; the tag is `v` and the version."""
     tag = f"v{version}"
@@ -475,6 +476,11 @@ def publish(pages: Path, version: str, index_dir: Path, revoked: Path, command: 
     text = (index_dir / "INDEX").read_text()
     check_copy(tag, text, releases, get)
     series = header(text)["series"]
+    # A series out of support gets no new packages: it would return to series.txt for a week.
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if series not in supported(listed(pages) + [series], releases, now):
+        raise Refusal(f"the series {series} is out of support (docs/release.md, \"Support of series\"): "
+                      f"no package of it is published")
     on_pages = serial_of(pages / series / ARCH / "INDEX")
     # The release last published for the series is on the pages: a draft and a publication of an
     # older release on stafeto/stafeto does not roll the series back. The same release again is
@@ -493,33 +499,47 @@ def publish(pages: Path, version: str, index_dir: Path, revoked: Path, command: 
         (pages / series / ARCH / "release").write_text(f"{version}\n")
     (pages / series / ARCH / "anchor").write_text(f"{tag} {copy_serial}\n")
     if series not in listed(pages):
-        (pages / "series.txt").write_text("".join(f"{s}\n" for s in sorted(listed(pages) + [series])))
+        write_list(pages, listed(pages) + [series])
     commit(pages, f"publish {version}: serial {serial}", push)
     return serial
 
 
+def series_key(series: str) -> tuple[int, ...]:
+    """The order of series: by number (0.9 before 0.10)."""
+    return tuple(int(x) for x in series.split("."))
+
+
+def write_list(pages: Path, series: list[str]) -> None:
+    """series.txt with `series`, each once, in numeric order."""
+    (pages / "series.txt").write_text("".join(f"{s}\n" for s in sorted(set(series), key=series_key)))
+
+
 def opened_at(series: str, releases: list[dict]) -> datetime.datetime | None:
-    """When `series` opened: the publication of its release `v<series>.0`, or
-    None when the list of releases does not say."""
+    """When `series` opened: the publication of the earliest of its final
+    releases (`v<series>.<patch>`, no draft, no pre-release), or None when the
+    list of releases says of none."""
+    found = []
     for r in releases:
-        if r.get("tag_name") == f"v{series}.0" and not r.get("draft") and not r.get("prerelease") and r.get("published_at"):
-            return datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00"))
-    return None
+        tag = r.get("tag_name", "")
+        if (FINAL.fullmatch(tag) and tag[1:].rsplit(".", 1)[0] == series
+                and not r.get("draft") and not r.get("prerelease") and r.get("published_at")):
+            found.append(datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00")))
+    return min(found) if found else None
 
 
 def supported(series: list[str], releases: list[dict], now: datetime.datetime) -> list[str]:
-    """The series that get a weekly signature: the newest of the list, and the
-    one before it until `SUPPORT_DAYS` days after the newest opened. No other
-    series is signed, so the list holds at most two. When the date of the
-    opening is unknown the previous series stays (one signature too many is
-    the safer error)."""
-    ordered = sorted(series, key=lambda s: tuple(int(x) for x in s.split(".")))
-    if len(ordered) < 2:
-        return ordered
-    opened = opened_at(ordered[-1], releases)
-    if opened is not None and now >= opened + datetime.timedelta(days=SUPPORT_DAYS):
-        return ordered[-1:]
-    return ordered[-2:]
+    """The series that get a weekly signature: the newest of the list, and each
+    older one until `SUPPORT_DAYS` days after its successor (the next series of
+    the list) opened, so a new series never cuts the window of another short.
+    When the date of the opening of the successor is unknown the older series
+    stays (one signature too many is the safer error)."""
+    ordered = sorted(set(series), key=series_key)
+    kept = ordered[-1:]
+    for older, successor in zip(ordered, ordered[1:]):
+        opened = opened_at(successor, releases)
+        if opened is None or now < opened + datetime.timedelta(days=SUPPORT_DAYS):
+            kept.append(older)
+    return sorted(kept, key=series_key)
 
 
 def weekly(pages: Path, revoked: Path, command: str, push: bool, releases: list[dict], anchors: Path,
@@ -544,10 +564,16 @@ def weekly(pages: Path, revoked: Path, command: str, push: bool, releases: list[
             signed[s] = (text, signature, serial)
     for s, (text, signature, _) in signed.items():
         place(pages, s, text, signature, revoked)
+    # The list of revocations reaches every series on the pages, the ones out of support too: only
+    # the signature of their index stops.
+    for directory in sorted(pages.glob(f"[0-9]*.[0-9]*/{ARCH}")):
+        if re.fullmatch(r"\d+\.\d+", directory.parent.name):
+            for name in ("revoked", "revoked.sig"):
+                (directory / name).write_bytes((revoked / name).read_bytes())
     message = "resign " + ", ".join(f"{s}: serial {n}" for s, (_, _, n) in signed.items())
     if dropped:
         # The files of a series out of support stay on the pages: its index runs out by itself.
-        (pages / "series.txt").write_text("".join(f"{s}\n" for s in sorted(series)))
+        write_list(pages, series)
         message += "; out of support: " + ", ".join(dropped)
     commit(pages, message, push)
     return {s: n for s, (_, _, n) in signed.items()}
