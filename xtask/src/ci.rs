@@ -15,9 +15,19 @@
 //! checks that the groups together are the whole list). The `build` group
 //! builds what the other groups need and the others rebuild nothing that
 //! it left up to date.
+//!
+//! A guest probe has a kind. A `Correct` probe fails the run when it fails.
+//! A `Timing` probe is one whose failure is told in ticks, seconds, rates or late
+//! frames, which a slow runner can cause without a fault in the code: when it fails, it runs once
+//! more alone on the runner (the lane `SOLO`, after the others), and the second run decides.
+//! The log has the line `TIMING-RETRY: <probe>: first run failed: <message>` for each retry.
+//! A probe in `QUARANTINE` runs and prints its result, and its failure does not fail the run (the
+//! log has the line `QUARANTINED: ...`); an entry lives 14 days at most and a host test fails
+//! on an entry that is past its date.
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Variant, jobs};
 
@@ -442,9 +452,305 @@ const HEAVY: [&str; 13] = [
 /// host is slow (stafeto/stafeto#455), so no other QEMU may run beside it.
 const SOLO: [&str; 1] = ["nvme-persist steps"];
 
+/// How the failure of a probe is judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A failure is a fault of the code or of the probe: the run fails.
+    Correct,
+    /// The failure is told in ticks, seconds, rates or late frames: the probe runs once more
+    /// alone, and the second run decides.
+    Timing,
+}
+
+/// The probes of kind `Timing`; every other probe is `Correct`. Each one fails by a number that
+/// depends on the pace of the host or on the order of events that the host's scheduler decides
+/// (the messages of the probes name the limit: `past its limit`, `late N`, `bound ... s`).
+const TIMING: &[&str] = &[
+    // Late frames and the longest composition against a bound in microseconds.
+    "frame-probe",
+    // Ticks of a step past 0.9 of term B, and the wait for an echo past its limit.
+    "net-probe",
+    // The seconds of a flood against a bound; the rate of the loop below the switch in every
+    // window of 10 ms.
+    "fast-switch-saturate",
+    "fast-switch-share",
+    // The seconds of the whole probe (`PROBE_WITHIN`), and the steps of the demo.
+    "lvgl-probe",
+    // 60 seconds for the probe to end, and the steps of the lock pages.
+    "posix-lock-pages",
+    // The time of a disk operation of the write phase against the read phase (a ratio).
+    "data-fast",
+    // The window of a race between four CPUs that TCG makes narrow or wide (stafeto#619).
+    "smp 4 window",
+    // The console lines the kernel log loses on a slow host (stafeto#455); runs in `SOLO`.
+    "nvme-persist steps",
+    // The limits in ticks of one round of the benchmark.
+    "rtbench-short",
+    // The probes that judge the steps of a service under -icount against the bound B (a step
+    // `past 0.9 of term B`, a call that took more ticks than `RAM_STEP_MAX`).
+    "posix-tty-control-steps",
+    "posix-tty-steps",
+    "gles-probe steps",
+    "posix-files steps",
+    "posix-fifo steps",
+    "layer-probe steps",
+    "posix-sock-steps",
+    "posix-ipc-steps",
+    "posix-pty-steps",
+    "store-probe steps",
+    "posix-random-steps",
+    "posix-random-rejoin-steps",
+    "posix-random-net-steps",
+    "posix-random-net-two-steps",
+    "data-steps",
+    "layer-steps",
+    "desk-probe many steps",
+    "fast-nginx-steps",
+    "fast-switch-steps",
+];
+
+/// The kind of a probe.
+pub fn kind(name: &str) -> Kind {
+    if TIMING.contains(&name) {
+        Kind::Timing
+    } else {
+        Kind::Correct
+    }
+}
+
+/// The probes whose failure does not fail the run: the probe, the issue that tracks it and the
+/// last day of the entry (`YYYY-MM-DD`). Each one needs a date of addition in `QUARANTINE_ADDED`;
+/// an entry lives 14 days from it at most. The probe runs, its result is printed, and a failure
+/// leaves the line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
+const QUARANTINE: &[(&str, u32, &str)] = &[];
+
+/// The day each entry of `QUARANTINE` was added: the probe and the date (`YYYY-MM-DD`).
+const QUARANTINE_ADDED: &[(&str, &str)] = &[];
+
+/// The longest life of an entry of `QUARANTINE`, in days.
+const QUARANTINE_DAYS: i64 = 14;
+
+/// The day number of a date `YYYY-MM-DD` (days since 1970-01-01), or `None` for any other text.
+fn day_number(date: &str) -> Option<i64> {
+    let b = date.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |from: usize, to: usize| date.get(from..to)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days from the civil date (the algorithm of H. Hinnant).
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Today as a day number: the one place the quarantine reads the clock.
+fn today() -> i64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(secs / 86_400).unwrap_or(0)
+}
+
+/// The entry of `table` for `name`, when it is not past its day at `today`: the issue and the
+/// last day.
+fn quarantined_in(
+    table: &'static [(&'static str, u32, &'static str)],
+    name: &str,
+    today: i64,
+) -> Option<(u32, &'static str)> {
+    table
+        .iter()
+        .find(|(n, _, until)| *n == name && day_number(until).is_some_and(|d| today <= d))
+        .map(|&(_, issue, until)| (issue, until))
+}
+
+/// What is wrong with a quarantine table: an entry past its day, a probe that is not in `known`,
+/// a date that is no date, an entry with no date of addition (or two), and a life longer than
+/// `QUARANTINE_DAYS` from the addition.
+fn quarantine_problems(
+    table: &[(&str, u32, &str)],
+    added: &[(&str, &str)],
+    known: &[String],
+    today: i64,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, issue, until) in table {
+        let label = format!("{name} (#{issue}, until {until})");
+        if !known.iter().any(|k| k == name) {
+            problems.push(format!("{label}: not a known probe"));
+        }
+        let Some(last) = day_number(until) else {
+            problems.push(format!("{label}: the date is not YYYY-MM-DD"));
+            continue;
+        };
+        if last < today {
+            problems.push(format!(
+                "{label}: past its day, fix the probe or remove the entry"
+            ));
+        }
+        let dates: Vec<&str> = added
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|&(_, d)| d)
+            .collect();
+        match dates.as_slice() {
+            [date] => match day_number(date) {
+                Some(first) if last - first > QUARANTINE_DAYS => problems.push(format!(
+                    "{label}: {} days from {date}, the limit is {QUARANTINE_DAYS}",
+                    last - first
+                )),
+                Some(_) => {}
+                None => problems.push(format!("{label}: the date of addition is not YYYY-MM-DD")),
+            },
+            _ => problems.push(format!(
+                "{label}: needs exactly one date of addition in QUARANTINE_ADDED"
+            )),
+        }
+    }
+    for (name, _) in added {
+        if !table.iter().any(|(n, _, _)| n == name) {
+            problems.push(format!(
+                "{name}: a date of addition with no entry in QUARANTINE"
+            ));
+        }
+    }
+    problems
+}
+
+/// What follows a failed run of a probe: the number of runs it has had (1 or 2) decides.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Run it once more, alone.
+    Retry,
+    /// The failure stands.
+    Fail,
+}
+
+/// A `Timing` probe that failed its first run gets a second; nothing else is run again.
+fn after_failure(kind: Kind, runs: u32) -> Verdict {
+    if kind == Kind::Timing && runs == 1 {
+        Verdict::Retry
+    } else {
+        Verdict::Fail
+    }
+}
+
+/// The line of a retry, for the logs to count.
+fn retry_line(name: &str, first: &str) -> String {
+    format!(
+        "TIMING-RETRY: {name}: first run failed: {}",
+        first_line(first)
+    )
+}
+
+/// The line of a quarantined probe's result.
+fn quarantine_line(name: &str, issue: u32, until: &str, message: &str) -> String {
+    format!(
+        "QUARANTINED: {name} (#{issue}, until {until}): {}",
+        first_line(message)
+    )
+}
+
+/// The end of a probe: a quarantined probe's failure is printed and does not fail the run.
+fn settle(
+    name: &str,
+    quarantine: Option<(u32, &str)>,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    match (result, quarantine) {
+        (Ok(()), Some((issue, until))) => {
+            println!("{}", quarantine_line(name, issue, until, "passed"));
+            Ok(())
+        }
+        (Err(e), Some((issue, until))) => {
+            println!("{}", quarantine_line(name, issue, until, &e));
+            Ok(())
+        }
+        (result, None) => result,
+    }
+}
+
+/// The verdict of a probe that has had its first run, `first`: a `Timing` probe that failed runs
+/// again (`again`) at once, and the second result decides. The caller has the runner to itself.
+fn judge_alone(
+    name: &str,
+    kind: Kind,
+    quarantine: Option<(u32, &str)>,
+    first: Result<(), String>,
+    again: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let result = match first {
+        Err(e) if after_failure(kind, 1) == Verdict::Retry => {
+            println!("{}", retry_line(name, &e));
+            again()
+        }
+        other => other,
+    };
+    settle(name, quarantine, result)
+}
+
+/// The probes of `Timing` kind whose first run failed in a lane that runs several at a time:
+/// the name and the message of the first failure.
+type Deferred = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A fresh job of the probe `name` (a job runs once).
+fn fresh(name: &str) -> Result<jobs::Job, String> {
+    only(super::boot_jobs(Vec::new()), &[name.to_owned()])
+        .pop()
+        .ok_or_else(|| format!("{name}: not a probe of the list"))
+}
+
+/// `job` with the judgement of its kind. In a lane of several probes at a time (`alone` false) a
+/// `Timing` probe that fails is noted in `deferred` and passes for now: its second run is in the
+/// lane `SOLO`. `first_failure` is the message of a first run that failed there, and then this
+/// job is the second run.
+fn guarded(
+    job: jobs::Job,
+    alone: bool,
+    first_failure: Option<String>,
+    deferred: &Deferred,
+) -> jobs::Job {
+    let deferred = Arc::clone(deferred);
+    let (name, run) = job.into_parts();
+    let label = name.clone();
+    jobs::job(&label, move || {
+        let kind = kind(&name);
+        let today = today();
+        let quarantine = quarantined_in(QUARANTINE, &name, today);
+        if let Some(first) = first_failure {
+            println!("{}", retry_line(&name, &first));
+            return settle(&name, quarantine, run());
+        }
+        match run() {
+            Err(e) if !alone && after_failure(kind, 1) == Verdict::Retry => {
+                println!(
+                    "TIMING-DEFERRED: {name}: the first run failed, the second is alone at the end of the group: {}",
+                    first_line(&e)
+                );
+                deferred
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((name, e));
+                Ok(())
+            }
+            first => judge_alone(&name, kind, quarantine, first, || {
+                fresh(&name).and_then(|job| (job.into_parts().1)())
+            }),
+        }
+    })
+}
+
 /// Runs the probes of `names` in three lanes: the others, then the `HEAVY` ones, each `njobs` at
-/// a time, then the `SOLO` ones one at a time. Every lane runs when an earlier one failed, and
-/// the errors join.
+/// a time, then the `SOLO` ones one at a time, and with them the second run of each `Timing`
+/// probe that failed in the first two lanes. Every lane runs when an earlier one failed, and the
+/// errors join.
 fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
     let lane_of = |n: &String| {
         if SOLO.contains(&n.as_str()) {
@@ -453,6 +759,7 @@ fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
             usize::from(HEAVY.contains(&n.as_str()))
         }
     };
+    let deferred: Deferred = Arc::default();
     let mut errors = Vec::new();
     for (lane, limit) in [(0, njobs), (1, njobs), (2, 1)] {
         let mut wanted: Vec<&String> = names.iter().filter(|n| lane_of(n) == lane).collect();
@@ -462,6 +769,20 @@ fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
         let wanted: Vec<String> = wanted.into_iter().cloned().collect();
         let mut jobs = only(super::boot_jobs(Vec::new()), &wanted);
         jobs.sort_by_key(|j| wanted.iter().position(|n| n == j.name()));
+        let mut jobs: Vec<jobs::Job> = jobs
+            .into_iter()
+            .map(|j| guarded(j, limit == 1, None, &deferred))
+            .collect();
+        if lane == 2 {
+            let again: Vec<(String, String)> =
+                std::mem::take(&mut *deferred.lock().unwrap_or_else(PoisonError::into_inner));
+            for (name, first) in again {
+                match fresh(&name) {
+                    Ok(job) => jobs.push(guarded(job, true, Some(first), &deferred)),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
         if let Err(e) = jobs::run_all(jobs, limit) {
             errors.push(e);
         }
@@ -733,7 +1054,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     }));
     // The budget probes, serial, on a runner of their own.
     steps.push(step("budgets", "budget probes", &BOOT_NEEDS, move || {
-        jobs::run_all(only(super::boot_jobs(Vec::new()), &budgets), 1)
+        run_lanes(&budgets, 1)
     }));
     // The images of nginx's measurement: the measurement itself runs by hand
     // on a Mac (HVF and VZ), so ci builds what it boots.
@@ -960,6 +1281,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     jobs::keep_going(true);
+    // The host test fails on these; a run on an old branch names them in its log.
+    for problem in quarantine_problems(QUARANTINE, QUARANTINE_ADDED, &all_boot_names(), today()) {
+        println!("== quarantine: {problem}");
+    }
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
     let began = Instant::now();
     let steps = select(all_steps(options.jobs), options.group.as_deref());
@@ -1202,6 +1527,256 @@ mod tests {
                 OPEN_POSIX_OBJECTS,
                 "Open POSIX tests"
             ]
+        );
+    }
+
+    #[test]
+    fn the_timing_probes_are_probes_of_the_list_and_the_rest_are_correct() {
+        let names = all_boot_names();
+        let mut seen = std::collections::BTreeSet::new();
+        for timing in TIMING {
+            assert!(names.iter().any(|n| n == timing), "{timing} is not a probe");
+            assert!(seen.insert(*timing), "{timing} is listed twice");
+            assert_eq!(kind(timing), Kind::Timing);
+            assert!(!BUDGET_NAMED.contains(timing), "{timing} is a budget probe");
+        }
+        for correct in ["ext4ro", "boot 2G", "posix-abi", "layer-steps break slots"] {
+            assert_eq!(kind(correct), Kind::Correct, "{correct}");
+        }
+        for timing in [
+            "frame-probe",
+            "net-probe",
+            "fast-switch-saturate",
+            "smp 4 window",
+        ] {
+            assert_eq!(kind(timing), Kind::Timing, "{timing}");
+        }
+        // A probe not in the list is Correct, so a new probe is never retried by default.
+        assert_eq!(kind("a probe nobody knows"), Kind::Correct);
+    }
+
+    #[test]
+    fn only_a_timing_probe_runs_again_and_only_once() {
+        assert_eq!(after_failure(Kind::Timing, 1), Verdict::Retry);
+        assert_eq!(after_failure(Kind::Timing, 2), Verdict::Fail);
+        assert_eq!(after_failure(Kind::Correct, 1), Verdict::Fail);
+        assert_eq!(after_failure(Kind::Correct, 2), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_timing_probe_that_fails_and_then_passes_passes_with_a_retry_line() {
+        let mut runs = 0;
+        let result = judge_alone("p", Kind::Timing, None, Err("late 2\nmore".into()), || {
+            runs += 1;
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(runs, 1);
+        assert_eq!(
+            retry_line("p", "late 2\nmore"),
+            "TIMING-RETRY: p: first run failed: late 2"
+        );
+    }
+
+    #[test]
+    fn a_timing_probe_that_fails_twice_fails_and_is_not_run_a_third_time() {
+        let mut runs = 0;
+        let result = judge_alone("p", Kind::Timing, None, Err("one".into()), || {
+            runs += 1;
+            Err("two".into())
+        });
+        assert_eq!(result, Err("two".to_owned()));
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn a_correct_probe_is_never_run_again() {
+        let result = judge_alone("p", Kind::Correct, None, Err("broken".into()), || {
+            panic!("a Correct probe must not run again")
+        });
+        assert_eq!(result, Err("broken".to_owned()));
+        assert_eq!(
+            judge_alone("p", Kind::Correct, None, Ok(()), || panic!("no")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_quarantined_probe_does_not_fail_the_run() {
+        let q = Some((545, "2026-12-10"));
+        assert_eq!(settle("p", q, Err("broken".into())), Ok(()));
+        assert_eq!(settle("p", q, Ok(())), Ok(()));
+        assert_eq!(
+            settle("p", None, Err("broken".into())),
+            Err("broken".to_owned())
+        );
+        assert_eq!(
+            quarantine_line("p", 545, "2026-12-10", "broken\nmore"),
+            "QUARANTINED: p (#545, until 2026-12-10): broken"
+        );
+        // A quarantined Timing probe is still run again before it is let through.
+        let mut runs = 0;
+        let result = judge_alone("p", Kind::Timing, q, Err("one".into()), || {
+            runs += 1;
+            Err("two".into())
+        });
+        assert_eq!((result, runs), (Ok(()), 1));
+    }
+
+    #[test]
+    fn the_days_count_from_dates() {
+        assert_eq!(day_number("1970-01-01"), Some(0));
+        assert_eq!(day_number("2026-12-02"), Some(20_789));
+        assert_eq!(
+            day_number("2024-03-01").zip(day_number("2024-02-28")),
+            Some((19_783, 19_781))
+        );
+        for bad in [
+            "2026-13-01",
+            "2026-12-32",
+            "26-12-02",
+            "2026/12/02",
+            "",
+            "2026-1-02x",
+        ] {
+            assert_eq!(day_number(bad), None, "{bad}");
+        }
+        assert!(today() >= day_number("2026-12-02").unwrap());
+    }
+
+    /// In a lane of several probes at a time a failed `Timing` probe passes for now and waits in
+    /// the list for its second run alone; a `Correct` probe fails at once.
+    #[test]
+    fn a_failed_timing_probe_of_a_busy_lane_waits_for_its_second_run() {
+        let deferred: Deferred = Arc::default();
+        let failing = |name: &str| jobs::job(name, || Err("late 2".to_owned()));
+        let (_, run) = guarded(failing("frame-probe"), false, None, &deferred).into_parts();
+        assert_eq!(run(), Ok(()));
+        let (_, run) = guarded(failing("ext4ro"), false, None, &deferred).into_parts();
+        assert_eq!(run(), Err("late 2".to_owned()));
+        let waiting = deferred.lock().unwrap().clone();
+        assert_eq!(waiting, [("frame-probe".to_owned(), "late 2".to_owned())]);
+        // The second run, alone, decides: it passes here and fails there.
+        let passing = jobs::job("frame-probe", || Ok(()));
+        let (_, run) = guarded(passing, true, Some("late 2".to_owned()), &deferred).into_parts();
+        assert_eq!(run(), Ok(()));
+        let (_, run) = guarded(
+            failing("frame-probe"),
+            true,
+            Some("late 2".to_owned()),
+            &deferred,
+        )
+        .into_parts();
+        assert_eq!(run(), Err("late 2".to_owned()));
+        assert_eq!(deferred.lock().unwrap().len(), 1, "no third run is noted");
+    }
+
+    const KNOWN: [&str; 2] = ["frame-probe", "fast-switch"];
+
+    fn known() -> Vec<String> {
+        KNOWN.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn pinned(date: &str) -> i64 {
+        day_number(date).unwrap()
+    }
+
+    #[test]
+    fn the_quarantine_list_of_the_repository_has_no_bad_entry() {
+        let problems =
+            quarantine_problems(QUARANTINE, QUARANTINE_ADDED, &all_boot_names(), today());
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_quarantine_entry_in_its_time_is_fine() {
+        let table = [("frame-probe", 589, "2026-12-14")];
+        let added = [("frame-probe", "2026-12-02")];
+        assert!(quarantine_problems(&table, &added, &known(), pinned("2026-12-14")).is_empty());
+        assert!(quarantine_problems(&table, &added, &known(), pinned("2026-12-02")).is_empty());
+    }
+
+    #[test]
+    fn a_quarantine_entry_past_its_day_fails_the_test() {
+        let table = [("frame-probe", 589, "2026-12-14")];
+        let added = [("frame-probe", "2026-12-02")];
+        let problems = quarantine_problems(&table, &added, &known(), pinned("2026-12-15"));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("past its day"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_quarantine_entry_of_more_than_14_days_fails_the_test() {
+        let table = [("frame-probe", 589, "2026-12-17")];
+        let added = [("frame-probe", "2026-12-02")];
+        let problems = quarantine_problems(&table, &added, &known(), pinned("2026-12-03"));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("15 days"), "{problems:?}");
+        // A renewal that moves the day on without a new date of addition is the same entry.
+        let renewed = [("frame-probe", 589, "2026-12-30")];
+        let problems = quarantine_problems(&renewed, &added, &known(), pinned("2026-12-14"));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[test]
+    fn a_quarantine_entry_of_an_unknown_probe_or_without_its_date_fails_the_test() {
+        let table = [("no-such-probe", 1, "2026-12-10")];
+        let problems = quarantine_problems(&table, &[], &known(), pinned("2026-12-03"));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("not a known probe")));
+        assert!(problems.iter().any(|p| p.contains("date of addition")));
+        let table = [("fast-switch", 545, "soon")];
+        let added = [("fast-switch", "2026-12-02"), ("frame-probe", "2026-12-02")];
+        let problems = quarantine_problems(&table, &added, &known(), pinned("2026-12-03"));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("YYYY-MM-DD")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("no entry in QUARANTINE"))
+        );
+    }
+
+    #[test]
+    fn an_expired_entry_no_longer_quarantines_at_run_time() {
+        const TABLE: &[(&str, u32, &str)] = &[("frame-probe", 589, "2026-12-14")];
+        assert_eq!(
+            quarantined_in(TABLE, "frame-probe", pinned("2026-12-14")),
+            Some((589, "2026-12-14"))
+        );
+        assert_eq!(
+            quarantined_in(TABLE, "frame-probe", pinned("2026-12-15")),
+            None
+        );
+        assert_eq!(
+            quarantined_in(TABLE, "net-probe", pinned("2026-12-03")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_workflow_hands_the_build_by_artifact_and_runs_in_the_merge_queue() {
+        let root = super::super::root();
+        let workflow =
+            std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("the workflow");
+        let fetch = std::fs::read_to_string(root.join(".github/actions/fetch-build/action.yml"))
+            .expect("the action that fetches the build");
+        assert!(
+            workflow.contains("\n  merge_group:"),
+            "no merge_group trigger"
+        );
+        assert!(
+            !workflow.contains("fail-on-cache-miss") && !fetch.contains("fail-on-cache-miss"),
+            "a rerun must not stop on a cache miss"
+        );
+        assert!(workflow.contains("name: ci-build-tree"));
+        assert!(fetch.contains("name: ci-build-tree"));
+        assert_eq!(
+            workflow
+                .matches("uses: ./.github/actions/fetch-build")
+                .count(),
+            4,
+            "the group jobs, doom-probe, nginx-probe and pkg fetch the build"
         );
     }
 }
