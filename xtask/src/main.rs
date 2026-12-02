@@ -11639,6 +11639,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
+        // The steps of the layer service under -icount with the names probe: SESSION through the
+        // root counts the places of the table of sessions, and no step may pass 0.9 B.
+        job("layer-names-probe steps", || {
+            layer_names::steps(&qemu::VIRT)
+        }),
         job("layer-names-probe breaks", || {
             layer_names::breaks(&qemu::VIRT)
         }),

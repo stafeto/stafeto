@@ -2316,12 +2316,13 @@ impl Net {
         home: bool,
     ) -> Answer {
         // A verification (not HOME_MAKE) may take the places kept for the root.
-        let keep = if home { ROOT_PLACES } else { 0 };
-        if self
-            .clones
-            .room_within_keeping(root, ROOT_CLONES, keep)
-            .is_err()
-        {
+        let room = if home {
+            self.clones
+                .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+        } else {
+            self.clones.room_verified(root, ROOT_CLONES)
+        };
+        if room.is_err() {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
         let given = if home {

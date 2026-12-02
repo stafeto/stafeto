@@ -32,7 +32,12 @@ pub const PROGRAMS: [ImageProgram; 12] = [
         crate::blk_probe::BLK_STACK_SIZE,
         &[],
     ),
-    ("pkgd", "pkgd", crate::store_probe::PKGD_STACK_SIZE, &[]),
+    (
+        "pkgd",
+        "pkgd",
+        crate::store_probe::PKGD_STACK_SIZE,
+        &["probe-many-trees"],
+    ),
     ("pkg-slot", "pkg-slot-probe", crate::POSIX_STACK_SIZE, &[]),
     ("loader", "loader", 0, &[]),
     (
@@ -103,7 +108,7 @@ pub fn price(lines: &[String]) -> Result<(u64, u64, u64), String> {
 /// The same image with the package service built with `break-no-reserve`.
 pub const BREAK_PROGRAMS: [ImageProgram; 12] = {
     let mut programs = PROGRAMS;
-    programs[PKGD].3 = &["break-no-reserve"];
+    programs[PKGD].3 = &["probe-many-trees", "break-no-reserve"];
     programs
 };
 
@@ -218,8 +223,11 @@ mod tests {
     #[test]
     fn the_break_is_for_the_package_service() {
         assert_eq!(PROGRAMS[PKGD].1, "pkgd");
-        assert_eq!(BREAK_PROGRAMS[PKGD].3, ["break-no-reserve"]);
-        assert!(PROGRAMS[PKGD].3.is_empty());
+        assert_eq!(
+            BREAK_PROGRAMS[PKGD].3,
+            ["probe-many-trees", "break-no-reserve"]
+        );
+        assert_eq!(PROGRAMS[PKGD].3, ["probe-many-trees"]);
     }
 
     #[test]

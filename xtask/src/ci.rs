@@ -326,6 +326,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-probe steps", 63),
     ("efi breaks", 53),
     ("layer-names-probe", 12),
+    // Measured (2 December): 4 s with the images built; the weight is that of the probe without steps.
+    ("layer-names-probe steps", 12),
     ("layer-names-probe breaks", 20),
     ("layer-steps", 1000),
     // Measured (30 November): the seven breaks took 2, 284, 285, 29, 311, 421 and 408 s.

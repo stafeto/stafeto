@@ -56,7 +56,7 @@ use entropy::verify;
 use entropy::{FIRST_BYTES, Page, RESEED_NS, SEED_MAX, Source, Start};
 use proto_entropy::{Fill, Key, Method, NOT_READY, ROOT_CLONES, Seed, VERSION};
 use proto_init::ServiceArgs;
-use proto_wire::clones::{Clones, PER_CLIENT, ROOT_PLACES, assert_room};
+use proto_wire::clones::{Clones, ROOT_PLACES, assert_room};
 use proto_wire::{Status, Writer, long};
 use rt::handle::{Channel, Memory, Outgoing, Resource, Thread};
 use rt::service::{
@@ -398,9 +398,12 @@ impl Entropy {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         }
+        // Charged to the root of the label's tree, as the pipe service does: a chain of clones
+        // of one tree stops at `ROOT_CLONES`.
+        let tree = self.clones.tree_of(r.label());
         let given = self
             .clones
-            .give_within_keeping(OWN, r.label(), PER_CLIENT, ROOT_PLACES);
+            .give_within_keeping(OWN, tree, ROOT_CLONES, ROOT_PLACES);
         self.new_session(r, given)
     }
 

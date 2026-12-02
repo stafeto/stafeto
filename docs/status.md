@@ -265,8 +265,10 @@ Actions.
   table of clones. The root's own session and the clones its
   VERIFY_SESSION makes for a set-ID start take those places when the others
   are all in use, so a user who fills the table cannot stop the start of a
-  set-ID program. One tree of processes has 255 clones at most (64 in the
-  package service): the next CLONE of it is refused (`LIMIT_REACHED`, BUSY
+  set-ID program. A tree of processes holds one such place at a time, and
+  it goes back to the reserve when that clone ends; another verification of
+  the tree is refused when only the kept places are free. One tree of processes has 255 clones at most (64 for the root's own
+  verification clones in the package service): the next CLONE of it is refused (`LIMIT_REACHED`, BUSY
   in the package service) while other trees still get theirs. The layer
   service holds 192 sessions, 16 for a process, and the last 4 of them are
   for SESSION through its root.

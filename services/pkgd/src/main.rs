@@ -69,7 +69,9 @@ const _: () = assert!(
     "a session for each process and its clone, and the root's places"
 );
 const CLONES: usize = 320 + ROOT_PLACES;
-const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
+/// The live clones of one tree of processes at most: a session for each of its processes.
+const TREE_CLONES: usize = 255;
+const _: () = assert_room(SESSIONS, CLONES, TREE_CLONES);
 /// The places of both tables kept for the root. The feature `break-no-reserve` keeps none, for
 /// the probe that a full table of sessions still lets a set-ID program have its session
 /// (xtask pkg-slot breaks): that probe must fail with it.
@@ -948,14 +950,27 @@ impl Pkgd {
         long_answer(r, long::Reply::Armed)
     }
 
+    /// Whom a clone made through the session `label` is charged to, and how many of them it may
+    /// have: the root of the label's tree and `TREE_CLONES`. The feature `probe-many-trees` charges
+    /// the label itself and `PER_CLIENT`, as if every client were a tree of its own: the probe
+    /// of one tree (xtask pkg-slot) fills the table of sessions as many users would.
+    fn charge(&self, label: u64) -> (u64, usize) {
+        if cfg!(feature = "probe-many-trees") {
+            (label, PER_CLIENT)
+        } else {
+            (self.clones.tree_of(label), TREE_CLONES)
+        }
+    }
+
     /// CLONE: a session of its own for a child of the client.
     fn clone_session(&mut self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         }
-        let given = self
-            .clones
-            .give_within_keeping(OWN, r.label(), PER_CLIENT, KEPT);
+        // Charged to the root of the label's tree: a chain of clones of one tree stops at
+        // `TREE_CLONES`.
+        let (tree, most) = self.charge(r.label());
+        let given = self.clones.give_within_keeping(OWN, tree, most, KEPT);
         self.new_session(r, given)
     }
 
@@ -980,7 +995,8 @@ impl Pkgd {
         drop(offered);
         let given = match label {
             Some(label) if session::genuine(&self.clones, Some(label)) => {
-                self.clones.give_verified(OWN, label, PER_CLIENT)
+                let (tree, most) = self.charge(label);
+                self.clones.give_verified(OWN, tree, most)
             }
             _ => self.clones.give_verified(OWN, proto_pkg::ROOT, ROOT_CLONES),
         };

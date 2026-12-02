@@ -1799,13 +1799,13 @@ impl PipeService {
         r: &mut Request<'_>,
     ) -> Answer {
         // A verification through the root may take the places kept for it.
-        let keep = if verified { 0 } else { ROOT_PLACES };
-        if self
-            .clones
-            .room_within_keeping(root, ROOT_CLONES, keep)
-            .is_err()
-            || !self.pipes.ipc_inherit_room(r.label())
-        {
+        let room = if verified {
+            self.clones.room_verified(root, ROOT_CLONES)
+        } else {
+            self.clones
+                .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+        };
+        if room.is_err() || !self.pipes.ipc_inherit_room(r.label()) {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
         let mut child = match self.pipes.clone_endpoints(held, list) {

@@ -136,7 +136,8 @@ const ENTROPY_STEP_KINDS: [(usize, &str); 4] = [
 /// The line of the probe's role `x` (QEMU): CLONE with the service's
 /// table of live clones full, so the measured CLONE (kind 8) is its
 /// longest. It takes the same ticks with any number of live clones.
-const CLONES_FULL: &str = "entropy-probe: the service's table of clones is full: 320 clones";
+const CLONES_FULL: &str =
+    "entropy-probe: the service refuses the clones of one tree at its share: 255 clones";
 
 /// What a run of the probe printed, judged: the driver started twice, each
 /// time with the device's status 0 (`driver`), the fills came before and
@@ -195,7 +196,7 @@ pub fn verdict(lines: &[String], driver: &str, reseed: bool) -> Result<(), Strin
 /// The longest step of each kind of a loop: (kind, ticks, detail).
 type Rows = Vec<(usize, u64, u64)>;
 
-/// The CLONE of the entropy service with its table of 320 clones full, in
+/// The CLONE of the entropy service with the clones of its tree at their share (255), in
 /// ticks: 5551 measured, where a walk of the table took 12 560. A client
 /// that is no clone makes the step walk the table of roots (32 entries,
 /// about 200 ticks more), so the bound sits above that and far below the

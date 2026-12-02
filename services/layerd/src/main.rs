@@ -470,6 +470,7 @@ fn main(_: u64) -> u64 {
         next_label: 1,
         next_birth: 1,
         sessions: [const { None }; SESSIONS],
+        used: 0,
         ready: false,
         rebuilding: false,
         commit_at: 0,
@@ -641,6 +642,9 @@ struct Layerd {
     next_label: u64,
     next_birth: u32,
     sessions: [Option<Record>; SESSIONS],
+    /// How many places of `sessions` are in use (kept at each change of the table, so that the
+    /// count of free places costs no walk).
+    used: usize,
     ready: bool,
     /// The index is being built again after a ROLLBACK.
     rebuilding: bool,
@@ -731,16 +735,17 @@ impl Layerd {
             .position(|r| r.as_ref().is_some_and(|r| r.label == label))
     }
 
-    /// The places the process `pid` holds, the places free, and the first free one: one walk of
-    /// the table.
+    /// The places the process `pid` holds, the places free (from the count kept), and the first
+    /// free one (a walk that ends at it).
     fn census(&self, pid: u32) -> (usize, usize, Option<usize>) {
-        let (mut held, mut used) = (0, 0);
-        for rec in self.sessions.iter().flatten() {
-            used += 1;
-            held += usize::from(rec.pid == pid);
-        }
+        let held = self
+            .sessions
+            .iter()
+            .flatten()
+            .filter(|rec| rec.pid == pid)
+            .count();
         let first = self.sessions.iter().position(Option::is_none);
-        (held, self.sessions.len() - used, first)
+        (held, SESSIONS - self.used, first)
     }
 
     /// SESSION through the root: a new session of the service, bound to the process the copy of
@@ -778,6 +783,7 @@ impl Layerd {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         self.next_label += 1;
+        self.used += 1;
         self.sessions[place] = Some(Record {
             label,
             parent: 0,
@@ -884,6 +890,7 @@ impl Layerd {
         self.next_label += 1;
         let birth = self.next_birth;
         self.next_birth = self.next_birth.wrapping_add(1).max(1);
+        self.used += 1;
         self.sessions[free] = Some(Record {
             label,
             parent: parent_label,
@@ -897,6 +904,7 @@ impl Layerd {
         if n::write_clone_reply(birth, r.reply()).is_err() {
             self.core.gone(label);
             self.sessions[free] = None;
+            self.used -= 1;
             return Answer::Status(Status::BadSize);
         }
         Answer::Reply([copy.erase()].into())
@@ -2817,6 +2825,7 @@ impl Service<0> for Layerd {
                 self.ops.gone(&mut rec.long);
             }
             self.sessions[place] = None;
+            self.used -= 1;
         }
     }
 
