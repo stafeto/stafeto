@@ -89,10 +89,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ci-build-tree"
           # The registry cache stays in: without the .crate files Cargo downloads
           # every crate again in every job.
-          du -sh "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.rustup/toolchains" target || true
-          tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C / \
-            "${HOME#/}/.cargo/registry" "${HOME#/}/.cargo/git" "${HOME#/}/.rustup/toolchains" \
-            "${GITHUB_WORKSPACE#/}/target"
+          # A tree that this run did not make (no git dependency, so no
+          # ~/.cargo/git) is left out: tar fails on a missing member.
+          members=()
+          for tree in "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.rustup/toolchains" "$GITHUB_WORKSPACE/target"; do
+            if [ -e "$tree" ]; then
+              du -sh "$tree"
+              members+=("${tree#/}")
+            fi
+          done
+          tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C / "${members[@]}"
           ls -l "$RUNNER_TEMP/ci-build-tree"
           du -sh "$RUNNER_TEMP/ci-build-tree/build.tar.zst"
 
