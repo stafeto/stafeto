@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The merge queue of GitHub checks the merge result of a group of requests.
+  merge_group:
   # The release workflow runs the same groups on the commit of a tag.
   workflow_call:
 
@@ -25,11 +27,13 @@ env:
   # machine models and timers on every host.
   QEMU_VERSION: "11.1.2"
 
-# `build` builds once what the groups need and hands it over in a cache
-# keyed by the run. Each group runs its part of `cargo xtask ci` (the list
-# of the groups: `cargo xtask ci --list-groups`) in a job of its own, and
-# every group runs to the end whatever the others do. `ci` is green when
-# `build` and all the groups are.
+# `build` builds once what the groups need and hands it over as an artifact of
+# the run (`ci-build-tree`, a tar compressed with zstd, kept 2 days), so that a
+# rerun of failed jobs finds it whenever it still exists; the cache of the
+# build job speeds the next build up and nothing else uses it. Each group runs
+# its part of `cargo xtask ci` (the list of the groups: `cargo xtask ci
+# --list-groups`) in a job of its own, and every group runs to the end whatever
+# the others do. `ci` is green when `build` and all the groups are.
 jobs:
   build:
     name: build
@@ -61,8 +65,12 @@ jobs:
       - name: cargo xtask ci --group build
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
 
-      - name: Save the build for the groups
-        if: always()
+      # Only the push to main saves the cache (2.23 GiB a run would push the
+      # other caches out of the limit of the repository). Pull requests and merge
+      # queue runs restore main's through restore-keys and hand their build on
+      # by the artifact.
+      - name: Save the build cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -71,6 +79,38 @@ jobs:
             ~/.rustup/toolchains
             target
           key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
+
+      # The same paths as the cache, the members relative to the root of the
+      # file system so that the groups unpack them in place. The tar keeps
+      # the times, modes and links that Cargo and the build scripts judge by;
+      # the archive is compressed once here and stored as is.
+      - name: Pack the build for the groups
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-build-tree"
+          # The registry cache stays in: without the .crate files Cargo downloads
+          # every crate again in every job.
+          # A tree that this run did not make (no git dependency, so no
+          # ~/.cargo/git) is left out: tar fails on a missing member.
+          members=()
+          for tree in "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.rustup/toolchains" "$GITHUB_WORKSPACE/target"; do
+            if [ -e "$tree" ]; then
+              du -sh "$tree"
+              members+=("${tree#/}")
+            fi
+          done
+          tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C / "${members[@]}"
+          ls -l "$RUNNER_TEMP/ci-build-tree"
+          du -sh "$RUNNER_TEMP/ci-build-tree/build.tar.zst"
+
+      - name: Hand the build to the groups
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-build-tree
+          path: ${{ runner.temp }}/ci-build-tree/build.tar.zst
+          compression-level: 0
+          retention-days: 2
+          overwrite: true
+          if-no-files-found: error
 
       - name: Collect logs
         if: failure()
@@ -110,29 +150,21 @@ jobs:
           - net
           - budgets
     steps:
+      # The second at which the job should have ended its work: the limit of the
+      # job (60 minutes) less 5 for the logs. A Timing probe that failed is run
+      # again only when the time left fits it (xtask, CI_DEADLINE_S).
+      - name: Set the deadline of the job
+        run: echo "CI_DEADLINE_S=$(( $(date +%s) + 3300 ))" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # A QEMU the cache has lost is built here (a rerun days later), so a miss
+      # fails nothing.
       - uses: ./.github/actions/setup
-
-      - name: Restore the build
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-            target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
-          fail-on-cache-miss: true
+          build-qemu: "true"
 
-      - name: Install the pinned toolchain from the cache
-        run: rustup toolchain install
-
-      - name: Date the sources before the build
-        # The build job compiled these very sources. Cargo takes a source
-        # newer than its build for changed, and the checkout of this job is
-        # newer than the build it restored.
-        run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
+      - uses: ./.github/actions/fetch-build
 
       - name: cargo xtask ci --group ${{ matrix.group }}
         run: cargo xtask ci --group "${{ matrix.group }}" --jobs "$CI_JOBS"
@@ -162,24 +194,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # A QEMU the cache has lost is built here (a rerun days later), so a miss
+      # fails nothing.
       - uses: ./.github/actions/setup
-
-      - name: Restore the build
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-            target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
-          fail-on-cache-miss: true
+          build-qemu: "true"
 
-      - name: Install the pinned toolchain from the cache
-        run: rustup toolchain install
-
-      - name: Date the sources before the build
-        run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
+      - uses: ./.github/actions/fetch-build
 
       - name: cargo xtask doom-probe
         run: cargo xtask doom-probe
@@ -208,24 +229,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # A QEMU the cache has lost is built here (a rerun days later), so a miss
+      # fails nothing.
       - uses: ./.github/actions/setup
-
-      - name: Restore the build
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-            target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
-          fail-on-cache-miss: true
+          build-qemu: "true"
 
-      - name: Install the pinned toolchain from the cache
-        run: rustup toolchain install
-
-      - name: Date the sources before the build
-        run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
+      - uses: ./.github/actions/fetch-build
 
       - name: cargo xtask nginx-probe
         run: cargo xtask nginx-probe
@@ -254,30 +264,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # A QEMU the cache has lost is built here (a rerun days later), so a miss
+      # fails nothing.
       - uses: ./.github/actions/setup
-
-      - name: Restore the build
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-            target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
-          fail-on-cache-miss: true
+          build-qemu: "true"
+
+      - uses: ./.github/actions/fetch-build
 
       - name: Source archives of the packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target/dist-cache
           key: dist-cache-${{ hashFiles('packages/*.toml') }}
-
-      - name: Install the pinned toolchain from the cache
-        run: rustup toolchain install
-
-      - name: Date the sources before the build
-        run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
 
       - name: cargo xtask pkg-ci
         run: cargo xtask pkg-ci

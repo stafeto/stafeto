@@ -7035,6 +7035,14 @@ fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<
     );
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
+    // The page probe's wait of 60 s is the host's time; any other end is a fault.
+    let ended = ended.map_err(|e| {
+        if probe == LifetimeProbe::Pages && e.starts_with("timed out waiting for") {
+            format!("{}{e}", ci::TIMING_MARK)
+        } else {
+            e
+        }
+    });
     if ended? != "init: posix-procs ended: exit code 0, not restarted" {
         return Err("the PID lifetime probe failed".into());
     }
@@ -14149,9 +14157,13 @@ fn smp_window_break(
     let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
     let r = qemu::parse_report(&o.lines);
     if !caught(&o, &r) {
+        // Whether a kernel with its break is caught depends on the race meeting the window
+        // (stafeto#619); the 4-CPU run of the sound kernel before it is a fault when it fails.
         return Err(format!(
-            "no probe caught the kernel without {what}: the run failed {:?}, counted {:?}",
-            r.failed, r.done
+            "{}no probe caught the kernel without {what}: the run failed {:?}, counted {:?}",
+            ci::TIMING_MARK,
+            r.failed,
+            r.done
         ));
     }
     println!(

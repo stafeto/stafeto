@@ -14,6 +14,7 @@
 //! level as the worker of the data service, so a caller that retries with a yield lets the worker run.
 //! A caller at 31 on one CPU is not staged here.
 
+use crate::ci::TIMING_MARK;
 use crate::{
     BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, qemu, run_until,
     write_boot_image_files,
@@ -1003,7 +1004,7 @@ pub fn fast_verdict(lines: &[String]) -> Result<String, String> {
     let op_ratio = write_op_us / read_op_us;
     if op_ratio > FAST_WRITE_OP_TIME_RATIO_MAX {
         return Err(format!(
-            "data-fast: a disk operation of the write phase took {write_op_us:.1} us ({write_ops} in {} ms) and one of the read phase {read_op_us:.1} us ({} in {} ms), {op_ratio:.2} times, over {FAST_WRITE_OP_TIME_RATIO_MAX}",
+            "{TIMING_MARK}data-fast: a disk operation of the write phase took {write_op_us:.1} us ({write_ops} in {} ms) and one of the read phase {read_op_us:.1} us ({} in {} ms), {op_ratio:.2} times, over {FAST_WRITE_OP_TIME_RATIO_MAX}",
             write.ms, ops.read_reads, read.ms
         ));
     }
@@ -1036,7 +1037,7 @@ pub fn fast_verdict(lines: &[String]) -> Result<String, String> {
     for (what, kib) in [("write", w1.kib_s), ("read", r1.kib_s)] {
         if kib < FAST_CONTROL_KIB_MIN {
             return Err(format!(
-                "data-fast: the control of 1,000 bytes {what} ran at {kib} KiB/s, under {FAST_CONTROL_KIB_MIN}"
+                "{TIMING_MARK}data-fast: the control of 1,000 bytes {what} ran at {kib} KiB/s, under {FAST_CONTROL_KIB_MIN}"
             ));
         }
     }
@@ -1060,12 +1061,12 @@ pub fn fast_verdict(lines: &[String]) -> Result<String, String> {
     let (read_median, write_median) = (median(read_ratios), median(write_ratios));
     if read_median < share {
         return Err(format!(
-            "data-fast: the paired read of 4 MiB ran {read_median:.2} times the control of 1,000 bytes (median of 8 rounds), under {share:.2} (the whole phase {ratio:.2} times)"
+            "{TIMING_MARK}data-fast: the paired read of 4 MiB ran {read_median:.2} times the control of 1,000 bytes (median of 8 rounds), under {share:.2} (the whole phase {ratio:.2} times)"
         ));
     }
     if write_median > FAST_WRITE_OP_TIME_RATIO_MAX {
         return Err(format!(
-            "data-fast: a disk operation of the paired write took {write_median:.2} times one of the paired read (median of 8 rounds), over {FAST_WRITE_OP_TIME_RATIO_MAX}"
+            "{TIMING_MARK}data-fast: a disk operation of the paired write took {write_median:.2} times one of the paired read (median of 8 rounds), over {FAST_WRITE_OP_TIME_RATIO_MAX}"
         ));
     }
     Ok(format!(

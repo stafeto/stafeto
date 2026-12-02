@@ -38,6 +38,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::ci::TIMING_MARK;
 use crate::gpu_probe::{self, Scratch};
 use crate::monitor::Monitor;
 use crate::{comp_probe, focus_probe, lvgl_image, qemu};
@@ -587,7 +588,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     driven.map_err(|e| format!("lvgl-probe on {}: {e}", machine.name))?;
     if began.elapsed() > PROBE_WITHIN {
         return Err(format!(
-            "lvgl-probe on {}: {:.0} s, {} s at most",
+            "{TIMING_MARK}lvgl-probe on {}: {:.0} s, {} s at most",
             machine.name,
             began.elapsed().as_secs_f64(),
             PROBE_WITHIN.as_secs()

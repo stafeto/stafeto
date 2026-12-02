@@ -27,6 +27,7 @@
 //! again on the same disk.
 
 use super::*;
+use crate::ci::TIMING_MARK;
 use pkgd::host::{self, Contents, FileDevice, Item};
 use pkgfmt::cert::PURPOSE_PACKAGES;
 use pkgfmt::container::write::{Content, Item as Part, container, sign};
@@ -633,8 +634,15 @@ fn expect_within(lines: &[String], wanted: &[String]) -> Result<(), String> {
                 .iter()
                 .filter(|l| l.contains("pkgd") || l.contains("store-probe"))
                 .collect();
+            // A line that is missing from a console that says the kernel log lost records is
+            // the loss of a slow host (stafeto/stafeto#455); with no loss it is a fault.
+            let mark = if lost_records(lines).iter().any(|n| *n > 0) {
+                TIMING_MARK
+            } else {
+                ""
+            };
             return Err(format!(
-                "no line {line:?}; pkgd and the probe said {said:?}"
+                "{mark}no line {line:?}; pkgd and the probe said {said:?}"
             ));
         }
     }
@@ -1399,7 +1407,12 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
             runs += 1;
         }
         judge("the NVMe service", &blk, &BLK_STEP_KINDS).map_err(|e| {
-            format!("{e}; records the kernel log lost in each of {runs} runs: {lost:?}")
+            let mark = if e.contains(": no step ") && lost.iter().flatten().any(|n| *n > 0) {
+                TIMING_MARK
+            } else {
+                ""
+            };
+            format!("{mark}{e}; records the kernel log lost in each of {runs} runs: {lost:?}")
         })?;
         check_waits(
             &first,
