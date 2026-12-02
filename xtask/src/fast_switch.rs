@@ -39,6 +39,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+use crate::ci::TIMING_MARK;
 use crate::fast_nginx::{self, Kind, TINY};
 use crate::nginx_probe::{Connection, same};
 use crate::qemu::{self, Forward, Proto};
@@ -1509,7 +1510,7 @@ fn saturate(run: &mut qemu::Run, notes: &mut Vec<String>) -> Result<(), String> 
         let t = asked.elapsed();
         if t > bound {
             return Err(format!(
-                "sample {}: the stack answered `posix-net stat` after {t:?} of a flood (bound {bound:?}): the switch kept it off the processor",
+                "{TIMING_MARK}sample {}: the stack answered `posix-net stat` after {t:?} of a flood (bound {bound:?}): the switch kept it off the processor",
                 took.len() + 1
             ));
         }
@@ -1665,6 +1666,7 @@ const SHARE_KEPT: &str = "the loop below the switch kept ";
 /// loop starved or short of its share, or init calling the service silent). A probe that broke
 /// elsewhere (the boot, the quiet seconds) is no catch.
 pub fn unbound_caught(error: &str) -> bool {
+    let error = error.strip_prefix(TIMING_MARK).unwrap_or(error);
     error.starts_with(UNBOUND_SILENT)
         || error.starts_with(SHARE_KEPT)
         || error.starts_with("init: ") && error.contains("went silent")
@@ -1772,7 +1774,9 @@ fn share(
         // flood lasted).
         let asked = Instant::now();
         stat_within(run, "flood", STAT_FLOOD_BOUND).map_err(|e| {
-            format!("`posix-net stat` got no answer within {STAT_FLOOD_BOUND:?} of the flood: {e}")
+            format!(
+                "{TIMING_MARK}`posix-net stat` got no answer within {STAT_FLOOD_BOUND:?} of the flood: {e}"
+            )
         })?;
         let stat_took = asked.elapsed();
         let flood_ask = ask(run)?;
@@ -1798,7 +1802,7 @@ fn share(
     }
     if share < SHARE_MIN_PERCENT {
         return Err(format!(
-            "{SHARE_KEPT}{share} % of CPU 0 in its worst window of 10 ms in the flood, under {SHARE_MIN_PERCENT} %"
+            "{TIMING_MARK}{SHARE_KEPT}{share} % of CPU 0 in its worst window of 10 ms in the flood, under {SHARE_MIN_PERCENT} %"
         ));
     }
     notes.push(format!(

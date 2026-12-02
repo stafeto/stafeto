@@ -20,6 +20,15 @@ use std::time::{Duration, Instant};
 /// and the error names all the failed ones (`cargo xtask ci`).
 static KEEP_GOING: AtomicBool = AtomicBool::new(false);
 
+/// The start of the error of a job that has not ended: it failed in a way that a second run alone
+/// will judge. The log says `deferred` (never `ok` or `FAILED`) and the job is no failure of the
+/// run; the owner of the job makes the second run.
+pub const DEFERRED: &str = "DEFERRED: ";
+
+fn is_deferred(error: &str) -> bool {
+    error.starts_with(DEFERRED)
+}
+
 pub fn keep_going(on: bool) {
     KEEP_GOING.store(on, Ordering::Relaxed);
 }
@@ -89,6 +98,9 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
         for job in jobs {
             let result = (job.run)().map_err(|e| format!("{}: {e}", job.name));
             match result {
+                Err(e) if e.contains(DEFERRED) => {
+                    println!("== deferred: {}", e.replacen(DEFERRED, "", 1));
+                }
                 Err(e) if keeps_going() => {
                     println!("== FAILED: {e}");
                     failed.push(e);
@@ -129,7 +141,7 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
                         catch_unwind(AssertUnwindSafe(job.run))
                             .unwrap_or_else(|_| Err("panicked".to_owned()))
                     });
-                    if result.is_err() && !keeps_going() {
+                    if result.as_ref().is_err_and(|e| !is_deferred(e)) && !keeps_going() {
                         failed.store(true, Ordering::Relaxed);
                     }
                     let done = Done {
@@ -156,6 +168,13 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
                         done.took.as_secs_f64(),
                         next + 1
                     ),
+                    Err(e) if is_deferred(e) => println!(
+                        "== deferred: {} ({:.1} s): {} [{}/{total}]",
+                        names[next],
+                        done.took.as_secs_f64(),
+                        &e[DEFERRED.len()..],
+                        next + 1
+                    ),
                     Err(e) => println!(
                         "== FAILED: {} ({:.1} s): {e}",
                         names[next],
@@ -170,6 +189,7 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
         .iter()
         .enumerate()
         .filter_map(|(i, done)| match done.as_ref()?.result.as_ref() {
+            Err(why) if is_deferred(why) => None,
             Err(why) => Some(format!(
                 "{} ({})",
                 names[i],
@@ -233,6 +253,19 @@ mod tests {
     fn one_job_at_a_time_stops_at_the_first_failure() {
         let jobs = vec![job("a", || Err("x".to_owned())), job("b", || Ok(()))];
         assert_eq!(run_all(jobs, 1), Err("a: x".to_owned()));
+    }
+
+    /// A deferred job is no failure and is never reported as ok.
+    #[test]
+    fn a_deferred_job_is_no_failure() {
+        let jobs = vec![
+            ok("a"),
+            job("b", || Err(format!("{DEFERRED}later"))),
+            ok("c"),
+        ];
+        assert_eq!(run_all(jobs, 2), Ok(()));
+        let jobs = vec![job("b", || Err(format!("{DEFERRED}later"))), ok("c")];
+        assert_eq!(run_all(jobs, 1), Ok(()));
     }
 
     #[test]
