@@ -730,7 +730,7 @@ static void epoll_zero_held(void)
 	REQUIRE(setenv("STAFETO_NET_PROBE", "1", 1) == 0);
 	unsigned on = 1, off = 0;
 	if (setsockopt(s, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) != 0) {
-		printf("posix-net: epoll-zero-held note: the service has no probe build, not run\n");
+		printf("posix-net: epoll-zero-held note: skipped, the service has no probe build\n");
 		unsetenv("STAFETO_NET_PROBE");
 		REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
 		return;

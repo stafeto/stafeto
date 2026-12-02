@@ -135,8 +135,9 @@ struct Split {
 /// The probes with this start of their name run in the group `net`.
 const NET_PREFIX: &str = "net-";
 /// The probes of the group `net` that do not start with the prefix.
-const NET_NAMED: [&str; 17] = [
+const NET_NAMED: [&str; 18] = [
     "posix-net",
+    "posix-net steps",
     "fstack-probe",
     "fast-probe",
     "fast-probe-crash",
@@ -382,6 +383,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("entropy seed", 50),
     ("comp-probe", 75),
     ("posix-net wait-churn smp 2", 80),
+    ("posix-net steps", 130),
     ("its breaks", 50),
     ("posix-random-restart", 90),
     ("focus-probe", 75),
@@ -1042,6 +1044,7 @@ mod tests {
                 "net-try",
                 "net-tls",
                 "posix-net",
+                "posix-net steps",
                 "fstack-probe",
                 "fast-probe",
                 "fstack-device",
