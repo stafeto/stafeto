@@ -321,6 +321,11 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-probe", 12),
     ("data-crash", 130),
     ("init-wait", 55),
+    // Measured on the Mac under the load of other QEMUs (4.3 s and 7.7 s, 2.46 times faster than a runner, over 1.24).
+    ("late-connect", 9),
+    ("late-connect breaks", 20),
+    ("never-policy", 10),
+    ("never-policy breaks", 12),
     ("pkg-slot", 12),
     ("gpu-probe", 8),
     ("input-probe", 40),
@@ -673,7 +678,7 @@ struct Retry {
 }
 
 /// The retries and the quarantined failures of this run, for the annotations and the summary
-/// (as `posix_net::flicker_503_notes` does for stafeto#503).
+/// (the lines of the run that the summary and the annotations report).
 static RETRIES: Mutex<Vec<Retry>> = Mutex::new(Vec::new());
 static QUARANTINED_FAILURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -1354,14 +1359,6 @@ fn summary(label: &str, reports: &[Report], notes: &[String]) -> String {
     text
 }
 
-/// The annotations GitHub shows for the notes of the run (the retries of stafeto#503).
-fn warnings(label: &str, notes: &[String]) -> Vec<String> {
-    notes
-        .iter()
-        .map(|note| format!("::warning title=ci {label}: flicker stafeto#503::{note}"))
-        .collect()
-}
-
 struct Options {
     jobs: usize,
     group: Option<String>,
@@ -1425,10 +1422,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let began = Instant::now();
     let steps = select(all_steps(options.jobs), options.group.as_deref());
     let reports = execute(steps);
-    let notes = crate::posix_net::flicker_503_notes();
     let retries = retries_so_far();
-    let mut lines = notes.clone();
-    lines.extend(retry_summary(&retries, &quarantined_so_far()));
+    let lines = retry_summary(&retries, &quarantined_so_far());
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");
@@ -1447,9 +1442,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .filter(|r| matches!(r.outcome, Outcome::Failed(_)))
         .collect();
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        for line in warnings(&label, &notes) {
-            println!("{line}");
-        }
         for line in retry_annotations(&label, &retries) {
             println!("{line}");
         }
@@ -1644,17 +1636,15 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_of_the_flicker_shows_in_the_summary_and_as_a_warning() {
+    fn the_note_lines_come_after_the_steps_in_the_summary() {
         let reports = execute(vec![step("a", "ok", &[], || Ok(()))]);
-        let notes = ["flicker stafeto#503: a step was retried".to_owned()];
-        let text = summary("t", &reports, &notes);
-        assert!(text.contains("  flicker stafeto#503: a step was retried\n"));
-        assert!(!summary("t", &reports, &[]).contains("flicker"));
-        assert_eq!(
-            warnings("t", &notes),
-            ["::warning title=ci t: flicker stafeto#503::flicker stafeto#503: a step was retried"]
+        let lines = retry_summary(&[], &["fast-switch".to_owned()]);
+        let text = summary("t", &reports, &lines);
+        assert!(
+            text.ends_with("  retries: 0 ()\n  quarantined: 1 (fast-switch)\n"),
+            "{text}"
         );
-        assert!(warnings("t", &[]).is_empty());
+        assert!(!summary("t", &reports, &[]).contains("retries"));
     }
 
     #[test]

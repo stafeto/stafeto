@@ -124,6 +124,13 @@ pub struct ChannelLook {
 /// service whose HEARTBEATs init refused (the count and the instant of the last answered 0), a
 /// channel with a request queued or no receiver, a CPU that slept through the service's deadline.
 pub struct Diag<'a> {
+    /// The instants of the service's REGISTER and of the last answer to a CONNECT init held back
+    /// (the watchdog counts from the first and stands while init holds a CONNECT of the service).
+    pub registered_us: Option<u64>,
+    pub connect_answered_us: Option<u64>,
+    /// How long a CONNECT of the service has been held back, when one still is: a service whose
+    /// watchdog was paused for it and found silent after the bound of the pause.
+    pub held_us: Option<u64>,
     pub refused: u32,
     pub last_beat_us: Option<u64>,
     /// None when init holds no channel to the service or the call failed.
@@ -357,9 +364,21 @@ impl fmt::Display for Ms {
 }
 
 impl fmt::Display for Diag<'_> {
-    /// `; heartbeats refused R, last accepted at T ms|never; channel queued Q, receivers V|unknown;
+    /// `; registered at T ms|never; held connect answered at T ms|never; heartbeats refused R, last accepted at T ms|never; channel queued Q, receivers V|unknown;
     /// init on cpu C; nudged at T ms; cpu 0 slept I of S ms, W of U ms since the nudge; cpu 1 ...`
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (what, us) in [
+            ("registered", self.registered_us),
+            ("held connect answered", self.connect_answered_us),
+        ] {
+            match us {
+                Some(us) => write!(f, "; {what} at {}", Ms(us))?,
+                None => write!(f, "; {what} never")?,
+            }
+        }
+        if let Some(us) = self.held_us {
+            write!(f, "; connect held {}", Ms(us))?;
+        }
         write!(f, "; heartbeats refused {}, last accepted ", self.refused)?;
         match self.last_beat_us {
             Some(us) => write!(f, "at {}", Ms(us))?,
@@ -657,6 +676,9 @@ mod tests {
             thread: Some(thread(ThreadState::Receiving)),
             budgets: &budgets,
             diag: Some(Diag {
+                registered_us: Some(1_000),
+                connect_answered_us: Some(1_400_000),
+                held_us: None,
                 refused: 3,
                 last_beat_us: Some(1_100_250),
                 channel: Some(ChannelLook {
@@ -672,7 +694,8 @@ mod tests {
         let line = look.to_string();
         assert!(line.starts_with("init: tty silent service at 1666.399 ms, "));
         assert!(line.ends_with(
-            "pending 2; heartbeats refused 3, last accepted at 1100.250 ms; \
+            "pending 2; registered at 1.000 ms; held connect answered at 1400.000 ms; \
+             heartbeats refused 3, last accepted at 1100.250 ms; \
              channel queued 1, receivers 0; init on cpu 1; \
              cpu 0 slept 1600000.500 ms of 1666399.000 ms; cpu 1 slept 0.012 ms of 1660000.000 ms"
         ));
@@ -682,6 +705,9 @@ mod tests {
     #[test]
     fn what_init_could_not_read_is_said_so_and_a_boot_with_no_fault_prints_none_of_it() {
         let diag = Diag {
+            registered_us: None,
+            connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,
@@ -692,7 +718,7 @@ mod tests {
         };
         assert_eq!(
             diag.to_string(),
-            "; heartbeats refused 0, last accepted never; channel unknown; init on cpu ?"
+            "; registered never; held connect answered never; heartbeats refused 0, last accepted never; channel unknown; init on cpu ?"
         );
         // The line of the console driver has no `diag`: no new words there.
         let driver = Look {
@@ -735,6 +761,9 @@ mod tests {
             "a counter that reads lower saturates at 0"
         );
         let diag = Diag {
+            registered_us: None,
+            connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,
@@ -745,7 +774,7 @@ mod tests {
         };
         assert_eq!(
             diag.to_string(),
-            "; heartbeats refused 0, last accepted never; channel unknown; init on cpu 0; \
+            "; registered never; held connect answered never; heartbeats refused 0, last accepted never; channel unknown; init on cpu 0; \
              nudged at 2133.940 ms; \
              cpu 0 slept 88.107 ms of 2250.100 ms, 0.107 ms of 250.100 ms since the nudge; \
              cpu 1 slept 390.926 ms of 2200.300 ms, 200.926 ms of 250.300 ms since the nudge; \
@@ -974,6 +1003,9 @@ mod tests {
     #[test]
     fn the_place_is_one_clause_of_the_line_of_a_silent_service() {
         let diag = Diag {
+            registered_us: None,
+            connect_answered_us: None,
+            held_us: None,
             refused: 0,
             last_beat_us: None,
             channel: None,

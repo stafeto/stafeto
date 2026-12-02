@@ -16,6 +16,17 @@
 //! at the ceiling. Before its REGISTER an instance counts from its start.
 //! An expiry before the deadline is a stale one, of a deadline that moved
 //! since, and changes nothing.
+//!
+//! While init itself holds back a CONNECT of the service (the target has not registered, and
+//! init answers when it does), the service cannot send a heartbeat: its watchdog is paused,
+//! an expiry in that state is stale, and the answer to the CONNECT gives the service a full
+//! deadline from that instant (`pause`, `resume`).
+//!
+//! A service whose record is never restarted is not killed for its silence on the images
+//! that ship: init tells what it knows once, marks the service silent, and goes on waiting for
+//! its heartbeat (`Watched::silence`); the AWS image resets the machine after a long silence.
+
+use core::mem;
 
 /// The heartbeat of a service and its watchdog, in nanoseconds: the
 /// period of its heartbeats and how long init waits for one. The checks of
@@ -35,6 +46,55 @@ const LATE_DIVISOR: u64 = 4;
 /// confirms the silence.
 const LATE_MAX: u8 = 3;
 
+/// The kind of image init was built for: what its watchdog does to a silent service whose
+/// record is never restarted (`Watched::silence`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Image {
+    /// A test image: the silent service is killed, and the tests that wait for the kill rely on it.
+    Probe,
+    /// The image that ships: the silent service is kept and told of.
+    Release,
+    /// The image on AWS: as `Release`, and the machine is reset after `RESET_AFTER_NS` of silence.
+    Aws,
+}
+
+/// How long a service of the AWS image is silent in a row before the machine is reset. The probe
+/// of the policy (feature `never-policy-probe`) shortens it to 3 s.
+#[cfg(not(feature = "never-policy-probe"))]
+pub const RESET_AFTER_NS: u64 = 30_000_000_000;
+#[cfg(feature = "never-policy-probe")]
+pub const RESET_AFTER_NS: u64 = 3_000_000_000;
+
+/// A pause of the watchdog for a held CONNECT lasts this many deadlines of the record at most
+/// (from the first CONNECT held): a target that never registers does not blind the watchdog for
+/// good. The feature `break-no-pause-bound` removes the bound, for the probe `late-connect`.
+const PAUSE_DEADLINES: u64 = 4;
+
+const MS: u64 = 1_000_000;
+
+/// An instant as milliseconds of the clock, at least 1 (0 is "never"): a word of 32 bits per
+/// mark keeps the table of init small (it wraps after 49 days, which a mark of a lifetime of the
+/// instance does not reach).
+fn stamp(ns: u64) -> u32 {
+    u32::try_from(ns / MS).unwrap_or(u32::MAX).max(1)
+}
+
+fn ns_of(stamp: u32) -> u64 {
+    u64::from(stamp) * MS
+}
+
+/// What init does with a service its watchdog found silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// Kill it, and restart it by the record's policy.
+    Kill,
+    /// Keep it: `first` when this is the first expiry of the silence (init tells what it knows
+    /// then), and the timer goes to `deadline`, one period on.
+    Hold { first: bool, deadline: u64 },
+    /// The silence lasted `silent_ns`: reset the machine.
+    Reset { silent_ns: u64 },
+}
+
 impl Watch {
     /// The watchdog of an instance armed at `now`: its start, or its
     /// REGISTER; the deadline is now plus `deadline_ns`.
@@ -45,7 +105,13 @@ impl Watch {
             suspect: false,
             late: 0,
             refused: 0,
-            last_beat: None,
+            last_beat: 0,
+            held: 0,
+            epoch: 0,
+            hold_since: 0,
+            registered: 0,
+            connect_answered: 0,
+            silent_since: 0,
         }
     }
 }
@@ -62,7 +128,20 @@ pub struct Watched {
     /// The HEARTBEATs answered BAD_STATE since the watchdog was armed, and the instant of the last
     /// one answered 0 (the lines of a silent service tell them).
     refused: u32,
-    last_beat: Option<u64>,
+    last_beat: u32,
+    /// The CONNECT requests of the service that init holds back; the watchdog is paused while
+    /// there is one.
+    held: u8,
+    /// The instance the watchdog belongs to: a held CONNECT that comes from an earlier instance
+    /// of the record changes nothing here (`pause`, `resume`).
+    epoch: u16,
+    /// The instants of the first CONNECT held, of the service's REGISTER, of the last answer to
+    /// a CONNECT init held back, and of the first expiry of a silence that init keeps, as
+    /// `stamp`s (0 when it never happened).
+    hold_since: u32,
+    registered: u32,
+    connect_answered: u32,
+    silent_since: u32,
 }
 
 /// What an expiry of the timer means.
@@ -75,6 +154,9 @@ pub enum Action {
     Suspect { deadline: u64 },
     /// The second expiry in a row: the service went silent.
     Silent,
+    /// A CONNECT of the service that init holds back keeps the watchdog from judging: look
+    /// again at `recheck`, one period on.
+    Paused { recheck: u64 },
 }
 
 impl Watched {
@@ -82,11 +164,8 @@ impl Watched {
     /// deadline, and a mark of suspicion goes. Gives the new deadline, for
     /// the timer.
     pub fn beat(&mut self, now: u64) -> u64 {
-        self.last_beat = Some(now);
-        self.deadline = now.saturating_add(self.watch.deadline_ns);
-        self.suspect = false;
-        self.late = 0;
-        self.deadline
+        self.last_beat = stamp(now);
+        self.beat_deadline(now)
     }
 
     /// An expiry of the timer seen at `now` (Action). Init handles the
@@ -98,8 +177,21 @@ impl Watched {
     /// row; after that a late expiry confirms the silence, so the detection
     /// time stays bounded.
     pub fn expired(&mut self, now: u64) -> Action {
+        self.expired_while(now, true)
+    }
+
+    /// `expired`, where `blocked` says whether the thread that sends the heartbeats waits for
+    /// init's reply. A CONNECT init holds back pauses the watchdog only then: another thread of
+    /// the service that waits in a CONNECT does not keep the loop from beating.
+    pub fn expired_while(&mut self, now: u64, blocked: bool) -> Action {
         if now < self.deadline {
             return Action::Stale;
+        }
+        if blocked && self.held > 0 && !self.pause_over(now) {
+            self.deadline = now.saturating_add(self.watch.period_ns);
+            return Action::Paused {
+                recheck: self.deadline,
+            };
         }
         if self.suspect {
             let on_time = now - self.deadline <= self.watch.period_ns / LATE_DIVISOR;
@@ -119,9 +211,123 @@ impl Watched {
     /// it and is now, the one whose service init nudges (`proto_init::PROBE_BIT`). A late second
     /// expiry that re-arms the deadline is no first miss.
     pub fn expired_first(&mut self, now: u64) -> (Action, bool) {
+        self.expired_first_while(now, true)
+    }
+
+    /// `expired_first` with `blocked` of `expired_while`.
+    pub fn expired_first_while(&mut self, now: u64, blocked: bool) -> (Action, bool) {
         let was = self.suspect;
-        let action = self.expired(now);
+        let action = self.expired_while(now, blocked);
         (action, !was && matches!(action, Action::Suspect { .. }))
+    }
+
+    /// The service's REGISTER at `now`: the watchdog counts the heartbeats from here, with a full
+    /// deadline and no mark of suspicion. A CONNECT held back before it stays held. Gives the
+    /// new deadline.
+    pub fn register(&mut self, now: u64) -> u64 {
+        self.registered = stamp(now);
+        self.refused = 0;
+        self.last_beat = 0;
+        self.beat_deadline(now)
+    }
+
+    fn beat_deadline(&mut self, now: u64) -> u64 {
+        self.deadline = now.saturating_add(self.watch.deadline_ns);
+        self.suspect = false;
+        self.late = 0;
+        self.deadline
+    }
+
+    /// The pause of the watchdog has lasted its bound.
+    fn pause_over(&self, now: u64) -> bool {
+        !cfg!(feature = "break-no-pause-bound")
+            && now.saturating_sub(ns_of(self.hold_since))
+                >= PAUSE_DEADLINES.saturating_mul(self.watch.deadline_ns)
+    }
+
+    /// The watchdog belongs to the instance `epoch` of its record (a count of the record's
+    /// restarts): CONNECT requests of other instances are ignored.
+    pub const fn in_epoch(mut self, epoch: u16) -> Watched {
+        self.epoch = epoch;
+        self
+    }
+
+    /// Init holds back a CONNECT of the service (a request of the instance `epoch`) at `now`: the
+    /// service cannot send a heartbeat until init answers, so the watchdog stands (an expiry
+    /// looks again one period on, `Action::Paused`) until the last held one is answered, or for
+    /// `PAUSE_DEADLINES` deadlines from the first.
+    pub fn pause(&mut self, now: u64, epoch: u16) {
+        // The planted fault of the probe `late-connect`: the watchdog counts the wait for a
+        // held CONNECT as silence.
+        if cfg!(feature = "break-watch-through-connect") || epoch != self.epoch {
+            return;
+        }
+        if self.held == 0 {
+            self.hold_since = stamp(now);
+        }
+        self.held = self.held.saturating_add(1);
+    }
+
+    /// Init answered a CONNECT it held back, or dropped it, at `now` (a request of the instance
+    /// `epoch`). When it was the last one, the watchdog gives the service a full deadline from
+    /// `now`; gives that deadline, for the timer. A request of another instance changes nothing.
+    pub fn resume(&mut self, now: u64, epoch: u16) -> Option<u64> {
+        if self.held == 0 || epoch != self.epoch {
+            return None;
+        }
+        self.held -= 1;
+        self.connect_answered = stamp(now);
+        if self.held > 0 {
+            return None;
+        }
+        self.hold_since = 0;
+        Some(self.beat_deadline(now))
+    }
+
+    /// How long the first CONNECT held has been held at `now`, in ns, while one is.
+    pub fn held_for(&self, now: u64) -> Option<u64> {
+        (self.held > 0).then(|| now.saturating_sub(ns_of(self.hold_since)))
+    }
+
+    /// Whether a CONNECT of the service is held back.
+    pub fn paused(&self) -> bool {
+        self.held > 0
+    }
+
+    /// The instants of the service's REGISTER and of the last answer to a held CONNECT.
+    pub fn marks(&self) -> (Option<u64>, Option<u64>) {
+        let seen = |at: u32| (at != 0).then(|| ns_of(at));
+        (seen(self.registered), seen(self.connect_answered))
+    }
+
+    /// The silence of the service was found at `now` (`Action::Silent`): what init does with it
+    /// on `image`. A record that is restarted is killed on every image, as is any service on a
+    /// probe image. Else the service is kept: the timer goes one period on, and on the AWS image
+    /// a silence of `RESET_AFTER_NS` in a row resets the machine.
+    pub fn silence(&mut self, image: Image, never: bool, now: u64) -> Response {
+        if !never || image == Image::Probe || cfg!(feature = "break-never-policy") {
+            return Response::Kill;
+        }
+        let first = self.silent_since == 0;
+        if first {
+            self.silent_since = stamp(now);
+        }
+        let silent_ns = now.saturating_sub(ns_of(self.silent_since));
+        if image == Image::Aws && silent_ns >= RESET_AFTER_NS {
+            return Response::Reset { silent_ns };
+        }
+        self.deadline = now.saturating_add(self.watch.period_ns);
+        Response::Hold {
+            first,
+            deadline: self.deadline,
+        }
+    }
+
+    /// A service kept in its silence that sends a heartbeat at `now`: how long it was silent, in
+    /// ns, and the mark goes. Call it before `beat`.
+    pub fn recovered(&mut self, now: u64) -> Option<u64> {
+        let since = mem::take(&mut self.silent_since);
+        (since != 0).then(|| now.saturating_sub(ns_of(since)))
     }
 
     /// A HEARTBEAT refused (BAD_STATE).
@@ -131,7 +337,10 @@ impl Watched {
 
     /// The HEARTBEATs refused so far, and the instant of the last one answered 0.
     pub fn beats_refused(&self) -> (u32, Option<u64>) {
-        (self.refused, self.last_beat)
+        (
+            self.refused,
+            (self.last_beat != 0).then(|| ns_of(self.last_beat)),
+        )
     }
 
     /// The deadline the timer is set to.
@@ -152,6 +361,10 @@ impl Watched {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A millisecond: the marks keep that resolution, so a mark of a tiny instant of the tests
+    /// below reads as one.
+    const T: u64 = 1_000_000;
 
     /// A period of 20 and a deadline of 100, in any unit.
     const WATCH: Watch = Watch {
@@ -283,7 +496,7 @@ mod tests {
         assert_eq!(w.beat(40), 140);
         w.refuse();
         w.refuse();
-        assert_eq!(w.beats_refused(), (2, Some(40)));
+        assert_eq!(w.beats_refused(), (2, Some(T)));
         assert_eq!(
             w.expired_first(140),
             (Action::Suspect { deadline: 160 }, true)
@@ -294,7 +507,7 @@ mod tests {
             (Action::Suspect { deadline: 220 }, false)
         );
         assert_eq!(w.expired_first(220), (Action::Silent, false));
-        assert_eq!(w.beats_refused(), (2, Some(40)));
+        assert_eq!(w.beats_refused(), (2, Some(T)));
     }
 
     #[test]
@@ -321,10 +534,262 @@ mod tests {
         assert!(w.suspect());
         assert_eq!(w.beat(150), 250);
         assert!(!w.suspect());
-        assert_eq!(w.beats_refused(), (0, Some(150)));
+        assert_eq!(w.beats_refused(), (0, Some(T)));
         assert_eq!(
             w.expired_first(250),
             (Action::Suspect { deadline: 270 }, true)
         );
+    }
+
+    /// The tests of the pause and of the marks count in milliseconds, the unit of the marks.
+    const MS_WATCH: Watch = Watch {
+        period_ns: 20 * T,
+        deadline_ns: 100 * T,
+    };
+
+    /// The service holds a CONNECT of init: an expiry while paused looks again one period on and
+    /// changes no mark, a beat is accepted.
+    #[test]
+    fn an_expiry_while_a_connect_is_held_looks_again_one_period_on() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(0, 0);
+        assert!(w.paused());
+        assert_eq!(w.expired(100 * T), Action::Paused { recheck: 120 * T });
+        assert_eq!(w.deadline(), 120 * T);
+        assert!(!w.suspect());
+        assert_eq!(w.expired(110 * T), Action::Stale);
+        assert_eq!(w.expired(120 * T), Action::Paused { recheck: 140 * T });
+        assert_eq!(
+            w.expired_first(140 * T),
+            (Action::Paused { recheck: 160 * T }, false)
+        );
+    }
+
+    /// The pause has a bound: four deadlines from the first CONNECT held. After it the expiries
+    /// count as usual, and the time held is told.
+    #[test]
+    fn the_pause_ends_after_four_deadlines() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(T, 0);
+        let mut now = 100 * T;
+        // The timer looks again every period until the bound (400 ms from the first hold).
+        for _ in 0..16 {
+            let Action::Paused { recheck } = w.expired(now) else {
+                panic!("not paused at {now}");
+            };
+            assert_eq!(recheck, now + 20 * T);
+            now = recheck;
+        }
+        assert_eq!(now, 420 * T);
+        assert_eq!(w.held_for(now), Some(419 * T));
+        assert_eq!(w.expired(now), Action::Suspect { deadline: 440 * T });
+        assert_eq!(w.expired(440 * T), Action::Silent);
+        assert_eq!(w.held_for(440 * T), Some(439 * T));
+    }
+
+    #[test]
+    fn the_bound_counts_from_the_first_held_connect_and_a_new_hold_starts_over() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(50 * T, 0);
+        w.pause(300 * T, 0);
+        assert!(matches!(w.expired(100 * T), Action::Paused { .. }));
+        assert_eq!(w.resume(310 * T, 0), None);
+        assert_eq!(w.resume(320 * T, 0), Some(420 * T));
+        assert_eq!(w.held_for(320 * T), None);
+        w.pause(330 * T, 0);
+        assert!(matches!(w.expired(420 * T), Action::Paused { .. }));
+    }
+
+    #[test]
+    fn the_answer_to_a_held_connect_gives_a_full_deadline() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(0, 0);
+        assert_eq!(w.resume(1200 * T, 0), Some(1300 * T));
+        assert!(!w.paused());
+        assert_eq!(w.deadline(), 1300 * T);
+        assert_eq!(w.expired(1299 * T), Action::Stale);
+        assert_eq!(w.expired(1300 * T), Action::Suspect { deadline: 1320 * T });
+        assert_eq!(w.marks(), (None, Some(1200 * T)));
+    }
+
+    #[test]
+    fn a_suspect_service_is_clean_after_the_answer() {
+        let mut w = MS_WATCH.arm(0);
+        assert_eq!(w.expired(100 * T), Action::Suspect { deadline: 120 * T });
+        w.pause(110 * T, 0);
+        assert!(matches!(w.expired(120 * T), Action::Paused { .. }));
+        assert_eq!(w.resume(130 * T, 0), Some(230 * T));
+        assert!(!w.suspect());
+        assert_eq!(w.late(), 0);
+    }
+
+    #[test]
+    fn the_watchdog_stands_until_the_last_held_connect_is_answered() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(0, 0);
+        w.pause(0, 0);
+        assert_eq!(w.resume(50 * T, 0), None);
+        assert!(w.paused());
+        assert!(matches!(w.expired(100 * T), Action::Paused { .. }));
+        assert_eq!(w.resume(60 * T, 0), Some(160 * T));
+        assert_eq!(w.expired(160 * T), Action::Suspect { deadline: 180 * T });
+        // An answer with nothing held changes nothing.
+        let before = w;
+        assert_eq!(w.resume(170 * T, 0), None);
+        assert_eq!(w, before);
+    }
+
+    /// A request held by an instance that has ended and answered or dropped after the record
+    /// started again changes nothing in the watchdog of the new instance.
+    #[test]
+    fn a_held_request_of_an_earlier_instance_changes_nothing() {
+        let mut new = MS_WATCH.arm(0).in_epoch(3);
+        new.pause(10 * T, 3);
+        // The old instance (epoch 2): its pause is not counted, its resume is not either.
+        new.pause(20 * T, 2);
+        assert_eq!(new.resume(30 * T, 2), None);
+        assert!(
+            new.paused(),
+            "the held request of the new instance stays held"
+        );
+        assert_eq!(new.marks(), (None, None));
+        assert_eq!(new.resume(40 * T, 3), Some(140 * T));
+        // With nothing held, a resume of the old instance cannot make the count wrap.
+        assert_eq!(new.resume(50 * T, 2), None);
+        assert!(!new.paused());
+    }
+
+    #[test]
+    fn a_beat_while_a_connect_is_held_is_accepted() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(0, 0);
+        assert_eq!(w.beat(50 * T), 150 * T);
+        assert_eq!(w.beats_refused(), (0, Some(50 * T)));
+        assert!(w.paused());
+        assert!(matches!(w.expired(150 * T), Action::Paused { .. }));
+    }
+
+    /// A helper thread of the service waits in a CONNECT, and the thread that beats does not: the
+    /// service is judged as before.
+    #[test]
+    fn a_held_connect_of_another_thread_does_not_pause_the_watchdog() {
+        let mut w = MS_WATCH.arm(0);
+        w.pause(0, 0);
+        assert_eq!(
+            w.expired_first_while(100 * T, false),
+            (Action::Suspect { deadline: 120 * T }, true)
+        );
+        assert_eq!(w.expired_while(120 * T, false), Action::Silent);
+    }
+
+    /// The service of the incident: its REGISTER at 10 ms, a CONNECT held for 1200 ms, its loop
+    /// starting at 1210 ms with its first beat at once. The watchdog never finds it silent.
+    #[test]
+    fn a_service_whose_loop_starts_late_after_a_held_connect_is_not_silent() {
+        let mut w = MS_WATCH.arm(0);
+        assert_eq!(w.register(10 * T), 110 * T);
+        w.pause(10 * T, 0);
+        assert!(matches!(w.expired(110 * T), Action::Paused { .. }));
+        assert!(matches!(w.expired(130 * T), Action::Paused { .. }));
+        assert_eq!(w.resume(1200 * T, 0), Some(1300 * T));
+        assert_eq!(w.beat(1201 * T), 1301 * T);
+        assert_eq!(w.expired(1301 * T), Action::Suspect { deadline: 1321 * T });
+        assert_eq!(w.beat(1310 * T), 1410 * T);
+        assert_eq!(w.marks(), (Some(10 * T), Some(1200 * T)));
+    }
+
+    #[test]
+    fn a_register_keeps_a_held_connect_and_resets_the_counts() {
+        let mut w = MS_WATCH.arm(0);
+        w.refuse();
+        w.pause(0, 0);
+        assert_eq!(w.register(30 * T), 130 * T);
+        assert!(w.paused());
+        assert_eq!(w.beats_refused(), (0, None));
+        assert_eq!(w.marks(), (Some(30 * T), None));
+    }
+
+    #[test]
+    fn a_service_that_is_restarted_or_on_a_probe_image_is_killed() {
+        for image in [Image::Probe, Image::Release, Image::Aws] {
+            let mut w = MS_WATCH.arm(0);
+            assert_eq!(
+                w.silence(image, false, 1000 * T),
+                Response::Kill,
+                "{image:?}"
+            );
+        }
+        let mut w = MS_WATCH.arm(0);
+        assert_eq!(w.silence(Image::Probe, true, 1000 * T), Response::Kill);
+    }
+
+    #[test]
+    fn a_service_that_is_never_restarted_is_kept_on_a_release_image() {
+        let mut w = MS_WATCH.arm(0);
+        w.expired(100 * T);
+        assert_eq!(
+            w.silence(Image::Release, true, 120 * T),
+            Response::Hold {
+                first: true,
+                deadline: 140 * T
+            }
+        );
+        assert_eq!(w.deadline(), 140 * T);
+        // The next expiry of the silence is no first, however long it lasts.
+        assert_eq!(w.expired(140 * T), Action::Silent);
+        assert_eq!(
+            w.silence(Image::Release, true, 10_000_000 * T),
+            Response::Hold {
+                first: false,
+                deadline: 10_000_020 * T
+            }
+        );
+    }
+
+    #[test]
+    fn a_beat_ends_the_silence_and_says_how_long_it_was() {
+        let mut w = MS_WATCH.arm(0);
+        w.expired(100 * T);
+        w.silence(Image::Release, true, 120 * T);
+        w.expired(140 * T);
+        w.silence(Image::Release, true, 140 * T);
+        assert_eq!(w.recovered(300 * T), Some(180 * T));
+        assert_eq!(w.beat(300 * T), 400 * T);
+        assert!(!w.suspect());
+        assert_eq!(w.recovered(310 * T), None);
+        // A second silence is a first again.
+        w.expired(400 * T);
+        assert!(matches!(
+            w.silence(Image::Release, true, 420 * T),
+            Response::Hold { first: true, .. }
+        ));
+    }
+
+    #[test]
+    fn the_aws_image_resets_after_a_long_silence() {
+        let mut w = MS_WATCH.arm(0);
+        let t0 = 1_000_000_000;
+        assert!(matches!(
+            w.silence(Image::Aws, true, t0),
+            Response::Hold { first: true, .. }
+        ));
+        assert!(matches!(
+            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS - T),
+            Response::Hold { first: false, .. }
+        ));
+        assert_eq!(
+            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS),
+            Response::Reset {
+                silent_ns: RESET_AFTER_NS
+            }
+        );
+        // A beat in the window ends the count.
+        let mut w = MS_WATCH.arm(0);
+        w.silence(Image::Aws, true, t0);
+        w.recovered(t0 + 1000 * T);
+        assert!(matches!(
+            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS),
+            Response::Hold { first: true, .. }
+        ));
     }
 }
