@@ -127,6 +127,7 @@ name = "compositor"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "levels",
  "pixman",
  "proto-comp",
  "proto-gpu",
@@ -219,6 +220,7 @@ version = "0.7.0"
 dependencies = [
  "abi",
  "datafs",
+ "levels",
  "posix-clock",
  "proto-blk",
  "proto-clock",
@@ -563,6 +565,7 @@ dependencies = [
  "abi",
  "bootimg",
  "console-line",
+ "levels",
  "netd",
  "nvme",
  "nvme-blk",
@@ -692,6 +695,7 @@ name = "layerd"
 version = "0.7.0"
 dependencies = [
  "abi",
+ "levels",
  "posix-perm",
  "proto-data",
  "proto-fs",
@@ -702,6 +706,10 @@ dependencies = [
  "rt",
  "sha2",
 ]
+
+[[package]]
+name = "levels"
+version = "0.1.0"
 
 [[package]]
 name = "libc"
@@ -929,6 +937,7 @@ version = "0.7.0"
 dependencies = [
  "abi",
  "bootimg",
+ "levels",
  "pkgfmt",
  "proto-blk",
  "proto-fs",
@@ -1553,6 +1562,7 @@ name = "proto-process"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "levels",
  "proto-wire",
 ]
 
@@ -2214,6 +2224,7 @@ dependencies = [
  "kcore",
  "layer",
  "layerd",
+ "levels",
  "netd",
  "pkgd",
  "pkgfmt",

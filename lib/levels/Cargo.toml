@@ -1,0 +1,11 @@
+[package]
+name = "levels"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT"
+description = "The levels, budgets and periods of the threads of the services, workers and drivers: the one table the code and docs/levels.md take them from"
+
+[lib]
+bench = false

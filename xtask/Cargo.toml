@@ -52,6 +52,8 @@ proto-net = { path = "../proto/net" }
 # The host reference of the probe of OpenWF Composition (wfc.rs).
 wfc-ref = { path = "../tools/wfc-ref" }
 rtc = { path = "../lib/rtc" }
+# The table of levels, which the host test of docs/levels.md reads.
+levels = { path = "../lib/levels" }
 virtio-pci = { path = "../lib/virtio-pci" }
 
 [dev-dependencies]
