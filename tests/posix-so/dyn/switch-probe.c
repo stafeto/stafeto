@@ -39,6 +39,15 @@
  *                                requests, the ones `posix-net stat` makes) and say the longest
  *                                wait of a request in the time of the guest at the end:
  *                                `ask calls N max_us M`
+ *   switch-probe orphan PORT FROM N
+ *                                make N times the case of a SYN on the four of a stream that
+ *                                has closed (the service counts `orphan_reused`): a request
+ *                                to 127.0.0.1:PORT that keeps its end open holds the head of
+ *                                the service's queue of closed streams, so the sweep frees
+ *                                none behind it; then from the source port FROM+i a request
+ *                                is made and read to its end, its connection is reset (the
+ *                                service's stream closes), and the same source port connects
+ *                                again at once: `orphan ok N`
  *
  * Lines: `switch-probe: attached c N g G addr A/P mac M block F+C`,
  * `switch-probe: MODE refused K` (K frames refused by the switch since the
@@ -54,6 +63,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -446,6 +457,69 @@ static void ask(unsigned secs)
 	fflush(stdout);
 }
 
+/* A GET of /index.html over 127.0.0.1:port from the source port `from` (0 for any), read to the
+ * end of the answer; the descriptor is returned open. A bind or a connect that fails because the
+ * four is still held (the reset of the stream before is on its way) is made again. */
+static int get_open(uint16_t port, uint16_t from)
+{
+	static const char request[] = "GET /index.html HTTP/1.0\r\n\r\n";
+	char buffer[512];
+	int tries;
+
+	for (tries = 0; tries < 200; tries++) {
+		struct sockaddr_in a;
+		int one = 1;
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+		if (fd < 0)
+			fail("socket");
+		memset(&a, 0, sizeof a);
+		a.sin_family = AF_INET;
+		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		if (from) {
+			a.sin_port = htons(from);
+			setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+			if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+				close(fd);
+				pause_ms(10);
+				continue;
+			}
+		}
+		a.sin_port = htons(port);
+		if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+			close(fd);
+			pause_ms(10);
+			continue;
+		}
+		REQUIRE(write(fd, request, sizeof request - 1) == (ssize_t)(sizeof request - 1));
+		while (read(fd, buffer, sizeof buffer) > 0)
+			;
+		return fd;
+	}
+	fail("get_open");
+	return -1;
+}
+
+static void orphan(uint16_t port, uint16_t from, unsigned rounds)
+{
+	struct linger reset = { 1, 0 };
+	unsigned i;
+	int holder = get_open(port, 0);
+
+	for (i = 0; i < rounds; i++) {
+		int first = get_open(port, (uint16_t)(from + i));
+		int again;
+
+		setsockopt(first, SOL_SOCKET, SO_LINGER, &reset, sizeof reset);
+		close(first);
+		again = get_open(port, (uint16_t)(from + i));
+		close(again);
+	}
+	close(holder);
+	printf("switch-probe: orphan ok %u\n", rounds);
+	fflush(stdout);
+}
+
 int main(int argc, char **argv)
 {
 	const char *mode = argc > 1 ? argv[1] : "attach";
@@ -462,6 +536,10 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(mode, "ask") && argc > 2) {
 		ask((unsigned)atoi(argv[2]));
+		return 0;
+	}
+	if (!strcmp(mode, "orphan") && argc > 4) {
+		orphan((uint16_t)atoi(argv[2]), (uint16_t)atoi(argv[3]), (unsigned)atoi(argv[4]));
 		return 0;
 	}
 	if (!strcmp(mode, "saturate"))

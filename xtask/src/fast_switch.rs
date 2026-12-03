@@ -53,19 +53,18 @@ const CONF9: &str = "/etc/nginx/nginx-fast-9.conf";
 const CONF_B: &str = "/etc/nginx/nginx-fast-b.conf";
 const CONF1: &str = "/etc/nginx/nginx-fast.conf";
 const REQUESTS: usize = 200;
-/// The requests through the proxy to `httpd` on 127.0.0.1:8080, made in batches of this size. A
-/// stream of the service that has closed holds its four until the sweep frees it, and a worker's
-/// next connection may pick the same source port (the workers choose theirs at random from a
-/// block of 512): the service then lets the SYN start a new stream and counts it
-/// (`orphan_reused`). The case comes by chance, so the probe asks for it after each batch.
-const PROXY_BATCH: usize = 100;
-/// The most proxied requests the probe makes while waiting for the case. Forty runs on the
-/// GitHub runners met it after 100 to 1000 requests, 307 on the mean (counted in whole batches,
-/// so the true mean is near 260): one request meets it with a chance of about 1 in 260. With
-/// 4000 requests a false failure has the chance (1 - 1/260)^4000 = 2e-7, and a chance 1.5 times
-/// lower than measured still leaves 4e-5, under the bound of 1e-4 the probe holds. A run that
-/// meets the case early stops early (about 40 s); the worst run makes 4000 requests.
-const PROXY_MAX: usize = 4000;
+/// The requests through the proxy to `httpd` on 127.0.0.1:8080, made in one batch.
+const PROXY_REQUESTS: usize = 100;
+/// The SYNs on the four of a closed stream that `switch-probe orphan` makes. A stream of the
+/// service that has closed holds its four until the sweep frees it (the sweep goes every
+/// millisecond, oldest stream first, and stops at the first stream that is not closed), and a new
+/// SYN on that four starts a new stream and is counted (`orphan_reused`). The probe makes the
+/// case itself: a stream that stays open holds the head of the queue, so the sweep frees none of
+/// the streams behind it, and the same source port connects again right after its stream was
+/// reset.
+const ORPHAN_ROUNDS: u64 = 3;
+/// The first source port of the cases of `ORPHAN_ROUNDS`, under the block the workers choose from.
+const ORPHAN_PORT: u16 = 41000;
 /// The requests to nginx-fast's own port 80 through the proxy of the same worker.
 const SELF_REQUESTS: usize = 20;
 /// How long `posix-net stat` may take to answer in the flood of `share`, in the time of the
@@ -646,35 +645,54 @@ fn loopback(
             after_wget.line
         ));
     }
-    // The case comes by chance (see `PROXY_BATCH`): the requests go in batches and stop at the
-    // first batch after which the service has counted it.
-    let mut proxied = 0;
-    while proxied < PROXY_MAX {
-        if let Err(why) = requests(
-            "nginx-fast as a proxy to httpd over 127.0.0.1",
-            nginx,
-            "/up/index.html",
-            crate::rootfs::www_index(),
-            PROXY_BATCH,
-        ) {
-            let seen = stat(run, "lo-dbg").map(|s| s.line).unwrap_or_default();
-            let drops: Vec<String> = run
-                .lines()
-                .iter()
-                .filter(|l| l.contains("net: switch dropped") || l.contains("net: bypass"))
-                .rev()
-                .take(2)
-                .cloned()
-                .collect();
-            return Err(format!("{why}; the service says {seen} {drops:?}"));
+    // The SYN on the four of a closed stream, made on purpose (see `ORPHAN_ROUNDS`).
+    let before = stat(run, "lo-orphan0")?.orphan_reused;
+    run.send(&format!(
+        "switch-probe orphan 8080 {ORPHAN_PORT} {ORPHAN_ROUNDS}"
+    ))?;
+    run.expect_line(
+        "the cases of `switch-probe orphan`",
+        |l| l.contains("switch-probe: orphan ok ") || l.contains("failed errno"),
+        Duration::from_secs(120),
+    )
+    .and_then(|l| {
+        if l.contains("failed errno") {
+            Err(format!("switch-probe orphan: {l}"))
+        } else {
+            Ok(())
         }
-        proxied += PROXY_BATCH;
-        if stat(run, "lo-case")?.orphan_reused > 0 {
-            break;
-        }
+    })?;
+    run.expect("# ", DIALOG_STEP)?;
+    let reused = stat(run, "lo-orphan1")?;
+    if reused.orphan_reused < before + ORPHAN_ROUNDS {
+        return Err(format!(
+            "{ORPHAN_ROUNDS} SYNs on the four of a closed stream were made and the service counted {} of them (orphan_reused {before} to {}): {}",
+            reused.orphan_reused - before,
+            reused.orphan_reused,
+            reused.line
+        ));
+    }
+    if let Err(why) = requests(
+        "nginx-fast as a proxy to httpd over 127.0.0.1",
+        nginx,
+        "/up/index.html",
+        crate::rootfs::www_index(),
+        PROXY_REQUESTS,
+    ) {
+        let seen = stat(run, "lo-dbg").map(|s| s.line).unwrap_or_default();
+        let drops: Vec<String> = run
+            .lines()
+            .iter()
+            .filter(|l| l.contains("net: switch dropped") || l.contains("net: bypass"))
+            .rev()
+            .take(2)
+            .cloned()
+            .collect();
+        return Err(format!("{why}; the service says {seen} {drops:?}"));
     }
     notes.push(format!(
-        "{proxied} proxied requests until a SYN met a closed stream on its four"
+        "{ORPHAN_ROUNDS} SYNs on the four of a closed stream (orphan_reused {before} to {}), {PROXY_REQUESTS} proxied requests",
+        reused.orphan_reused
     ));
     // The last proxied connection is still closing: its final packets count in `looped` until
     // two readings agree.
@@ -691,12 +709,6 @@ fn loopback(
     if after_proxy.looped <= after_wget.looped {
         return Err(format!(
             "the proxy's packets did not go through the tables: {}",
-            after_proxy.line
-        ));
-    }
-    if after_proxy.orphan_reused == 0 {
-        return Err(format!(
-            "no SYN of {proxied} proxied requests met a closed stream on its four: the probe does not reach the case: {}",
             after_proxy.line
         ));
     }
