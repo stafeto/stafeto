@@ -1,0 +1,37 @@
+[package]
+name = "layer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The command of the layered root of stafeto: list, status, freeze, rollback, squash, check and remove, over the layer service"
+build = "build.rs"
+
+# `break-layer-check-exit`: a deliberate fault for the probe `layer-cli breaks` (a check that found
+# a difference exits with 0). No shipped image builds it; an xtask test keeps it out.
+[features]
+break-layer-check-exit = []
+
+# What the command decides, apart from the calls it makes: tested on the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "layer"
+test = false
+bench = false
+
+[dependencies]
+proto-layer = { path = "../../proto/layer" }
+proto-pkg = { path = "../../proto/pkg" }
+proto-wire = { path = "../../proto/wire" }
+
+# The program alone runs on stafeto: the host tests of the library build
+# without the layer.
+[target.'cfg(target_os = "none")'.dependencies]
+libc-ffi = { path = "../../tests/libc-ffi" }
+posix-abi = { path = "../../lib/posix-abi" }
+posix-crt = { path = "../../lib/posix-crt", features = ["layer"] }
+proto-process = { path = "../../proto/process" }
+rt = { path = "../../lib/rt" }
