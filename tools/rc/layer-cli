@@ -55,6 +55,32 @@ interrupt() {
     echo "layer-cli: $name exit $rc"
 }
 
+# A freeze whose seal runs in the background, and a rollback to the layer it froze sent while the
+# seal runs (stafeto#838): the service takes the rollback and answers when its turn comes, so the
+# command ends with the layer rolled back to and no second try. The poll of STATUS has no sleep: it
+# ends when the job `seal` shows.
+queued() {
+    layer status > /tmp/cli-st 2>&1
+    set -- $(grep '^live layer: ' /tmp/cli-st)
+    live=$3
+    layer freeze -m queued > /tmp/cli-q 2>&1 &
+    pid=$!
+    n=0
+    while [ $n -lt 2000 ]; do
+        layer status > /tmp/cli-st 2>&1
+        if grep -q '^job: seal' /tmp/cli-st; then
+            break
+        fi
+        n=$((n + 1))
+    done
+    echo "layer-cli: seal seen after $n polls, live layer $live"
+    step rollbackq layer rollback "$live"
+    wait $pid
+    rc=$?
+    show queuedfreeze /tmp/cli-q
+    echo "layer-cli: queuedfreeze exit $rc"
+}
+
 # Waits until STATUS says no job runs (the files of a removed layer go in the background).
 quiet() {
     n=0
@@ -82,11 +108,17 @@ while [ $n -lt 120 ]; do
     sleep 1
 done
 echo "layer-cli: servers up after $n s"
-# Whatever of the servers' start is left holds the layers a moment: wait for the job list of the
-# service to be empty (at most ten minutes), and let the ten tries of a BUSY request absorb the rest.
-quiet
+# The second boot sends a FREEZE at once, while what is left of the start (the checks and seals of
+# the service, the writes of its counters) may still run: the service takes the order and answers
+# when its turn comes (stafeto#838), with no second try.
 if [ -f /data/layer-cli-phase ]; then
     echo "layer-cli: phase 2 begin"
+    step freezestart layer freeze -m start
+fi
+# Whatever of the servers' start is left holds the layers a moment: wait for the job list of the
+# service to be empty (at most ten minutes).
+quiet
+if [ -f /data/layer-cli-phase ]; then
     step check layer check all
     step list layer list
     echo "layer-cli: phase 2 done"
@@ -139,6 +171,17 @@ interrupt intcheck check layer check all
 interrupt intfreeze seal layer freeze -m big2
 quiet
 step listint layer list
+# A rollback sent while a seal of a layer of 12 MiB runs.
+dd if=/dev/urandom of=/etc/cli-seal bs=1024 count=12288 2>/dev/null
+queued
+quiet
+# A FREEZE while a file of the live layer is held open for writing is refused with the cause, and
+# goes through when the file is closed.
+exec 3> /etc/cli-held
+step freezewriters layer freeze -m held
+exec 3>&-
+step freezereleased layer freeze -m released
+quiet
 echo 1 > /data/layer-cli-phase
 sleep 2
 echo "layer-cli: phase 1 done"

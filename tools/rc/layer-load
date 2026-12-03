@@ -18,8 +18,9 @@ echo "layer-load: first status wait"
 layer-names status wait
 mkdir -p /c5
 
-# A FREEZE is refused with BUSY while the layer service commits something of its own (the counter of
-# numbers): it is sent again after a second, up to twenty times.
+# A FREEZE that finds the layer service busy with a write of its own waits in the service's queue
+# (stafeto#838); it is sent again after a second, up to twenty times, when the session of the old
+# instance is lost at a restart.
 freeze() {
     n=0
     while [ $n -lt 20 ]; do

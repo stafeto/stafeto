@@ -4,7 +4,7 @@
 //! The `freeze` and `list` series of the probe of the layered root (C5 part A): a helper the C probe
 //! of the POSIX layer starts (`/bin/layer-names freeze [note]`, `/bin/layer-names list <frozen>
 //! <live>`). It speaks to the layer service through a session of its own (TakeRoot, SESSION) and
-//! ends with a code the C probe reads: 0 for what was asked, 3 for BUSY, 1 for any other failure.
+//! ends with a code the C probe reads: 0 for what was asked, 3 for BUSY or WRITERS, 1 for any other failure.
 //!
 //! `freeze` sends FREEZE and takes the result of the long operation (WAIT with a key, TAKE until
 //! READY), checks that the layer it froze is sealed (the FREEZE of part B waits for the seal) and
@@ -22,14 +22,15 @@ use proto_wire::{Writer, long};
 /// How many times TAKE is asked (5 ms of the probe's time between two) before a long job counts as
 /// lost: the seal of a layer of 64 MiB and 8,000 names under `-icount` takes minutes of it.
 const LONG_POLLS: u32 = 200_000;
-/// How many times a FREEZE or a ROLLBACK that was refused with BUSY is asked again, and the pause
-/// between the asks.
-const BUSY_RETRIES: u32 = 40;
-const BUSY_PAUSE_US: u32 = 500_000;
-
-/// The code of a refusal of the service as the helper's exit code.
+/// The code of a refusal of the service as the helper's exit code: 3 for a refusal that waits for
+/// the operator or for the end of other work (BUSY, WRITERS: a file of the live layer is open for
+/// writing), 1 for any other.
 fn code_of(status: u32) -> i32 {
-    if status == l::BUSY { 3 } else { 1 }
+    if status == l::BUSY || status == l::WRITERS {
+        3
+    } else {
+        1
+    }
 }
 
 /// The answers STARTING the series in hand has met (the long request and its TAKEs, STATUS).
@@ -157,28 +158,9 @@ fn take_long(
             }
         };
     }
-    // A FREEZE or a ROLLBACK is refused with BUSY while the layer service commits something of its
-    // own (the counter of numbers, the write of an earlier change): ask again after a pause, a
-    // bounded number of times, and say how many times it took.
-    if what == "freeze" || what == "rollback" {
-        let mut retries = 0u32;
-        while a.status() == l::BUSY && retries < BUSY_RETRIES {
-            retries += 1;
-            unsafe extern "C" {
-                fn usleep(micros: u32) -> core::ffi::c_int;
-            }
-            // SAFETY: a plain call.
-            unsafe { usleep(BUSY_PAUSE_US) };
-            a = match call(s, request, rt::handle::Outgoing::new()) {
-                Some(a) => a,
-                None => {
-                    say(format_args!("{what} FAILED: no answer"));
-                    return Err(1);
-                }
-            };
-        }
-        say(format_args!("{what} BUSY retries {retries}"));
-    }
+    // A FREEZE or a ROLLBACK that finds the service busy with another order, a seal or a write of
+    // COMPOSITION is taken and waits in the queue of the service (stafeto#838): the answer is WAIT,
+    // and TAKE below ends with the result. No send is repeated here.
     if a.status() != 0 {
         say(format_args!("{what} refused with {}", a.status()));
         return Err(code_of(a.status()));

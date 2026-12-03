@@ -2485,7 +2485,7 @@ static int bare_first(void) {
 /* ---- the stack of layers (the roles "freeze" and "freezereread", `cargo xtask layer-posix freeze`) ----
  *
  * The probe makes names, freezes the live layer with the helper `/bin/layer-names freeze` (a Rust
- * program that speaks to the layer service: exit 0 when the layer was frozen, 3 for BUSY) and
+ * program that speaks to the layer service: exit 0 when the layer was frozen, 3 for a refusal: WRITERS or BUSY) and
  * works on the names of the frozen layer. The second boot, on the same disk, reads what the layers
  * left. */
 

@@ -68,6 +68,10 @@ pub struct Waits {
     /// A client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE: the order is
     /// ordered or at the thread.
     pub order: bool,
+    /// An order waits in the queue for its turn (`queue`): the client holds its place and the
+    /// service starts the order when the write or the job in the way ends, so the worker stands
+    /// at the level of the programs for the whole wait.
+    pub queued: bool,
     /// A write of COMPOSITION that the hasher asked for (a seal, the flags of a check, the counter
     /// of numbers, a drop, the raise of the root) is ordered or at the thread: the job of the
     /// hasher goes on only when the write has ended, and a seal ends with it.
@@ -80,7 +84,13 @@ impl Waits {
     pub fn press(self) -> bool {
         let order = self.order && !cfg!(feature = "break-layerd-freeze-unpressed");
         let commit = self.commit && !cfg!(feature = "break-layerd-seal-commit-unpressed");
-        self.copy || self.copies_full || self.counter || self.change_lock || order || commit
+        self.copy
+            || self.copies_full
+            || self.counter
+            || self.change_lock
+            || order
+            || commit
+            || self.queued
     }
 }
 
@@ -112,6 +122,16 @@ mod tests {
         };
         assert!(commit.press());
         // The write has ended and nothing else waits: the worker goes down again.
+        assert!(!Waits::default().press());
+    }
+
+    #[test]
+    fn an_order_in_the_queue_presses_the_worker_until_it_starts() {
+        let queued = Waits {
+            queued: true,
+            ..Waits::default()
+        };
+        assert!(queued.press());
         assert!(!Waits::default().press());
     }
 
