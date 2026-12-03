@@ -1587,6 +1587,7 @@ impl PipeService {
         let mut wakes = Wakes::default();
         let put = self.pipes.sock_send(
             &s.data.held,
+            s.data.root,
             endpoint,
             send.flags,
             &fds[..send.nfds],
