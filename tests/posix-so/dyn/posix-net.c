@@ -2857,6 +2857,22 @@ static unsigned buffers_now(int name)
 static struct { int c, s, ep; } zero_set[ZERO_SETS];
 static int zero_go;
 static int zero_misses[3];
+/* The counters of the workers go under a lock: an atomic add of four bytes would need a helper
+ * of the compiler (__aarch64_ldadd4_relax) that libc.so does not export. */
+static pthread_mutex_t count_lock = PTHREAD_MUTEX_INITIALIZER;
+static void count_one(int *n)
+{
+	pthread_mutex_lock(&count_lock);
+	(*n)++;
+	pthread_mutex_unlock(&count_lock);
+}
+static int counted(int *n)
+{
+	pthread_mutex_lock(&count_lock);
+	int v = *n;
+	pthread_mutex_unlock(&count_lock);
+	return v;
+}
 
 static void *zero_worker(void *arg)
 {
@@ -2882,7 +2898,7 @@ static void *zero_worker(void *arg)
 				n = select(zero_set[i].s + 1, &rfds, NULL, NULL, &none);
 			}
 			if (n != 1)
-				__atomic_add_fetch(&zero_misses[kind], 1, __ATOMIC_RELAXED);
+				count_one(&zero_misses[kind]);
 		}
 	}
 	return NULL;
@@ -2947,10 +2963,10 @@ static void *park_worker(void *arg)
 	struct epoll_event ev[4];
 	while (!__atomic_load_n(&zero_go, __ATOMIC_ACQUIRE))
 		sched_yield();
-	__atomic_add_fetch(&park_started, 1, __ATOMIC_RELAXED);
+	count_one(&park_started);
 	int n = epoll_wait(zero_set[i].ep, ev, 4, 0);
 	if (n != 1 || ev[0].data.u64 != (uint64_t)i + 1)
-		__atomic_add_fetch(&park_misses, 1, __ATOMIC_RELAXED);
+		count_one(&park_misses);
 	return NULL;
 }
 
@@ -2984,7 +3000,7 @@ static void epoll_zero_parked(void)
 			REQUIRE(pthread_create(&workers[i], NULL, park_worker, (void *)(intptr_t)i) == 0);
 		__atomic_store_n(&zero_go, 1, __ATOMIC_RELEASE);
 		long until = now_ms() + 20000;
-		while (__atomic_load_n(&park_started, __ATOMIC_RELAXED) < PARK_THREADS && now_ms() < until)
+		while (counted(&park_started) < PARK_THREADS && now_ms() < until)
 			pause_ms(10);
 		/* Time for every call to reach the service and park (or be refused). */
 		pause_ms(300);
