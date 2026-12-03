@@ -95,6 +95,7 @@ cargo xtask help         # every command
 | [docs/non-preemptible-paths.md](docs/non-preemptible-paths.md) | bounded kernel paths and their costs |
 | [docs/layers.md](docs/layers.md) | the layered root: its limits, what a program sees at each limit and the command `layer` |
 | [docs/data.md](docs/data.md) | the data volume as `/data` for programs: the rules, the large calls, the leases and the limits |
+| [docs/levels.md](docs/levels.md) | the levels, budgets and periods of every service, worker and driver as the code has them today, held to the code by a test |
 | [docs/posix-coverage.md](docs/posix-coverage.md) | POSIX coverage and the conformance work left |
 | [docs/openwf.md](docs/openwf.md) | OpenWF Composition and Display for C programs: what is implemented, how to run the demo, the differences and the real-time properties |
 | [docs/desk.md](docs/desk.md) | the window manager `desk`: the frames, the panel, the launch list, resizing, maximizing and minimizing, the clock, the memory it needs and how the probe judges it |
