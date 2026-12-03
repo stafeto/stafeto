@@ -262,7 +262,7 @@ fn programs(layerd: &'static [&'static str]) -> Vec<ImageProgram> {
     // `STAFETO_PRED_MAP_OFF=1` leaves the map of predecessors of littlefs out, for the figures of the
     // removal and the rename of a directory before it (issue #646).
     let data: &'static [&'static str] = if std::env::var_os("STAFETO_PRED_MAP_OFF").is_some() {
-        &["steps", "pred-map-off"]
+        &["steps", "probe-pred-map-off"]
     } else {
         &["steps"]
     };

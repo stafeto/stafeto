@@ -33,9 +33,9 @@ probe-restart = []
 probe-lapse = []
 # The map of predecessors of the list of metadata pairs is compared with a walk after every commit
 # (`cargo xtask data-posix atomic`): more reads, so no probe that gates the steps has it.
-pred-check = ["datafs/pred-check"]
+probe-pred-check = ["datafs/pred-check"]
 # No map of predecessors (the measurement before it): see lib/datafs.
-pred-map-off = ["datafs/pred-map-off"]
+probe-pred-map-off = ["datafs/pred-map-off"]
 # The stop handler exits at once (the probe of the stop handlers must catch it).
 break-datafs-stop = []
 # The deliberate breaks of the probes of the service (`STAFETO_DATA_POSIX_BREAK`, `cargo xtask
