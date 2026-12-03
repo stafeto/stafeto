@@ -805,6 +805,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "steps")]
             let began = rt::time::now();
             #[cfg(feature = "steps")]
+            let reads_before = volume.as_mut().map_or(0, |fs| fs.device().device.reads);
+            #[cfg(feature = "steps")]
             stretch::begin(
                 request
                     .get(..2)
@@ -963,7 +965,11 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
             #[cfg(feature = "steps")]
             if job.kind == REQUEST {
-                longest_job(request, began);
+                let reads = volume
+                    .as_mut()
+                    .map_or(0, |fs| fs.device().device.reads)
+                    .saturating_sub(reads_before);
+                longest_job(request, began, reads);
             }
             // The facts of a lapse that jobs waited for, said after the job of the first waiter: the
             // probe of the lease (`cargo xtask data-posix atomic`) judges them.
@@ -1186,10 +1192,10 @@ fn tail_slice(server: &mut Server, fs: &mut Volume) -> bool {
 
 /// The longest job of each method so far, in microseconds, under the feature `steps` (the probe of
 /// the steps of the loop reads the lines): a job that takes longer than the last of its method says
-/// so, `datafs: job <method> longest <us> us`. The time is the worker's whole job, disk waits
+/// so, `datafs: job <method> longest <us> us (<reads> disk reads)`. The time is the worker's whole job, disk waits
 /// included, from the pick-up to the reply.
 #[cfg(feature = "steps")]
-fn longest_job(request: &[u8], began: u64) {
+fn longest_job(request: &[u8], began: u64, reads: u64) {
     static LONGEST: [core::sync::atomic::AtomicU64; 64] =
         [const { core::sync::atomic::AtomicU64::new(0) }; 64];
     let Some(number) = request.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]])) else {
@@ -1202,7 +1208,7 @@ fn longest_job(request: &[u8], began: u64) {
     let slot = &LONGEST[usize::from(number) % LONGEST.len()];
     if us > slot.load(Relaxed) {
         slot.store(us, Relaxed);
-        rt::println!("datafs: job {method:?} longest {us} us");
+        rt::println!("datafs: job {method:?} longest {us} us ({reads} disk reads)");
     }
 }
 

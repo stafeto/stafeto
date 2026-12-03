@@ -42,6 +42,8 @@ mod tests_open;
 #[cfg(test)]
 mod tests_perm;
 #[cfg(test)]
+mod tests_pred;
+#[cfg(test)]
 mod tests_scale;
 #[cfg(test)]
 mod tests_tail;

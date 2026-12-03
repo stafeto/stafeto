@@ -254,7 +254,8 @@ impl Server {
     /// into another directory, at the cap a RENAME to a longer name): NO_SPACE when the volume has
     /// `PAIRS_MAX` pairs or more. The estimate (the last count plus what the commits since may have
     /// added) is kept below the cap with no read. When it reaches the cap, or there is no count yet,
-    /// the pairs are counted and the exact count decides: a refusal is never made on the estimate.
+    /// the pairs are counted (from the map of predecessors with no read, else by a walk of the list)
+    /// and the exact count decides: a refusal is never made on the estimate.
     /// After a refusal on an exact count the service does not count again until a removal, so a
     /// refused loop costs one count. A removal, which is never refused, is what makes room.
     pub(super) fn room_for_pair<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> Res<()> {
@@ -266,7 +267,23 @@ impl Server {
         if self.pairs.refused {
             return Err(p::code(p::NO_SPACE));
         }
-        let (pairs, _) = self.recount(fs)?;
+        let pairs = match (fs.pairs_from_map(), self.pairs.dirs) {
+            // The map of predecessors holds the pairs of the list: the count needs no read. It
+            // does not count the directories, so the line of the mismatch between the directories
+            // the service follows and the ones on the disk (`take_dirs_mismatch`) is not made
+            // here: the recount of the mount and of each refresh walk (`recount`, a walk of the
+            // list) still makes it. The cheap count is kept because the recount at the cap costs
+            // a walk of the list on each creation that reaches the cap, which is the cost this
+            // map takes away, and the mismatch line is a report that a refresh walk gives within
+            // minutes.
+            (Some(pairs), Some(dirs)) => {
+                self.pairs.known = Some(pairs);
+                self.pairs.since = 0;
+                self.pairs.report = Some((pairs, dirs));
+                pairs
+            }
+            _ => self.recount(fs)?.0,
+        };
         if pairs >= self.pairs_max {
             self.pairs.refused = true;
             Err(p::code(p::NO_SPACE))

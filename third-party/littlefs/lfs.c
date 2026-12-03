@@ -1972,6 +1972,239 @@ static int lfs_dir_alloc(lfs_t *lfs, lfs_mdir_t *dir) {
 #endif
 
 #ifndef LFS_READONLY
+// stafeto: the map of predecessors. lfs_fs_pred finds the pair before a pair by
+// walking the list of metadata pairs from its head, so removing or moving a
+// directory costs a walk of the volume. With cfg->pred_buffer the list is
+// walked once, at mount, and the map keeps the answer for every pair of it:
+// the key is the smaller block of the pair (the end of the list has a key of
+// its own), the cell holds the pair before. The map lives in memory only and
+// is never trusted past what is checked:
+// - every successful commit of a pair calls lfs_pred_commit, which knows two
+//   changes of the tail of a pair that is in the list: the pair after it is
+//   taken out (a removal or a move of a directory: the pair after that one
+//   follows it), and new pairs are put in after it (a mkdir, a split of the
+//   pair, which wrote them before and told lfs_pred_push). Any other change,
+//   a pair that moved to a new block, and any failed commit make the map
+//   invalid, and the next lookup builds it again with one walk;
+// - a lookup fetches the pair the map names and checks that its tail is the
+//   pair that was asked for, else the answer is the walk's;
+// - a map that does not fit (too many pairs, a long probe) is off until the
+//   next mount and the walk of the release answers.
+// Nothing changes on the disk. With LFS_PRED_CHECK and lfs->pred.check the map
+// is compared with a walk after every commit and a difference is LFS_ERR_CORRUPT.
+#define LFS_PRED_END 0xfffffffeU
+#define LFS_PRED_PROBES 32
+enum {LFS_PRED_OFF, LFS_PRED_VALID, LFS_PRED_INVALID};
+
+static lfs_block_t lfs_pred_key(const lfs_block_t pair[2]) {
+    if (lfs_pair_isnull(pair)) {
+        return LFS_PRED_END;
+    }
+    return pair[0] < pair[1] ? pair[0] : pair[1];
+}
+
+static bool lfs_pred_same(const lfs_block_t a[2], const lfs_block_t b[2]) {
+    return (lfs_pair_isnull(a) && lfs_pair_isnull(b)) || lfs_pair_issync(a, b);
+}
+
+static lfs_size_t lfs_pred_home(const lfs_t *lfs, lfs_block_t key) {
+    return (lfs_size_t)((key * 2654435761U) >> (32 - lfs_ctz(lfs->pred.n)));
+}
+
+static struct lfs_pred_cell *lfs_pred_get(lfs_t *lfs, lfs_block_t key) {
+    lfs_size_t i = lfs_pred_home(lfs, key);
+    for (int probes = 0; probes < LFS_PRED_PROBES; probes++) {
+        struct lfs_pred_cell *c = &lfs->pred.cells[i];
+        if (c->key == LFS_BLOCK_NULL) {
+            return NULL;
+        }
+        if (c->key == key) {
+            return c;
+        }
+        i = (i+1) & (lfs->pred.n-1);
+    }
+    return NULL;
+}
+
+static void lfs_pred_invalid(lfs_t *lfs) {
+    if (lfs->pred.state == LFS_PRED_VALID) {
+        lfs->pred.state = LFS_PRED_INVALID;
+    }
+    lfs->pred.npending = 0;
+}
+
+// A commit failed: the disk may hold what it wrote (a failed flush after the checksum), so the map
+// is no longer the list. LFS_PRED_BREAK_ERROR is for the host tests of this only.
+#ifdef LFS_PRED_BREAK_ERROR
+#define lfs_pred_failed(lfs) ((void)(lfs))
+#else
+#define lfs_pred_failed(lfs) lfs_pred_invalid(lfs)
+#endif
+
+static void lfs_pred_put(lfs_t *lfs, lfs_block_t key, const lfs_block_t pred[2]) {
+    lfs_size_t i = lfs_pred_home(lfs, key);
+    for (int probes = 0; probes < LFS_PRED_PROBES; probes++) {
+        struct lfs_pred_cell *c = &lfs->pred.cells[i];
+        if (c->key == LFS_BLOCK_NULL) {
+            if ((lfs->pred.used+1) * 100 > lfs->pred.n * 53) {
+                break;
+            }
+            c->key = key;
+            lfs->pred.used += 1;
+        } else if (c->key != key) {
+            i = (i+1) & (lfs->pred.n-1);
+            continue;
+        }
+        c->pair[0] = pred[0];
+        c->pair[1] = pred[1];
+        return;
+    }
+    // too many pairs or a probe too long: off until the next mount
+    lfs->pred.state = LFS_PRED_OFF;
+    lfs->pred.npending = 0;
+}
+
+static void lfs_pred_del(lfs_t *lfs, lfs_block_t key) {
+    struct lfs_pred_cell *cells = lfs->pred.cells;
+    lfs_size_t mask = lfs->pred.n-1;
+    struct lfs_pred_cell *c = lfs_pred_get(lfs, key);
+    if (!c) {
+        return;
+    }
+    // close the hole: a later cell of the run moves into it when its home is
+    // not between the hole and the cell
+    lfs_size_t hole = (lfs_size_t)(c - cells);
+    for (lfs_size_t j = (hole+1) & mask; cells[j].key != LFS_BLOCK_NULL;
+            j = (j+1) & mask) {
+        lfs_size_t home = lfs_pred_home(lfs, cells[j].key);
+        if (((j-home) & mask) >= ((j-hole) & mask)) {
+            cells[hole] = cells[j];
+            hole = j;
+        }
+    }
+    cells[hole].key = LFS_BLOCK_NULL;
+    lfs->pred.used -= 1;
+}
+
+static void lfs_pred_reset(lfs_t *lfs) {
+    for (lfs_size_t i = 0; i < lfs->pred.n; i++) {
+        lfs->pred.cells[i].key = LFS_BLOCK_NULL;
+    }
+    lfs->pred.used = 0;
+    lfs->pred.npending = 0;
+    lfs->pred.state = lfs->pred.n ? LFS_PRED_VALID : LFS_PRED_OFF;
+}
+
+// A pair that a split or a new directory wrote, with the tail it was given: no
+// pair links it yet, and the commit that links it finds it here.
+static void lfs_pred_push(lfs_t *lfs,
+        const lfs_block_t pair[2], const lfs_block_t tail[2]) {
+    if (lfs->pred.state != LFS_PRED_VALID) {
+        return;
+    }
+    int i = 0;
+    while (i < lfs->pred.npending
+            && !lfs_pair_issync(lfs->pred.pending[i].pair, pair)) {
+        i++;
+    }
+    if (i == LFS_PRED_PENDING) {
+        lfs_pred_invalid(lfs);
+        return;
+    }
+    lfs->pred.npending += (i == lfs->pred.npending);
+    lfs->pred.pending[i].pair[0] = pair[0];
+    lfs->pred.pending[i].pair[1] = pair[1];
+    lfs->pred.pending[i].tail[0] = tail[0];
+    lfs->pred.pending[i].tail[1] = tail[1];
+}
+
+// The commit of a pair is done: po and to are the pair and its tail before it,
+// dir is the pair and the tail after.
+static void lfs_pred_commit(lfs_t *lfs, const lfs_block_t po[2],
+        const lfs_block_t to[2], const lfs_mdir_t *dir) {
+    if (lfs->pred.state != LFS_PRED_VALID) {
+        return;
+    }
+    const lfs_block_t *pn = dir->pair;
+    const lfs_block_t *tn = dir->tail;
+    if (!lfs_pair_issync(po, (const lfs_block_t[2]){0, 1})
+            && !lfs_pred_get(lfs, lfs_pred_key(po))) {
+        // not in the list: a new pair, or a pair that is not linked yet
+        lfs_pred_push(lfs, pn, tn);
+        return;
+    }
+    if (!lfs_pair_issync(po, pn)) {
+        lfs_pred_invalid(lfs);
+        return;
+    }
+    if (lfs_pred_same(to, tn)) {
+        return;
+    }
+    const struct lfs_pred_cell *c = lfs_pred_get(lfs, lfs_pred_key(to));
+    if (!c || !lfs_pair_issync(c->pair, pn)) {
+        lfs_pred_invalid(lfs);
+        return;
+    }
+
+    // the pair after this one is taken out: the pair after that one is the new tail
+    c = lfs_pred_get(lfs, lfs_pred_key(tn));
+    if (c && lfs_pair_issync(c->pair, to)) {
+#ifndef LFS_PRED_BREAK_RESET
+        lfs_pred_del(lfs, lfs_pred_key(to));
+#endif
+        lfs_pred_put(lfs, lfs_pred_key(tn), pn);
+        return;
+    }
+
+    // new pairs after this one: the chain from the new tail ends at the old
+    int chain[LFS_PRED_PENDING];
+    int n = 0;
+    const lfs_block_t *cur = tn;
+    while (!lfs_pred_same(cur, to)) {
+        int i = 0;
+        while (i < lfs->pred.npending
+                && !lfs_pair_issync(lfs->pred.pending[i].pair, cur)) {
+            i++;
+        }
+        if (i == lfs->pred.npending || n == LFS_PRED_PENDING
+                || lfs_pred_get(lfs, lfs_pred_key(cur))) {
+            lfs_pred_invalid(lfs);
+            return;
+        }
+        chain[n++] = i;
+        cur = lfs->pred.pending[i].tail;
+    }
+#ifdef LFS_PRED_BREAK_INSERT
+    n = 0;
+#endif
+    const lfs_block_t *prev = pn;
+    for (int k = 0; k < n; k++) {
+        const struct lfs_pred_pending *e = &lfs->pred.pending[chain[k]];
+        lfs_pred_put(lfs, lfs_pred_key(e->pair), prev);
+        prev = e->pair;
+    }
+    lfs_pred_put(lfs, lfs_pred_key(to), prev);
+    // the pairs are linked: they leave the list of the waiting
+    int keep = 0;
+    for (int i = 0; i < lfs->pred.npending; i++) {
+        bool linked = false;
+        for (int k = 0; k < n; k++) {
+            linked = linked || chain[k] == i;
+        }
+        if (!linked) {
+            lfs->pred.pending[keep++] = lfs->pred.pending[i];
+        }
+    }
+    lfs->pred.npending = (uint8_t)keep;
+}
+
+#ifdef LFS_PRED_CHECK
+static int lfs_pred_verify(lfs_t *lfs);
+#endif
+static void lfs_pred_build(lfs_t *lfs);
+#endif
+
+#ifndef LFS_READONLY
 static int lfs_dir_drop(lfs_t *lfs, lfs_mdir_t *dir, lfs_mdir_t *tail) {
     // steal state
     int err = lfs_dir_getgstate(lfs, tail, &lfs->gdelta);
@@ -2013,6 +2246,7 @@ static int lfs_dir_split(lfs_t *lfs,
         return res;
     }
 
+    lfs_pred_push(lfs, tail.pair, tail.tail);
     dir->tail[0] = tail.pair[0];
     dir->tail[1] = tail.pair[1];
     dir->split = true;
@@ -2347,7 +2581,7 @@ static int lfs_dir_splittingcompact(lfs_t *lfs, lfs_mdir_t *dir,
 #endif
 
 #ifndef LFS_READONLY
-static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
+static int lfs_dir_relocatingcommit_(lfs_t *lfs, lfs_mdir_t *dir,
         const lfs_block_t pair[2],
         const struct lfs_mattr *attrs, int attrcount,
         lfs_mdir_t *pdir) {
@@ -2516,6 +2750,32 @@ fixmlist:;
         }
     }
 
+    return state;
+}
+#endif
+
+#ifndef LFS_READONLY
+// stafeto: the commit of the release, and the map of predecessors told of it
+static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
+        const lfs_block_t pair[2],
+        const struct lfs_mattr *attrs, int attrcount,
+        lfs_mdir_t *pdir) {
+    lfs_block_t po[2] = {pair[0], pair[1]};
+    lfs_block_t to[2] = {dir->tail[0], dir->tail[1]};
+    int state = lfs_dir_relocatingcommit_(lfs, dir, pair, attrs, attrcount, pdir);
+    if (state < 0) {
+        lfs_pred_failed(lfs);
+        return state;
+    }
+    if (state != LFS_OK_DROPPED) {
+        lfs_pred_commit(lfs, po, to, dir);
+#ifdef LFS_PRED_CHECK
+        int err = lfs_pred_verify(lfs);
+        if (err) {
+            return err;
+        }
+#endif
+    }
     return state;
 }
 #endif
@@ -2718,6 +2978,7 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
         const struct lfs_mattr *attrs, int attrcount) {
     int orphans = lfs_dir_orphaningcommit(lfs, dir, attrs, attrcount);
     if (orphans < 0) {
+        lfs_pred_failed(lfs);
         return orphans;
     }
 
@@ -2727,6 +2988,7 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
         // created some
         int err = lfs_fs_deorphan(lfs, false);
         if (err) {
+            lfs_pred_failed(lfs);
             return err;
         }
     }
@@ -4801,6 +5063,23 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->root[1] = LFS_BLOCK_NULL;
     lfs->mlist = NULL;
     lfs->seed = 0;
+#ifndef LFS_READONLY
+    // stafeto: the map of predecessors, empty until mount fills it (a format
+    // leaves it so: the next lookup builds it)
+    lfs->pred.cells = lfs->cfg->pred_buffer;
+    lfs->pred.n = 0;
+    if (lfs->pred.cells && lfs->cfg->pred_size >= 2*sizeof(struct lfs_pred_cell)) {
+        lfs->pred.n = 2;
+        while (lfs->pred.n < 0x40000000U && lfs->pred.n*2*sizeof(struct lfs_pred_cell)
+                <= lfs->cfg->pred_size) {
+            lfs->pred.n *= 2;
+        }
+    }
+    lfs->pred.used = 0;
+    lfs->pred.npending = 0;
+    lfs->pred.builds = 0;
+    lfs->pred.state = lfs->pred.n ? LFS_PRED_INVALID : LFS_PRED_OFF;
+#endif
     lfs->gdisk = (lfs_gstate_t){0};
     lfs->gstate = (lfs_gstate_t){0};
     lfs->gdelta = (lfs_gstate_t){0};
@@ -4933,6 +5212,9 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
     }
 
     // scan directory blocks for superblock and any global updates
+#ifndef LFS_READONLY
+    lfs_pred_reset(lfs);
+#endif
     lfs_mdir_t dir = {.tail = {0, 1}};
     struct lfs_tortoise_t tortoise = {
         .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
@@ -5067,6 +5349,13 @@ static int lfs_mount_(lfs_t *lfs, const struct lfs_config *cfg) {
         if (err) {
             goto cleanup;
         }
+
+#ifndef LFS_READONLY
+        // stafeto: the pair before the next one in the list is this one
+        if (lfs->pred.state == LFS_PRED_VALID) {
+            lfs_pred_put(lfs, lfs_pred_key(dir.tail), dir.pair);
+        }
+#endif
     }
 
     // update littlefs with gstate
@@ -5241,7 +5530,60 @@ int lfs_fs_traverse_(lfs_t *lfs,
 }
 
 #ifndef LFS_READONLY
-static int lfs_fs_pred(lfs_t *lfs,
+#ifdef LFS_PRED_CHECK
+// The map and a walk of the list must say the same.
+static int lfs_pred_verify(lfs_t *lfs) {
+    if (lfs->pred.state != LFS_PRED_VALID || !lfs->pred.check) {
+        return 0;
+    }
+    lfs_mdir_t dir = {.tail = {0, 1}};
+    struct lfs_tortoise_t tortoise = {
+        .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
+        .i = 1,
+        .period = 1,
+    };
+    lfs_size_t pairs = 0;
+    while (!lfs_pair_isnull(dir.tail)) {
+        if (lfs_tortoise_detectcycles(&dir, &tortoise) < 0
+                || lfs_dir_fetch(lfs, &dir, dir.tail)) {
+            return 0;
+        }
+        const struct lfs_pred_cell *c = lfs_pred_get(lfs, lfs_pred_key(dir.tail));
+        if (!c || !lfs_pair_issync(c->pair, dir.pair)) {
+            return LFS_ERR_CORRUPT;
+        }
+        pairs += 1;
+    }
+    return pairs == lfs->pred.used ? 0 : LFS_ERR_CORRUPT;
+}
+#endif
+
+// The walk of the whole list that fills the map (after a failure, or for a
+// volume that was not mounted by lfs_mount).
+static void lfs_pred_build(lfs_t *lfs) {
+    lfs_pred_reset(lfs);
+    lfs_mdir_t dir = {.tail = {0, 1}};
+    struct lfs_tortoise_t tortoise = {
+        .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
+        .i = 1,
+        .period = 1,
+    };
+    while (!lfs_pair_isnull(dir.tail)) {
+        if (lfs_tortoise_detectcycles(&dir, &tortoise) < 0
+                || lfs_dir_fetch(lfs, &dir, dir.tail)) {
+            lfs_pred_invalid(lfs);
+            return;
+        }
+        lfs_pred_put(lfs, lfs_pred_key(dir.tail), dir.pair);
+        if (lfs->pred.state != LFS_PRED_VALID) {
+            return;
+        }
+    }
+}
+#endif
+
+#ifndef LFS_READONLY
+static int lfs_fs_pred_walk(lfs_t *lfs,
         const lfs_block_t pair[2], lfs_mdir_t *pdir) {
     // iterate over all directory directory entries
     pdir->tail[0] = 0;
@@ -5269,6 +5611,46 @@ static int lfs_fs_pred(lfs_t *lfs,
     }
 
     return LFS_ERR_NOENT;
+}
+#endif
+
+#ifndef LFS_READONLY
+// stafeto: the pair before a pair, from the map of predecessors when it can say,
+// else from the walk of the release.
+static int lfs_fs_pred(lfs_t *lfs,
+        const lfs_block_t pair[2], lfs_mdir_t *pdir) {
+    if (lfs->pred.state == LFS_PRED_INVALID) {
+        lfs->pred.builds += 1;
+        lfs_pred_build(lfs);
+    }
+    if (lfs->pred.state == LFS_PRED_VALID && !lfs_pair_isnull(pair)) {
+        const struct lfs_pred_cell *c = lfs_pred_get(lfs, lfs_pred_key(pair));
+        if (c) {
+            lfs_block_t hint[2] = {c->pair[0], c->pair[1]};
+            int ferr = lfs_dir_fetch(lfs, pdir, hint);
+            if (ferr) {
+                // the hinted pair cannot be read: the walk answers, and the map is built again
+                lfs_pred_invalid(lfs);
+            } else {
+#ifndef LFS_PRED_BREAK_TAIL
+                if (!lfs_pair_issync(pdir->tail, pair)) {
+                    lfs_pred_invalid(lfs);
+                    return lfs_fs_pred_walk(lfs, pair, pdir);
+                }
+#endif
+#ifdef LFS_PRED_CHECK
+                lfs_mdir_t walked;
+                if (lfs->pred.check
+                        && lfs_fs_pred_walk(lfs, pair, &walked) == 0
+                        && !lfs_pair_issync(walked.pair, pdir->pair)) {
+                    return LFS_ERR_CORRUPT;
+                }
+#endif
+                return 0;
+            }
+        }
+    }
+    return lfs_fs_pred_walk(lfs, pair, pdir);
 }
 #endif
 
@@ -5784,6 +6166,7 @@ static int lfs_fs_forceconsistency(lfs_t *lfs) {
 
     err = lfs_fs_deorphan(lfs, true);
     if (err) {
+        lfs_pred_failed(lfs);
         return err;
     }
 
