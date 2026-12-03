@@ -1,6 +1,8 @@
 # Status details
 
-The README gives the short picture; this page keeps the details of each part of the system and its known limits. Numbers are from `main` after #225, unless a section names its own step.
+The README gives the short picture; this page keeps the details of each part of the system and its known limits. Numbers are from `main` after #847 (3 December 2026), unless a section names its own step or date. `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
+
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 are no longer signed or maintained.
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -12,8 +14,8 @@ on four kinds of machine:
 - Apple Virtualization.framework without QEMU: the same kernel image,
   with the Virtio PCI console driven by a user-space service
   (`cargo xtask vz`);
-- AWS EC2 Graviton (t4g.small in `eu-central-1`), booted through an EFI loader,
-  with the ENA network device.
+- AWS EC2 Graviton (t4g.small, 2 vCPUs, in `eu-central-1`), booted through an
+  EFI loader, with the ENA network device and an NVMe data volume.
 
 **Kernel.** 38 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
@@ -51,6 +53,11 @@ overflow (the interrupt is served late) and the kernel log ring of 64 records ca
 (the driver reports the count). A RAM file service (`services/ramfs`) holds files
 and directories. Programs build on `lib/rt`, which owns handles, runs
 service loops and starts children through a start protocol.
+
+**Data volume, network, packages and graphics** are described in their own
+sections after the POSIX parts below: the data file service (`datafs`), the
+layer service (`layerd`), the network service (`netd`), the package service
+(`pkgd`) and the compositor with the window manager `desk`.
 
 **Shells.** The native shell boots by default and knows `help`, `echo`,
 `uptime`, `ps`, `mem`, `bench`, `trace` and `crash uart`; the last one
@@ -183,7 +190,7 @@ the services and the limits.
 
 **C library.** relibc (MIT) is the C library of every POSIX program,
 BusyBox included; its platform is the layer's `stafeto_*` functions.
-os-test's `basic` suite passes 1,184 of its 1,187 tests (the three `dlfcn`
+os-test's `basic` suite passes 1,184 of 1,187 tests (the three `dlfcn`
 tests need a dynamic loader), with no
 listed exception; its io, malloc, process and signal suites, `basic/spawn`,
 `basic/unistd` `exec*` and the `basic` tests that call `fork` run on it in
@@ -218,7 +225,7 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the release freezes the ABI series 0.5.
+and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5 and 0.6 are frozen and the series 0.7 is open until the tag 0.7.0.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
@@ -226,7 +233,107 @@ run in the pipe service. The same service holds POSIX message queues, XSI
 queues, semaphores and shared memory, and named semaphores. The library
 brings asynchronous I/O (`aio_*`, `lio_listio`) over threads.
 
-**Tests.** `kcore` has 438 host tests; `cargo xtask ci` runs them with the
+**The data volume.** The data file service (`services/datafs`, over a
+patched littlefs on the data disk, an NVMe disk on EC2) serves `/data` to
+POSIX programs with permissions by the rules of POSIX, and a cut of the power
+leaves the old or the new generation of a file ([data.md](data.md)). A
+`read`, `write`, `pread` or `pwrite` of any size, and `readv` and `writev`,
+go in parts of up to 64 KiB through a window of 128 KiB under a lease and are
+atomic against other callers; a lease lapses after 1 s and the program gets a
+short count. Under QEMU, `dd` of 64 MiB in blocks of 1 MiB writes in 3.3 s
+and reads in about 4.1 s on a Mac with Apple silicon, and writes in 8.7 s and
+reads in about 10.7 s on the GitHub runners (`cargo xtask data-posix fast`,
+[data.md](data.md)). The volume holds 1,024 directories and 2,048 metadata
+pairs, 1,024 entries in a directory and files up to 2,147,483,647 bytes, and
+has no hard links (`link` is EMLINK, `pathconf(_PC_LINK_MAX)` is 1). A map of
+predecessors in littlefs turns the 6,033 device reads of an `rmdir` on a
+volume of 2,048 pairs into 26. A path of depth 240 still costs `rename` 0.87 s
+and `unlink` 0.54 s on the scale volume (#823), and a create on a volume with
+a large file pays for a walk of the volume (#683).
+
+**The layered root.** On the shell images the root is the files of the image
+(the lower set) under layers on the data volume, merged by the layer service
+(`services/layerd`); the QEMU archives have no data volume and keep the root
+in memory. The steps C0 to C5 are on `main`: copy up of lower files at the
+first write, the stack of layers, sealing with a manifest of fs-verity digests
+(root and chain id), a check of every layer, rollback, removal and squash, and
+the command `layer` with `list`, `status`, `freeze`, `rollback`, `squash`,
+`check` and `remove` ([layers.md](layers.md)). `docs/layers.md` states every
+limit with the number from the code and what a program sees at it, and the
+host test `limits_doc` fails when a number of that file or of `docs/data.md`
+differs from its constant: 16 layers on a volume, 15 snapshots on a new
+volume, 10,240 entries in the index, 1,024 marks a squash accepts, 192
+sessions of the service. The Open POSIX Test Suite passes on this root as on
+the RAM root (1,986 of 2,036; `cargo xtask open-posix --layered`, run by hand,
+about 15 minutes on a Mac, outside the groups of `ci`).
+Measured on AWS, t4g.small, `eu-central-1`, 3 December 2026, two runs of one
+image on fresh volumes, 8,192 names in the live layer and two busy loops for
+the loaded rows (report of the repeat of the C5 measurement): start to READY
+4.69 s (4.69 and 4.68 s); first build of the index of 8,192 names 8.3 s (8.3
+and 8.4 s); a freeze with no load 55 ms to the commit and 90 ms to the seal
+(54 to 56 ms and 88 to 91 ms); three freezes under two busy loops 0.48 to
+0.64 s to the commit, and the second and third seal in 0.96 to 1.04 s; the
+first freeze under load seals after 71 and 73 s (#846); rollback to READY 0.35
+to 0.39 s; restart 0.43 to 0.47 s; a check of all layers (4,859 files) 16 s;
+a copy up of 16 MiB at the first write 5.5 and 5.6 s (2.89 and 2.85 MiB/s).
+They are measures of one machine type with two runs, and no bound is claimed
+from them. OCI export and import of layers and compositions for a process tree
+are not in 0.7.0: they wait for a second volume format (#777 to #779).
+Known limits of the layered root: FREEZE and ROLLBACK are refused with
+WRITERS while a file of the live layer is open for writing (#747); a queued
+ROLLBACK or REMOVE has no bound on its wait under steady writes (#853); the
+reply of FREEZE comes after the seal (#839); a restart or a rollback of the
+layer service gives EIO to the directory descriptions that running programs
+hold, and a reboot is the clean way after a rollback.
+
+**The network.** The network service (`services/netd`) is a TCP/IP stack in
+user space over smoltcp with sockets and epoll, DHCP, a resolver, and its
+steps are held to the bound of 18,369 ticks under `-icount` in CI, as in
+0.3.0. The programs on it are `wget` and `curl` over TLS, nginx, nginx
+on a user-space FreeBSD stack (F-Stack, `nginx-fast`) and Dropbear SSH. On
+EC2 the stack runs over the ENA device with one queue pair and no LLQ or
+transmit offload yet (#728, #759). A restart of `netd` leaves running
+programs with ENETDOWN and nobody restarts nginx or Dropbear, so on the
+public image SSH is lost until a reboot (#757). A response over HTTP/2 from
+nginx is cut short about once in ten runs of `nginx-probe` (#826; the probe is
+under quarantine until 17 December 2026).
+**Network numbers and their conditions.** The one comparison with Linux is
+the measurement of 13 November 2026 (pull request #318; the figures are in
+the notes of 0.3.0): Apple Virtualization.framework on one Mac with Apple
+silicon, 4 CPUs for each guest, the guest and `wrk -t2 -c64` on the same Mac,
+Linux guest with nginx and one worker, median of six rounds in two sessions
+with the segmentation offload off. `nginx-fast` on its own device (one
+worker) answered 189,109 requests a second at 1 KiB against 164,183 for the
+Linux guest, and 53,898 against 115,921 at 10 KiB, where the Linux guest was
+faster. These figures are for that Mac and that hypervisor, they were not
+repeated on AWS, and no claim of speed against Linux
+follows from them. The first measurement against Linux on AWS is in the
+plan of the next milestone (#761). `docs/net-bench.md` has the method.
+
+**Packages and AWS.** Programs are packages with one description file each,
+signed, with a signed index per series (`docs/packages.md`,
+`docs/release.md`). The public AWS image is the image of 0.6.1 until the tag
+0.7.0 (a t4g.small, a second 2 GiB data volume that keeps the SSH host key and
+the accounts, SSH as `user` with `doas`); which root the image of 0.7.0 has
+is the owner's choice at the tag (the notes of 0.7.0). A series of packages
+is supported while it gets the weekly signature: the newest and each older one
+for 30 days after its successor opened. The series 0.3 and 0.4 are no longer
+signed or maintained (their nginx 1.30.6 has nine known issues), and the pages
+drop them from the weekly signature by that rule (`docs/release.md`, "Support
+of series").
+
+**Graphics.** The composition service (`services/compositor`) draws up to
+sixteen windows with damage lists and a frame clock on the screen of 640 by
+400 that its protocol is sized for ([compositor.md](compositor.md)); the window
+manager `desk` frames them ([desk.md](desk.md)); C programs draw with EGL 1.5
+and OpenGL ES 2.0, 3.0 and 3.1 on Mesa 26.3.1 with the softpipe driver
+([egl.md](egl.md)) or show scenes with OpenWF Composition and Display
+([openwf.md](openwf.md)); the dEQP suite of Khronos runs against it
+([deqp.md](deqp.md)). A late frame is told by its phase in the frame probe;
+one late frame now and then still shows on slow hosts (#589). The Wayland
+stack is built by scripts and is in no image ([wayland.md](wayland.md)).
+
+**Tests.** `kcore` has 547 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
 kernel tests, the EL0 test `init` and the guest probes, and `cargo xtask hvf`
 runs the set on Apple silicon. `ci` runs on every pull request on GitHub
 Actions.
@@ -243,16 +350,20 @@ Actions.
   another writer can land between them; whole lines come only through the
   console service. Probe images run on a kernel that keeps the headers, and
   the probe runner puts the lines back whole.
-- SMP runs on up to 8 CPUs (QEMU, HVF and VZ are tested with 4); the
-  bounds of a real-time analysis on several CPUs still wait for a board
-  (docs/smp.md).
+- SMP runs on up to 8 CPUs (`MAX_CPUS` is 8). `ci` runs the kernel tests,
+  the test init and the guest probes on 4 CPUs in QEMU under emulation (the
+  boots of the groups `smp 4`, `posix-threads smp 4`, `posix-procs smp 4` and
+  others, `xtask/src/ci.rs`), and HVF and Apple VZ are run by hand with 4 CPUs.
+  No run uses 8 CPUs and nothing is measured on a board, so the bounds of a
+  real-time analysis on several CPUs still wait for one (docs/smp.md). The
+  public AWS image runs on the 2 CPUs of a t4g.small.
 - Time budgets of the RAM file, pipe and terminal services: each takes at most C of each
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.5. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.7. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
-- No PinePhone port yet.
+- No hardware board port yet; the first board planned is the PINE A64-LTS (issue #805).
 - `fork` copies everything the layer maps, with no copy on write (about
   70 us a MiB on HVF); mappings made past the
   layer are not in the copy, and a program that `init` starts itself gets
@@ -281,8 +392,10 @@ Actions.
   restart of the entropy service the processes that ran before keep their
   generators but not their session: their children get `ENOSYS` from
   `getentropy`, and `arc4random` ends them.
-- Files live in RAM; ext4 is read from an image inside the guest, with no
-  block driver.
+- The RAM file service keeps the files of the root of an image with no data
+  volume, and they are gone after a restart; `/data` and the layered root keep
+  theirs on the data volume. ext4 is read from an image inside the guest, with
+  no block driver.
 - Shared C library (in progress): `tools/build-libc-so.py` builds `libc.so`
   (relibc, openlibm and the layer, 2.6 MB with symbols, 2.0 MB in an image,
   about 2,000 relocations) and the probe programs of `tests/posix-so`

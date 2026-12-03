@@ -65,6 +65,17 @@ Publishing the release of `stafeto/stafeto` is the approval that starts
 `cargo xtask dist` runs the same code on a developer machine with the
 development key and writes the files to `target/dist/`.
 
+## Before the tag
+
+Check these on the commit that is to be tagged, in this order, and set no tag before every line holds:
+
+1. The `ci` of the commit is green on `main` (the groups of the file `.github/workflows/ci.yml`).
+2. `README.md`, `docs/status.md` and the notes `docs/releases/<version>.md` say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`, in the group `host` of `ci`): the size of the kernel image of `kernel/size.txt` and the number of system calls in the README and the status page, the figures the two pages share, the notes of the version and their link from the README, every `cargo xtask` command the three documents name, every relative link, the table of the documents of `docs/` and the map of directories in the README, and the wording of real time (soft real time with measured bounds, no claim of hard real time) and of speed (no claim that the network is as fast as Linux). The reader checks the rest by hand: the figures that no test reads (counts of tests, measurements with their machine and date), the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series.
+3. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
+4. The version, `Cargo.lock` and the ABI file are set as in "How a release goes" and `cargo xtask abi --check` is clean.
+5. The root of the public AWS image is chosen and the notes say which it is (see "The public AWS image (AMI)").
+6. The dry run below has passed.
+
 ## The dry run
 
 Start `release.yml` by hand from `main`:
