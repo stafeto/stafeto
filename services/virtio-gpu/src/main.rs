@@ -60,8 +60,8 @@ use core::mem::ManuallyDrop;
 use core::slice;
 use proto_gpu::{
     BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, INVALID, IO, KIND_CURSOR, KIND_PRIMARY, Layers,
-    Method, NO_DEVICE, NO_INPUT, NOT_ALLOWED, Pipelines, REVOKED, Rect, SOURCE_KIND_POOL, STRIDE,
-    Screen, SourceInfo, VERSION, code,
+    Method, Mode, NO_DEVICE, NO_INPUT, NOT_ALLOWED, Pipelines, REVOKED, Rect, SOURCE_KIND_POOL,
+    SourceInfo, VERSION, code,
 };
 use proto_init::ServiceArgs;
 use proto_input::{self, Method as InputMethod};
@@ -80,7 +80,7 @@ use virtio_gpu::dma::{
 };
 use virtio_gpu::layers::{self, Cursor, Frame, Row, Send, Step};
 use virtio_gpu::owner::{self, Denied, Object, Owner, Refusal, Source as Kind};
-use virtio_gpu::setup::{CURSOR_BYTES, RESOURCES, Setup};
+use virtio_gpu::setup::{CURSOR_BYTES, Chosen, Setup, choose, resources};
 use virtio_mmio::{DmaHal, Isr, OpenError, StartError};
 
 rt::entry!(main);
@@ -264,6 +264,7 @@ fn main(_: u64) -> u64 {
         owner: Owner::new(),
         clones: Clones::new(),
         setup: Setup::Info,
+        mode: Mode::DEFAULT,
         flight: None,
         opening: None,
         parent: Handle::borrowed(s.parent.raw()),
@@ -377,13 +378,17 @@ struct Driver {
     notify: Handle<Channel>,
     level: u8,
     /// The physical addresses of the objects of the three resources
-    /// (RESOURCES), `fb`, `pool` and `cursor`.
+    /// (`resources`), `fb`, `pool` and `cursor`.
     pas: [u64; 3],
     owner: Owner,
     /// The `Display` sessions CLONE gave that live, bounded for each
     /// client.
     clones: Clones<CLONES>,
     setup: Setup,
+    /// The mode of the screen: the default until the device's display
+    /// information is in (`setup::choose`), and from then on the mode
+    /// every reply, rectangle and resource has.
+    mode: Mode,
     flight: Option<Flight>,
     opening: Option<Opening>,
     /// Init's channel, to connect to the input service by, and the link to
@@ -577,7 +582,7 @@ impl Driver {
     }
 
     fn issue_create(&mut self, i: usize) {
-        let r = RESOURCES[i];
+        let r = resources(&self.mode)[i];
         let sent = self.one(Job::Create, ANSWER_AT[0], HEADER, |b| {
             commands::resource_create_2d(b, r.id, r.format, r.width, r.height)
         });
@@ -587,7 +592,7 @@ impl Driver {
     }
 
     fn issue_attach(&mut self, i: usize) {
-        let (r, pa) = (RESOURCES[i], self.pas[i]);
+        let (r, pa) = (resources(&self.mode)[i], self.pas[i]);
         let sent = self.one(Job::Attach, ANSWER_AT[0], HEADER, |b| {
             commands::attach_backing(b, r.id, pa, r.bytes)
         });
@@ -604,8 +609,9 @@ impl Driver {
         } else {
             commands::NO_RESOURCE
         };
+        let screen = self.mode.rect();
         let sent = self.one(job, ANSWER_AT[0], HEADER, |b| {
-            commands::set_scanout(b, &Rect::SCREEN, commands::SCANOUT, resource)
+            commands::set_scanout(b, &screen, commands::SCANOUT, resource)
         });
         if !sent && job == Job::ScanoutOff {
             // Nothing to wait for: clear the buffer all the same.
@@ -623,15 +629,15 @@ impl Driver {
     /// first.
     fn frame_chains(&mut self, frame: &Frame) -> Option<Option<Chain>> {
         let resource = frame.source;
+        let mode = self.mode;
+        let screen = mode.rect();
         let mut chains = [None; 3];
         let mut bad = false;
         for (slot, step) in frame.steps().iter().enumerate() {
             let step = *step;
             let chain = self.submit(slot, ANSWER_AT[slot], HEADER, |b| match step {
-                Step::Transfer(r) => commands::transfer_to_host_2d(b, &r, resource),
-                Step::Scanout => {
-                    commands::set_scanout(b, &Rect::SCREEN, commands::SCANOUT, resource)
-                }
+                Step::Transfer(r) => commands::transfer_to_host_2d(b, &r, &mode, resource),
+                Step::Scanout => commands::set_scanout(b, &screen, commands::SCANOUT, resource),
                 Step::Flush(r) => commands::resource_flush(b, &r, resource),
             });
             if chain.is_none() {
@@ -661,6 +667,7 @@ impl Driver {
             commands::RESOURCE,
             commands::RESOURCE,
             Some(*rect),
+            self.mode.rect(),
         ))
     }
 
@@ -848,15 +855,48 @@ impl Driver {
                 // device wrote it before the chain came back.
                 let bytes =
                     unsafe { slice::from_raw_parts(stage(INFO_AT) as *const u8, INFO_REPLY) };
-                match commands::first_mode(bytes) {
+                let info = if flight.bad {
+                    None
+                } else {
+                    commands::first_mode(bytes)
+                };
+                match info {
                     Some((w, h, on)) => rt::println!(
                         "virtio-gpu: the device's display is {w}x{h}, {}",
                         if on { "enabled" } else { "disabled" }
                     ),
                     None => rt::println!("virtio-gpu: no display info"),
                 }
-                // The info is for the log: a failure does not stop the setup.
-                self.setup = self.setup.after(false);
+                // The info gives the mode. A device that tells none keeps the
+                // default; a mode over the bounds gets no screen, and the
+                // reason goes to the console (OPEN's status is then NO_DEVICE).
+                match choose(info) {
+                    Chosen::Reported(mode) => {
+                        self.mode = mode;
+                        self.setup = self.setup.after(false);
+                    }
+                    Chosen::Default(why) => {
+                        rt::println!(
+                            "virtio-gpu: {why}: the mode is the default {}x{}",
+                            Mode::DEFAULT.width,
+                            Mode::DEFAULT.height
+                        );
+                        self.setup = self.setup.after(false);
+                    }
+                    Chosen::Refused(mode, why) => {
+                        rt::println!(
+                            "virtio-gpu: the mode {}x{} is not supported ({why}): no screen; \
+                             the modes are 64 to {} wide, 64 to {} high, at most {} bytes (set \
+                             the device's xres and yres)",
+                            mode.width,
+                            mode.height,
+                            proto_gpu::MAX_WIDTH,
+                            proto_gpu::MAX_HEIGHT,
+                            proto_gpu::BUFFER_BYTES
+                        );
+                        self.setup = Setup::Failed;
+                    }
+                }
             }
             Job::Create | Job::Attach => {
                 self.setup = self.setup.after(flight.bad);
@@ -864,9 +904,9 @@ impl Driver {
                     Setup::Failed => rt::println!("virtio-gpu: the setup of the screen failed"),
                     Setup::Ready => rt::println!(
                         "virtio-gpu: screen ready, {}x{}, stride {}",
-                        proto_gpu::WIDTH,
-                        proto_gpu::HEIGHT,
-                        STRIDE
+                        self.mode.width,
+                        self.mode.height,
+                        self.mode.stride()
                     ),
                     _ => {}
                 }
@@ -932,7 +972,7 @@ impl Driver {
             code(NO_INPUT)
         };
         let mut w = Writer::new();
-        if Screen::FIXED.write(status, &mut w).is_err() {
+        if self.mode.screen().write(status, &mut w).is_err() {
             self.release(opening.label);
             return;
         }
@@ -1118,7 +1158,7 @@ impl Driver {
 
     /// FLUSH of the owner's session.
     fn flush(&mut self, r: &mut Request<'_>) -> Answer {
-        let rect = match Rect::read(r.body()) {
+        let rect = match Rect::read(r.body(), &self.mode) {
             Ok(rect) => rect,
             Err(status) => return Answer::Status(status),
         };
@@ -1166,7 +1206,7 @@ impl Driver {
     /// queue and the reply goes at once; the end comes as a bit on the
     /// subscribed channel. BUSY while the device holds a job.
     fn commit(&mut self, r: &mut Request<'_>) -> Answer {
-        let rect = match Rect::read(r.body()) {
+        let rect = match Rect::read(r.body(), &self.mode) {
             Ok(rect) => rect,
             Err(status) => return Answer::Status(status),
         };
@@ -1189,12 +1229,17 @@ impl Driver {
         } else {
             self.primary
         };
-        self.begin_frame(layers::frame(self.primary, source, Some(rect)));
+        self.begin_frame(layers::frame(
+            self.primary,
+            source,
+            Some(rect),
+            self.mode.rect(),
+        ));
         Answer::Status(Status::Ok)
     }
 
     /// PIPELINES of the owner's session: the records of the display's
-    /// pipelines (`Pipelines::VIRTIO`), the primary and the cursor's.
+    /// pipelines (`Pipelines::virtio`), the primary of the mode's size and the cursor's.
     fn pipelines(&mut self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
@@ -1202,7 +1247,7 @@ impl Driver {
         if !self.owner.owns(r.label()) {
             return Answer::Status(code(REVOKED));
         }
-        match Pipelines::VIRTIO.write(r.reply()) {
+        match Pipelines::virtio(&self.mode).write(r.reply()) {
             Ok(()) => Answer::Reply(Outgoing::new()),
             Err(status) => Answer::Status(status),
         }
@@ -1222,7 +1267,7 @@ impl Driver {
             return Answer::Status(Status::BadSize);
         }
         let (which, info, object) = if kind == SOURCE_KIND_POOL {
-            (Kind::Pool, SourceInfo::POOL, &self.objects[1])
+            (Kind::Pool, SourceInfo::pool(&self.mode), &self.objects[1])
         } else {
             (Kind::Cursor, SourceInfo::CURSOR, &self.objects[2])
         };
@@ -1270,7 +1315,7 @@ impl Driver {
         if !self.owner.owns(r.label()) || self.setup != Setup::Ready {
             return Answer::Status(code(REVOKED));
         }
-        if let Err(status) = rows.check_virtio() {
+        if let Err(status) = rows.check_virtio(&self.mode) {
             return Answer::Status(status);
         }
         // A pool or a cursor source is the owner's only once SOURCE gave it
@@ -1287,7 +1332,7 @@ impl Driver {
                 return Answer::Status(code(INVALID));
             }
         }
-        let pipelines = Pipelines::VIRTIO;
+        let pipelines = Pipelines::virtio(&self.mode);
         let kind_of = |id: u32| pipelines.find(id).map(|p| p.kind);
         let frame_row = rows
             .rows()
@@ -1301,7 +1346,12 @@ impl Driver {
             if self.frame_busy() {
                 return Answer::Status(code(BUSY));
             }
-            frame = Some(layers::frame(self.primary, row.source, row.area()));
+            frame = Some(layers::frame(
+                self.primary,
+                row.source,
+                row.area(),
+                self.mode.rect(),
+            ));
         }
         for row in rows.rows() {
             if kind_of(row.pipeline) == Some(KIND_CURSOR) {

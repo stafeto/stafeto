@@ -16,12 +16,15 @@ name = "frame-load"
 test = false
 bench = false
 
+# The mode of the screen, which the scene of the whole screen follows.
+[dependencies]
+proto-gpu = { path = "../../proto/gpu" }
+
 # The programs alone run on stafeto: the host tests of the library build
 # without rt.
 [target.'cfg(target_os = "none")'.dependencies]
 abi = { path = "../../lib/abi" }
 proto-comp = { path = "../../proto/comp" }
-proto-gpu = { path = "../../proto/gpu" }
 proto-init = { path = "../../proto/init" }
 proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt" }

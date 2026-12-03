@@ -1495,7 +1495,7 @@ mod tests {
         assert_eq!(bound_ticks(Row::D), Some(747_093));
         // The whole screen by the service's own count of the bands of the frame: the
         // row follows it, and the rows of the analysis for the counts it has had.
-        let n = u64::from(compositor::full_screen_bands());
+        let n = u64::from(compositor::full_screen_bands(&proto_gpu::Mode::DEFAULT));
         assert!(bound_ticks(Row::F(n)).is_some());
         for (bands, own_ticks, bound) in [
             (31, 644_681, 711_800),
@@ -1516,7 +1516,9 @@ mod tests {
     #[test]
     fn the_whole_screen_limit_follows_the_terms_of_a_band() {
         let period = compositor::frame::DEFAULT_PERIOD_NS / TICK_NS;
-        assert!(u64::from(compositor::full_screen_bands()) <= FULL_BANDS_MAX);
+        assert!(
+            u64::from(compositor::full_screen_bands(&proto_gpu::Mode::DEFAULT)) <= FULL_BANDS_MAX
+        );
         assert!(bound_ticks(Row::F(FULL_BANDS_MAX)).is_some_and(|b| b <= period));
         // The rows of the image are made of the model of the bands of the service.
         assert_eq!(p_bands(), 7);
@@ -2315,7 +2317,7 @@ mod tests {
     fn the_band_model_agrees_with_the_service_for_the_whole_screen() {
         assert_eq!(
             bands_of(640, 400, 1, 0, 0),
-            u64::from(compositor::full_screen_bands())
+            u64::from(compositor::full_screen_bands(&proto_gpu::Mode::DEFAULT))
         );
     }
 

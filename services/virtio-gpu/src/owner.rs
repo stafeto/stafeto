@@ -21,8 +21,9 @@ pub const BUFFER_BYTES: u32 = proto_gpu::BUFFER_BYTES;
 /// The bytes of the cursor's object, four pages.
 pub const CURSOR_BYTES: u32 = crate::setup::CURSOR_BYTES;
 /// The bytes of one portion of clearing, one step of the service: 16 KiB,
-/// 64 steps for the target, 64 for the pool and one for the cursor's
-/// picture. The step stays under 0.8 of term B (xtask).
+/// 256 steps for the target, 256 for the pool and one for the cursor's
+/// picture (the objects are those of the largest mode whatever the mode is:
+/// an owner may have written all of them). The step stays under 0.8 of term B (xtask).
 pub const PORTION: u32 = 16 * 1024;
 
 /// The objects a return to free clears, in this order.
@@ -403,11 +404,13 @@ mod tests {
     }
 
     #[test]
-    fn the_three_objects_are_cleared_in_sixty_four_sixty_four_and_one_portions() {
+    fn the_three_objects_are_cleared_in_256_256_and_one_portions() {
         let mut o = Owner::new();
         let label = o.open().expect("open");
         o.release(label);
-        assert_eq!(finish(&mut o), 64 + 64 + 1);
+        // The objects of the largest mode, 1024 pages, in portions of 16 KiB.
+        assert_eq!(BUFFER_BYTES / PORTION, 256);
+        assert_eq!(finish(&mut o), 256 + 256 + 1);
         assert!(o.is_free());
         assert!(o.portion().is_none());
     }

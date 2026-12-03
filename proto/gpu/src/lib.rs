@@ -3,9 +3,14 @@
 
 //! The protocol of the display service (services/virtio-gpu), proto_wire:
 //! the numbers of its methods, which never change once given, its codes
-//! and the bodies of its requests. The screen is fixed: WIDTH by HEIGHT
-//! points of 4 bytes, STRIDE bytes a line, FORMAT_XRGB8888 (a point is the
-//! word 0x00RRGGBB, low byte first). Every number goes low byte first.
+//! and the bodies of its requests. The screen is the mode the driver
+//! reports (`Mode`): `width` by `height` points of 4 bytes, `width * 4`
+//! bytes a line, FORMAT_XRGB8888 (a point is the word 0x00RRGGBB, low byte
+//! first). The driver reads the mode from the device (virtio-gpu's display
+//! information, which QEMU fills from the device's `xres` and `yres`) and
+//! keeps DEFAULT_WIDTH by DEFAULT_HEIGHT when the device tells none; a mode
+//! outside the bounds (`Mode::check`) gets no screen. Every number goes low
+//! byte first.
 //!
 //! | Method | Session | Request | Reply | Refusals |
 //! |---|---|---|---|---|
@@ -71,14 +76,15 @@
 //! The three belong to the owner's session alone: any other session gets
 //! NOT_ALLOWED, and a screen that was taken away REVOKED.
 //!
-//! The pipelines of the service for virtio-gpu (`VIRTIO_PIPELINES`):
-//! pipeline 1 is PRIMARY, XRGB8888, 640 by 400, FULL_SCREEN (it takes a
-//! source of the whole screen's size, at 0, 0, and none other), depth 0;
+//! The pipelines of the service for virtio-gpu (`Pipelines::virtio`):
+//! pipeline 1 is PRIMARY, XRGB8888, of the mode's size, FULL_SCREEN (it
+//! takes a source of the whole screen's size, at 0, 0, and none other),
+//! depth 0;
 //! pipeline 2 is CURSOR, ARGB8888, exactly 64 by 64, HOT_SPOT, depth 255.
 //! `period_us` is 0: the device tells no refresh period. The sources
 //! (`VIRTIO_SOURCES`), each with the number of the device's resource of
 //! the same id: 1 is the compositing target (the buffer OPEN gave; SOURCE
-//! never hands it out), 2 the pool buffer (640 by 400, XRGB8888), 3 the
+//! never hands it out), 2 the pool buffer (the mode's size, XRGB8888), 3 the
 //! cursor picture (64 by 64, ARGB8888 with the colours multiplied by the
 //! alpha, the word 0xAARRGGBB). SOURCE gives each kind once to an owner:
 //! a second SOURCE of the same kind is LIMIT_REACHED; BUSY means that
@@ -128,6 +134,18 @@
 //!   a chain is out, and sends that place alone when the chain returns, so
 //!   moves merge and none is queued behind another.
 //!
+//! Revision 4 (REVISION) makes the screen the driver's mode and adds no
+//! method and no field: OPEN's `width`, `height` and `stride`, the
+//! `max_w` and `max_h` of the primary pipeline and the sizes SOURCE reports
+//! carry the mode, as they always did, and a client takes the screen's size
+//! from them and from nowhere else. The header's version stays VERSION
+//! once more: a program that was built for the fixed screen of revisions 1
+//! to 3 keeps talking to a driver whose mode is the default, and finds a
+//! different mode in the same fields. A program refuses a reply whose
+//! fields do not fit (`Screen::fits`) as before. The bounds of a mode
+//! are MIN_SIDE, MAX_WIDTH, MAX_HEIGHT and the bytes of the buffer's object
+//! (BUFFER_BYTES).
+//!
 //! Scaling and cropping (the source and destination rectangles of OpenWF)
 //! come later as a new method with a longer row; LAYERS stays as it is.
 //!
@@ -145,25 +163,107 @@ use proto_wire::{Header, Reader, Status, Writer};
 pub const VERSION: u16 = 1;
 
 /// The revision of the protocol: 2 adds SUBSCRIBE and COMMIT to the
-/// methods of revision 1 and 3 adds PIPELINES, SOURCE and LAYERS; none of
-/// the earlier methods changes, so the version in the header stays VERSION
-/// (see above).
-pub const REVISION: u16 = 3;
+/// methods of revision 1, 3 adds PIPELINES, SOURCE and LAYERS, and 4 makes
+/// the screen the driver's mode; none of the earlier methods changes, so
+/// the version in the header stays VERSION (see above).
+pub const REVISION: u16 = 4;
 
 /// The bits of the driver's notification to the channel SUBSCRIBE gave:
 /// the last COMMIT is on the screen, or the device refused it.
 pub const FRAME_SHOWN: u64 = 1;
 pub const FRAME_FAILED: u64 = 2;
 
-/// The screen: points, bytes a line, bytes in all.
-pub const WIDTH: u32 = 640;
-pub const HEIGHT: u32 = 400;
-pub const STRIDE: u32 = WIDTH * 4;
-pub const SCREEN_BYTES: u32 = STRIDE * HEIGHT;
-/// The bytes of the buffer's object: a megabyte, a block of 256 pages.
-pub const BUFFER_BYTES: u32 = 1 << 20;
+/// The mode the driver keeps when the device tells none: the one the
+/// images ask QEMU for (`xres=640,yres=400`).
+pub const DEFAULT_WIDTH: u32 = 640;
+pub const DEFAULT_HEIGHT: u32 = 400;
+/// The bounds of a mode, in points: no side under MIN_SIDE (the cursor's
+/// picture is CURSOR_SIZE), the width at most MAX_WIDTH, the height at most
+/// MAX_HEIGHT, and the screen's bytes (`width * 4 * height`) at most
+/// BUFFER_BYTES.
+pub const MIN_SIDE: u32 = 64;
+pub const MAX_WIDTH: u32 = 1280;
+pub const MAX_HEIGHT: u32 = 1280;
+/// The bytes of the buffer's object: 1024 pages, 4 MiB, the largest object
+/// of the kernel (a contiguous object is a power of two of pages, at most
+/// MAX_CONTIGUOUS_PAGES) and the `fb` and `pool` init gives the driver. A
+/// screen of 1280 by 800 points of 4 bytes (4 096 000 bytes, 1000 pages)
+/// fits it.
+pub const BUFFER_BYTES: u32 = 1024 * 4096;
 
-const _: () = assert!(SCREEN_BYTES <= BUFFER_BYTES);
+/// A screen mode: the points of a line and the lines. A point is 4 bytes
+/// (FORMAT_XRGB8888) and the line has no padding, so the stride is
+/// `width * 4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Mode {
+    /// The mode the driver keeps when the device tells none.
+    pub const DEFAULT: Mode = Mode {
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+    };
+
+    pub const fn new(width: u32, height: u32) -> Mode {
+        Mode { width, height }
+    }
+
+    /// The bytes of a line; of a mode that passed `check` only (a side
+    /// over 2^30 points would wrap).
+    pub const fn stride(&self) -> u32 {
+        self.width.wrapping_mul(4)
+    }
+
+    /// The bytes of the screen, `stride * height`, in 64 bits.
+    pub const fn bytes(&self) -> u64 {
+        self.width as u64 * 4 * self.height as u64
+    }
+
+    /// The pages the screen takes, rounded up.
+    pub const fn pages(&self) -> u64 {
+        self.bytes().div_ceil(4096)
+    }
+
+    /// The rectangle of the whole screen.
+    pub const fn rect(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.width,
+            h: self.height,
+        }
+    }
+
+    /// OPEN's fields of this mode.
+    pub const fn screen(&self) -> Screen {
+        Screen {
+            width: self.width,
+            height: self.height,
+            stride: self.stride(),
+            format: FORMAT_XRGB8888,
+            flags: 0,
+        }
+    }
+
+    /// Whether the mode is within the bounds: the reason when it is not,
+    /// in words for the console.
+    pub const fn check(&self) -> Result<(), &'static str> {
+        if self.width < MIN_SIDE || self.height < MIN_SIDE {
+            Err("a side is under 64 points")
+        } else if self.width > MAX_WIDTH {
+            Err("the width is over 1280 points")
+        } else if self.height > MAX_HEIGHT {
+            Err("the height is over 1280 points")
+        } else if self.bytes() > BUFFER_BYTES as u64 {
+            Err("the screen is over 4 MiB (1024 pages)")
+        } else {
+            Ok(())
+        }
+    }
+}
 
 /// The format of a point (OPEN's `format`): B, G, R, X in memory, the word
 /// 0x00RRGGBB.
@@ -254,14 +354,6 @@ pub struct Rect {
 }
 
 impl Rect {
-    /// The whole screen.
-    pub const SCREEN: Rect = Rect {
-        x: 0,
-        y: 0,
-        w: WIDTH,
-        h: HEIGHT,
-    };
-
     /// Whether the rectangle is a part of a screen of `width` by `height`
     /// points, neither side empty. No sum is formed, which could overflow:
     /// `x <= width` and `w <= width - x`, the same for the height.
@@ -274,9 +366,9 @@ impl Rect {
             && self.h <= height - self.y
     }
 
-    /// The check of FLUSH on the fixed screen: INVALID outside it.
-    pub fn check(&self) -> Result<(), Status> {
-        if self.within(WIDTH, HEIGHT) {
+    /// The check of FLUSH on the screen of `mode`: INVALID outside it.
+    pub fn check(&self, mode: &Mode) -> Result<(), Status> {
+        if self.within(mode.width, mode.height) {
             Ok(())
         } else {
             Err(code(INVALID))
@@ -286,18 +378,19 @@ impl Rect {
     /// The offset in the buffer of the rectangle's first point,
     /// `y * stride + x * 4`; the device's TRANSFER_TO_HOST_2D reads the
     /// rectangle's lines from there, `stride` bytes apart.
-    pub const fn offset(&self) -> u64 {
-        self.y as u64 * STRIDE as u64 + self.x as u64 * 4
+    pub const fn offset(&self, mode: &Mode) -> u64 {
+        self.y as u64 * mode.stride() as u64 + self.x as u64 * 4
     }
 
-    /// The header of FLUSH and the rectangle. INVALID outside the screen.
-    pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
-        self.write_as(Method::Flush, w)
+    /// The header of FLUSH and the rectangle. INVALID outside the screen
+    /// of `mode`.
+    pub fn write(&self, mode: &Mode, w: &mut Writer) -> Result<(), Status> {
+        self.write_as(Method::Flush, mode, w)
     }
 
     /// The header of `method` (FLUSH or COMMIT) and the rectangle.
-    pub fn write_as(&self, method: Method, w: &mut Writer) -> Result<(), Status> {
-        self.check()?;
+    pub fn write_as(&self, method: Method, mode: &Mode, w: &mut Writer) -> Result<(), Status> {
+        self.check(mode)?;
         method.header().write(w)?;
         w.u32(self.x)?;
         w.u32(self.y)?;
@@ -306,8 +399,9 @@ impl Rect {
     }
 
     /// The rectangle from `body`, the bytes after the header: BAD_SIZE
-    /// unless they are the four numbers, INVALID outside the screen.
-    pub fn read(mut body: Reader<'_>) -> Result<Rect, Status> {
+    /// unless they are the four numbers, INVALID outside the screen of
+    /// `mode`.
+    pub fn read(mut body: Reader<'_>, mode: &Mode) -> Result<Rect, Status> {
         let rect = Rect {
             x: body.u32()?,
             y: body.u32()?,
@@ -315,7 +409,7 @@ impl Rect {
             h: body.u32()?,
         };
         body.finish()?;
-        rect.check()?;
+        rect.check(mode)?;
         Ok(rect)
     }
 }
@@ -331,14 +425,17 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// The screen of the service for virtio.
-    pub const FIXED: Screen = Screen {
-        width: WIDTH,
-        height: HEIGHT,
-        stride: STRIDE,
-        format: FORMAT_XRGB8888,
-        flags: 0,
-    };
+    /// The mode the fields describe; INVALID unless the screen is of the
+    /// format XRGB8888 with a line of `width * 4` bytes and its mode is
+    /// within the bounds (`Mode::check`).
+    pub fn mode(&self) -> Result<Mode, Status> {
+        let mode = Mode::new(self.width, self.height);
+        if self.format == FORMAT_XRGB8888 && self.stride == mode.stride() && mode.check().is_ok() {
+            Ok(mode)
+        } else {
+            Err(code(INVALID))
+        }
+    }
 
     /// The reply: `status` and the fields.
     pub fn write(&self, status: Status, w: &mut Writer) -> Result<(), Status> {
@@ -371,7 +468,7 @@ impl Screen {
     }
 
     /// Whether the buffer holds the screen: `height` lines of `stride`
-    /// bytes, in an object of at most BUFFER_BYTES (the compositor's is the screen's 250 pages).
+    /// bytes, in an object of at most BUFFER_BYTES.
     pub fn fits(&self) -> bool {
         u64::from(self.stride) >= u64::from(self.width) * 4
             && u64::from(self.stride) * u64::from(self.height) <= u64::from(BUFFER_BYTES)
@@ -442,16 +539,18 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Pipeline 1 of the device for virtio.
-    pub const VIRTIO_PRIMARY: Pipeline = Pipeline {
-        id: PIPELINE_PRIMARY,
-        kind: KIND_PRIMARY,
-        formats: FORMATS_XRGB8888,
-        max_w: WIDTH,
-        max_h: HEIGHT,
-        flags: PIPELINE_FULL_SCREEN,
-        depth: 0,
-    };
+    /// Pipeline 1 of the device for virtio, of the screen of `mode`.
+    pub const fn virtio_primary(mode: &Mode) -> Pipeline {
+        Pipeline {
+            id: PIPELINE_PRIMARY,
+            kind: KIND_PRIMARY,
+            formats: FORMATS_XRGB8888,
+            max_w: mode.width,
+            max_h: mode.height,
+            flags: PIPELINE_FULL_SCREEN,
+            depth: 0,
+        }
+    }
 
     /// Pipeline 2 of the device for virtio.
     pub const VIRTIO_CURSOR: Pipeline = Pipeline {
@@ -533,17 +632,17 @@ pub struct Pipelines {
 }
 
 impl Pipelines {
-    /// The reply of the device for virtio.
-    pub const VIRTIO: Pipelines = {
+    /// The reply of the device for virtio with the screen of `mode`.
+    pub const fn virtio(mode: &Mode) -> Pipelines {
         let mut items = [Pipeline::BLANK; MAX_PIPELINES];
-        items[0] = Pipeline::VIRTIO_PRIMARY;
+        items[0] = Pipeline::virtio_primary(mode);
         items[1] = Pipeline::VIRTIO_CURSOR;
         Pipelines {
             period_us: 0,
             count: 2,
             items,
         }
-    };
+    }
 
     /// The reply for `records`, 1 to MAX_PIPELINES of them, with no id
     /// twice: INVALID otherwise.
@@ -627,22 +726,26 @@ pub struct SourceInfo {
 
 impl SourceInfo {
     /// Source 1: the compositing target, the buffer OPEN gave.
-    pub const TARGET: SourceInfo = SourceInfo {
-        id: SOURCE_TARGET,
-        width: WIDTH,
-        height: HEIGHT,
-        stride: STRIDE,
-        format: FORMAT_XRGB8888,
-    };
+    pub const fn target(mode: &Mode) -> SourceInfo {
+        SourceInfo {
+            id: SOURCE_TARGET,
+            width: mode.width,
+            height: mode.height,
+            stride: mode.stride(),
+            format: FORMAT_XRGB8888,
+        }
+    }
 
     /// Source 2: the pool buffer.
-    pub const POOL: SourceInfo = SourceInfo {
-        id: SOURCE_POOL,
-        width: WIDTH,
-        height: HEIGHT,
-        stride: STRIDE,
-        format: FORMAT_XRGB8888,
-    };
+    pub const fn pool(mode: &Mode) -> SourceInfo {
+        SourceInfo {
+            id: SOURCE_POOL,
+            width: mode.width,
+            height: mode.height,
+            stride: mode.stride(),
+            format: FORMAT_XRGB8888,
+        }
+    }
 
     /// Source 3: the cursor picture.
     pub const CURSOR: SourceInfo = SourceInfo {
@@ -653,23 +756,37 @@ impl SourceInfo {
         format: FORMAT_ARGB8888,
     };
 
-    /// What the device for virtio shows: source 1, 2 and 3.
-    pub const VIRTIO: [SourceInfo; 3] = [SourceInfo::TARGET, SourceInfo::POOL, SourceInfo::CURSOR];
+    /// What the device for virtio shows with the screen of `mode`: source
+    /// 1, 2 and 3.
+    pub const fn virtio(mode: &Mode) -> [SourceInfo; 3] {
+        [
+            SourceInfo::target(mode),
+            SourceInfo::pool(mode),
+            SourceInfo::CURSOR,
+        ]
+    }
 
-    /// The source SOURCE hands out for `kind`, on the device for virtio:
-    /// INVALID for a kind that is none.
-    pub fn for_kind(kind: u32) -> Result<SourceInfo, Status> {
+    /// The source SOURCE hands out for `kind`, on the device for virtio
+    /// with the screen of `mode`: INVALID for a kind that is none.
+    pub fn for_kind(kind: u32, mode: &Mode) -> Result<SourceInfo, Status> {
         match kind {
-            SOURCE_KIND_POOL => Ok(SourceInfo::POOL),
+            SOURCE_KIND_POOL => Ok(SourceInfo::pool(mode)),
             SOURCE_KIND_CURSOR => Ok(SourceInfo::CURSOR),
             _ => Err(code(INVALID)),
         }
     }
 
+    /// Whether `kind` is one SOURCE knows: the pool or the cursor.
+    pub const fn kind_is_known(kind: u32) -> bool {
+        kind == SOURCE_KIND_POOL || kind == SOURCE_KIND_CURSOR
+    }
+
     /// The request for `kind`: the header and the kind. INVALID for a kind
     /// that is none.
     pub fn write_request(kind: u32, w: &mut Writer) -> Result<(), Status> {
-        SourceInfo::for_kind(kind)?;
+        if !SourceInfo::kind_is_known(kind) {
+            return Err(code(INVALID));
+        }
         Method::Source.header().write(w)?;
         w.u32(kind)
     }
@@ -680,7 +797,9 @@ impl SourceInfo {
     pub fn read_request(mut body: Reader<'_>) -> Result<u32, Status> {
         let kind = body.u32()?;
         body.finish()?;
-        SourceInfo::for_kind(kind)?;
+        if !SourceInfo::kind_is_known(kind) {
+            return Err(code(INVALID));
+        }
         Ok(kind)
     }
 
@@ -1022,9 +1141,12 @@ impl Layers {
         Ok(())
     }
 
-    /// `check` against the device for virtio.
-    pub fn check_virtio(&self) -> Result<(), Status> {
-        self.check(Pipelines::VIRTIO.as_slice(), &SourceInfo::VIRTIO)
+    /// `check` against the device for virtio with the screen of `mode`.
+    pub fn check_virtio(&self, mode: &Mode) -> Result<(), Status> {
+        self.check(
+            Pipelines::virtio(mode).as_slice(),
+            &SourceInfo::virtio(mode),
+        )
     }
 }
 
@@ -1035,11 +1157,113 @@ pub const LIMIT: Status = Status::Kernel(Error::LimitReached);
 mod tests {
     use super::*;
 
+    /// The default mode, which the tests of the fixed arithmetic use.
+    const MODE: Mode = Mode::DEFAULT;
+    const WIDTH: u32 = DEFAULT_WIDTH;
+    const HEIGHT: u32 = DEFAULT_HEIGHT;
+    const SCREEN_BYTES: u32 = WIDTH * 4 * HEIGHT;
+
     #[test]
     fn the_screen_fits_its_object() {
         assert_eq!(SCREEN_BYTES, 1_024_000);
-        assert!(Screen::FIXED.fits());
-        assert_eq!(BUFFER_BYTES / 4096, 256);
+        assert!(MODE.screen().fits());
+        assert_eq!(BUFFER_BYTES / 4096, 1024);
+        // The largest modes, 1280 by 800 and 1024 by 1024, fill the object.
+        for (w, h) in [(1280, 800), (1024, 1024), (800, 1280)] {
+            let mode = Mode::new(w, h);
+            assert!(mode.bytes() <= u64::from(BUFFER_BYTES), "{w}x{h}");
+            assert_eq!(mode.check(), Ok(()), "{w}x{h}");
+            assert!(mode.screen().fits(), "{w}x{h}");
+        }
+        assert_eq!(Mode::new(1024, 1024).bytes(), u64::from(BUFFER_BYTES));
+    }
+
+    #[test]
+    fn the_default_mode_is_640_by_400_and_costs_250_pages() {
+        assert_eq!(Mode::DEFAULT, Mode::new(640, 400));
+        assert_eq!(Mode::DEFAULT.stride(), 2560);
+        assert_eq!(Mode::DEFAULT.pages(), 250);
+        assert_eq!(Mode::DEFAULT.check(), Ok(()));
+    }
+
+    #[test]
+    fn the_pages_of_the_modes_the_images_ask_for() {
+        for (w, h, pages) in [
+            (480, 480, 225),
+            (640, 400, 250),
+            (800, 600, 469),
+            (1024, 768, 768),
+            (768, 1024, 768),
+            (1280, 800, 1000),
+        ] {
+            let mode = Mode::new(w, h);
+            assert_eq!(mode.check(), Ok(()), "{w}x{h}");
+            assert_eq!(mode.pages(), pages, "{w}x{h}");
+            assert!(mode.screen().fits(), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_mode_outside_the_bounds_is_refused_with_its_reason() {
+        for (w, h, reason) in [
+            (63, 400, "a side is under 64 points"),
+            (640, 63, "a side is under 64 points"),
+            (0, 0, "a side is under 64 points"),
+            (1281, 400, "the width is over 1280 points"),
+            (640, 1281, "the height is over 1280 points"),
+            (1280, 820, "the screen is over 4 MiB (1024 pages)"),
+            (1025, 1025, "the screen is over 4 MiB (1024 pages)"),
+            (1920, 1080, "the width is over 1280 points"),
+        ] {
+            assert_eq!(Mode::new(w, h).check(), Err(reason), "{w}x{h}");
+        }
+        // A side that would wrap a 32-bit product stays a refusal.
+        assert!(Mode::new(u32::MAX, u32::MAX).check().is_err());
+        assert!(Mode::new(1 << 30, 64).check().is_err());
+    }
+
+    #[test]
+    fn a_screen_gives_its_mode_only_when_it_is_sound() {
+        let screen = Mode::new(1024, 768).screen();
+        assert_eq!(screen.mode(), Ok(Mode::new(1024, 768)));
+        let mut bad = screen;
+        bad.stride += 4;
+        assert_eq!(bad.mode(), Err(code(INVALID)));
+        bad = screen;
+        bad.format = FORMAT_ARGB8888;
+        assert_eq!(bad.mode(), Err(code(INVALID)));
+        bad = screen;
+        bad.width = 2048;
+        bad.stride = 8192;
+        assert_eq!(bad.mode(), Err(code(INVALID)));
+    }
+
+    #[test]
+    fn the_pipeline_and_the_sources_follow_the_mode() {
+        let mode = Mode::new(1024, 768);
+        let list = Pipelines::virtio(&mode);
+        let primary = list.find(PIPELINE_PRIMARY).unwrap();
+        assert_eq!((primary.max_w, primary.max_h), (1024, 768));
+        let [target, pool, cursor] = SourceInfo::virtio(&mode);
+        assert_eq!(
+            (target.width, target.height, target.stride),
+            (1024, 768, 4096)
+        );
+        assert_eq!(pool, SourceInfo::for_kind(SOURCE_KIND_POOL, &mode).unwrap());
+        assert_eq!(cursor, SourceInfo::CURSOR);
+        // A source of the default mode does not suit the primary pipeline of a larger screen.
+        assert!(!SourceInfo::pool(&MODE).suits(primary));
+        assert!(pool.suits(primary));
+        // A rectangle of the default screen's corner is inside the larger one and a rectangle of
+        // the larger one is outside the default.
+        let far = Rect {
+            x: 1000,
+            y: 700,
+            w: 24,
+            h: 68,
+        };
+        assert_eq!(far.check(&mode), Ok(()));
+        assert_eq!(far.check(&MODE), Err(code(INVALID)));
     }
 
     #[test]
@@ -1077,7 +1301,7 @@ mod tests {
     #[test]
     fn a_rectangle_inside_the_screen_passes() {
         for r in [
-            Rect::SCREEN,
+            MODE.rect(),
             Rect {
                 x: 0,
                 y: 0,
@@ -1103,13 +1327,13 @@ mod tests {
                 h: 1,
             },
         ] {
-            assert_eq!(r.check(), Ok(()), "{r:?}");
+            assert_eq!(r.check(&MODE), Ok(()), "{r:?}");
         }
     }
 
     #[test]
     fn a_rectangle_outside_the_screen_is_invalid() {
-        let bad = |x, y, w, h| Rect { x, y, w, h }.check() == Err(code(INVALID));
+        let bad = |x, y, w, h| Rect { x, y, w, h }.check(&MODE) == Err(code(INVALID));
         // Empty sides.
         assert!(bad(0, 0, 0, 1));
         assert!(bad(0, 0, 1, 0));
@@ -1131,7 +1355,7 @@ mod tests {
 
     #[test]
     fn the_offset_is_y_stride_plus_x_4() {
-        let at = |x, y| Rect { x, y, w: 1, h: 1 }.offset();
+        let at = |x, y| Rect { x, y, w: 1, h: 1 }.offset(&MODE);
         assert_eq!(at(0, 0), 0);
         assert_eq!(at(1, 0), 4);
         assert_eq!(at(0, 1), 2560);
@@ -1150,12 +1374,12 @@ mod tests {
             h: 6,
         };
         let mut w = Writer::new();
-        r.write(&mut w).expect("write");
+        r.write(&MODE, &mut w).expect("write");
         let bytes = w.as_bytes();
         assert_eq!(bytes.len(), 24);
         let header = Header::read(&mut Reader::new(bytes)).expect("header");
         assert_eq!(header, Method::Flush.header());
-        assert_eq!(Rect::read(Reader::new(&bytes[8..])), Ok(r));
+        assert_eq!(Rect::read(Reader::new(&bytes[8..]), &MODE), Ok(r));
     }
 
     #[test]
@@ -1168,19 +1392,23 @@ mod tests {
         };
         let mut flush = Writer::new();
         let mut commit = Writer::new();
-        r.write(&mut flush).expect("flush");
-        r.write_as(Method::Commit, &mut commit).expect("commit");
+        r.write(&MODE, &mut flush).expect("flush");
+        r.write_as(Method::Commit, &MODE, &mut commit)
+            .expect("commit");
         assert_eq!(flush.as_bytes()[8..], commit.as_bytes()[8..]);
         let header = Header::read(&mut Reader::new(commit.as_bytes())).expect("header");
         assert_eq!(header, Method::Commit.header());
         assert_eq!(header.version, VERSION);
-        assert_eq!(Rect::read(Reader::new(&commit.as_bytes()[8..])), Ok(r));
+        assert_eq!(
+            Rect::read(Reader::new(&commit.as_bytes()[8..]), &MODE),
+            Ok(r)
+        );
     }
 
     #[test]
-    fn revisions_2_and_3_change_no_header_version() {
+    fn revisions_2_to_4_change_no_header_version() {
         assert_eq!(VERSION, 1);
-        assert_eq!(REVISION, 3);
+        assert_eq!(REVISION, 4);
         for m in Method::ALL {
             assert_eq!(m.header().version, 1);
         }
@@ -1190,12 +1418,15 @@ mod tests {
     #[test]
     fn flush_bodies_of_the_wrong_size_are_refused() {
         let mut w = Writer::new();
-        Rect::SCREEN.write(&mut w).expect("write");
+        MODE.rect().write(&MODE, &mut w).expect("write");
         let body = &w.as_bytes()[8..];
-        assert_eq!(Rect::read(Reader::new(&body[..15])), Err(Status::BadSize));
+        assert_eq!(
+            Rect::read(Reader::new(&body[..15]), &MODE),
+            Err(Status::BadSize)
+        );
         let mut long = body.to_vec();
         long.push(0);
-        assert_eq!(Rect::read(Reader::new(&long)), Err(Status::BadSize));
+        assert_eq!(Rect::read(Reader::new(&long), &MODE), Err(Status::BadSize));
         let mut bad = Writer::new();
         assert_eq!(
             Rect {
@@ -1204,7 +1435,7 @@ mod tests {
                 w: 0,
                 h: 0
             }
-            .write(&mut bad),
+            .write(&MODE, &mut bad),
             Err(code(INVALID))
         );
     }
@@ -1213,9 +1444,9 @@ mod tests {
     fn open_replies_round_trip_with_each_status() {
         for status in [Status::Ok, code(NO_INPUT)] {
             let mut w = Writer::new();
-            Screen::FIXED.write(status, &mut w).expect("write");
+            MODE.screen().write(status, &mut w).expect("write");
             assert_eq!(w.as_bytes().len(), 24);
-            assert_eq!(Screen::read(w.as_bytes()), Ok((status, Screen::FIXED)));
+            assert_eq!(Screen::read(w.as_bytes()), Ok((status, MODE.screen())));
         }
     }
 
@@ -1225,7 +1456,7 @@ mod tests {
         assert_eq!(Screen::read(&reply), Err(code(BUSY)));
         assert_eq!(Screen::read(&reply[..4]), Err(Status::BadSize));
         let mut w = Writer::new();
-        Screen::FIXED.write(Status::Ok, &mut w).expect("write");
+        MODE.screen().write(Status::Ok, &mut w).expect("write");
         let long = [w.as_bytes(), &[0]].concat();
         assert_eq!(Screen::read(&long), Err(Status::BadSize));
         assert_eq!(Screen::read(&w.as_bytes()[..20]), Err(Status::BadSize));
@@ -1233,10 +1464,12 @@ mod tests {
 
     #[test]
     fn a_buffer_too_small_for_the_screen_does_not_fit() {
-        let mut s = Screen::FIXED;
-        s.height = 410;
+        let mut s = MODE.screen();
+        s.height = 1025;
+        s.width = 1024;
+        s.stride = 4096;
         assert!(!s.fits());
-        s = Screen::FIXED;
+        s = MODE.screen();
         s.stride = 100;
         assert!(!s.fits());
     }
@@ -1290,7 +1523,7 @@ mod tests {
         assert_eq!([SOURCE_KIND_POOL, SOURCE_KIND_CURSOR], [1, 2]);
         assert_eq!(CURSOR_SIZE, 64);
         // The ids of the sources are the numbers of the resources.
-        for (s, id) in SourceInfo::VIRTIO.iter().zip(1..) {
+        for (s, id) in SourceInfo::virtio(&MODE).iter().zip(1..) {
             assert_eq!(s.id, id);
             assert!(s.fits());
         }
@@ -1338,15 +1571,15 @@ mod tests {
     fn pipelines_round_trip() {
         let request = bytes_of(Pipelines::write_request);
         assert_eq!(request, Method::Pipelines.header().bytes());
-        let reply = bytes_of(|w| Pipelines::VIRTIO.write(w));
+        let reply = bytes_of(|w| Pipelines::virtio(&MODE).write(w));
         assert_eq!(reply.len(), 12 + 2 * PIPELINE_BYTES);
         assert_eq!(words(&reply)[..3], [0, 2, 0]);
         let list = Pipelines::read(&reply).expect("read");
-        assert_eq!(list, Pipelines::VIRTIO);
-        assert_eq!(list.find(1), Some(&Pipeline::VIRTIO_PRIMARY));
+        assert_eq!(list, Pipelines::virtio(&MODE));
+        assert_eq!(list.find(1), Some(&Pipeline::virtio_primary(&MODE)));
         assert_eq!(list.find(2), Some(&Pipeline::VIRTIO_CURSOR));
         assert_eq!(list.find(3), None);
-        let p = Pipeline::VIRTIO_PRIMARY;
+        let p = Pipeline::virtio_primary(&MODE);
         assert_eq!(
             (p.kind, p.formats, p.max_w, p.max_h, p.flags, p.depth),
             (1, 1, 640, 400, 8, 0)
@@ -1360,7 +1593,7 @@ mod tests {
 
     #[test]
     fn pipelines_replies_of_the_wrong_shape_are_refused() {
-        let reply = bytes_of(|w| Pipelines::VIRTIO.write(w));
+        let reply = bytes_of(|w| Pipelines::virtio(&MODE).write(w));
         // A refusal is its status alone.
         assert_eq!(
             Pipelines::read(&proto_wire::reply(code(NOT_ALLOWED))),
@@ -1393,7 +1626,7 @@ mod tests {
         bad[12 + 32] = 1;
         assert_eq!(Pipelines::read(&bad), Err(code(INVALID)));
         for field in 0..7 {
-            let mut p = Pipeline::VIRTIO_PRIMARY;
+            let mut p = Pipeline::virtio_primary(&MODE);
             match field {
                 0 => p.id = 0,
                 1 => p.kind = 4,
@@ -1408,11 +1641,11 @@ mod tests {
         }
         assert_eq!(Pipelines::new(0, &[]), Err(code(INVALID)));
         assert_eq!(
-            Pipelines::new(0, &[Pipeline::VIRTIO_PRIMARY; 2]),
+            Pipelines::new(0, &[Pipeline::virtio_primary(&MODE); 2]),
             Err(code(INVALID))
         );
         assert_eq!(
-            Pipelines::new(0, &[Pipeline::VIRTIO_PRIMARY; MAX_PIPELINES + 1]),
+            Pipelines::new(0, &[Pipeline::virtio_primary(&MODE); MAX_PIPELINES + 1]),
             Err(code(INVALID))
         );
     }
@@ -1420,7 +1653,7 @@ mod tests {
     #[test]
     fn source_round_trips_for_each_kind() {
         for (kind, info) in [
-            (SOURCE_KIND_POOL, SourceInfo::POOL),
+            (SOURCE_KIND_POOL, SourceInfo::pool(&MODE)),
             (SOURCE_KIND_CURSOR, SourceInfo::CURSOR),
         ] {
             let request = bytes_of(|w| SourceInfo::write_request(kind, w));
@@ -1430,14 +1663,14 @@ mod tests {
                 SourceInfo::read_request(Reader::new(&request[8..])),
                 Ok(kind)
             );
-            assert_eq!(SourceInfo::for_kind(kind), Ok(info));
+            assert_eq!(SourceInfo::for_kind(kind, &MODE), Ok(info));
             let reply = bytes_of(|w| info.write(Status::Ok, w));
             assert_eq!(reply.len(), 24);
             assert_eq!(SourceInfo::read(&reply), Ok(info));
         }
         let reply = bytes_of(|w| SourceInfo::CURSOR.write(Status::Ok, w));
         assert_eq!(words(&reply), [0, 3, 64, 64, 256, 3]);
-        let reply = bytes_of(|w| SourceInfo::POOL.write(Status::Ok, w));
+        let reply = bytes_of(|w| SourceInfo::pool(&MODE).write(Status::Ok, w));
         assert_eq!(words(&reply), [0, 2, 640, 400, 2560, 1]);
     }
 
@@ -1470,14 +1703,14 @@ mod tests {
             SourceInfo::read(&proto_wire::reply(Status::Ok)),
             Err(Status::BadSize)
         );
-        let reply = bytes_of(|w| SourceInfo::POOL.write(Status::Ok, w));
+        let reply = bytes_of(|w| SourceInfo::pool(&MODE).write(Status::Ok, w));
         assert_eq!(SourceInfo::read(&reply[..20]), Err(Status::BadSize));
         assert_eq!(
             SourceInfo::read(&[&reply[..], &[0]].concat()),
             Err(Status::BadSize)
         );
         for field in 1..6 {
-            let mut bad = SourceInfo::POOL;
+            let mut bad = SourceInfo::pool(&MODE);
             match field {
                 1 => bad.id = 0,
                 2 => bad.width = 0,
@@ -1505,7 +1738,7 @@ mod tests {
     }
 
     fn frame(source: u32) -> LayerRow {
-        LayerRow::primary(PIPELINE_PRIMARY, source, Some(Rect::SCREEN))
+        LayerRow::primary(PIPELINE_PRIMARY, source, Some(MODE.rect()))
     }
 
     #[test]
@@ -1538,19 +1771,19 @@ mod tests {
         ] {
             let l = layers(&rows).expect("round trip");
             assert_eq!(l.rows(), &rows[..]);
-            assert_eq!(l.check_virtio(), Ok(()), "{rows:?}");
+            assert_eq!(l.check_virtio(&MODE), Ok(()), "{rows:?}");
         }
         // The cursor row with `dw` 0 is a move.
         assert_eq!(arrow().area(), None);
         assert!(
             layers(&[frame(2)])
                 .unwrap()
-                .has_frame(Pipelines::VIRTIO.as_slice())
+                .has_frame(Pipelines::virtio(&MODE).as_slice())
         );
         assert!(
             !layers(&[arrow()])
                 .unwrap()
-                .has_frame(Pipelines::VIRTIO.as_slice())
+                .has_frame(Pipelines::virtio(&MODE).as_slice())
         );
     }
 
@@ -1583,7 +1816,7 @@ mod tests {
 
     #[test]
     fn rows_with_ids_or_places_out_of_range_are_invalid() {
-        let check = |row: LayerRow| Layers::new(&[row]).unwrap().check_virtio();
+        let check = |row: LayerRow| Layers::new(&[row]).unwrap().check_virtio(&MODE);
         let bad = Err(code(INVALID));
         // An unknown pipeline or source id.
         assert_eq!(
@@ -1611,7 +1844,9 @@ mod tests {
         );
         // A pipeline in two rows.
         assert_eq!(
-            Layers::new(&[arrow(), arrow()]).unwrap().check_virtio(),
+            Layers::new(&[arrow(), arrow()])
+                .unwrap()
+                .check_virtio(&MODE),
             bad
         );
         // A cursor source that is not 64 by 64: the pool on the cursor.
@@ -1640,7 +1875,7 @@ mod tests {
             format: 1,
         };
         let l = Layers::new(&[frame(7)]).unwrap();
-        assert_eq!(l.check(Pipelines::VIRTIO.as_slice(), &[small]), bad);
+        assert_eq!(l.check(Pipelines::virtio(&MODE).as_slice(), &[small]), bad);
         let wide = SourceInfo {
             id: 8,
             width: 65,
@@ -1653,7 +1888,7 @@ mod tests {
             ..arrow()
         }])
         .unwrap();
-        assert_eq!(l.check(Pipelines::VIRTIO.as_slice(), &[wide]), bad);
+        assert_eq!(l.check(Pipelines::virtio(&MODE).as_slice(), &[wide]), bad);
         let narrow = SourceInfo {
             id: 8,
             width: 32,
@@ -1661,15 +1896,15 @@ mod tests {
             stride: 128,
             format: FORMAT_ARGB8888,
         };
-        assert_eq!(l.check(Pipelines::VIRTIO.as_slice(), &[narrow]), bad);
+        assert_eq!(l.check(Pipelines::virtio(&MODE).as_slice(), &[narrow]), bad);
         // A source of a format the pipeline does not take.
         let argb = SourceInfo {
             id: 9,
             format: FORMAT_ARGB8888,
-            ..SourceInfo::POOL
+            ..SourceInfo::pool(&MODE)
         };
         let l = Layers::new(&[frame(9)]).unwrap();
-        assert_eq!(l.check(Pipelines::VIRTIO.as_slice(), &[argb]), bad);
+        assert_eq!(l.check(Pipelines::virtio(&MODE).as_slice(), &[argb]), bad);
         // The primary is at 0, 0 and never off.
         assert_eq!(check(LayerRow { x: 1, ..frame(2) }), bad);
         assert_eq!(check(LayerRow { y: -1, ..frame(2) }), bad);
@@ -1729,7 +1964,7 @@ mod tests {
 
     #[test]
     fn rows_with_a_changed_area_out_of_the_source_are_invalid() {
-        let check = |row: LayerRow| Layers::new(&[row]).unwrap().check_virtio();
+        let check = |row: LayerRow| Layers::new(&[row]).unwrap().check_virtio(&MODE);
         let area = |dx, dy, dw, dh| LayerRow {
             dx,
             dy,
@@ -1770,7 +2005,7 @@ mod tests {
         let check = |x, y, hot| {
             Layers::new(&[LayerRow::cursor(PIPELINE_CURSOR, SOURCE_CURSOR, x, y, hot)])
                 .unwrap()
-                .check_virtio()
+                .check_virtio(&MODE)
         };
         // The hot spot of the picture lies at the pointer: the picture hangs
         // off the right and bottom edges, or off the left and top ones.
@@ -1790,7 +2025,7 @@ mod tests {
         let big = Pipeline {
             max_w: 800,
             max_h: 600,
-            ..Pipeline::VIRTIO_PRIMARY
+            ..Pipeline::virtio_primary(&MODE)
         };
         let tables = [big, Pipeline::VIRTIO_CURSOR];
         let at = |x, y| {
@@ -1802,7 +2037,7 @@ mod tests {
                 (0, 0),
             )])
             .unwrap()
-            .check(&tables, &SourceInfo::VIRTIO)
+            .check(&tables, &SourceInfo::virtio(&MODE))
         };
         assert_eq!(at(799, 599), Ok(()));
         assert_eq!(at(800, 0), Err(code(INVALID)));
@@ -1817,7 +2052,7 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(
-            l.check(&[Pipeline::VIRTIO_CURSOR], &SourceInfo::VIRTIO),
+            l.check(&[Pipeline::VIRTIO_CURSOR], &SourceInfo::virtio(&MODE)),
             Err(code(INVALID))
         );
     }
@@ -1846,7 +2081,7 @@ mod tests {
             .fits()
         );
         assert!(!SourceInfo { format: 2, ..big }.fits());
-        let mut b = bytes_of(|w| Pipeline::VIRTIO_PRIMARY.write(w));
+        let mut b = bytes_of(|w| Pipeline::virtio_primary(&MODE).write(w));
         assert_eq!(words(&b)[7], 0);
         b[28] = 1;
         assert_eq!(Pipeline::read(&mut Reader::new(&b)), Err(code(INVALID)));

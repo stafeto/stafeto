@@ -353,6 +353,7 @@ rt = { path = "../../lib/rt" }
 netd = { path = "../netd" }
 power = { path = "../power" }
 proto-comp = { path = "../../proto/comp" }
+proto-gpu = { path = "../../proto/gpu" }
 pci = { path = "../../lib/pci", features = ["fake"] }
 nvme = { path = "../../lib/nvme" }
 nvme-blk = { path = "../nvme" }

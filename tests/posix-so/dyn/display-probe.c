@@ -50,7 +50,14 @@ extern char **environ;
 
 #define FAILS(call, code) (((call) == -1) && errno == (code))
 
-enum { WIDTH = 640, HEIGHT = 400, STRIDE = 2560, KEY_A = 30, KEY_B = 48 };
+enum { KEY_A = 30, KEY_B = 48 };
+
+/* The screen's mode, as the description says it (`description` records it): the driver's, which
+ * the host asked the device for. */
+static int mode_width, mode_height;
+#define WIDTH mode_width
+#define HEIGHT mode_height
+#define STRIDE (mode_width * 4)
 
 static void pause_10ms(void) {
     struct timespec t = {0, 10000000};
@@ -103,9 +110,13 @@ static int is_key(const struct stafeto_key *k, int code, int value) {
 }
 
 static int description(const struct stafeto_display *d) {
-    return d->width == WIDTH && d->height == HEIGHT && d->stride == STRIDE &&
-           d->format == STAFETO_FORMAT_XRGB8888 && d->pixels != NULL &&
-           ((uintptr_t)d->pixels & 4095) == 0;
+    if (d->width < 64 || d->height < 64 || d->width > 1280 || d->height > 1280 ||
+        d->stride != d->width * 4 || d->format != STAFETO_FORMAT_XRGB8888 || d->pixels == NULL ||
+        ((uintptr_t)d->pixels & 4095) != 0)
+        return 0;
+    mode_width = (int)d->width;
+    mode_height = (int)d->height;
+    return 1;
 }
 
 static int run_role(const char *role, int *status) {
@@ -138,7 +149,8 @@ static int main_role(void) {
     memset(&again, 0xAA, sizeof again);
     CHECK(stafeto_display_open(&again) == 0);
     CHECK(memcmp(&d, &again, sizeof d) == 0);
-    printf("display-probe: the screen is 640x400, XRGB8888, a cleared buffer; a second open gives the same\n");
+    printf("display-probe: the screen is %dx%d, XRGB8888, a cleared buffer; a second open gives the same\n",
+           WIDTH, HEIGHT);
 
     errno = 0;
     CHECK(FAILS(stafeto_input_read(NULL, 8), EINVAL));
@@ -174,9 +186,9 @@ static int main_role(void) {
     errno = 0;
     CHECK(FAILS(stafeto_display_flush(0, 0, 1, 0), EINVAL));
     errno = 0;
-    CHECK(FAILS(stafeto_display_flush(639, 0, 2, 1), EINVAL));
+    CHECK(FAILS(stafeto_display_flush(WIDTH - 1, 0, 2, 1), EINVAL));
     errno = 0;
-    CHECK(FAILS(stafeto_display_flush(0, 399, 1, 2), EINVAL));
+    CHECK(FAILS(stafeto_display_flush(0, HEIGHT - 1, 1, 2), EINVAL));
     errno = 0;
     CHECK(FAILS(stafeto_display_flush(-1, 0, 1, 1), EINVAL));
     errno = 0;

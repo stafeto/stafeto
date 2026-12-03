@@ -43,6 +43,8 @@ proto-fs = { path = "../proto/fs" }
 proto-layer = { path = "../proto/layer" }
 # The limits of the command `layer` (the library alone), which the same test reads.
 layer = { path = "../apps/layer" }
+# The mode of the display (the bounds of the screen of a run, `--screen`).
+proto-gpu = { path = "../proto/gpu" }
 proto-wire = { path = "../proto/wire" }
 pkgd = { path = "../services/pkgd", features = ["host"] }
 pkgfmt = { path = "../lib/pkgfmt", features = ["write"] }

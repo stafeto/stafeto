@@ -143,7 +143,10 @@ pub fn crc_of(line: &str, prefix: &str) -> Result<u32, String> {
 /// second client's end under the new instance).
 pub fn verdict(lines: &[String]) -> Result<(), String> {
     let lines = &crate::qemu::unglued(lines, RELEASED);
-    let count = |marker: &str| lines.iter().filter(|l| l.as_str() == marker).count();
+    let count = |marker: &str| {
+        let marker = qemu::at_screen(marker);
+        lines.iter().filter(|l| l.as_str() == marker).count()
+    };
     if let Some(failed) = lines.iter().find(|l| l.starts_with("gpu-probe: failed")) {
         return Err(failed.clone());
     }
@@ -187,17 +190,18 @@ pub fn contains_in_order<T: PartialEq>(got: &[T], wanted: &[T]) -> bool {
 /// time the next row came and the moves merged into the update.
 pub fn trace_verdict(events: &[qemu::GpuTrace]) -> Result<(), String> {
     use qemu::GpuTrace::{Cursor, Scanout};
+    let screen = qemu::screen();
     let scanouts: Vec<u32> = events
         .iter()
         .filter_map(|e| match e {
             Scanout {
                 id: 0,
                 res,
-                w: 640,
-                h: 400,
+                w,
+                h,
                 x: 0,
                 y: 0,
-            } => Some(*res),
+            } if (*w, *h) == (screen.width, screen.height) => Some(*res),
             _ => None,
         })
         .collect();
@@ -297,7 +301,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A screenshot of the monitor, 640 by 400, whose CRC is the guest's.
+/// A screenshot of the monitor, of the run's screen (`qemu::screen`), whose CRC is the guest's.
 pub fn compare(
     monitor: &mut Monitor,
     picture: &Path,
@@ -316,10 +320,11 @@ pub fn compare_shot(
 ) -> Result<u32, String> {
     let wanted = crc_of(line, prefix)?;
     let shot = monitor.screendump(picture)?;
-    if (shot.width, shot.height) != (640, 400) {
+    let screen = qemu::screen();
+    if (shot.width, shot.height) != (screen.width as usize, screen.height as usize) {
         return Err(format!(
-            "the screenshot is {}x{}, 640x400 expected",
-            shot.width, shot.height
+            "the screenshot is {}x{}, {}x{} expected",
+            shot.width, shot.height, screen.width, screen.height
         ));
     }
     if shot.crc32() != wanted {
@@ -368,7 +373,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::gpu_trace(&scratch.trace()));
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);
@@ -397,7 +402,7 @@ fn steps(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-gpu-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(B_ENDS), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED_B)?;

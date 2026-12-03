@@ -232,13 +232,69 @@ pub const NO_NIC: &[&str] = &["-nic", "none"];
 
 /// The Virtio GPU of the display service (services/virtio-gpu), on the
 /// transport init's table names, 23 (`table/gpu.rs`): address 0xa002e00,
-/// INTID 71. Its page 0xa002000 also covers the empty transports 16 to 22, which no other device may take. 640 by 400 is the screen's size;
-/// the device has no other. The images that run the service add these
-/// arguments (the display probes), the other runs have no GPU.
-pub const GPU: &[&str] = &[
-    "-device",
-    "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400",
-];
+/// INTID 71. Its page 0xa002000 also covers the empty transports 16 to 22, which no other device may take. The
+/// screen's mode is the device's `xres` and `yres`, which the driver reads from the device's
+/// display information (`screen`: 640 by 400 unless a run asks for another). The images that
+/// run the service add these arguments (the display probes), the other runs have no GPU.
+pub fn gpu_args() -> Vec<String> {
+    let mode = screen();
+    vec![
+        "-device".to_owned(),
+        format!(
+            "virtio-gpu-device,bus=virtio-mmio-bus.23,xres={},yres={}",
+            mode.width, mode.height
+        ),
+    ]
+}
+
+/// The environment variable that carries the screen's mode of a run, `WIDTHxHEIGHT`
+/// (`--screen` of the commands that take it sets it).
+pub const SCREEN_VARIABLE: &str = "STAFETO_SCREEN";
+
+/// The mode `text` names: `WIDTHxHEIGHT` in points, within the bounds of the display
+/// service (`proto_gpu::Mode::check`), the refusal says which bound.
+pub fn parse_screen(text: &str) -> Result<proto_gpu::Mode, String> {
+    let bad = || format!("the screen {text:?} is no WIDTHxHEIGHT of whole points");
+    let (w, h) = text.split_once('x').ok_or_else(bad)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(w) || !digits(h) {
+        return Err(bad());
+    }
+    let mode = proto_gpu::Mode::new(w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?);
+    mode.check()
+        .map_err(|why| format!("the screen {text}: {why}"))?;
+    Ok(mode)
+}
+
+/// A text of a table of expected lines (written for the default mode: `640x400`, `stride
+/// 2560`) as the run's mode says it.
+pub fn at_screen(text: &str) -> String {
+    let mode = screen();
+    if mode == proto_gpu::Mode::DEFAULT {
+        return text.to_owned();
+    }
+    let default = proto_gpu::Mode::DEFAULT;
+    text.replace(
+        &format!("{}x{}", default.width, default.height),
+        &format!("{}x{}", mode.width, mode.height),
+    )
+    .replace(
+        &format!("stride {}", default.stride()),
+        &format!("stride {}", mode.stride()),
+    )
+}
+
+/// The screen's mode of this run: `STAFETO_SCREEN`, the default mode when it is not set. A
+/// value that `parse_screen` refuses ends the program (`check_screen` says so first).
+pub fn screen() -> proto_gpu::Mode {
+    match std::env::var(SCREEN_VARIABLE) {
+        Ok(text) => parse_screen(&text).unwrap_or_else(|why| {
+            eprintln!("xtask: {SCREEN_VARIABLE}: {why}");
+            std::process::exit(1)
+        }),
+        Err(_) => proto_gpu::Mode::DEFAULT,
+    }
+}
 
 /// The trace events of QEMU's virtio-gpu that the display probes read
 /// (hw/display/trace-events): `virtio_gpu_update_cursor` with `"scanout %d,
@@ -2479,7 +2535,13 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
     fn the_gpu_sits_on_the_transport_init_names() {
         // Transport i of `virt` is at 0xa000000 + 0x200 * i, SPI 16 + i
         // (INTID 48 + i): 23 is 0xa002e00 and INTID 71 (its page also covers the empty transports 16 to 22).
-        assert!(GPU.contains(&"virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"));
+        assert_eq!(
+            gpu_args(),
+            [
+                "-device",
+                "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"
+            ]
+        );
         assert_eq!(0x0a00_0000 + 0x200 * 23, 0x0a00_2e00);
         assert_eq!(48 + 23, 71);
         // The entropy device keeps the last transport, on another page.

@@ -354,10 +354,11 @@ pub fn create() -> Result<u32, i32> {
         .iter()
         .find(|s| s.handle.load(Ordering::Acquire) == 0)
         .ok_or(EBUSY)?;
-    let mut setup = Setup::VIRTIO;
     if DEVICES.load(Ordering::Acquire) == 0 {
-        open_transport(&mut setup)?;
+        open_transport()?;
     }
+    let size = SCREEN_SIZE.load(Ordering::Acquire);
+    let setup = Setup::new((size >> 32) as u32, size as u32);
     let wfc = Wfc::create_device(0, &[], setup).ok_or(ENOMEM);
     let wfc = match wfc {
         Ok(w) => w,
@@ -379,8 +380,13 @@ pub fn create() -> Result<u32, i32> {
     Ok(handle)
 }
 
-/// The channel, the timer and SUBSCRIBE on the session; the screen's size.
-fn open_transport(setup: &mut Setup) -> Result<(), i32> {
+/// The screen's size, the service's DESCRIBE (the driver's mode): the width in the high
+/// half and the height in the low half; 0 until a transport is open.
+static SCREEN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The channel, the timer and SUBSCRIBE on the session; the screen's size
+/// (`SCREEN_SIZE`), which a service that does not describe it is refused for.
+fn open_transport() -> Result<(), i32> {
     BITS.store(0, Ordering::Release);
     let own = sys::channel_create_wait(level()).map_err(|_| ENOMEM)?;
     let timer = sys::timer_create(&own, level()).map_err(|_| ENOMEM)?;
@@ -404,16 +410,19 @@ fn open_transport(setup: &mut Setup) -> Result<(), i32> {
         close_transport_now();
         return Err(e);
     }
-    if let Ok(reply) = ask(&Method::Describe.header().bytes(), Outgoing::new()) {
-        let mut buffer = [0; MESSAGE_MAX];
-        if let Ok(d) = proto_comp::Description::read(reply.bytes(&mut buffer))
-            && d.width > 0
-            && d.height > 0
-        {
-            setup.width = d.width;
-            setup.height = d.height;
-        }
-    }
+    let mut buffer = [0; MESSAGE_MAX];
+    let described = ask(&Method::Describe.header().bytes(), Outgoing::new())
+        .ok()
+        .and_then(|reply| proto_comp::Description::read(reply.bytes(&mut buffer)).ok())
+        .filter(|d| d.width > 0 && d.height > 0);
+    let Some(d) = described else {
+        close_transport_now();
+        return Err(ENODEV);
+    };
+    SCREEN_SIZE.store(
+        u64::from(d.width) << 32 | u64::from(d.height),
+        Ordering::Release,
+    );
     Ok(())
 }
 

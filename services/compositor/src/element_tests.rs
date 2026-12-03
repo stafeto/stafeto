@@ -11,6 +11,7 @@
 //! A frame made by the bands of the service, from the scene the service keeps,
 //! must be the reference's, point for point.
 
+use super::default_screen::{HEIGHT, SCREEN, STRIDE, WIDTH};
 use super::*;
 use crate::prep;
 use proto_comp::{
@@ -939,7 +940,7 @@ fn a_scene_of_dear_elements_is_taken_and_drawn_in_groups_as_the_reference_has_it
     // And the groups are what the plan says: more than one, none past the
     // calls of a group unless it is one element.
     let d = rig.scene.working().copied().unwrap();
-    let plan = rig.scene.passes(&d, Rect::SCREEN);
+    let plan = rig.scene.passes(&d, SCREEN);
     assert!(plan.groups >= 2, "{} groups", plan.groups);
     for g in 0..plan.groups {
         let n = (0..els.len())
@@ -1120,7 +1121,7 @@ fn every_layer_a_step_draws_is_in_the_price_of_its_step() {
     // One frame is taken; the walks are over damages of the test's own.
     rig.scene.begin().expect("a frame");
     for d in [
-        Rect::SCREEN,
+        SCREEN,
         Rect {
             x: 90,
             y: 40,

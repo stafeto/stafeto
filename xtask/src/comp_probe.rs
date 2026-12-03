@@ -240,7 +240,10 @@ const DRIVER_KINDS: [(usize, &str); 6] = [
 /// and the window of the first revision came back once.
 pub fn verdict(lines: &[String]) -> Result<(), String> {
     let lines = &crate::qemu::unglued(lines, RELEASED);
-    let count = |marker: &str| lines.iter().filter(|l| l.as_str() == marker).count();
+    let count = |marker: &str| {
+        let marker = qemu::at_screen(marker);
+        lines.iter().filter(|l| l.as_str() == marker).count()
+    };
     if let Some(failed) = lines.iter().find(|l| l.starts_with("comp-probe: failed")) {
         return Err(failed.clone());
     }
@@ -697,8 +700,10 @@ pub fn shape_costs(lines: &[String], tag: &str) -> Vec<ShapeCost> {
     out
 }
 
-/// The widest row of the screen: no band is wider.
-const SCREEN_WIDTH: u32 = 640;
+/// The widest row of the screen of the run: no band is wider.
+fn screen_width() -> u32 {
+    qemu::screen().width
+}
 
 /// The line `service lookup: T KIND inside I least L greatest G`: what a call of a kind
 /// pays when pixman's cache of paths has lost its key, at one of the two variants of the
@@ -779,7 +784,7 @@ pub fn widest_band_row(kind: &str) -> Option<u32> {
     let room = budget.saturating_sub(u64::from(p.row));
     Some(
         room.checked_div(u64::from(p.point))
-            .map_or(SCREEN_WIDTH, |w| w.min(u64::from(SCREEN_WIDTH)) as u32),
+            .map_or(screen_width(), |w| w.min(u64::from(screen_width())) as u32),
     )
 }
 
@@ -1267,15 +1272,16 @@ pub fn fit_text(costs: &[ShapeCost]) -> String {
         let (bc, br, bp) = c(black);
         // A copy over the whole width: the lines of a band, the bands of the
         // screen.
-        let (w, rows) = band_size(cc, cr, cp, 640);
-        let full = 400u32.div_ceil(rows);
+        let screen = qemu::screen();
+        let (w, rows) = band_size(cc, cr, cp, screen.width);
+        let full = screen.height.div_ceil(rows);
         // A damage the size of the cursor (12 by 19) and of a line of text
         // (200 by 16) over a copy.
         let (cw, ch) = band_size(cc, cr, cp, 12);
         let (tw, th) = band_size(cc, cr, cp, 200);
         // Eight windows with an alpha over the whole screen, and the black.
         let term = compositor::LAYER * 8;
-        let (ew, er) = band_size(8 * oc + bc + term, 8 * or + br, 8 * op + bp, 640);
+        let (ew, er) = band_size(8 * oc + bc + term, 8 * or + br, 8 * op + bp, screen.width);
         let worst = |calls: u32, row: u32, point: u32, w: u32, h: u32| {
             u64::from(calls)
                 + (u64::from(row) * u64::from(h) + u64::from(point) * u64::from(w) * u64::from(h))
@@ -1283,7 +1289,7 @@ pub fn fit_text(costs: &[ShapeCost]) -> String {
         };
         parts.push(format!(
             "by the fitted constants: a copy over the whole width is a band of {w} by {rows} and a frame of the whole screen {full} bands (the table gives {}); a damage of the cursor's size a band of {cw} by {ch}, of a line of text {tw} by {th}; eight windows with an alpha a band of {ew} by {er} costing {} ticks by the model (BAND_TICKS, the work of a band by the model, is {BAND_TICKS}; the step around it costs up to about 2 400 ticks more, and the gate of a band is 16 328)",
-            compositor::full_screen_bands(),
+            compositor::full_screen_bands(&qemu::screen()),
             worst(8 * oc + bc + term + compositor::BAND_FIXED, 8 * or + br, 8 * op + bp, ew, er)
         ));
     }
@@ -1335,7 +1341,7 @@ pub fn calibration_text(costs: &[Calibration]) -> String {
 /// The bands of a frame of one copy over the whole screen by the table, and
 /// the words that say whether the period holds them.
 pub fn full_frame_text() -> String {
-    let bands = compositor::full_screen_bands();
+    let bands = compositor::full_screen_bands(&qemu::screen());
     let verdict = if bands <= FULL_FRAME_BANDS_MAX {
         format!("within the {FULL_FRAME_BANDS_MAX} the period holds")
     } else {
@@ -1354,17 +1360,18 @@ pub fn full_frame_text() -> String {
 /// and the target at last (the window closed), all on the whole screen, in
 /// this order.
 pub fn bypass_trace_verdict(events: &[qemu::GpuTrace]) -> Result<(), String> {
+    let screen = qemu::screen();
     let scanouts: Vec<u32> = events
         .iter()
         .filter_map(|e| match e {
             qemu::GpuTrace::Scanout {
                 id: 0,
                 res,
-                w: 640,
-                h: 400,
+                w,
+                h,
                 x: 0,
                 y: 0,
-            } => Some(*res),
+            } if (*w, *h) == (screen.width, screen.height) => Some(*res),
             _ => None,
         })
         .collect();
@@ -1437,7 +1444,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::gpu_trace(&scratch.trace()));
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);
@@ -1497,7 +1504,7 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
         let image = build_boot_image(name, programs, BOOT_PROFILE)?;
         let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
-        cmd.args(qemu::GPU);
+        cmd.args(qemu::gpu_args());
         cmd.args(qemu::ICOUNT);
         run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(stop), &kernel.elf)
     };
@@ -1561,7 +1568,7 @@ fn steps(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-comp-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(S_ENDS), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED_S)?;
@@ -1661,9 +1668,10 @@ pub fn late_verdict(lines: &[String]) -> Result<(u64, u64), String> {
     if let Some(failed) = lines.iter().find(|l| l.starts_with("comp-probe: failed")) {
         return Err(failed.clone());
     }
-    let ready = lines.iter().filter(|l| l.as_str() == READY).count();
+    let wanted = qemu::at_screen(READY);
+    let ready = lines.iter().filter(|l| l.as_str() == wanted).count();
     if ready != 1 {
-        return Err(format!("{ready} lines {READY:?}, 1 expected"));
+        return Err(format!("{ready} lines {wanted:?}, 1 expected"));
     }
     crate::step_line::within_b(lines, COMP_TAG, crate::step_line::Kinds::All)?;
     let (Some(mapping), Some(finishing)) = late_steps(lines) else {
@@ -1691,7 +1699,7 @@ pub fn late(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-comp-late.img", &LATE_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(B_ENDS), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED_B)?;
@@ -1939,9 +1947,12 @@ mod tests {
     #[test]
     fn the_full_frame_line_says_the_bands_and_the_verdict() {
         let text = full_frame_text();
-        assert!(text.contains(&format!("takes {} bands", compositor::full_screen_bands())));
+        assert!(text.contains(&format!(
+            "takes {} bands",
+            compositor::full_screen_bands(&qemu::screen())
+        )));
         assert!(
-            compositor::full_screen_bands() <= FULL_FRAME_BANDS_MAX,
+            compositor::full_screen_bands(&qemu::screen()) <= FULL_FRAME_BANDS_MAX,
             "{text}"
         );
         assert!(text.contains("within the 45"));

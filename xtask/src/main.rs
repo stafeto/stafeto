@@ -2833,6 +2833,43 @@ commands:
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
 
+/// The commands whose guest programs and expectations follow the screen's mode: a run of one of
+/// them may name a mode with `--screen WIDTHxHEIGHT` (or `STAFETO_SCREEN`); the others run the
+/// default mode, 640 by 400, and refuse another.
+const SCREEN_AWARE: &[&str] = &["gpu-probe", "comp-probe", "frame-probe", "display-probe"];
+
+/// Takes `--screen WIDTHxHEIGHT` out of `args` (the mode of the display of this run, QEMU's
+/// `xres` and `yres` of the device, which the driver reads) and sets `STAFETO_SCREEN` from it;
+/// a mode that the display service does not support, or a command that has not been made to
+/// follow the mode, is refused here and not by a probe that fails halfway.
+fn take_screen_option(args: &mut Vec<String>) -> Result<(), String> {
+    if let Some(at) = args.iter().position(|a| a == "--screen") {
+        let value = args
+            .get(at + 1)
+            .cloned()
+            .ok_or("--screen takes WIDTHxHEIGHT, for example --screen 1024x768")?;
+        args.drain(at..=at + 1);
+        // SAFETY: xtask is single-threaded here, before any command started a thread.
+        unsafe { std::env::set_var(qemu::SCREEN_VARIABLE, value) };
+    }
+    let mode = match std::env::var(qemu::SCREEN_VARIABLE) {
+        Ok(text) => {
+            qemu::parse_screen(&text).map_err(|why| format!("{}: {why}", qemu::SCREEN_VARIABLE))?
+        }
+        Err(_) => return Ok(()),
+    };
+    let command = args.first().map_or("", String::as_str);
+    if mode != proto_gpu::Mode::DEFAULT && !SCREEN_AWARE.contains(&command) {
+        return Err(format!(
+            "{command:?} runs the default screen of {}x{} only; the commands that take --screen are {}",
+            proto_gpu::Mode::DEFAULT.width,
+            proto_gpu::Mode::DEFAULT.height,
+            SCREEN_AWARE.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(error) = workspace_root() {
         eprintln!("xtask: {error}");
@@ -2842,7 +2879,11 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(error) = take_screen_option(&mut args) {
+        eprintln!("xtask: {error}");
+        std::process::exit(1);
+    }
     let result = match args.first().map(String::as_str) {
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),

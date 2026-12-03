@@ -73,7 +73,11 @@ use proto_comp::{
     FOCUS_OUT, FORMAT_ARGB8888, FORMAT_XRGB8888, HAS_MANAGER, KEY, MAX_EVENTS, MOVE, Method, Post,
     Rect, WindowRecord, manage,
 };
-use proto_gpu::{HEIGHT, WIDTH};
+/// The default mode: the probe runs on the default screen (`cargo xtask focus-probe` takes no
+/// other).
+const MODE: proto_gpu::Mode = proto_gpu::Mode::DEFAULT;
+const WIDTH: u32 = MODE.width;
+const HEIGHT: u32 = MODE.height;
 use proto_init::ServiceArgs;
 use proto_input::Event as KeyEvent;
 use proto_wire::{Status, Writer};
@@ -1328,22 +1332,19 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            u64::from(proto_gpu::SCREEN_BYTES),
+            MODE.bytes(),
             at,
             Access::ReadWrite,
         )
         .map_err(say("map the buffer"))?;
         // SAFETY: mapped for reading and writing just above; one thread.
         let points = unsafe {
-            core::slice::from_raw_parts_mut(
-                at as *mut u32,
-                (proto_gpu::STRIDE / 4 * HEIGHT) as usize,
-            )
+            core::slice::from_raw_parts_mut(at as *mut u32, (MODE.stride() / 4 * HEIGHT) as usize)
         };
         points.fill(0x0020_4060);
         let mut w = Writer::new();
-        proto_gpu::Rect::SCREEN
-            .write(&mut w)
+        MODE.rect()
+            .write(&MODE, &mut w)
             .map_err(say("FLUSH's bytes"))?;
         plain(&owner, w.as_bytes()).map_err(say("FLUSH"))?;
         // The window is shown. The manager answers its making with FOCUS: the

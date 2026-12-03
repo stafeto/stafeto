@@ -217,7 +217,7 @@ pub fn run_traced(steps: bool, trace: bool) -> Result<Vec<String>, String> {
     qemu::store_file(&disk, DISK_BYTES, true)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::net(&[]));
     // The file is temporary: the host's flush has nothing to keep and can only stall the run.
     cmd.args(qemu::store_unsafe(&disk));

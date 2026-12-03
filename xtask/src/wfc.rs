@@ -657,7 +657,7 @@ pub fn probe(machine: &qemu::Machine, with_steps: bool) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::gpu_trace(&scratch.trace()));
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch, host);
@@ -780,7 +780,7 @@ fn steps(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-wfc-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 8, Some(ENDS), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;

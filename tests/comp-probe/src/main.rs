@@ -52,13 +52,39 @@
 
 use abi::{Access, Error, MESSAGE_MAX, Rights, Source};
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 use proto_comp::{
-    ACTIVE, ASK_COMMITTED, ASK_COMPOSED, Attach, BILINEAR, BUFFER_MAX, BUSY, COMMITTED_BIT,
-    COMPOSED_BIT, Create, Description, Element, FORMAT_A8, FORMAT_ARGB8888, FORMAT_XRGB8888,
-    INVALID, MIRROR, Method, NEAREST, NO_WINDOW, NOT_ALLOWED, Post, Rect, SceneCommit,
-    TRANSPARENCY_ALPHA, TRANSPARENCY_MASK, TRANSPARENCY_SOURCE, UNSUPPORTED, code, manage, meaning,
+    ACTIVE, ASK_COMMITTED, ASK_COMPOSED, Attach, BILINEAR, BUSY, COMMITTED_BIT, COMPOSED_BIT,
+    Create, Description, Element, FORMAT_A8, FORMAT_ARGB8888, FORMAT_XRGB8888, INVALID, MIRROR,
+    Method, NEAREST, NO_WINDOW, NOT_ALLOWED, Post, Rect, SceneCommit, TRANSPARENCY_ALPHA,
+    TRANSPARENCY_MASK, TRANSPARENCY_SOURCE, UNSUPPORTED, code, manage, meaning,
 };
-use proto_gpu::{HEIGHT, STRIDE, WIDTH};
+use proto_gpu::Mode;
+
+/// The screen's mode as the service said it (DESCRIBE, `Probe::describe`; OPEN of the first
+/// revision gives the same): every size the probe draws or checks is the driver's, and the host
+/// checks the lines the probe prints against the mode it asked the device for.
+static MODE_WIDTH: AtomicU32 = AtomicU32::new(Mode::DEFAULT.width);
+static MODE_HEIGHT: AtomicU32 = AtomicU32::new(Mode::DEFAULT.height);
+
+fn mode() -> Mode {
+    Mode::new(
+        MODE_WIDTH.load(Ordering::Relaxed),
+        MODE_HEIGHT.load(Ordering::Relaxed),
+    )
+}
+
+fn width() -> u32 {
+    mode().width
+}
+
+fn height() -> u32 {
+    mode().height
+}
+
+/// The bytes of a large buffer of a window: a megabyte, 256 pages, which three buffers of each of
+/// sixteen windows hold in the probe's quota whatever the screen is.
+const LARGE_BUFFER: u64 = 1 << 20;
 use proto_init::ServiceArgs;
 use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Memory, Outgoing, Resource};
@@ -229,8 +255,8 @@ impl Crc {
 
 /// The pattern of the screen of the first revision, as gpu-probe has it.
 fn screen_pattern(x: u32, y: u32) -> u32 {
-    let r = x * 255 / (WIDTH - 1);
-    let g = y * 255 / (HEIGHT - 1);
+    let r = x * 255 / (width() - 1);
+    let g = y * 255 / (height() - 1);
     let b = (x ^ y) & 0xFF;
     r << 16 | g << 8 | b
 }
@@ -264,8 +290,8 @@ const LEGACY_MARK: Rect = Rect {
 /// and the window of the third client over it when `above`.
 fn legacy_crc(above: bool) -> u32 {
     let mut crc = Crc(0xFFFF_FFFF);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
+    for y in 0..height() {
+        for x in 0..width() {
             let r = LEGACY_MARK;
             let mut point = if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
                 MARK
@@ -373,8 +399,8 @@ impl Win {
 fn reference_crc(els: &[Element], wins: &[Win], bg: u32) -> u32 {
     let find = |id: u32| wins.iter().find(|w| w.id == id);
     let mut crc = Crc(0xFFFF_FFFF);
-    for y in 0..HEIGHT as i32 {
-        for x in 0..WIDTH as i32 {
+    for y in 0..height() as i32 {
+        for x in 0..width() as i32 {
             let mut value = bg & 0x00FF_FFFF;
             for e in els {
                 if !meaning::covers(e, x, y) {
@@ -469,8 +495,8 @@ fn layer_rect(layer: Layer) -> Rect {
 /// The CRC of the screen made of `layers`, bottom first, over black.
 fn expected_crc(layers: &[Layer]) -> u32 {
     let mut crc = Crc(0xFFFF_FFFF);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
+    for y in 0..height() {
+        for x in 0..width() {
             let mut point = 0;
             for &layer in layers {
                 let r = layer_rect(layer);
@@ -527,7 +553,10 @@ impl Probe<'_> {
     fn describe(&self, display: &Handle<Channel>) -> Result<Description, Fail> {
         let reply = sys::send(display, &Method::Describe.header().bytes()).map_err(Fail::Kernel)?;
         let mut buffer = [0; MESSAGE_MAX];
-        Description::read(reply.bytes(&mut buffer)).map_err(Fail::Status)
+        let d = Description::read(reply.bytes(&mut buffer)).map_err(Fail::Status)?;
+        MODE_WIDTH.store(d.width, Ordering::Relaxed);
+        MODE_HEIGHT.store(d.height, Ordering::Relaxed);
+        Ok(d)
     }
 
     /// DESCRIBE until the service has its screen (it says CLEARING while
@@ -669,7 +698,7 @@ impl Probe<'_> {
             self.display()?,
             self.display()?,
         ];
-        let len = BUFFER_MAX;
+        let len = LARGE_BUFFER;
         let mut objects: [[Option<Handle<Memory>>; 3]; WINDOWS] =
             [const { [const { None }; 3] }; WINDOWS];
         for window in objects.iter_mut() {
@@ -729,13 +758,21 @@ impl Probe<'_> {
     fn windows(self) -> Result<(), &'static str> {
         let display = self.display()?;
         let d = self.describe_when_ready(&display)?;
-        if (d.width, d.height, d.format) != (WIDTH, HEIGHT, FORMAT_XRGB8888) || d.open != 0 {
-            return Err("DESCRIBE does not say a free 640 by 400 screen");
+        if d.format != FORMAT_XRGB8888 || mode().check().is_err() || d.open != 0 {
+            return Err("DESCRIBE does not say a free screen of a supported mode");
         }
-        rt::println!("comp-probe: the screen is 640x400, no window yet");
+        rt::println!(
+            "comp-probe: the screen is {}x{}, no window yet",
+            width(),
+            height()
+        );
         self.many(&display)?;
         // The refusals of WINDOW_CREATE.
-        let outside = Rect { x: 400, ..FIRST };
+        // One point past the right edge, whatever the screen is.
+        let outside = Rect {
+            x: width() - FIRST.w + 1,
+            ..FIRST
+        };
         if self.create(&display, outside, FORMAT_XRGB8888).err()
             != Some(Fail::Status(code(INVALID)))
             || self.create(&display, FIRST, 2).err() != Some(Fail::Status(code(UNSUPPORTED)))
@@ -840,8 +877,9 @@ impl Probe<'_> {
         // The kinds of session: the window's cannot DESCRIBE, the
         // context's cannot POST, and FLUSH is the first revision's.
         let mut flush = Writer::new();
-        proto_gpu::Rect::SCREEN
-            .write(&mut flush)
+        mode()
+            .rect()
+            .write(&mode(), &mut flush)
             .map_err(say("FLUSH's bytes"))?;
         let mut create = Writer::new();
         Create {
@@ -1232,7 +1270,7 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            u64::from(proto_gpu::SCREEN_BYTES),
+            mode().bytes(),
             at,
             Access::ReadWrite,
         )
@@ -1240,21 +1278,24 @@ impl Probe<'_> {
         // SAFETY: mapped for reading and writing just above; the probe is the
         // only user, in one thread.
         let points = unsafe {
-            core::slice::from_raw_parts_mut(at as *mut u32, (STRIDE / 4 * HEIGHT) as usize)
+            core::slice::from_raw_parts_mut(
+                at as *mut u32,
+                (mode().stride() / 4 * height()) as usize,
+            )
         };
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                points[(y * WIDTH + x) as usize] = screen_pattern(x, y);
+        for y in 0..height() {
+            for x in 0..width() {
+                points[(y * width() + x) as usize] = screen_pattern(x, y);
             }
         }
         let flush = |rect: proto_gpu::Rect| -> Result<(), Fail> {
             let mut w = Writer::new();
-            rect.write(&mut w).map_err(Fail::Status)?;
+            rect.write(&mode(), &mut w).map_err(Fail::Status)?;
             plain(&owner, w.as_bytes())
         };
-        flush(proto_gpu::Rect::SCREEN).map_err(say("FLUSH of a window no element shows"))?;
+        flush(mode().rect()).map_err(say("FLUSH of a window no element shows"))?;
         rt::println!("comp-probe: a FLUSH of a window no element shows is answered");
-        // Its id is the 640 by 400 window of LIST.
+        // Its id is the window of LIST that is the screen's size.
         let mut w = Writer::new();
         proto_comp::write_manage(manage::LIST, 0, 0, 0, &mut w).map_err(say("LIST"))?;
         let (status, reply) = call(&display, w.as_bytes()).map_err(say("LIST"))?;
@@ -1264,7 +1305,7 @@ impl Probe<'_> {
         let mut pool_id = None;
         let mut bytes = [0u8; MESSAGE_MAX];
         proto_comp::read_list(reply.bytes(&mut bytes), |r| {
-            if (r.w, r.h) == (WIDTH, HEIGHT) {
+            if (r.w, r.h) == (width(), height()) {
                 pool_id = Some(r.id);
             }
         })
@@ -1274,13 +1315,13 @@ impl Probe<'_> {
         let whole = Rect {
             x: 0,
             y: 0,
-            w: WIDTH,
-            h: HEIGHT,
+            w: width(),
+            h: height(),
         };
         self.commit(&display, ACTIVE, &[Self::element(pool_id, whole)])
             .map_err(say("SCENE_COMMIT of the pool"))?;
         let before = self.settled(&display)?;
-        flush(proto_gpu::Rect::SCREEN).map_err(say("FLUSH of the shown window"))?;
+        flush(mode().rect()).map_err(say("FLUSH of the shown window"))?;
         let after = self.settled(&display)?;
         if after.bands != before.bands || after.bypassed != before.bypassed + 1 {
             rt::println!(
@@ -1293,7 +1334,7 @@ impl Probe<'_> {
             return Err("the window of the first revision under a scene was not shown directly");
         }
         let mut crc = Crc(0xFFFF_FFFF);
-        for &p in &points[..(WIDTH * HEIGHT) as usize] {
+        for &p in &points[..(width() * height()) as usize] {
             crc.point(p);
         }
         rt::println!("comp-probe: scene legacy crc {:08x}", !crc.0);
@@ -1509,7 +1550,7 @@ impl Probe<'_> {
         }
         rt::println!("comp-probe: the windows of the client that ended are gone");
         let mut crc = Crc(0xFFFF_FFFF);
-        for _ in 0..WIDTH * HEIGHT {
+        for _ in 0..width() * height() {
             crc.point(0);
         }
         rt::println!("comp-probe: black crc {:08x}", !crc.0);
@@ -1538,8 +1579,8 @@ impl Probe<'_> {
         ) else {
             return Err("OPEN's handles");
         };
-        if screen != proto_gpu::Screen::FIXED || !screen.fits() {
-            return Err("the screen of OPEN is not 640 by 400");
+        if screen != mode().screen() || !screen.fits() {
+            return Err("the screen of OPEN is not the mode DESCRIBE gave");
         }
         let n = self.maps.get();
         let at = MAP_AT + n * MAP_STEP;
@@ -1547,7 +1588,7 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            u64::from(proto_gpu::SCREEN_BYTES),
+            mode().bytes(),
             at,
             Access::ReadWrite,
         )
@@ -1555,7 +1596,10 @@ impl Probe<'_> {
         // SAFETY: mapped for reading and writing just above; the probe is
         // the only user, in one thread.
         let points = unsafe {
-            core::slice::from_raw_parts_mut(at as *mut u32, (STRIDE / 4 * HEIGHT) as usize)
+            core::slice::from_raw_parts_mut(
+                at as *mut u32,
+                (mode().stride() / 4 * height()) as usize,
+            )
         };
         if points.iter().any(|&p| p != 0) {
             return Err("the buffer of a new window is not zero");
@@ -1566,19 +1610,19 @@ impl Probe<'_> {
         }
         rt::println!("comp-probe: a second OPEN is BUSY");
         let before = self.settled(&display)?;
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                points[(y * WIDTH + x) as usize] = screen_pattern(x, y);
+        for y in 0..height() {
+            for x in 0..width() {
+                points[(y * width() + x) as usize] = screen_pattern(x, y);
             }
         }
         let flush = |rect: proto_gpu::Rect| -> Result<(), Fail> {
             let mut w = Writer::new();
-            rect.write(&mut w).map_err(Fail::Status)?;
+            rect.write(&mode(), &mut w).map_err(Fail::Status)?;
             plain(&owner, w.as_bytes())
         };
-        flush(proto_gpu::Rect::SCREEN).map_err(say("FLUSH of the screen"))?;
+        flush(mode().rect()).map_err(say("FLUSH of the screen"))?;
         let mut crc = Crc(0xFFFF_FFFF);
-        for &p in &points[..(WIDTH * HEIGHT) as usize] {
+        for &p in &points[..(width() * height()) as usize] {
             crc.point(p);
         }
         rt::println!("comp-probe: legacy crc {:08x}", !crc.0);
@@ -1586,12 +1630,12 @@ impl Probe<'_> {
         let inside = LEGACY_MARK;
         for y in inside.y..inside.y + inside.h {
             for x in inside.x..inside.x + inside.w {
-                points[(y * WIDTH + x) as usize] = MARK;
+                points[(y * width() + x) as usize] = MARK;
             }
         }
         flush(inside).map_err(say("FLUSH of a rectangle"))?;
         let mut crc = Crc(0xFFFF_FFFF);
-        for &p in &points[..(WIDTH * HEIGHT) as usize] {
+        for &p in &points[..(width() * height()) as usize] {
             crc.point(p);
         }
         rt::println!("comp-probe: legacy partial crc {:08x}", !crc.0);
@@ -1602,7 +1646,7 @@ impl Probe<'_> {
         flush(inside).map_err(say("the third FLUSH"))?;
         if !refused(
             flush(proto_gpu::Rect {
-                x: WIDTH,
+                x: width(),
                 y: 0,
                 w: 1,
                 h: 1,
@@ -1692,11 +1736,10 @@ impl Probe<'_> {
             self.sleep(RETRY_NS);
         }
         points[0] = 0x00DE_AD00;
-        points[(WIDTH * HEIGHT) as usize - 1] = 0x00BE_EF00;
+        points[(width() * height()) as usize - 1] = 0x00BE_EF00;
         rt::println!("comp-probe: the pool is cleared and written again through the kept mapping");
         // SAFETY: the probe uses `points` no more.
-        unsafe { sys::mem_unmap(self.process, at, u64::from(proto_gpu::SCREEN_BYTES)) }
-            .map_err(say("unmap"))?;
+        unsafe { sys::mem_unmap(self.process, at, mode().bytes()) }.map_err(say("unmap"))?;
         if call(&display, &open).map(|(s, _)| s) != Ok(proto_gpu::code(proto_gpu::BUSY)) {
             return Err("OPEN with a handle kept and no mapping was not BUSY");
         }
@@ -1723,7 +1766,7 @@ impl Probe<'_> {
             self.process,
             &again,
             0,
-            u64::from(proto_gpu::SCREEN_BYTES),
+            mode().bytes(),
             at2,
             Access::ReadWrite,
         )

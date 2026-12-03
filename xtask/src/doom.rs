@@ -201,7 +201,7 @@ pub fn doom_headless(machine: &'static qemu::Machine) -> Result<(), String> {
     packages::check()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let started = Instant::now();
@@ -515,7 +515,7 @@ fn probe_command(
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     cmd
 }
@@ -705,7 +705,7 @@ pub fn doom_window(args: &[String]) -> Result<(), String> {
         "-mon",
         "chardev=console,mode=readline",
     ]);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     println!(
         "doom on {}: at the prompt of ash type `doom -iwad /games/{WAD}`; the game opens in the window, which takes the keys (arrows, Ctrl fire, Space use, Shift run, Esc menu); Ctrl-C in the terminal ends Doom; Ctrl-A X quits QEMU",

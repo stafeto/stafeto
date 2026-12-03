@@ -144,23 +144,25 @@ const LOAD: Record = Record {
 pub const CTL: Record = LOAD;
 
 /// The paced client: two buffers of the whole screen (two objects of 250
-/// pages), the buffers of the overload (sixteen objects of 63 pages, two for
+/// pages at the default mode, 768 at 1024 by 768, 1 000 at the largest mode:
+/// 2 000), the buffers of the overload (sixteen objects of 63 pages, two for
 /// each of eight windows: 1 008 pages), the sessions of the windows and its
-/// stack.
+/// stack: 3 200 pages hold the largest mode.
 pub const DRAW: Record = Record {
     name: "frame-draw",
     args: b"draw",
-    quota: 1_792 * PAGE,
+    quota: 3_200 * PAGE,
     handle_limit: 64,
     ..LOAD
 };
 
 /// The client of the first revision: the driver's pool, mapped for writing
-/// (250 pages the service gives it), and its stack.
+/// (250 pages the service gives it at the default mode, 1 000 at the
+/// largest), and its stack.
 pub const LEGACY: Record = Record {
     name: "frame-legacy",
     args: b"legacy",
-    quota: 384 * PAGE,
+    quota: 1_152 * PAGE,
     ..LOAD
 };
 

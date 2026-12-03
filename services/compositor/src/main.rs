@@ -54,7 +54,7 @@ use compositor::frame::{self, Fire, Pacer, Wake};
 use compositor::mapping::{self, CHUNK, Pick, Wait};
 use compositor::prep::{self, Pass, Reads, Table};
 use compositor::{
-    Band, Format, FrameKind, MAX_WINDOWS, Refusal, SCREEN, Scene, ScreenAsk, ScreenPhase,
+    Band, Format, FrameKind, MAX_WINDOWS, Refusal, Scene, ScreenAsk, ScreenPhase,
     Source as PixelSource, compose_planned,
 };
 use core::cell::UnsafeCell;
@@ -69,9 +69,9 @@ use proto_comp::{
 };
 use proto_gpu::{
     BUFFER_BYTES, BUSY, CLEARING, FORMATS_ARGB8888, FORMATS_XRGB8888, FRAME_FAILED, FRAME_SHOWN,
-    HEIGHT, IO, KIND_CURSOR, KIND_PRIMARY, LayerRow, Layers, Method as Gpu, NO_DEVICE, NO_INPUT,
-    NOT_ALLOWED, PIPELINE_FULL_SCREEN, Pipeline, Pipelines, SCREEN_BYTES, SOURCE_KIND_CURSOR,
-    SOURCE_KIND_POOL, SOURCE_POOL, SOURCE_TARGET, Screen, SourceInfo, VERSION, WIDTH, code,
+    IO, KIND_CURSOR, KIND_PRIMARY, LayerRow, Layers, Method as Gpu, NO_DEVICE, NO_INPUT,
+    NOT_ALLOWED, PIPELINE_FULL_SCREEN, Pipeline, Pipelines, SOURCE_KIND_CURSOR, SOURCE_KIND_POOL,
+    SOURCE_POOL, SOURCE_TARGET, Screen, SourceInfo, VERSION, code,
 };
 use proto_init::ServiceArgs;
 use proto_input::{ABS_MAX, ABS_X, ABS_Y, EV_ABS, EV_KEY, Method as InputMethod};
@@ -92,30 +92,24 @@ const FB_AT: usize = 0x10_0100_0000;
 const BUF_AT: usize = 0x11_0000_0000;
 /// Where the service maps the pool (source 2 of the driver), the buffer of
 /// the window of the first revision, for reading and writing, for its whole
-/// life. The mapping covers the 250 pages the source describes (POOL_LEN) of
-/// the object's 256, so it ends at 0x12_000F_A000 and the
-/// six pages up to CURSOR_AT stay unmapped: a guard gap between the two
-/// objects. Both lie in the 2 MiB span 0x12_0000_0000 to 0x12_0020_0000, one
-/// page table, the one the service's own buffer of the first revision used
-/// to need, so the gap and the cursor's four pages cost no page-table page.
+/// life. The mapping covers the pages the source describes (the mode's
+/// screen, `pool_len`, 250 pages at the default mode, 1000 at the largest) of
+/// the object's 1024, so at the most it ends 96 pages short of the
+/// cursor's mapping at CURSOR_AT: a guard gap between the two objects.
 const POOL_AT: usize = 0x12_0000_0000;
 // The buffers of every window (48 MiB at 16 windows) end before the pool.
 // STATS and LIST have a record for every window.
 const _: () = assert!(proto_comp::STATS_WINDOWS >= MAX_WINDOWS);
 const _: () = assert!(BUF_AT + MAX_WINDOWS * proto_comp::BUFFERS * BUFFER_MAX as usize <= POOL_AT);
 /// Where the service maps the cursor's picture (source 3 of the driver),
-/// past the pool inside the same 2 MiB span.
-const CURSOR_AT: usize = 0x12_0010_0000;
-// The pool's mapping ends before the cursor's with a gap of at least a page.
-const _: () = assert!(POOL_AT + POOL_LEN + PAGE <= CURSOR_AT);
+/// 64 KiB past the end of the pool's object.
+const CURSOR_AT: usize = POOL_AT + BUFFER_BYTES as usize + 0x1_0000;
+// The pool's mapping, at most its object, ends before the cursor's with a gap of at least a page.
+const _: () = assert!(POOL_AT + BUFFER_BYTES as usize + PAGE <= CURSOR_AT);
 const PAGE: usize = 4096;
-/// The pages of the driver's frame buffer.
-const BUFFER_PAGES: usize = BUFFER_BYTES as usize / PAGE;
 /// The tries and the pause of the first OPEN of the driver.
 const OPEN_TRIES: u32 = 150;
 const OPEN_PAUSE_NS: u64 = 5_000_000;
-/// The bytes of the pool the service maps: the screen's, 250 pages.
-const POOL_LEN: usize = SCREEN_BYTES as usize;
 /// The bytes of it one step clears.
 const CLEARED: usize = 16 * 1024;
 /// The sessions of the service's channel: the contexts, the windows, and
@@ -760,8 +754,10 @@ fn main(_: u64) -> u64 {
     #[cfg(feature = "calibrate")]
     if service.screen.is_some() {
         // SAFETY: the buffer is this service's mapping of the screen's object,
-        // read and write, SCREEN_BYTES of its 256 pages; nothing else holds it.
-        let fb = unsafe { slice::from_raw_parts_mut(FB_AT as *mut u8, SCREEN_BYTES as usize) };
+        // read and write, the mode's bytes of its pages; nothing else holds it.
+        let fb = unsafe {
+            slice::from_raw_parts_mut(FB_AT as *mut u8, service.scene.mode().bytes() as usize)
+        };
         service.raster.calibrate(fb);
         service.raster.calibrate_layers(fb);
         service.raster.calibrate_lookup(fb);
@@ -828,6 +824,16 @@ fn status_of(bytes: &[u8]) -> Option<Status> {
 impl Compositor {
     // ------------------------------------------------------------ the driver
 
+    /// The pages of the screen's buffer the service maps: the mode's.
+    fn fb_pages(&self) -> usize {
+        self.scene.mode().pages() as usize
+    }
+
+    /// The bytes of the pool the service maps: the mode's screen.
+    fn pool_len(&self) -> usize {
+        self.scene.mode().bytes() as usize
+    }
+
     /// Opens the screen of the driver, once: OPEN of the session init gave
     /// (`display`), its buffer mapped for writing, SUBSCRIBE with the
     /// channel the driver says the end of a COMMIT through. The refusal
@@ -855,16 +861,31 @@ impl Compositor {
             Some(status) => return Err(status),
             None => return Err(code(IO)),
         }
-        let screen = match Screen::read(bytes) {
-            Ok((_, screen)) if screen == Screen::FIXED => screen,
+        // The mode is the driver's: a screen that is no XRGB8888 of lines of 4
+        // points a byte, or outside the bounds, is refused (a driver of an
+        // older build for a screen of the default mode gives it the same).
+        let mode = match Screen::read(bytes) {
+            Ok((_, screen)) if screen.fits() => screen.mode().map_err(|_| code(IO))?,
             _ => return Err(code(IO)),
         };
+        let screen = mode.screen();
         let (Ok(fb), Ok(owner)) = (
             reply.handles.take::<Memory>(0),
             reply.handles.take::<Channel>(1),
         ) else {
             return Err(code(IO));
         };
+        // The scene takes the mode before any window: the windows are made
+        // only while the screen is open (a new screen is a new service).
+        if !self.scene.set_mode(mode) {
+            rt::println!(
+                "compositor: the driver's mode {}x{} cannot be taken now",
+                mode.width,
+                mode.height
+            );
+            return Err(code(IO));
+        }
+        self.raster.set_mode(mode);
         self.opening = Some(Opening {
             buffer: fb,
             owner,
@@ -886,7 +907,7 @@ impl Compositor {
             &self.process,
             &opening.buffer,
             0,
-            u64::from(BUFFER_BYTES),
+            mode.bytes().next_multiple_of(PAGE as u64),
             FB_AT,
             Access::ReadWrite,
         )
@@ -895,7 +916,7 @@ impl Compositor {
             self.abort_opening();
             return Err(code(IO));
         }
-        self.phase = self.phase.mapped(BUFFER_PAGES, BUFFER_PAGES);
+        self.phase = self.phase.mapped(self.fb_pages(), self.fb_pages());
         while self.phase.has_work() {
             self.advance_opening()?;
         }
@@ -998,7 +1019,8 @@ impl Compositor {
         });
         match self.phase {
             ScreenPhase::Mapping { done } => {
-                let pages = self.phase.portion(BUFFER_PAGES, CHUNK);
+                let total = self.fb_pages();
+                let pages = self.phase.portion(total, CHUNK);
                 let Some(opening) = &self.opening else {
                     self.phase = ScreenPhase::Closed;
                     return;
@@ -1016,7 +1038,7 @@ impl Compositor {
                     self.abort_opening();
                     return;
                 }
-                self.phase = self.phase.mapped(pages, BUFFER_PAGES);
+                self.phase = self.phase.mapped(pages, total);
             }
             ScreenPhase::Subscribing
             | ScreenPhase::Planes
@@ -1032,7 +1054,7 @@ impl Compositor {
     /// the phase `Closed`; the session of the driver goes with the handle
     /// (the driver takes the screen back and a request asks it again).
     fn release_mapping(&mut self) {
-        let (phase, pages) = self.phase.release(BUFFER_PAGES);
+        let (phase, pages) = self.phase.release(self.fb_pages());
         if pages != 0 {
             // SAFETY: the pages from FB_AT for `pages` were mapped by the
             // steps of the opening, and nothing reads the buffer before the
@@ -1138,7 +1160,7 @@ impl Compositor {
         let object = reply.handles.take::<Memory>(0).map_err(|_| "no object")?;
         if source.id != SOURCE_POOL
             || !source.suits(&primary)
-            || u64::from(source.stride) * u64::from(source.height) != POOL_LEN as u64
+            || u64::from(source.stride) * u64::from(source.height) != self.pool_len() as u64
         {
             self.pool = PoolState::None;
             return Err("the pool source does not suit");
@@ -1157,7 +1179,8 @@ impl Compositor {
         let PoolState::Mapping { handle, done } = &mut self.pool else {
             return;
         };
-        let pages = CHUNK.min(POOL_LEN / PAGE - *done);
+        let pool_len = self.scene.mode().bytes() as usize;
+        let pages = CHUNK.min(pool_len / PAGE - *done);
         let mapped = sys::mem_map(
             &self.process,
             handle,
@@ -1178,7 +1201,7 @@ impl Compositor {
             return;
         }
         *done += pages;
-        if *done * PAGE < POOL_LEN {
+        if *done * PAGE < pool_len {
             return;
         }
         let refs = sys::memory_info(handle).map_or(0, |info| info.refs);
@@ -1477,8 +1500,9 @@ impl Compositor {
         let scale = |v: i32, size: u32| {
             (i64::from(v.clamp(0, ABS_MAX)) * i64::from(size) / (i64::from(ABS_MAX) + 1)) as i32
         };
-        let x = x.map_or(px, |v| scale(v, proto_gpu::WIDTH));
-        let y = y.map_or(py, |v| scale(v, proto_gpu::HEIGHT));
+        let mode = self.scene.mode();
+        let x = x.map_or(px, |v| scale(v, mode.width));
+        let y = y.map_or(py, |v| scale(v, mode.height));
         self.scene.pointer_to(x, y);
     }
 
@@ -1696,9 +1720,11 @@ impl Compositor {
             return;
         }
         // SAFETY: the buffer is this service's mapping of the screen's
-        // object, read and write, SCREEN_BYTES of its 256 pages; nothing
-        // else in this thread holds it.
-        let fb = unsafe { slice::from_raw_parts_mut(FB_AT as *mut u8, SCREEN_BYTES as usize) };
+        // object, read and write, the mode's bytes of its pages (`fb_pages`);
+        // nothing else in this thread holds it.
+        let fb = unsafe {
+            slice::from_raw_parts_mut(FB_AT as *mut u8, self.scene.mode().bytes() as usize)
+        };
         let began = now_ns();
         let made = self.raster.made();
         #[cfg(feature = "steps")]
@@ -1789,13 +1815,14 @@ impl Compositor {
             return;
         };
         let kind = self.scene.frame_kind();
+        let mode = self.scene.mode();
         let mut request = Writer::new();
         let wrote = match kind {
-            FrameKind::Compose => damage.write_as(Gpu::Commit, &mut request),
+            FrameKind::Compose => damage.write_as(Gpu::Commit, &mode, &mut request),
             FrameKind::Rebind => Layers::new(&[LayerRow::primary(
                 self.primary.map_or(0, |p| p.id),
                 SOURCE_TARGET,
-                Some(SCREEN),
+                Some(mode.rect()),
             )])
             .and_then(|layers| layers.write(&mut request)),
             FrameKind::Bypass => Layers::new(&[LayerRow::primary(
@@ -2008,14 +2035,15 @@ impl Compositor {
         } else if self.reaping.is_some() {
             self.reap_one();
         } else if let Some(done) = self.cleared {
-            let len = CLEARED.min(POOL_LEN - done);
+            let pool_len = self.pool_len();
+            let len = CLEARED.min(pool_len - done);
             // SAFETY: the service's own read and write mapping of the
-            // legacy buffer, POOL_LEN long, of which `len` bytes from
+            // legacy buffer, `pool_len` long, of which `len` bytes from
             // `done` are in it; no window uses it while it is being
             // cleared (OPEN says CLEARING).
             unsafe { core::ptr::write_bytes((POOL_AT + done) as *mut u8, 0, len) };
             let done = done + len;
-            self.cleared = (done < POOL_LEN).then_some(done);
+            self.cleared = (done < pool_len).then_some(done);
             if self.cleared.is_none()
                 && let PoolState::Ready(pool) = &mut self.pool
             {
@@ -2337,7 +2365,8 @@ impl Compositor {
             return Answer::Status(Status::Kernel(Error::NoMemory));
         };
         let taken = self.taken();
-        let i = match self.scene.create(label, r.label(), SCREEN, true, taken) {
+        let screen = self.scene.screen();
+        let i = match self.scene.create(label, r.label(), screen, true, taken) {
             Ok(i) => i,
             Err(refusal) => return Answer::Status(Compositor::refusal(refusal)),
         };
@@ -2358,7 +2387,7 @@ impl Compositor {
         } else {
             code(NO_INPUT)
         };
-        if Screen::FIXED.write(status, r.reply()).is_err() {
+        if self.scene.mode().screen().write(status, r.reply()).is_err() {
             self.destroy(i);
             return Answer::Status(Status::BadSize);
         }
@@ -2386,7 +2415,7 @@ impl Compositor {
     /// FLUSH of a window of the first revision: the rectangle is posted and
     /// the reply waits for the frame that shows it.
     fn flush(&mut self, i: usize, r: &mut Request<'_>) -> Answer {
-        let rect = match Rect::read(r.body()) {
+        let rect = match Rect::read(r.body(), &self.scene.mode()) {
             Ok(rect) => rect,
             Err(status) => return Answer::Status(status),
         };
@@ -2449,8 +2478,8 @@ impl Compositor {
             return Answer::Status(status);
         }
         let d = Description {
-            width: WIDTH,
-            height: HEIGHT,
+            width: self.scene.mode().width,
+            height: self.scene.mode().height,
             format: proto_comp::FORMAT_XRGB8888,
             flags: (u32::from(self.scene.has_manager()) * proto_comp::HAS_MANAGER)
                 | (u32::from(self.scene.cursor_plane()) * proto_comp::CURSOR_PLANE)
@@ -2484,7 +2513,7 @@ impl Compositor {
         if create.flags != 0 {
             return Answer::Status(proto_comp::code(proto_comp::UNSUPPORTED));
         }
-        if !create.fits(WIDTH, HEIGHT) {
+        if !create.fits(self.scene.mode().width, self.scene.mode().height) {
             return Answer::Status(proto_comp::code(proto_comp::INVALID));
         }
         let Ok(notify) = r.handles.take::<Channel>(0) else {

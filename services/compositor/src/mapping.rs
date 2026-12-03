@@ -9,7 +9,7 @@
 
 use crate::{BUFFERS, MAX_WINDOWS};
 use abi::Error;
-use proto_gpu::{BUFFER_BYTES, SCREEN_BYTES};
+use proto_gpu::BUFFER_BYTES;
 use proto_wire::Status;
 
 /// The pages the service maps or unmaps at most in one call of its step thread (the frame
@@ -19,13 +19,10 @@ pub const CHUNK: usize = 32;
 const PAGE: usize = 4096;
 
 /// The mapping entries the service itself holds: the frame buffer and the pool in pieces of
-/// `CHUNK` pages, the cursor's picture, the segments of the image and its stack, and a margin
+/// `CHUNK` pages (each at most the object of the largest mode, `BUFFER_BYTES`), the cursor's picture, the segments of the image and its stack, and a margin
 /// of 11 (the message buffers of the three threads take at most 3 of it).
-pub const OWN_MAPPINGS: usize = (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK)
-    + (SCREEN_BYTES as usize / PAGE).div_ceil(CHUNK)
-    + 1
-    + (3 + 1)
-    + MARGIN;
+pub const OWN_MAPPINGS: usize =
+    2 * (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK) + 1 + (3 + 1) + MARGIN;
 const MARGIN: usize = 11;
 
 // A window's buffers take one entry each: all the windows with all their buffers and the
@@ -110,8 +107,14 @@ mod tests {
     #[test]
     fn the_budget_holds_the_windows_and_the_service() {
         assert!(MAX_WINDOWS * BUFFERS + OWN_MAPPINGS <= abi::MAX_MAPPINGS as usize);
-        // The frame buffer's 8 and the pool's 8, the cursor, the image, the margin.
-        assert_eq!(OWN_MAPPINGS, 8 + 8 + 1 + 4 + MARGIN);
+        // The frame buffer's 32 and the pool's 32 pieces of the largest mode (1000 pages of
+        // the 1024 of an object; the default mode needs 8 and 8), the cursor, the image, the
+        // margin: the table has no entry left over for a larger object.
+        assert_eq!(OWN_MAPPINGS, 32 + 32 + 1 + 4 + MARGIN);
+        assert_eq!(
+            MAX_WINDOWS * BUFFERS + OWN_MAPPINGS,
+            abi::MAX_MAPPINGS as usize
+        );
     }
 
     #[test]

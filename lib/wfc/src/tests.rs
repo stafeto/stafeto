@@ -105,7 +105,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let mut w = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut w = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     let mut svc = Fake::default();
     let dev = w.device();
     let ctx = w.create_on_screen_context(dev, 0, &[], &mut svc);
@@ -227,21 +227,21 @@ fn s4_2_enumerate_empty_or_negative_buffer_writes_nothing() {
 
 #[test]
 fn s4_3_create_device_ids() {
-    assert!(Wfc::create_device(0, &[], Setup::VIRTIO).is_some());
-    assert!(Wfc::create_device(DEVICE, &[], Setup::VIRTIO).is_some());
-    assert!(Wfc::create_device(7, &[], Setup::VIRTIO).is_none());
+    assert!(Wfc::create_device(0, &[], Setup::new(640, 400)).is_some());
+    assert!(Wfc::create_device(DEVICE, &[], Setup::new(640, 400)).is_some());
+    assert!(Wfc::create_device(7, &[], Setup::new(640, 400)).is_none());
 }
 
 #[test]
 fn s4_3_create_device_with_attributes_fails() {
-    assert!(Wfc::create_device(0, &[5, 5, 0], Setup::VIRTIO).is_none());
-    assert!(Wfc::create_device(0, &[0], Setup::VIRTIO).is_some());
+    assert!(Wfc::create_device(0, &[5, 5, 0], Setup::new(640, 400)).is_none());
+    assert!(Wfc::create_device(0, &[0], Setup::new(640, 400)).is_some());
 }
 
 #[test]
 fn s4_3_two_devices_have_their_own_state() {
     let mut a = rig();
-    let mut b = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut b = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     assert_ne!(a.dev, b.device());
     let bd = b.device();
     // Section 5.2: one context per screen, whichever device asks.
@@ -254,7 +254,7 @@ fn s4_3_two_devices_have_their_own_state() {
 fn s4_3_handles_of_another_device_are_bad_handles() {
     let mut a = rig();
     let e = a.element();
-    let mut b = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut b = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     let bd = b.device();
     b.set_element_attrib_i(bd, e, ELEMENT_SOURCE_FLIP, 1);
     assert_eq!(b.get_error(bd), ERROR_BAD_HANDLE);
@@ -395,7 +395,7 @@ fn s2_11_failing_call_changes_nothing() {
 
 #[test]
 fn s5_2_create_context_screens() {
-    let mut w = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut w = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     let mut svc = Fake::default();
     let dev = w.device();
     assert_eq!(w.create_on_screen_context(dev, 1, &[], &mut svc), 0);
@@ -414,7 +414,7 @@ fn s5_2_second_context_is_in_use() {
 
 #[test]
 fn s5_2_context_attribute_list_must_be_empty() {
-    let mut w = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut w = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     let mut svc = Fake::default();
     let dev = w.device();
     assert_eq!(w.create_on_screen_context(dev, 0, &[9, 9, 0], &mut svc), 0);
@@ -1152,7 +1152,7 @@ fn s7_5_1_bad_handles_in_insert() {
 #[test]
 fn s7_5_1_subordinate_of_another_device_is_a_bad_handle() {
     let mut r = rig();
-    let mut other = Wfc::create_device(0, &[], Setup::VIRTIO).unwrap();
+    let mut other = Wfc::create_device(0, &[], Setup::new(640, 400)).unwrap();
     let od = other.device();
     let mut svc = Fake::default();
     let oc = other.create_on_screen_context(od, 0, &[], &mut svc);

@@ -44,8 +44,9 @@ pub enum Filter {
 /// coordinates of a point being those of its centre.
 pub type Matrix = [i32; 6];
 
-/// The largest area a mask of `Mask::Product` is made for.
-pub const WORK_W: u32 = 640;
+/// The largest area a mask of `Mask::Product` is made for: the widest screen
+/// (`proto_gpu::MAX_WIDTH`) by the lines of a band.
+pub const WORK_W: u32 = 1280;
 pub const WORK_H: u32 = 16;
 
 #[cfg(target_os = "none")]

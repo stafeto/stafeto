@@ -225,8 +225,11 @@ pub const VERSION: u16 = 1;
 /// The most buffers of a window, and the most rectangles of a POST.
 pub const BUFFERS: usize = 3;
 pub const MAX_RECTS: usize = 4;
-/// The most bytes of one buffer's object: a megabyte, the screen's.
-pub const BUFFER_MAX: u64 = 1 << 20;
+/// The most bytes of one buffer's object: the screen's of the largest mode
+/// (`proto_gpu::BUFFER_BYTES`, 4 MiB). A window as large as the screen of the
+/// mode the driver reports fits one buffer; of the 1280 by 800 of the largest
+/// mode, with room to spare.
+pub const BUFFER_MAX: u64 = proto_gpu::BUFFER_BYTES as u64;
 
 /// The formats of a point: proto_gpu's XRGB8888, and ARGB8888 with the
 /// colour premultiplied by the alpha. 2 is no format (the probes refuse it).
