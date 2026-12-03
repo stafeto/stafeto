@@ -48,6 +48,15 @@ probe-cut = []
 # `break-layerd-epoch`: every instance carries the one epoch, so a handle of an earlier instance is
 # no stranger (`cargo xtask layer-restart breaks`).
 break-layerd-epoch = []
+# The probe of the layer service under load (`cargo xtask layer-load`): `break-layerd-hasher-below-programs`
+# leaves the hasher at the level of a thread with no budget although its budget is bound, and
+# `break-layerd-freeze-unpressed` leaves the worker thread low while a FREEZE, a ROLLBACK or a REMOVE
+# waits for it.
+break-layerd-hasher-below-programs = []
+break-layerd-freeze-unpressed = []
+# `break-layerd-seal-commit-unpressed`: a write of COMPOSITION that the hasher asked for does not raise the
+# worker thread, so a seal waits for the end of the load.
+break-layerd-seal-commit-unpressed = []
 break-layerd-one-step = []
 # `break-layerd-slots`: a request of a listing looks at 4,096 slots of the index, so the step is over
 # 0.9 B and the step gate of `cargo xtask layer-steps breaks` alone catches it.

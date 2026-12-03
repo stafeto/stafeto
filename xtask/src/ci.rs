@@ -357,6 +357,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break copy-in-loop", 620),
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
+    // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
+    // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
+    ("layer-load", 170),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -447,7 +450,7 @@ const BUDGET_NAMED: [&str; 2] = ["service-budget", "budget-breaks"];
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 13] = [
+const HEAVY: [&str; 14] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -455,6 +458,9 @@ const HEAVY: [&str; 13] = [
     "random restart breaks",
     "efi breaks",
     "layer-probe steps",
+    // Two threads of the emulation and three spinning programs of the guest: the ratios of the
+    // loaded phase against the quiet one need the host to itself.
+    "layer-load",
     "posix-procs smp 4",
     "net-probe",
     "fstack-device",
@@ -497,6 +503,9 @@ const TIMING: &[&str] = &[
     "lvgl-probe",
     // 60 seconds of the host's time for the probe to end (the timeout only).
     "posix-lock-pages",
+    // The ratios of the loaded phase against the quiet one (the restart, the wait for a call, the
+    // wake of the worker); a silent service and a freeze that does not commit are not marked.
+    "layer-load",
     // The longest wait of a request of the network service in a flood, in microseconds of the
     // guest's time on TCG (four CPUs, so no `-icount`: the guest's time follows the host's).
     "fast-switch-saturate",
@@ -1740,6 +1749,7 @@ mod tests {
             [
                 "lvgl-probe",
                 "posix-lock-pages",
+                "layer-load",
                 "fast-switch-saturate",
                 "fast-switch-share",
                 "data-fast",
