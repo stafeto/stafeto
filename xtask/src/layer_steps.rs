@@ -104,7 +104,7 @@ fn ticks_of(us: u64) -> u64 {
 }
 
 /// The checks of the probe in scale mode, in the order it runs them.
-pub const CHECKS: [&str; 25] = [
+pub const CHECKS: [&str; 26] = [
     "sessions",
     "status counts the names of the layer",
     "a file at the end of a chain of 247 components",
@@ -130,10 +130,14 @@ pub const CHECKS: [&str; 25] = [
     "a squash of two sealed layers keeps the names",
     "a rollback to the squashed layer builds the index again",
     "a removal takes the layer that is deferred",
+    QUIESCE_CHECK,
 ];
 
+/// The check of the rollback that meets steady writes (stafeto#853).
+const QUIESCE_CHECK: &str = "a rollback that meets steady writes ends and the writes go on";
+
 /// The checks of the stack of layers, which need the copy (they run with it).
-const FROZEN_CHECKS: [&str; 7] = [
+const FROZEN_CHECKS: [&str; 8] = [
     "a file of 1 MiB of a frozen layer is copied up",
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
@@ -141,20 +145,22 @@ const FROZEN_CHECKS: [&str; 7] = [
     "a squash of two sealed layers keeps the names",
     "a rollback to the squashed layer builds the index again",
     "a removal takes the layer that is deferred",
+    QUIESCE_CHECK,
 ];
 
 /// The checks of the freeze and the seal, which a break that aims at another path leaves out.
-const SEAL_CHECKS: [&str; 5] = [
+const SEAL_CHECKS: [&str; 6] = [
     "the live layer is frozen",
     "a check of the layer sealed by the host finds nothing",
     "a squash of two sealed layers keeps the names",
     "a rollback to the squashed layer builds the index again",
     "a removal takes the layer that is deferred",
+    QUIESCE_CHECK,
 ];
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 7] = [
+pub const BREAKS: [(&str, bool); 8] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -169,6 +175,9 @@ pub const BREAKS: [(&str, bool); 7] = [
     // The writes of COMPOSITION under the budget of the hasher: the lock of the changes is held for
     // long (the gate of the hold, `hold_gate`).
     ("break-layerd-commit-budgeted", false),
+    // No job is held for a ROLLBACK that waits for the jobs in flight: under the steady writes of
+    // the last check it does not start, and the probe fails by its time limit (`QUIESCE_CHECK`).
+    ("break-layerd-no-quiesce", false),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -373,6 +382,19 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     {
         return Err(
             "layer-steps: the service did not hold four orders in its queue (no line `a squash waits for its turn, 4 in the queue`)"
+                .into(),
+        );
+    }
+    // The rollback of the last check meets writers that never stop: the service holds new jobs
+    // until the jobs in flight have ended (stafeto#853).
+    if copy
+        && seal
+        && !lines
+            .iter()
+            .any(|l| l.contains("layerd: a rollback holds new jobs, "))
+    {
+        return Err(
+            "layer-steps: the service held no new job for the rollback (no line `a rollback holds new jobs`)"
                 .into(),
         );
     }
@@ -650,7 +672,9 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             Box::leak(vec!["steps", feature].into_boxed_slice());
         let seal = matches!(
             feature,
-            "break-layerd-hash-in-loop" | "break-layerd-commit-budgeted"
+            "break-layerd-hash-in-loop"
+                | "break-layerd-commit-budgeted"
+                | "break-layerd-no-quiesce"
         );
         let (output, seconds) = boot_with(machine, features, true, seal)?;
         // A step the watch of init finds too long kills the service (`went silent`).
@@ -658,6 +682,29 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             .lines
             .iter()
             .find(|l| l.contains("layerd went silent"));
+        if feature == "break-layerd-no-quiesce" {
+            // Without the hold the rollback either does not end in its time (the check FAILED) or
+            // starts at a moment the writers leave the service idle, and the service never says it
+            // held new jobs: the run is read as a normal run, which fails on either.
+            match read_lines(&output.lines) {
+                Err(why) if why.contains(QUIESCE_CHECK) => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught by the time limit of the rollback in {seconds} s"
+                    );
+                }
+                Err(why) if why.contains("held no new job") => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught: the service held no new job for the rollback in {seconds} s"
+                    );
+                }
+                other => {
+                    return Err(format!(
+                        "layer-steps breaks: {feature} passed the check {QUIESCE_CHECK:?}: {other:?}"
+                    ));
+                }
+            }
+            continue;
+        }
         if feature == "break-layerd-commit-budgeted" {
             match hold_gate(&output.lines) {
                 Err(why) if why.contains("for its thread") => {
@@ -900,6 +947,9 @@ mod tests {
         // Without the four orders in the queue of the service the run does not pass.
         assert!(read_lines(&lines).unwrap_err().contains("four orders"));
         lines.push("layerd: a squash waits for its turn, 4 in the queue".to_owned());
+        // Nor does it pass when the service held no job for the rollback of the last check.
+        assert!(read_lines(&lines).unwrap_err().contains("held no new job"));
+        lines.push("layerd: a rollback holds new jobs, 3 in flight".to_owned());
         assert!(read_lines(&lines).is_ok());
         lines.remove(3);
         assert!(read_lines(&lines).is_err());

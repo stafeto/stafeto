@@ -1001,8 +1001,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
     }
 
-    /// The reply of STATUS after its status.
-    pub fn status(&self, w: &mut Writer, progress: u64) -> R<()> {
+    /// The reply of STATUS after its status: `orders` is the orders in the queue and what the first
+    /// waits for (`queue::waits`).
+    pub fn status(&self, w: &mut Writer, progress: u64, orders: (u8, u8)) -> R<()> {
         let flags = match self.state {
             State::Starting => l::STATUS_STARTING,
             State::NoStore => l::STATUS_NO_STORE,
@@ -1050,6 +1051,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             queued,
             done: if job == l::JOB_NONE { 0 } else { progress },
             total: if job == l::JOB_NONE { 0 } else { progress },
+            orders: orders.0,
+            waits: orders.1,
         };
         w.u32(0)?;
         stat.write(w)
@@ -1194,6 +1197,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         out[..live.len()].copy_from_slice(live);
         out[live.len()..end].copy_from_slice(plain);
         Ok(end)
+    }
+
+    /// A seal or a check holds the lock of the freezes.
+    pub fn sealing(&self) -> bool {
+        self.work.busy()
     }
 
     /// Whether a request can be walked in steps: the service answers (not STARTING or damaged).

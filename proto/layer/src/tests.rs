@@ -979,6 +979,8 @@ fn stat() -> Stat {
         queued: 2,
         done: 10,
         total: 20,
+        orders: 2,
+        waits: WAITS_JOBS,
     }
 }
 
@@ -1022,6 +1024,19 @@ fn status_round_trips_and_refuses_what_makes_no_sense() {
         },
         Stat { done: 21, ..stat },
         Stat {
+            orders: ORDERS_MAX + 1,
+            ..stat
+        },
+        Stat {
+            waits: WAITS_BUILD + 1,
+            ..stat
+        },
+        Stat {
+            orders: 0,
+            waits: WAITS_ORDER,
+            ..stat
+        },
+        Stat {
             job: JOB_NONE,
             ..stat
         },
@@ -1042,6 +1057,8 @@ fn status_round_trips_and_refuses_what_makes_no_sense() {
     ] {
         assert_eq!(bad.write(&mut Writer::new()), Err(code(INVALID)), "{bad:?}");
     }
+    // The record ends with the two bytes appended in 0.7: a reply cut or padded by one is refused.
+    assert_eq!(wire.len(), 4 + 16 + 8 + 16 + 8 + 4 + 4 + 8 + 8 + 2);
     // The reader checks too: break the job in the bytes (it is at 4 + 16 + 8 + 16 + 8 = 52).
     let mut broken = wire.clone();
     broken[52] = 8;

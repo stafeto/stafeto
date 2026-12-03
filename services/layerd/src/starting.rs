@@ -28,10 +28,13 @@ pub enum Cause {
     Listing,
     /// A change waits for the lock of the changes.
     Lock,
+    /// A queued ROLLBACK or REMOVE waits for the jobs in flight to end: no new job is taken until
+    /// it has started (`queue::quiescing`).
+    Order,
 }
 
 /// The names of the causes in the line, in the order of `Cause`.
-pub const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 9] = [
     "build",
     "notary",
     "jobs",
@@ -40,9 +43,10 @@ pub const NAMES: [&str; 8] = [
     "reaper",
     "listing",
     "lock",
+    "order",
 ];
 
-static COUNTS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static COUNTS: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
 
 /// The code of the answer STARTING, for the tests that ask again.
 #[cfg(test)]
@@ -55,6 +59,6 @@ pub fn code(cause: Cause) -> u32 {
 }
 
 /// The counts so far, in the order of `NAMES`.
-pub fn counts() -> [u32; 8] {
+pub fn counts() -> [u32; 9] {
     core::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
 }

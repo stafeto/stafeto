@@ -370,6 +370,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break copy-in-loop", 620),
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
+    ("layer-steps break no-quiesce", 810),
     // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
     // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
     ("layer-load", 170),

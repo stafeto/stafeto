@@ -177,7 +177,7 @@ fn starting_line(force: bool) {
     STARTING_AT.store(now, Relaxed);
     let c = counts;
     rt::println!(
-        "layerd: STARTING answered {total}: build {} notary {} jobs {} copies {} compaction {} reaper {} listing {} lock {}",
+        "layerd: STARTING answered {total}: build {} notary {} jobs {} copies {} compaction {} reaper {} listing {} lock {} order {}",
         c[0],
         c[1],
         c[2],
@@ -185,7 +185,8 @@ fn starting_line(force: bool) {
         c[4],
         c[5],
         c[6],
-        c[7]
+        c[7],
+        c[8]
     );
 }
 
@@ -468,6 +469,7 @@ fn main(_: u64) -> u64 {
         walk_step,
         order_step,
         order_kicked: false,
+        holding: false,
         jobs: [const { None }; JOBS],
         next_job: 0,
         changes,
@@ -662,6 +664,9 @@ struct Layerd {
     /// one is on its way (`order_kicked`), and a step starts or refuses one order.
     order_step: Handle<Channel>,
     order_kicked: bool,
+    /// The queue held new jobs at its last step (`quiescing`): the end of the last job asks for the
+    /// next step, which starts the order.
+    holding: bool,
     jobs: [Option<Job>; JOBS],
     next_job: usize,
     changes: &'static mut [Change; JOBS + 1],
@@ -1015,15 +1020,16 @@ impl Layerd {
     }
 
     /// The place of the table of jobs for a job of the session `label`, or the answer the request
-    /// gets: busy (`STARTING`) when the table is full or the session holds its share.
+    /// gets: busy (`STARTING`) when the table is full, the session holds its share, or an order holds
+    /// new jobs (`quiescing`).
     fn place_for(&self, label: u64) -> Result<usize, Answer> {
         if !self.core.walkable() {
             return Err(st(layerd::starting::code(layerd::starting::Cause::Build)));
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
-        layerd::jobs::place(&held, label)
-            .map_err(|_| st(layerd::starting::code(layerd::starting::Cause::Jobs)))
+        layerd::jobs::admit(&held, label, self.quiescing())
+            .map_err(|cause| st(layerd::starting::code(cause)))
     }
 
     /// The request waits as the job in `place`.
@@ -1069,11 +1075,14 @@ impl Layerd {
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
-        let Ok(place) = layerd::jobs::place(&held, label) else {
-            if let Stage::Opening(cont) = stage {
-                self.core.open_abandon(cont);
+        let place = match layerd::jobs::admit(&held, label, self.quiescing()) {
+            Ok(place) => place,
+            Err(cause) => {
+                if let Stage::Opening(cont) = stage {
+                    self.core.open_abandon(cont);
+                }
+                return Some(st(layerd::starting::code(cause)));
             }
-            return Some(st(layerd::starting::code(layerd::starting::Cause::Jobs)));
         };
         let Some(pending) = r.defer() else {
             return Some(Answer::Status(Status::BadSize));
@@ -1833,11 +1842,26 @@ impl Layerd {
     /// refusal leaves others waiting, the next step is asked for.
     fn order_step(&mut self) {
         self.order_kicked = false;
+        let was_holding = core::mem::take(&mut self.holding);
         let Some(w) = self.queue.front() else {
             return;
         };
         match self.order_go(w.label, w.key, &w.order) {
-            Go::Busy => {}
+            Go::Busy => {
+                // Jobs alone are in the way: no new job is taken until they have ended, and the end
+                // of the last one asks for this step again (`notification`).
+                self.holding = self.quiescing();
+                if self.holding && !was_holding {
+                    let what = match w.order {
+                        layerd::queue::Order::Remove(_) => "remove",
+                        _ => "rollback",
+                    };
+                    rt::println!(
+                        "layerd: a {what} holds new jobs, {} in flight",
+                        self.jobs_in_flight()
+                    );
+                }
+            }
             // The index is built again (a ROLLBACK before it) or not built yet: the order
             // waits for the build, which ends by itself.
             Go::Refused(l::STARTING) => {}
@@ -1851,6 +1875,47 @@ impl Layerd {
                 self.kick_orders();
             }
         }
+    }
+
+    /// What holds the order that waits first, as flags.
+    fn held(&self) -> layerd::queue::Held {
+        layerd::queue::Held {
+            layer_op: self.layer_op.is_some(),
+            freeze_op: self.freeze_op.is_some(),
+            check_op: self.check_op.is_some(),
+            composition: self.core.hash.committing || !worker::commit_free(),
+            sealing: self.core.sealing(),
+            reaping: self.core.reaping(),
+            jobs: self.has_jobs(),
+            copying: self.core.copies.in_work() > 0,
+            building: !self.core.walkable(),
+        }
+    }
+
+    /// The queue holds new jobs: its first order is a ROLLBACK or a REMOVE that waits for the jobs
+    /// in flight alone (`queue::quiescing`). Both places that take a job ask this and answer
+    /// STARTING (the cause `Order`), which the programs ask again.
+    fn quiescing(&self) -> bool {
+        // The deliberate break: no job is ever held for an order.
+        if cfg!(feature = "break-layerd-no-quiesce") {
+            return false;
+        }
+        layerd::queue::quiescing(self.queue.front().as_ref().map(|w| &w.order), &self.held())
+    }
+
+    /// The jobs in flight: the places of the table that are taken and the commit job.
+    fn jobs_in_flight(&self) -> usize {
+        self.jobs.iter().flatten().count() + usize::from(self.commit)
+    }
+
+    /// The pair of STATUS that says what the first order waits for: the orders in the queue and
+    /// the cause (`queue::waits`).
+    fn order_wait(&self) -> (u8, u8) {
+        let head = self.queue.front();
+        (
+            self.queue.len() as u8,
+            layerd::queue::waits(head.as_ref().map(|w| &w.order), &self.held()),
+        )
     }
 
     /// An order that waited was refused when its turn came: the result is the refusal, and the
@@ -2915,7 +2980,10 @@ impl Layerd {
                 if r.body().finish().is_err() {
                     return Answer::Status(Status::BadSize);
                 }
-                reply_of(self.core.status(r.reply(), hasher::running().1))
+                reply_of(
+                    self.core
+                        .status(r.reply(), hasher::running().1, self.order_wait()),
+                )
             }
             l::Method::Freeze => {
                 let Ok(note) = l::read_freeze(r.body()) else {
@@ -3118,6 +3186,10 @@ impl Service<0> for Layerd {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1000);
             self.walk_job();
+            // The last job that ended lets the order that held new jobs start.
+            if self.holding && !self.has_jobs() {
+                self.kick_orders();
+            }
             return;
         }
         if notice.label == LABEL_ORDER {

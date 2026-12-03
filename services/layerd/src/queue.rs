@@ -126,6 +126,66 @@ impl Queue {
     }
 }
 
+/// What holds the head order of the queue, as flags the loop reads off its state (`Layerd::held`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// A ROLLBACK, REMOVE or SQUASH runs (`layer_op`).
+    pub layer_op: bool,
+    /// A FREEZE runs (`freeze_op`).
+    pub freeze_op: bool,
+    /// A check of the layers runs (`check_op`).
+    pub check_op: bool,
+    /// A write of COMPOSITION is going or ordered (`hash.committing`, no free commit place).
+    pub composition: bool,
+    /// A seal or a check holds the lock of the freezes (`work.busy`).
+    pub sealing: bool,
+    /// The reaper has items.
+    pub reaping: bool,
+    /// A change job (or the commit job of a copy) is in flight.
+    pub jobs: bool,
+    /// A copy up is in work.
+    pub copying: bool,
+    /// The index is not built (a build after a ROLLBACK, or before READY).
+    pub building: bool,
+}
+
+/// Whether the service holds new jobs: the head of the queue is a ROLLBACK or a REMOVE whose only
+/// obstacle is the jobs in flight. Behind another order, a seal, a check, a write of COMPOSITION,
+/// the reaper or a build of the index nothing is held, since those end by themselves and the jobs
+/// are no reason to keep the clients out. The jobs in flight are bounded (`jobs::JOBS`, each of
+/// bounded steps), so the hold ends.
+pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
+    matches!(head, Some(Order::Rollback(_) | Order::Remove(_)))
+        && held.jobs
+        && !held.layer_op
+        && !held.freeze_op
+        && !held.check_op
+        && !held.composition
+        && !held.sealing
+        && !held.reaping
+        && !held.building
+}
+
+/// What the head of the queue waits for, for STATUS: 0 nothing (the queue is empty), 1 an order in
+/// progress, 2 a seal, a check or a write of COMPOSITION, 3 jobs (a copy up counts), 4 the build of
+/// the index (or the reaper).
+pub fn waits(head: Option<&Order>, held: &Held) -> u8 {
+    if head.is_none() {
+        0
+    } else if held.layer_op || held.freeze_op {
+        1
+    } else if held.check_op || held.composition || held.sealing {
+        2
+    } else if held.jobs || held.copying {
+        3
+    } else if held.building || held.reaping {
+        4
+    } else {
+        // Ready to start: the next step of the orders takes it.
+        0
+    }
+}
+
 /// The longest body of a result that waits for its TAKE (the record of a CHECK holds a path).
 pub const BODY_MAX: usize = 600;
 
@@ -321,5 +381,127 @@ mod tests {
         assert_eq!(done.len(), l::JOBS_MAX as usize / 2);
         assert!(done.put(3, 99, Err(l::IO)));
         assert_eq!(body_of(&[0; BODY_MAX + 1]), Err(l::INVALID));
+    }
+
+    fn rollback_head() -> Order {
+        Order::Rollback(l::Selector::Number(3))
+    }
+
+    fn jobs_only() -> Held {
+        Held {
+            jobs: true,
+            ..Held::default()
+        }
+    }
+
+    #[test]
+    fn the_queue_and_the_record_of_status_agree_on_its_size() {
+        assert_eq!(QUEUE_MAX, usize::from(l::ORDERS_MAX));
+    }
+
+    #[test]
+    fn a_rollback_or_a_remove_held_up_by_jobs_alone_quiesces() {
+        assert!(quiescing(Some(&rollback_head()), &jobs_only()));
+        assert!(quiescing(
+            Some(&Order::Remove(l::Selector::Number(3))),
+            &jobs_only()
+        ));
+        assert_eq!(waits(Some(&rollback_head()), &jobs_only()), 3);
+    }
+
+    #[test]
+    fn nothing_quiesces_behind_anything_else() {
+        let head = rollback_head();
+        assert!(!quiescing(None, &jobs_only()));
+        assert!(!quiescing(Some(&head), &Held::default()));
+        assert!(!quiescing(Some(&Order::freeze(b"x")), &jobs_only()));
+        assert!(!quiescing(
+            Some(&Order::Squash(
+                l::Selector::Number(1),
+                l::Selector::Number(2)
+            )),
+            &jobs_only()
+        ));
+        let others = [
+            Held {
+                layer_op: true,
+                ..jobs_only()
+            },
+            Held {
+                freeze_op: true,
+                ..jobs_only()
+            },
+            Held {
+                check_op: true,
+                ..jobs_only()
+            },
+            Held {
+                composition: true,
+                ..jobs_only()
+            },
+            Held {
+                sealing: true,
+                ..jobs_only()
+            },
+            Held {
+                reaping: true,
+                ..jobs_only()
+            },
+            Held {
+                building: true,
+                ..jobs_only()
+            },
+        ];
+        for held in others {
+            assert!(!quiescing(Some(&head), &held), "{held:?}");
+        }
+    }
+
+    #[test]
+    fn status_names_what_the_head_waits_for() {
+        let head = rollback_head();
+        assert_eq!(waits(None, &jobs_only()), 0);
+        assert_eq!(
+            waits(
+                Some(&head),
+                &Held {
+                    freeze_op: true,
+                    jobs: true,
+                    ..Held::default()
+                }
+            ),
+            1
+        );
+        assert_eq!(
+            waits(
+                Some(&head),
+                &Held {
+                    sealing: true,
+                    jobs: true,
+                    ..Held::default()
+                }
+            ),
+            2
+        );
+        assert_eq!(
+            waits(
+                Some(&head),
+                &Held {
+                    copying: true,
+                    ..Held::default()
+                }
+            ),
+            3
+        );
+        assert_eq!(
+            waits(
+                Some(&head),
+                &Held {
+                    building: true,
+                    ..Held::default()
+                }
+            ),
+            4
+        );
     }
 }

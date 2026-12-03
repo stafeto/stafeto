@@ -527,6 +527,11 @@ fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
         }
         code => t.fail(name, format_args!("the removal ended with {code}")),
     }
+    let name = "a rollback that meets steady writes ends and the writes go on";
+    match super::quiesce::run() {
+        Ok(()) => t.ok(name),
+        Err(why) => t.fail(name, format_args!("{why}")),
+    }
 }
 
 /// A change by its operation, with the status it answered; a busy service (STARTING: the table of

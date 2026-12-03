@@ -133,6 +133,10 @@ break-layerd-frozen-link-exdev = []
 # `break-layerd-copy-in-loop` runs a copy, so the longest step grows with the layer (`cargo xtask
 # layer-steps breaks`).
 break-layerd-hash-in-loop = []
+# `break-layerd-no-quiesce`: the service never holds new jobs for a ROLLBACK or a REMOVE that waits
+# for the jobs in flight, so under steady writes the order does not start (`cargo xtask layer-steps
+# breaks`: the probe of the rollback that meets writers fails by its time limit).
+break-layerd-no-quiesce = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 

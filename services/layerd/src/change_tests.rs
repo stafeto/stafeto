@@ -4524,7 +4524,7 @@ fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
     }
     assert_eq!(seen, 8usize as u32);
     let mut w = Writer::new();
-    core.status(&mut w, 0).unwrap();
+    core.status(&mut w, 0, (0, 0)).unwrap();
     let stat = proto_layer::Stat::read(w.as_bytes()).unwrap();
     assert_eq!((stat.live, stat.frozen, stat.deferred), (6, 6, 0));
 }
