@@ -3717,6 +3717,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(code) = Self::room_code(self.index.room_bytes(need)) {
             return fail(code);
         }
+        // A ROLLBACK or REMOVE waits behind the copies in work: no new copy starts. The change takes
+        // the way of a full table of copies: nothing was made, the client is answered STARTING and
+        // asks again.
+        if self.copies_held {
+            return fail(starting::code(Cause::Order));
+        }
         let Some(ticket) =
             self.copies
                 .reserve_from(path, job.copy_kind, job.copy_stat, job.copy_src)

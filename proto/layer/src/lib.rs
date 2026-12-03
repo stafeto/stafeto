@@ -111,6 +111,15 @@ pub const CELL_BYTES: u32 = 16_384;
 pub const BUFFER_SIZE: u32 = CELLS * CELL_BYTES;
 /// The jobs that wait in the queue of the worker thread.
 pub const JOBS_MAX: u32 = 8;
+/// The orders (FREEZE, ROLLBACK, REMOVE, SQUASH) that wait for their turn in the service.
+pub const ORDERS_MAX: u8 = 4;
+/// What the first waiting order waits for (`Stat::waits`): nothing, an order in progress, a seal
+/// or a check or a write of COMPOSITION, jobs, the build of the index.
+pub const WAITS_NONE: u8 = 0;
+pub const WAITS_ORDER: u8 = 1;
+pub const WAITS_SEAL: u8 = 2;
+pub const WAITS_JOBS: u8 = 3;
+pub const WAITS_BUILD: u8 = 4;
 /// The block of a ustar archive: its size is a multiple of it, and two blocks at least.
 pub const BLOCK: u64 = 512;
 
@@ -1204,7 +1213,9 @@ impl Checked<'_> {
 /// keeps, the flags, the generation of the composition (it grows with every change of it), the
 /// names the live layer added, changed and deleted, the names of the merged index, the bytes the
 /// live layer holds, the job that runs (a `JOB_` value, how far it is and how far it goes, in the
-/// job's own unit: bytes or files) and the number of jobs that wait.
+/// job's own unit: bytes or files), the number of jobs that wait, and (appended after the others
+/// within version 1, since the record is read by the service's own commands) the orders that wait
+/// for their turn and what the first of them waits for (`WAITS_`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
     pub live: u32,
@@ -1221,6 +1232,8 @@ pub struct Stat {
     pub queued: u32,
     pub done: u64,
     pub total: u64,
+    pub orders: u8,
+    pub waits: u8,
 }
 
 impl Stat {
@@ -1239,7 +1252,8 @@ impl Stat {
         w.u32(self.job)?;
         w.u32(self.queued)?;
         w.u64(self.done)?;
-        w.u64(self.total)
+        w.u64(self.total)?;
+        w.bytes(&[self.orders, self.waits])
     }
 
     pub fn read(bytes: &[u8]) -> Result<Stat, Status> {
@@ -1260,6 +1274,8 @@ impl Stat {
             queued: r.u32()?,
             done: r.u64()?,
             total: r.u64()?,
+            orders: r.bytes(1)?[0],
+            waits: r.bytes(1)?[0],
         };
         r.finish()?;
         stat.check()?;
@@ -1268,7 +1284,8 @@ impl Stat {
 
     /// INVALID for a live number over `NUMBER_MAX`, more than `LAYERS_MAX` layers held (the live
     /// one counts), a flag that is none of the five, an unknown job, more than `JOBS_MAX` waiting,
-    /// jobs waiting while none runs, or progress with no job or past its end.
+    /// jobs waiting while none runs, progress with no job or past its end, more than `ORDERS_MAX`
+    /// orders, an unknown `waits`, or a `waits` with no order.
     fn check(&self) -> Result<(), Status> {
         let flags =
             STATUS_STARTING | STATUS_NO_STORE | STATUS_UNSEALED | STATUS_DEGRADED | STATUS_PARTIAL;
@@ -1281,6 +1298,9 @@ impl Stat {
             || self.queued > JOBS_MAX
             || (idle && (self.queued != 0 || self.done != 0 || self.total != 0))
             || self.done > self.total
+            || self.orders > ORDERS_MAX
+            || self.waits > WAITS_BUILD
+            || (self.orders == 0 && self.waits != 0)
         {
             Err(code(INVALID))
         } else {

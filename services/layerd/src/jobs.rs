@@ -27,9 +27,43 @@ pub fn place(held: &[Option<u64>; JOBS], label: u64) -> Result<usize, Refused> {
     held.iter().position(Option::is_none).ok_or(Refused::Full)
 }
 
+/// The admission of a job of the session `label`: the place it takes, or the cause of the answer
+/// STARTING. While the service holds new jobs for a ROLLBACK or a REMOVE that waits for the jobs in
+/// flight (`queue::quiescing`) no job is admitted whatever the table holds; else the table decides
+/// (`place`). The two places that take a job (`place_for` and `defer_walk` of the loop) ask this.
+pub fn admit(
+    held: &[Option<u64>; JOBS],
+    label: u64,
+    quiescing: bool,
+) -> Result<usize, crate::starting::Cause> {
+    if quiescing {
+        return Err(crate::starting::Cause::Order);
+    }
+    place(held, label).map_err(|_| crate::starting::Cause::Jobs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::starting::Cause;
+
+    #[test]
+    fn no_job_is_admitted_while_an_order_holds_them() {
+        let mut held = [None; JOBS];
+        assert_eq!(admit(&held, 1, false), Ok(0));
+        assert_eq!(admit(&held, 1, true), Err(Cause::Order));
+        // The hold is the cause whatever the table holds; a full table is the cause of its own.
+        for label in 1..=4u64 {
+            for _ in 0..PER_SESSION {
+                let at = place(&held, label).unwrap();
+                held[at] = Some(label);
+            }
+        }
+        assert_eq!(admit(&held, 5, true), Err(Cause::Order));
+        assert_eq!(admit(&held, 5, false), Err(Cause::Jobs));
+        // The jobs in flight go on: the table is not touched by the refusal.
+        assert_eq!(held.iter().flatten().count(), 8);
+    }
 
     #[test]
     fn a_full_table_and_a_session_at_its_share_are_refused() {

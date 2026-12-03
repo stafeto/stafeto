@@ -135,6 +135,10 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The builds that started again under another seed, and the place of the clearing between
     /// two of them (`Index::clear_step`).
     pub(crate) reseeds: u8,
+    /// A ROLLBACK or REMOVE waits behind the copies up in work (`queue::holds_copies`): no new
+    /// copy up is reserved, the change that needs one is answered STARTING (the cause `order`).
+    /// The loop sets it before each step of a change job.
+    pub copies_held: bool,
     /// The SQUASH under way (`ops`).
     pub squash: crate::ops::SquashRun,
     clearing: Option<usize>,
@@ -359,6 +363,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             composition: Composition::first(),
             state: State::Starting,
             reseeds: 0,
+            copies_held: false,
             squash: crate::ops::SquashRun::new(),
             clearing: None,
             partial: false,
@@ -1001,8 +1006,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
     }
 
-    /// The reply of STATUS after its status.
-    pub fn status(&self, w: &mut Writer, progress: u64) -> R<()> {
+    /// The reply of STATUS after its status: `orders` is the orders in the queue and what the first
+    /// waits for (`queue::waits`).
+    pub fn status(&self, w: &mut Writer, progress: u64, orders: (u8, u8)) -> R<()> {
         let flags = match self.state {
             State::Starting => l::STATUS_STARTING,
             State::NoStore => l::STATUS_NO_STORE,
@@ -1050,6 +1056,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             queued,
             done: if job == l::JOB_NONE { 0 } else { progress },
             total: if job == l::JOB_NONE { 0 } else { progress },
+            orders: orders.0,
+            waits: orders.1,
         };
         w.u32(0)?;
         stat.write(w)
@@ -1194,6 +1202,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         out[..live.len()].copy_from_slice(live);
         out[live.len()..end].copy_from_slice(plain);
         Ok(end)
+    }
+
+    /// A seal or a check holds the lock of the freezes.
+    pub fn sealing(&self) -> bool {
+        self.work.busy()
     }
 
     /// Whether a request can be walked in steps: the service answers (not STARTING or damaged).

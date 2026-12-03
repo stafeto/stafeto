@@ -2,7 +2,7 @@
 
 A POSIX operating system on its own capability microkernel, written in Rust for AArch64.
 
-Every path inside the kernel is bounded in time, and every driver and service runs as an ordinary isolated process. These are the properties that real-time, embedded and server systems need: predictable timing, and a fault in a driver that ends only that driver. The goal is a system that runs ordinary POSIX software (shells, editors, system tools) on top of a kernel small enough to reason about.
+The system is soft real time with measured bounds: the longest stretch the kernel runs without taking an interrupt is the longest seen in the kernel test workloads, and CI holds it under a limit; long operations run in bounded portions. It claims no hard real time and no proof of a worst-case time. Every driver and service runs as an ordinary isolated process, so a fault in a driver ends that driver, which `init` restarts; programs that hold sessions with it may get errors (#757). These are the properties that real-time, embedded and server systems need. The goal is a system that runs ordinary POSIX software (shells, editors, system tools) on top of a kernel small enough to reason about.
 
 *Stafeto* is Esperanto for "messenger" and "relay": the system is built around messages that pass control from hand to hand.
 
@@ -16,43 +16,56 @@ Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package
 ./run.sh --hvf        # hardware virtualization on a Mac with Apple silicon
 ```
 
-You get a BusyBox `ash` shell with line editing (as root on QEMU). On AWS the key pair of the instance opens the ordinary account `user` over SSH (`ssh -i KEY user@ADDRESS`, no login as root); `doas -s` gives a root shell and `doas COMMAND` runs one command as root, and `adduser`, `passwd` and `su` manage accounts, which `/data` keeps over a reboot (docs/data.md). `bash`, `nano`, `htop`, `top` and `ncdu` are in the image; `exit` or Ctrl-A X ends QEMU. Files live in RAM, so changes are gone after a restart. The release notes also tell how to launch the system on an AWS EC2 Graviton instance. The EC2 image maps a second 2 GiB volume as `/dev/sdf` that keeps the SSH host key across reboots and stops (map `/dev/sdf` to `NoDevice` to launch without it, or give it a larger `VolumeSize`; a volume attached after the boot is used from the next boot; each instance pays for it, about 0.19 USD a month in eu-central-1 (approximate), and it is deleted with the instance; see `docs/packages.md`, "The data volume on EC2").
+On QEMU you get a BusyBox `ash` shell with line editing as root, with `bash`, `nano`, `htop`, `top` and `ncdu`; `exit` or Ctrl-A X ends QEMU, and files live in RAM, so changes are gone after a restart. On AWS, launch the public image named in the release notes and run `ssh -i KEY user@ADDRESS` (the key pair of the instance opens the ordinary account `user`; there is no login as root); `doas -s` gives a root shell, `adduser`, `passwd` and `su` manage accounts, and a second 2 GiB volume mapped as `/dev/sdf` keeps the SSH host key, the accounts and `/data` over a reboot (about 0.19 USD a month in eu-central-1, approximate; map `/dev/sdf` to `NoDevice` to launch without it; see docs/data.md and `docs/packages.md`, "The data volume on EC2").
 
 ## What works today
 
-- **Kernel.** A capability microkernel of about 210 KiB (212,997 bytes as measured by `cargo xtask kernel-size`, with no size limit) with 38 system calls over handles with rights: processes, threads, channels, timers, memory objects, device windows and interrupts. Synchronous messages with priority inheritance, fixed-priority scheduling with 64 levels and sporadic-server time budgets, per-process quotas for kernel memory, memory that is never writable and executable at once.
-- **Bounded timing.** The longest stretch the kernel runs with interrupts off is measured and enforced in CI (8,870 of a limit of 18,000 instructions); long operations run in bounded portions. `cargo xtask wcet` adds kernel block coverage, stack depth and a static bound per system call.
-- **Several CPUs.** Up to 8 CPUs are supported and 4 are tested: per-CPU kernel data, one short object lock, commands between CPUs and partitioned scheduling, so a real-time task keeps its CPU and its bounds.
-- **Time budgets.** A thread can be bound to a sporadic-server budget of C per period T (`budget_create`, `thread_bind_budget`, `reply_receive`), and `object_info(THREAD_STATE)` also returns the thread's preemption count. `init` gives budgets from its table to the network service, to the RAM file, pipe and terminal services and to the console driver (150 us of each 10 ms). Each of the three services takes at most C of each T from levels 33 and above and, once its budget is spent, works at level 32; the console driver keeps its own work under its budget and falls to level 32 in the same way. Levels at or below 32 get no share guarantee in the series 0.5. `init` keeps a journal of overruns.
-- **Services in user space.** `init` starts and supervises services and restarts a crashed one: console and Virtio drivers, a RAM file system, pipes, a terminal with pseudo-terminals, processes, clock and entropy.
-- **POSIX.** All 1,035 interfaces that POSIX.1-2024 requires are present. os-test `basic` passes 1,184 of 1,187 tests and the Open POSIX Test Suite 1,986 of 2,036. `fork`, `exec`, signals, threads, timers, `mmap`, file locks, local sockets, `/proc`. `SCHED_SPORADIC` is defined for compilation and refused (`EINVAL` from `sched_setscheduler`, `sched_setparam` and `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`; `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t` and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5 is frozen (0.6.0 freezes the series 0.6).
+- **Kernel.** A capability microkernel of about 212 KiB (217,093 bytes, the record in `kernel/size.txt` that `cargo xtask build` holds the image to; `cargo xtask kernel-size` shows where the bytes come from; there is no fixed size limit) with 38 system calls over handles with rights: processes, threads, channels, timers, memory objects, device windows and interrupts. Synchronous messages with priority inheritance, fixed-priority scheduling with 64 levels and sporadic-server time budgets, per-process quotas for kernel memory, memory that is never writable and executable at once.
+- **Bounded timing, measured.** The longest stretch the kernel runs without taking an interrupt is measured under `-icount` and `cargo xtask kernel-test icount` fails when it passes 18,000 instructions; long operations run in bounded portions, and the steps of the services are counted under `-icount` against a budget in CI (`docs/non-preemptible-paths.md`). `cargo xtask wcet` adds kernel block coverage, stack depth and a first static estimate for each system call; the estimate is far above the measures and some loops have no bound yet, so the bounds rest on measurement and no proof is claimed (`docs/wcet.md`).
+- **Several CPUs.** Up to 8 CPUs (`MAX_CPUS` is 8), tested on 4 in QEMU: `ci` runs the kernel tests, the test init and guest probes on 4 CPUs, and the runs on HVF and Apple VZ use 4 CPUs by hand. No run uses 8 CPUs and nothing is measured on a board; the public AWS image runs on the 2 CPUs of a t4g.small. The model is per-CPU kernel data, one short object lock, commands between CPUs and partitioned scheduling, and the bounds of a real-time analysis on several CPUs wait for a board (`docs/smp.md`).
+- **Time budgets.** A thread can be bound to a sporadic-server budget of C per period T (`budget_create`, `thread_bind_budget`, `reply_receive`), and `object_info(THREAD_STATE)` also returns the thread's preemption count. `init` gives budgets from its table to the network service, to the RAM file, pipe and terminal services and to the console driver (150 us of each 10 ms). Each of the three services takes at most C of each T from levels 33 and above and, once its budget is spent, works at level 32; the console driver keeps its own work under its budget and falls to level 32 in the same way. The data file service and the layer service have budgets for their worker threads, which run above the programs while the budget is bound. Levels at or below 32 get no share guarantee in the series 0.7. `init` keeps a journal of overruns.
+- **Services in user space.** `init` starts and supervises services and restarts a crashed one (the process and terminal services are not restarted: #755): console and Virtio drivers, a RAM file system, pipes, a terminal with pseudo-terminals, processes, clock and entropy, the network, the packages, the data file service on the NVMe disk, the layer service and the compositor.
+- **POSIX.** All 1,035 interfaces that POSIX.1-2024 requires are present. os-test `basic` passes 1,184 of 1,187 tests and the Open POSIX Test Suite 1,986 of 2,036. `fork`, `exec`, signals, threads, timers, `mmap`, file locks, local sockets, `/proc`. `SCHED_SPORADIC` is defined for compilation and refused (`EINVAL` from `sched_setscheduler`, `sched_setparam` and `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`; `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t` and `posix_spawnattr_t` (96 bytes) are final. The ABI series 0.5 and 0.6 are frozen; the series 0.7 is open and freezes at the tag 0.7.0. `EWOULDBLOCK` equals `EAGAIN`.
 - **Programs.** relibc is the C library. BusyBox 1.37 and the ready-made utilities linked into it give 103 of the 112 POSIX utilities, and GNU bash 5.3, GNU nano, htop and ncdu run on it. C++ programs link libc++, libc++abi and libunwind of LLVM 23.1.6 statically: exceptions, run-time type information, threads, `thread_local` and iostreams work (`docs/cxx.md`). Every third-party program is a package with one description file.
-- **Files on `/data`.** On an image with the data file service (the try-out on EC2, with its second disk) `/data` keeps its files across reboots: the POSIX calls for files, permissions and ownership by the rules of POSIX, a cut of the power leaves the old or the new generation of a file, and BusyBox `vi` saves there. Released in 0.6.0; the departures are in [docs/data.md](docs/data.md).
-- **Layers of the root.** On the shell images the root is the files of the image under a live layer on the data volume. `layer freeze` takes a snapshot that is sealed with a SHA-256 manifest, `layer rollback` goes back to one, `layer squash` joins snapshots, and `layer check` and `layer remove` verify and drop them ([docs/layers.md](docs/layers.md)).
-- **Network.** A TCP/IP service in user space with sockets and epoll, DHCP, `wget` and `curl` over TLS, nginx, also on a user-space FreeBSD stack (F-Stack), and Dropbear SSH. On EC2 the stack runs over the ENA device and serves the same programs.
+- **Files on `/data`.** On an image with the data file service (the try-out on EC2, with its second disk) `/data` keeps its files across reboots: the POSIX calls for files, permissions and ownership by the rules of POSIX, a cut of the power leaves the old or the new generation of a file, and BusyBox `vi` saves there. Released in 0.6.0; since then a `read`, `write`, `pread` or `pwrite` of any size goes in parts of up to 64 KiB under a lease and is atomic against other callers. The departures are in [docs/data.md](docs/data.md).
+- **Layered root (new in 0.7.0).** On the layered image, `layer freeze` takes snapshots sealed with SHA-256 manifests, and `layer rollback`, `squash`, `check` and `remove` manage them (steps C0 to C5). Limits: 15 snapshots on a new volume, 10,240 index entries, no hard links ([docs/layers.md](docs/layers.md), held to the code by a test); the measured times are in the [release notes](docs/releases/0.7.0.md). The QEMU archives have no data volume, so their root writes to memory as before.
+- **Network.** A TCP/IP service in user space with sockets and epoll, DHCP, `wget` and `curl` over TLS, nginx, also on a user-space FreeBSD stack (F-Stack), and Dropbear SSH. On EC2 the stack runs over the ENA device and serves the same programs. No speed against Linux is claimed until a measurement on AWS (#761); one comparison on Apple VZ, with its conditions, its win and its loss, is in [docs/status.md](docs/status.md). A response over HTTP/2 from nginx is cut short about once in ten runs of the probe (#826, under quarantine).
 - **Security.** A set-ID program takes only verified sessions (pipes, network, entropy) from its caller, a wait on a shared-memory address needs the right to the object, the stack canary comes from `AT_RANDOM`, which the loader fills from a boot seed, all C code is built with `-fstack-protector-strong`, and `crypt` salts are random. Packages are signed, and releases carry a signed index.
 - **Machines.** QEMU `virt` with emulation (GICv2 and GICv3), QEMU with HVF on Apple silicon, Apple Virtualization.framework, and AWS EC2 Graviton (t4g.small in `eu-central-1`, booted through an EFI loader, with the ENA network device).
 
 The details of each part and the known limits are in [docs/status.md](docs/status.md).
 
+## What does not work yet
+
+- No hard real time and no proven worst-case times: the bounds are measured, and the static estimate of `cargo xtask wcet` is far above the measures.
+- SMP is tested on 4 CPUs in QEMU under emulation, with HVF and Apple VZ by hand; nothing runs on 8 CPUs or on a board.
+- No speed against Linux is claimed; there is no measurement on AWS yet (#761).
+- A restart of the network service `netd` loses SSH on the public image until a reboot (#757).
+- A FREEZE of the layered root is refused while a file of the live layer is open for writing, so a machine that keeps logs on the root will often meet the refusal (#747).
+- No hard links on the layered root and on `/data` (`link` answers `EMLINK`), and no hardware board yet.
+
 ## Where it is going
 
-The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done; the network and the packages arrived in 0.3.0 and AWS EC2 Graviton in 0.4.0 and scheduler time budgets in 0.5.0; 0.5.1 adds the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key), 0.5.2 brings nginx 1.30.7 with nine security fixes and a new image, and 0.6.0 gives POSIX programs the data volume as `/data`, adds a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and freezes the ABI series 0.6; 0.6.1 repairs the data volume after a power cut in seconds.
+The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done in the sense of their plans; the reviews of December found defects in both that are on the lists of the next milestone. The network and the packages arrived in 0.3.0, AWS EC2 Graviton in 0.4.0, scheduler time budgets in 0.5.0 and the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key) in 0.5.1. Release 0.5.2 brought nginx 1.30.7 with nine security fixes, 0.6.0 gave POSIX programs the data volume as `/data`, added a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and froze the ABI series 0.6, and 0.6.1 repaired the data volume after a power cut in seconds. Release 0.7.0 brings the layered root of the shell images with the command `layer`, large calls on `/data`, C++ programs, EGL and OpenGL ES on a software driver and the window manager `desk`; its notes are in [docs/releases/0.7.0.md](docs/releases/0.7.0.md) with the list of known problems. Series 0.3 and 0.4 were last signed on 30 November 2026 and leave the weekly signature at the first run after 14 December (0.3) and 16 December (0.4), 30 days after their successors opened (`docs/release.md`, "Support of series"); no fixes are backported to them.
 
-**Next, in this order**
+**Next: the milestone 0.8.0** (the issues #725 to #731 on GitHub)
 
-- Reliability: every service step held to its bound and checked in CI, the defects that reviews find fixed before new parts.
-- Budgets for the levels at or below 32: a service that works at level 1 once its budget is spent, with its own work under a budget of its own. It needs kernel support and comes in a later release.
-- AWS step g1: two ENA queues with RSS, one stack instance per queue, and measurements against Linux on network-optimised Graviton instances.
-- Then the rest of the list below.
+- Real time and the kernel: one map of the levels of the services with a response-time analysis, steps held under B, a seventh audit of the kernel.
+- Services that survive restarts and overload: the watchdog before REGISTER, the network programs that come back after `netd`, the client side of a restarted service.
+- Storage: `datafs` within its limits and the choice of a second volume format.
+- Network: the ENA path (a watchdog for missing completions, LLQ and transmit checksum offload) and the first measurement against Linux on one vCPU, with a method of measurement on AWS. Until it is made, no speed against Linux is claimed.
+- Graphics: the screen mode from the driver, the window channel in `poll` and the prerequisites of Wayland (memfd, eventfd, timerfd, signalfd, `SO_PEERCRED`, libwayland); weston comes after.
+- The AWS image and tooling, the release process, packages and `ci`.
+
+**Later**
+
 - Shared libraries: `libc.so` and a dynamic loader are in; next come `dlopen` of new libraries and more sharing of data pages between processes.
+- OCI export and import of layers, and compositions (#778, #779), after the second volume format.
 - The nine POSIX utilities that need services of their own: `at`, `batch`, `lp`, `mailx`, `locale`, `localedef`, `gettext`, `ngettext` and `msgfmt`.
-- System integrity: every program carries an Ed25519 signature from the release key or from an approved developer. A program with a broken or foreign signature does not start, and a manual scan checks the whole system against a signed manifest, in the spirit of `sfc /scannow`.
-- Hardware boards, later: the Allwinner A64 (the PINE A64-LTS) with U-Boot, the 16550 UART and real-time measurements on the board; then the STM32MP2.
-
-**Later subprojects**
-
-- Graphics and input: virtio-gpu, touch input, a compositor; Doom as the first playable target (under way). C programs draw with EGL 1.5 and OpenGL ES 2.0, 3.0 and 3.1 on Mesa's softpipe driver into windows of the compositor, and show scenes with OpenWF Composition and Display (`docs/egl.md`, `docs/openwf.md`); the dEQP suite of Khronos runs against it (`docs/deqp.md`). The window manager `desk` (C with LVGL, `docs/desk.md`; `cargo xtask desk`) puts a frame with a title and buttons around each window and a panel with a launch list, the windows and a clock above them; windows move by their title, resize by the corner, maximize, minimize and close, and Super and Tab switch them.
+- System integrity: every program carries an Ed25519 signature from the release key or from an approved developer. A program with a broken or foreign signature does not start, and a manual scan checks the whole system against a signed manifest.
+- Real-time evidence: WCET bounds that hold for every kernel path, interrupt accounting, SMP ready to be called supported, and service budgets that drop to level 1 with the service's own work under a budget.
+- Hardware boards: the Allwinner A64 (the PINE A64-LTS) with U-Boot, the 16550 UART and real-time measurements on the board; then the STM32MP2.
+- Graphics and input: virtio-gpu, a keyboard and a tablet, a compositor and Doom are in. C programs draw with EGL 1.5 and OpenGL ES 2.0, 3.0 and 3.1 on Mesa's softpipe driver into windows of the compositor, and show scenes with OpenWF Composition and Display (`docs/egl.md`, `docs/openwf.md`); the dEQP suite of Khronos runs against it (`docs/deqp.md`). The window manager `desk` (C with LVGL, `docs/desk.md`; `cargo xtask desk`) puts a frame with a title and buttons around each window and a panel with a launch list, the windows and a clock above them; windows move by their title, resize by the corner, maximize, minimize and close, and Super and Tab switch them. The compositor is tuned for a screen of 640 by 400; larger screens, a render thread with a budget and weston are later work.
 - Network: IPv4 is in. BusyBox `wget` fetches over HTTP and over HTTPS with TLS 1.2 only; it checks no certificate, so use it where the content is verified another way (see `docs/posix-coverage.md`, Names and `wget`).
 - Apps: an app sandbox. The package format and signed packages are in.
 
@@ -68,6 +81,7 @@ cargo xtask doom         # play Doom in a QEMU window (--machine hvf on a Mac; d
 cargo xtask test         # host tests, kernel tests, guest probes
 cargo xtask ci           # everything CI runs: formatting, lints, licences, tests
 cargo xtask dist         # the release files in target/dist
+cargo xtask layer-cli    # the command layer in the layered image, over two boots in QEMU
 cargo xtask help         # every command
 ```
 
@@ -75,11 +89,12 @@ cargo xtask help         # every command
 
 | Page | What it covers |
 |---|---|
-| [docs/status.md](docs/status.md) | each part of the system in detail, and the known limits |
+| [docs/status.md](docs/status.md) | each part of the system in detail, the numbers with their conditions, and the known limits |
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
 | [docs/non-preemptible-paths.md](docs/non-preemptible-paths.md) | bounded kernel paths and their costs |
 | [docs/layers.md](docs/layers.md) | the layered root: its limits, what a program sees at each limit and the command `layer` |
+| [docs/data.md](docs/data.md) | the data volume as `/data` for programs: the rules, the large calls, the leases and the limits |
 | [docs/posix-coverage.md](docs/posix-coverage.md) | POSIX coverage and the conformance work left |
 | [docs/openwf.md](docs/openwf.md) | OpenWF Composition and Display for C programs: what is implemented, how to run the demo, the differences and the real-time properties |
 | [docs/desk.md](docs/desk.md) | the window manager `desk`: the frames, the panel, the launch list, resizing, maximizing and minimizing, the clock, the memory it needs and how the probe judges it |
@@ -88,7 +103,18 @@ cargo xtask help         # every command
 | [docs/wayland.md](docs/wayland.md) | the Wayland stack: how libffi, libwayland, libxkbcommon and weston are built for relibc, the patches, and what the C library still lacks |
 | [docs/deqp.md](docs/deqp.md) | The dEQP test framework of VK-GL-CTS on stafeto: how it is built, the platform, the runner in batches, the baseline of the same Mesa on Linux, the departures and the deqp-smoke job |
 | [docs/packages.md](docs/packages.md) | how third-party programs are packaged |
-| [docs/release.md](docs/release.md) | versions and how a release is made |
+| [docs/release.md](docs/release.md) | versions, how a release is made, the support of series and the public AWS image |
+| [docs/releases/](docs/releases) | the notes of each release; [0.7.0](docs/releases/0.7.0.md) is the newest, with its known problems |
+| [docs/compositor.md](docs/compositor.md) | the composition service: windows, buffers, the frame clock, damage and the limits |
+| [docs/lvgl.md](docs/lvgl.md) | text and widgets: LVGL and FreeType in the windows of C programs |
+| [docs/doom.md](docs/doom.md) | playing Doom: the games image and how to run it |
+| [docs/graphics-licenses.md](docs/graphics-licenses.md) | the licences of the graphics stack |
+| [docs/open-posix-map.md](docs/open-posix-map.md) | the Open POSIX Test Suite results: every test that does not pass, by the part that owns the fix |
+| [docs/kernel-size.md](docs/kernel-size.md) | where the bytes of the kernel image come from |
+| [docs/net-bench.md](docs/net-bench.md) | the measurement of HTTP on stafeto against Linux on Apple VZ, and its method |
+| [docs/nginx-bench.md](docs/nginx-bench.md) | the measurement of nginx on stafeto |
+| [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
+| [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
 | [docs/debugging.md](docs/debugging.md) | debugging hangs and crashes |
 
 ## Repository layout
@@ -99,10 +125,14 @@ cargo xtask help         # every command
 | `karch/` | the AArch64 layer of the kernel: boot code, exception vectors, MMU, caches, GIC, timer |
 | `kboot/` | what the kernel reads at boot: device tree, boot information, memory map; no `unsafe`, tested on the host |
 | `kcore/` | kernel logic that builds and tests on the host |
-| `lib/` | `abi`, `rt`, `bootimg`, `ext4ro` and the `posix-*` crates |
+| `lib/` | `abi`, `rt`, `bootimg`, `ext4ro`, the data file system (`datafs`), the drivers' libraries (`nvme`, `ena`, `pci`, `virtio-*`), the window and composition clients and the `posix-*` crates |
 | `proto/` | message protocols between programs and services |
-| `services/` | `init`, drivers and the system services |
-| `apps/` | the native shell |
+| `services/` | `init`, drivers and the system services (`process`, `ramfs`, `pipe`, `tty`, `netd`, `datafs`, `layerd`, `pkgd`, `compositor` and others) |
+| `apps/` | the native shell, the commands `layer` and `pkg`, the window manager `desk` and the demos of graphics |
+| `boot/` | the EFI loader and the firmware tree for AWS EC2 |
+| `keys/` | the public keys and the revocation list of the release |
+| `ports/` | the C sources and patches of programs ported to stafeto (`desk`, Mesa, F-Stack, libc++, OpenWF and others) |
+| `third-party/` | the vendored littlefs and smoltcp with the changes of stafeto |
 | `packages/` | descriptions of third-party programs |
 | `tests/` | guest test programs and probes |
 | `tools/` | builds of relibc and the packages, the VZ runner, release and licence tools |

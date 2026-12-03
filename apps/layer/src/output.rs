@@ -164,11 +164,22 @@ pub fn job_phrase(stat: &l::Stat) -> String {
     }
 }
 
-/// The lines of `layer status`.
+/// The words for what the first waiting order waits for (`l::WAITS_`).
+fn waits_phrase(waits: u8) -> &'static str {
+    match waits {
+        l::WAITS_ORDER => "an order in progress",
+        l::WAITS_SEAL => "a seal or a check",
+        l::WAITS_JOBS => "jobs",
+        l::WAITS_BUILD => "the index build",
+        _ => "its turn",
+    }
+}
+
+/// The lines of `layer status`; the line of the queue only when orders wait.
 pub fn status_lines(stat: &l::Stat) -> Vec<String> {
     let flags = flag_words(stat.flags);
     let held = stat.frozen + stat.deferred + 1;
-    vec![
+    let mut lines = vec![
         format!("live layer: {:02}", stat.live),
         // The service does not count changed names and bytes (it reports 0 for both): `-`.
         format!(
@@ -184,15 +195,23 @@ pub fn status_lines(stat: &l::Stat) -> Vec<String> {
         ),
         format!("job: {}", job_phrase(stat)),
         format!("jobs waiting: {}", stat.queued),
-        format!(
-            "flags: {}",
-            if flags.is_empty() {
-                "none".to_string()
-            } else {
-                flags.join(", ")
-            }
-        ),
-    ]
+    ];
+    if stat.orders > 0 {
+        lines.push(format!(
+            "queue: {}, first waits on {}",
+            stat.orders,
+            waits_phrase(stat.waits)
+        ));
+    }
+    lines.push(format!(
+        "flags: {}",
+        if flags.is_empty() {
+            "none".to_string()
+        } else {
+            flags.join(", ")
+        }
+    ));
+    lines
 }
 
 /// What a request that was answered BUSY found in the way, from STATUS: the job that runs, or the
@@ -392,6 +411,8 @@ mod tests {
             queued: 0,
             done: 0,
             total: 0,
+            orders: 0,
+            waits: 0,
         };
         assert_eq!(
             status_lines(&s),
@@ -414,6 +435,13 @@ mod tests {
         s.queued = 2;
         s.done = 3;
         s.total = 7;
+        s.orders = 2;
+        s.waits = l::WAITS_SEAL;
+        let lines = status_lines(&s);
+        assert_eq!(lines[6], "queue: 2, first waits on a seal or a check");
+        assert_eq!(lines.len(), 8);
+        s.orders = 0;
+        s.waits = 0;
         let lines = status_lines(&s);
         assert_eq!(lines[4], "job: seal, 3 of 7 done");
         assert_eq!(lines[5], "jobs waiting: 2");
@@ -511,6 +539,8 @@ mod tests {
             queued: 0,
             done: 0,
             total: 0,
+            orders: 0,
+            waits: 0,
         };
         assert!(busy_what(&s).starts_with("no job runs: a file of the live layer"));
         s.job = l::JOB_CHECK;

@@ -31,6 +31,7 @@ use libc_ffi as _;
 use posix_abi as _;
 
 mod freeze;
+mod quiesce;
 mod restart;
 mod scale;
 
@@ -351,6 +352,16 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
         b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
         b"queued" => Some(freeze::queued(arg(argc, argv, 2).unwrap_or(b"queued"))),
+        b"quiesce" => Some(match quiesce::run() {
+            Ok(()) => {
+                say(format_args!("quiesce ok"));
+                0
+            }
+            Err(why) => {
+                say(format_args!("quiesce FAILED: {why}"));
+                1
+            }
+        }),
         b"check" => Some(freeze::check(arg(argc, argv, 2).unwrap_or(b"all"))),
         b"die" => Some(freeze::die()),
         b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
