@@ -497,7 +497,8 @@ const TIMING: &[&str] = &[
     "lvgl-probe",
     // 60 seconds of the host's time for the probe to end (the timeout only).
     "posix-lock-pages",
-    // The seconds of a flood against a bound.
+    // The longest wait of a request of the network service in a flood, in microseconds of the
+    // guest's time on TCG (four CPUs, so no `-icount`: the guest's time follows the host's).
     "fast-switch-saturate",
     // The rate of the loop below the switch in the worst window of 10 ms; the speeds and the
     // time ratios of the disk of the data service.
