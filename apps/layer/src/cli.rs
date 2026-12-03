@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(Which::parse(ID).map(digits), Some(64));
         assert_eq!(Which::parse(&alloc::format!("{ID}0")), None);
         assert_eq!(Which::parse("0123456789ag"), None);
-        // Twelve decimal digits are a prefix, not a number.
+        // Twelve decimal digits are a prefix of a chain id.
         assert_eq!(Which::parse("123456789012").map(digits), Some(12));
     }
 

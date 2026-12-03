@@ -525,7 +525,7 @@ pub fn breaks() -> Result<(), String> {
             Ok(())
         }
         Err(e) => Err(format!(
-            "layer-cli breaks: {BREAK_FEATURE} failed the probe, but not on the exit code of the check: {e}"
+            "layer-cli breaks: {BREAK_FEATURE} failed the probe on another check than the exit code of the check of boot 2: {e}"
         )),
     }
 }

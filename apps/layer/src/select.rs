@@ -116,8 +116,8 @@ pub fn resolve(which: &Which, layers: &[Layer]) -> Result<Target, Miss> {
 }
 
 /// The layers `check all` goes through, in the order of LIST: the frozen layers of the main stack
-/// (the ones the service's own `all` takes: not a deferred layer, not one that is being removed and
-/// not the new layer of a SQUASH), each with whether it is sealed.
+/// (the ones the service's own `all` takes; a deferred layer, a layer that is being removed and the
+/// new layer of a SQUASH are left out), each with whether it is sealed.
 pub fn checkable(layers: &[Layer]) -> Vec<(u32, bool)> {
     layers
         .iter()
