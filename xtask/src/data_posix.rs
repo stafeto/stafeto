@@ -67,8 +67,10 @@ const fn programs(datafs: &'static [&'static str]) -> [ImageProgram; 11] {
 pub const PROGRAMS: [ImageProgram; 11] = programs(&[]);
 /// The service that counts the reads of the disk (`data-fast`).
 const PROGRAMS_FAST: [ImageProgram; 11] = programs(&["count"]);
-/// The service that ends on a request, for the restart of `data-atomic`.
-const PROGRAMS_ATOMIC: [ImageProgram; 11] = programs(&["probe-restart", "probe-lapse"]);
+/// The service that ends on a request, for the restart of `data-atomic`, with the check of the map of
+/// predecessors of littlefs on.
+const PROGRAMS_ATOMIC: [ImageProgram; 11] =
+    programs(&["probe-restart", "probe-lapse", "probe-pred-check"]);
 /// The service with the steps and the counts (`data-steps`).
 const PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"]);
 const PROGRAMS_CRASH: [ImageProgram; 11] = programs(&["crash"]);

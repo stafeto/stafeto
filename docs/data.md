@@ -41,21 +41,26 @@ This is what a POSIX program gets from the data volume: the directory `/data`, w
 
 ## Limits
 
+The limits of the layered root (layers, snapshots, the index of names, SQUASH) and of the other services are in `docs/layers.md`; a test of `xtask` holds both documents to the constants of the code.
+
 | Limit | Value | Answer beyond it |
 |---|---|---|
 | Directories on a volume (the root and the hidden directory for unlinked open files count) | 1,024 | ENOSPC for `mkdir` |
 | Metadata pairs on a volume | 2,048 | ENOSPC for `mkdir`, the creation of a file and a `rename` into another directory (at the cap also a `rename` to a longer name) |
 | Entries in a directory | 1,024 | ENOSPC for a creation |
-| Size of a file | 2^31 - 1 bytes | EFBIG |
-| Path | 506 bytes below `/data` | ENAMETOOLONG |
-| Name | 255 bytes | ENAMETOOLONG |
+| Size of a file | 2,147,483,647 | EFBIG (2^31 - 1 bytes) |
+| Path | 506 | ENAMETOOLONG (bytes, below `/data`) |
+| Name | 255 | ENAMETOOLONG (bytes) |
 | Descriptions a session holds | 32 | EMFILE |
 | Descriptions open in the service (all sessions) | 128 | ENFILE |
 | Files of the volume open at once (shared by the descriptions of one path) | 64 | ENFILE |
 | Directories of the volume open at once | 32 | ENFILE |
 | Clones of a process tree (`fork`, `posix_spawn`) | 32 | EAGAIN |
+| LINK_MAX (`pathconf`) | 1 | `link` is EMLINK: the volume has no hard links |
 
-Removal, writes, truncation and changes of mode and times are never refused by the two caps. Every file takes at least 4 KiB (inline data is off). A volume holds about 20,000 to 30,000 files with names up to 32 bytes and about 6,000 with names of 255 bytes. A creation near the cap recounts the pairs, which takes 1.5 to 2 s on an EBS gp3 volume, and one removal takes up to about 2 s there; a tree of a thousand directories takes about 18 minutes to remove (3.3 million reads at 3,000 reads a second).
+Removal, writes, truncation and changes of mode and times are never refused by the two caps. Every file takes at least 4 KiB (inline data is off). A volume holds about 20,000 to 30,000 files with names up to 32 bytes and about 6,000 with names of 255 bytes. A creation near the cap recounts the pairs, which takes 1.5 to 2 s on an EBS gp3 volume.
+
+**The cost of a directory removal or move.** The removal of a directory, a `rename` over a directory and an `unlink` that empties a metadata pair each need the pair before the one they take out of the list of pairs. littlefs finds it by walking the list from its head, two reads for each pair: about 6,000 reads at the cap of 2,048 pairs (1.7 s on QEMU in the layer probe, about 2 s on an EBS gp3 volume), and a tree of 1,010 directories took 2.97 million reads to remove (16 minutes at 3,000 reads a second). The service gives littlefs a map of predecessors (`pred_buffer`, 4,096 cells of 12 bytes, 48 KiB, up to 2,170 pairs): the mount fills it during the walk it makes anyway, and every commit that changes the list (a new directory, a split of a pair, the removal of a pair) updates it, so the pair before comes from memory and costs one fetch: 26 reads for a `rmdir` and 62 for a `rename` over a directory at the cap, and the same tree of 1,010 directories takes 2,369 reads. The map lives in memory and nothing on the disk changes. Three cases fall back to the walk of the release, which is correct and as slow as before: a commit that fails (the map is built again by the next lookup, one walk), a pair that moves to another block (a bad block; the service has no wear levelling), and a volume with more than 2,170 pairs (the map is off until the next mount). The answer of the map is checked against the pair it names (its tail must be the pair asked for), and the host tests and the probe builds compare the whole map with a walk after every commit. The count of pairs at the cap is read from the map with no read; the count of directories stays with the service, and the line that reports a difference between its count and the disk comes from the recount at the mount and at each refresh walk; the count at the cap takes no part in it.
 
 ## When the volume is missing
 

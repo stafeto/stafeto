@@ -1,0 +1,5 @@
+# Tests of the Open POSIX Test Suite that pass on the RAM root (tests/open-posix/pass.txt) and do
+# not pass on the layered root (`cargo xtask open-posix --layered`), and what is expected of them:
+# name, outcome, cause. The outcome is the suite's own. A test of this list that passes is reported
+# and does not fail the run; a test that ends otherwise than listed is reported too.
+conformance/interfaces/mmap/1-2 FAIL mmap of 4 MiB ends with ENOMEM: the layer client takes pages of the quota of the process (OS_TEST_QUOTA, 1,312 pages, the table OS_TEST_LAYER_TABLE) that the RAM root leaves to the mapping, and 64 pages more let the test pass.
