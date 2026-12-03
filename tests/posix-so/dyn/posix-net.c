@@ -792,6 +792,76 @@ static void epoll_et(void)
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
 }
 
+/* #826: a stream by edge whose record is listed while its events go. A report carries IN and
+ * OUT; more bytes list the record again; the program reads them and fills the send queue (no
+ * event is left, the record is still listed) and a wait finds nothing; the peer reads, and the
+ * acknowledgements that free room are no change of the place: OUT must be reported all the
+ * same. On the loopback the window updates of the reading peer bring a look at the place with
+ * no events before the room comes, which forgets `last` by itself, so the check does not fail
+ * without the fix (the host test of the interest tables does); it holds the sequence. */
+static void epoll_et_out(void)
+{
+	int port, lis = listener(4, &port);
+	int c, s;
+	pair(lis, port, &c, &s);
+	nonblock(s);
+	nonblock(c);
+	int ep = ep_new();
+	struct epoll_event ev[64];
+	static char block[16384];
+	char buf[4096];
+	memset(block, 'x', sizeof block);
+	REQUIRE(send(c, "a", 1, 0) == 1);
+	pause_ms(100);
+	ep_add(ep, s, EPOLLIN | EPOLLOUT | EPOLLET, 9);
+	REQUIRE(ep_wait(ep, ev, 2000) == 1 && ev[0].data.u64 == 9);
+	REQUIRE((ev[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
+	/* More bytes: the record is listed again, and not taken. */
+	REQUIRE(send(c, "b", 1, 0) == 1);
+	pause_ms(100);
+	/* Read them, and fill the send queue until the socket says EAGAIN. */
+	while (recv(s, buf, sizeof buf, 0) > 0)
+		;
+	size_t sent = 0;
+	int stalls = 0;
+	while (stalls < 10) {
+		ssize_t n = send(s, block, sizeof block, MSG_NOSIGNAL);
+		if (n < 0) {
+			REQUIRE(errno == EAGAIN);
+			/* The stream moves bytes on to the peer meanwhile: full is the same
+			 * answer for 10 tries in 20 ms steps. */
+			stalls++;
+			pause_ms(20);
+			continue;
+		}
+		stalls = 0;
+		sent += (size_t)n;
+		REQUIRE(sent < (size_t)64 << 20);
+	}
+	pause_ms(100);
+	/* A wait finds nothing: IN and OUT are both gone. */
+	int first = ep_wait(ep, ev, 0);
+	if (first != 0)
+		printf("posix-net: epoll-et-out: a wait after the fill gave %d events %#x, sent %zu\n", first,
+		       first > 0 ? ev[0].events : 0, sent);
+	REQUIRE(first == 0);
+	/* The peer reads everything: the acknowledgements free room. */
+	size_t got = 0;
+	long until = now_ms() + 20000;
+	int out = 0;
+	while (!out && now_ms() < until) {
+		ssize_t n;
+		while ((n = recv(c, buf, sizeof buf, 0)) > 0)
+			got += (size_t)n;
+		int k = ep_wait(ep, ev, 100);
+		out = k == 1 && (ev[0].events & EPOLLOUT) != 0;
+	}
+	if (!out)
+		printf("posix-net: epoll-et-out: the peer read %zu of %zu bytes and OUT never came\n", got, sent);
+	REQUIRE(out && "EPOLLOUT is reported after the acknowledgements freed room");
+	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
+}
+
 /* A pipe by edge: the second message wakes the wait after the reader found
  * nothing (EAGAIN). */
 static void epoll_et_pipe(void)
@@ -3606,6 +3676,7 @@ static const struct {
 	{ "epoll-lt", epoll_lt },
 	{ "epoll-zero-held", epoll_zero_held },
 	{ "epoll-et", epoll_et },
+	{ "epoll-et-out", epoll_et_out },
 	{ "epoll-et-pipe", epoll_et_pipe },
 	{ "epoll-oneshot", epoll_oneshot },
 	{ "epoll-close", epoll_close },
