@@ -802,7 +802,18 @@ pub fn has_data_service(name: &str) -> bool {
 
 /// The images of the try-out on EC2 and on QEMU.
 pub fn is_aws_image(name: &str) -> bool {
-    matches!(name, "boot-aws.img" | "boot-aws-qemu.img")
+    matches!(twin(name), "boot-aws.img" | "boot-aws-qemu.img")
+}
+
+/// The image whose tree and packages `name` has: the images of the probe `layer-cli` are the image of
+/// the try-out on QEMU with files of their own (`layer_cli::extra_files`), so that the probe and
+/// `net-try` write no file together.
+pub fn twin(name: &str) -> &str {
+    if crate::layer_cli::is_image(name) {
+        crate::net_try::IMAGE
+    } else {
+        name
+    }
 }
 
 /// The probes of BusyBox's package (tests of the C library's account and journal calls) that
@@ -819,6 +830,7 @@ fn owns(package: &crate::packages::Package, path: &str) -> bool {
 /// the bytes the list gives them when those differ from the package's own;
 /// all others are the system's.
 pub fn layered(name: &str) -> Result<Layered, String> {
+    let name = twin(name);
     let packages: Vec<crate::packages::Package> = crate::packages::of_image(name)?
         .into_iter()
         .filter(|p| !(p.files.is_empty() && p.dirs.is_empty()))
@@ -2296,6 +2308,7 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
 
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
+    let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
         "boot-service-budget.img"

@@ -148,7 +148,9 @@ struct Split {
 /// The probes with this start of their name run in the group `net`.
 const NET_PREFIX: &str = "net-";
 /// The probes of the group `net` that do not start with the prefix.
-const NET_NAMED: [&str; 18] = [
+const NET_NAMED: [&str; 20] = [
+    "layer-cli",
+    "layer-cli breaks",
     "posix-net",
     "posix-net steps",
     "fstack-probe",
@@ -372,6 +374,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy full", 45),
     ("layer-posix freeze", 50),
     ("layer-posix freeze breaks", 90),
+    // Measured (3 December, on the Mac beside other QEMUs, the images built): 84 s and 83 s, each of
+    // two boots of 23 to 36 s with the waits of the script. The group `net` runs them (NET_NAMED).
+    ("layer-cli", 90),
+    ("layer-cli breaks", 90),
     ("layer-tamper", 30),
     ("layer-tamper breaks", 25),
     ("layer-cut seal", 45),
@@ -1555,6 +1561,8 @@ mod tests {
         assert_eq!(
             net,
             [
+                "layer-cli",
+                "layer-cli breaks",
                 "net-probe",
                 "net-curl",
                 "net-ssh",

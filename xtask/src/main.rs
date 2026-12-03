@@ -95,6 +95,7 @@ mod jobs;
 mod kernel_size;
 mod keys;
 mod late_connect;
+mod layer_cli;
 mod layer_client;
 mod layer_cut_ops;
 mod layer_names;
@@ -2751,6 +2752,7 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
+  layer-cli [breaks] the command layer in the shell of the image of the try-out on QEMU, over two boots of one blank layered volume: a script runs status, freeze, list, check, rollback, squash and remove (the lines and exit codes are checked), a prefix of a chain id, freeze as user 1000 (exit 1 and the line of the superuser) and bad command lines; between the boots the host changes one byte of a file of the layer the squash made, and boot 2 must exit 1 from `layer check all` with the name of the file and show the layer damaged; with the argument breaks: the command that exits 0 after a difference, which the probe must catch
   layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
@@ -3222,6 +3224,7 @@ fn main() {
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-try") => net_try::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
+        Some("layer-cli") => layer_cli::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
@@ -11766,6 +11769,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // between three boots; the seal cut in the middle and resumed; and the break of the check.
         job("layer-tamper", || layer_tamper::tamper(&qemu::VIRT)),
         job("layer-tamper breaks", || layer_tamper::breaks(&qemu::VIRT)),
+        // The command `layer` in the shell of the image of the try-out on QEMU, over two boots with
+        // a byte of a sealed layer changed between them; and the command that exits 0 after a
+        // difference. Both in the group `net`, which builds the packages of that image.
+        job("layer-cli", layer_cli::probe),
+        job("layer-cli breaks", layer_cli::breaks),
         job("layer-cut seal", || layer_tamper::cut(&[], &qemu::VIRT)),
         // ROLLBACK, REMOVE and SQUASH: three layers and a live one, a rollback and a rollback
         // forward, a removal and a squash, and a second boot; and each operation cut at the
@@ -18815,6 +18823,7 @@ mod entropy_in_images_tests {
             ("datafsd", "probe-restart"),
             ("datafsd", "probe-pred-check"),
             ("layerd", "break-layerd-epoch"),
+            ("layer", "break-layer-check-exit"),
             ("nvme-blk", "crash"),
             ("layer-posix", "phase-restart"),
             ("layer-posix", "break-resend-all"),
