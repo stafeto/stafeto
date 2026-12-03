@@ -40,6 +40,7 @@ pub fn code_name(code: u32) -> &'static str {
         l::DAMAGED => "DAMAGED",
         l::STARTING => "STARTING",
         l::NO_BUFFER => "NO_BUFFER",
+        l::WRITERS => "WRITERS",
         _ => "UNKNOWN",
     }
 }
@@ -48,7 +49,10 @@ pub fn code_name(code: u32) -> &'static str {
 fn explanation(code: u32) -> &'static str {
     match code {
         l::NOT_ALLOWED => "only the superuser changes the layers",
-        l::BUSY => "the layer service is busy",
+        l::BUSY => "the layer service cannot hold the request now, try again",
+        l::WRITERS => {
+            "a file of the live layer is open for writing; close it or stop the program that holds it, then try again"
+        }
         l::NOT_FOUND => "no layer has that number or chain id",
         l::UNSEALED => {
             "the layer is not sealed yet, try again when `layer status` shows no seal running"
@@ -169,6 +173,11 @@ mod tests {
         assert!(refusal("status", l::STARTING).contains("STARTING: "));
         assert!(refusal("freeze", l::NOT_FROZEN).contains("NOT_FROZEN: "));
         assert!(refusal("freeze", l::NOT_ALLOWED).contains("NOT_ALLOWED: "));
+        // The refusal that waits for the operator names its cause.
+        assert_eq!(
+            refusal("freeze", l::WRITERS),
+            "layer: freeze: WRITERS: a file of the live layer is open for writing; close it or stop the program that holds it, then try again"
+        );
         assert_eq!(
             busy("freeze", "a job runs: seal, 1 of 2 done, 0 waiting"),
             "layer: freeze: BUSY: a job runs: seal, 1 of 2 done, 0 waiting"

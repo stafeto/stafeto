@@ -352,6 +352,10 @@ mod tests {
                     "Seconds between two sends of a BUSY request",
                     layer::BUSY_PAUSE_MS / 1000,
                 ),
+                (
+                    "Orders that wait in the queue of the service",
+                    layerd::queue::QUEUE_MAX as u64,
+                ),
                 ("Bytes of the note of `freeze -m`", layer::NOTE_MAX as u64),
                 (
                     "Digits of a chain id the command accepts at least",
@@ -369,6 +373,7 @@ mod tests {
         for (name, code) in [
             ("TOO_MANY", proto_layer::TOO_MANY),
             ("BUSY", proto_layer::BUSY),
+            ("WRITERS", proto_layer::WRITERS),
         ] {
             assert!(
                 text.contains(&format!("{name} ({code})")),
