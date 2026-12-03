@@ -18,21 +18,50 @@ mod tests {
         vec![
             "README.md".to_owned(),
             "docs/status.md".to_owned(),
-            format!("docs/releases/{}.md", release_of_tree()),
+            notes_of_tree(),
         ]
     }
 
-    /// The version of the tree without its suffix: `0.7.0-pre.0` is the release `0.7.0`.
-    fn release_of_tree() -> String {
+    /// The notes the documents are held to. A tree with a release version must have its own notes. A
+    /// tree with a suffix (`0.8.0-pre.0`) has them once they are begun, and until then the notes of
+    /// the newest release stand for it.
+    fn notes_of_tree() -> String {
+        let own = format!("docs/releases/{}.md", release_of_tree());
+        if crate::root().join(&own).is_file() || !version_of_tree().contains('-') {
+            return own;
+        }
+        let mut newest: Option<(Vec<u32>, String)> = None;
+        for entry in std::fs::read_dir(crate::root().join("docs/releases")).expect("docs/releases")
+        {
+            let name = entry.expect("an entry of docs/releases").file_name();
+            let name = name.to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let parts: Option<Vec<u32>> = stem.split('.').map(|p| p.parse().ok()).collect();
+            let Some(parts) = parts else { continue };
+            if newest.as_ref().is_none_or(|(best, _)| parts > *best) {
+                newest = Some((parts, format!("docs/releases/{name}")));
+            }
+        }
+        newest.expect("docs/releases has no notes").1
+    }
+
+    /// The version of the tree as Cargo.toml has it.
+    fn version_of_tree() -> String {
         let cargo = text_of("Cargo.toml");
         let line = cargo
             .lines()
             .find(|l| l.starts_with("version = \""))
             .expect("Cargo.toml has no version");
-        let version = line
-            .trim_start_matches("version = \"")
-            .trim_end_matches('"');
-        version.split('-').next().unwrap().to_owned()
+        line.trim_start_matches("version = \"")
+            .trim_end_matches('"')
+            .to_owned()
+    }
+
+    /// The version of the tree without its suffix: `0.7.0-pre.0` is the release `0.7.0`.
+    fn release_of_tree() -> String {
+        version_of_tree().split('-').next().unwrap().to_owned()
     }
 
     /// The text with every run of white space (a line break of a wrapped paragraph included) as one space.
@@ -344,7 +373,7 @@ mod tests {
     /// The notes of the version exist and the README points to them.
     #[test]
     fn the_notes_of_the_version_are_linked() {
-        let notes = format!("docs/releases/{}.md", release_of_tree());
+        let notes = notes_of_tree();
         assert!(crate::root().join(&notes).is_file(), "{notes} is missing");
         assert!(
             text_of("README.md").contains(&notes),
