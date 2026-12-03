@@ -225,7 +225,7 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5 and 0.6 are frozen and the series 0.7 is open until the tag 0.7.0.
+and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6 and 0.7 are frozen.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
@@ -316,10 +316,9 @@ plan of the next milestone (#761). `docs/net-bench.md` has the method.
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image is the image of 0.6.1 until the tag
-0.7.0 (a t4g.small, a second 2 GiB data volume that keeps the SSH host key and
-the accounts, SSH as `user` with `doas`); which root the image of 0.7.0 has
-is the owner's choice at the tag (the notes of 0.7.0). A series of packages
+`docs/release.md`). The public AWS image of 0.7.0 has the layered root (a t4g.small, a second
+2 GiB data volume that keeps the SSH host key, the accounts and the layers,
+SSH as `user` with `doas`; the notes of 0.7.0 say what a launcher meets). A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
