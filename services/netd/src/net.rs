@@ -1452,10 +1452,24 @@ impl Net {
     #[cfg(feature = "probe-dump")]
     pub fn dump(&mut self, stack: &mut Stack<'static>, now: u64) {
         rt::println!(
-            "net-dump: instance {} at {} ms",
+            "net-dump: instance {} at {} ms, steps_pending {}, interest due {:#x}",
             self.instance,
-            now / 1_000_000
+            now / 1_000_000,
+            self.steps_pending,
+            self.interest.due
         );
+        let parked = self.zero.iter().flatten().count();
+        let due = self.zero.iter().flatten().filter(|s| s.due).count();
+        rt::println!("net-dump: zero waits parked {parked} due {due}");
+        for slot in self.zero.iter().flatten() {
+            rt::println!(
+                "net-dump:   zero wait wakes {} due {} most {} late {}",
+                slot.wakes,
+                slot.due,
+                slot.item.most,
+                slot.item.late
+            );
+        }
         for i in 0..SOCKETS_MAX {
             if !self.interest.watched(i) {
                 continue;
@@ -1471,16 +1485,19 @@ impl Net {
                 now.saturating_sub(self.una[i].1) / 1_000_000
             };
             rt::println!(
-                "net-dump: place {i} {:?} send {}/{} window {} flight-una {} unmoved {quiet} ms recv {} sock-ev {:#x}",
+                "net-dump: place {i} {:?} send {}/{} window {} unacked-seq {} unmoved {quiet} ms recv {} wake_due {} attention {}",
                 t.state(),
                 t.send_queue(),
                 t.send_capacity(),
                 t.remote_window(),
                 t.send_unacked(),
                 t.recv_queue(),
-                self.events(stack, i, now),
+                self.wake_due.has(i),
+                self.attention.has(i),
             );
+            let mut sets = 0u64;
             let (changes, cache) = self.interest.dump_place(i, |d| {
+                sets |= 1 << d.set;
                 rt::println!(
                     "net-dump:   record set {} ready {} edge {} enabled {} events {:#x} last {:#x} seen {} waiters {} due {}",
                     d.set,
@@ -1494,7 +1511,25 @@ impl Net {
                     d.due
                 );
             });
-            rt::println!("net-dump:   place changes {changes} cache {cache:#x}");
+            rt::println!("net-dump:   place changes {changes} events as last scanned {cache:#x}");
+            while sets != 0 {
+                let k = sets.trailing_zeros() as usize;
+                sets &= sets - 1;
+                let mut mask = self.interest.waiters(k);
+                while mask != 0 {
+                    let idx = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let info = self.info[idx];
+                    let state = self.ops.state(info.label, info.key);
+                    rt::println!(
+                        "net-dump:   set {k} waiter op {idx}: waits {} armed {} told-to-client {} told-bit {}",
+                        state.is_some(),
+                        state.is_some_and(|s| s.0),
+                        state.is_some_and(|s| s.1),
+                        self.told & (1u128 << idx) != 0
+                    );
+                }
+            }
         }
     }
 

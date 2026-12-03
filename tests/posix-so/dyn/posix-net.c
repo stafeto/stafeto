@@ -3601,19 +3601,43 @@ static int stat_buffers(void)
 	return 0;
 }
 
-/* `posix-net dump`: HOLD 4 of the service (its feature probe-dump). */
+/* `posix-net dump`: HOLD 4 of the service (its feature probe-dump) for each instance of the
+ * service: the home of a session is the CPU of its first call, so one child on each CPU of the
+ * process makes the call that lands on the instance of that CPU. */
 static int dump_interest(void)
 {
 	unsigned dump = 4;
-	if (setenv("STAFETO_NET_PROBE", "1", 1) != 0)
+	int cpus[WORKERS], n = process_cpus(cpus), bad = 0;
+	cpu_set_t all;
+	if (setenv("STAFETO_NET_PROBE", "1", 1) != 0 || n < 1)
 		return 1;
-	int fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fd < 0)
+	CPU_ZERO(&all);
+	if (sched_getaffinity(0, sizeof all, &all) != 0)
 		return 1;
-	int rc = setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &dump, sizeof dump);
-	printf("posix-net: dump %s\n", rc == 0 ? "done" : "refused: the service has no probe-dump build");
-	close(fd);
-	return rc == 0 ? 0 : 1;
+	for (int i = 0; i < n; i++) {
+		cpu_set_t one;
+		CPU_ZERO(&one);
+		CPU_SET(cpus[i], &one);
+		if (sched_setaffinity(0, sizeof one, &one) != 0)
+			return 1;
+		pid_t child = fork();
+		if (child < 0)
+			return 1;
+		if (child == 0) {
+			int fd = socket(AF_INET, SOCK_DGRAM, 0);
+			int rc = fd < 0 ? -1 : setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &dump, sizeof dump);
+			printf("posix-net: dump on cpu %d %s\n", cpus[i],
+			       rc == 0 ? "done" : "refused: the service has no probe-dump build");
+			fflush(stdout);
+			_exit(rc == 0 ? 0 : 1);
+		}
+		int status = 0;
+		if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			bad = 1;
+	}
+	if (sched_setaffinity(0, sizeof all, &all) != 0)
+		return 1;
+	return bad;
 }
 
 /* `posix-net readfile PATH N`: N reads of the whole file PATH by pread in
