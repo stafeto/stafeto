@@ -516,7 +516,8 @@ impl Pipes {
         Ok(id)
     }
 
-    /// A connected pair of sockets of AF_UNIX.
+    /// A connected pair of sockets of AF_UNIX, each with the snapshot `cred` of the caller.
+    #[allow(clippy::too_many_arguments)]
     pub fn sock_pair(
         &mut self,
         held: &mut Held,

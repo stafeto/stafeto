@@ -1311,7 +1311,7 @@ impl PipeService {
                 Err(NEED_ID) => return status(NEED_ID),
                 Err(_) => Cred::NONE,
             }
-        } else if r.handles.len() != 0 {
+        } else if !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         } else {
             Cred::NONE
