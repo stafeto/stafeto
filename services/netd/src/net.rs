@@ -592,6 +592,10 @@ pub struct Net {
     /// waking is the one that tells the waits of a set, never a request).
     #[cfg(feature = "probe")]
     pub in_request: bool,
+    /// The oldest unacknowledged sequence number of each stream as the last look found it, and
+    /// when it last moved (builds with the feature `probe-dump`).
+    #[cfg(feature = "probe-dump")]
+    pub una: [(i32, u64); SOCKETS_MAX],
     pub counters: Counters,
     /// The socket of a queue a SYN was just routed to, and the listening
     /// description it was chosen for.
@@ -1406,6 +1410,10 @@ impl Net {
         match s.proto {
             Proto::Tcp => {
                 let t = stack.tcp(handle);
+                #[cfg(feature = "probe-dump")]
+                if self.una[i].0 != t.send_unacked() || self.una[i].1 == 0 {
+                    self.una[i] = (t.send_unacked(), now);
+                }
                 if s.conn == Conn::Done {
                     if t.can_recv() || !t.may_recv() || s.shut_rd {
                         ev |= watch::IN | watch::RDNORM;
@@ -1435,6 +1443,94 @@ impl Net {
             }
         }
         ev
+    }
+
+    /// The dump of the probe (HOLD 4, feature `probe-dump`): for each stream that has a record of
+    /// an interest set, its state, send queue, the window of the peer, the time since its oldest
+    /// unacknowledged byte moved, and each record: READY, `last` and `seen` against the changes of
+    /// the place, and the waiters and due bit of its set.
+    #[cfg(feature = "probe-dump")]
+    pub fn dump(&mut self, stack: &mut Stack<'static>, now: u64) {
+        rt::println!(
+            "net-dump: instance {} at {} ms, steps_pending {}, interest due {:#x}",
+            self.instance,
+            now / 1_000_000,
+            self.steps_pending,
+            self.interest.due
+        );
+        let parked = self.zero.iter().flatten().count();
+        let due = self.zero.iter().flatten().filter(|s| s.due).count();
+        rt::println!("net-dump: zero waits parked {parked} due {due}");
+        for slot in self.zero.iter().flatten() {
+            rt::println!(
+                "net-dump:   zero wait wakes {} due {} most {} late {}",
+                slot.wakes,
+                slot.due,
+                slot.item.most,
+                slot.item.late
+            );
+        }
+        for i in 0..SOCKETS_MAX {
+            if !self.interest.watched(i) {
+                continue;
+            }
+            let s = self.socks[i];
+            let (Proto::Tcp, Some(handle)) = (s.proto, s.handle) else {
+                continue;
+            };
+            let t = stack.tcp(handle);
+            let quiet = if self.una[i].1 == 0 {
+                0
+            } else {
+                now.saturating_sub(self.una[i].1) / 1_000_000
+            };
+            rt::println!(
+                "net-dump: place {i} {:?} send {}/{} window {} unacked-seq {} unmoved {quiet} ms recv {} wake_due {} attention {}",
+                t.state(),
+                t.send_queue(),
+                t.send_capacity(),
+                t.remote_window(),
+                t.send_unacked(),
+                t.recv_queue(),
+                self.wake_due.has(i),
+                self.attention.has(i),
+            );
+            let mut sets = 0u64;
+            let (changes, cache) = self.interest.dump_place(i, |d| {
+                sets |= 1 << d.set;
+                rt::println!(
+                    "net-dump:   record set {} ready {} edge {} enabled {} events {:#x} last {:#x} seen {} waiters {} due {}",
+                    d.set,
+                    d.ready,
+                    d.edge,
+                    d.enabled,
+                    d.events,
+                    d.last,
+                    d.seen,
+                    d.waiters,
+                    d.due
+                );
+            });
+            rt::println!("net-dump:   place changes {changes} events as last scanned {cache:#x}");
+            while sets != 0 {
+                let k = sets.trailing_zeros() as usize;
+                sets &= sets - 1;
+                let mut mask = self.interest.waiters(k);
+                while mask != 0 {
+                    let idx = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let info = self.info[idx];
+                    let state = self.ops.state(info.label, info.key);
+                    rt::println!(
+                        "net-dump:   set {k} waiter op {idx}: waits {} armed {} told-to-client {} told-bit {}",
+                        state.is_some(),
+                        state.is_some_and(|s| s.0),
+                        state.is_some_and(|s| s.1),
+                        self.told & (1u128 << idx) != 0
+                    );
+                }
+            }
+        }
     }
 
     /// The member of the queue of listening place `i` that has a connection:

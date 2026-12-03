@@ -18,7 +18,12 @@
  *   posix-net epoll-child FD     the image of the check `epoll-exec`: FD is not open
  *   posix-net buffer-exec-child N the image of the check `buffer-exec`: the
  *                                service holds N shared buffers
- *   posix-net stat               the shared buffers of the network service
+ *   posix-net stat               the shared buffers of the network service and the
+ *                                late_ready count (takes at the deadline of a parked
+ *                                wait that found records)
+ *   posix-net dump               the service built with its feature probe-dump prints,
+ *                                for each stream with an epoll record, the send queue,
+ *                                the peer's window and the records (to its console)
  *   posix-net readfile PATH N    N reads of the file PATH by pread in 32 KiB
  *                                pieces: the time of one read of the file
  *
@@ -784,6 +789,76 @@ static void epoll_et(void)
 	REQUIRE(ep_wait(ep, ev, 200) == 0);
 	drain(s);
 	REQUIRE(ep_wait(ep, ev, 100) == 0);
+	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
+}
+
+/* #826: a stream by edge whose record is listed while its events go. A report carries IN and
+ * OUT; more bytes list the record again; the program reads them and fills the send queue (no
+ * event is left, the record is still listed) and a wait finds nothing; the peer reads, and the
+ * acknowledgements that free room are no change of the place: OUT must be reported all the
+ * same. On the loopback the window updates of the reading peer bring a look at the place with
+ * no events before the room comes, which forgets `last` by itself, so the check does not fail
+ * without the fix (the host test of the interest tables does); it holds the sequence. */
+static void epoll_et_out(void)
+{
+	int port, lis = listener(4, &port);
+	int c, s;
+	pair(lis, port, &c, &s);
+	nonblock(s);
+	nonblock(c);
+	int ep = ep_new();
+	struct epoll_event ev[64];
+	static char block[16384];
+	char buf[4096];
+	memset(block, 'x', sizeof block);
+	REQUIRE(send(c, "a", 1, 0) == 1);
+	pause_ms(100);
+	ep_add(ep, s, EPOLLIN | EPOLLOUT | EPOLLET, 9);
+	REQUIRE(ep_wait(ep, ev, 2000) == 1 && ev[0].data.u64 == 9);
+	REQUIRE((ev[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
+	/* More bytes: the record is listed again, and not taken. */
+	REQUIRE(send(c, "b", 1, 0) == 1);
+	pause_ms(100);
+	/* Read them, and fill the send queue until the socket says EAGAIN. */
+	while (recv(s, buf, sizeof buf, 0) > 0)
+		;
+	size_t sent = 0;
+	int stalls = 0;
+	while (stalls < 10) {
+		ssize_t n = send(s, block, sizeof block, MSG_NOSIGNAL);
+		if (n < 0) {
+			REQUIRE(errno == EAGAIN);
+			/* The stream moves bytes on to the peer meanwhile: full is the same
+			 * answer for 10 tries in 20 ms steps. */
+			stalls++;
+			pause_ms(20);
+			continue;
+		}
+		stalls = 0;
+		sent += (size_t)n;
+		REQUIRE(sent < (size_t)64 << 20);
+	}
+	pause_ms(100);
+	/* A wait finds nothing: IN and OUT are both gone. */
+	int first = ep_wait(ep, ev, 0);
+	if (first != 0)
+		printf("posix-net: epoll-et-out: a wait after the fill gave %d events %#x, sent %zu\n", first,
+		       first > 0 ? ev[0].events : 0, sent);
+	REQUIRE(first == 0);
+	/* The peer reads everything: the acknowledgements free room. */
+	size_t got = 0;
+	long until = now_ms() + 20000;
+	int out = 0;
+	while (!out && now_ms() < until) {
+		ssize_t n;
+		while ((n = recv(c, buf, sizeof buf, 0)) > 0)
+			got += (size_t)n;
+		int k = ep_wait(ep, ev, 100);
+		out = k == 1 && (ev[0].events & EPOLLOUT) != 0;
+	}
+	if (!out)
+		printf("posix-net: epoll-et-out: the peer read %zu of %zu bytes and OUT never came\n", got, sent);
+	REQUIRE(out && "EPOLLOUT is reported after the acknowledgements freed room");
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(ep) == 0 && close(lis) == 0);
 }
 
@@ -2721,6 +2796,7 @@ static void epoll_exclusive(void)
 
 #define SO_STAFETO_BUFFERS 0x7351
 #define SO_STAFETO_BUFFERED 0x7352
+#define SO_STAFETO_LATE_READY 0x7359
 
 /* The byte at `i` of the streams of these checks. */
 static unsigned char stream_byte(size_t i, unsigned salt)
@@ -3521,7 +3597,47 @@ static int stat_buffers(void)
 	unsigned buffers = buffers_now(SO_STAFETO_BUFFERS);
 	unsigned kib = buffers_now(SO_STAFETO_BUFFERED);
 	printf("posix-net: buffers %u limit %u buffered %u KiB\n", buffers & 0xFFFF, buffers >> 16, kib);
+	printf("posix-net: late_ready %u\n", buffers_now(SO_STAFETO_LATE_READY));
 	return 0;
+}
+
+/* `posix-net dump`: HOLD 4 of the service (its feature probe-dump) for each instance of the
+ * service: the home of a session is the CPU of its first call, so one child on each CPU of the
+ * process makes the call that lands on the instance of that CPU. */
+static int dump_interest(void)
+{
+	unsigned dump = 4;
+	int cpus[WORKERS], n = process_cpus(cpus), bad = 0;
+	cpu_set_t all;
+	if (setenv("STAFETO_NET_PROBE", "1", 1) != 0 || n < 1)
+		return 1;
+	CPU_ZERO(&all);
+	if (sched_getaffinity(0, sizeof all, &all) != 0)
+		return 1;
+	for (int i = 0; i < n; i++) {
+		cpu_set_t one;
+		CPU_ZERO(&one);
+		CPU_SET(cpus[i], &one);
+		if (sched_setaffinity(0, sizeof one, &one) != 0)
+			return 1;
+		pid_t child = fork();
+		if (child < 0)
+			return 1;
+		if (child == 0) {
+			int fd = socket(AF_INET, SOCK_DGRAM, 0);
+			int rc = fd < 0 ? -1 : setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &dump, sizeof dump);
+			printf("posix-net: dump on cpu %d %s, errno %d\n", cpus[i],
+			       rc == 0 ? "done" : "refused: the service has no probe-dump build", rc == 0 ? 0 : errno);
+			fflush(stdout);
+			_exit(rc == 0 ? 0 : 1);
+		}
+		int status = 0;
+		if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			bad = 1;
+	}
+	if (sched_setaffinity(0, sizeof all, &all) != 0)
+		return 1;
+	return bad;
 }
 
 /* `posix-net readfile PATH N`: N reads of the whole file PATH by pread in
@@ -3584,6 +3700,7 @@ static const struct {
 	{ "epoll-lt", epoll_lt },
 	{ "epoll-zero-held", epoll_zero_held },
 	{ "epoll-et", epoll_et },
+	{ "epoll-et-out", epoll_et_out },
 	{ "epoll-et-pipe", epoll_et_pipe },
 	{ "epoll-oneshot", epoll_oneshot },
 	{ "epoll-close", epoll_close },
@@ -3660,6 +3777,8 @@ int main(int argc, char **argv)
 		return buffer_exec_child((unsigned)atoi(argv[2]));
 	if (argc == 2 && strcmp(argv[1], "stat") == 0)
 		return stat_buffers();
+	if (argc == 2 && strcmp(argv[1], "dump") == 0)
+		return dump_interest();
 	if (argc == 4 && strcmp(argv[1], "readfile") == 0)
 		return readfile(argv[2], atoi(argv[3]));
 	if (argc != 2 && argc != 3) {

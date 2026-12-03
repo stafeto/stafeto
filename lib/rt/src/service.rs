@@ -2220,6 +2220,14 @@ impl<const N: usize> LongOps<N> {
         self.place(label, key).is_some()
     }
 
+    /// Whether the operation `key` of `label` waits, holds the handle of its client (armed) and
+    /// has told it: for a probe's dump.
+    pub fn state(&self, label: u64, key: u64) -> Option<(bool, bool)> {
+        let index = self.place(label, key)?;
+        let op = self.ops[index].as_ref()?;
+        Some((op.notify.is_some(), op.told))
+    }
+
     /// Keeps `notify`, which the client's "take" brought, for the operation;
     /// BAD_STATE for none.
     pub fn arm(&mut self, label: u64, key: u64, notify: Handle<Channel>) -> Result<(), Error> {

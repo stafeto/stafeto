@@ -107,6 +107,21 @@ struct Set {
     waiters: u128,
 }
 
+/// One record as the dump of the probe shows it (feature `probe-dump`).
+#[cfg(feature = "probe-dump")]
+pub struct Dumped {
+    pub set: u8,
+    pub ready: bool,
+    pub edge: bool,
+    pub enabled: bool,
+    pub events: u32,
+    pub last: u32,
+    pub seen: u16,
+    /// The operations that wait on the record's set, and whether the set is due.
+    pub waiters: u32,
+    pub due: bool,
+}
+
 /// The tables of the interest sets of `PLACES` places.
 pub struct Interests<const PLACES: usize> {
     entries: [Interest; INTEREST_MAX],
@@ -546,6 +561,12 @@ impl<const PLACES: usize> Interests<PLACES> {
         let e = self.entries[idx];
         let changes = self.changes[usize::from(e.place)];
         self.entries[idx].seen = changes;
+        // What the place lacks now is not "last" any more: it comes as new when it is back. This
+        // holds for a record that is listed already as well: its events may go while it waits
+        // for a take, and the take then finds nothing to report (#826).
+        if scanning && e.flags & ET != 0 {
+            self.entries[idx].last = e.last & ev;
+        }
         if e.flags & ENABLED == 0 || e.flags & READY != 0 {
             return;
         }
@@ -553,10 +574,7 @@ impl<const PLACES: usize> Interests<PLACES> {
         let listed = if e.flags & ET == 0 {
             deliver != 0
         } else if scanning {
-            // What the place lacks now is not "last" any more: it comes as
-            // new when it is back.
             let last = e.last & ev;
-            self.entries[idx].last = last;
             deliver != 0 && (changes != e.seen || deliver & !last != 0)
         } else {
             deliver != 0
@@ -623,6 +641,33 @@ impl<const PLACES: usize> Interests<PLACES> {
         looked
     }
 
+    /// The records of `place` for the dump of the probe (feature `probe-dump`), with how many
+    /// times the place changed and the events the service worked out last.
+    #[cfg(feature = "probe-dump")]
+    pub fn dump_place(&self, place: usize, mut each: impl FnMut(Dumped)) -> (u16, u32) {
+        let mut at = self.heads[place];
+        for _ in 0..PLACE_INTEREST {
+            if at == NONE {
+                break;
+            }
+            let e = &self.entries[usize::from(at)];
+            let set = &self.sets[usize::from(e.set)];
+            each(Dumped {
+                set: e.set,
+                ready: e.flags & READY != 0,
+                edge: e.flags & ET != 0,
+                enabled: e.flags & ENABLED != 0,
+                events: e.events,
+                last: e.last,
+                seen: e.seen,
+                waiters: set.waiters.count_ones(),
+                due: self.due & (1 << e.set) != 0,
+            });
+            at = e.next_place;
+        }
+        (self.changes[place], self.cache[place])
+    }
+
     /// How many records are on `place`, at most `PLACE_INTEREST`.
     pub fn on_place(&self, place: usize) -> usize {
         let mut n = 0;
@@ -652,6 +697,11 @@ impl<const PLACES: usize> Interests<PLACES> {
             let e = self.entries[idx];
             let deliver = self.deliverable(idx, self.cache[usize::from(e.place)]);
             self.unlink_ready(idx);
+            if deliver == 0 && e.flags & ET != 0 {
+                // Taken with nothing to report: nothing was reported, so an event that comes
+                // back is new (#826).
+                self.entries[idx].last = 0;
+            }
             if deliver != 0 {
                 out.push(e.label, deliver);
                 if e.flags & ONESHOT != 0 {
@@ -734,6 +784,28 @@ mod tests {
         // A new event with no frame (the socket was shut down) reports too.
         t.scan(1, IN | HUP);
         assert_eq!(pairs(&mut t, k, 8), [(11, IN | HUP)]);
+    }
+
+    /// #826: a record by edge that is listed while the events of its place go keeps the `last`
+    /// of an earlier report, and the OUT that comes back with an ACK alone (no change of the
+    /// place) is not new: the writer is never told.
+    #[test]
+    fn an_edge_record_listed_while_its_events_go_reports_the_out_that_comes_back() {
+        let mut t = table();
+        let k = t.new_set(7).unwrap();
+        t.add(k, 1, IN | OUT | ET, 11, IN | OUT).unwrap();
+        // A take reports IN and OUT.
+        assert_eq!(pairs(&mut t, k, 8), [(11, IN | OUT)]);
+        // A frame with data lists the record again.
+        t.changed(1);
+        t.scan(1, IN | OUT);
+        // The program reads the input and fills the send queue: no event is left, and the
+        // record is still listed.
+        t.scan(1, 0);
+        assert_eq!(pairs(&mut t, k, 8), []);
+        // The ACK that frees room is no change of the place: OUT is new all the same.
+        t.scan(1, OUT);
+        assert_eq!(pairs(&mut t, k, 8), [(11, OUT)]);
     }
 
     #[test]
