@@ -124,14 +124,25 @@ static void pair(int lis, int port, int *client, int *server)
 	*server = s;
 }
 
+/* Waits until `fd` can be read: a byte sent on the loopback arrives after a step of the
+ * service that sends and a step that receives, so a read on a socket that does not block can
+ * come first on a loaded CPU. A real loss fails at the bound. */
+static void wait_in(int fd)
+{
+	struct pollfd pf = { fd, POLLIN, 0 };
+	REQUIRE(poll(&pf, 1, 2000) == 1 && (pf.revents & POLLIN));
+}
+
 /* A byte each way, both read. */
 static void exchange(int c, int s, char tag)
 {
 	char got = 0;
 	REQUIRE(send(c, &tag, 1, 0) == 1);
+	wait_in(s);
 	REQUIRE(recv(s, &got, 1, 0) == 1 && got == tag);
 	char back = (char)(tag ^ 0x55);
 	REQUIRE(send(s, &back, 1, 0) == 1);
+	wait_in(c);
 	REQUIRE(recv(c, &got, 1, 0) == 1 && got == back);
 }
 
