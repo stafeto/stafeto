@@ -72,6 +72,25 @@ pub trait Service<const K: usize> {
         None
     }
 
+    /// The places at the end of the table that only a session of the
+    /// service's root takes (`rooted`): the others find the table full when
+    /// no more than this many places are free. The default is none; a
+    /// service with a root says `proto_wire::clones::ROOT_PLACES`, so that a
+    /// client that fills the table cannot stop the verification of a
+    /// set-ID start through the root. The places `place` gives come before
+    /// them, and the table has room for both.
+    const RESERVED: usize = 0;
+
+    /// Whether `label` is the service's root or a clone a verification
+    /// through the root made: the labels that may take the reserved places.
+    /// The service answers from what it made itself (its root label, its
+    /// table of clones), never from what a client says. The default is
+    /// none.
+    fn rooted(&self, label: u64) -> bool {
+        let _ = label;
+        false
+    }
+
     /// Whether the loop keeps the answer of each request, with its handles
     /// and up to MESSAGE_MAX bytes, for its next receive
     /// (`Token::reply_receive_handles`). A service
@@ -1409,7 +1428,8 @@ fn depart_session<S: Service<K>, const K: usize>(
 /// (Service::place), or else found from PLACED on; made in that place, or
 /// in the first free one from PLACED on, when there is none; a session of
 /// another label at the service's place ends first. None when the table
-/// is full or the place lies past it.
+/// is full or the place lies past it. A label that is not `rooted` finds the
+/// table full when `RESERVED` places or fewer are free.
 fn session<'a, S: Service<K>, const K: usize>(
     service: &mut S,
     table: &'a mut [Option<Session<S::Data, K>>],
@@ -1438,7 +1458,13 @@ fn session<'a, S: Service<K>, const K: usize>(
         {
             Some((i, _)) => i,
             None => {
-                table
+                // The places at the end are the root's.
+                let open = if S::RESERVED == 0 || service.rooted(label) {
+                    table.len()
+                } else {
+                    table.len().saturating_sub(S::RESERVED)
+                };
+                table[..open]
                     .iter()
                     .enumerate()
                     .skip(S::PLACED)
@@ -2767,5 +2793,151 @@ mod departure_tests {
         depart_session(&mut service, &mut slot);
         assert!(slot.is_none());
         assert_eq!(service.calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod reserve_tests {
+    use super::*;
+
+    const ROOT: u64 = 1 << 62;
+    const VERIFIED: u64 = 1 << 61;
+
+    /// A service with a root: the root and the clones a verification made
+    /// (a bit of their label, as a table of clones would know them) may take
+    /// the two last places.
+    struct Rooted;
+    impl Service<0> for Rooted {
+        const VERSION: u16 = 1;
+        const METHODS: &'static [u16] = &[];
+        const RESERVED: usize = 2;
+        type Data = ();
+        fn request(&mut self, _: &mut Session<(), 0>, _: &mut Request<'_>) -> Answer {
+            Answer::Status(Status::Ok)
+        }
+        fn rooted(&self, label: u64) -> bool {
+            label == ROOT || label & VERIFIED != 0
+        }
+    }
+
+    /// A service of the default: no reserve, no root.
+    struct Plain;
+    impl Service<0> for Plain {
+        const VERSION: u16 = 1;
+        const METHODS: &'static [u16] = &[];
+        type Data = ();
+        fn request(&mut self, _: &mut Session<(), 0>, _: &mut Request<'_>) -> Answer {
+            Answer::Status(Status::Ok)
+        }
+    }
+
+    fn table<const N: usize>() -> [Option<Session<(), 0>>; N] {
+        [const { None }; N]
+    }
+
+    fn take<S: Service<0, Data = ()>>(
+        s: &mut S,
+        t: &mut [Option<Session<(), 0>>],
+        label: u64,
+    ) -> bool {
+        session(s, t, label, None, 0).is_some()
+    }
+
+    /// Ordinary clients stop two places short of the table's end; the
+    /// root and the clones it verified still get theirs, and a client's
+    /// session that exists goes on being found when the table is full.
+    #[test]
+    fn a_full_table_still_admits_the_root() {
+        let mut t = table::<8>();
+        for label in 1..=6 {
+            assert!(take(&mut Rooted, &mut t, label), "ordinary {label}");
+        }
+        assert!(
+            !take(&mut Rooted, &mut t, 7),
+            "the ordinary places are full"
+        );
+        assert!(!take(&mut Rooted, &mut t, 8));
+        assert!(take(&mut Rooted, &mut t, 3), "an existing session is found");
+        assert!(take(&mut Rooted, &mut t, ROOT));
+        assert!(take(&mut Rooted, &mut t, VERIFIED | 1));
+        assert!(
+            !take(&mut Rooted, &mut t, VERIFIED | 2),
+            "the table is full"
+        );
+        assert!(!take(&mut Rooted, &mut t, 9));
+        assert_eq!(t.iter().flatten().count(), 8);
+    }
+
+    /// A claim of the client changes nothing: the root is a label the
+    /// service made, and an ordinary label is ordinary whatever it carries
+    /// in the bits the service does not give.
+    #[test]
+    fn only_the_service_names_its_root() {
+        let mut t = table::<4>();
+        assert!(take(&mut Rooted, &mut t, 1));
+        assert!(take(&mut Rooted, &mut t, 2));
+        assert!(!take(&mut Rooted, &mut t, 3));
+        assert!(!take(&mut Rooted, &mut t, ROOT | 1));
+    }
+
+    /// Places come back when a client's session ends: the next ordinary
+    /// client takes the ordinary place, and the root's places stay its own.
+    #[test]
+    fn places_return_when_a_session_ends() {
+        let mut t = table::<5>();
+        let mut service = Rooted;
+        for label in 1..=3 {
+            assert!(take(&mut service, &mut t, label));
+        }
+        assert!(!take(&mut service, &mut t, 4));
+        depart_session(&mut service, &mut t[1]);
+        assert!(take(&mut service, &mut t, 4), "the place of label 2");
+        assert!(!take(&mut service, &mut t, 5));
+        assert!(take(&mut service, &mut t, ROOT));
+        assert!(take(&mut service, &mut t, VERIFIED | 7));
+    }
+
+    /// Without a reserve the whole table is for anyone, as before.
+    #[test]
+    fn a_service_without_a_reserve_uses_the_whole_table() {
+        let mut t = table::<3>();
+        for label in 1..=3 {
+            assert!(take(&mut Plain, &mut t, label));
+        }
+        assert!(!take(&mut Plain, &mut t, 4));
+    }
+
+    /// The places `place` names come before the table of the others, and
+    /// the reserve is counted from the table's end.
+    #[test]
+    fn the_reserve_leaves_the_placed_places_alone() {
+        struct Placed;
+        impl Service<0> for Placed {
+            const VERSION: u16 = 1;
+            const METHODS: &'static [u16] = &[];
+            const PLACED: usize = 2;
+            const RESERVED: usize = 1;
+            type Data = ();
+            fn request(&mut self, _: &mut Session<(), 0>, _: &mut Request<'_>) -> Answer {
+                Answer::Status(Status::Ok)
+            }
+            fn place(&self, label: u64) -> Option<usize> {
+                (label < 2).then_some(label as usize)
+            }
+            fn rooted(&self, label: u64) -> bool {
+                label == ROOT
+            }
+        }
+        let mut t = table::<5>();
+        let mut service = Placed;
+        assert!(session(&mut service, &mut t, 0, Some(0), 0).is_some());
+        assert!(session(&mut service, &mut t, 1, Some(1), 0).is_some());
+        assert!(take(&mut service, &mut t, 10));
+        assert!(take(&mut service, &mut t, 11));
+        assert!(
+            !take(&mut service, &mut t, 12),
+            "the last place is the root's"
+        );
+        assert!(take(&mut service, &mut t, ROOT));
     }
 }

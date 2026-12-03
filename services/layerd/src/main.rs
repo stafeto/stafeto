@@ -53,6 +53,7 @@ use layerd::identity::{Binding, Vouched, vouched_from};
 use layerd::index::Index;
 use layerd::names::{Client, Core, Done, OpenCont, Prewalk, State};
 use layerd::scan::Scan;
+use layerd::sessions::{SESSIONS, admit};
 use proto_fs::names::{self as n, NameMethod};
 use proto_init::ServiceArgs;
 use proto_layer as l;
@@ -76,12 +77,10 @@ const STOPPED: u64 = 5;
 /// connects to the new instance of the data file service and builds its index again.
 pub const DATA_GONE: u64 = 6;
 
-/// The sessions the loop and the table of identities keep: a session for each process that uses
-/// the layered root, and the root's own. A session of a process that never sends a request holds
-/// a place of the table of identities only.
-const SESSIONS: usize = 192;
-/// The sessions one process holds at most (one for the process and some for its clones).
-const SESSIONS_PER_PROCESS: usize = 16;
+/// The loop's table: the sessions of `layerd::sessions` and a place of the root's own, which only
+/// the root takes (`Service::RESERVED`), so that a table full of sessions of processes still lets
+/// the loader's SESSION and VERIFY_SESSION through the root be heard.
+const TABLE: usize = SESSIONS + 1;
 
 /// The label of the notification the service sends itself for the next step of the build.
 const LABEL_STEP: u64 = 0x6c61_7967_0001;
@@ -481,6 +480,7 @@ fn main(_: u64) -> u64 {
         next_label: 1,
         next_birth: 1,
         sessions: [const { None }; SESSIONS],
+        used: 0,
         ready: false,
         rebuilding: false,
         commit_at: 0,
@@ -522,7 +522,7 @@ fn main(_: u64) -> u64 {
             priority: level,
         }),
     };
-    let _ = rt::service::run::<Layerd, SESSIONS, 0>(&channel, &mut service, config);
+    let _ = rt::service::run::<Layerd, TABLE, 0>(&channel, &mut service, config);
     STOPPED
 }
 
@@ -661,6 +661,9 @@ struct Layerd {
     next_label: u64,
     next_birth: u32,
     sessions: [Option<Record>; SESSIONS],
+    /// How many places of `sessions` are in use (kept at each change of the table, so that the
+    /// count of free places costs no walk).
+    used: usize,
     ready: bool,
     /// The index is being built again after a ROLLBACK.
     rebuilding: bool,
@@ -760,6 +763,19 @@ impl Layerd {
             .position(|r| r.as_ref().is_some_and(|r| r.label == label))
     }
 
+    /// The places the process `pid` holds, the places free (from the count kept), and the first
+    /// free one (a walk that ends at it).
+    fn census(&self, pid: u32) -> (usize, usize, Option<usize>) {
+        let held = self
+            .sessions
+            .iter()
+            .flatten()
+            .filter(|rec| rec.pid == pid)
+            .count();
+        let first = self.sessions.iter().position(Option::is_none);
+        (held, SESSIONS - self.used, first)
+    }
+
     /// SESSION through the root: a new session of the service, bound to the process the copy of
     /// the identity session names.
     fn session(&mut self, r: &mut Request<'_>) -> Answer {
@@ -779,15 +795,10 @@ impl Layerd {
         let Some(who) = self.notary.vouch(&brought).as_ref().and_then(vouched_from) else {
             return st(proto_fs::ACCESS_DENIED);
         };
-        // A process takes `SESSIONS_PER_PROCESS` of the table and no more, so that none fills it.
-        let held = self
-            .sessions
-            .iter()
-            .flatten()
-            .filter(|rec| rec.pid == who.pid)
-            .count();
-        let place = self.sessions.iter().position(Option::is_none);
-        let (true, Some(place)) = (held < SESSIONS_PER_PROCESS, place) else {
+        // A process takes `PER_PROCESS` of the table and no more, so that none fills it; the last
+        // places are the root's (`layerd::sessions`).
+        let (held, free, place) = self.census(who.pid);
+        let (Ok(()), Some(place)) = (admit(held, free, true), place) else {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         let label = OWN | self.next_label;
@@ -800,6 +811,7 @@ impl Layerd {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         self.next_label += 1;
+        self.used += 1;
         self.sessions[place] = Some(Record {
             label,
             parent: 0,
@@ -887,14 +899,8 @@ impl Layerd {
             return st(proto_fs::AUTHENTICATING);
         };
         let (parent_label, pid) = (parent.label, parent.pid);
-        let held = self
-            .sessions
-            .iter()
-            .flatten()
-            .filter(|rec| rec.pid == pid)
-            .count();
-        let free = self.sessions.iter().position(Option::is_none);
-        let (true, Some(free)) = (held < SESSIONS_PER_PROCESS, free) else {
+        let (held, free_places, free) = self.census(pid);
+        let (Ok(()), Some(free)) = (admit(held, free_places, false), free) else {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         let label = OWN | self.next_label;
@@ -912,6 +918,7 @@ impl Layerd {
         self.next_label += 1;
         let birth = self.next_birth;
         self.next_birth = self.next_birth.wrapping_add(1).max(1);
+        self.used += 1;
         self.sessions[free] = Some(Record {
             label,
             parent: parent_label,
@@ -925,6 +932,7 @@ impl Layerd {
         if n::write_clone_reply(birth, r.reply()).is_err() {
             self.core.gone(label);
             self.sessions[free] = None;
+            self.used -= 1;
             return Answer::Status(Status::BadSize);
         }
         Answer::Reply([copy.erase()].into())
@@ -2786,6 +2794,11 @@ impl Service<0> for Layerd {
     const VERSION: u16 = proto_fs::VERSION;
     const METHODS: &'static [u16] = METHODS;
     type Data = ();
+    const RESERVED: usize = 1;
+
+    fn rooted(&self, label: u64) -> bool {
+        label == l::ROOT
+    }
 
     fn version_of(method: u16) -> u16 {
         if method < 64 {
@@ -2902,6 +2915,7 @@ impl Service<0> for Layerd {
                 self.ops.gone(&mut rec.long);
             }
             self.sessions[place] = None;
+            self.used -= 1;
         }
     }
 

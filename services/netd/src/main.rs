@@ -2796,6 +2796,11 @@ impl Service<0> for Driver<'_> {
         feature = "trace"
     ));
     type Data = Client;
+    const RESERVED: usize = proto_wire::clones::ROOT_PLACES;
+
+    fn rooted(&self, label: u64) -> bool {
+        label == calls::HOME_LABEL || self.inst.net.clones.rooted(proto_net::ROOT, label)
+    }
 
     fn request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
         self.handle_request(s, r)

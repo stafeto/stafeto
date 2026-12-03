@@ -833,7 +833,7 @@ The cell map is judged over the calls that have no loop step inside because unde
 ### The entropy service
 
 It runs at level 36, below the services at 40, and its CLONE walks the
-table of live clones (`proto_wire::clones`, 320 places), as Clone of the
+table of live clones (`proto_wire::clones`, 320 places for clients and 4 kept for the root), as Clone of the
 clock and pipe services does: its longest step under -icount, with the
 table full (`cargo xtask entropy`, role `x` of tests/entropy), is 14,398
 ticks of term B 20,536. SEED is 5,623 ticks; its own step with 64 seeds

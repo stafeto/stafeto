@@ -29,6 +29,7 @@ use netd::queue::{self, ReapBudget};
 use netd::reuse::NO_GROUP;
 use proto_net::sockets::{self, EpollReady, EpollRecord, Request as Call, epoll, opt};
 use proto_net::{Address, DATA_MAX, INET, code};
+use proto_wire::clones::ROOT_PLACES;
 use proto_wire::{Status, Writer, long, watch};
 use rt::handle::{Channel, Handle, Outgoing};
 use rt::service::{Answer, LongSession, Request, Session};
@@ -2202,7 +2203,11 @@ impl Net {
             return Answer::Status(Status::BadSize);
         }
         let root = s.data.root;
-        if self.clones.room_within(root, ROOT_CLONES).is_err() {
+        if self
+            .clones
+            .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+            .is_err()
+        {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
         let mut child = Held::EMPTY;
@@ -2214,7 +2219,10 @@ impl Net {
         }
         // The room was just checked, so the label comes; its place is the
         // birth's.
-        let Ok(label) = self.clones.give_within(OWN, root, ROOT_CLONES) else {
+        let Ok(label) = self
+            .clones
+            .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+        else {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
         let session = sys::handle_label(
@@ -2294,6 +2302,10 @@ impl Net {
         };
         let label = sys::copy_label(&self.channel, &offered).ok();
         if netd::verify::genuine(&self.clones, label, &[HOME_LABEL]) {
+            // The program that gets it takes its first request's place from those kept for the root.
+            if let Some(label) = label {
+                self.clones.mark_verified(label);
+            }
             return match r.reply().u32(Status::Ok.code()) {
                 Ok(()) => Answer::Reply([offered.erase()].into()),
                 Err(status) => Answer::Status(status),
@@ -2319,10 +2331,23 @@ impl Net {
         root: u64,
         home: bool,
     ) -> Answer {
-        if self.clones.room_within(root, ROOT_CLONES).is_err() {
+        // A verification (not HOME_MAKE) may take the places kept for the root.
+        let room = if home {
+            self.clones
+                .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+        } else {
+            self.clones.room_verified(root, ROOT_CLONES)
+        };
+        if room.is_err() {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
-        let Ok(label) = self.clones.give_within(OWN, root, ROOT_CLONES) else {
+        let given = if home {
+            self.clones
+                .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+        } else {
+            self.clones.give_verified(OWN, root, ROOT_CLONES)
+        };
+        let Ok(label) = given else {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
         let session = sys::handle_label(
@@ -2393,7 +2418,7 @@ fn is_loopback_or_own(net: &Net, ip: [u8; 4]) -> bool {
     ip[0] == 127 || net.external == Some(ip)
 }
 
-const _: () = assert!(SESSIONS >= ROOT_CLONES);
+const _: () = proto_wire::clones::assert_room(SESSIONS, SESSIONS, ROOT_CLONES);
 
 /// The label of the handle with which an instance of the service sends HOME_MAKE to another.
 pub const HOME_LABEL: u64 = 0x484F_4D45_0000_0001;

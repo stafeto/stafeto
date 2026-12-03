@@ -2571,8 +2571,10 @@ commands:
             the store it finds with the state before or after the change
   init-wait run the wait of a record for the package service's READY: it starts after
             READY, after the deadline of 3 s, and at once when the service ended
-  pkg-slot  run the C probe of the package service's session in fork, spawn and exec,
-            a set-ID program and the superuser's right, in QEMU
+  pkg-slot [breaks] run the C probe of the package service's session in fork, spawn and exec,
+            a set-ID program (also while a user has filled the table of sessions) and the
+            superuser's right, in QEMU; with the argument breaks: the same against the package
+            service built without the places kept for the root, which it must catch
   pkg-probe [install|memory] [--hvf] run the package tool in the base image against mirrors of
             the repositories over https that the command starts and ends: pkg install doom
             and the demo, update, list, info, search, check and the log of the mirror
@@ -3150,7 +3152,7 @@ fn main() {
         Some("store-probe") => store_probe::command(&args[1..]),
         Some("store-crash") => store_probe::crash(&args[1..]),
         Some("init-wait") => init_wait::command(&args[1..]),
-        Some("pkg-slot") => pkg_slot::probe(&qemu::VIRT),
+        Some("pkg-slot") => pkg_slot::command(&args[1..], &qemu::VIRT),
         Some("pkg-probe") => pkg_probe::command(&args[1..]),
         Some("comp-probe") => match args.get(1).map(String::as_str) {
             None => comp_probe::probe(&qemu::VIRT),
@@ -11649,6 +11651,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The place Packages of the start area in fork, spawn and exec, and the right of the
         // superuser alone through it.
         job("pkg-slot", || pkg_slot::probe(&qemu::VIRT)),
+        // The service built with no place kept for the root: a user's full table stops the
+        // verification of a set-ID start, which the probe must catch.
+        job("pkg-slot breaks", || pkg_slot::breaks(&qemu::VIRT)),
         job("posix-random", || entropy::random_probe(&qemu::VIRT)),
         job("posix-random-steps", entropy::random_steps),
         job("posix-random-restart", entropy::random_restart),
@@ -11678,6 +11683,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
+        // The steps of the layer service under -icount with the names probe: SESSION through the
+        // root counts the places of the table of sessions, and no step may pass 0.9 B.
+        job("layer-names-probe steps", || {
+            layer_names::steps(&qemu::VIRT)
+        }),
         job("layer-names-probe breaks", || {
             layer_names::breaks(&qemu::VIRT)
         }),
@@ -18553,6 +18563,7 @@ mod entropy_in_images_tests {
                 &crate::net_probe::STEPS_PROGRAMS,
             ),
             ("pkg_slot::PROGRAMS", &crate::pkg_slot::PROGRAMS),
+            ("pkg_slot::BREAK_PROGRAMS", &crate::pkg_slot::BREAK_PROGRAMS),
             ("posix_display::PROGRAMS", &crate::posix_display::PROGRAMS),
             ("data_posix::PROGRAMS", &crate::data_posix::PROGRAMS),
             (

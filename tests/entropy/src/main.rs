@@ -328,7 +328,7 @@ impl Probe<'_> {
     }
 
     /// Role `x`: clones of the service's sessions, each kept, until the
-    /// service refuses with LIMIT_REACHED (48 a client, 320 in all); the
+    /// service refuses with LIMIT_REACHED (the clones of one tree: 255, ROOT_CLONES); the
     /// line gives how many.
     fn clones(&mut self) -> Result<(), &'static str> {
         const MOST: usize = 400;
@@ -369,7 +369,7 @@ impl Probe<'_> {
             return Err("the table of clones never filled");
         }
         rt::println!(
-            "entropy-probe: the service's table of clones is full: {} clones",
+            "entropy-probe: the service refuses the clones of one tree at its share: {} clones",
             made - 1
         );
         Ok(())

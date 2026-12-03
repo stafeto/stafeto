@@ -35,6 +35,12 @@ short-deadline = []
 # of a service before its READY).
 exit-before-ready = []
 host = ["proto-pkg/alloc", "pkgfmt/write"]
+# `probe-many-trees`: a clone is charged to the session that made it, with `PER_CLIENT`, as if each
+# client were a tree of its own (xtask pkg-slot: one tree cannot fill the table).
+probe-many-trees = []
+# `break-no-reserve`: no place of the tables of sessions and clones is kept for the root, so that
+# a client that fills the table stops the verification of a set-ID start (xtask pkg-slot breaks).
+break-no-reserve = []
 
 [dependencies]
 bootimg = { path = "../../lib/bootimg" }
