@@ -82,8 +82,9 @@ while [ $n -lt 120 ]; do
     sleep 1
 done
 echo "layer-cli: servers up after $n s"
-sleep 10
-
+# Whatever of the servers' start is left holds the layers a moment: wait for the job list of the
+# service to be empty (at most ten minutes), and let the ten tries of a BUSY request absorb the rest.
+quiet
 if [ -f /data/layer-cli-phase ]; then
     echo "layer-cli: phase 2 begin"
     step check layer check all
@@ -129,8 +130,12 @@ step nochain layer rollback 0123456789ab
 # and the seal goes on in the service.
 dd if=/dev/urandom of=/etc/cli-big bs=1024 count=12288 2>/dev/null
 step freezebig layer freeze -m big
-interrupt intcheck check layer check all
+dd if=/dev/urandom of=/etc/cli-bigb bs=1024 count=12288 2>/dev/null
+step freezebigb layer freeze -m bigb
 dd if=/dev/urandom of=/etc/cli-big2 bs=1024 count=12288 2>/dev/null
+dd if=/dev/urandom of=/etc/cli-big3 bs=1024 count=12288 2>/dev/null
+# The check goes through four layers, the seal hashes two files of 8 MiB: the signal comes while it runs.
+interrupt intcheck check layer check all
 interrupt intfreeze seal layer freeze -m big2
 quiet
 step listint layer list

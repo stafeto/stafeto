@@ -117,12 +117,23 @@ pub fn resolve(which: &Which, layers: &[Layer]) -> Result<Target, Miss> {
 
 /// The layers `check all` goes through, in the order of LIST: the frozen layers of the main stack
 /// (the ones the service's own `all` takes; a deferred layer, a layer that is being removed and the
-/// new layer of a SQUASH are left out), each with whether it is sealed.
-pub fn checkable(layers: &[Layer]) -> Vec<(u32, bool)> {
+/// new layer of a SQUASH are left out), each as the layer the service is asked for (by its chain id
+/// when it has one) and whether it is sealed.
+pub fn checkable(layers: &[Layer]) -> Vec<(Target, bool)> {
     layers
         .iter()
         .filter(|x| x.kind == Kind::Frozen && !x.deferred && !x.removing && !x.squash)
-        .map(|x| (x.number, x.sealed))
+        .map(|x| {
+            let target = if x.has_chain() {
+                Target {
+                    number: x.number,
+                    selector: l::Selector::Chain(x.chain),
+                }
+            } else {
+                by_number(x.number as u8)
+            };
+            (target, x.sealed)
+        })
         .collect()
 }
 
@@ -215,12 +226,20 @@ mod tests {
             frozen(2, 0, false, false),
             live,
         ];
-        assert_eq!(checkable(&layers), [(0, true), (2, false)]);
+        let got: Vec<(u32, bool)> = checkable(&layers)
+            .iter()
+            .map(|(t, sealed)| (t.number, *sealed))
+            .collect();
+        assert_eq!(got, [(0, true), (2, false)]);
+        // A sealed layer is asked for by its chain id, so the order names the layer the operator did.
+        let first = checkable(&layers)[0].0;
+        assert_eq!(first.selector, l::Selector::Chain([1; 32]));
+        assert_eq!(checkable(&layers)[1].0.selector, l::Selector::Number(2));
         // A layer that is being removed and the new layer of a squash are not the stack's.
         let mut going = layers.to_vec();
         going[0].removing = true;
         going[2].squash = true;
-        assert_eq!(checkable(&going), []);
+        assert!(checkable(&going).is_empty());
     }
 
     #[test]

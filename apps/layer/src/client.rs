@@ -29,6 +29,8 @@ pub enum Fail {
     Gone,
     /// A signal cut the call off.
     Interrupted,
+    /// A signal came before the request went: nothing was sent.
+    NotSent,
     /// An answer the protocol does not have.
     Odd,
 }
@@ -53,6 +55,7 @@ pub enum Done {
 
 pub struct Service {
     session: Handle<Channel>,
+    verb: &'static str,
 }
 
 /// A reply: its bytes and how many are meant.
@@ -121,7 +124,7 @@ fn identity() -> Option<Handle<Any>> {
 
 impl Service {
     /// The session of this process with the layer service.
-    pub fn open() -> Result<Service, Open> {
+    pub fn open(verb: &'static str) -> Result<Service, Open> {
         let root = take_root()?;
         let who = identity().ok_or(Open::Fail(Fail::Odd))?;
         let mut reply =
@@ -136,7 +139,7 @@ impl Service {
             .handles
             .take::<Channel>(0)
             .map_err(|e| Open::Fail(fail_of(e)))?;
-        Ok(Service { session })
+        Ok(Service { session, verb })
     }
 
     /// One request and its reply.
@@ -164,7 +167,7 @@ impl Service {
         let mut tries = Tries::new();
         loop {
             if sys::interrupted() {
-                return Err(Fail::Interrupted);
+                return Err(Fail::NotSent);
             }
             match self.ask(request) {
                 Err(Fail::Code(l::STARTING)) => match window.pause() {
@@ -221,11 +224,11 @@ impl Service {
 
     /// A long request: its READY result, or CANCELLED after a Ctrl+C that came before the service
     /// had committed the change.
-    pub fn long(&self, request: &[u8]) -> Result<Done, Fail> {
+    pub fn long(&self, request: &[u8], hint: bool) -> Result<Done, Fail> {
         let (out, len) = self.patient(request)?;
         match long::Reply::read(&out[..len]) {
             Ok(long::Reply::Ready(body)) => Ok(Done::Ready(body.to_vec())),
-            Ok(long::Reply::Wait(key)) => self.take(key),
+            Ok(long::Reply::Wait(key)) => self.take(key, hint),
             _ => Err(Fail::Odd),
         }
     }
@@ -234,7 +237,7 @@ impl Service {
     /// Ctrl+C sends CANCEL once, and what the service answers (CANCELLED, or READY with what is
     /// done) ends the wait; a BUSY to the CANCEL means the service cannot stop the job any more,
     /// and the TAKEs go on.
-    fn take(&self, key: u64) -> Result<Done, Fail> {
+    fn take(&self, key: u64, hint: bool) -> Result<Done, Fail> {
         let mut take = Writer::new();
         l::write_key(l::Method::Take, key, &mut take).map_err(|_| Fail::Odd)?;
         let mut cancel = Writer::new();
@@ -242,6 +245,8 @@ impl Service {
         let mut window = Window::new(STARTING_WINDOW_MS);
         let mut polls = 0u32;
         let mut cancelled = false;
+        let mut waited_ms = 0u64;
+        let mut hinted = false;
         loop {
             let sending_cancel = sys::interrupted() && !cancelled;
             if sending_cancel {
@@ -253,7 +258,13 @@ impl Service {
                     Ok(long::Reply::Ready(body)) => return Ok(Done::Ready(body.to_vec())),
                     Ok(long::Reply::Cancelled) => return Ok(Done::Cancelled),
                     Ok(long::Reply::Armed) => {
-                        sys::pause_ms(poll_ms(polls));
+                        let pause = poll_ms(polls);
+                        sys::pause_ms(pause);
+                        waited_ms += pause;
+                        if hint && !hinted && waited_ms >= 1_000 && sys::stderr_is_terminal() {
+                            hinted = true;
+                            sys::err(layer::faults::WAITING);
+                        }
                         polls = polls.saturating_add(1);
                         window = Window::new(STARTING_WINDOW_MS);
                     }
@@ -262,7 +273,11 @@ impl Service {
                         Some(ms) => sys::pause_ms(ms),
                         None => return Err(Fail::Code(l::STARTING)),
                     },
-                    Err(Status::Unknown(l::BUSY)) if sending_cancel => {}
+                    Err(Status::Unknown(l::BUSY)) if sending_cancel => {
+                        // Past the point where the job can stop: a second Ctrl+C leaves the command.
+                        sys::err(&layer::faults::past_commit(self.verb));
+                        sys::release_interrupt();
+                    }
                     Err(status) => return Err(Fail::Code(status.code())),
                 },
                 Err(Fail::Interrupted) => {}

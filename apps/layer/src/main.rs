@@ -53,7 +53,7 @@ fn run(args: &[String]) -> i32 {
         sys::err(faults::NOT_SUPERUSER);
         return EXIT_REFUSED;
     }
-    let service = match Service::open() {
+    let service = match Service::open(command.verb()) {
         Ok(s) => s,
         Err(Open::Absent | Open::NoStore) => {
             sys::err(faults::NO_SERVICE);
@@ -116,6 +116,7 @@ fn failed(service: &Option<&Service>, verb: &str, fail: Fail) -> i32 {
         Fail::Code(code) => faults::refusal(verb, code),
         Fail::Gone => faults::gone(verb),
         Fail::Interrupted => faults::interrupted(verb),
+        Fail::NotSent => faults::not_sent(verb),
         Fail::Odd => alloc::format!(
             "layer: {verb}: the layer service gave an answer the protocol does not have"
         ),
@@ -232,7 +233,7 @@ fn freeze(service: &Service, note: &str) -> Outcome {
     sys::catch_interrupt();
     let mut w = Writer::new();
     l::write_freeze(note.as_bytes(), &mut w).map_err(|_| Stop::Fail(Fail::Odd))?;
-    match service.long(w.as_bytes())? {
+    match service.long(w.as_bytes(), true)? {
         Done::Ready(body) => {
             let frozen = l::Frozen::read(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
             print(&output::freeze_lines(&frozen));
@@ -246,7 +247,7 @@ fn rollback(service: &Service, which: &Which, verb: &str) -> Outcome {
     let to = target(service, which, verb, &word_of(which))?;
     sys::catch_interrupt();
     let w = select_request(l::Method::Rollback, &to, l::ALLOW_STACK)?;
-    match service.long(w.as_bytes())? {
+    match service.long(w.as_bytes(), false)? {
         Done::Ready(body) => {
             let live = l::read_live(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
             print(&output::rollback_lines(to.number, live));
@@ -262,7 +263,7 @@ fn squash(service: &Service, from: &Which, to: &Which, verb: &str) -> Outcome {
     sys::catch_interrupt();
     let mut w = Writer::new();
     l::write_squash(&first.selector, &last.selector, &mut w).map_err(|_| Stop::Fail(Fail::Odd))?;
-    match service.long(w.as_bytes())? {
+    match service.long(w.as_bytes(), false)? {
         Done::Ready(body) => {
             let sealed = l::Sealed::read(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
             sys::out(&output::squash_line(first.number, last.number, &sealed));
@@ -276,7 +277,7 @@ fn remove(service: &Service, which: &Which, verb: &str) -> Outcome {
     let to = target(service, which, verb, &word_of(which))?;
     sys::catch_interrupt();
     let w = select_request(l::Method::Remove, &to, l::ALLOW_STACK)?;
-    match service.long(w.as_bytes())? {
+    match service.long(w.as_bytes(), false)? {
         Done::Ready(body) => {
             let count = l::read_removed(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
             print(&output::removed_lines(count));
@@ -286,11 +287,11 @@ fn remove(service: &Service, which: &Which, verb: &str) -> Outcome {
     }
 }
 
-/// CHECK of one layer: its line, and whether it found a difference.
-fn check_one(service: &Service, number: u32, verb: &str) -> Result<bool, Stop> {
-    let target = select::by_number(number as u8);
-    let w = select_request(l::Method::Check, &target, l::ALLOW_STACK | l::ALLOW_ALL)?;
-    match service.long(w.as_bytes())? {
+/// CHECK of one layer, asked for as `target` names it: its line, and whether it found a difference.
+fn check_one(service: &Service, target: &Target, verb: &str) -> Result<bool, Stop> {
+    let number = target.number;
+    let w = select_request(l::Method::Check, target, l::ALLOW_STACK | l::ALLOW_ALL)?;
+    match service.long(w.as_bytes(), false)? {
         Done::Ready(body) => {
             let checked = l::Checked::read(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
             match checked.first_bad {
@@ -310,19 +311,21 @@ fn check_one(service: &Service, number: u32, verb: &str) -> Result<bool, Stop> {
 
 fn check(service: &Service, scope: &Scope, verb: &str) -> Outcome {
     sys::catch_interrupt();
-    let numbers: Vec<(u32, bool)> = match scope {
+    let layers: Vec<(Target, bool)> = match scope {
         Scope::One(which) => {
             let to = target(service, which, verb, &word_of(which))?;
-            alloc::vec![(to.number, true)]
+            alloc::vec![(to, true)]
         }
         Scope::All => select::checkable(&service.list()?),
     };
-    for (number, sealed) in numbers {
+    let mut passed_over = None;
+    for (to, sealed) in layers {
         if !sealed {
-            sys::out(&output::check_skipped_line(number));
+            sys::out(&output::check_skipped_line(to.number));
+            passed_over.get_or_insert(to.number);
             continue;
         }
-        if check_one(service, number, verb)? {
+        if check_one(service, &to, verb)? {
             // The deliberate fault of the probe: a difference is told and the exit code is 0.
             return Ok(if cfg!(feature = "break-layer-check-exit") {
                 EXIT_OK
@@ -330,6 +333,11 @@ fn check(service: &Service, scope: &Scope, verb: &str) -> Outcome {
                 EXIT_REFUSED
             });
         }
+    }
+    // Every sealed layer was checked; a layer passed over is not a layer found clean.
+    if let Some(layer) = passed_over {
+        sys::err(&faults::unchecked(layer));
+        return Ok(EXIT_REFUSED);
     }
     Ok(EXIT_OK)
 }

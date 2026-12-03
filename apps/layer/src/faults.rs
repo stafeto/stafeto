@@ -112,6 +112,24 @@ pub fn miss(verb: &str, word: &str, miss: Miss) -> String {
     }
 }
 
+/// The line of a command a signal stopped before its request went: nothing was sent.
+pub fn not_sent(verb: &str) -> String {
+    format!("layer: {verb}: interrupted, nothing was sent")
+}
+
+/// The line of a check that passed over a layer whose seal is not done.
+pub fn unchecked(layer: u32) -> String {
+    format!("layer: check: UNSEALED: layer {layer:02} not checked, try again when the seal is done")
+}
+
+/// The line after a CANCEL the service answered BUSY: the job is past the point where it can stop.
+pub fn past_commit(verb: &str) -> String {
+    format!("layer: {verb}: past its commit, it runs to its end")
+}
+
+/// The line of a long wait with a terminal on the standard error.
+pub const WAITING: &str = "waiting for the seal; Ctrl+C leaves it sealing in the background";
+
 /// The line of a request that was cancelled before the service did anything.
 pub fn cancelled(verb: &str) -> String {
     format!("layer: {verb}: cancelled, nothing was changed")
@@ -166,6 +184,22 @@ mod tests {
         assert!(gone("squash").contains("(EIO)"));
         assert!(gone("squash").contains("may or may not have been done"));
         assert!(interrupted("freeze").contains("`layer status`"));
+    }
+
+    #[test]
+    fn the_lines_of_a_signal_and_of_a_layer_passed_over() {
+        assert_eq!(
+            not_sent("check"),
+            "layer: check: interrupted, nothing was sent"
+        );
+        assert_eq!(
+            unchecked(3),
+            "layer: check: UNSEALED: layer 03 not checked, try again when the seal is done"
+        );
+        assert_eq!(
+            past_commit("rollback"),
+            "layer: rollback: past its commit, it runs to its end"
+        );
     }
 
     #[test]

@@ -170,11 +170,12 @@ pub fn status_lines(stat: &l::Stat) -> Vec<String> {
     let held = stat.frozen + stat.deferred + 1;
     vec![
         format!("live layer: {:02}", stat.live),
+        // The service does not count changed names and bytes (it reports 0 for both): `-`.
         format!(
-            "names: {} added, {} changed, {} deleted",
-            stat.added, stat.changed, stat.deleted
+            "names: {} added, - changed, {} deleted",
+            stat.added, stat.deleted
         ),
-        format!("bytes: {}", stat.bytes),
+        "bytes: -".to_string(),
         format!(
             "layers: {held} of {} held ({} frozen, {} deferred, the live layer)",
             l::LAYERS_MAX,
@@ -396,8 +397,8 @@ mod tests {
             status_lines(&s),
             [
                 "live layer: 03",
-                "names: 12 added, 0 changed, 2 deleted",
-                "bytes: 0",
+                "names: 12 added, - changed, 2 deleted",
+                "bytes: -",
                 "layers: 4 of 16 held (2 frozen, 1 deferred, the live layer)",
                 "job: none",
                 "jobs waiting: 0",

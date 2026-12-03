@@ -33,7 +33,10 @@ pub const EXIT_USAGE: i32 = 2;
 
 /// How long the command waits for a layer service that builds its index (the answer STARTING),
 /// in milliseconds: twice the 4.5 s the service takes from the start to READY on a t4g.small with
-/// 8,192 names (the measurement of 3 December 2026, the window of `docs/layers.md`).
+/// 8,192 names (the measurement of 3 December 2026). The window is provisional: that measurement
+/// has a rebuild of 30.6 s (about 62 s to READY) after a kill under load, and the rollback to READY
+/// was not measured; the window of #675 moved to 0.8.0. A command that ends with STARTING after a
+/// restart of the service means "run it again".
 pub const STARTING_WINDOW_MS: u64 = 9_000;
 
 /// How many times a request that is answered BUSY is sent, and the pause between two sends in

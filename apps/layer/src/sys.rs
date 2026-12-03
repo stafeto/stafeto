@@ -17,7 +17,8 @@ unsafe extern "C" {
     fn posix_memalign(out: *mut *mut c_void, align: usize, size: usize) -> c_int;
     fn nanosleep(request: *const Timespec, rest: *mut Timespec) -> c_int;
     fn geteuid() -> u32;
-    fn signal(signal: c_int, handler: extern "C" fn(c_int)) -> usize;
+    fn signal(signal: c_int, handler: usize) -> usize;
+    fn isatty(fd: c_int) -> c_int;
 }
 
 /// The allocator of the program: the C library's `malloc`, and `posix_memalign` for an alignment
@@ -102,7 +103,20 @@ extern "C" fn on_interrupt(_: c_int) {
 /// From now on SIGINT sets a flag, which the long requests read and answer with a CANCEL.
 pub fn catch_interrupt() {
     // SAFETY: the handler only stores into an atomic.
-    unsafe { signal(SIGINT, on_interrupt) };
+    unsafe { signal(SIGINT, on_interrupt as extern "C" fn(c_int) as usize) };
+}
+
+/// SIGINT is the default again: a second Ctrl+C leaves the command, and the job goes on in the service.
+pub fn release_interrupt() {
+    const SIG_DFL: usize = 0;
+    // SAFETY: `signal` with the default action takes no handler.
+    unsafe { signal(SIGINT, SIG_DFL) };
+}
+
+/// Whether the standard error is a terminal.
+pub fn stderr_is_terminal() -> bool {
+    // SAFETY: a plain call.
+    unsafe { isatty(2) == 1 }
 }
 
 pub fn interrupted() -> bool {

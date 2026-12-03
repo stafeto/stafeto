@@ -353,6 +353,23 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
 
     // Ctrl+C: the check that runs is cancelled and changes nothing; the freeze whose seal runs
     // keeps its layer, which the service goes on sealing.
+    step(&said, "freezebigb").needs(0, "a second layer frozen", |l| {
+        l.starts_with("froze layer ")
+    })?;
+    // A job that ended before the signal came left the line of its end: say so plainly.
+    for (name, ended) in [("intcheck", " files match"), ("intfreeze", "froze layer ")] {
+        let s = step(&said, name);
+        let finished = s.exit == Some(0)
+            && s.lines
+                .iter()
+                .any(|l| l.ends_with(ended) && !l.contains("not sealed yet"));
+        if finished {
+            return Err(format!(
+                "layer-cli: {name}: the job ended before the signal came, so Ctrl+C had nothing to stop (a host this fast needs more work for the job): {:?}",
+                s.lines
+            ));
+        }
+    }
     step(&said, "freezebig").needs(0, "a layer frozen", |l| l.starts_with("froze layer "))?;
     step(&said, "intcheck").needs(1, "the check cancelled", |l| {
         l == "layer: check: cancelled, nothing was changed"
@@ -548,24 +565,24 @@ mod tests {
         "layer-cli: servers up after 1 s",
         "layer-cli: phase 1 begin",
         "layer-cli: status: live layer: 00",
-        "layer-cli: status: names: 27 added, 0 changed, 3 deleted",
-        "layer-cli: status: bytes: 0",
+        "layer-cli: status: names: 27 added, - changed, 3 deleted",
+        "layer-cli: status: bytes: -",
         "layer-cli: status: layers: 1 of 16 held (0 frozen, 0 deferred, the live layer)",
         "layer-cli: status: job: none",
         "layer-cli: status: jobs waiting: 0",
         "layer-cli: status: flags: none",
         "layer-cli: status exit 0",
-        "layer-cli: freeze1: froze layer 00, root 612fb99ab674f4dc5907f2e12c9f817ae711614b8624b2df0495d3e25276dc4e, chain 612fb99ab674f4dc5907f2e12c9f817ae711614b8624b2df0495d3e25276dc4e, live layer 01",
+        "layer-cli: freeze1: froze layer 00, root 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36, chain 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36, live layer 01",
         "layer-cli: freeze1 exit 0",
         "layer-cli: list1: [packages] -",
-        "layer-cli: list1: 00 frozen sealed 612fb99ab674 612fb99ab674 5447 2026-12-03 12:15:41 first",
+        "layer-cli: list1: 00 frozen sealed 4dd7182d9d98 4dd7182d9d98 5447 2026-12-03 12:54:22 first",
         "layer-cli: list1: 01 live unsealed - - 0 -",
         "layer-cli: list1 exit 0",
         "layer-cli: check1: layer 00: 16 files match",
         "layer-cli: check1 exit 0",
-        "layer-cli: freeze2: froze layer 01, root f5998fcbd8c88b867511da1f7b615f0f5de90845142c1a5facb6f8731c53737e, chain 18ff42e04ebd47c20fbea855b01deaeaa457c8dc2011bfc7628b6ab785efd9de, live layer 02",
+        "layer-cli: freeze2: froze layer 01, root f5998fcbd8c88b867511da1f7b615f0f5de90845142c1a5facb6f8731c53737e, chain d704b2bde5a192489d64aa16d73d2e126819b112da6e2201fd41985ea19b104e, live layer 02",
         "layer-cli: freeze2 exit 0",
-        "layer-cli: freeze3: froze layer 02, root 3bc50ebe564e154f265a64777f0cd4bd4377cbc44ad490e9fe55fa1daf24aa1c, chain 8b99d2ed4e18dea7e15aec2314e551a978d3d1b45e1298880c3c9282d3406b7d, live layer 03",
+        "layer-cli: freeze3: froze layer 02, root 3bc50ebe564e154f265a64777f0cd4bd4377cbc44ad490e9fe55fa1daf24aa1c, chain e5920141fa85bc531522018f370b829c4e414efe4ce503d1ac0fed13b71137dd, live layer 03",
         "layer-cli: freeze3 exit 0",
         "layer-cli: rollback: rolled back to layer 01, live layer 04",
         "layer-cli: rollback: programs that hold directories of the root get EIO; a reboot is the clean way",
@@ -573,25 +590,25 @@ mod tests {
         "layer-cli: cli-two is there",
         "layer-cli: cli-three is gone",
         "layer-cli: list2: [packages] -",
-        "layer-cli: list2: 00 frozen sealed 612fb99ab674 612fb99ab674 5447 2026-12-03 12:15:41 first",
-        "layer-cli: list2: 01 frozen sealed f5998fcbd8c8 18ff42e04ebd 4 2026-12-03 12:15:41 second",
-        "layer-cli: list2: 02 deferred sealed 3bc50ebe564e 8b99d2ed4e18 6 2026-12-03 12:15:42 third",
-        "layer-cli: list2: 04 live unsealed - - 0 2026-12-03 12:15:42",
+        "layer-cli: list2: 00 frozen sealed 4dd7182d9d98 4dd7182d9d98 5447 2026-12-03 12:54:22 first",
+        "layer-cli: list2: 01 frozen sealed f5998fcbd8c8 d704b2bde5a1 4 2026-12-03 12:54:22 second",
+        "layer-cli: list2: 02 deferred sealed 3bc50ebe564e e5920141fa85 6 2026-12-03 12:54:23 third",
+        "layer-cli: list2: 04 live unsealed - - 0 2026-12-03 12:54:23",
         "layer-cli: list2 exit 0",
-        "layer-cli: squash: squashed layers 00 to 01 into layer 05, root 118bbf414b0d5730859ca012b07376e95f10990ea1d8cc2773a1ac8fea49fe23, chain 118bbf414b0d5730859ca012b07376e95f10990ea1d8cc2773a1ac8fea49fe23",
+        "layer-cli: squash: squashed layers 00 to 01 into layer 05, root a745e42dce7b0671e98c275d8165bd1838a4cb0154fb708227781af420f8cd06, chain a745e42dce7b0671e98c275d8165bd1838a4cb0154fb708227781af420f8cd06",
         "layer-cli: squash exit 0",
         "layer-cli: list3: [packages] -",
-        "layer-cli: list3: 05 frozen sealed 118bbf414b0d 118bbf414b0d 5451 2026-12-03 12:15:42",
-        "layer-cli: list3: 00 removing sealed 612fb99ab674 612fb99ab674 5447 2026-12-03 12:15:41 first",
-        "layer-cli: list3: 02 deferred sealed 3bc50ebe564e aa51de1ea842 6 2026-12-03 12:15:42 third",
-        "layer-cli: list3: 04 live unsealed - - 0 2026-12-03 12:15:42",
+        "layer-cli: list3: 05 frozen sealed a745e42dce7b a745e42dce7b 5451 2026-12-03 12:54:23",
+        "layer-cli: list3: 00 removing sealed 4dd7182d9d98 4dd7182d9d98 5447 2026-12-03 12:54:22 first",
+        "layer-cli: list3: 02 deferred sealed 3bc50ebe564e 196bc216a71a 6 2026-12-03 12:54:23 third",
+        "layer-cli: list3: 04 live unsealed - - 0 2026-12-03 12:54:23",
         "layer-cli: list3 exit 0",
         "layer-cli: remove: removed 1 layer",
         "layer-cli: remove: the files go in the background",
         "layer-cli: remove exit 0",
         "layer-cli: list4: [packages] -",
-        "layer-cli: list4: 05 frozen sealed 118bbf414b0d 118bbf414b0d 5451 2026-12-03 12:15:42",
-        "layer-cli: list4: 04 live unsealed - - 0 2026-12-03 12:15:42",
+        "layer-cli: list4: 05 frozen sealed a745e42dce7b a745e42dce7b 5451 2026-12-03 12:54:23",
+        "layer-cli: list4: 04 live unsealed - - 0 2026-12-03 12:54:23",
         "layer-cli: list4 exit 0",
         "layer-cli: prefix: layer 05: 17 files match",
         "layer-cli: prefix exit 0",
@@ -600,8 +617,8 @@ mod tests {
         "layer-cli: nonroot: layer: only the superuser changes the layers",
         "layer-cli: nonroot exit 1",
         "layer-cli: reading: live layer: 04",
-        "layer-cli: reading: names: 29 added, 0 changed, 3 deleted",
-        "layer-cli: reading: bytes: 0",
+        "layer-cli: reading: names: 29 added, - changed, 3 deleted",
+        "layer-cli: reading: bytes: -",
         "layer-cli: reading: layers: 2 of 16 held (1 frozen, 0 deferred, the live layer)",
         "layer-cli: reading: job: none",
         "layer-cli: reading: jobs waiting: 0",
@@ -615,19 +632,22 @@ mod tests {
         "layer-cli: missing exit 1",
         "layer-cli: nochain: layer: rollback: NOT_FOUND: no frozen layer has a chain id that begins with 0123456789ab",
         "layer-cli: nochain exit 1",
-        "layer-cli: freezebig: froze layer 04, root 9b046e1d3c188e78e5ad4aa5251d1fe42f6415110b1c4814cdd15622b9a2483e, chain 0d525ae2c3630b3cf7501353a903fec9084241ffa9c86547c69e423fd968705c, live layer 06",
+        "layer-cli: freezebig: froze layer 04, root 3f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 3ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 06",
         "layer-cli: freezebig exit 0",
+        "layer-cli: freezebigb: froze layer 06, root d71f295ca44bd3a31971527ae1390fe0dd319e369977484d78a691a068b05d41, chain 2be3b7dd5f0368cfd6b0db48dcf863626a567f9c64a2e6e909b620a4a1052d33, live layer 07",
+        "layer-cli: freezebigb exit 0",
         "layer-cli: intcheck: layer 05: 17 files match",
         "layer-cli: intcheck: layer: check: cancelled, nothing was changed",
         "layer-cli: intcheck exit 1",
-        "layer-cli: intfreeze: froze layer 06, not sealed yet, live layer 07",
+        "layer-cli: intfreeze: froze layer 07, not sealed yet, live layer 08",
         "layer-cli: intfreeze: sealing goes on in the background",
         "layer-cli: intfreeze exit 0",
         "layer-cli: listint: [packages] -",
-        "layer-cli: listint: 05 frozen sealed 118bbf414b0d 118bbf414b0d 5451 2026-12-03 12:15:42",
-        "layer-cli: listint: 04 frozen sealed 9b046e1d3c18 0d525ae2c363 8388608 2026-12-03 12:15:47 big",
-        "layer-cli: listint: 06 frozen sealed b90e8c47a7ad d3b4d7590d53 8388608 2026-12-03 12:15:52 big2",
-        "layer-cli: listint: 07 live unsealed - - 0 -",
+        "layer-cli: listint: 05 frozen sealed a745e42dce7b a745e42dce7b 5451 2026-12-03 12:54:23",
+        "layer-cli: listint: 04 frozen sealed 3f8061316225 3ee4fedcbf4c 8388608 2026-12-03 12:54:28 big",
+        "layer-cli: listint: 06 frozen sealed d71f295ca44b 2be3b7dd5f03 8388608 2026-12-03 12:54:32 bigb",
+        "layer-cli: listint: 07 frozen sealed ec0d020f966e 4261c3b4d48f 16777216 2026-12-03 12:54:40 big2",
+        "layer-cli: listint: 08 live unsealed - - 0 -",
         "layer-cli: listint exit 0",
         "layer-cli: phase 1 done",
     ];
@@ -638,10 +658,11 @@ mod tests {
         "layer-cli: check: layer 05: /etc/cli-one differs",
         "layer-cli: check exit 1",
         "layer-cli: list: [packages] -",
-        "layer-cli: list: 05 frozen sealed 118bbf414b0d 118bbf414b0d 5451 2026-12-03 12:15:42 damaged",
-        "layer-cli: list: 04 frozen sealed 9b046e1d3c18 0d525ae2c363 8388608 2026-12-03 12:15:47 big",
-        "layer-cli: list: 06 frozen sealed b90e8c47a7ad d3b4d7590d53 8388608 2026-12-03 12:15:52 big2",
-        "layer-cli: list: 07 live unsealed - - 0 -",
+        "layer-cli: list: 05 frozen sealed a745e42dce7b a745e42dce7b 5451 2026-12-03 12:54:23 damaged",
+        "layer-cli: list: 04 frozen sealed 3f8061316225 3ee4fedcbf4c 8388608 2026-12-03 12:54:28 big",
+        "layer-cli: list: 06 frozen sealed d71f295ca44b 2be3b7dd5f03 8388608 2026-12-03 12:54:32 bigb",
+        "layer-cli: list: 07 frozen sealed ec0d020f966e 4261c3b4d48f 16777216 2026-12-03 12:54:40 big2",
+        "layer-cli: list: 08 live unsealed - - 0 -",
         "layer-cli: list exit 0",
         "layer-cli: phase 2 done",
     ];
@@ -711,6 +732,7 @@ mod tests {
             ("missing", 1),
             ("nochain", 1),
             ("freezebig", 0),
+            ("freezebigb", 0),
             ("intcheck", 1),
             ("intfreeze", 0),
             ("listint", 0),
@@ -757,6 +779,22 @@ mod tests {
                 .unwrap_err()
                 .contains("did not run its script")
         );
+    }
+
+    /// A job that ended before the signal is said plainly.
+    #[test]
+    fn a_job_that_ended_before_the_signal_is_named() {
+        let lines = changed(
+            BOOT_ONE,
+            "layer: check: cancelled, nothing was changed",
+            "layer 04: 1 files match",
+        );
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|l| l.replace("intcheck exit 1", "intcheck exit 0"))
+            .collect();
+        let error = read_phase1(&lines).unwrap_err();
+        assert!(error.contains("ended before the signal came"), "{error}");
     }
 
     #[test]
