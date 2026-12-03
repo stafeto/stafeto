@@ -101,8 +101,9 @@ const ADMIN_BIT: u64 = 1;
 /// The pair's epoch: odd while the queues are not usable, even and new for each pair.
 pub static IO_EPOCH: AtomicU32 = AtomicU32::new(1);
 static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
-/// The reset the switch thread asked for: the reason plus one, 0 for none.
-static RESET_ASK: AtomicU32 = AtomicU32::new(0);
+/// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
+/// the reason plus one, 0 for none.
+static RESET_ASK: AtomicU64 = AtomicU64::new(0);
 /// The link as the admin side knows it (an unknown link counts as up), and the device's hints of
 /// the missing transmit completions for the switch thread's watchdog: given, timeout, threshold.
 static LINK_UP: AtomicBool = AtomicBool::new(true);
@@ -145,8 +146,8 @@ pub fn io_info() -> Info {
 
 /// The switch thread asks the admin side to reset the device with `reason` (the pair out of
 /// step, or frames of sending without a completion).
-pub fn ask_reset(reason: u32) {
-    RESET_ASK.store(reason + 1, Ordering::Release);
+pub fn ask_reset(epoch: u32, reason: u32) {
+    RESET_ASK.store(netd::enawire::pack_ask(epoch, reason), Ordering::Release);
     wake_admin();
 }
 
@@ -446,8 +447,14 @@ impl Admin {
     fn step(&mut self) {
         let asked = RESET_ASK.swap(0, Ordering::AcqRel);
         if asked != 0 {
-            rt::println!("ena: the switch asks for a reset, reason {}", asked - 1);
-            self.ena.request_reset(asked - 1);
+            // A request for a pair that a reset has replaced since is dropped.
+            match netd::enawire::unpack_ask(asked, IO_EPOCH.load(Ordering::Acquire)) {
+                Some(reason) => {
+                    rt::println!("ena: the switch asks for a reset, reason {reason}");
+                    self.ena.request_reset(reason);
+                }
+                None => rt::println!("ena: a request for a reset of an earlier pair is dropped"),
+            }
         }
         LINK_UP.store(self.ena.link() != Some(false), Ordering::Relaxed);
         let hints = self.ena.info().tx_hints;

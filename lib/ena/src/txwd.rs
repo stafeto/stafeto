@@ -14,13 +14,17 @@
 //! * a device that gives no hints at all, or a hint of 0 (not given), gets the defaults
 //!   (`DEFAULT_TIMEOUT_MS`, `DEFAULT_THRESHOLD`);
 //! * a timeout hint of `NO_TIMEOUT` (all ones) turns the check off;
+//! * a stuck queue with little traffic: the threshold may never be passed, so a reset also
+//!   follows when frames are outstanding, one has been counted missing and no completion at
+//!   all has been reaped for a further timeout (ours; a lone lost completion while others
+//!   flow causes no reset);
 //! * a completion that comes after its entry was counted missing is counted late and the
 //!   entry stops counting: one late completion is no fault.
 //!
 //! The table has one slot per buffer of sending. A slot is stamped when the device
 //! gets the frame (a frame the queue refused never gets a stamp, so a full queue is no
 //! missing completion). While the link is down the check ages nothing: it stamps the
-//! slots of its window again (the Linux driver skips the check without carrier). The
+//! slots of its window again (our own choice; the reference drivers have no such rule). The
 //! clock is the caller's nanosecond count, one read for a burst of frames; an age is
 //! a saturating difference, so a clock that steps back gives age 0 and no count wraps.
 //!
@@ -37,6 +41,8 @@ pub const DEFAULT_THRESHOLD: u32 = 128;
 pub const NO_TIMEOUT: u16 = 0xFFFF;
 /// The slots one check visits at most.
 pub const ENTRIES_PER_CHECK: usize = 64;
+/// The checks after which a request for a reset that no new pair answered is made again.
+pub const REARM_CHECKS: u32 = 10;
 /// The time between two checks, in ns: the safety period of the switch thread's timer.
 pub const CHECK_NS: u64 = 100_000_000;
 
@@ -104,6 +110,13 @@ pub struct TxWatch<const N: usize> {
     outstanding: u32,
     last_ns: u64,
     tripped: bool,
+    /// The checks since the request for a reset.
+    since_trip: u32,
+    /// Completions reaped since the start, and the stall window: when the first entry of it
+    /// was counted missing and the count of completions then.
+    completions: u64,
+    stalled_since: Option<u64>,
+    completions_then: u64,
     /// Entries counted missing, and completions that came after the count, since the start.
     seen: u64,
     late: u64,
@@ -124,6 +137,10 @@ impl<const N: usize> TxWatch<N> {
             outstanding: 0,
             last_ns: 0,
             tripped: false,
+            since_trip: 0,
+            completions: 0,
+            stalled_since: None,
+            completions_then: 0,
             seen: 0,
             late: 0,
         }
@@ -143,6 +160,7 @@ impl<const N: usize> TxWatch<N> {
             return false;
         };
         *s = FREE;
+        self.completions += 1;
         if core::mem::replace(&mut self.missing[slot], false) {
             self.outstanding -= 1;
             self.late += 1;
@@ -158,6 +176,23 @@ impl<const N: usize> TxWatch<N> {
         self.outstanding = 0;
         self.cursor = 0;
         self.tripped = false;
+        self.since_trip = 0;
+        self.stalled_since = None;
+    }
+
+    /// The caller's own thread was away for longer than a timeout: what waits in the queue may
+    /// have completed long ago, so every frame in flight gets `now` as its time and nothing
+    /// counts as missing for a further timeout. (The Linux driver asks twice the timeout there
+    /// and resets for suspected poll starvation, reason 15.)
+    pub fn restamp(&mut self, now: u64) {
+        for (s, m) in self.stamp.iter_mut().zip(self.missing.iter_mut()) {
+            if *s != FREE {
+                *s = now;
+            }
+            *m = false;
+        }
+        self.outstanding = 0;
+        self.stalled_since = None;
     }
 
     /// Entries counted missing since the start.
@@ -188,6 +223,13 @@ impl<const N: usize> TxWatch<N> {
             return out;
         }
         self.last_ns = now;
+        if self.tripped {
+            self.since_trip += 1;
+            if self.since_trip >= REARM_CHECKS {
+                self.tripped = false;
+                self.since_trip = 0;
+            }
+        }
         let count = ENTRIES_PER_CHECK.min(N);
         for j in 0..count {
             let slot = (self.cursor + j) % N;
@@ -206,13 +248,34 @@ impl<const N: usize> TxWatch<N> {
                 self.missing[slot] = true;
                 self.outstanding += 1;
                 self.seen += 1;
+                if self.stalled_since.is_none() {
+                    self.stalled_since = Some(now);
+                    self.completions_then = self.completions;
+                }
             }
         }
         out.visited = count;
         self.cursor = (self.cursor + count) % N;
-        if link_up && policy.timeout_ns != 0 && self.outstanding > policy.threshold && !self.tripped
+        if self.outstanding == 0 || !link_up {
+            self.stalled_since = None;
+        }
+        // The stall: missing frames and not one completion for a further timeout.
+        let stalled = match self.stalled_since {
+            Some(_) if self.completions != self.completions_then => {
+                self.stalled_since = Some(now);
+                self.completions_then = self.completions;
+                false
+            }
+            Some(since) => now.saturating_sub(since) >= policy.timeout_ns,
+            None => false,
+        };
+        if link_up
+            && policy.timeout_ns != 0
+            && (self.outstanding > policy.threshold || stalled)
+            && !self.tripped
         {
             self.tripped = true;
+            self.since_trip = 0;
             out.reset = true;
         }
         out
@@ -281,8 +344,9 @@ mod tests {
         // Stamped at 1 s: due from 6 s, and the whole table is covered within 4 checks.
         assert!((6 * S..=6 * S + 4 * CHECK_NS).contains(&at), "{at}");
         assert_eq!(w.outstanding(), 5);
-        // Once, until the table is cleared.
-        assert_eq!(run(&mut w, at + CHECK_NS, at + 20 * S, policy(4)), None);
+        // Once, until the table is cleared (or `REARM_CHECKS` pass).
+        let quiet = at + (REARM_CHECKS as u64 - 1) * CHECK_NS;
+        assert_eq!(run(&mut w, at + CHECK_NS, quiet, policy(4)), None);
         w.clear();
         assert_eq!(w.outstanding(), 0);
         w.sent(0, at + 21 * S);
@@ -295,7 +359,8 @@ mod tests {
         for i in 0..4 {
             w.sent(i, 0);
         }
-        assert_eq!(run(&mut w, 0, 30 * S, policy(4)), None);
+        // Before the stall rule (a further timeout without a completion) applies.
+        assert_eq!(run(&mut w, 0, 9 * S, policy(4)), None);
         assert_eq!(w.seen(), 4);
     }
 
@@ -418,5 +483,56 @@ mod tests {
         assert!(!w.done(3));
         assert!(!w.done(9_999), "a slot out of the table");
         assert_eq!(w.seen(), 0);
+    }
+
+    #[test]
+    fn one_stuck_frame_and_no_completion_at_all_resets_after_two_timeouts() {
+        let mut w = TxWatch::<256>::new();
+        w.sent(5, 0);
+        let at = run(&mut w, 0, 30 * S, policy(128)).expect("a reset by the stall");
+        // Counted missing at about 5 s (within the cover of the table), reset a timeout later.
+        assert!((10 * S..=10 * S + 5 * CHECK_NS).contains(&at), "{at}");
+        assert_eq!(w.seen(), 1);
+    }
+
+    #[test]
+    fn one_stuck_frame_while_other_completions_arrive_causes_no_reset() {
+        let mut w = TxWatch::<256>::new();
+        w.sent(5, 0);
+        let mut t = 0;
+        let mut next = 10;
+        while t <= 40 * S {
+            // Another frame goes and completes every 100 ms.
+            w.sent(next, t);
+            w.done(next);
+            next = 10 + (next + 1) % 200;
+            assert!(!w.check(t, true, policy(128)).reset, "at {t}");
+            t += CHECK_NS;
+        }
+        assert_eq!(w.seen(), 1);
+        assert_eq!(w.outstanding(), 1);
+    }
+
+    #[test]
+    fn a_request_that_nothing_answered_is_made_again_after_ten_checks() {
+        let mut w = TxWatch::<256>::new();
+        for i in 0..5 {
+            w.sent(i, 0);
+        }
+        let at = run(&mut w, 5 * S, 20 * S, policy(4)).expect("a reset");
+        let again = run(&mut w, at + CHECK_NS, at + 20 * S, policy(4)).expect("asked again");
+        assert_eq!(again - at, REARM_CHECKS as u64 * CHECK_NS);
+    }
+
+    #[test]
+    fn a_restamp_makes_the_frames_young_and_counts_nothing() {
+        let mut w = TxWatch::<256>::new();
+        for i in 0..10 {
+            w.sent(i, 0);
+        }
+        w.restamp(100 * S);
+        assert_eq!(run(&mut w, 100 * S, 104 * S, policy(0)), None);
+        assert_eq!(w.seen(), 0);
+        assert!(run(&mut w, 104 * S, 130 * S, policy(0)).is_some());
     }
 }

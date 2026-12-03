@@ -193,7 +193,7 @@ impl EnaSwitch {
             }
         };
         if s.broken {
-            svc::ask_reset(ena::regs::RESET_DRIVER_INVALID_STATE);
+            svc::ask_reset(self.wire.epoch(), ena::regs::RESET_DRIVER_INVALID_STATE);
         }
         // The watchdog for missing completions of sending: a bounded check, once in
         // `ena::txwd::CHECK_NS`, which this thread's own timer (`SAFETY_NS`) brings.
@@ -202,7 +202,7 @@ impl EnaSwitch {
                 "ena: {} frames of sending have no completion after the device's hint: reset",
                 self.wire.counts().tx_missing
             );
-            svc::ask_reset(ena::regs::RESET_MISS_TX_CMPL);
+            svc::ask_reset(self.wire.epoch(), ena::regs::RESET_MISS_TX_CMPL);
         }
         svc::STATS
             .tx_missing

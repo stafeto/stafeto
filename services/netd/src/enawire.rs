@@ -108,6 +108,24 @@ pub struct Wire<P: Platform + Clone> {
     watch: TxWatch<RX_BUFFERS>,
     /// The clock of the step in progress (`tick`): one read for all the frames of a burst.
     clock: u64,
+    /// Whether `tick` ran before, and the time since the step before.
+    ticked: bool,
+    gap_ns: u64,
+    /// The last reclaim took all it may: more completions may be waiting.
+    reclaim_full: bool,
+}
+
+/// A request for a reset as the switch thread writes it for the admin thread: the epoch of the
+/// pair it saw, then the reason plus one in the low byte.
+pub fn pack_ask(epoch: u32, reason: u32) -> u64 {
+    u64::from(epoch) << 8 | u64::from(reason + 1)
+}
+
+/// The reason of a request, when it is for the pair of `epoch` that stands now: a request made
+/// for an earlier pair (the device was reset since) is dropped, so a recovery is not reset again.
+pub fn unpack_ask(word: u64, epoch: u32) -> Option<u32> {
+    let reason = (word & 0xff) as u32;
+    (reason != 0 && (word >> 8) as u32 == epoch).then(|| reason - 1)
 }
 
 /// What `Wire::rx_take` found.
@@ -152,12 +170,21 @@ impl<P: Platform + Clone> Wire<P> {
             counts: Counts::default(),
             watch: TxWatch::new(),
             clock: 0,
+            ticked: false,
+            gap_ns: 0,
+            reclaim_full: false,
         }
     }
 
     /// The time of the step that starts: every frame submitted in it carries this stamp, so
     /// the clock is read once for a burst and not once for a frame.
     pub fn tick(&mut self, now: u64) {
+        self.gap_ns = if self.ticked {
+            now.saturating_sub(self.clock)
+        } else {
+            0
+        };
+        self.ticked = true;
         self.clock = now;
     }
 
@@ -169,7 +196,18 @@ impl<P: Platform + Clone> Wire<P> {
         if cfg!(feature = "break-no-txwd") || self.io.is_none() || !self.watch.due(self.clock) {
             return false;
         }
+        // More completions may be waiting than the last reclaim took: look next step.
+        if self.reclaim_full {
+            return false;
+        }
         let policy = Policy::resolve(hints, RX_BUFFERS);
+        // This thread was away for longer than a timeout: completions that are waiting in the
+        // queue would count as missing. The frames get new stamps (the reference driver asks
+        // for twice the timeout and resets for suspected poll starvation, reason 15).
+        if self.gap_ns > policy.timeout_ns.max(2 * ena::txwd::CHECK_NS) {
+            self.watch.restamp(self.clock);
+            return false;
+        }
         let check = self.watch.check(self.clock, link_up, policy);
         self.counts.tx_missing = self.watch.seen();
         if check.reset {
@@ -299,6 +337,7 @@ impl<P: Platform + Clone> Wire<P> {
         let mut broken = false;
         let mut done = [0u16; RECLAIM_STEP];
         let mut taken = 0;
+        self.reclaim_full = false;
         if let Some(io) = self.io.as_mut()
             && io
                 .tx_reclaim(RECLAIM_STEP, |n| {
@@ -309,6 +348,7 @@ impl<P: Platform + Clone> Wire<P> {
         {
             broken = true;
         }
+        self.reclaim_full = taken == RECLAIM_STEP;
         for &n in &done[..taken] {
             let i = usize::from(n).wrapping_sub(RX_BUFFERS);
             if i < RX_BUFFERS && bit(&self.tx_out, i) {
@@ -942,8 +982,8 @@ mod tests {
         );
         assert_eq!(r.wire.counts().tx_resets, 1);
         assert_eq!(r.wire.counts().tx_missing, 6);
-        // Asked once: no second request while the same pair stands.
-        assert_eq!(r.watch_for(1_000, true), None);
+        // Asked once: no second request in the next checks (it is made again after ten).
+        assert_eq!(r.watch_for(800, true), None);
         r.reset_and_rebuild(3);
         assert_eq!(
             r.ena.resets().by_reason[ena::regs::RESET_MISS_TX_CMPL as usize],
@@ -1033,6 +1073,105 @@ mod tests {
         r.wire.sync(4, r.ena.io_info().unwrap());
         assert_eq!(r.watch_for(5_000, true), None);
         assert_eq!(r.wire.counts().tx_missing, 0);
+    }
+
+    /// Steps every millisecond without the watchdog: the thread runs and finds nothing to reap.
+    fn idle_for(r: &mut Rig, ms: u64) {
+        for _ in 0..ms {
+            r.run(1);
+            r.step();
+        }
+    }
+
+    #[test]
+    fn a_full_reclaim_defers_the_check_because_more_completions_may_wait() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(20);
+        idle_for(&mut r, 3_000);
+        let hints = r.ena.info().tx_hints;
+        // The device completes all twenty at once; a step takes sixteen of them.
+        r.model.release_held();
+        r.run(1);
+        r.step();
+        assert_eq!(
+            r.lane.tx_supply.len(),
+            256 - 4,
+            "sixteen came back, four wait"
+        );
+        assert!(!r.wire.watch(true, hints), "no check: the reclaim was full");
+        assert_eq!(r.wire.counts().tx_missing, 0);
+        // The next step takes the last four; the table is empty and nothing is missing.
+        r.run(1);
+        r.step();
+        assert!(!r.wire.watch(true, hints));
+        assert_eq!(
+            (r.wire.counts().tx_missing, r.wire.counts().tx_resets),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn a_long_gap_between_steps_stamps_the_table_again_and_counts_nothing() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        idle_for(&mut r, 3_000);
+        // The thread is away for ten seconds.
+        r.run(10_000);
+        r.step();
+        let hints = r.ena.info().tx_hints;
+        assert!(!r.wire.watch(true, hints), "the gap restamps");
+        assert_eq!(r.wire.counts().tx_missing, 0);
+        // The frames really are stuck: they count a timeout after the new stamps.
+        assert!(r.watch_for(3_000, true).is_some());
+        assert_eq!(r.wire.counts().tx_missing, 3);
+    }
+
+    #[test]
+    fn one_stuck_frame_and_no_completion_resets_after_two_timeouts_and_a_flowing_queue_does_not() {
+        let mut r = rig_with(|s| s.hint_missing_tx_ms = 2_000);
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(1);
+        let at = r.watch_for(6_000, true).expect("the stall rule");
+        assert!((4_000..=4_000 + 600).contains(&at), "{at} ms");
+        assert_eq!(r.wire.counts().tx_missing, 1);
+        // The same frame while other frames keep completing: counted, no reset.
+        let mut r = rig_with(|s| s.hint_missing_tx_ms = 2_000);
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(1);
+        r.model.set(|s| s.lose_tx_completions = false);
+        let hints = r.ena.info().tx_hints;
+        for t in 0..10_000u64 {
+            r.run(1);
+            if t % 50 == 0 {
+                r.send(1);
+            }
+            r.step();
+            assert!(!r.wire.watch(true, hints), "no reset at {t} ms");
+        }
+        assert_eq!(r.wire.counts().tx_missing, 1);
+    }
+
+    #[test]
+    fn a_request_for_a_reset_of_an_earlier_pair_is_dropped() {
+        let word = pack_ask(4, ena::regs::RESET_MISS_TX_CMPL);
+        assert_eq!(unpack_ask(word, 4), Some(ena::regs::RESET_MISS_TX_CMPL));
+        // The device was reset since (epochs 5 and 6): the request is stale.
+        assert_eq!(unpack_ask(word, 5), None);
+        assert_eq!(unpack_ask(word, 6), None);
+        assert_eq!(unpack_ask(0, 0), None, "no request");
+        assert_eq!(
+            unpack_ask(pack_ask(2, 0), 2),
+            Some(0),
+            "reason 0 is a reason"
+        );
     }
 
     #[test]

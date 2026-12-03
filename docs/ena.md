@@ -40,8 +40,10 @@ raw in the `ena: aq ok` line):
 | `missing_tx_completion_timeout` of `0xFFFF` | no check | |
 | `missed_tx_completion_count_threshold_to_reset` | missing frames above which the device is reset | 128 when 0, kept below the 256 slots |
 
-The defaults and the convention that a hint of 0 is not given and all ones turns the check off
-are those of the Linux and DPDK drivers.
+Sources, read in the Linux driver: `TX_TIMEOUT` is `5 * HZ`, `MAX_NUM_OF_TIMEOUTED_PACKETS` is
+128 and the reset needs strictly more missing frames than the threshold, `ena_admin_defs.h` says
+"When hint value is 0, driver should use its own predefined value", `ENA_HW_HINTS_NO_TIMEOUT` is
+0xFFFF and `ENA_REGS_RESET_MISS_TX_CMPL` is 3. DPDK has the same default of 5 s.
 
 The reset. When more frames are missing than the threshold, `Wire::watch` returns true once for
 the pair and the switch thread asks the admin thread for a reset with `RESET_MISS_TX_CMPL` (3).
@@ -52,7 +54,31 @@ counting: one late completion is no fault and no reset.
 
 Link down. While the admin side sees the link down (`svc::link_up`) the check counts nothing
 and stamps its window again, so a link that is down for any time does not leave old frames
-behind when it comes back (the Linux driver skips the check without carrier).
+behind when it comes back. This rule is stafeto's own: the Linux driver tests only that the
+device is up and that no reset is pending.
+
+A starved thread. A check is skipped while the last reclaim took all it may (16 completions a
+step), because more completions may be waiting in the queue. When the time since the previous
+step is longer than the timeout (and than 200 ms), the table is stamped again and that step
+checks nothing. The Linux driver asks for twice the timeout there and resets for suspected poll
+starvation (reason 15); stamping again is the simpler sound choice here.
+
+A stuck queue with little traffic. The threshold may never be passed when few frames go out. A
+reset with the same reason also follows when frames are outstanding, one has been counted
+missing and not one completion has been reaped for a further timeout after it. A lost
+completion while others flow causes no reset. This rule is stafeto's own.
+
+A request that is lost. The request for a reset is made once for a pair and made again after ten
+checks (a second) if no new pair came. A request carries the epoch of the pair it saw
+(`pack_ask` and `unpack_ask` in `enawire.rs`); the admin thread drops one for an earlier pair,
+so a recovery is not reset again.
+
+Not adopted from the reference driver. Missed interrupt (reason 14): the check of the
+interrupts per queue is not built, a frame whose completion interrupt is lost is found by the
+timeout here anyway, since the switch thread polls on a timer. Suspected poll starvation
+(reason 15): replaced by stamping again, above. The netdev watchdog (reason 10): the watchdog
+of the network stack of the operating system, which stafeto does not have; the stack's own
+timers handle a silent link.
 
 What a reset costs a connection. The frames in the device's queue at the reset are lost without
 a confirmation and their buffers return to the pool; the receive buffers are given again. The
