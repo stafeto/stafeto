@@ -19,6 +19,7 @@ pub mod device;
 pub mod io;
 pub mod mmio;
 pub mod regs;
+pub mod txwd;
 
 #[cfg(any(test, feature = "model"))]
 pub mod model;

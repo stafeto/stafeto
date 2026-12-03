@@ -33,6 +33,7 @@ use crate::ring::{
 use crate::spsc::{Spsc, pack_frame, unpack_frame};
 use core::sync::atomic::{AtomicBool, Ordering};
 use ena::io::{Buffers, Info, Io};
+use ena::txwd::{Hints, Policy, TxWatch};
 use ena::{Platform, Region};
 use virtio_net::books::{BUFFERS, TxBook};
 
@@ -75,6 +76,12 @@ pub struct Counts {
     pub doubles: u64,
     /// The pairs that were made (the first and each after a reset).
     pub builds: u32,
+    /// Frames in the device's queue of sending that were older than the device's hint when a
+    /// check looked (`ena::txwd`), completions that came after that count, and the resets the
+    /// watchdog asked for.
+    pub tx_missing: u64,
+    pub tx_late: u64,
+    pub tx_resets: u32,
 }
 
 /// The accesses to the registers of the device the longest step makes: two
@@ -96,6 +103,11 @@ pub struct Wire<P: Platform + Clone> {
     /// Who each buffer of sending in the queue was submitted for (`submit`).
     owner: [u8; RX_BUFFERS],
     counts: Counts,
+    /// When each buffer of sending went to the device, for the watchdog of the missing
+    /// completions.
+    watch: TxWatch<RX_BUFFERS>,
+    /// The clock of the step in progress (`tick`): one read for all the frames of a burst.
+    clock: u64,
 }
 
 /// What `Wire::rx_take` found.
@@ -138,7 +150,32 @@ impl<P: Platform + Clone> Wire<P> {
             book: TxBook::new(),
             owner: [0; RX_BUFFERS],
             counts: Counts::default(),
+            watch: TxWatch::new(),
+            clock: 0,
         }
+    }
+
+    /// The time of the step that starts: every frame submitted in it carries this stamp, so
+    /// the clock is read once for a burst and not once for a frame.
+    pub fn tick(&mut self, now: u64) {
+        self.clock = now;
+    }
+
+    /// The check of the watchdog for missing completions of sending, when one is due: at most
+    /// `ena::txwd::ENTRIES_PER_CHECK` slots, no register access. `link_up` is the admin side's
+    /// view of the link (a down link ages nothing) and `hints` what the device gave. True when
+    /// the device must be reset with `ena::regs::RESET_MISS_TX_CMPL`; asked once for a pair.
+    pub fn watch(&mut self, link_up: bool, hints: Hints) -> bool {
+        if cfg!(feature = "break-no-txwd") || self.io.is_none() || !self.watch.due(self.clock) {
+            return false;
+        }
+        let policy = Policy::resolve(hints, RX_BUFFERS);
+        let check = self.watch.check(self.clock, link_up, policy);
+        self.counts.tx_missing = self.watch.seen();
+        if check.reset {
+            self.counts.tx_resets += 1;
+        }
+        check.reset
     }
 
     pub fn counts(&self) -> Counts {
@@ -161,6 +198,7 @@ impl<P: Platform + Clone> Wire<P> {
         }
         let had = self.io.take().is_some();
         self.epoch = epoch;
+        self.watch.clear();
         // The buffers of sending the old pair held went without a confirmation.
         if had {
             for i in 0..RX_BUFFERS {
@@ -245,6 +283,7 @@ impl<P: Platform + Clone> Wire<P> {
             let i = usize::from(n) - RX_BUFFERS;
             set(&mut self.tx_out, i, true);
             self.owner[i] = owner;
+            self.watch.sent(i, self.clock);
             self.counts.tx += 1;
         } else {
             self.book.release(n);
@@ -274,6 +313,9 @@ impl<P: Platform + Clone> Wire<P> {
             let i = usize::from(n).wrapping_sub(RX_BUFFERS);
             if i < RX_BUFFERS && bit(&self.tx_out, i) {
                 set(&mut self.tx_out, i, false);
+                if self.watch.done(i) {
+                    self.counts.tx_late += 1;
+                }
                 self.book.release(n);
                 each(self.owner[i]);
             } else {
@@ -595,8 +637,14 @@ mod tests {
     }
 
     fn rig() -> Rig {
+        rig_with(|_| {})
+    }
+
+    fn rig_with(tune: impl FnOnce(&mut Scenario)) -> Rig {
         let mem = region(IO_END, 0x4_3000_0000);
-        let model = Model::new(mem, 0, Scenario::default());
+        let mut scenario = Scenario::default();
+        tune(&mut scenario);
+        let model = Model::new(mem, 0, scenario);
         let buffers = region(512 * BUFFER_LEN, 0x4_3200_0000);
         model.add_region(buffers);
         model.set_vectors(MSI);
@@ -639,7 +687,44 @@ mod tests {
         }
 
         fn step(&mut self) -> Step {
+            self.wire.tick(self.model.now());
             self.wire.step(&self.lane.rings())
+        }
+
+        /// Frames of the stack: `n` submissions of an ARP frame in one step.
+        fn send(&mut self, n: usize) {
+            for _ in 0..n {
+                let b = self.lane.tx_supply.pop().unwrap();
+                self.buffer(b as u16)[HDR_LEN..HDR_LEN + 60].copy_from_slice(&arp(1));
+                assert!(self.lane.tx_sub.push(pack_frame(b as u16, 60, false)));
+            }
+            self.step();
+        }
+
+        /// What the switch thread does each millisecond: the admin steps, a step of the wire and
+        /// the watchdog. The milliseconds until the watchdog asked for a reset, at most `ms`.
+        fn watch_for(&mut self, ms: u64, link_up: bool) -> Option<u64> {
+            let hints = self.ena.info().tx_hints;
+            for t in 1..=ms {
+                self.run(1);
+                self.step();
+                if self.wire.watch(link_up, hints) {
+                    return Some(t);
+                }
+            }
+            None
+        }
+
+        /// The reset of the admin side that follows (`RESET_MISS_TX_CMPL`), in the epochs the
+        /// service uses: odd while down, the next even one a fresh pair.
+        fn reset_and_rebuild(&mut self, epoch: u32) {
+            self.ena.request_reset(ena::regs::RESET_MISS_TX_CMPL);
+            self.wire.sync(epoch, ena::io::Info::default());
+            assert!(!self.wire.is_up());
+            self.run(8_000);
+            let info = self.ena.io_info().expect("up again");
+            self.wire.sync(epoch + 1, info);
+            assert!(self.wire.is_up());
         }
 
         fn buffer(&self, n: u16) -> &'static mut [u8] {
@@ -828,6 +913,126 @@ mod tests {
             "the stack's buffer joined the queue"
         );
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The device's hint is 2000 ms with a threshold of 4: the watchdog notices a stuck queue
+    /// within the hint and the cover of the table, the reset cures it, and frames flow again.
+    #[test]
+    fn a_stuck_queue_is_reset_by_the_watchdog_and_the_frames_flow_again() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 4;
+        });
+        // One frame goes through, then the device holds the completions of the next six.
+        r.send(1);
+        r.run(5);
+        r.step();
+        assert_eq!(r.model.sent_frames().len(), 1);
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(6);
+        assert_eq!(r.model.held(), 6);
+        let cover = (256 / ena::txwd::ENTRIES_PER_CHECK) as u64 * 100 + 100;
+        let at = r
+            .watch_for(2_000 + cover + 200, true)
+            .expect("the watchdog asks for a reset");
+        assert!(at >= 2_000, "not before the hint: {at} ms");
+        assert!(
+            at <= 2_000 + cover,
+            "within the hint and the cover: {at} ms"
+        );
+        assert_eq!(r.wire.counts().tx_resets, 1);
+        assert_eq!(r.wire.counts().tx_missing, 6);
+        // Asked once: no second request while the same pair stands.
+        assert_eq!(r.watch_for(1_000, true), None);
+        r.reset_and_rebuild(3);
+        assert_eq!(
+            r.ena.resets().by_reason[ena::regs::RESET_MISS_TX_CMPL as usize],
+            1
+        );
+        // The buffers of the stuck frames went back to the pool; traffic flows.
+        r.step();
+        assert_eq!(r.lane.tx_supply.len(), 256);
+        let before = r.model.sent_frames().len();
+        r.send(3);
+        r.run(5);
+        r.step();
+        assert_eq!(r.model.sent_frames().len(), before + 3);
+        assert_eq!(r.wire.counts().tx_late, 0);
+        assert_eq!(r.watch_for(10_000, true), None, "no further reset");
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn one_late_completion_is_counted_and_asks_for_no_reset() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 4;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(1);
+        assert_eq!(
+            r.watch_for(3_000, true),
+            None,
+            "one missing is below the threshold"
+        );
+        assert_eq!(r.wire.counts().tx_missing, 1);
+        r.model.release_held();
+        r.step();
+        let c = r.wire.counts();
+        assert_eq!((c.tx_late, c.tx_resets), (1, 0));
+        assert_eq!(
+            r.lane.tx_supply.len(),
+            256,
+            "the buffer is the pool's again"
+        );
+        assert_eq!(r.watch_for(5_000, true), None);
+    }
+
+    #[test]
+    fn a_device_without_a_hint_gets_the_default_timeout_and_a_hint_of_all_ones_turns_it_off() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 0;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        let at = r.watch_for(6_000, true).expect("the default of 5 s");
+        assert!((5_000..=5_600).contains(&at), "{at}");
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = ena::txwd::NO_TIMEOUT;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        assert_eq!(r.watch_for(20_000, true), None);
+        assert_eq!(r.wire.counts().tx_missing, 0);
+    }
+
+    #[test]
+    fn a_link_that_is_down_is_no_missing_completion_and_a_refused_frame_has_no_stamp() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        assert_eq!(r.watch_for(10_000, false), None, "the link is down");
+        assert_eq!(r.wire.counts().tx_missing, 0);
+        // The link comes back: the stamps were renewed, nothing is old.
+        assert_eq!(r.watch_for(1_500, true), None);
+        assert!(r.watch_for(2_500, true).is_some(), "and then it is");
+        // A pair that is down takes no frame: no stamp, nothing to miss.
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 100;
+            s.hint_missing_tx_count = 1;
+        });
+        r.wire.sync(3, ena::io::Info::default());
+        let b = r.lane.tx_supply.pop().unwrap();
+        assert!(!r.wire.submit(b as u16, 60, 0));
+        assert_eq!(r.wire.counts().tx_dropped, 1);
+        r.wire.sync(4, r.ena.io_info().unwrap());
+        assert_eq!(r.watch_for(5_000, true), None);
+        assert_eq!(r.wire.counts().tx_missing, 0);
     }
 
     #[test]

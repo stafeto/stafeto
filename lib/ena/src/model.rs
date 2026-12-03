@@ -69,6 +69,13 @@ pub struct Scenario {
     pub link_event: bool,
     /// The device says it needs no hint-less commands: LLQ is listed.
     pub llq: bool,
+    /// The device's `missing_tx_completion_timeout` hint in ms (0 not given, 0xFFFF no check).
+    pub hint_missing_tx_ms: u16,
+    /// The device's `missed_tx_completion_count_threshold_to_reset` hint, 0 for none.
+    pub hint_missing_tx_count: u16,
+    /// The device takes the frames of the queue of sending and holds their completions (a
+    /// stuck queue) until `Model::release_held` or the next reset, which cures it.
+    pub lose_tx_completions: bool,
 }
 
 impl Default for Scenario {
@@ -91,6 +98,9 @@ impl Default for Scenario {
             readless_drop: 0,
             link_event: true,
             llq: false,
+            hint_missing_tx_ms: 5_000,
+            hint_missing_tx_count: 0,
+            lose_tx_completions: false,
         }
     }
 }
@@ -204,6 +214,9 @@ pub struct Inner {
     pub io_states: Vec<bool>,
     /// Whether received frames have their L4 sum checked and good.
     pub sum_checked: bool,
+    /// The completions of sending the device holds back (`Scenario::lose_tx_completions`): the
+    /// completion queue and the entry.
+    held: Vec<(usize, Vec<u8>)>,
 }
 
 /// The model, shared by the test and the platform the driver holds.
@@ -267,6 +280,7 @@ impl Model {
             rx_dropped: 0,
             io_states: Vec::new(),
             sum_checked: false,
+            held: Vec::new(),
         })))
     }
 
@@ -319,6 +333,22 @@ impl Model {
 
     pub fn rx_dropped(&self) -> u32 {
         self.0.borrow().rx_dropped
+    }
+
+    /// The device posts the completions it held back: they come late.
+    pub fn release_held(&self) {
+        let mut m = self.0.borrow_mut();
+        let held = core::mem::take(&mut m.held);
+        for (cq, entry) in held {
+            m.post(cq, entry, |e, p| {
+                e[io::TX_CDESC_FLAGS] = u8::from(p);
+            });
+        }
+    }
+
+    /// The completions the device holds back.
+    pub fn held(&self) -> usize {
+        self.0.borrow().held.len()
     }
 
     pub fn set_sum_checked(&self, on: bool) {
@@ -602,6 +632,9 @@ impl Inner {
         self.resp_lo = 0;
         self.resp_hi = 0;
         self.link_pending = false;
+        // A reset cures a stuck queue: what it held is gone.
+        self.scenario.lose_tx_completions = false;
+        self.held.clear();
     }
 
     fn finish_reset(&mut self) {
@@ -882,6 +915,10 @@ impl Inner {
             self.sqs[i].head = q.head.wrapping_add(1);
             let mut c = vec_of(io::TX_CDESC);
             c[io::TX_CDESC_REQ_ID..][..2].copy_from_slice(&(req as u16).to_le_bytes());
+            if self.scenario.lose_tx_completions {
+                self.held.push((usize::from(q.cq), c));
+                continue;
+            }
             self.post(usize::from(q.cq), c, |e, p| {
                 e[io::TX_CDESC_FLAGS] = u8::from(p);
             });
@@ -1001,7 +1038,10 @@ impl Inner {
                 body[adm::HINT_MMIO_READ..][..2]
                     .copy_from_slice(&self.scenario.hint_mmio_ms.to_le_bytes());
                 body[adm::HINT_WATCHDOG..][..2].copy_from_slice(&6_000u16.to_le_bytes());
-                body[adm::HINT_MISSING_TX..][..2].copy_from_slice(&5_000u16.to_le_bytes());
+                body[adm::HINT_MISSING_TX..][..2]
+                    .copy_from_slice(&self.scenario.hint_missing_tx_ms.to_le_bytes());
+                body[adm::HINT_MISSING_TX_COUNT..][..2]
+                    .copy_from_slice(&self.scenario.hint_missing_tx_count.to_le_bytes());
             }
             adm::LLQ => put32(body, adm::LLQ_MAX_NUM, 4),
             adm::LINK_CONFIG => put32(body, adm::LINK_SPEED, 25_000),

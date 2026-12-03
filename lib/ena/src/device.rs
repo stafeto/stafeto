@@ -179,6 +179,8 @@ pub struct Info {
     pub hint_watchdog_ms: u32,
     pub hint_mmio_ms: u32,
     pub hint_missing_tx_ms: u32,
+    /// The hints of the missing transmit completions as the device wrote them (`txwd::Hints`).
+    pub tx_hints: crate::txwd::Hints,
     pub aenq_supported: u32,
     pub aenq_enabled: u32,
     pub speed_mbps: u32,
@@ -1244,6 +1246,11 @@ impl<P: Platform> Ena<P> {
                 self.info.hint_watchdog_ms = hint(self, adm::HINT_WATCHDOG);
                 self.info.hint_mmio_ms = hint(self, adm::HINT_MMIO_READ);
                 self.info.hint_missing_tx_ms = hint(self, adm::HINT_MISSING_TX);
+                self.info.tx_hints = crate::txwd::Hints {
+                    given: true,
+                    timeout: self.read_u16(body + adm::HINT_MISSING_TX),
+                    threshold: self.read_u16(body + adm::HINT_MISSING_TX_COUNT),
+                };
             }
             adm::LLQ => {
                 self.info.llq = u32_at(self, adm::LLQ_MAX_NUM) != 0;
@@ -1258,11 +1265,11 @@ impl<P: Platform> Ena<P> {
     fn report_attributes(&mut self) {
         let i = self.info;
         self.p.log(format_args!(
-            "ena: aq ok; mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} max_mtu {} features {:#x} queues sq {}/{} cq {}/{} depth {}/{} llq {}; offload tx {:#x} rx {:#x}; hints watchdog {} missing_tx {} mmio {}; link {} Mb/s",
+            "ena: aq ok; mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} max_mtu {} features {:#x} queues sq {}/{} cq {}/{} depth {}/{} llq {}; offload tx {:#x} rx {:#x}; hints watchdog {} missing_tx {} (raw {:#x}, threshold {:#x}) mmio {}; link {} Mb/s",
             i.mac[0], i.mac[1], i.mac[2], i.mac[3], i.mac[4], i.mac[5],
             i.max_mtu, i.supported, i.tx_sq, i.rx_sq, i.tx_cq, i.rx_cq, i.tx_depth, i.rx_depth,
             if i.llq { "yes" } else { "no" },
-            i.offload_tx, i.offload_rx, i.hint_watchdog_ms, i.hint_missing_tx_ms, i.hint_mmio_ms, i.speed_mbps,
+            i.offload_tx, i.offload_rx, i.hint_watchdog_ms, i.hint_missing_tx_ms, i.tx_hints.timeout, i.tx_hints.threshold, i.hint_mmio_ms, i.speed_mbps,
         ));
     }
 
