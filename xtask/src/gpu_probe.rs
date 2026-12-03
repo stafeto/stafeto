@@ -359,7 +359,7 @@ fn drive(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
 /// `machine`, the screenshots of the monitor against the guest's CRC, and,
 /// on QEMU's own emulation, the steps of the service under -icount.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gpu.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -393,7 +393,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 /// The run under -icount: the clients do not wait for the monitor, and the
 /// service's steps are read from its lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gpu-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

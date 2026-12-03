@@ -4860,6 +4860,34 @@ mod hashing_tests {
     }
 
     #[test]
+    fn a_seal_that_ended_and_waits_for_its_commit_still_shows_as_a_seal_job() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b""), Ok((0, 1)));
+        let o = core.seal_wanted().unwrap();
+        core.job_started(o.place);
+        core.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Seal,
+            layer: o.layer,
+            seq: o.seq,
+            result: JobResult::Sealed {
+                root: [7; 32],
+                bytes: 1,
+            },
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+        // The job has left its place, the Seal commit is not written: the layer is unsealed.
+        assert!(core.has_unsealed());
+        assert_eq!(core.job_summary(), (proto_layer::JOB_SEAL, 0));
+        settle_hash(&mut core);
+        assert!(!core.has_unsealed());
+        assert_eq!(core.job_summary(), (proto_layer::JOB_NONE, 0));
+    }
+
+    #[test]
     fn a_check_of_a_clean_layer_finds_nothing_and_one_byte_names_the_file() {
         let mut world = World::new();
         let mut core = world.core(volume());

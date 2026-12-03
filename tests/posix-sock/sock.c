@@ -23,6 +23,8 @@
 #include <time.h>
 #include <unistd.h>
 
+_Static_assert(EWOULDBLOCK == EAGAIN && EAGAIN == 11, "EWOULDBLOCK is EAGAIN");
+
 #define CHECK(c) do { if (!(c)) { printf("posix-sock: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
 #define RUN(f) do { int r = f(); if (r) return r; printf("posix-sock: " #f " ok\n"); fflush(stdout); } while (0)
 
@@ -184,7 +186,8 @@ static int inet_stream(void) {
     CHECK(waitpid(waiter, &status, 0) == waiter && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     int s3 = accept(l, NULL, NULL), sd = accept(l, NULL, NULL);
     CHECK(s3 >= 0 && sd >= 0);
-    CHECK(accept(l, NULL, NULL) == -1 && errno == EAGAIN);
+    /* Nothing to accept: the refusal is EAGAIN and EWOULDBLOCK at once (one number). */
+    CHECK(accept(l, NULL, NULL) == -1 && errno == EAGAIN && errno == EWOULDBLOCK);
     int value = -1;
     socklen_t len = sizeof value;
     CHECK(getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value == 1);
@@ -375,7 +378,7 @@ static int readiness(void) {
     struct pollfd p[2] = {{sv[0], POLLIN | POLLOUT, 0}, {sv[1], POLLIN, 0}};
     CHECK(poll(p, 2, 0) == 1 && p[0].revents == POLLOUT && p[1].revents == 0);
     CHECK(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0);
-    CHECK(read(sv[0], &c, 1) == -1 && errno == EAGAIN);
+    CHECK(read(sv[0], &c, 1) == -1 && errno == EAGAIN && errno == EWOULDBLOCK);
     CHECK(write(sv[1], "a", 1) == 1);
     CHECK(poll(p, 2, 0) == 1 && p[0].revents == (POLLIN | POLLOUT));
     fd_set r, w;

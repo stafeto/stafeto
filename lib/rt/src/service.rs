@@ -1618,6 +1618,17 @@ impl Tally {
 }
 
 impl Tally {
+    /// The outcome of a send: counted as sent, or as failed with its error.
+    fn sent_or_failed(&mut self, outcome: Result<(), Error>) {
+        match outcome {
+            Ok(()) => self.sent = self.sent.saturating_add(1),
+            Err(e) => {
+                self.send_errors = self.send_errors.saturating_add(1);
+                self.last_send_error = Some(e);
+            }
+        }
+    }
+
     /// The first failed send, once, for a step that has nothing else to tell.
     fn untold_send(&mut self) -> Note {
         match self.last_send_error {
@@ -1654,15 +1665,22 @@ fn expiry<W: Beating>(wire: &mut W, tally: &mut Tally) -> Note {
             (note, _) => note,
         };
     }
-    match wire.send() {
-        Ok(()) => tally.sent = tally.sent.saturating_add(1),
-        Err(e) => {
-            tally.send_errors = tally.send_errors.saturating_add(1);
-            tally.last_send_error = Some(e);
-        }
-    }
+    tally.sent_or_failed(wire.send());
     let outcome = wire.arm_next();
     tally.armed_or_send(outcome)
+}
+
+/// The HEARTBEAT at the start of the loop, counted like any send: a failed one is told once.
+#[cfg(not(feature = "break-beat-at-start"))]
+fn first_beat<W: Beating>(wire: &mut W, tally: &mut Tally) -> Note {
+    tally.sent_or_failed(wire.send());
+    tally.untold_send()
+}
+
+/// The planted fault of the probe `late-connect`: no HEARTBEAT at the start of the loop.
+#[cfg(feature = "break-beat-at-start")]
+fn first_beat<W: Beating>(_: &mut W, _: &mut Tally) -> Note {
+    Note::Nothing
 }
 
 /// The turn of the loop: an arming that failed is tried again.
@@ -1707,10 +1725,17 @@ impl<'a> Beat<'a> {
             armed_at: 0,
         };
         wire.arm()?;
-        Ok(Beat {
+        let mut beat = Beat {
             wire,
             tally: Tally::default(),
-        })
+        };
+        // The first sign of life goes now, before the loop's first receive: init's watchdog
+        // counts from the service's REGISTER, and a service that took its time between
+        // REGISTER and its loop (it waited for the CONNECT to another service) is alive from
+        // this instant on.
+        let note = first_beat(&mut beat.wire, &mut beat.tally);
+        beat.say(note);
+        Ok(beat)
     }
 
     /// An expiry of the timer (`expiry`).
@@ -2328,7 +2353,9 @@ mod long_portion_tests {
 
 #[cfg(test)]
 mod beat_tests {
-    use super::{Beating, Error, Ms, Note, Probe, Tally, expiry, next_release, retry, start_on};
+    use super::{
+        Beating, Error, Ms, Note, Probe, Tally, expiry, first_beat, next_release, retry, start_on,
+    };
     extern crate std;
     use std::string::ToString;
 
@@ -2393,6 +2420,31 @@ mod beat_tests {
         assert_eq!((t.stale, t.failed, t.retry), (0, 0, false));
         assert_eq!(retry(&mut w, &mut t), Note::Nothing);
         assert_eq!(w.next, 1, "nothing to try again");
+    }
+
+    #[test]
+    fn the_start_sends_one_heartbeat_and_says_nothing() {
+        let (mut w, mut t) = (Fake::new(false), Tally::default());
+        assert_eq!(first_beat(&mut w, &mut t), Note::Nothing);
+        assert_eq!((w.sent, w.again, w.next), (1, 0, 0));
+        assert_eq!((t.sent, t.send_errors), (1, 0));
+    }
+
+    #[test]
+    fn a_failed_first_send_is_counted_and_told_once() {
+        let (mut w, mut t) = (Fake::new(false), Tally::default());
+        w.send_answers = [Err(Error::BadState), Ok(()), Ok(())];
+        assert_eq!(
+            first_beat(&mut w, &mut t),
+            Note::FirstSendFailure(Error::BadState)
+        );
+        assert_eq!((t.sent, t.send_errors), (0, 1));
+        // The next expiry's failure is counted and not told again.
+        w.reached = true;
+        w.send_answers = [Err(Error::BadState), Ok(()), Ok(())];
+        w.sends = 0;
+        assert_eq!(expiry(&mut w, &mut t), Note::Nothing);
+        assert_eq!(t.send_errors, 2);
     }
 
     #[test]

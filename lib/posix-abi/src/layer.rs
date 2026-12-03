@@ -517,7 +517,8 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
 }
 
 /// One request to the session, and its reply: AUTHENTICATING binds and asks once more, a busy or
-/// starting service is asked again, a service that went drops the session (EIO). A reply of status
+/// starting service is asked again, a service that went drops the session (EIO, after one more
+/// try for a request that only reads: `proto_wire::Replay`). A reply of status
 /// 0 or REDIRECT comes back whole; any other status is its errno.
 fn call(request: &[u8]) -> Result<Got, i32> {
     call_with(request, true)
@@ -549,9 +550,17 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             Err(Error::PeerClosed) => {
                 why!("the session closed: the service went");
                 forget(session);
-                // A path call goes on at once with a session of the new instance; a call on a
-                // description of the old one is told STALE there (EIO).
+                // A request that only reads goes on at once with a session of the new instance (a
+                // call on a description of the old one is told STALE there, EIO). A request that
+                // changes is not sent again: the old instance may have carried it out before it
+                // went, and a second execution would answer EEXIST or ENOENT for the first one's
+                // work, or change twice. The call fails with EIO and the next one takes a session
+                // of the new instance.
                 if take && !reborn {
+                    if !n::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
+                        why!("the service went with a changing request: not sent again, EIO");
+                        return Err(EIO);
+                    }
                     reborn = true;
                     continue;
                 }

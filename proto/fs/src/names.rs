@@ -96,7 +96,7 @@
 //! index of its names at the start, the code `STARTING` of proto_layer (1318): ask again.
 
 use crate::{MAX_PATH, NodeInfo, Redirect};
-use proto_wire::{Header, Reader, Status, Writer};
+use proto_wire::{Header, Reader, Replay, Status, Writer};
 
 /// The first and the last number of the methods of the names, both given.
 pub const NAMES_FIRST: u16 = 70;
@@ -153,6 +153,102 @@ impl NameMethod {
     /// The header of a request of this method, in the version of this crate.
     pub const fn header(self) -> Header {
         Header::new(self.number(), crate::VERSION)
+    }
+}
+
+impl NameMethod {
+    /// What a client does with a request of this method after the service went before it replied
+    /// (`Replay`). OPEN depends on its flags (`open_replay`) and CHANGE changes by every operation
+    /// (`ChangeOp::replay`), so for them this is the answer for the worst case, Change; the
+    /// request as a whole is classified by `replay_of`. A method with no arm of its own cannot be
+    /// added: the match has no wildcard.
+    pub const fn replay(self) -> Replay {
+        match self {
+            NameMethod::Session
+            | NameMethod::VerifySession
+            | NameMethod::Bind
+            | NameMethod::Stat
+            | NameMethod::Fstat
+            | NameMethod::ReadDir
+            | NameMethod::Rewind
+            | NameMethod::SeekDir
+            | NameMethod::Clone
+            | NameMethod::CloneMore
+            | NameMethod::Access
+            | NameMethod::Readlink
+            | NameMethod::Wait => Replay::Read,
+            // A close drops a description of the instance that went: the next one has none.
+            NameMethod::Close | NameMethod::Open | NameMethod::Change => Replay::Change,
+        }
+    }
+}
+
+/// What a client does with an OPEN of `flags` and `mode` (the mode a file it creates gets, with
+/// the creation mask applied: `permissions_of` of the flags) after the service went before it
+/// replied. An open that writes (a cut, the legacy `CHANGES` flag that stands for a create, a cut
+/// and an append) or creates exclusively is a change. An open with `CREATE` alone may have made the
+/// file: the second execution finds it, and opens it when the owner bits of `mode` grant the access
+/// the open asks for (read for `READ_ONLY`, write for `WRITE_ONLY`, both for `READ_WRITE`). A
+/// create of a file whose mode does not grant it (`O_CREAT | O_WRONLY` with 0444 creates and opens,
+/// and a second execution answers EACCES) is a change. An open with no `CREATE` makes nothing and
+/// reads.
+pub const fn open_replay(flags: u32, mode: u32) -> Replay {
+    if flags & (crate::TRUNCATE | crate::CHANGES | crate::EXCLUSIVE) != 0 {
+        return Replay::Change;
+    }
+    if flags & crate::CREATE == 0 {
+        return Replay::Read;
+    }
+    let asked = match flags & OPEN_MODE {
+        crate::READ_ONLY => 0o400,
+        crate::WRITE_ONLY => 0o200,
+        _ => 0o600,
+    };
+    if mode & asked == asked {
+        Replay::Read
+    } else {
+        Replay::Change
+    }
+}
+
+impl ChangeOp {
+    /// Every operation of CHANGE changes a name, an attribute or a size.
+    pub const fn replay(self) -> Replay {
+        match self {
+            ChangeOp::Mkdir
+            | ChangeOp::Unlink
+            | ChangeOp::Rmdir
+            | ChangeOp::Rename
+            | ChangeOp::Symlink
+            | ChangeOp::Link
+            | ChangeOp::Chmod
+            | ChangeOp::Chown
+            | ChangeOp::Utimens
+            | ChangeOp::Truncate => Replay::Change,
+        }
+    }
+}
+
+/// The class of a whole request of the names (its header and body): a request that is none of
+/// them, or whose body does not read, is a Change.
+pub fn replay_of(request: &[u8]) -> Replay {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return Replay::Change;
+    };
+    let Some(method) = NameMethod::from_number(header.method) else {
+        return Replay::Change;
+    };
+    match method {
+        NameMethod::Open => match r.u32() {
+            Ok(flags) => open_replay(flags, permissions_of(flags)),
+            Err(_) => Replay::Change,
+        },
+        NameMethod::Change => match Change::read(r) {
+            Ok(change) => change.op.replay(),
+            Err(_) => Replay::Change,
+        },
+        other => other.replay(),
     }
 }
 
@@ -1120,5 +1216,142 @@ mod tests {
         let generation_bits = 30;
         let top = ((1u64 << generation_bits) - 1) << 32 | u64::from(u32::MAX);
         assert_eq!(top & (UPPER_INO_TAG | 1 << 63), 0);
+    }
+
+    /// The class of every method of the names, written out: a method added to `NameMethod` fails
+    /// the first test until it has a line here.
+    const REPLAY: [(NameMethod, Replay); 16] = [
+        (NameMethod::Session, Replay::Read),
+        (NameMethod::VerifySession, Replay::Read),
+        (NameMethod::Bind, Replay::Read),
+        (NameMethod::Open, Replay::Change),
+        (NameMethod::Stat, Replay::Read),
+        (NameMethod::Fstat, Replay::Read),
+        (NameMethod::ReadDir, Replay::Read),
+        (NameMethod::Rewind, Replay::Read),
+        (NameMethod::SeekDir, Replay::Read),
+        (NameMethod::Close, Replay::Change),
+        (NameMethod::Clone, Replay::Read),
+        (NameMethod::CloneMore, Replay::Read),
+        (NameMethod::Access, Replay::Read),
+        (NameMethod::Readlink, Replay::Read),
+        (NameMethod::Change, Replay::Change),
+        (NameMethod::Wait, Replay::Read),
+    ];
+
+    #[test]
+    fn every_method_of_the_names_has_a_replay_class() {
+        for method in NameMethod::ALL {
+            let listed: Vec<_> = REPLAY.iter().filter(|(m, _)| *m == method).collect();
+            assert_eq!(listed.len(), 1, "{method:?} is listed once");
+            assert_eq!(method.replay(), listed[0].1, "{method:?}");
+        }
+    }
+
+    #[test]
+    fn every_operation_of_change_is_a_change_and_so_is_the_request() {
+        for number in 1..=10 {
+            let op = ChangeOp::from_number(number).unwrap();
+            assert_eq!(op.replay(), Replay::Change, "{op:?}");
+            let mut w = Writer::new();
+            Change {
+                op,
+                a: 0,
+                b: 0,
+                first: b"/a",
+                second: b"/b",
+            }
+            .write(&mut w)
+            .unwrap();
+            assert_eq!(replay_of(w.as_bytes()), Replay::Change, "{op:?}");
+        }
+        assert!(ChangeOp::from_number(11).is_none());
+    }
+
+    #[test]
+    fn a_request_is_classified_by_its_method_and_the_flags_of_an_open() {
+        for (method, class) in REPLAY {
+            if matches!(method, NameMethod::Open | NameMethod::Change) {
+                continue;
+            }
+            assert_eq!(replay_of(&method.header().bytes()), class, "{method:?}");
+        }
+        let open_class = |flags| {
+            let mut w = Writer::new();
+            write_open(flags, b"/a", &mut w).unwrap();
+            replay_of(w.as_bytes())
+        };
+        let open_mode = |flags, mode| open_class(with_permissions(flags, mode));
+        assert_eq!(open_class(crate::READ_ONLY), Replay::Read);
+        assert_eq!(open_class(crate::WRITE_ONLY), Replay::Read);
+        assert_eq!(
+            open_class(crate::READ_WRITE | crate::DIRECTORY_ONLY),
+            Replay::Read
+        );
+        assert_eq!(
+            open_class(crate::WRITE_ONLY | crate::NO_FOLLOW),
+            Replay::Read
+        );
+        assert_eq!(
+            open_mode(crate::WRITE_ONLY | crate::CREATE, 0o644),
+            Replay::Read
+        );
+        // A create is a read only when the owner bits of its mode grant the access it asks for:
+        // the second execution finds the file and must be able to open it.
+        assert_eq!(
+            open_mode(crate::WRITE_ONLY | crate::CREATE, 0o444),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_ONLY | crate::CREATE, 0o200),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_ONLY | crate::CREATE, 0o444),
+            Replay::Read
+        );
+        assert_eq!(
+            open_mode(crate::READ_WRITE | crate::CREATE, 0o400),
+            Replay::Change
+        );
+        assert_eq!(
+            open_mode(crate::READ_WRITE | crate::CREATE, 0o600),
+            Replay::Read
+        );
+        assert_eq!(
+            open_replay(crate::WRITE_ONLY | crate::CREATE, 0),
+            Replay::Change
+        );
+        assert_eq!(open_replay(crate::WRITE_ONLY, 0), Replay::Read);
+        assert_eq!(
+            open_class(crate::WRITE_ONLY | crate::CREATE | crate::EXCLUSIVE),
+            Replay::Change
+        );
+        assert_eq!(
+            open_class(crate::WRITE_ONLY | crate::TRUNCATE),
+            Replay::Change
+        );
+        assert_eq!(
+            open_class(crate::WRITE_ONLY | crate::CHANGES),
+            Replay::Change
+        );
+    }
+
+    #[test]
+    fn a_request_that_does_not_read_is_a_change() {
+        assert_eq!(replay_of(&[]), Replay::Change);
+        assert_eq!(replay_of(&[74, 0]), Replay::Change);
+        assert_eq!(
+            replay_of(&Header::new(200, crate::VERSION).bytes()),
+            Replay::Change
+        );
+        assert_eq!(
+            replay_of(&NameMethod::Open.header().bytes()),
+            Replay::Change
+        );
+        assert_eq!(
+            replay_of(&NameMethod::Change.header().bytes()),
+            Replay::Change
+        );
     }
 }

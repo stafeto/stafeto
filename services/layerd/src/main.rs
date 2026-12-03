@@ -128,6 +128,14 @@ fn serve_line() {
     );
 }
 
+/// How many lines of commits the loop keeps for the feature `hold-lines` until a step prints them.
+const HOLD_RING: usize = 32;
+
+/// The uptime in milliseconds.
+fn uptime_ms() -> u64 {
+    rt::time::ticks_to_ns(rt::time::now()) / 1_000_000
+}
+
 /// The milliseconds since the loop began and the overruns of its budget so far: the cost of the build
 /// of the index, which the measurement on the machines reads (0 overruns without a budget).
 fn build_time() -> (u64, u64) {
@@ -464,6 +472,8 @@ fn main(_: u64) -> u64 {
         last_request_ns: 0,
         freeze_cancel: None,
         copy_seen: (0, 0, 0, 0),
+        #[cfg(feature = "probe-restart")]
+        die_after: [false; JOBS],
         waiters: Waiters::new(),
         reap_turn: false,
         notary: notary::Notary::new(),
@@ -480,6 +490,11 @@ fn main(_: u64) -> u64 {
         hold_line: None,
         kind_line: None,
         kind_max: [0; 9],
+        hold_ring: [(0, 0, 0, 0); HOLD_RING],
+        hold_first: 0,
+        hold_count: 0,
+        hold_lost: 0,
+        rebuild_at: 0,
         wait_max: 0,
         report: None,
         longest_step: 0,
@@ -633,6 +648,10 @@ struct Layerd {
     freeze_cancel: Option<(u64, rt::service::Pending)>,
     /// The counters of the copies at the last line the service printed.
     copy_seen: (u32, u32, u32, u32),
+    /// The change job in a place is for a name that ends in `/.die-after`: the service ends when
+    /// the change is carried out, before it answers (`probe-restart`).
+    #[cfg(feature = "probe-restart")]
+    die_after: [bool; JOBS],
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
     waiters: Waiters<Handle<Channel>, { copy::WAITERS }>,
     /// The next step of the loop goes to the reaper when it has work (the jobs and the reaper
@@ -660,6 +679,15 @@ struct Layerd {
     /// The longest hold of the lock for each kind of write, and the line that tells a new one.
     kind_max: [u64; 9],
     kind_line: Option<(usize, u64)>,
+    /// The commits whose lines wait for a step (the feature `hold-lines`): kind, hold and wait in
+    /// ticks, the uptime in ms; the lines go out one per step, and `hold_lost` counts those that
+    /// found the ring full.
+    hold_ring: [(u8, u64, u64, u64); HOLD_RING],
+    hold_first: usize,
+    hold_count: usize,
+    hold_lost: u32,
+    /// When the build after the last ROLLBACK began (ticks).
+    rebuild_at: u64,
     wait_max: u64,
     /// What the line of the build says, kept from the step that ended it to the next one.
     report: Option<BuildReport>,
@@ -1025,6 +1053,29 @@ impl Layerd {
             let _ = sys::notify(&self.walk_step, 1);
             return;
         }
+        if cfg!(feature = "hold-lines") {
+            if self.hold_count != 0 {
+                let (kind, held, waited, up) = self.hold_ring[self.hold_first];
+                self.hold_first = (self.hold_first + 1) % HOLD_RING;
+                self.hold_count -= 1;
+                rt::println!(
+                    "layerd: commit {} held the lock {} us, waited {} us for the thread, at {up} ms of uptime",
+                    worker::KIND_NAMES[usize::from(kind)],
+                    rt::time::ticks_to_ns(held) / 1000,
+                    rt::time::ticks_to_ns(waited) / 1000
+                );
+                let _ = sys::notify(&self.walk_step, 1);
+                return;
+            }
+            if self.hold_lost != 0 {
+                rt::println!(
+                    "layerd: {} commit lines were lost for a full ring",
+                    core::mem::take(&mut self.hold_lost)
+                );
+                let _ = sys::notify(&self.walk_step, 1);
+                return;
+            }
+        }
         if let Some((held, waited)) = self.hold_line.take() {
             rt::println!("layerd: commit hold {held} ticks, waited {waited} ticks for the thread");
             let _ = sys::notify(&self.walk_step, 1);
@@ -1204,6 +1255,15 @@ impl Layerd {
                 let Some(job) = self.jobs[place].take() else {
                     return;
                 };
+                // The probe of a change the service carried out and did not answer: the volume
+                // has the change, the program has no reply.
+                #[cfg(feature = "probe-restart")]
+                if result.is_ok() && self.die_after[place] {
+                    rt::println!(
+                        "layerd: probe-restart: the service ends after the change, before the answer"
+                    );
+                    sys::process_exit(1);
+                }
                 self.press();
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
@@ -1454,6 +1514,16 @@ impl Layerd {
             self.kind_line = Some((kind, held));
             let _ = sys::notify(&self.walk_step, 1);
         }
+        if cfg!(feature = "hold-lines") {
+            if self.hold_count < HOLD_RING {
+                let at = (self.hold_first + self.hold_count) % HOLD_RING;
+                self.hold_ring[at] = (kind as u8, held, waited, uptime_ms());
+                self.hold_count += 1;
+                let _ = sys::notify(&self.walk_step, 1);
+            } else {
+                self.hold_lost += 1;
+            }
+        }
         self.kind_max[kind] = self.kind_max[kind].max(held);
         if (held > self.hold_max || waited > self.wait_max) && cfg!(feature = "steps") {
             // The line goes out in a step of its own (a line of the console is a few thousand
@@ -1482,6 +1552,7 @@ impl Layerd {
                         o.phase = OpPhase::Rebuild;
                     }
                     self.rebuilding = true;
+                    self.rebuild_at = rt::time::now();
                     let _ = sys::notify(&self.step, 1);
                 }
                 Err(code) => {
@@ -1777,11 +1848,23 @@ impl Layerd {
         while let Some(e) = self.core.hash.pop_event() {
             use layerd::hashing::Event;
             match e {
+                Event::Sealed(n) if cfg!(feature = "hold-lines") => {
+                    rt::println!(
+                        "layerd: layer {n:02} sealed at {} ms of uptime",
+                        uptime_ms()
+                    )
+                }
                 Event::Sealed(n) => rt::println!("layerd: layer {n:02} sealed"),
                 Event::SealFailed(n, code) => {
                     rt::println!("layerd: the seal of layer {n:02} failed with the code {code}")
                 }
                 Event::Damaged(n) => rt::println!("layerd: the check found layer {n:02} damaged"),
+                Event::Clean(n, files) if cfg!(feature = "hold-lines") => {
+                    rt::println!(
+                        "layerd: layer {n:02} checked, {files} files match at {} ms of uptime",
+                        uptime_ms()
+                    )
+                }
                 Event::Clean(n, files) => {
                     rt::println!("layerd: layer {n:02} checked, {files} files match")
                 }
@@ -2373,7 +2456,10 @@ impl Layerd {
                 };
                 #[cfg(feature = "probe-restart")]
                 if path.ends_with(b"/.die") {
-                    rt::println!("layerd: probe-restart: the service ends with the exit code 1");
+                    rt::println!(
+                        "layerd: probe-restart: the service ends with the exit code 1 at {} ms of uptime",
+                        uptime_ms()
+                    );
                     sys::process_exit(1);
                 }
                 // An OPEN that creates or writes is a job whatever the path: its walk is in steps and
@@ -2511,9 +2597,9 @@ impl Layerd {
                 if self.core.partial {
                     return st(proto_fs::READ_ONLY_FILESYSTEM);
                 }
-                if n::Change::read(proto_wire::Reader::new(all)).is_err() {
+                let Ok(_asked) = n::Change::read(proto_wire::Reader::new(all)) else {
                     return bad;
-                }
+                };
                 // A change is a job: the table of jobs answers busy (STARTING) when it is full or
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
@@ -2523,6 +2609,10 @@ impl Layerd {
                 };
                 if let Err(status) = self.changes[place].start_request(place as u8, all) {
                     return Answer::Status(status);
+                }
+                #[cfg(feature = "probe-restart")]
+                {
+                    self.die_after[place] = _asked.first.ends_with(b"/.die-after");
                 }
                 self.defer_at(r, place, who, label, JobKind::Change, Stage::Changing)
             }
@@ -2940,9 +3030,12 @@ impl Service<0> for Layerd {
             match self.core.state {
                 State::Ready => {
                     rt::println!(
-                        "layerd: index of {} names built again in {} steps, live layer {live:02}",
+                        "layerd: index of {} names built again in {} steps, live layer {live:02}, in {} ms, READY at {} ms of uptime",
                         self.core.index.names(),
-                        self.core.build_steps()
+                        self.core.build_steps(),
+                        rt::time::ticks_to_ns(rt::time::now().saturating_sub(self.rebuild_at))
+                            / 1_000_000,
+                        uptime_ms()
                     );
                     self.layer_op_result(Ok(live));
                     self.hash_pump();

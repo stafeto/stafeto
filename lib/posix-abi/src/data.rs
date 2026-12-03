@@ -488,9 +488,17 @@ fn call_held(
                 release_held(&mut held);
                 why!("the session closed: the service went");
                 forget(session);
-                // A path call goes on at once with a session of the new instance; a call on a
-                // description of the old one is told STALE there (EIO).
+                // A request that only reads goes on at once with a session of the new instance (a
+                // call on a description of the old one is told STALE there, EIO). A request that
+                // changes is not sent again: the old instance may have carried it out before it
+                // went, and a second execution would answer EEXIST or ENOENT for the first one's
+                // work, or change twice. The call fails with EIO and the next one takes a session
+                // of the new instance.
                 if take && !reborn {
+                    if !p::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
+                        why!("the service went with a changing request: not sent again, EIO");
+                        return Err(Failed::local(EIO));
+                    }
                     reborn = true;
                     continue;
                 }

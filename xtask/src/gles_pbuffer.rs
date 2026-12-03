@@ -175,7 +175,7 @@ pub fn verdict(lines: &[String], expected: Option<[u32; FRAMES]>) -> Result<(), 
 /// `cargo xtask gles-pbuffer`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::mesa()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gles-pbuffer.img", &PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
