@@ -1393,6 +1393,17 @@ impl<'a> Socket<'a> {
         self.tx_buffer.len()
     }
 
+    /// The window the peer last announced, in octets (netd's probe of the send queue).
+    pub fn remote_window(&self) -> usize {
+        self.remote_win_len
+    }
+
+    /// The sequence number of the oldest octet not yet acknowledged by the peer (netd's probe
+    /// of the send queue).
+    pub fn send_unacked(&self) -> i32 {
+        self.local_seq_no.0
+    }
+
     /// Number of octets transmitted but not yet ACKed.
     fn flight_size(&self) -> usize {
         self.remote_last_seq - self.local_seq_no

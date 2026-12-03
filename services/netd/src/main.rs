@@ -2442,6 +2442,7 @@ impl Driver<'_> {
                 self.tell(RX);
             }
             proto_net::HOLD_DROP => self.inst.device.tx.drop_loop = 1,
+            proto_net::HOLD_DUMP => return Answer::Status(Status::UnknownMethod),
             _ => {
                 self.inst.net.touch_all();
                 self.inst.net.step_due = true;
@@ -2530,7 +2531,13 @@ const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 62, 63,
 ];
-#[cfg(not(feature = "probe"))]
+/// A build with `probe-dump` alone has HOLD (30), whose value 4 is the dump.
+#[cfg(all(feature = "probe-dump", not(feature = "probe")))]
+const METHODS: &[u16] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+];
+#[cfg(not(any(feature = "probe", feature = "probe-dump")))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
@@ -2592,6 +2599,11 @@ impl Driver<'_> {
             Some(Method::PingWire) => self.ping(r, proto_net::PING_WIRE_DATA),
             #[cfg(feature = "probe")]
             Some(Method::Crash) => crash(r),
+            #[cfg(feature = "probe-dump")]
+            Some(Method::Hold) if proto_net::read_hold(r.body()) == Ok(proto_net::HOLD_DUMP) => {
+                self.inst.net.dump(&mut self.inst.stack, now_ns());
+                Answer::Status(Status::Ok)
+            }
             #[cfg(feature = "probe")]
             Some(Method::Hold) => self.hold(r),
             Some(Method::Buffer) => self.inst.net.buffer(s, r),

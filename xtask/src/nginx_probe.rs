@@ -367,9 +367,21 @@ pub fn terms_files() -> Result<[(&'static str, Vec<u8>); 4], String> {
 }
 
 /// The programs of the probe's image: those of the shell with the network
-/// and nginx.
+/// and nginx, with the network service built with its feature `probe-dump` (the dump of the
+/// send queues and interest records that step 4b prints when it fails, `posix-net dump`). The
+/// image is the probe's alone: no shipped image has a `probe-*` feature
+/// (`no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature`).
 pub fn programs() -> &'static [ImageProgram] {
-    net::programs()
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "probe-dump"];
+            }
+        }
+        programs
+    })
 }
 
 /// The programs of the image of the run with the counted steps: the network
@@ -1037,6 +1049,18 @@ impl Tls {
 
     /// curl with `args`, with the probe CA when `checked`.
     fn curl(&self, checked: bool, args: &[String]) -> Result<Ended, String> {
+        self.curl_watched(checked, args, None, &mut || {})
+    }
+
+    /// curl as `curl`, and when it still runs after `watch` seconds `at_watch` is called once
+    /// (with curl running on): the guest is asked for its state while the sockets still stand.
+    fn curl_watched(
+        &self,
+        checked: bool,
+        args: &[String],
+        watch: Option<Duration>,
+        at_watch: &mut dyn FnMut(),
+    ) -> Result<Ended, String> {
         let mut command = Command::new("curl");
         command
             .args(["-sS", "--max-time"])
@@ -1046,9 +1070,31 @@ impl Tls {
         if checked {
             command.arg("--cacert").arg(self.ca.join("ca.crt"));
         }
-        let output = command
+        command
             .args(args)
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let began = Instant::now();
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("the host's curl: {e}"))?;
+        let mut watched = watch.is_none();
+        loop {
+            if child
+                .try_wait()
+                .map_err(|e| format!("the host's curl: {e}"))?
+                .is_some()
+            {
+                break;
+            }
+            if !watched && watch.is_some_and(|w| began.elapsed() >= w) {
+                watched = true;
+                at_watch();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child
+            .wait_with_output()
             .map_err(|e| format!("the host's curl: {e}"))?;
         Ok(Ended {
             code: output.status.code().unwrap_or(-1),
@@ -1132,27 +1178,125 @@ pub(crate) fn tls_versions(tls: &Tls) -> Result<(), String> {
 }
 
 /// (HTTP version, new connections) of each transfer in what curl wrote
-/// with `-w '%{http_version} %{num_connects}\n'`.
+/// with `-w '%{http_version} %{num_connects} ...\n'`.
 fn transfers_of(written: &str) -> Vec<(String, usize)> {
     written
         .lines()
         .filter_map(|line| {
-            let (version, connects) = line.trim().split_once(' ')?;
-            Some((version.to_owned(), connects.trim().parse().ok()?))
+            let mut words = line.split_whitespace();
+            let version = words.next()?;
+            Some((version.to_owned(), words.next()?.parse().ok()?))
         })
         .collect()
+}
+
+/// The transfers of a line of `-w '%{http_version} %{num_connects} %{exitcode} %{errormsg}
+/// %{size_download} %{time_total}\n'` that did not end with exit code 0, or took past `slow`
+/// seconds, one text each: the exit code, its message, the bytes and the seconds. The message
+/// may hold spaces, so the numbers are taken from the ends of the line.
+fn failed_transfers(written: &str, slow: f64) -> Vec<String> {
+    let mut found = Vec::new();
+    for (n, line) in written.lines().enumerate() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() < 5 || words[1].parse::<usize>().is_err() {
+            continue;
+        }
+        let (code, size, seconds) = (words[2], words[words.len() - 2], words[words.len() - 1]);
+        let message = words[3..words.len() - 2].join(" ");
+        let late = seconds.parse::<f64>().is_ok_and(|s| s > slow);
+        if code != "0" || late {
+            found.push(format!(
+                "transfer {n}: exit code {code} ({message}), {size} bytes, {seconds} s"
+            ));
+        }
+    }
+    found
+}
+
+/// How long step 4b may take: a run takes about 2 s, and a connection that nginx closes after its
+/// send timeout of 60 s (#826) takes 60 s or more.
+const H2_WITHIN: Duration = Duration::from_secs(20);
+
+/// What the guest says of its sockets while step 4b stands or after it failed: the network
+/// service's dump of the send queues and interest records of both its instances (`posix-net
+/// dump`, a service built with `probe-dump`) and its counters (`posix-net stat`, with
+/// `late_ready`), printed into the log. What the guest cannot say is told in a line.
+fn guest_diagnosis(run: &mut qemu::Run, when: &str) {
+    match crate::net_tls::capture(run, "posix-net dump; posix-net stat", "diag", DIALOG_STEP) {
+        Ok(lines) => {
+            println!("nginx-probe: the guest {when}:");
+            for line in lines {
+                println!("nginx-probe:   {}", line.trim_end());
+            }
+        }
+        Err(e) => println!("nginx-probe: the guest could not be asked {when}: {e}"),
+    }
+}
+
+/// `late_ready` of `posix-net stat`: the takes at a deadline that found records, since boot.
+fn late_ready(run: &mut qemu::Run) -> Result<u64, String> {
+    let lines = crate::net_tls::capture(run, "posix-net stat", "late", DIALOG_STEP)?;
+    lines
+        .iter()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("posix-net: late_ready ")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .ok_or_else(|| format!("no late_ready line in {lines:?}"))
+}
+
+/// Step 4b with the guest watched: `late_ready` is read before and after and the difference
+/// printed; when 4b has not ended after `H2_WITHIN` the guest's dump is taken at that time, while
+/// curl runs on and the sockets stand; a failure that came with no such time takes it after.
+fn streams_watched(run: &mut qemu::Run, tls: &Tls, when: &str) -> Result<(), String> {
+    let before = late_ready(run);
+    let dumped = std::cell::Cell::new(false);
+    let result = tls_streams_with(tls, when, &mut || {
+        dumped.set(true);
+        guest_diagnosis(
+            run,
+            &format!(
+                "{} s into step 4b {when}, curl still running",
+                H2_WITHIN.as_secs()
+            ),
+        );
+    });
+    if result.is_err() && !dumped.get() {
+        guest_diagnosis(run, &format!("after the failure of step 4b {when}"));
+    }
+    match (before, late_ready(run)) {
+        (Ok(before), Ok(after)) => println!(
+            "nginx-probe: 4b {when}: late_ready {before} before, {after} after, {} during the step",
+            after.saturating_sub(before)
+        ),
+        (before, after) => println!(
+            "nginx-probe: 4b {when}: late_ready could not be read: before {before:?}, after {after:?}"
+        ),
+    }
+    result
 }
 
 /// Step 4b: 100 requests of the page in one curl, HTTP/2 streams of one
 /// connection, and the file of 256 KiB over HTTP/2.
 pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
+    tls_streams_with(tls, when, &mut || {})
+}
+
+/// Step 4b; `at_watch` is called once when the run of the 100 requests has taken `H2_WITHIN`
+/// and curl still runs.
+fn tls_streams_with(tls: &Tls, when: &str, at_watch: &mut dyn FnMut()) -> Result<(), String> {
     let mut args = vec![
         arg("--http2"),
         arg("--parallel"),
         arg("--parallel-max"),
         arg(H2_STREAMS.to_string()),
         arg("-w"),
-        arg("%{http_version} %{num_connects}\\n"),
+        arg(
+            "%{http_version} %{num_connects} %{exitcode} %{errormsg} %{size_download} %{time_total}\\n",
+        ),
     ];
     for n in 0..H2_REQUESTS {
         args.push(arg("-o"));
@@ -1160,20 +1304,33 @@ pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
         args.push(tls.url("/index.html"));
     }
     let at = Instant::now();
-    let ended = tls.curl(true, &args)?;
+    let ended = tls.curl_watched(true, &args, Some(H2_WITHIN), at_watch)?;
     let took = at.elapsed();
     let transfers = transfers_of(&ended.written);
     let connects: usize = transfers.iter().map(|t| t.1).sum();
+    let failed = failed_transfers(&ended.written, H2_WITHIN.as_secs_f64());
+    if took > H2_WITHIN {
+        return Err(format!(
+            "4b {when}: {H2_REQUESTS} requests took {:.1} s, past {} s (a run takes about 2 s; curl ended with {}): {} | {}",
+            took.as_secs_f64(),
+            H2_WITHIN.as_secs(),
+            ended.code,
+            failed.join(" | "),
+            last_lines(&ended.said)
+        ));
+    }
     if ended.code != 0
         || transfers.len() != H2_REQUESTS
         || transfers.iter().any(|t| t.0 != "2")
         || connects != 1
     {
         return Err(format!(
-            "4b {when}: curl --http2 --parallel ended with {}, {} transfers of {H2_REQUESTS} over {connects} connections (wanted one), versions {:?}: {}",
+            "4b {when}: curl --http2 --parallel ended with {}, {} transfers of {H2_REQUESTS} over {connects} connections (wanted one), versions {:?}, after {:.1} s: {} | {}",
             ended.code,
             transfers.len(),
             transfers.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(),
+            took.as_secs_f64(),
+            failed.join(" | "),
             last_lines(&ended.said)
         ));
     }
@@ -1409,8 +1566,11 @@ const SCAN_CLIENT: &str = r#"
 import socket, struct, sys
 ports, per = [int(p) for p in sys.argv[1].split(",")], int(sys.argv[2])
 rst = struct.pack("ii", 1, 0)
-def opened(port):
+# SO_LINGER is set before the connect: macOS refuses it (EINVAL) on a socket that is shut down.
+def opened(port, reset=False):
     s = socket.socket()
+    if reset:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
     s.settimeout(2)
     try:
         s.connect(("127.0.0.1", port))
@@ -1420,9 +1580,8 @@ def opened(port):
     return s
 for port in ports:
     for _ in range(per):
-        s = opened(port)
+        s = opened(port, True)
         if s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
             s.close()
     for _ in range(per):
         s = opened(port)
@@ -1430,14 +1589,13 @@ for port in ports:
             s.close()
     for _ in range(per):
         s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
         s.setblocking(False)
         s.connect_ex(("127.0.0.1", port))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
         s.close()
-    held = [opened(port) for _ in range(per)]
+    held = [opened(port, True) for _ in range(per)]
     for s in held:
         if s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
             s.close()
 "#;
 
@@ -1765,6 +1923,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
     probe(machine, steps)
 }
 
+/// Whether the guest of the probe was started in this process: an error before it is the build's
+/// (relibc, the packages, the image), which no quarantine hides.
+static BOOTED: AtomicBool = AtomicBool::new(false);
+
+pub fn booted() -> bool {
+    BOOTED.load(Ordering::SeqCst)
+}
+
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
@@ -1816,6 +1982,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         cmd.args(["-icount", "shift=4,sleep=on"]);
     }
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    BOOTED.store(true, Ordering::SeqCst);
     // Connected at once and read all the run: QEMU reports each frame it
     // cannot send to a filter's chardev that has no client.
     let tap = if steps {
@@ -1858,7 +2025,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         // 4.
         large_files(&mut run, address)?;
         tls_versions(&tls)?;
-        tls_streams(&tls, "before the reload")?;
+        streams_watched(&mut run, &tls, "before the reload")?;
         if !steps {
             tls_unknown_ca(&tls)?;
             tls_in_guest(&mut run)?;
@@ -1874,7 +2041,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         }
         // 5 (and 4b again), 6.
         reload(&mut run, address, &workers)?;
-        tls_streams(&tls, "after the reload")?;
+        streams_watched(&mut run, &tls, "after the reload")?;
         quit(&mut run, "quit")?;
         // 7.
         start(&mut run, "/etc/nginx/exclusive.conf")?;
@@ -2081,7 +2248,26 @@ mod tests {
             ]
         );
         assert_eq!(transfers_of("1.1 1\n"), [("1.1".to_owned(), 1)]);
+        assert_eq!(
+            transfers_of("2 1 0  3721 0.5\n2 0 18 Transferred a partial file 100 61.9\n"),
+            [("2".to_owned(), 1), ("2".to_owned(), 0)]
+        );
         assert!(transfers_of("curl: (7) refused\n").is_empty());
+    }
+
+    #[test]
+    fn the_failed_transfers_of_curl_parallel() {
+        let written =
+            "2 1 0  3721 0.5\n2 0 18 Transferred a partial file 100 61.9\n2 0 0  3721 25.0\n";
+        assert_eq!(
+            failed_transfers(written, 20.0),
+            [
+                "transfer 1: exit code 18 (Transferred a partial file), 100 bytes, 61.9 s",
+                "transfer 2: exit code 0 (), 3721 bytes, 25.0 s"
+            ]
+        );
+        assert!(failed_transfers("2 1 0  3721 0.5\n", 20.0).is_empty());
+        assert!(failed_transfers("curl: (7) refused\n", 20.0).is_empty());
     }
 
     #[test]
@@ -2408,7 +2594,7 @@ status codes: 1000 2xx, 0 3xx, 0 4xx, 0 5xx
         let workflow =
             std::fs::read_to_string(crate::root().join(".github/workflows/ci.yml")).unwrap();
         assert!(workflow.contains("  nginx-probe:\n"));
-        assert!(workflow.contains("run: cargo xtask nginx-probe\n"));
+        assert!(workflow.contains("run: cargo xtask ci --probe nginx-probe\n"));
         assert!(workflow.contains("needs: [build, group, doom-probe, nginx-probe, pkg]"));
     }
 }

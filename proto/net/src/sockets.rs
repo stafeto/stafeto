@@ -74,6 +74,9 @@ pub mod opt {
     /// GETOPT on any description of the session: the requests the instance has answered since
     /// the service started (wrapping).
     pub const CALLS: u32 = 42;
+    /// GETOPT on any description of the session: how many late takes of a wait (`EPOLL_LATE`)
+    /// found records since the service started, summed over the instances (wrapping).
+    pub const LATE_READY: u32 = 43;
     /// The bit of the value of LINGER that says it is on.
     pub const LINGER_ON: u32 = 0x8000_0000;
 }
@@ -205,6 +208,10 @@ impl EpollReady {
 
 /// EPOLL_WAIT's flag: no waiting, READY with no pairs when none is ready.
 pub const EPOLL_DONTWAIT: u32 = DONTWAIT;
+
+/// EPOLL_WAIT's flag on a wait that cannot block: the take the layer makes when a parked wait's
+/// deadline passed. The service counts the takes that found records (`opt::LATE_READY`).
+pub const EPOLL_LATE: u32 = 4;
 
 /// EPOLL_SET's reply: status 0, the set and one status word for each record.
 pub fn write_epoll_set(w: &mut Writer, set: u32, statuses: &[u32]) -> Result<(), Status> {
@@ -804,7 +811,9 @@ impl<'a> Request<'a> {
                 let set = b.u32()?;
                 let most = b.u32()?;
                 let flags = b.u32()?;
-                if !(1..=EPOLL_MOST as u32).contains(&most) || flags & !EPOLL_DONTWAIT != 0 {
+                if !(1..=EPOLL_MOST as u32).contains(&most)
+                    || flags & !(EPOLL_DONTWAIT | EPOLL_LATE) != 0
+                {
                     return Err(Status::BadSize);
                 }
                 Ok(Request::EpollWait {
@@ -1434,8 +1443,8 @@ mod tests {
         over[12..16].copy_from_slice(&(EPOLL_BATCH as u32 + 1).to_le_bytes());
         over.extend_from_slice(&[0; (EPOLL_BATCH + 1) * 16]);
         assert_eq!(parsed(&over), Err(Status::BadSize));
-        // The most pairs of a wait are one to 64, and the flags only DONTWAIT.
-        for (most, flags) in [(0u32, 0u32), (65, 0), (1, 1), (1, 4)] {
+        // The most pairs of a wait are one to 64, and the flags only DONTWAIT and LATE.
+        for (most, flags) in [(0u32, 0u32), (65, 0), (1, 1), (1, 8)] {
             let mut bytes = written(&Request::EpollWait {
                 key: None,
                 set: 1,

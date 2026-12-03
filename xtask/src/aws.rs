@@ -1482,11 +1482,86 @@ struct Watched {
     state: String,
 }
 
-/// Reads the console every 5 s until `end` shows in it, the instance is no
-/// longer running, or `timeout` has passed.
+/// Where the end line of a boot was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Serial,
+    Console,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Source::Serial => "the serial console",
+            Source::Console => "the console output of the API",
+        }
+    }
+}
+
+/// True when `end` is in `text`. The serial console ends its lines with a carriage return and
+/// can put the line after a prompt, so the carriage returns go and the match is anywhere in
+/// the text.
+fn has_end(text: &str, end: &str) -> bool {
+    !end.is_empty() && text.replace('\r', "").contains(end)
+}
+
+/// The source that holds the end line: the serial capture first, since the console output of
+/// the API lags behind the guest by minutes and holds the start of a long boot only.
+fn end_source(console: &str, serial: &str, end: &str) -> Option<Source> {
+    if has_end(serial, end) {
+        Some(Source::Serial)
+    } else if has_end(console, end) {
+        Some(Source::Console)
+    } else {
+        None
+    }
+}
+
+/// Tells once that a source has not grown for `limit` seconds.
+struct Quiet {
+    len: usize,
+    since: u64,
+    told: bool,
+    limit: u64,
+}
+
+impl Quiet {
+    fn new(limit: u64) -> Quiet {
+        Quiet {
+            len: 0,
+            since: 0,
+            told: false,
+            limit,
+        }
+    }
+
+    /// `len` is the size of the source at second `now`; true the first time it has stayed
+    /// the same for `limit` seconds.
+    fn note(&mut self, len: usize, now: u64) -> bool {
+        if len != self.len {
+            self.len = len;
+            self.since = now;
+            self.told = false;
+            return false;
+        }
+        if !self.told && now.saturating_sub(self.since) >= self.limit {
+            self.told = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// Seconds without growth after which a source is reported as silent.
+const SILENT_AFTER: u64 = 180;
+
+/// Reads the console output of the API every 5 s until `end` shows in it, the instance is no
+/// longer running, or `timeout` has passed. The API output lags the guest, so a boot that
+/// also has a serial capture asks the capture first (`serial_boot`).
 fn watch(id: &str, end: Option<&str>, timeout: Duration, log: &Path) -> Result<Watched, String> {
     let start = Instant::now();
     let mut text = String::new();
+    let mut quiet = Quiet::new(SILENT_AFTER);
     loop {
         let st = state(id)?;
         match console(id) {
@@ -1494,7 +1569,13 @@ fn watch(id: &str, end: Option<&str>, timeout: Duration, log: &Path) -> Result<W
             Ok(_) => {}
             Err(e) => eprintln!("console: {e}"),
         }
-        let ended = end.is_some_and(|e| text.contains(e));
+        if quiet.note(text.len(), start.elapsed().as_secs()) {
+            eprintln!(
+                "console output of the API: no new text for {SILENT_AFTER} s ({} bytes so far); it lags the guest, the serial console is the live source",
+                text.len()
+            );
+        }
+        let ended = end.is_some_and(|e| has_end(&text, e));
         let gone = !matches!(st.as_str(), "pending" | "running");
         if ended || gone || start.elapsed() > timeout {
             let _ = std::fs::write(log, &text);
@@ -2065,6 +2146,8 @@ fn boot(args: &[String]) -> Result<(), String> {
             Err(e) => println!("interface mac: {e}"),
         }
         let mut serial_text: Option<(u64, String)> = None;
+        let mut serial_ended = false;
+        let wait_start = Instant::now();
         if let Some(n) = flag(args, "--serial").and_then(|n| n.parse().ok()) {
             for _ in 0..40 {
                 if state(&id)? == "running" {
@@ -2072,13 +2155,39 @@ fn boot(args: &[String]) -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }
-            match serial(&s, &id, n) {
-                Ok(t) => serial_text = Some((n, t)),
+            match serial(&s, &id, n, end.as_deref()) {
+                Ok(r) => {
+                    serial_ended = r.ended;
+                    serial_text = Some((n, r.text));
+                }
                 Err(e) => println!("serial console: {e}"),
             }
         }
         let log = s.dir.join("console.log");
-        let w = watch(&id, end.as_deref(), Duration::from_secs(timeout), &log)?;
+        // The serial capture that has the end line ends the wait; the console output is read
+        // once for the start of the boot. Without it the console is polled for what is left of
+        // the timeout, which counts from the launch of the wait.
+        let left = if serial_ended {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(timeout).saturating_sub(wait_start.elapsed())
+        };
+        let mut w = watch(&id, end.as_deref(), left, &log)?;
+        let source = match (&end, &serial_text) {
+            (Some(e), Some((_, t))) => end_source(&w.text, t, e),
+            (Some(e), None) => has_end(&w.text, e).then_some(Source::Console),
+            _ => None,
+        };
+        w.ended = source.is_some();
+        if let (Some(e), Some((n, t))) = (&end, &serial_text)
+            && source.is_none()
+        {
+            println!(
+                "end line {e:?} not seen: the serial console gave {} bytes in {n} s, the console output of the API {} bytes",
+                t.len(),
+                w.text.len()
+            );
+        }
         if let Some((n, t)) = &serial_text {
             // The serial capture starts when the connection is made. The console has the
             // start of the boot, so the two are printed as one text.
@@ -2096,7 +2205,10 @@ fn boot(args: &[String]) -> Result<(), String> {
         }
         println!(
             "boot ended: marker {}, instance state {} after {:.0} s",
-            if w.ended { "seen" } else { "not seen" },
+            match source {
+                Some(src) => format!("seen on {}", src.name()),
+                None => "not seen".to_string(),
+            },
             w.state,
             started.elapsed().as_secs_f64()
         );
@@ -2308,7 +2420,7 @@ fn last_octets(mac: &str) -> String {
 /// `aws boot --serial SECONDS`: the EC2 Serial Console through SSH with a
 /// key made for the session; the text goes to `serial.log`. The host key is
 /// taken on first use into the session's own known_hosts.
-fn serial(s: &Session, id: &str, seconds: u64) -> Result<String, String> {
+fn serial(s: &Session, id: &str, seconds: u64, end: Option<&str>) -> Result<SerialRun, String> {
     // What is typed, and when (seconds after the connection): a line end to
     // wake the prompt, the command, a line end again.
     let script = [
@@ -2319,17 +2431,35 @@ fn serial(s: &Session, id: &str, seconds: u64) -> Result<String, String> {
         ),
         (seconds.saturating_sub(15), "\r".to_string()),
     ];
-    serial_typing(s, id, seconds, &script)
+    serial_run(s, id, seconds, &script, end)
 }
 
-/// The serial console of `id` for `seconds`, typing each `(second, text)` of `script` at its
-/// second after the connection; what came is the text returned.
+/// What a serial session gave: the text, and whether the end line was in it (the session
+/// stops at that line).
+struct SerialRun {
+    text: String,
+    ended: bool,
+}
+
 fn serial_typing(
     s: &Session,
     id: &str,
     seconds: u64,
     script: &[(u64, String)],
 ) -> Result<String, String> {
+    serial_run(s, id, seconds, script, None).map(|r| r.text)
+}
+
+/// The serial console of `id` for `seconds`, typing each `(second, text)` of `script` at its
+/// second after the connection; what came is the text returned. With `end` the session stops
+/// at the first moment the capture holds that line.
+fn serial_run(
+    s: &Session,
+    id: &str,
+    seconds: u64,
+    script: &[(u64, String)],
+    end: Option<&str>,
+) -> Result<SerialRun, String> {
     let key = s.dir.join("serial");
     if !key.exists() {
         let st = Command::new("ssh-keygen")
@@ -2384,9 +2514,31 @@ fn serial_typing(
     let mut stdin = ssh.stdin.take();
     let mut next = 0;
     let start = Instant::now();
+    let mut ended = false;
+    let mut quiet = Quiet::new(SILENT_AFTER);
+    let mut last_look = Duration::ZERO;
     while start.elapsed() < Duration::from_secs(seconds) {
         if ssh.try_wait().map_err(|e| e.to_string())?.is_some() {
+            eprintln!(
+                "serial console: the connection closed after {} s of {seconds} s",
+                start.elapsed().as_secs()
+            );
             break;
+        }
+        if start.elapsed() >= last_look + Duration::from_secs(2) {
+            last_look = start.elapsed();
+            let seen = std::fs::read(&log).unwrap_or_default();
+            let seen = String::from_utf8_lossy(&seen);
+            if end.is_some_and(|e| has_end(&seen, e)) {
+                ended = true;
+                break;
+            }
+            if quiet.note(seen.len(), start.elapsed().as_secs()) {
+                eprintln!(
+                    "serial console: no new text for {SILENT_AFTER} s ({} bytes so far)",
+                    seen.len()
+                );
+            }
         }
         if next < script.len()
             && start.elapsed() >= Duration::from_secs(script[next].0)
@@ -2402,6 +2554,7 @@ fn serial_typing(
     let _ = ssh.kill();
     let _ = ssh.wait();
     let mut text = std::fs::read_to_string(&log).unwrap_or_default();
+    ended = ended || end.is_some_and(|e| has_end(&text, e));
     let e = std::fs::read_to_string(&err).unwrap_or_default();
     // The stages of the connection, to tell where a failure stands.
     for l in e.lines().filter(|l| {
@@ -2414,7 +2567,7 @@ fn serial_typing(
     }) {
         let _ = writeln!(text, "[ssh] {}", redact(l));
     }
-    Ok(text)
+    Ok(SerialRun { text, ended })
 }
 
 // ---- the neighbour and the dump ---------------------------------------------------------------
@@ -3500,6 +3653,55 @@ mod tests {
         let r = records(&text);
         assert!(!r.contains_key("a"));
         assert_eq!(r.get("b").map(Vec::as_slice), Some(&b"ok\n"[..]));
+    }
+
+    #[test]
+    fn an_end_line_only_in_the_serial_capture_is_found() {
+        // The console output of the API stops early in the boot; the serial capture has the
+        // end line after a prompt, with carriage returns.
+        let console = "efi-loader: stafeto EFI loader\nena: pba 0x0 0x0\n/ # \n";
+        let serial = "layer-time: c5 restart of the layer service\r\n/ # layer-time: c5 done\r\nena: pba 0x0 0x0\r\n";
+        assert_eq!(
+            end_source(console, serial, "layer-time: c5 done"),
+            Some(Source::Serial)
+        );
+        assert!(!has_end(console, "layer-time: c5 done"));
+    }
+
+    #[test]
+    fn an_end_line_in_the_console_output_is_still_found() {
+        let console = "stafeto: kernel up\r\nfast: nginx-fast on 8080\r\n";
+        assert_eq!(
+            end_source(console, "", "fast: nginx-fast on 8080"),
+            Some(Source::Console)
+        );
+        assert_eq!(
+            end_source(console, "net: up\n", "layer-time: c5 done"),
+            None
+        );
+        assert_eq!(end_source(console, console, ""), None);
+    }
+
+    #[test]
+    fn an_end_line_split_by_a_carriage_return_is_still_found() {
+        assert!(has_end("layer-time: c5\r done\n", "layer-time: c5 done"));
+        assert!(has_end(
+            "a\r\nlayer-time: c5 done\r\n",
+            "layer-time: c5 done"
+        ));
+    }
+
+    #[test]
+    fn a_silent_source_is_reported_once_after_the_limit() {
+        let mut q = Quiet::new(100);
+        assert!(!q.note(10, 0));
+        assert!(!q.note(10, 99));
+        assert!(q.note(10, 100));
+        assert!(!q.note(10, 200));
+        // New text starts the count again.
+        assert!(!q.note(20, 210));
+        assert!(!q.note(20, 309));
+        assert!(q.note(20, 310));
     }
 
     #[test]

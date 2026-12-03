@@ -526,7 +526,43 @@ pub fn kind(name: &str) -> Kind {
 /// it was added and the last day of the entry (`YYYY-MM-DD`). An entry lives 14 days from the
 /// day it was added at most. The probe runs, its result is printed, and a failure leaves the
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
-const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
+const QUARANTINE: &[(&str, u32, &str, &str)] = &[("nginx-probe", 826, "2026-12-03", "2026-12-17")];
+
+/// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
+/// part in the quarantine as the boots of the groups do.
+const STANDALONE: &[&str] = &["nginx-probe"];
+
+/// The names the quarantine knows: the boots of the groups and the probes of their own jobs.
+fn known_probes() -> Vec<String> {
+    let mut names = all_boot_names();
+    names.extend(STANDALONE.iter().map(|n| (*n).to_owned()));
+    names
+}
+
+/// `cargo xtask ci --probe NAME`: the probe `name` runs as its job does, and its result goes
+/// through the quarantine (a failure of a quarantined probe prints the line `QUARANTINED: ...`
+/// and ends the run green).
+fn standalone(name: &str) -> Result<(), String> {
+    let result = match name {
+        "nginx-probe" => super::nginx_probe::command(&[]),
+        _ => {
+            return Err(format!(
+                "unknown probe {name}; the probes of their own jobs: {}",
+                STANDALONE.join(", ")
+            ));
+        }
+    };
+    let quarantine = quarantined_in(QUARANTINE, name, today());
+    let ended = settle(
+        name,
+        only_after_boot(quarantine, super::nginx_probe::booted()),
+        result,
+    );
+    for line in retry_summary(&[], &quarantined_so_far()) {
+        println!("{line}");
+    }
+    ended
+}
 
 /// The longest life of an entry of `QUARANTINE`, in days.
 const QUARANTINE_DAYS: i64 = 14;
@@ -732,6 +768,15 @@ fn retry_annotations(label: &str, retries: &[Retry]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The quarantine of a probe of its own job applies to what happens after its guest booted: an
+/// error of the build (relibc, the packages, the image) fails the job whatever the entry says.
+fn only_after_boot(
+    quarantine: Option<(u32, &'static str)>,
+    booted: bool,
+) -> Option<(u32, &'static str)> {
+    quarantine.filter(|_| booted)
 }
 
 /// The end of a probe: a quarantined probe's failure is printed and does not fail the run.
@@ -1365,14 +1410,16 @@ fn summary(label: &str, reports: &[Report], notes: &[String]) -> String {
 struct Options {
     jobs: usize,
     group: Option<String>,
+    probe: Option<String>,
     list: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups]";
+    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --probe NAME]";
     let mut options = Options {
         jobs: jobs::default_jobs(),
         group: None,
+        probe: None,
         list: false,
     };
     let mut args = args.iter();
@@ -1386,6 +1433,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or("ci --jobs expects a number from 1")?;
             }
             "--group" => options.group = Some(args.next().ok_or(usage)?.clone()),
+            "--probe" => options.probe = Some(args.next().ok_or(usage)?.clone()),
             "--list-groups" => options.list = true,
             _ => return Err(usage.to_owned()),
         }
@@ -1408,6 +1456,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .to_owned(),
         );
     }
+    if let Some(name) = &options.probe {
+        if options.group.is_some() {
+            return Err("ci takes one of --group and --probe".to_owned());
+        }
+        jobs::keep_going(true);
+        for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
+            println!("== quarantine: {problem}");
+        }
+        return standalone(name);
+    }
     if let Some(group) = &options.group
         && !known.contains(group)
     {
@@ -1418,7 +1476,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     jobs::keep_going(true);
     // The host test fails on these; a run on an old branch names them in its log.
-    for problem in quarantine_problems(QUARANTINE, &all_boot_names(), today()) {
+    for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
         println!("== quarantine: {problem}");
     }
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
@@ -1810,6 +1868,22 @@ mod tests {
     }
 
     #[test]
+    fn a_build_error_is_not_quarantined_and_a_run_error_is() {
+        let q = Some((826, "2026-12-17"));
+        // The guest never booted: the failure stands.
+        assert_eq!(
+            settle("p", only_after_boot(q, false), Err("relibc failed".into())),
+            Err("relibc failed".to_owned())
+        );
+        // The guest booted: the entry applies.
+        assert_eq!(
+            settle("p", only_after_boot(q, true), Err("4b failed".into())),
+            Ok(())
+        );
+        assert_eq!(only_after_boot(None, true), None);
+    }
+
+    #[test]
     fn the_days_count_from_dates() {
         assert_eq!(day_number("1970-01-01"), Some(0));
         assert_eq!(day_number("2026-12-02"), Some(20_789));
@@ -1843,8 +1917,16 @@ mod tests {
 
     #[test]
     fn the_quarantine_list_of_the_repository_has_no_bad_entry() {
-        let problems = quarantine_problems(QUARANTINE, &all_boot_names(), today());
+        let problems = quarantine_problems(QUARANTINE, &known_probes(), today());
         assert!(problems.is_empty(), "{problems:?}");
+        // The probe of the job of its own is on the list, and `standalone` runs it.
+        assert!(
+            QUARANTINE
+                .iter()
+                .any(|e| e.0 == "nginx-probe" && e.1 == 826)
+        );
+        assert!(STANDALONE.contains(&"nginx-probe"));
+        assert!(standalone("no-such-probe").is_err());
     }
 
     #[test]
