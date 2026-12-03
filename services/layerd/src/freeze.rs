@@ -68,6 +68,10 @@ pub struct Waits {
     /// A client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE: the order is
     /// ordered or at the thread.
     pub order: bool,
+    /// A write of COMPOSITION that the hasher asked for (a seal, the flags of a check, the counter
+    /// of numbers, a drop, the raise of the root) is ordered or at the thread: the job of the
+    /// hasher goes on only when the write has ended, and a seal ends with it.
+    pub commit: bool,
 }
 
 impl Waits {
@@ -75,7 +79,8 @@ impl Waits {
     /// `break-layerd-freeze-unpressed` leaves out the clients that wait for an order.
     pub fn press(self) -> bool {
         let order = self.order && !cfg!(feature = "break-layerd-freeze-unpressed");
-        self.copy || self.copies_full || self.counter || self.change_lock || order
+        let commit = self.commit && !cfg!(feature = "break-layerd-seal-commit-unpressed");
+        self.copy || self.copies_full || self.counter || self.change_lock || order || commit
     }
 }
 
@@ -96,6 +101,18 @@ mod tests {
             ..Waits::default()
         };
         assert!(freeze.press());
+    }
+
+    #[cfg(not(feature = "break-layerd-seal-commit-unpressed"))]
+    #[test]
+    fn a_commit_alone_presses_the_worker_and_its_end_lowers_it() {
+        let commit = Waits {
+            commit: true,
+            ..Waits::default()
+        };
+        assert!(commit.press());
+        // The write has ended and nothing else waits: the worker goes down again.
+        assert!(!Waits::default().press());
     }
 
     #[test]

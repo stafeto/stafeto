@@ -16,8 +16,8 @@
 //! the phases:
 //!
 //! - no line of init about a silent service;
-//! - the freeze under load is committed within 30 s of its request, before the script ends the
-//!   layer service (the reply of a freeze waits for the seal of the layer, which the budget of the
+//! - the freeze under load is committed before the script ends the layer service, and the layer
+//!   it froze is sealed, both within 120 s of the request (the reply of a freeze waits for the seal of the layer, which the budget of the
 //!   hasher paces and the load slows by design, so the probe reads the commit);
 //! - the time from the end of the layer service to its new instance READY (T) under load is at
 //!   most three times that of the control and two seconds;
@@ -70,10 +70,11 @@ const MACHINE: qemu::Machine = qemu::Machine {
 
 /// The faults, the package and the feature of each and the check it must fail (the start of the
 /// message of that check).
-pub const BREAKS: [(&str, &str, &str); 3] = [
+pub const BREAKS: [(&str, &str, &str); 4] = [
     ("break-datafs-worker-at-programs", "datafsd", "L: "),
     ("break-layerd-hasher-below-programs", "layerd", "T: "),
     ("break-layerd-freeze-unpressed", "layerd", "freeze: "),
+    ("break-layerd-seal-commit-unpressed", "layerd", "seal: "),
 ];
 
 /// What one phase of the script did.
@@ -82,6 +83,8 @@ pub struct Phase {
     /// Each freeze: its name and the instants the last request was sent, the layer service made the
     /// commit and the freeze ended (after the seal of the layer), in ms of uptime.
     pub freezes: Vec<(String, u64, u64, Option<u64>)>,
+    /// The instant the first layer was sealed after the commit of the freeze, in ms of uptime.
+    pub sealed_ms: Option<u64>,
     /// The instant the script ended the layer service, in ms of uptime.
     pub die_ms: Option<u64>,
     /// The end of the layer service sent to the new instance READY with its layers sealed, in ms.
@@ -166,6 +169,11 @@ pub fn phase(lines: &[String], name: &str) -> Result<Phase, String> {
         .ok_or_else(|| format!("the freeze {name}-1 was never committed"))?;
     out.freezes
         .push((format!("{name}-1"), sent, committed, at("ended", true)));
+    out.sealed_ms = own
+        .iter()
+        .filter(|l| l.starts_with("layerd: layer ") && l.contains(" sealed at "))
+        .filter_map(|l| number_after(l, " sealed at "))
+        .find(|t| *t >= committed);
     let die = own
         .iter()
         .find(|l| l.starts_with("layer-names: die sent at "))
@@ -210,13 +218,27 @@ pub fn judge(lines: &[String], quiet: &Phase, load: &Phase) -> Vec<String> {
             ));
         }
     }
-    // The script ends the layer service 30 s after the request: a freeze that the worker has not
+    // The seal of the layer ends with a write of COMPOSITION of the worker thread, which stands
+    // below the programs unless the service raises it for the write.
+    for (name, sent, _, _) in &load.freezes {
+        match load.sealed_ms {
+            Some(sealed) if sealed.saturating_sub(*sent) <= FREEZE_MAX_MS => {}
+            Some(sealed) => bad.push(format!(
+                "seal: the layer of {name} was sealed {} ms after the request under load, {FREEZE_MAX_MS} ms are the bound",
+                sealed.saturating_sub(*sent)
+            )),
+            None => bad.push(format!(
+                "seal: the layer of {name} was not sealed in the loaded phase"
+            )),
+        }
+    }
+    // The script ends the layer service 10 s after the request (after the wait for the seal): a freeze that the worker has not
     // taken by then waits for the new instance.
     if let (Some(die), Some((name, _, committed, _))) = (load.die_ms, load.freezes.first())
         && *committed > die
     {
         bad.push(format!(
-            "freeze: {name} was not committed in the 30 s before the layer service was ended (it was committed {} ms after)",
+            "freeze: {name} was not committed in the 10 s before the layer service was ended (it was committed {} ms after)",
             committed - die
         ));
     }
@@ -364,6 +386,17 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
                 FREEZE_WITHIN.as_secs()
             )
         })?;
+        run.expect_line(
+            "the seal of the frozen layer",
+            |l| l.starts_with("layerd: layer ") && l.contains(" sealed at "),
+            FREEZE_WITHIN,
+        )
+        .map_err(|e| {
+            format!(
+                "seal: the layer of load-1 was not sealed within {} s of its commit: {e}",
+                FREEZE_WITHIN.as_secs()
+            )
+        })?;
         // The new instance of the layer service answers STARTING until its build ends: the script
         // asks every second, and a service that never gets there stops the run here.
         wait(&mut run, "layer-load: load end", READY_WITHIN).map_err(|e| {
@@ -496,6 +529,7 @@ mod tests {
                 "layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 1100 ms of uptime"
                     .to_owned(),
             );
+            v.push("layerd: layer 02 sealed at 1300 ms of uptime".to_owned());
             v.push(format!(
                 "layer-names: freeze {name}-1 ended at 1500 ms of uptime, 0 STARTING answers"
             ));
@@ -587,6 +621,25 @@ mod tests {
             "{bad:?}"
         );
         assert!(!bad[0].contains(crate::ci::TIMING_MARK));
+    }
+
+    #[test]
+    fn a_seal_that_comes_late_or_never_fails() {
+        let mut v = lines((8000, 1000, 400, 300), (12000, 1000, 600, 350));
+        let q = phase(&v, "quiet").unwrap();
+        for line in v.iter_mut() {
+            if line.starts_with("layerd: layer 02 sealed at 1300") {
+                *line = "layerd: layer 02 sealed at 400000 ms of uptime".to_owned();
+            }
+        }
+        let l = phase(&v, "load").unwrap();
+        // Both phases carry the late line: the load phase is judged.
+        let bad = judge(&v, &q, &l);
+        assert!(bad.iter().any(|b| b.starts_with("seal: ")), "{bad:?}");
+        v.retain(|l| !l.contains("sealed at"));
+        let l = phase(&v, "load").unwrap();
+        let bad = judge(&v, &q, &l);
+        assert!(bad.iter().any(|b| b.contains("was not sealed")), "{bad:?}");
     }
 
     #[test]

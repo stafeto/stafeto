@@ -1335,6 +1335,7 @@ impl Layerd {
         // ones (a walk of the table of the change jobs) only when they are still open.
         let mut waits = layerd::freeze::Waits {
             copy: !self.waiters.is_empty(),
+            commit: worker::commit_busy(),
             ..layerd::freeze::Waits::default()
         };
         if !waits.press() {
@@ -1516,6 +1517,12 @@ impl Layerd {
         let sent = worker::publish_commit(&self.core.composition, kind);
         if sent {
             self.commit_at = rt::time::now();
+            // The worker has no budget and stands below the programs: while the write is ordered
+            // it stands at their level, or the seal, the check and the removal of layers wait for
+            // as long as the programs spin.
+            if !cfg!(feature = "break-layerd-seal-commit-unpressed") {
+                self.press();
+            }
         }
         sent
     }
