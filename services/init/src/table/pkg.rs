@@ -435,17 +435,21 @@ pub const BLK_PROBE_TABLE: &[Record] = &[super::normal::TABLE[0], BLK, BLK_PROBE
 
 /// The budgets of the data file service. `serve` is the request thread's: 100 us of each 10 ms
 /// (1 % of CPU 0), at 32 once spent. A request is a copy of at most 1 KiB into a job and a reply.
-/// `work` is the worker thread's, which does the jobs on the volume at 30: 3 ms of each 10 ms (30 %
-/// of CPU 1), at 1 once spent, below every program of POSIX. It stands on CPU 1 because the budgets
+/// `work` is the worker thread's, which does the jobs on the volume at 33: 3 ms of each 10 ms (30 %
+/// of CPU 1), at 1 once spent, below every program of POSIX. The level 33 is above the ceiling of
+/// the programs (31) and the `SERVICE_LOW` (32) and below the loop of the layer service (34) and
+/// the loop of this service (36), which wait for its work: a program that spins on CPU 1 gives way
+/// at each wake-up of the worker, and the worker never waits out a quantum of 4 ms. A worker with no budget
+/// (a machine with one CPU, a kernel that refuses the budget) stays at 30. It stands on CPU 1 because the budgets
 /// of CPU 0 already take 74.5 % of the 75 % the table allows on EC2 (the admission check refuses
 /// 30 % more there); the service puts the worker thread on CPU 1 when it has the budget, and a
 /// machine with one CPU gets no `work` budget (init gives a budget only to an instance whose mask
 /// holds its CPU), so the worker stays on the CPU of the loop with no budget. The budget does not bound the length of
 /// a job: a job of seconds (a walk, an RMDIR in a large volume, a long listing) waits for the disk
 /// nearly all the time, and a wait spends nothing. It bounds the share of the CPU the worker takes
-/// from the programs below 30 in the spans where it computes (the checksums of littlefs over blocks
-/// in its cache, the compaction of a pair of metadata blocks, a walk over blocks already read): 30 %
-/// at 30, and what is left of the period only when nothing else wants the CPU.
+/// from the programs in the spans where it computes (the checksums of littlefs over blocks in its
+/// cache, the compaction of a pair of metadata blocks, a walk over blocks already read): 30 %, and
+/// what is left of the period only when nothing else wants the CPU.
 pub const DATAFS_BUDGETS: &[Budget] = &[
     Budget {
         name: "serve",
@@ -465,7 +469,8 @@ pub const DATAFS_BUDGETS: &[Budget] = &[
 
 /// The data file service (services/datafs): the files of `/data` on the data partition of the disk
 /// service. Its request thread works at 36 under a budget, above the clients of POSIX (ceiling 31) and
-/// below the disk service (39) whose client its worker is, at 30. Its quota is the worker's stack, the
+/// below the disk service (39) whose client its worker is, at 33 under its budget (30 without one).
+/// Its quota is the worker's stack, the
 /// disk buffer and room over. The allocator's window (one bit for
 /// each block, 128 KiB for a volume of 4 GiB, 32 pages, and the same again for the copy a walk keeps) and the cache of 512 metadata blocks (2 MiB, 512 pages, for the build of the
 /// layer index: stafeto#657) are in the volume's memory, which is a static of the program in `.bss`: the loader pays for the pages when it makes the process
@@ -553,13 +558,14 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// thread that registers the root works at the level `free`, 31.
 ///
 /// Two more threads. The worker (`services/layerd/src/worker.rs`) works at 29 (30 while a program
-/// waits for a copy) with no budget, on the CPUs of the service: it moves the bytes of a lower file
-/// that is written for the first time into the layer and writes COMPOSITION (a write holds the lock
-/// of the changes for its calls, so it may not fall to the level 1 behind the programs), with
-/// sessions of its own with the two file services (a second CONNECT to each gives a session of its
+/// waits for a copy, a FREEZE, a ROLLBACK or a REMOVE) with no budget, on the CPUs of the service:
+/// it moves the bytes of a lower file that is written for the first time into the layer and writes
+/// COMPOSITION (a write holds the lock of the changes for its calls, so it may not fall to the
+/// level 1 behind the programs), with sessions of its own with the two file services (a second CONNECT to each gives a session of its
 /// own: init labels each) and a window of 128 KiB. The hasher (`services/layerd/src/hasher.rs`)
-/// works at 29 under the budget `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the
-/// worker of the data file service), and on the CPU of the loop when the record has no CPU 1: it
+/// works at 32 under the budget `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the
+/// worker of the data file service, which stands at 33 and which it calls), and at 29 on the CPU of
+/// the loop when the record has no CPU 1: it
 /// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
 /// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH
 /// and removes the files of removed layers, with a third session with the data file service and a

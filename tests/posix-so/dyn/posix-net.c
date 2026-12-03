@@ -124,14 +124,25 @@ static void pair(int lis, int port, int *client, int *server)
 	*server = s;
 }
 
+/* Waits until `fd` can be read: a byte sent on the loopback arrives after a step of the
+ * service that sends and a step that receives, so a read on a socket that does not block can
+ * come first on a loaded CPU. A real loss fails at the bound. */
+static void wait_in(int fd)
+{
+	struct pollfd pf = { fd, POLLIN, 0 };
+	REQUIRE(poll(&pf, 1, 2000) == 1 && (pf.revents & POLLIN));
+}
+
 /* A byte each way, both read. */
 static void exchange(int c, int s, char tag)
 {
 	char got = 0;
 	REQUIRE(send(c, &tag, 1, 0) == 1);
+	wait_in(s);
 	REQUIRE(recv(s, &got, 1, 0) == 1 && got == tag);
 	char back = (char)(tag ^ 0x55);
 	REQUIRE(send(s, &back, 1, 0) == 1);
+	wait_in(c);
 	REQUIRE(recv(c, &got, 1, 0) == 1 && got == back);
 }
 
@@ -1797,6 +1808,64 @@ static void timewait_syn(void)
 	REQUIRE(s2 >= 0);
 	exchange(c2, s2, 'b');
 	REQUIRE(close(c2) == 0 && close(s2) == 0 && close(lis) == 0);
+}
+
+/* A connection reset by the close of the client with unread bytes leaves the server end closed
+ * and held by the program. A later client on the same source port (the same four) is accepted:
+ * its SYN does not go to the closed end. The closed end still reports its error and closes. */
+static void closed_four_once(int fillers)
+{
+	/* Sockets that stand before the listener move the places of its queue socket and of the
+	 * replacement the accept gives it: the closed end and the sockets that listen then stand in
+	 * sets of the service that differ for some number of them. */
+	int fill[8];
+	for (int i = 0; i < fillers; i++) {
+		fill[i] = socket(AF_INET, SOCK_STREAM, 0);
+		REQUIRE(fill[i] >= 0);
+	}
+	int port, lis = listener(1, &port);
+	int c, s;
+	pair(lis, port, &c, &s);
+	struct sockaddr_in me;
+	socklen_t len = sizeof me;
+	REQUIRE(getsockname(c, (struct sockaddr *)&me, &len) == 0);
+	/* The client closes with a byte it did not read: the connection is reset. */
+	REQUIRE(send(s, "u", 1, 0) == 1);
+	pause_ms(100);
+	REQUIRE(close(c) == 0);
+	struct pollfd pf = { s, POLLIN, 0 };
+	REQUIRE(poll(&pf, 1, 2000) == 1 && (pf.revents & (POLLERR | POLLHUP | POLLIN)));
+	pause_ms(100);
+	int c2 = socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(c2 >= 0);
+	int one = 1;
+	REQUIRE(setsockopt(c2, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) == 0);
+	REQUIRE(bind(c2, (struct sockaddr *)&me, sizeof me) == 0);
+	struct sockaddr_in a = at(LOOPBACK, port);
+	nonblock(c2);
+	errno = 0;
+	REQUIRE(connect(c2, (struct sockaddr *)&a, sizeof a) == -1 && errno == EINPROGRESS);
+	struct pollfd pc = { c2, POLLOUT, 0 };
+	REQUIRE(poll(&pc, 1, 3000) == 1 && (pc.revents & POLLOUT) && !(pc.revents & POLLERR));
+	int err = -1;
+	len = sizeof err;
+	REQUIRE(getsockopt(c2, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0);
+	int s2 = accept(lis, NULL, NULL);
+	REQUIRE(s2 >= 0);
+	exchange(c2, s2, 'z');
+	/* The closed end reports the reset once and closes. */
+	char got;
+	errno = 0;
+	REQUIRE(recv(s, &got, 1, MSG_DONTWAIT) == -1 && errno == ECONNRESET);
+	REQUIRE(close(s) == 0 && close(c2) == 0 && close(s2) == 0 && close(lis) == 0);
+	for (int i = 0; i < fillers; i++)
+		REQUIRE(close(fill[i]) == 0);
+}
+
+static void closed_four(void)
+{
+	for (int fillers = 0; fillers < 8; fillers++)
+		closed_four_once(fillers);
 }
 
 /* A listener of the group of SO_REUSEPORT in a child: it accepts what the
@@ -3908,6 +3977,7 @@ static const struct {
 	{ "listen-again", listen_again },
 	{ "syn-full", syn_full },
 	{ "timewait-syn", timewait_syn },
+	{ "closed-four", closed_four },
 	{ "reuseport-4", reuseport_4 },
 	{ "reuseport-handoff", reuseport_handoff },
 	{ "reuseport-churn", reuseport_churn },

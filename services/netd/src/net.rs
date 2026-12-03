@@ -22,7 +22,9 @@ use netd::frames::Dest;
 use netd::interest::Interests;
 use netd::owners::Owners;
 use netd::passes::Passes;
-use netd::places::{Held, Places, SOCKETS_LIMIT, SOCKETS_MAX, State, orphan_is_over};
+use netd::places::{
+    Held, Places, SOCKETS_LIMIT, SOCKETS_MAX, State, held_closed_gives_up_four, orphan_is_over,
+};
 use netd::ports::{Binding, PortMap, Proto};
 use netd::queue::{self, Oldest, ReapBudget, member_timeout_s};
 use netd::reuse::{Groups, Members, NO_GROUP};
@@ -1668,6 +1670,28 @@ impl Net {
                 {
                     let built = self.reap_member(stack, place);
                     budget.charge(built);
+                    existing = self.demux.find(&conn);
+                }
+                // A stream that a session still holds and that closed (the
+                // peer's reset after our `close` with unread data, an abort)
+                // keeps its key and would send the SYN of a later client on
+                // the same four to a socket that answers with an RST. Its key
+                // leaves the table; the stream keeps its place, its data and
+                // its error, and its close frees it as any other. The SYN goes
+                // to the listening description.
+                if let Some(place) = existing
+                    && held_closed_gives_up_four(
+                        syn,
+                        self.socks[place].listener != NO_PLACE,
+                        self.places.state(place) == State::Orphan,
+                        self.socks[place]
+                            .handle
+                            .is_some_and(|h| stack.tcp(h).state() == tcp::State::Closed),
+                    )
+                {
+                    if let Some(key) = self.socks[place].key.take() {
+                        self.demux.remove(&key);
+                    }
                     existing = self.demux.find(&conn);
                 }
                 // A SYN on the four of a queue socket that is neither listening

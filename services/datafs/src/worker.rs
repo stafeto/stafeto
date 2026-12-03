@@ -10,6 +10,7 @@
 use crate::clock::Clock;
 use crate::identity::{Identities, Notary};
 use crate::shared::*;
+use crate::stats;
 use crate::window::{self, Windows};
 use abi::{Access, MESSAGE_MAX, Rights, Source};
 use core::sync::atomic::AtomicBool;
@@ -54,8 +55,27 @@ pub fn view<K>(i: usize) -> core::mem::ManuallyDrop<Handle<K>> {
     Handle::borrowed(abi::Handle(RAW[i].load(Acquire)))
 }
 
-/// The level of the thread: below the disk service (39) it calls, below the clients' ceiling.
+/// The level of the thread without a budget: below the disk service (39) it calls, at the level of
+/// the POSIX programs (their ceiling is 31). A thread that stood here with a budget would wait out
+/// the quantum of a program that spins on its CPU at every wake-up.
 pub const LEVEL: u8 = 30;
+/// The level of the thread with its budget bound: above the ceiling of the POSIX programs (31, the
+/// `SERVICE_FREE` of the table of init) and the `SERVICE_LOW` (32) of the loops that spent their
+/// budgets, below the loop of the layer service (34) and the loop of this service (36), which wait
+/// for its work. The budget (3 ms of 10 ms on CPU 1) limits the time it takes from the programs.
+pub const LEVEL_BUDGETED: u8 = 33;
+
+// The ceiling of the POSIX programs is 31 (`SERVICE_FREE` of the table of init); the loop of the layer
+// service stands at 34. The compiler holds the level between them.
+const _: () = assert!(LEVEL_BUDGETED > 31 && LEVEL_BUDGETED < 34 && LEVEL < LEVEL_BUDGETED);
+
+/// The level the thread stands at now, `LEVEL` until the budget is bound.
+static LEVEL_NOW: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(LEVEL);
+
+/// The level of the thread, and of the channels, notifications and timers it waits on.
+pub fn level() -> u8 {
+    LEVEL_NOW.load(Acquire)
+}
 
 /// The ticks the worker has spent in the reads of the disk (the request, the disk service's work
 /// and the answer), the steps build: a walk's own work is its time less this.
@@ -224,7 +244,9 @@ fn work_ran() -> (u64, u64) {
 /// The name of the worker's budget in the start data (init's table, `DATAFS_BUDGETS`).
 pub const WORK: &str = "work";
 
-pub fn start(
+/// Creates the thread and binds its budget; the thread does not begin (`begin`) before the caller
+/// has made the channels at `level()`, which is known from here on.
+pub fn prepare(
     process: &Handle<Process>,
     budget: Option<Handle<rt::handle::Budget>>,
 ) -> Result<Handle<rt::handle::Thread>, abi::Error> {
@@ -269,9 +291,22 @@ pub fn start(
         // has charged around a walk (`walk`).
         WORK_BUDGET.store(kept.raw().0, Release);
         core::mem::forget(kept);
+        // The thread under its budget stands above the programs: a program that spins on its CPU
+        // then gives way at once at each wake-up. The loops that wait for its work stand above it.
+        // The break `break-datafs-worker-at-programs` leaves the thread at the level of the programs.
+        if !cfg!(feature = "break-datafs-worker-at-programs")
+            && sys::thread_set_priority(&thread, LEVEL_BUDGETED, abi::Policy::RoundRobin).is_ok()
+        {
+            LEVEL_NOW.store(LEVEL_BUDGETED, Release);
+        }
+        rt::println!("datafs: the worker stands at level {}", level());
     }
-    sys::thread_start(&thread)?;
     Ok(thread)
+}
+
+/// The thread begins.
+pub fn begin(thread: &Handle<rt::handle::Thread>) -> Result<(), abi::Error> {
+    sys::thread_start(thread)
 }
 
 /// How long the thread waits for the disk service to answer one request it took: a read or a write
@@ -360,6 +395,7 @@ impl Disk {
     /// thread at the worker's progress.
     fn finish(&self, key: u64) -> Result<(), Status> {
         let done = self.finish_call(key);
+        stats::job_disk_call();
         PROGRESS.store(rt::time::ticks_to_ns(rt::time::now()), Release);
         done
     }
@@ -534,7 +570,7 @@ fn crash_budget(count: &mut u32) -> bool {
 #[cfg(feature = "crash")]
 fn crash_now() -> ! {
     rt::println!("datafs: crash point {}", CRASH_AT);
-    let held = sys::channel_create(LEVEL);
+    let held = sys::channel_create(level());
     loop {
         if let Ok(channel) = &held {
             let _ = sys::receive(channel);
@@ -575,15 +611,15 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     if info.block as usize != SECTOR {
         return Err("the disk has blocks of other than 512 bytes");
     }
-    let own = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
+    let own = sys::channel_create(level()).map_err(|_| "no channel")?;
     let notify = sys::handle_label(
         &own,
         Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE,
         1,
-        LEVEL,
+        level(),
     )
     .map_err(|_| "no notification")?;
-    let timer = sys::timer_create(&own, LEVEL).map_err(|_| "no timer")?;
+    let timer = sys::timer_create(&own, level()).map_err(|_| "no timer")?;
     let _ = CELLS;
     Ok(Disk {
         session,
@@ -762,7 +798,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     // back. A timer on the kick channel wakes the thread when the queue has been empty for
     // `datafs::idle::QUIET_NS` (the first walk and the refresh walk alike); without one (the kernel
     // refused it) the first walk starts at once and the refresh does not happen.
-    let timer = sys::timer_create(&kicks, LEVEL).ok();
+    let timer = sys::timer_create(&kicks, level()).ok();
     let mut idle = Idle {
         first_pending: volume.is_some(),
         orphans_pending: volume.is_some(),
@@ -777,7 +813,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     #[cfg(feature = "count")]
     let mut said = (0u64, 0u64, 0u64);
     // The timer that wakes the worker when a lease lapses: the jobs that wait for it go then.
-    let lease_timer = sys::timer_create(&kicks, LEVEL).ok();
+    let lease_timer = sys::timer_create(&kicks, level()).ok();
     loop {
         while let Some(i) = next_job(server, &mut volume) {
             if STOPPING.load(Acquire) && stop_decision() == Drain::GiveUp {
@@ -802,6 +838,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
             }
             server.set_job_queued(job.queued_at.load(Acquire));
+            stats::job_begin(job.kind, request, job.owner);
             #[cfg(feature = "steps")]
             let began = rt::time::now();
             #[cfg(feature = "steps")]
@@ -1006,6 +1043,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             tell_pairs();
             #[cfg(feature = "steps")]
             stretch::end();
+            stats::job_end();
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
             if STOPPING.load(Acquire) {
@@ -1150,7 +1188,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
             }
         }
+        stats::sleeping();
         let _ = sys::receive(&kicks);
+        stats::woke();
     }
 }
 

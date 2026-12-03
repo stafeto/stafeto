@@ -63,14 +63,16 @@ const MIRROR_PORT: u16 = 8443;
 
 /// The boot scripts the list of `/etc/rc` may name: the five servers' and helpers' of the image, and
 /// `layer-time`, which only the image of the measurement of the layered root has (`aws image
-/// --layered`; the list skips a script the image has no file for).
-const SCRIPTS: [&str; 6] = [
+/// --layered`), and `layer-cli`, which only the image of the probe of the command `layer` has
+/// (`cargo xtask layer-cli`); the list skips a script the image has no file for.
+const SCRIPTS: [&str; 7] = [
     "ec2-key",
     "dropbear",
     "landing",
     "web",
     "fast",
     "layer-time",
+    "layer-cli",
 ];
 /// Programs that listen on a port when started, which no boot script of the image runs.
 const FORBIDDEN: [&str; 7] = [
@@ -100,14 +102,38 @@ const PLACEHOLDER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA placeholder";
 
 /// The script that stands for `ec2-key` in the image of the run: it writes the key of the run as
-/// the metadata of an instance would give it.
+/// the metadata of an instance would give it (the placeholder while no run has made its key).
+///
+/// The text depends on `KEY` at the moment of the call and on nothing else: nothing is kept for the
+/// life of the process, because a job that asked for the script before `run_key` made the key (the
+/// image of `layer-cli` is made from the list of this image, `rootfs::layered`) would otherwise fix
+/// the placeholder for `net-try`, which runs in the same process.
 pub fn key_script() -> &'static [u8] {
-    static SCRIPT: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
-    SCRIPT.get_or_init(|| {
-        let key = KEY.get().map_or(PLACEHOLDER_KEY, String::as_str);
-        let text = crate::net_ssh::key_script_text(key, "");
-        Box::leak(text.into_bytes().into_boxed_slice())
-    })
+    key_script_for(KEY.get().map(String::as_str))
+}
+
+/// The script for `key` (None: the placeholder). One text is made for each key and kept, so the
+/// calls with one key give one slice, and a call with another key gives its own script.
+pub fn key_script_for(key: Option<&str>) -> &'static [u8] {
+    static SCRIPTS: std::sync::Mutex<Vec<(String, &'static [u8])>> =
+        std::sync::Mutex::new(Vec::new());
+    let key = key.unwrap_or(PLACEHOLDER_KEY);
+    let mut scripts = SCRIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, bytes)) = scripts.iter().find(|(k, _)| k == key) {
+        return bytes;
+    }
+    let text = crate::net_ssh::key_script_text(key, "");
+    let bytes: &'static [u8] = Box::leak(text.into_bytes().into_boxed_slice());
+    scripts.push((key.to_owned(), bytes));
+    bytes
+}
+
+/// The script of an image that has no login to a key of a run (the probe `layer-cli`): the
+/// placeholder key, whatever `KEY` holds.
+pub fn placeholder_key_script() -> &'static [u8] {
+    key_script_for(None)
 }
 
 // ---- the image check ---------------------------------------------------------------------
@@ -1779,6 +1805,26 @@ mod tests {
         files.into_iter().filter(|f| f.path != path).collect()
     }
 
+    /// A job that asks for the script of `ec2-key` before the key of the run is made (the list of
+    /// the image of `layer-cli` is the try-out's, `rootfs::layered`) leaves nothing that the image
+    /// of `net-try` takes: its script carries the key of its run, whatever was asked first.
+    #[test]
+    fn the_script_of_the_run_carries_its_key_whatever_asked_first() {
+        const RUN: &str =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustTheKeyOfTheRunForTheTestXXXXXXXXXXXX run";
+        // The probe's image is made first, from the list of the try-out's image, with no key made.
+        let _ = rootfs::layered(crate::layer_cli::IMAGE).unwrap();
+        let first = key_script_for(None);
+        assert!(String::from_utf8_lossy(first).contains(PLACEHOLDER_KEY));
+        // Then the run makes its key: its image has that key and not the placeholder.
+        let run = key_script_for(Some(RUN));
+        let text = String::from_utf8_lossy(run);
+        assert!(text.contains(RUN), "{text}");
+        assert!(!text.contains(PLACEHOLDER_KEY));
+        // And the probe still has the placeholder.
+        assert_eq!(placeholder_key_script(), first);
+    }
+
     #[test]
     fn both_images_of_the_try_out_pass_the_image_check() {
         for image in [AWS_IMAGE, IMAGE] {
@@ -1798,6 +1844,7 @@ mod tests {
                 "/bin/dropbearkey",
                 "/bin/openssl",
                 "/bin/pkg",
+                "/bin/layer",
                 "/etc/rc",
                 "/etc/rc.d/ec2-key",
                 "/etc/rc.d/dropbear",
@@ -2014,7 +2061,7 @@ mod tests {
         let line = rc.lines().find(|l| l.starts_with("for name in ")).unwrap();
         assert_eq!(
             line,
-            "for name in ec2-key dropbear landing web fast layer-time; do"
+            "for name in ec2-key dropbear landing web fast layer-time layer-cli; do"
         );
         let names: Vec<&str> = line["for name in ".len()..line.len() - 4]
             .split_whitespace()

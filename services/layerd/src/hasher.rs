@@ -3,11 +3,12 @@
 
 //! The hasher thread of the layer service (the layered file system, step C5 part C): the hash jobs,
 //! the load of a sealed layer from its MANIFEST at the start, the merge of a SQUASH and the
-//! removal of layers. The thread works at the level 29 under the budget `work` (2 ms of each 10 ms
-//! on CPU 1, one below the worker thread of the data file service and the POSIX programs), so that
-//! a seal or a check (hours of hashing in units of 2.2 M ticks) never holds the CPU against the data
-//! file service the loop waits for in the calls it makes; once the budget is spent it works at the
-//! level 1 with the rest.
+//! removal of layers. The thread works at the level 32 under the budget `work` (2 ms of each 10 ms
+//! on CPU 1, above the POSIX programs and below the worker thread of the data file service, which
+//! it calls), so that a seal or a check (hours of hashing in units of 2.2 M ticks) never holds the
+//! CPU against the data file service the loop waits for in the calls it makes, and a program that
+//! spins never holds the thread back; once the budget is spent it works at the level 1 with the
+//! rest. A thread with no budget stands at the level 29, below the programs.
 //!
 //! The copies up and the writes of COMPOSITION are the other thread's (`worker.rs`), which has no
 //! budget: a write of COMPOSITION holds the lock of the changes for its data calls, and a thread
@@ -36,9 +37,19 @@ use proto_data as p;
 use rt::handle::{Channel, Process};
 use rt::{Handle, sys};
 
-/// The level of the thread: one below the worker thread of the data file service and the POSIX
-/// programs.
+/// The level of the thread without a budget: one below the POSIX programs, whose own level is 30.
 pub const LEVEL: u8 = 29;
+/// The level of the thread with its budget bound: above the ceiling of the POSIX programs (31, the
+/// `SERVICE_FREE` of the table of init), below the worker thread of the data file service (33),
+/// which it calls. The budget (2 ms of each 10 ms on CPU 1) limits what it takes from the programs;
+/// a hasher below them would wait for the whole time they spin, and the clients of the layer
+/// service would be answered STARTING for as long.
+pub const LEVEL_BUDGETED: u8 = 32;
+/// The level of the worker thread of the data file service under its budget
+/// (`datafs::worker::LEVEL_BUDGETED`, in another program): the hasher stands below it.
+const DATAFS_WORKER_BUDGETED: u8 = 33;
+// The ceiling of the POSIX programs is 31 (`SERVICE_FREE` of the table of init).
+const _: () = assert!(LEVEL_BUDGETED > 31 && LEVEL_BUDGETED < DATAFS_WORKER_BUDGETED);
 /// The thread's message buffer: the page after the one of the copy thread.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 /// Where the window is mapped (the copy thread's is at 0x58_4000_0000).
@@ -372,11 +383,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
     .map_err(|_| "the window did not map")?;
     let mut data = Data::new(start.data);
     data.window(&memory).map_err(|_| "the window was refused")?;
-    let jobs = sys::channel_create(LEVEL).map_err(|_| "no channel for the thread")?;
-    let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, LEVEL)
-        .map_err(|_| "no kick for the thread")?;
     DONE.store(start.done.into_raw().0, Release);
-    JOBS.store(jobs.into_raw().0, Release);
     DATA.store(data.session.into_raw().0, Release);
     MEMORY.store(memory.into_raw().0, Release);
     // The thread that has the budget stands on CPU 1 (the budget's CPU, which init gives only to an
@@ -406,7 +413,22 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
     };
     // The budget is bound before the thread begins. A kernel that refuses it leaves the thread at
     // its level with no limit: the line says so.
-    let _ = rt::budget::bind("layerd", "the hasher", budget, &thread);
+    let level = if matches!(
+        rt::budget::bind("layerd", "the hasher", budget, &thread),
+        Ok(Some(_))
+    ) && !cfg!(feature = "break-layerd-hasher-below-programs")
+        && sys::thread_set_priority(&thread, LEVEL_BUDGETED, abi::Policy::RoundRobin).is_ok()
+    {
+        LEVEL_BUDGETED
+    } else {
+        LEVEL
+    };
+    rt::println!("layerd: the hasher stands at level {level}");
+    // The channel and the kick of the thread stand at its level.
+    let jobs = sys::channel_create(level).map_err(|_| "no channel for the thread")?;
+    let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, level)
+        .map_err(|_| "no kick for the thread")?;
+    JOBS.store(jobs.into_raw().0, Release);
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
     core::mem::forget(thread);
     KICK.store(kick.raw().0, Release);

@@ -146,6 +146,21 @@ pub fn layer_time_files() -> Vec<RootFile> {
     ]
 }
 
+/// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
+/// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
+/// script of the phases, which takes the file of the script of the measurement.
+pub fn layer_load_files() -> Vec<RootFile> {
+    vec![
+        file("/bin/layer-names", 0o755, ROOT, "layer-names"),
+        of(
+            "/etc/rc.d/layer-time",
+            0o755,
+            ROOT,
+            Source::Bytes("layer-load-rc", include_bytes!("../../tools/rc/layer-load")),
+        ),
+    ]
+}
+
 const fn dir(path: &'static str) -> RootFile {
     RootFile {
         path,
@@ -329,7 +344,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 81] = [
+const SYSTEM_PATHS: [&str; 82] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -431,6 +446,7 @@ const SYSTEM_PATHS: [&str; 81] = [
     // The package tool and what it trusts: the official repository's line and the roots
     // of the build (the owner's repositories and keys come from the layer of settings).
     "/bin/pkg",
+    "/bin/layer",
     "/etc/pkg",
     "/etc/pkg/keys",
     "/etc/pkg/official",
@@ -801,7 +817,18 @@ pub fn has_data_service(name: &str) -> bool {
 
 /// The images of the try-out on EC2 and on QEMU.
 pub fn is_aws_image(name: &str) -> bool {
-    matches!(name, "boot-aws.img" | "boot-aws-qemu.img")
+    matches!(twin(name), "boot-aws.img" | "boot-aws-qemu.img")
+}
+
+/// The image whose tree and packages `name` has: the images of the probe `layer-cli` are the image of
+/// the try-out on QEMU with files of their own (`layer_cli::extra_files`), so that the probe and
+/// `net-try` write no file together.
+pub fn twin(name: &str) -> &str {
+    if crate::layer_cli::is_image(name) {
+        crate::net_try::IMAGE
+    } else {
+        name
+    }
 }
 
 /// The probes of BusyBox's package (tests of the C library's account and journal calls) that
@@ -818,6 +845,7 @@ fn owns(package: &crate::packages::Package, path: &str) -> bool {
 /// the bytes the list gives them when those differ from the package's own;
 /// all others are the system's.
 pub fn layered(name: &str) -> Result<Layered, String> {
+    let name = twin(name);
     let packages: Vec<crate::packages::Package> = crate::packages::of_image(name)?
         .into_iter()
         .filter(|p| !(p.files.is_empty() && p.dirs.is_empty()))
@@ -2109,6 +2137,8 @@ fn pkg_files(address: &str, roots: &[u8]) -> Vec<RootFile> {
     let roots: &'static [u8] = Box::leak(roots.to_vec().into_boxed_slice());
     vec![
         file("/bin/pkg", 0o755, ROOT, "pkg"),
+        // The command of the layers: a program of every image that has the package tool.
+        file("/bin/layer", 0o755, ROOT, "layer"),
         dir("/etc/pkg"),
         dir("/etc/pkg/keys"),
         of(
@@ -2293,6 +2323,8 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
 
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
+    let image = name;
+    let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
         "boot-service-budget.img"
@@ -2426,19 +2458,28 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 files.extend(try_files());
                 if crate::layer_time() {
                     files.extend(layer_time_files());
-                    // The try-out on QEMU's emulation runs the freezes with no loops (two loops
-                    // starve the services there); the image of EC2 has no such file and runs two.
-                    if std::env::var("STAFETO_LAYER_TIME_LOOPS").as_deref() == Ok("0") {
+                    // The try-out on QEMU's emulation runs the freezes with no loops by default
+                    // (`cargo xtask layer-time loops N` sets the number); the image of EC2 has no
+                    // such file and runs two.
+                    if let Ok(loops) = std::env::var("STAFETO_LAYER_TIME_LOOPS") {
+                        let text: &'static [u8] =
+                            Box::leak(format!("{loops}\n").into_bytes().into_boxed_slice());
                         files.push(of(
                             "/etc/layer-time-loops",
                             0o644,
                             ROOT,
-                            Source::Bytes("layer-time-loops", b"0\n"),
+                            Source::Bytes("layer-time-loops", text),
                         ));
                     }
                 }
                 if name == "boot-aws-qemu.img" {
-                    let script = crate::net_try::key_script();
+                    // The probe of the command `layer` has no login: its image must not fix the key of a run
+                    // of `net-try` that builds its own image in the same process.
+                    let script = if crate::layer_cli::is_image(image) {
+                        crate::net_try::placeholder_key_script()
+                    } else {
+                        crate::net_try::key_script()
+                    };
                     for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/ec2-key") {
                         f.source = Some(Source::Bytes("ec2-key-probe", script));
                     }
@@ -3779,6 +3820,15 @@ mod tests {
                 assert!(is_system(path));
             }
             assert!(is_system("/bin/pkg"));
+            // The command of the layers comes with the package tool.
+            let command = files.iter().find(|f| f.path == "/bin/layer").unwrap();
+            assert_eq!(
+                (command.mode, command.uid, command.gid),
+                (0o755, 0, 0),
+                "{image}"
+            );
+            assert_eq!(command.source, Some(Source::Elf("layer")));
+            assert!(is_system("/bin/layer"));
         }
         for image in ["boot-base.img", "boot-full.img", "boot-aws.img"] {
             assert_eq!(
@@ -3808,7 +3858,7 @@ mod tests {
         assert!(
             files_of("boot-ash-dialog.img")
                 .iter()
-                .all(|f| f.path != "/bin/pkg")
+                .all(|f| f.path != "/bin/pkg" && f.path != "/bin/layer")
         );
     }
 

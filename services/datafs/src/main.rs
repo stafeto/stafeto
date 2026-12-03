@@ -5,9 +5,9 @@
 //! process. The main thread is the loop of a service (rt::service): it takes a request, copies it into
 //! a job and defers the reply, so a step is a copy of at most 1 KiB and stays short whatever the disk
 //! does; it answers the heartbeat and sends the reply of each job the worker has finished. The worker
-//! thread (`worker.rs`, level 30) picks the data partition, mounts littlefs on it and runs the jobs in
-//! the order they came, waiting in calls to the disk service. A session that goes has what it held
-//! closed by a job of the worker.
+//! thread (`worker.rs`, level 33 under its budget, 30 without one) picks the data partition, mounts
+//! littlefs on it and runs the jobs in the order they came, waiting in calls to the disk service. A
+//! session that goes has what it held closed by a job of the worker.
 
 #![no_std]
 #![no_main]
@@ -15,6 +15,7 @@
 mod clock;
 mod identity;
 mod shared;
+mod stats;
 mod window;
 mod worker;
 
@@ -118,10 +119,15 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
-    let Ok(jobs) = sys::channel_create(worker::LEVEL) else {
+    // The worker is made first: its level is known when its budget is bound, and its channel and
+    // kick stand at that level.
+    let Ok(thread) = worker::prepare(&s.process, work) else {
         return NOT_REGISTERED;
     };
-    let Ok(kick) = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, worker::LEVEL) else {
+    let Ok(jobs) = sys::channel_create(worker::level()) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(kick) = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, worker::level()) else {
         return NOT_REGISTERED;
     };
     for (i, raw) in [
@@ -146,9 +152,10 @@ fn main(_: u64) -> u64 {
         STORAGE.get().cast::<u8>(),
         core::mem::size_of::<datafs::Storage>(),
     );
-    let Ok(_thread) = worker::start(&s.process, work) else {
+    if worker::begin(&thread).is_err() {
         return NOT_REGISTERED;
-    };
+    }
+    core::mem::forget(thread);
     #[cfg(feature = "steps")]
     {
         rt::service::report_steps(17);
@@ -366,6 +373,7 @@ impl Datafs {
         job.ticket.store(next_ticket(), Release);
         job.queued_at.store(now_ns(), Release);
         state(i).store(QUEUED, Release);
+        stats::kicked();
         let _ = sys::notify(&self.kick, 1);
     }
 
@@ -777,6 +785,7 @@ impl Service<0> for Datafs {
             // A job that waits for a lease is looked at again each beat, whatever the worker's own
             // timer did: no wake is lost for good.
             if (0..JOBS).any(|i| state(i).load(Acquire) == PARKED) {
+                stats::kicked();
                 let _ = sys::notify(&self.kick, 1);
             }
             #[cfg(feature = "steps")]
@@ -828,6 +837,7 @@ impl Service<0> for Datafs {
             STOP_AT.store(rt::time::now().max(1), Release);
             STOPPING.store(true, Release);
             self.refuse_waiting();
+            stats::kicked();
             let _ = sys::notify(&self.kick, 1);
         }
     }

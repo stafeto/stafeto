@@ -196,6 +196,12 @@ pub fn make(dir: &Path) -> Result<(), String> {
 /// the bundle of Mozilla's roots with the CA, from the bundle that
 /// tools/build-ca-bundle.py fetched.
 pub fn ensure(renew: bool) -> Result<PathBuf, String> {
+    // Jobs of one run call this at once: the directory is made by one of them while the others wait,
+    // so none removes the files another is reading.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = dir();
     if renew || FILES.iter().any(|f| !dir.join(f).exists()) {
         let _ = std::fs::remove_dir_all(&dir);

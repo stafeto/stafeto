@@ -18,6 +18,13 @@ fi
 echo "layer-time: c5 status wait"
 layer-names status wait
 mkdir -p /c5
+# The layer that holds the copies the program made (16 MiB and more) is frozen and sealed while the
+# machine is quiet, so that the three freezes under load seal small layers: a quiet seal of it took
+# 40 s on EC2.
+echo "layer-time: c5 big layer"
+echo "big" > /c5/big
+layer-names freeze c5-big
+layer-names status wait
 # Two loops of the shell keep the general CPUs busy (the second of them is CPU 1 of a t4g.small).
 echo "layer-time: c5 freezes under load"
 # Two loops (the number in /etc/layer-time-loops, which only the try-out on QEMU's emulation sets).

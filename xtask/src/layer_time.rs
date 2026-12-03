@@ -45,6 +45,8 @@ pub fn report(lines: &[String]) -> Vec<String> {
                 || l.contains("layerd: serve ran")
                 || l.contains("init: free pages ")
                 || l.contains("busybox-probe")
+                || l.contains("datafs: worker wake mean ")
+                || l.starts_with("datafs: job ")
         })
         .cloned()
         .collect()
@@ -76,9 +78,11 @@ fn failure_of_the_service(l: &str) -> bool {
 }
 
 /// The lines of the steps of C5, each at least once (`tools/rc/layer-time`).
-const DUE_C5: [&str; 16] = [
+const DUE_C5: [&str; 18] = [
     "layer-names: die sent at ",
     " sealed at ",
+    "layer-names: freeze c5-big sent at ",
+    "layer-names: freeze c5-big ended at ",
     "layer-names: freeze c5-load-1 sent at ",
     "layer-names: freeze c5-load-3 ended at ",
     "layer-names: freeze c5-quiet sent at ",
@@ -116,7 +120,7 @@ pub fn check(lines: &[String]) -> Result<(), String> {
     // What the measurement on AWS reads from the console: the seal time of each layer the freezes
     // sealed (02 to 05), the hold of the lock by kind, and the first build of the index of both
     // instances (the boot and the restarted one).
-    for layer in ["02", "03", "04", "05"] {
+    for layer in ["02", "03", "04", "05", "06"] {
         let due = format!("layerd: layer {layer} sealed at ");
         if !lines.iter().any(|l| l.contains(&due)) {
             return Err(format!("the line {due:?} did not come"));
@@ -139,12 +143,13 @@ pub fn check(lines: &[String]) -> Result<(), String> {
             "{first_builds} first builds of the index came with READY at, the boot and the restart were due"
         ));
     }
-    // Four freezes, one rollback, one check, four waits for the status.
+    // Five freezes (the big layer, three under load, one quiet), one rollback, one check, five waits
+    // for the status.
     for (series, times) in [
-        ("freeze", 4),
+        ("freeze", 5),
         ("rollback", 1),
         ("check", 1),
-        ("status wait", 4),
+        ("status wait", 5),
     ] {
         let sent = format!("layer-names: {series}");
         let n = lines
@@ -206,18 +211,107 @@ pub fn check(lines: &[String]) -> Result<(), String> {
     if counts < 1 {
         return Err("the layer service printed no count of its answers STARTING".to_owned());
     }
+    // The criteria of the repeat of the measurement on EC2 (#741): no service found silent, no job
+    // of the data file service that ran over 5 s (the image has the feature `wake-stats`), the
+    // freezes committed and sealed, the rollback taken to READY.
+    if let Some(bad) = lines
+        .iter()
+        .find(|l| l.contains("silent service") || l.contains("went silent"))
+    {
+        return Err(format!("a service was found silent: {bad}"));
+    }
+    if let Some(bad) = lines
+        .iter()
+        .find(|l| l.starts_with("datafs: job ") && l.contains(" running "))
+    {
+        return Err(format!("a job of the data file service ran long: {bad}"));
+    }
+    timings(lines)?;
     Ok(())
 }
 
-pub fn command(_args: &[String]) -> Result<(), String> {
+/// The series of freezes of the script in their order.
+const FREEZES: [&str; 5] = ["c5-big", "c5-load-1", "c5-load-2", "c5-load-3", "c5-quiet"];
+
+fn uptime_after(line: &str, prefix: &str) -> Option<u64> {
+    let rest = line.split(prefix).nth(1)?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// The commit moment and the seal moment of each freeze (ms after the request) and the time of the
+/// rollback to READY, as lines for the report. A freeze is paired with its first commit line after
+/// the request and with the seal line of the layer it froze (`freeze ok frozen=NN`); a freeze with
+/// no commit or no seal, or no rollback READY, is an error.
+pub fn timings(lines: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for name in FREEZES {
+        let series = format!("layer-names: freeze {name} ");
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with(&format!("{series}sent at ")))
+            .ok_or_else(|| format!("the freeze {name} has no line of its request"))?;
+        let sent = uptime_after(&lines[at], " sent at ")
+            .ok_or_else(|| format!("the freeze {name} has no instant"))?;
+        let committed = lines[at..]
+            .iter()
+            .filter(|l| l.contains("layerd: commit Freeze held the lock "))
+            .filter_map(|l| uptime_after(l, ", at "))
+            .find(|t| *t >= sent)
+            .ok_or_else(|| format!("the freeze {name} was never committed"))?;
+        let layer = lines[at..]
+            .iter()
+            .take_while(|l| !l.starts_with(&format!("{series}ended at ")))
+            .find_map(|l| l.strip_prefix("layer-names: freeze ok frozen="))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| format!("the freeze {name} did not say the layer it froze"))?;
+        let sealed = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("layerd: layer {layer:02} sealed at ")))
+            .and_then(|l| uptime_after(l, " sealed at "))
+            .ok_or_else(|| format!("the layer {layer:02} of the freeze {name} was never sealed"))?;
+        out.push(format!(
+            "layer-time: freeze {name} (layer {layer:02}) committed {} ms after the request, sealed {} ms after it",
+            committed - sent,
+            sealed.saturating_sub(sent)
+        ));
+    }
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("layer-names: rollback sent at "))
+        .ok_or("the rollback has no line of its request")?;
+    let sent = uptime_after(&lines[at], " sent at ").ok_or("the rollback has no instant")?;
+    let ready = lines[at..]
+        .iter()
+        .filter(|l| l.contains("built again in ") && l.contains("READY at "))
+        .find_map(|l| uptime_after(l, "READY at "))
+        .ok_or("the rollback never reached READY")?;
+    out.push(format!(
+        "layer-time: rollback to READY {} ms after the request",
+        ready.saturating_sub(sent)
+    ));
+    Ok(out)
+}
+
+pub fn command(args: &[String]) -> Result<(), String> {
+    // `loops N`: the freezes under N busy loops of the shell (the default is none: under the
+    // emulation the loops starve the services unless the levels of the services stand above them).
+    let loops = match args {
+        [] => "0".to_owned(),
+        [word, n] if word == "loops" && n.parse::<u32>().is_ok() => n.clone(),
+        _ => return Err("layer-time [loops N]".to_owned()),
+    };
     // Read where the program list and the files of the image are made.
     // SAFETY: xtask is single-threaded here, before anything is built.
     unsafe {
         std::env::set_var("STAFETO_LAYERED_ROOT", "1");
         std::env::set_var("STAFETO_LAYER_TIME", "1");
-        // Two busy loops starve the services of the emulation (TCG): the twin runs the freezes with
-        // none, and the loops are measured on EC2.
-        std::env::set_var("STAFETO_LAYER_TIME_LOOPS", "0");
+        // The number of busy loops of the freezes under load: none by default (the loops are
+        // measured on EC2), `loops N` for the try of the levels of the services on the emulation.
+        std::env::set_var("STAFETO_LAYER_TIME_LOOPS", &loops);
     }
     let machine = &qemu::VIRT_2G;
     if machine.ram() < 2 << 30 {
@@ -284,8 +378,9 @@ pub fn command(_args: &[String]) -> Result<(), String> {
     let output = run.stop();
     crate::symbolize::backtrace(&output.lines, &kernel.elf);
     ended?;
-    let lines = report(&output.lines);
+    let mut lines = report(&output.lines);
     check(&output.lines)?;
+    lines.extend(timings(&output.lines)?);
     println!(
         "layer-time: the measurement ran on the image of the try-out on QEMU in {} s; the lines of it:",
         began.elapsed().as_secs()
@@ -308,13 +403,23 @@ mod tests {
             "layerd: STARTING answered 3: build 3 notary 0 jobs 0 copies 0 compaction 0 reaper 0 listing 0 lock 0".to_owned(),
         ];
         v.extend(DUE.iter().map(|d| format!("{d}: 5 us")));
-        for s in [
+        for (i, s) in [
+            "freeze c5-big",
             "freeze c5-load-1",
             "freeze c5-load-2",
             "freeze c5-load-3",
             "freeze c5-quiet",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             v.push(format!("layer-names: {s} sent at 100 ms of uptime"));
+            v.push("layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 105 ms of uptime".to_owned());
+            v.push(format!(
+                "layer-names: freeze ok frozen={} live={} root=ab chain=cd",
+                i + 2,
+                i + 3
+            ));
             v.push(format!(
                 "layer-names: {s} ended at 120 ms of uptime, 0 STARTING answers"
             ));
@@ -326,6 +431,7 @@ mod tests {
             "status wait",
             "status wait",
             "status wait",
+            "status wait",
         ] {
             v.push(format!("layer-names: {s} sent at 130 ms of uptime"));
             v.push(format!(
@@ -333,7 +439,13 @@ mod tests {
             ));
         }
         v.push("layer-names: die sent at 155 ms of uptime".to_owned());
-        for (n, at) in [("02", 110), ("03", 111), ("04", 112), ("05", 113)] {
+        for (n, at) in [
+            ("02", 110),
+            ("03", 111),
+            ("04", 112),
+            ("05", 113),
+            ("06", 114),
+        ] {
             v.push(format!("layerd: layer {n} sealed at {at} ms of uptime"));
         }
         for kind in ["Seal", "Rollback"] {
@@ -398,6 +510,7 @@ mod tests {
             "layer 03 sealed at",
             "layer 04 sealed at",
             "layer 05 sealed at",
+            "layer 06 sealed at",
             "commit Freeze held",
             "commit Seal held",
             "commit Rollback held",
@@ -421,6 +534,36 @@ mod tests {
         assert!(check(&v).is_err());
         let mut v = lines();
         v.remove(2);
+        assert!(check(&v).is_err());
+    }
+
+    #[test]
+    fn the_criteria_of_the_repeat_on_ec2_are_each_checked() {
+        let mut v = lines();
+        let t = timings(&v).unwrap();
+        assert_eq!(t.len(), 6);
+        assert!(
+            t[1].contains("c5-load-1 (layer 03) committed 5 ms after the request, sealed 11 ms")
+        );
+        assert!(t[5].contains("rollback to READY 20 ms"));
+        for (bad, what) in [
+            ("init: layerd silent service at 87087.206 ms", "silent"),
+            ("init: datafs went silent at 1 ms", "went silent"),
+            (
+                "datafs: job Open of client 0x5 running 5400 ms, 40 disk calls",
+                "long job",
+            ),
+        ] {
+            v.push(bad.to_owned());
+            assert!(check(&v).is_err(), "{what}");
+            v.pop();
+        }
+        // A freeze with no commit line, and a rollback that never reached READY.
+        let mut v = lines();
+        v.retain(|l| !l.contains("commit Freeze"));
+        assert!(check(&v).is_err());
+        let mut v = lines();
+        v.retain(|l| !l.contains("built again in"));
         assert!(check(&v).is_err());
     }
 

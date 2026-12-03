@@ -333,6 +333,37 @@ mod tests {
     }
 
     #[test]
+    fn layers_command_limits_are_the_constants() {
+        assert_eq!(layer::STARTING_WINDOW_MS % 1000, 0);
+        assert_eq!(layer::BUSY_PAUSE_MS % 1000, 0);
+        check(
+            "docs/layers.md",
+            "### Limits of the command",
+            &[
+                (
+                    "Seconds the command waits for a service that builds its index",
+                    layer::STARTING_WINDOW_MS / 1000,
+                ),
+                (
+                    "Sends of a request that is answered BUSY",
+                    u64::from(layer::BUSY_TRIES),
+                ),
+                (
+                    "Seconds between two sends of a BUSY request",
+                    layer::BUSY_PAUSE_MS / 1000,
+                ),
+                ("Bytes of the note of `freeze -m`", layer::NOTE_MAX as u64),
+                (
+                    "Digits of a chain id the command accepts at least",
+                    layer::PREFIX_MIN as u64,
+                ),
+            ],
+        );
+        // The note of a snapshot and the note of a layer are one limit.
+        assert_eq!(layer::NOTE_MAX, proto_layer::NOTE_MAX);
+    }
+
+    #[test]
     fn layers_statuses_are_the_codes() {
         let text = text_of("docs/layers.md");
         for (name, code) in [

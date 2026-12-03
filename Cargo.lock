@@ -626,6 +626,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "layer"
+version = "0.7.0-pre.0"
+dependencies = [
+ "libc-ffi",
+ "posix-abi",
+ "posix-crt",
+ "proto-layer",
+ "proto-pkg",
+ "proto-process",
+ "proto-wire",
+ "rt",
+]
+
+[[package]]
 name = "layer-names"
 version = "0.1.0"
 dependencies = [
@@ -2198,6 +2212,7 @@ dependencies = [
  "fscommon",
  "init",
  "kcore",
+ "layer",
  "layerd",
  "netd",
  "pkgd",

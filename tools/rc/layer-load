@@ -1,0 +1,83 @@
+# /etc/rc.d/layer-time in the image of `cargo xtask layer-load`: the layer service under busy
+# programs on two CPUs. Two phases of the same steps, one on a quiet machine (the control) and one
+# with three loops of the shell, which keep both CPUs busy whatever CPU each takes: a write and a
+# freeze, the end of the layer service and the wait for its new instance. Each step prints
+# `layer-names: <series> sent at <ms> ms of uptime` and `... ended at ...`; the markers
+# `layer-load: <phase> begin` and `end` tell the probe where a phase lies. The seconds before the end
+# of a phase let the data file service say its counts of the wake-ups of its worker (`datafs:
+# worker wake ...`, at most once a second) after the last step. The freeze of the loaded phase runs
+# on its own and is not waited for: its reply comes when the layer is sealed, which takes as long
+# as the budget of the hasher lets it (minutes under loops on an emulated CPU). The script waits for the seal and then ends the
+# layer service, and the probe reads the commit of the freeze from the line
+# of the layer service. A freeze that lost its session is sent again to the new instance.
+if [ ! -x /bin/layer-names ]; then
+    echo "layer-load: no layer-names in this image"
+    exit 0
+fi
+echo "layer-load: first status wait"
+layer-names status wait
+mkdir -p /c5
+
+# A FREEZE is refused with BUSY while the layer service commits something of its own (the counter of
+# numbers): it is sent again after a second, up to twenty times.
+freeze() {
+    n=0
+    while [ $n -lt 20 ]; do
+        if layer-names freeze "$1"; then
+            return 0
+        fi
+        sleep 1
+        n=$((n + 1))
+    done
+    return 1
+}
+
+# The first path after the end of the layer service may meet the session of the old instance.
+touch_c5() {
+    echo "$1" > /c5/$1-last 2>/dev/null
+    echo "$1" > /c5/$1-last 2>/dev/null
+}
+
+phase() {
+    echo "layer-load: $1 begin"
+    echo "$1" > /c5/$1-1
+    if [ "$2" = background ]; then
+        freeze "$1-1" &
+        sleep 10
+        # Returns when the layer is sealed: the seal ends with a write of the worker thread of the
+        # layer service, which stands below the loops unless the service raises it.
+        # The wait says the layers stay unsealed while no seal is queued yet: it is asked again.
+        n=0
+        until layer-names status wait || [ $n -ge 60 ]; do
+            sleep 2
+            n=$((n + 1))
+        done
+    else
+        freeze "$1-1"
+    fi
+    layer-names die
+    # The new instance answers STARTING until its index is built.
+    until layer-names status; do
+        sleep 1
+    done
+    sleep 2
+    touch_c5 "$1"
+    echo "layer-load: $1 end"
+}
+
+touch_c5 first
+sleep 2
+touch_c5 first
+phase quiet foreground
+
+pids=
+n=0
+while [ $n -lt 3 ]; do
+    while :; do :; done &
+    pids="$pids $!"
+    n=$((n + 1))
+done
+phase load background
+kill $pids
+wait $pids 2>/dev/null
+echo "layer-load: done"

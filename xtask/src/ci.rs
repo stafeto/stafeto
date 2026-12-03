@@ -148,7 +148,20 @@ struct Split {
 /// The probes with this start of their name run in the group `net`.
 const NET_PREFIX: &str = "net-";
 /// The probes of the group `net` that do not start with the prefix.
-const NET_NAMED: [&str; 18] = [
+///
+/// `layer-cli` and `layer-cli breaks` run beside `net-try` and the others in the lanes of the group.
+/// What they write under `target/` is theirs alone: the images `boot-layer-cli.img` and
+/// `boot-layer-cli-break.img` with their directories under `images/`, `layer-cli-<pid>-<0|1>/` (the
+/// disk of the loader and the data volume), `efi-vars-layer-cli-*` and the stripped `runas` of
+/// `pkg-probe/` under a name of the call. What they share is made once and read alone: relibc,
+/// the packages of `target/pkg`, the probe CA (made under a lock), the development keys of
+/// `target/keys` (made so that a key another job has just made is reused, `keys::load_or_generate`),
+/// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
+/// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
+/// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
+const NET_NAMED: [&str; 20] = [
+    "layer-cli",
+    "layer-cli breaks",
     "posix-net",
     "posix-net steps",
     "fstack-probe",
@@ -357,6 +370,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break copy-in-loop", 620),
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
+    // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
+    // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
+    ("layer-load", 170),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -372,6 +388,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy full", 45),
     ("layer-posix freeze", 50),
     ("layer-posix freeze breaks", 90),
+    // Measured (3 December, on the Mac beside other QEMUs, the images built): 84 s and 83 s, each of
+    // two boots of 23 to 36 s with the waits of the script. The group `net` runs them (NET_NAMED).
+    ("layer-cli", 90),
+    ("layer-cli breaks", 90),
     ("layer-tamper", 30),
     ("layer-tamper breaks", 25),
     ("layer-cut seal", 45),
@@ -447,7 +467,7 @@ const BUDGET_NAMED: [&str; 2] = ["service-budget", "budget-breaks"];
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 13] = [
+const HEAVY: [&str; 14] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -455,6 +475,9 @@ const HEAVY: [&str; 13] = [
     "random restart breaks",
     "efi breaks",
     "layer-probe steps",
+    // Two threads of the emulation and three spinning programs of the guest: the ratios of the
+    // loaded phase against the quiet one need the host to itself.
+    "layer-load",
     "posix-procs smp 4",
     "net-probe",
     "fstack-device",
@@ -466,7 +489,15 @@ const HEAVY: [&str; 13] = [
 /// The probes that run alone on their runner, after the other lanes: the steps of the NVMe
 /// service are read from the start of the console, where the kernel log loses records when the
 /// host is slow (stafeto/stafeto#455), so no other QEMU may run beside it.
-const SOLO: [&str; 1] = ["nvme-persist steps"];
+///
+/// `layer-cli` and `layer-cli breaks` run in this lane as well. They boot the try-out image of
+/// `net-try` under names of their own and take what they share (the packages of `target/pkg`, the
+/// probe CA, the development keys, the lists of files of that image) in one process with it; a
+/// value of that kind, once cached by the probe that asked first, reached `net-try` and fixed its
+/// image without the key of its run (stafeto/stafeto#847). After the other lanes no job of the group
+/// runs beside them, whatever else is found shared. They need no port of the host, so the lane costs
+/// them only their place in the line.
+const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
 
 /// How the failure of a probe is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,6 +528,9 @@ const TIMING: &[&str] = &[
     "lvgl-probe",
     // 60 seconds of the host's time for the probe to end (the timeout only).
     "posix-lock-pages",
+    // The ratios of the loaded phase against the quiet one (the restart, the wait for a call, the
+    // wake of the worker); a silent service and a freeze that does not commit are not marked.
+    "layer-load",
     // The longest wait of a request of the network service in a flood, in microseconds of the
     // guest's time on TCG (four CPUs, so no `-icount`: the guest's time follows the host's).
     "fast-switch-saturate",
@@ -1555,6 +1589,8 @@ mod tests {
         assert_eq!(
             net,
             [
+                "layer-cli",
+                "layer-cli breaks",
                 "net-probe",
                 "net-curl",
                 "net-ssh",
@@ -1740,6 +1776,7 @@ mod tests {
             [
                 "lvgl-probe",
                 "posix-lock-pages",
+                "layer-load",
                 "fast-switch-saturate",
                 "fast-switch-share",
                 "data-fast",
