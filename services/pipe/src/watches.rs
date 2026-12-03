@@ -10,7 +10,7 @@ struct Registration {
     label: u64,
     key: u64,
     set: WatchSet,
-    queues: [u8; MAX],
+    queues: [u16; MAX],
     retired: bool,
     cleaned: u8,
     /// How many of the record's unique queues are subscribed so far.
@@ -58,15 +58,15 @@ impl Portion {
     };
 }
 /// Each readiness operation subscribes once to an underlying queue: a ring
-/// end (0 to 127) or a socket (128 to 255).
-pub fn unique_queues(queues: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    let mut seen = [0u128; 2];
+/// end (0 to 127), a socket (128 to 167) or an eventfd (`event::QUEUE_BASE` and up).
+pub fn unique_queues(queues: &[u16]) -> impl Iterator<Item = u32> + '_ {
+    let mut seen = [0u128; 3];
     queues
         .iter()
         .copied()
         .filter(move |&queue| {
             let bit = 1u128 << (queue % 128);
-            let word = &mut seen[usize::from(queue / 128)];
+            let word = &mut seen[usize::from(queue / 128).min(2)];
             let fresh = *word & bit == 0;
             *word |= bit;
             fresh
@@ -112,7 +112,7 @@ impl<const N: usize> Pool<N> {
         label: u64,
         key: u64,
         set: &WatchSet,
-        queues: &[u8; MAX],
+        queues: &[u16; MAX],
     ) -> Option<usize> {
         let (at, free) = self
             .list
@@ -261,10 +261,10 @@ impl<const N: usize> Pool<N> {
             .map_or(0, |r| usize::from(r.registered))
     }
     /// The queues of the record at `at`.
-    pub fn queues_at(&self, at: usize) -> Option<&[u8; MAX]> {
+    pub fn queues_at(&self, at: usize) -> Option<&[u16; MAX]> {
         self.list[at].as_ref().map(|r| &r.queues)
     }
-    pub fn queues(&self, label: u64, key: u64) -> Option<&[u8; MAX]> {
+    pub fn queues(&self, label: u64, key: u64) -> Option<&[u16; MAX]> {
         self.list
             .iter()
             .flatten()

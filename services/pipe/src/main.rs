@@ -806,7 +806,7 @@ impl PipeService {
         if let Some(key) = read.key
             && (!self.ops.waits(s.label(), key)
                 || self.watches.get(s.label(), key).is_some()
-                || ((endpoint.is_named() || endpoint.is_sock())
+                || ((endpoint.is_named() || endpoint.is_sock() || endpoint.is_event())
                     && self.io[((key & 0xffff_ffff) - 1) as usize].endpoint != endpoint))
         {
             return Answer::Status(Status::Kernel(Error::BadState));
@@ -846,7 +846,7 @@ impl PipeService {
         if let Some(key) = write.key
             && (!self.ops.waits(s.label(), key)
                 || self.watches.get(s.label(), key).is_some()
-                || ((endpoint.is_named() || endpoint.is_sock())
+                || ((endpoint.is_named() || endpoint.is_sock() || endpoint.is_event())
                     && self.io[((key & 0xffff_ffff) - 1) as usize].endpoint != endpoint))
         {
             return Answer::Status(Status::Kernel(Error::BadState));
@@ -919,7 +919,7 @@ impl PipeService {
         };
         #[cfg(feature = "steps")]
         let t_parse = rt::time::now();
-        let mut queues = [0u8; watch::MAX];
+        let mut queues = [0u16; watch::MAX];
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
@@ -930,7 +930,7 @@ impl PipeService {
                 Ok(value) => value,
                 Err(code) => return status(code),
             };
-            *queue = canonical as u8;
+            *queue = canonical as u16;
             ready.events[i] = events & (set.items[i].events | watch::ALWAYS);
         }
         rt::service::step_detail(set.len as u64);
@@ -2000,6 +2000,7 @@ const PROBE_METHODS: &[u16] = &[
     44,
     45,
     46,
+    47,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -2069,6 +2070,23 @@ impl Service<0> for PipeService {
                     .create(&mut s.data.held, r.label(), s.data.root, flags)
                 {
                     Ok((read, write)) => words(r, &[read, write]),
+                    Err(code) => status(code),
+                }
+            }
+            Some(Method::EventfdCreate) => {
+                let mut body = r.body();
+                let (initial, flags) = match (body.u32(), body.u32()) {
+                    (Ok(initial), Ok(flags)) if body.finish().is_ok() => (initial, flags),
+                    _ => return Answer::Status(Status::BadSize),
+                };
+                if s.data.held.count() + self.named.reservations(s.label()) + 1 > HELD_MAX {
+                    return status(proto_pipe::MFILE);
+                }
+                match self
+                    .pipes
+                    .event_create(&mut s.data.held, s.data.root, initial, flags)
+                {
+                    Ok(id) => words(r, &[id]),
                     Err(code) => status(code),
                 }
             }
