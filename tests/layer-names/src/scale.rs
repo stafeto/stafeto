@@ -4,7 +4,7 @@
 //! The scale checks of `cargo xtask layer-steps`: the live layer of the volume holds 8,192 names
 //! and 2,005 marks of deletion (`data_image::layer_steps_entries`): a chain of 246 directories with
 //! a file at its end (a path of 247 components), the directory `/etc` of 1,024 files that the lower
-//! `/etc` lists beside, files in `d00` and on, the directory `/marks` of 2,000 marks, the opaque
+//! `/etc` lists beside, files in `d00` and on, the directories `/marks` and `/marks2` of 1,000 marks each, the opaque
 //! directory `/opq` and `/mk2` of five marks. After the reads come the changes: at the depth of
 //! 240, over a chain of 32 lower directories, of a directory of 1,024 names, into the opaque
 //! directory, of a directory of marks, and a rename onto a directory of marks. The service has built its index in steps by the time the probe starts; the
@@ -29,6 +29,8 @@ use rt::handle::{Channel, Handle};
 /// volume (`STEPS_MARKS` and `STEPS_MK2_MARKS`).
 const NAMES: u32 = 8192;
 const MARKS: u32 = 2005;
+/// The marks of `/marks2`, which the probe leaves alone (`/marks` and `/mk2` go).
+const MARKS_KEPT: u32 = 1000;
 /// The directories of the chain of lower directories below `/lowdeep` (`xtask::layer_steps`).
 /// The service resolves a lower path one step of the RAM file service at a time (about 1,400
 /// ticks each, polled in the steps of its loop), so the length of the path does not make a step
@@ -305,7 +307,7 @@ pub fn run() -> i32 {
     // The last names of the table are found: a name of the last directory.
     t.check(
         "a name of the last directory of the layer",
-        match super::stat(&names, "/d06/n0762") {
+        match super::stat(&names, "/d06/n0761") {
             Ok(info) if info.kind == 2 => Ok(()),
             _ => Err(format_args!("not found")),
         },
@@ -707,11 +709,11 @@ fn changes(
             Ok(())
         }
     });
-    // 6. A directory of 2,000 marks removed: the name is free at once, STATUS falls by 2,001 when
+    // 6. A directory of 1,000 marks removed: the name is free at once, STATUS falls by 1,001 when
     // the reaper is done, and a new directory of the name lists empty.
-    t.check("a directory of 2,000 marks removed and made again", {
+    t.check("a directory of 1,000 marks removed and made again", {
         let before = status_of(control).map_or(0, |s| s.names);
-        // The listing of the directory walks 2,000 marks, none of them a name: a request looks at
+        // The listing of the directory walks 1,000 marks, none of them a name: a request looks at
         // a bounded number of entries (`SLOTS_PER_READDIR`) and the listing takes several.
         let listed = super::list_of(names, "/marks");
         if !matches!(&listed, Some(l) if l.count <= 2 && !l.any_starts("m")) {
@@ -721,7 +723,7 @@ fn changes(
         } else {
             let mut fell = false;
             for _ in 0..6000 {
-                if status_of(control).is_some_and(|s| s.names + 2001 == before) {
+                if status_of(control).is_some_and(|s| s.names + 1001 == before) {
                     fell = true;
                     break;
                 }
@@ -729,7 +731,7 @@ fn changes(
                 unsafe { usleep(10_000) };
             }
             if !fell {
-                Err(format_args!("STATUS did not fall by 2,001"))
+                Err(format_args!("STATUS did not fall by 1,001"))
             } else if change(names, n::ChangeOp::Mkdir, 0o755, "/marks", "") != 0 {
                 Err(format_args!("the mkdir failed"))
             } else {
@@ -819,25 +821,24 @@ fn changes(
     );
     // 10. The counts after all of it, when the reaper is done.
     let name = "status counts the names after the changes";
+    const KEPT: u32 = LOWMIX + MARKS_KEPT;
     let mut last = None;
     for _ in 0..6000 {
         last = status_of(control);
-        if last.is_some_and(|s| s.deleted == LOWMIX && s.names == NAMES_AFTER + LOWMIX) {
+        if last.is_some_and(|s| s.deleted == KEPT && s.names == NAMES_AFTER + KEPT) {
             break;
         }
         // SAFETY: a plain call of relibc.
         unsafe { usleep(10_000) };
     }
     match last {
-        Some(s)
-            if s.added == NAMES_AFTER && s.deleted == LOWMIX && s.names == NAMES_AFTER + LOWMIX =>
-        {
+        Some(s) if s.added == NAMES_AFTER && s.deleted == KEPT && s.names == NAMES_AFTER + KEPT => {
             t.ok(name);
         }
         Some(s) => t.fail(
             name,
             format_args!(
-                "added {} deleted {} names {}, due {NAMES_AFTER}, {LOWMIX} and their sum",
+                "added {} deleted {} names {}, due {NAMES_AFTER}, {KEPT} and their sum",
                 s.added, s.deleted, s.names
             ),
         ),

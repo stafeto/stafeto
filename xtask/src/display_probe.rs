@@ -158,7 +158,7 @@ fn drive(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
 /// `cargo xtask display-probe` and its run in `test` under HVF.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     libc_so()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-display.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

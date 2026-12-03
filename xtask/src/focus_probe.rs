@@ -760,7 +760,7 @@ fn drive_top(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
 /// -icount with the compositor counting its steps, which must include SET_TEXT,
 /// SIZE and the manager's operations, and every one stays under the bound.
 fn top_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     if !counted {
         let image = build_boot_image("boot-focus-top.img", &TOP_PROGRAMS, BOOT_PROFILE)?;
         let scratch = Scratch::new()?;
@@ -831,7 +831,7 @@ pub fn top(machine: &qemu::Machine) -> Result<(), String> {
 /// monitor against the guest's CRC and the tablet's click, and, on QEMU's own
 /// emulation, the steps of the services under -icount.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-focus.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -885,7 +885,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 /// steps, which must include the READ of a window's session of keys, and
 /// every one stays under the bound.
 fn wm_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let (name, programs) = if counted {
         ("boot-focus-wm-steps.img", &WM_STEPS_PROGRAMS)
     } else {
@@ -937,7 +937,7 @@ fn wm_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
 /// The run under -icount: the clients do not wait for the monitor, and the
 /// services' steps are read from their lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-focus-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

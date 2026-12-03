@@ -3590,6 +3590,12 @@ static int role(const char *name) {
     if (strcmp(name, "sleep") == 0 || strcmp(name, "sleep2") == 0) {
         for (;;) sleep(60);
     }
+    if (strcmp(name, "sleepbyte") == 0) {
+        /* Tells the parent, on the descriptor in argv[2], that the program
+         * runs; then sleeps like "sleep". */
+        if (argc_seen > 2) (void)write(atoi(argv_seen[2]), "e", 1);
+        for (;;) sleep(60);
+    }
     if (strcmp(name, "nap") == 0) {
         pause_ms(300);
         return 3;
@@ -5211,14 +5217,24 @@ static int setpgid_fork(void) {
     expect("its group back", getpgid(child), getpgid(0));
     kill(child, SIGKILL);
     reap("the child of fork that moved", child, 0, SIGKILL);
+    /* The execed program writes its byte once it runs, so the parent reads
+     * it only after the exec has been committed. */
+    int ready[2];
+    expect("pipe for the exec", pipe(ready), 0);
     child = fork();
     if (child == 0) {
-        char *next[] = {"procs-child", "sleep", NULL};
+        char fd_text[16];
+        snprintf(fd_text, sizeof fd_text, "%d", ready[1]);
+        char *next[] = {"procs-child", "sleepbyte", fd_text, NULL};
         char *env[] = {NULL};
+        close(ready[0]);
         execve("/bin/procs-child", next, env);
         _exit(1);
     }
-    pause_ms(300);
+    close(ready[1]);
+    char byte = 0;
+    expect("the byte of the execed child", (int)read(ready[0], &byte, 1), 1);
+    close(ready[0]);
     expect("setpgid of a child after exec", setpgid(child, child) == -1 ? errno : 0, EACCES);
     kill(child, SIGKILL);
     reap("the child that execed", child, 0, SIGKILL);
@@ -5229,12 +5245,18 @@ static int setpgid_fork(void) {
     expect("setpgid of a child of posix_spawn", setpgid(spawned, spawned) == -1 ? errno : 0, EACCES);
     kill(spawned, SIGKILL);
     reap("the child of posix_spawn", spawned, 0, SIGKILL);
+    int led[2];
+    expect("pipe for the setsid", pipe(led), 0);
     child = fork();
     if (child == 0) {
+        close(led[0]);
         if (setsid() < 0) _exit(1);
+        (void)write(led[1], "s", 1);
         for (;;) pause_ms(1000);
     }
-    pause_ms(100);
+    close(led[1]);
+    expect("the byte of the session leader", (int)read(led[0], &byte, 1), 1);
+    close(led[0]);
     expect("setpgid of a child that leads its session", setpgid(child, child) == -1 ? errno : 0, EPERM);
     kill(child, SIGKILL);
     reap("the leader child", child, 0, SIGKILL);

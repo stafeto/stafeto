@@ -124,6 +124,18 @@
    working directory. xtask reads the records out of such a file
    (`xtask/src/ring.rs`) and does so in its check of the ELF boot.
 
+## A service is reported silent
+
+Init keeps a watchdog for each service: the service sends HEARTBEAT every period of its record, and init finds it silent when two expiries in a row (one period apart) pass with no heartbeat. The watchdog counts from the start of the service until its REGISTER, and from the REGISTER on. The line `init: NAME silent service at T ms, ...` says what init knew at that moment. Its fields:
+
+- `registered at T ms` and `held connect answered at T ms` (or `never`): the instant of the service's REGISTER and of the last answer to a CONNECT that init held back because the target had not registered yet. A service that waits for that answer cannot send a heartbeat, so init pauses its watchdog while it holds such a CONNECT (and the thread that sends the heartbeats waits for the answer) and gives the service a full deadline from the answer. The pause looks again every period and lasts four deadlines of the record at most, counted from the first CONNECT held: a target that never registers does not leave the service unwatched for good. A service found silent after the bound has `connect held N ms` in its line. When the loop of a service starts, it sends one heartbeat at once, before the first receive.
+- `heartbeats refused R, last accepted at T ms|never`: the HEARTBEATs answered BAD_STATE since the REGISTER, and the instant of the last one accepted.
+- the thread's state, its levels and budgets, the queue of its channel, and what each CPU did while the service was silent.
+
+A silent service whose record is restarted is killed and started again on every image. A record that is never restarted is killed on the test images, which the probes of init rely on (`mute`, `quiet`, `layerd`). On the images that ship, init prints the line once, marks the service silent and goes on waiting: the next heartbeat ends the mark, with the line `init: NAME recovered after N ms`. On the AWS image and its QEMU stand, 30 s of silence in a row end with the line `init: NAME silent for N ms and never restarted: resetting the system` and an orderly stop of the system with a reset.
+
+`cargo xtask late-connect` is the probe of the pause, its bound and the first heartbeat: services whose loops start more than their deadline after their REGISTER must not be found silent, and a service that waits for ever in a CONNECT must be, after the bound. `cargo xtask late-connect breaks` runs it with each of the three fixes undone. `cargo xtask never-policy` runs a table with the image kind of AWS and a reset window of 3 s (feature `never-policy-probe`, which no shipped image builds): a service that is never restarted is kept and recovers, one that stays silent resets the machine, a restarted one is killed.
+
 ## On Apple VZ
 
 `cargo xtask vz` boots the image that ships with a boot image whose
@@ -236,6 +248,20 @@ What differs from QEMU's own emulation:
   the kernel takes the GIC's version from the device tree.
 - The processor has no AArch32 at EL0 and holds `SCTLR_EL1.ITD` and
   `SED` at 1; the kernel writes them 1 on every machine.
+
+## Chance failures in ci
+
+Every guest probe of `cargo xtask ci` has a kind (`xtask/src/ci.rs`, `TIMING` and `kind`). A `Correct` probe, the default, fails the run when it fails and is never run again. A step past its bound under `-icount` is a defect the step probes exist to catch, so all of them are `Correct`.
+
+A `Timing` probe (`lvgl-probe`, `posix-lock-pages`, `fast-switch-saturate`, `fast-switch-share`, `data-fast`, `frame-probe`, `nvme-persist steps` and `smp 4 window`) has checks that the pace of the runner decides: the seconds of a run, a rate in a window, a late frame, a console line that the kernel log lost. Such a check marks its error with the text `TIMING: ` (`TIMING_MARK`). Only a marked error is run again; a wrong line, a panic, a bad checksum or a failure of the 4-CPU init tests of `smp 4 window` fails the run at once. The marked probe that failed runs once more alone on the runner (the lane `SOLO`, after the other lanes, in every group), and the second run decides. Before the second run xtask compares the time left to the job (`CI_DEADLINE_S`, the epoch second the workflow sets at the start of the group job: its 60 minutes less 5) with 1.3 times the weight of the probe plus 120 s; a retry that does not fit is skipped and the probe fails with `TIMING-RETRY skipped: <probe>: N s left, needs about M s`. A group makes two retries at most; one more marked failure fails the group with `TIMING-RETRY cap`.
+
+The retries are reported and not limited by a rule. The log has `TIMING-DEFERRED` for a first failure that waits for the second run (the job ends as `deferred`, never as `ok`), `TIMING-RETRY: <probe>: first run failed: <message>` before the second run and `TIMING-RETRY-RESULT: <probe>: passed|failed` after it. Each retry is one annotation `::warning title=ci <group>: TIMING-RETRY::<probe>: <message>`, and the step summary of the group has the lines `retries: N (names)` and `quarantined: N (names)`. A probe that needs retries often is the one to clean up; nothing enforces a count.
+
+A new probe is `Correct` until it is added to `TIMING`; add it only when its message names a limit in time, and mark that message with `TIMING_MARK` at the place of the check.
+
+The list `QUARANTINE` (`probe, issue, day added, last day`) holds the probes whose failure does not fail the run while the issue is open. A quarantined probe runs, and its result is in the log: `QUARANTINED: <probe> (#<issue>, until <date>): <message>`. An entry lives 14 days from the day added. The host test `the_quarantine_list_of_the_repository_has_no_bad_entry` fails on an entry past its day, on one longer than 14 days and on a name that is no probe; an expired entry therefore fails the host tests of every run on that date, until the probe is fixed or the entry is removed. At run time an entry past its day no longer quarantines.
+
+The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 2 days; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. After it expired the job stops at once with `the build artifact of this run expired: use Re-run all jobs`, and no test job builds anything. The cache of the job `build` is saved by the push to main only (2.23 GiB a run); pull requests and merge queue runs restore main's cache and hand their build on by the artifact. The workflow also runs on `merge_group`, so that the merge queue of GitHub can run `ci` on a group of requests.
 
 ## Probes on GitHub runners
 

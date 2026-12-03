@@ -490,6 +490,12 @@ names ascending. Times are `YYYY-MM-DDThh:mm:ssZ`. Both parsers are strict and
 name the line of a mistake (`BadIndex(n)`, `BadRevoked(n)`); the writers read
 their own output back.
 
+The `series` of an index is the `major.minor` of the system it serves, and a system accepts
+the index of its own series only. A series is signed every week while it is supported: the
+newest series, and each older one for 30 days after its successor opened (docs/release.md,
+"Support of series"). The list of revocations goes to every series on the pages, and `publish`
+refuses the packages of a series that left.
+
 ### Keys
 
 A public key is one line, `ed25519 <base64 of 32 bytes> <name>`, in a file

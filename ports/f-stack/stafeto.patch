@@ -827,8 +827,8 @@
  
          /* case ff_EAGAIN:       same as EWOULDBLOCK */
 +#ifdef FF_STAFETO
-+        /* The C library of stafeto names 41 EWOULDBLOCK; Linux, whose
-+         * numbers it follows, has EWOULDBLOCK equal to EAGAIN. */
++        /* EWOULDBLOCK and EAGAIN are one number (11) in the C library of
++         * stafeto, as on Linux; the branch keeps the explicit EAGAIN. */
 +        case ff_EWOULDBLOCK:     errno = EAGAIN; break;
 +#else
          case ff_EWOULDBLOCK:     errno = EWOULDBLOCK; break;

@@ -430,11 +430,14 @@ pub fn make_layer_volume(path: &Path, size: u64) -> Result<(), String> {
 pub const STEPS_NAMES: usize = 8192;
 /// The bytes of `/frozenbig` in the frozen layer 00 of the scale volume.
 pub const STEPS_FROZEN_BYTES: usize = 1 << 20;
-/// The marks of deletion of the scale volume: `/marks` holds `STEPS_MARKS` of them (the build
-/// reaches `STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS` entries, near the 10,240 the table takes)
-/// and `/mk2` holds `STEPS_MK2_MARKS`, a layer directory of marks alone for a rename to land on.
-/// `/opq` is an opaque directory.
+/// The marks of deletion of the scale volume: `STEPS_MARKS` of them (the build reaches
+/// `STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS` entries, near the 10,240 the table takes), half in
+/// `/marks` and half in `/marks2` (`STEPS_MARKS_DIR` each: a directory holds at most
+/// `DIR_ENTRIES_MAX` entries, which the seal walk of the layer relies on), and `/mk2` holds
+/// `STEPS_MK2_MARKS`, a layer directory of marks alone for a rename to land on. `/opq` is an opaque
+/// directory.
 pub const STEPS_MARKS: usize = 2000;
+pub const STEPS_MARKS_DIR: usize = STEPS_MARKS / 2;
 pub const STEPS_MK2_MARKS: usize = 5;
 pub const STEPS_LISTED: usize = 1024;
 pub const STEPS_CHAIN: usize = 246;
@@ -510,15 +513,22 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
     names += 1;
     // A directory of marks, an opaque directory and a directory of a few marks: the names count
     // in `STEPS_NAMES`, the marks and the marker of the opaque directory do not.
-    out.push(LayerEntry::dir("/.layers/00/marks", 0o755, 0, 0));
-    for k in 0..STEPS_MARKS {
-        out.push(LayerEntry::file(
-            leak(format!("/.layers/00/marks/.wh.m{k:04}")),
-            0o644,
+    for dir in ["marks", "marks2"] {
+        out.push(LayerEntry::dir(
+            leak(format!("/.layers/00/{dir}")),
+            0o755,
             0,
             0,
-            b"",
         ));
+        for k in 0..STEPS_MARKS_DIR {
+            out.push(LayerEntry::file(
+                leak(format!("/.layers/00/{dir}/.wh.m{k:04}")),
+                0o644,
+                0,
+                0,
+                b"",
+            ));
+        }
     }
     out.push(LayerEntry::dir("/.layers/00/opq", 0o755, 0, 0));
     out.push(LayerEntry::file(
@@ -538,7 +548,7 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
             b"",
         ));
     }
-    names += 3;
+    names += 4;
     for k in 0..STEPS_LISTED {
         out.push(LayerEntry::file(
             leak(format!("/.layers/00/etc/x{k:04}")),
@@ -743,8 +753,30 @@ pub fn make_layer_posix_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, LAYER_POSIX_VOLUME_ENTRIES)
 }
 
+/// Fails when a directory of the entries holds more than `DIR_ENTRIES_MAX` of them. The host builder
+/// writes through the library of the data file service, which does not count them, but the service
+/// that runs refuses a create past the maximum and the seal walk of `layerd` refuses a listing past
+/// it, so a volume that has such a directory is no volume of the service.
+fn directories_within_the_maximum(entries: &[LayerEntry]) -> Result<(), String> {
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for e in entries {
+        if let Some((parent, _)) = e.path.rsplit_once('/') {
+            let n = counts.entry(parent).or_default();
+            *n += 1;
+            if *n > proto_data::DIR_ENTRIES_MAX {
+                return Err(format!(
+                    "{parent} holds more than {} entries, the most a directory of the service holds",
+                    proto_data::DIR_ENTRIES_MAX
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn make_layer_volume_of(path: &Path, size: u64, entries: &[LayerEntry]) -> Result<(), String> {
     use datafs::attr::{ATTR_COUNTER_TYPE, ATTR_FORMAT_TYPE, ATTR_TYPE, Attr, VOLUME_FORMAT};
+    directories_within_the_maximum(entries)?;
     make(path, size)?;
     let mut state = Storage::boxed();
     let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
@@ -1035,6 +1067,39 @@ mod tests {
 
     fn temp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("stafeto-data-image-{}-{name}", std::process::id()))
+    }
+
+    /// A volume made offline keeps every directory within `DIR_ENTRIES_MAX`: the builder refuses a
+    /// list that has one over it, and the volumes of the probes pass.
+    #[test]
+    fn a_layer_volume_with_a_directory_over_the_maximum_is_refused() {
+        let max = proto_data::DIR_ENTRIES_MAX;
+        let names: Vec<&'static str> = (0..=max)
+            .map(|k| &*Box::leak(format!("/d/f{k:04}").into_boxed_str()))
+            .collect();
+        let mut list = vec![LayerEntry::dir("/d", 0o755, 0, 0)];
+        list.extend(
+            names[..max]
+                .iter()
+                .map(|n| LayerEntry::file(n, 0o644, 0, 0, b"")),
+        );
+        assert!(directories_within_the_maximum(&list).is_ok());
+        list.push(LayerEntry::file(names[max], 0o644, 0, 0, b""));
+        let why = directories_within_the_maximum(&list).unwrap_err();
+        assert!(why.contains("/d holds more than 1024"), "{why}");
+        let path = temp("over-the-maximum");
+        let refused = make_layer_volume_of(&path, 8 << 20, &list);
+        let _ = std::fs::remove_file(&path);
+        assert!(refused.is_err());
+        assert_eq!(
+            directories_within_the_maximum(&layer_steps_entries()),
+            Ok(())
+        );
+        assert_eq!(directories_within_the_maximum(LAYER_VOLUME_ENTRIES), Ok(()));
+        assert_eq!(
+            directories_within_the_maximum(LAYER_POSIX_VOLUME_ENTRIES),
+            Ok(())
+        );
     }
 
     /// The volumes of the probes of the layered root list each directory before what lies in it, no

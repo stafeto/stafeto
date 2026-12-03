@@ -33,6 +33,9 @@ armed-probe = []
 # period sends its HEARTBEAT at the same instants (the worst phase of the
 # wait for init, xtask process-steps). Off in every other image.
 beat-grid = []
+# The planted fault of the probe `late-connect` (xtask late-connect --break beat-at-start): the loop sends no
+# HEARTBEAT when it starts.
+break-beat-at-start = []
 
 [dependencies]
 abi = { path = "../abi" }

@@ -1428,7 +1428,7 @@ fn drive(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
 /// `machine`, the screenshots of the monitor against the guest's CRC, and,
 /// on QEMU's own emulation, the steps of the services under -icount.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-comp.img", &PROGRAMS, BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -1489,7 +1489,7 @@ const UNMAP_EARLY_PROGRAMS: [ImageProgram; 4] =
 /// ATTACH says INVALID for a full table (the host test of `attach_status` fails). Each must be
 /// caught.
 pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let run = |name: &'static str,
                programs: &'static [ImageProgram],
                stop: &str|
@@ -1557,7 +1557,7 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
 /// The run under -icount: the clients do not wait for the monitor, and the
 /// services' steps are read from their lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-comp-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -1687,7 +1687,7 @@ pub fn late_verdict(lines: &[String]) -> Result<(u64, u64), String> {
 
 /// The run under -icount with the screen opened late.
 pub fn late(machine: &qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-comp-late.img", &LATE_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

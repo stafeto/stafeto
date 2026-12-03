@@ -32,6 +32,11 @@ bench = false
 [features]
 steps = ["rt/step-stats"]
 probe-restart = []
+# `hold-lines`: a line for each commit of COMPOSITION (`layerd: commit <kind> held the lock <us> us,
+# waited <us> us for the thread, at <ms> ms of uptime`) and the uptime on the lines `layer NN sealed`
+# and `layer NN checked`, for the measurement of the layered root on a machine (`cargo xtask aws
+# image --layered`).
+hold-lines = []
 # `probe-copies`: a line of the counters of the copies up (`layerd: copies queued|over: N reserved,
 # ...`) whenever one moves, which `cargo xtask layer-posix copy` reads (a read open makes no copy,
 # two writers of one file make one).

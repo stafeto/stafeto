@@ -190,7 +190,7 @@ static void independent(void) {
     CHECK(read(other, received, sizeof(received)) == (ssize_t)sizeof(received));
     CHECK(memcmp(buffer, received, sizeof(buffer)) == 0);
     errno = 0;
-    CHECK(read(r, received, 1) == -1 && errno == EAGAIN);
+    CHECK(read(r, received, 1) == -1 && errno == EAGAIN && errno == EWOULDBLOCK);
     CHECK(write(w, buffer, 0) == 0);
     for (int i = 0; i < 7; ++i) CHECK(write(w, buffer, 512) == 512);
     CHECK(write(w, buffer, 256) == 256);

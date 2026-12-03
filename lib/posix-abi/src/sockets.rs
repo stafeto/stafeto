@@ -73,6 +73,10 @@ pub const SO_STAFETO_COUNT: i32 = 0x7356;
 /// The state of the flag of the session's home (probe of the fork rule): reads 0 not asked,
 /// 1 asking, 2 done; a write of 1 sets asking, of 0 sets done.
 pub const SO_STAFETO_HOMING: i32 = 0x7357;
+/// The probe hook of the network service's HOLD (the steps of its stack wait with 1, go on
+/// with 0): a write only, and only in a process whose environment names the probe; a service
+/// built without its probe feature refuses it.
+pub const SO_STAFETO_HOLD: i32 = 0x7358;
 pub const SO_REUSEPORT: i32 = 15;
 pub const SO_LINGER: i32 = 13;
 pub const SO_RCVTIMEO: i32 = 20;
