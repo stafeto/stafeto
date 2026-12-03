@@ -66,8 +66,8 @@ pub const RNG: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 37,
-    ceiling: 37,
+    priority: levels::RNG.level,
+    ceiling: levels::RNG.ceiling,
     quota: 48 * PAGE,
     handle_limit: 32,
     restart: Restart::Always,
@@ -175,8 +175,8 @@ pub const ENTROPY: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 36,
-    ceiling: 36,
+    priority: levels::ENTROPY.level,
+    ceiling: levels::ENTROPY.ceiling,
     quota: 64 * PAGE,
     // A handle for each of the 64 seeds that may wait (the copy each
     // brings), beside the service's own.

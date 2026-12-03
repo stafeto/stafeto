@@ -38,16 +38,16 @@ use rt::handle::{Channel, Process};
 use rt::{Handle, sys};
 
 /// The level of the thread without a budget: one below the POSIX programs, whose own level is 30.
-pub const LEVEL: u8 = 29;
+pub const LEVEL: u8 = levels::LAYERD_HASHER.level;
 /// The level of the thread with its budget bound: above the ceiling of the POSIX programs (31, the
 /// `SERVICE_FREE` of the table of init), below the worker thread of the data file service (33),
 /// which it calls. The budget (2 ms of each 10 ms on CPU 1) limits what it takes from the programs;
 /// a hasher below them would wait for the whole time they spin, and the clients of the layer
 /// service would be answered STARTING for as long.
-pub const LEVEL_BUDGETED: u8 = 32;
+pub const LEVEL_BUDGETED: u8 = levels::LAYERD_HASHER.other;
 /// The level of the worker thread of the data file service under its budget
 /// (`datafs::worker::LEVEL_BUDGETED`, in another program): the hasher stands below it.
-const DATAFS_WORKER_BUDGETED: u8 = 33;
+const DATAFS_WORKER_BUDGETED: u8 = levels::DATAFS_WORKER.other;
 // The ceiling of the POSIX programs is 31 (`SERVICE_FREE` of the table of init).
 const _: () = assert!(LEVEL_BUDGETED > 31 && LEVEL_BUDGETED < DATAFS_WORKER_BUDGETED);
 /// The thread's message buffer: the page after the one of the copy thread.

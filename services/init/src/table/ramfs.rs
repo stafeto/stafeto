@@ -17,9 +17,9 @@ const MS: u64 = 1_000_000;
 const TABLES: u64 = 915 + 392 + 336 + 160 + 5;
 
 /// The level of the file, pipe and clock services.
-pub const SERVICE_LEVEL: u8 = 48;
+pub const SERVICE_LEVEL: u8 = levels::RAMFS.level;
 /// The level of the process service, the highest of the POSIX services.
-pub const PROCESS_LEVEL: u8 = 52;
+pub const PROCESS_LEVEL: u8 = levels::POSIX.level;
 
 /// The level the threads of the RAM, pipe and terminal services work at while they have no
 /// budget (`Record::free`): the highest level of the POSIX processes (their ceiling is 31). The
@@ -27,14 +27,14 @@ pub const PROCESS_LEVEL: u8 = 52;
 /// for its C of each T and at `low` after; a thread of these services that has none (the one
 /// that maps layers, the one that registers the root of the pipes) and the request thread of
 /// a service that does not bind never work above the POSIX processes.
-pub const SERVICE_FREE: u8 = 31;
+pub const SERVICE_FREE: u8 = levels::SERVICE_FREE;
 
 /// The period of the budgets of the three services, 5 ms: the longest line of budgets of
 /// services one after the other above the network service is the sum of their C, 0.4 ms, and
 /// with the console driver's piece (0.15 ms of each 10 ms) 0.55 ms, with the switch's own 0.4 ms
 /// 0.95 ms of its period of 1 ms (1 ms for 0.4) and inside the ring that takes the frames
 /// meanwhile.
-const SERVICE_PERIOD_NS: u64 = 5 * MS;
+const SERVICE_PERIOD_NS: u64 = levels::SERVICE_PERIOD_NS;
 
 /// Whether the RAM service has its budget: the one line to change (to `false`) for an image
 /// without it. The pipe and terminal services keep theirs.
@@ -47,7 +47,7 @@ pub const RAM_BUDGET_ON: bool = true;
 /// without a budget, and the share of 20 % of CPU 0 for the levels below the budgets is not
 /// promised (the thread would run at 1 and keep it, which the own work of a service does not
 /// bear yet).
-pub const SERVICE_LOW: u8 = 32;
+pub const SERVICE_LOW: u8 = levels::SERVICE_LOW;
 
 /// The `free` level of the RAM records: `SERVICE_FREE` with the budget, 0 without it (a record
 /// without budgets has no `free`, `check_free`).
@@ -59,35 +59,17 @@ pub const RAM_FREE: u8 = if RAM_BUDGET_ON { SERVICE_FREE } else { 0 };
 /// request of a client below 32 costs at 32 and one of a client above it at the client's own
 /// level (spec 8, the loan).
 pub const RAM_BUDGETS: &[Budget] = if RAM_BUDGET_ON {
-    &[Budget {
-        name: "serve",
-        cpu: 0,
-        c_ns: 250_000,
-        t_ns: SERVICE_PERIOD_NS,
-        low: SERVICE_LOW,
-    }]
+    &[Budget::of("serve", levels::RAMFS.budget())]
 } else {
     &[]
 };
 
 /// The budget of the pipe service's request thread: 75 us of each 5 ms (1.5 %).
-pub const PIPE_BUDGETS: &[Budget] = &[Budget {
-    name: "serve",
-    cpu: 0,
-    c_ns: 75_000,
-    t_ns: SERVICE_PERIOD_NS,
-    low: SERVICE_LOW,
-}];
+pub const PIPE_BUDGETS: &[Budget] = &[Budget::of("serve", levels::PIPE.budget())];
 
 /// The budget of the terminal service's request thread: 75 us of each 5 ms (1.5 %), the output
 /// being bound by the driver as well.
-pub const TTY_BUDGETS: &[Budget] = &[Budget {
-    name: "serve",
-    cpu: 0,
-    c_ns: 75_000,
-    t_ns: SERVICE_PERIOD_NS,
-    low: SERVICE_LOW,
-}];
+pub const TTY_BUDGETS: &[Budget] = &[Budget::of("serve", levels::TTY.budget())];
 
 /// The budget of the console driver's request thread (`serve`, which also takes the log): 150 us
 /// of each 10 ms (1.5 % of CPU 0), at `low` 32 after that. The tick of the log that finds nothing
@@ -99,13 +81,7 @@ pub const TTY_BUDGETS: &[Budget] = &[Budget {
 /// piece, and the rest of the work goes on at 32, above the POSIX processes and below the network.
 /// A request of the terminal service in the background lends the time to the terminal service's
 /// budget.
-pub const CONSOLE_BUDGETS: &[Budget] = &[Budget {
-    name: "serve",
-    cpu: 0,
-    c_ns: 150_000,
-    t_ns: 10 * MS,
-    low: SERVICE_LOW,
-}];
+pub const CONSOLE_BUDGETS: &[Budget] = &[Budget::of("serve", levels::UART.budget())];
 
 const RAM_BASE: Record = Record {
     name: "ramfs",
@@ -1164,8 +1140,8 @@ pub const RTBENCH_POOL: Record = Record {
 pub const TTY: Record = Record {
     name: "tty",
     program: "tty",
-    priority: 50,
-    ceiling: 50,
+    priority: levels::TTY.level,
+    ceiling: levels::TTY.ceiling,
     // PT_LOAD 84 pages + stack 8 + generations 1; reserve 35 pages.
     quota: 128 * PAGE,
     handle_limit: 192,

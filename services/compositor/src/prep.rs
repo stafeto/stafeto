@@ -49,7 +49,7 @@ pub const fn piece_rows(w: u32) -> u32 {
     if rows == 0 { 1 } else { rows }
 }
 /// The highest level the worker takes: the service's own is above it.
-pub const LEVEL_MAX: u8 = 31;
+pub const LEVEL_MAX: u8 = levels::COMPOSITOR_PREP.ceiling;
 /// The least target side and the greatest the pool allows an element.
 const SIDE_MAX: u32 = 4096;
 

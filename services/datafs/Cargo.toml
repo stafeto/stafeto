@@ -55,6 +55,7 @@ wake-stats = []
 break-datafs-worker-at-programs = []
 
 [dependencies]
+levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 datafs = { path = "../../lib/datafs" }
 posix-clock = { path = "../../lib/posix-clock" }

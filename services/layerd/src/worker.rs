@@ -46,10 +46,10 @@ use rt::handle::{Channel, Process, Thread};
 use rt::{Handle, sys};
 
 /// The level of the thread (see the top of the file).
-pub const LEVEL: u8 = 29;
+pub const LEVEL: u8 = levels::LAYERD_WORKER.level;
 /// The level of the thread while a program waits for a copy: the thread then shares the level of the
 /// programs, which poll on a CPU that has no other (`press`).
-pub const LEVEL_PRESSED: u8 = 30;
+pub const LEVEL_PRESSED: u8 = levels::LAYERD_WORKER.other;
 /// The thread's handle (0 before it starts), and whether it stands at `LEVEL_PRESSED`.
 static WORKER_THREAD: AtomicU64 = AtomicU64::new(0);
 static PRESSED: AtomicBool = AtomicBool::new(false);

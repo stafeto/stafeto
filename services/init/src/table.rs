@@ -539,6 +539,17 @@ pub struct Budget {
 }
 
 impl Budget {
+    /// The budget `name` of the thread whose row in `levels` has `budget`.
+    pub const fn of(name: &'static str, budget: levels::Budget) -> Budget {
+        Budget {
+            name,
+            cpu: budget.cpu,
+            c_ns: budget.c_ns,
+            t_ns: budget.t_ns,
+            low: budget.low,
+        }
+    }
+
     /// The share of its CPU the budget takes, in parts per million, rounded up.
     pub const fn share_ppm(&self) -> u64 {
         (self.c_ns * 1_000_000).div_ceil(self.t_ns)

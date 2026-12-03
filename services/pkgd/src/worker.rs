@@ -89,7 +89,7 @@ pub fn start(process: &Handle<Process>) -> Result<Handle<rt::handle::Thread>, ab
 
 /// The level of the thread: the clients' of the service, the ones that
 /// the layer calls it makes name (`LayerStart::level`).
-pub const LEVEL: u8 = 30;
+pub const LEVEL: u8 = levels::PKGD_WORKER.level;
 
 extern "C" fn work(_: u64) -> ! {
     let worker = match boot() {

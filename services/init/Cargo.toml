@@ -327,6 +327,7 @@ table-wfd-steps = []
 table-display = []
 
 [dependencies]
+levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 console-line = { path = "../../lib/console-line" }
 bootimg = { path = "../../lib/bootimg" }
