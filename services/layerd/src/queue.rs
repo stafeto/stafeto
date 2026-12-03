@@ -149,15 +149,13 @@ pub struct Held {
     pub building: bool,
 }
 
-/// Whether the service holds new jobs: the head of the queue is a ROLLBACK or a REMOVE and nothing
-/// but jobs blocks it. The hold does not end when the last job does: it lasts until the order
-/// starts (`layer_op` is set) or leaves the head, so a request that was waiting in the channel when
-/// the drain ended is not admitted ahead of the start. An order whose turn comes with no jobs holds
-/// new jobs for the one step (kind 65) that starts it. Behind another order, a seal, a check, a write of COMPOSITION,
-/// the reaper or a build of the index nothing is held, since those end by themselves and the jobs
-/// are no reason to keep the clients out. The jobs in flight are bounded (`jobs::JOBS`, each of
-/// bounded steps), so the hold ends.
-pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
+/// Whether the head of the queue is a ROLLBACK or a REMOVE that nothing but jobs and copies up
+/// blocks: no other order, seal, check, write of COMPOSITION, reaping or index build is in the way.
+/// While this holds no NEW copy up starts (`Core::copies_held`: a change that needs one is answered
+/// STARTING with the cause `order`), and the copies in work end by themselves. Behind another order,
+/// a seal, a check, a write of COMPOSITION, the reaper or a build of the index nothing is held,
+/// since those end by themselves and the programs have no reason to be kept out.
+pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
     matches!(head, Some(Order::Rollback(_) | Order::Remove(_)))
         && !held.layer_op
         && !held.freeze_op
@@ -166,6 +164,17 @@ pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
         && !held.sealing
         && !held.reaping
         && !held.building
+}
+
+/// Whether the service holds new jobs: `holds_copies` and no copy up in work, so the wait is the
+/// drain of the jobs in flight alone (at most `jobs::JOBS`, each of bounded steps). The hold does
+/// not end when the last job does: it lasts until the order starts (`layer_op` is set) or leaves
+/// the head, so a request that was waiting in the channel when the drain ended is not admitted
+/// ahead of the start. An order whose turn comes with no jobs holds new jobs for the one step (kind
+/// 65) that starts it. A copy up in work is not waited for with the jobs held out: it takes as long
+/// as its file is big (about 2.9 MiB/s), longer than the clients wait.
+pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
+    holds_copies(head, held) && !held.copying
 }
 
 /// What the head of the queue waits for, for STATUS: 0 nothing (the queue is empty), 1 an order in
@@ -428,6 +437,36 @@ mod tests {
         assert!(!quiescing(Some(&rollback_head()), &started));
         assert!(!quiescing(Some(&Order::freeze(b"x")), &Held::default()));
         assert!(!quiescing(None, &Held::default()));
+    }
+
+    #[test]
+    fn a_copy_in_work_stops_new_copies_and_not_the_jobs_until_it_ends() {
+        let head = rollback_head();
+        let copying = Held {
+            copying: true,
+            jobs: true,
+            ..Held::default()
+        };
+        assert!(holds_copies(Some(&head), &copying));
+        assert!(!quiescing(Some(&head), &copying));
+        // The last copy ended: the full hold starts.
+        assert!(quiescing(
+            Some(&head),
+            &Held {
+                jobs: true,
+                ..Held::default()
+            }
+        ));
+        // Behind another order nothing is held, a copy or not.
+        assert!(!holds_copies(
+            Some(&head),
+            &Held {
+                layer_op: true,
+                ..copying
+            }
+        ));
+        assert!(!holds_copies(Some(&Order::freeze(b"x")), &copying));
+        assert_eq!(waits(Some(&head), &copying), 3);
     }
 
     #[test]

@@ -1293,6 +1293,8 @@ impl Layerd {
 
     /// One step of the change job in `place`; the job is answered when its last call is made.
     fn change_job(&mut self, place: usize) {
+        // Current before the step that may reserve a copy up (`Core::copies_held`).
+        let held = self.holds_copies();
         let Some(job) = self.jobs[place].as_ref() else {
             return;
         };
@@ -1303,6 +1305,7 @@ impl Layerd {
             who: &job.who,
         };
         let mut w = proto_wire::Writer::new();
+        self.core.copies_held = held;
         let stepped = self.core.change_step(&c, &mut self.changes[place], &mut w);
         let none = rt::handle::Outgoing::new;
         match stepped {
@@ -1901,6 +1904,14 @@ impl Layerd {
             return false;
         }
         layerd::queue::quiescing(self.queue.front().as_ref().map(|w| &w.order), &self.held())
+    }
+
+    /// A ROLLBACK or REMOVE waits behind the copies up in work: no new copy up starts.
+    fn holds_copies(&self) -> bool {
+        if cfg!(feature = "break-layerd-no-quiesce") {
+            return false;
+        }
+        layerd::queue::holds_copies(self.queue.front().as_ref().map(|w| &w.order), &self.held())
     }
 
     /// The jobs in flight: the places of the table that are taken and the commit job.

@@ -135,6 +135,10 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The builds that started again under another seed, and the place of the clearing between
     /// two of them (`Index::clear_step`).
     pub(crate) reseeds: u8,
+    /// A ROLLBACK or REMOVE waits behind the copies up in work (`queue::holds_copies`): no new
+    /// copy up is reserved, the change that needs one is answered STARTING (the cause `order`).
+    /// The loop sets it before each step of a change job.
+    pub copies_held: bool,
     /// The SQUASH under way (`ops`).
     pub squash: crate::ops::SquashRun,
     clearing: Option<usize>,
@@ -359,6 +363,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             composition: Composition::first(),
             state: State::Starting,
             reseeds: 0,
+            copies_held: false,
             squash: crate::ops::SquashRun::new(),
             clearing: None,
             partial: false,

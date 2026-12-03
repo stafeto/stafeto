@@ -3578,6 +3578,37 @@ fn a_full_table_of_copies_tells_a_rename_to_ask_again() {
 }
 
 #[test]
+fn no_new_copy_starts_while_an_order_waits_behind_the_copies_in_work() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let (reply, _) = open(&mut core, 0, f::WRITE_ONLY, "/etc/big00").unwrap();
+    copying(&reply);
+    let _ = core.copies.next_order();
+    let reserved = core.copies.reserved;
+    core.copies_held = true;
+    // A change that needs a new copy is told to ask again, with the cause `order`; nothing is
+    // reserved or made.
+    let before = crate::starting::counts()[8];
+    assert_eq!(
+        rename(&mut core, 0, "/etc/copyme", "/etc/x").err(),
+        Some(st(proto_layer::STARTING))
+    );
+    assert!(crate::starting::counts()[8] > before);
+    assert_eq!(core.copies.reserved, reserved);
+    assert!(node(&core, "/.layers/00/etc/.wh.copyme").is_none());
+    assert!(node(&core, "/.layers/00/etc/x").is_none());
+    // The copy in work is joined, and a change that needs no copy goes on.
+    let reply = change(&mut core, 0, ChangeOp::Rename, 0, "/etc/big00", "/etc/x").unwrap();
+    copying(&reply);
+    mkdir(&mut core, 0, "/newdir", 0o755).unwrap();
+    // The order started or left: the same change makes its copy.
+    core.copies_held = false;
+    let reply = change(&mut core, 0, ChangeOp::Rename, 0, "/etc/copyme", "/etc/y").unwrap();
+    copying(&reply);
+}
+
+#[test]
 fn a_rename_whose_copy_runs_out_of_space_tells_the_waiters_and_leaves_nothing() {
     let mut world = World::new();
     let mut core = world.core(volume());
