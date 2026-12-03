@@ -95,6 +95,29 @@ mod tests {
             .product()
     }
 
+    /// `const NAME: usize = N + proto_wire::clones::ROOT_PLACES;` as a number.
+    fn source_const_sum(path: &str, name: &str) -> u64 {
+        let text = text_of(path);
+        let line = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("pub const {name}: ")))
+            .unwrap_or_else(|| panic!("{path} has no const {name}"));
+        let expression = line
+            .split_once('=')
+            .and_then(|(_, r)| r.split_once(';'))
+            .map(|(e, _)| e)
+            .unwrap();
+        expression
+            .split('+')
+            .map(|term| match term.trim() {
+                "proto_wire::clones::ROOT_PLACES" => proto_wire::clones::ROOT_PLACES as u64,
+                n => n
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{path}: {name}: {n:?}")),
+            })
+            .sum()
+    }
+
     /// Checks the rows of one section against `expected` (label, value): every expected label is a
     /// row with that value, and the section has no other row.
     fn check(doc: &str, heading: &str, expected: &[(&str, u64)]) {
@@ -206,11 +229,19 @@ mod tests {
                 ),
                 (
                     "Sessions of the layer service",
-                    source_const("services/layerd/src/main.rs", "SESSIONS"),
+                    layerd::sessions::SESSIONS as u64,
                 ),
                 (
                     "Sessions one process holds in the layer service",
-                    source_const("services/layerd/src/main.rs", "SESSIONS_PER_PROCESS"),
+                    layerd::sessions::PER_PROCESS as u64,
+                ),
+                (
+                    "Places of a table of sessions kept for the root of a service",
+                    proto_wire::clones::ROOT_PLACES as u64,
+                ),
+                (
+                    "Sessions of the network service",
+                    source_const_sum(netd, "SESSIONS"),
                 ),
                 (
                     "Directory descriptions in the layer service",

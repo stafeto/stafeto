@@ -35,17 +35,21 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Files of the volume open at once | 64 | ENFILE |
 | Directories of the volume open at once | 32 | ENFILE |
 | Clones of one process tree in the data file service | 32 | EAGAIN |
-| Sessions of the layer service | 192 | ENFILE |
+| Sessions of the layer service | 192 | ENFILE for a CLONE, which leaves the last 4 places free |
 | Sessions one process holds in the layer service | 16 | ENFILE |
+| Places of a table of sessions kept for the root of a service | 4 | only the root's own session and the clones a verification through the root makes take them |
 | Directory descriptions in the layer service | 128 | ENFILE |
 | Directory descriptions one session of the layer service holds | 16 | ENFILE |
 | Directory descriptions the sessions of one process hold | 32 | ENFILE |
 | Jobs the layer service holds at once | 8 | STARTING: the client asks again |
 | Jobs one session holds | 2 | STARTING: the client asks again |
+| Sessions of the network service | 324 | a client tree at its share of clones gets the refusal it had before; the last 4 places stay for the root |
 | Sockets of the network service | 1,280 | `socket` is ENOBUFS |
 | Descriptors of one process | 1,024 | EMFILE |
 | Clones of one root in the network service | 255 | the clone is refused (LimitReached of the kernel) |
 | Backlog of `listen` | 16 | the queue of a stream socket holds 16 at most |
+
+A tree of processes is bounded by its share of clones (`ROOT_CLONES` of the service) and holds at most one verified reserved place. A tree at its share gets the refusal of the service, as before the reserve; the places kept for the root stay free for the SESSION through the root with which a loader gives a started program (a set-ID program among them) its session, so a client that fills the table cannot stop the next start.
 
 ### Sizes
 
