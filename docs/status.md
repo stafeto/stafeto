@@ -282,8 +282,8 @@ write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type
 from them. OCI export and import of layers and compositions for a process tree
 are not in 0.7.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
-WRITERS while a file of the live layer is open for writing (#747); a queued
-ROLLBACK or REMOVE has no bound on its wait under steady writes (#853); the
+WRITERS while a file of the live layer is open for writing (#747); a changing
+call waits at most 6.2 s for the layer service and then fails with EIO; the
 reply of FREEZE comes after the seal (#839); a restart or a rollback of the
 layer service gives EIO to the directory descriptions that running programs
 hold, and a reboot is the clean way after a rollback.
