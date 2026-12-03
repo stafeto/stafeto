@@ -101,7 +101,13 @@ const ADMIN_BIT: u64 = 1;
 /// The pair's epoch: odd while the queues are not usable, even and new for each pair.
 pub static IO_EPOCH: AtomicU32 = AtomicU32::new(1);
 static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
-static RESET_ASK: AtomicBool = AtomicBool::new(false);
+/// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
+/// the reason plus one, 0 for none.
+static RESET_ASK: AtomicU64 = AtomicU64::new(0);
+/// The link as the admin side knows it (an unknown link counts as up), and the device's hints of
+/// the missing transmit completions for the switch thread's watchdog: given, timeout, threshold.
+static LINK_UP: AtomicBool = AtomicBool::new(true);
+static TX_HINTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 /// No interrupt came although the device has vectors, even after a rebuild: the switch thread
 /// looks at the queue every 500 us where it looked every 100 ms (the data path works, by polling).
 pub static POLL_FALLBACK: AtomicBool = AtomicBool::new(false);
@@ -114,12 +120,17 @@ pub struct Stats {
     pub rx_irq: AtomicU64,
     pub rx_timer: AtomicU64,
     pub rx_other: AtomicU64,
+    /// Frames of sending counted missing by the watchdog, and the completions that came late.
+    pub tx_missing: AtomicU64,
+    pub tx_late: AtomicU64,
 }
 pub static STATS: Stats = Stats {
     irq: [const { AtomicU64::new(0) }; 2],
     rx_irq: AtomicU64::new(0),
     rx_timer: AtomicU64::new(0),
     rx_other: AtomicU64::new(0),
+    tx_missing: AtomicU64::new(0),
+    tx_late: AtomicU64::new(0),
 };
 
 /// What the admin side found of the pair, once it is up.
@@ -133,10 +144,25 @@ pub fn io_info() -> Info {
     }
 }
 
-/// The switch thread found the pair out of step: the admin side resets the device.
-pub fn ask_reset() {
-    RESET_ASK.store(true, Ordering::Release);
+/// The switch thread asks the admin side to reset the device with `reason` (the pair out of
+/// step, or frames of sending without a completion).
+pub fn ask_reset(epoch: u32, reason: u32) {
+    RESET_ASK.store(netd::enawire::pack_ask(epoch, reason), Ordering::Release);
     wake_admin();
+}
+
+/// Whether the link is up as far as the admin side knows.
+pub fn link_up() -> bool {
+    LINK_UP.load(Ordering::Relaxed)
+}
+
+/// What the device said of the missing transmit completions.
+pub fn tx_hints() -> ena::txwd::Hints {
+    ena::txwd::Hints {
+        given: TX_HINTS[0].load(Ordering::Relaxed) != 0,
+        timeout: TX_HINTS[1].load(Ordering::Relaxed) as u16,
+        threshold: TX_HINTS[2].load(Ordering::Relaxed) as u16,
+    }
 }
 
 pub fn wake_admin() {
@@ -419,10 +445,25 @@ impl Admin {
     }
 
     fn step(&mut self) {
-        if RESET_ASK.swap(false, Ordering::AcqRel) {
-            rt::println!("ena: the switch asks for a reset");
-            self.ena
-                .request_reset(ena::regs::RESET_DRIVER_INVALID_STATE);
+        let asked = RESET_ASK.swap(0, Ordering::AcqRel);
+        if asked != 0 {
+            // A request for a pair that a reset has replaced since is dropped.
+            match netd::enawire::unpack_ask(asked, IO_EPOCH.load(Ordering::Acquire)) {
+                Some(reason) => {
+                    rt::println!("ena: the switch asks for a reset, reason {reason}");
+                    self.ena.request_reset(reason);
+                }
+                None => rt::println!("ena: a request for a reset of an earlier pair is dropped"),
+            }
+        }
+        LINK_UP.store(self.ena.link() != Some(false), Ordering::Relaxed);
+        let hints = self.ena.info().tx_hints;
+        for (cell, value) in TX_HINTS.iter().zip([
+            u32::from(hints.given),
+            u32::from(hints.timeout),
+            u32::from(hints.threshold),
+        ]) {
+            cell.store(value, Ordering::Relaxed);
         }
         for _ in 0..STEPS {
             match self.ena.poll() {
@@ -501,7 +542,7 @@ impl Admin {
             rt::println!("ena: pba {:#x} {:#x}", bar.read32(pba), bar.read32(pba + 4));
         }
         rt::println!(
-            "ena: stats irq0 {} irq1 {} rx by irq {} timer {} other {} keepalive {} resets {} rx_drops {} rx_overruns {}",
+            "ena: stats irq0 {} irq1 {} rx by irq {} timer {} other {} keepalive {} resets {} rx_drops {} rx_overruns {} tx_missing {} tx_late {} resets_miss_tx {}",
             STATS.irq[0].load(Ordering::Relaxed),
             STATS.irq[1].load(Ordering::Relaxed),
             STATS.rx_irq.load(Ordering::Relaxed),
@@ -511,6 +552,9 @@ impl Admin {
             self.ena.resets().count,
             ka.rx_drops,
             ka.rx_overruns,
+            STATS.tx_missing.load(Ordering::Relaxed),
+            STATS.tx_late.load(Ordering::Relaxed),
+            self.ena.resets().by_reason[ena::regs::RESET_MISS_TX_CMPL as usize],
         );
     }
 
