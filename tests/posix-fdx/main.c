@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+#include "fdx.h"
+
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    (void)argv;
+#ifdef FDX_GUEST
+    /* A program the image starts has no region map, which fork needs: a file-loaded image has
+     * one, so the probe starts itself once from its file. */
+    if (argc == 1) {
+        char *next[] = {"posix-fdx", "loaded", NULL}, *env[] = {NULL};
+        execve("/bin/posix-fdx", next, env);
+        printf("posix-fdx: exec failed\n");
+        return 3;
+    }
+#else
+    (void)argc;
+#endif
+    printf("posix-fdx: begin\n");
+    fflush(stdout);
+    fdx_peercred();
+    fdx_queue();
+    printf("posix-fdx: end\n");
+    printf("posix-fdx: ok\n");
+    fflush(stdout);
+    return 0;
+}

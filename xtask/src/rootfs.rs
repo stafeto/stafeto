@@ -2754,6 +2754,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(devices());
             files
         }
+        "boot-posix-fdx.img" => {
+            let mut files = vec![
+                dir("/bin"),
+                file("/bin/posix-fdx", 0o755, ROOT, "posix-fdx"),
+                dir("/dev"),
+            ];
+            files.extend(devices());
+            files.extend(network_databases());
+            files
+        }
         "boot-posix-sock.img" => {
             let mut files = vec![
                 dir("/bin"),

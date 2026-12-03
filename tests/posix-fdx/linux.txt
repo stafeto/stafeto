@@ -1,0 +1,14 @@
+# The lines Linux prints for tests/posix-fdx, as the documented behaviour of Linux gives them
+# (unix(7), socket(7), sendmsg(2)); `cargo xtask posix-fdx` on a Linux host runs the same C files
+# and fails when its lines differ from these. A row of departures.txt carries the Linux outcome
+# here and the outcome of the guest there.
+peercred.pair: yes
+peercred.accept-sees-connector: yes
+peercred.connect-sees-listener: yes
+peercred.after-setuid: yes
+peercred.passed-socket: yes
+peercred.unconnected: yes
+peercred.inet: yes
+scm.queue-16: no
+scm.pollout-when-full: no
+scm.pollout-after-take: yes
