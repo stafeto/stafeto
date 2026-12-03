@@ -392,6 +392,23 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_of_a_larger_screen_names_the_whole_of_it() {
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            w: 1024,
+            h: 768,
+        };
+        let f = frame(1, 2, None, screen);
+        assert_eq!(
+            f.steps(),
+            [Step::Transfer(screen), Step::Scanout, Step::Flush(screen)]
+        );
+        // No changed area on the bound source: the flush of the whole screen alone.
+        assert_eq!(frame(2, 2, None, screen).steps(), [Step::Flush(screen)]);
+    }
+
+    #[test]
     fn the_same_binding_is_two_chains_transfer_then_flush_of_the_area() {
         let area = Rect {
             x: 10,

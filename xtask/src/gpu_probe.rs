@@ -395,6 +395,58 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The mode `gpu-probe refuse` asks the device for: past the width and the bytes the display
+/// service supports.
+pub const REFUSED_MODE: (u32, u32) = (1920, 1080);
+
+/// Judges the lines of the run with a device whose mode is over the bounds: the driver says
+/// why on the console, gives no screen (no line of a screen ready), and the probe's OPEN is
+/// refused with NO_DEVICE (1004).
+pub fn refusal_verdict(lines: &[String]) -> Result<(), String> {
+    let (w, h) = REFUSED_MODE;
+    let said = format!(
+        "virtio-gpu: the mode {w}x{h} is not supported (the width is over 1280 points): no screen;"
+    );
+    if !lines.iter().any(|l| l.starts_with(&said)) {
+        return Err(format!("no line of the driver starting {said:?}"));
+    }
+    if let Some(ready) = lines.iter().find(|l| l.contains("screen ready")) {
+        return Err(format!("a screen is ready all the same: {ready:?}"));
+    }
+    if !lines
+        .iter()
+        .any(|l| l.starts_with("gpu-probe: OPEN: ") && l.contains("1004"))
+    {
+        return Err("the probe's OPEN was not refused with NO_DEVICE (1004)".to_owned());
+    }
+    Ok(())
+}
+
+/// `cargo xtask gpu-probe refuse`: a device with a mode the service does not support (1920 by
+/// 1080) gets no screen, a clear line on the console says why, and OPEN says NO_DEVICE; the
+/// buffer is never clipped to a part of the mode.
+pub fn refuse(machine: &qemu::Machine) -> Result<(), String> {
+    let kernel = build(Variant::KeepPieces)?;
+    let image = build_boot_image("boot-gpu.img", &PROGRAMS, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args([
+        "-device".to_owned(),
+        format!(
+            "virtio-gpu-device,bus=virtio-mmio-bus.23,xres={},yres={}",
+            REFUSED_MODE.0, REFUSED_MODE.1
+        ),
+    ]);
+    let output = qemu::run_until(cmd, crate::BOOT_TIMEOUT * 2, Some("gpu-probe: OPEN: "))?;
+    refusal_verdict(&output.lines)
+        .map_err(|e| format!("gpu-probe refuse on {}: {e}", machine.name))?;
+    println!(
+        "gpu-probe refuse on {}: a device of {}x{} got no screen, the driver said why, OPEN was NO_DEVICE: ok",
+        machine.name, REFUSED_MODE.0, REFUSED_MODE.1
+    );
+    Ok(())
+}
+
 /// The run under -icount: the clients do not wait for the monitor, and the
 /// service's steps are read from its lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
@@ -644,5 +696,27 @@ mod tests {
         let mut missing = lost.clone();
         missing.remove(3);
         assert!(steps_verdict(&missing).unwrap_err().contains("Clone"));
+    }
+
+    #[test]
+    fn a_device_over_the_bounds_gets_no_screen_and_says_why() {
+        let said = "virtio-gpu: the mode 1920x1080 is not supported (the width is over 1280 points): no screen; the modes are 64 to 1280 wide, 64 to 1280 high, at most 4194304 bytes (set the device's xres and yres)";
+        let open = "gpu-probe: OPEN: Status(Unknown(1004))";
+        let good = vec![said.to_owned(), open.to_owned()];
+        assert_eq!(refusal_verdict(&good), Ok(()));
+        // No reason on the console, a screen ready, or an OPEN that was not NO_DEVICE fail.
+        assert!(refusal_verdict(&good[1..]).is_err());
+        let mut ready = good.clone();
+        ready.push("virtio-gpu: screen ready, 640x400, stride 2560".to_owned());
+        assert!(
+            refusal_verdict(&ready)
+                .unwrap_err()
+                .contains("screen is ready")
+        );
+        let busy = vec![
+            said.to_owned(),
+            "gpu-probe: OPEN: Status(Unknown(1001))".to_owned(),
+        ];
+        assert!(refusal_verdict(&busy).is_err());
     }
 }

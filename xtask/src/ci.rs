@@ -342,6 +342,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pkg-slot", 12),
     ("pkg-slot breaks", 12),
     ("gpu-probe", 8),
+    ("gpu-probe 1024x768", 8),
+    ("gpu-probe refuse", 8),
     ("input-probe", 40),
     ("posix-random", 19),
     ("posix-random-steps", 19),
@@ -420,13 +422,16 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("wfd-probe", 105),
     ("wfc-probe", 202),
     ("display-probe", 25),
+    ("display-probe 1024x768", 25),
     ("lvgl-probe", 74),
     ("comp-late-probe", 25),
     ("comp-probe breaks", 75),
     ("frame-probe", 73),
+    ("frame-probe 1024x768", 73),
     ("layer-probe", 55),
     ("entropy seed", 50),
     ("comp-probe", 75),
+    ("comp-probe 1024x768", 75),
     ("posix-net wait-churn smp 2", 80),
     ("posix-net steps", 130),
     ("its breaks", 50),
@@ -541,6 +546,7 @@ const TIMING: &[&str] = &[
     "data-fast",
     // Late frames and the longest composition against a bound in microseconds.
     "frame-probe",
+    "frame-probe 1024x768",
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
@@ -1782,6 +1788,7 @@ mod tests {
                 "fast-switch-share",
                 "data-fast",
                 "frame-probe",
+                "frame-probe 1024x768",
                 "nvme-persist steps",
                 "smp 4 window",
             ]

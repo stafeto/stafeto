@@ -868,11 +868,17 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 } else {
                     (window_of(lines, phase), Row::P)
                 };
-                if !(FRAMES_MIN..=FRAMES_MAX).contains(&p.frames) {
+                // A whole screen of more bands than the period holds (a larger mode than the
+                // default one) makes fewer frames: the phase is a load phase and reports.
+                let whole_screen_over = matches!(row, Row::F(bands) if bands > FULL_BANDS_MAX);
+                if !whole_screen_over && !(FRAMES_MIN..=FRAMES_MAX).contains(&p.frames) {
                     return fail(format!(
                         "{} frames of 240 periods ({FRAMES_MIN} to {FRAMES_MAX} expected)",
                         p.frames
                     ));
+                }
+                if p.frames == 0 {
+                    return fail("no frame".to_owned());
                 }
                 let Some((_, wtaken, wlate, wmissed)) = window else {
                     return fail("no line of the window".to_owned());
@@ -944,6 +950,18 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 // delivering frames. Skips and lateness are the report's; the
                 // frame of this scene fits a period, so none is required.
                 let per = p.bands.div_ceil(p.frames.max(1));
+                if full_judged_as_load {
+                    // The whole screen of this mode does not fit a period even alone (the
+                    // phase `full` said so): under all the loads the numbers are the report.
+                    said.push(format!(
+                        "frame-probe: full-loaded: a load phase, the whole screen is {per} bands a frame (more than {FULL_BANDS_MAX} of a period): frames {}, late {}, skipped {}, compose max {} ms",
+                        p.frames,
+                        p.late,
+                        p.skipped,
+                        ms(p.compose_max_us)
+                    ));
+                    continue;
+                }
                 let row = Row::FullLoaded(per);
                 let bound = bound_ticks(row).ok_or_else(|| {
                     format!("{name}: the bound of the row {row:?} does not settle")

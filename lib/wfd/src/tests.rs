@@ -1592,3 +1592,26 @@ fn a_changed_hot_spot_alone_is_a_row_without_a_picture() {
     assert_eq!((row.x, row.y, row.hot_x, row.hot_y), (13, 24, 3, 4));
     assert_eq!(row.area(), None);
 }
+
+#[test]
+fn s4_4_the_mode_of_the_port_is_the_screen_the_driver_reported() {
+    for (w, h) in [(1024u32, 768u32), (480, 480), (1280, 800)] {
+        let mode = Mode::new(w, h);
+        let mut wfd = Wfd::new(Setup::virtio(&mode));
+        let dev = wfd.device();
+        let port = wfd.create_port(dev, PORT, &[]);
+        let mut modes = [0u32; 2];
+        assert_eq!(wfd.get_port_modes(dev, port, Some(&mut modes)), 1);
+        let at = |wfd: &mut Wfd, a| wfd.get_port_mode_attrib(dev, port, modes[0], a);
+        assert_eq!(at(&mut wfd, PORT_MODE_WIDTH), w as i32, "{w}x{h}");
+        assert_eq!(at(&mut wfd, PORT_MODE_HEIGHT), h as i32, "{w}x{h}");
+        // The primary pipeline's source is the screen's size: a source of the default mode
+        // is not (the tables of the driver are the mode's).
+        let sources = SourceInfo::virtio(&mode);
+        assert_eq!((sources[0].width, sources[0].height), (w, h));
+        assert_eq!(
+            (sources[1].width, sources[1].height, sources[1].stride),
+            (w, h, w * 4)
+        );
+    }
+}

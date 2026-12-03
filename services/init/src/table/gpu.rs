@@ -193,7 +193,7 @@ mod tests {
             [("dma", 16), ("fb", 1024), ("pool", 1024), ("cursor", 4)]
         );
         // Each is a contiguous object of the kernel: at most 1024 pages.
-        assert!(SCREEN_PAGES <= abi::MAX_CONTIGUOUS_PAGES);
+        const { assert!(SCREEN_PAGES <= abi::MAX_CONTIGUOUS_PAGES) };
         // The default mode and the largest one both fit.
         for mode in [proto_gpu::Mode::DEFAULT, proto_gpu::Mode::new(1280, 800)] {
             assert!(mode.pages() <= SCREEN_PAGES);

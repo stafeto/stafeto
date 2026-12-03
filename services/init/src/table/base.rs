@@ -72,8 +72,12 @@ pub const LAUNCHER: Record = Record {
 /// init-reserve` checks that the sum of the restart needs of those records,
 /// plus the largest DMA leak of one of them, fits it, and `cargo xtask
 /// pkg-identity` that init's free pages stay at or above it. The EC2 table's
-/// memory budget (`aws.rs`) counts the same reserve.
-pub const INIT_RESERVE_PAGES: u64 = 16_384;
+/// memory budget (`aws.rs`) counts the same reserve. The display driver's buffers
+/// are the largest mode's (`gpu::SCREEN_PAGES`, 1 024 pages each for the screen and the
+/// pool: 2 068 pages of DMA with the queues and the cursor), once more at a restart and
+/// once again for a failed stop, so the reserve is 512 pages over the 16 384 it had with
+/// the buffers of 256 pages.
+pub const INIT_RESERVE_PAGES: u64 = 16_896;
 
 /// The pages of init's quota that init's own start-up spends and its sum of
 /// the records does not see (kernel objects of the loads). Init keeps

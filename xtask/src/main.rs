@@ -2836,6 +2836,9 @@ commands:
 /// The commands whose guest programs and expectations follow the screen's mode: a run of one of
 /// them may name a mode with `--screen WIDTHxHEIGHT` (or `STAFETO_SCREEN`); the others run the
 /// default mode, 640 by 400, and refuse another.
+/// The other screen the jobs of `ci` run the display probes on: 1024 by 768 points, 768 pages.
+const LARGE_SCREEN: proto_gpu::Mode = proto_gpu::Mode::new(1024, 768);
+
 const SCREEN_AWARE: &[&str] = &["gpu-probe", "comp-probe", "frame-probe", "display-probe"];
 
 /// Takes `--screen WIDTHxHEIGHT` out of `args` (the mode of the display of this run, QEMU's
@@ -2858,7 +2861,12 @@ fn take_screen_option(args: &mut Vec<String>) -> Result<(), String> {
         }
         Err(_) => return Ok(()),
     };
-    let command = args.first().map_or("", String::as_str);
+    screen_allowed(args.first().map_or("", String::as_str), mode)
+}
+
+/// Whether `command` may run a screen of `mode`: the default mode for every command, another
+/// for the commands of `SCREEN_AWARE` only.
+fn screen_allowed(command: &str, mode: proto_gpu::Mode) -> Result<(), String> {
     if mode != proto_gpu::Mode::DEFAULT && !SCREEN_AWARE.contains(&command) {
         return Err(format!(
             "{command:?} runs the default screen of {}x{} only; the commands that take --screen are {}",
@@ -3262,7 +3270,8 @@ fn main() {
                 gpu_probe::probe(&qemu::HVF_V3)?;
                 gpu_probe::probe(&qemu::HVF_V2)
             }),
-            Some(_) => Err("gpu-probe [--hvf]".to_owned()),
+            Some("refuse") => gpu_probe::refuse(&qemu::VIRT),
+            Some(_) => Err("gpu-probe [--hvf | refuse]".to_owned()),
         },
         Some("net") => net::run(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
@@ -11908,13 +11917,27 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The screen and the keys of libc.so against QEMU's screenshots and
         // the keys of its monitor.
         job("display-probe", || display_probe::probe(&qemu::VIRT)),
+        // The same on a screen of 1024 by 768, the mode the device is given in its properties and
+        // the driver reads (`--screen`).
+        job("display-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || display_probe::probe(&qemu::VIRT))
+        }),
         // The display service on virtio-gpu: the screen against QEMU's
         // screenshot, then its steps under -icount.
         job("gpu-probe", || gpu_probe::probe(&qemu::VIRT)),
+        job("gpu-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || gpu_probe::probe(&qemu::VIRT))
+        }),
+        // A device of 1920 by 1080, over the bounds: no screen, the reason on the console, OPEN
+        // is NO_DEVICE.
+        job("gpu-probe refuse", || gpu_probe::refuse(&qemu::VIRT)),
         // The composition service on that driver: windows against QEMU's
         // screenshot, the end of a process, a program of the first
         // revision, then the steps of the services under -icount.
         job("comp-probe", || comp_probe::probe(&qemu::VIRT)),
+        job("comp-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || comp_probe::probe(&qemu::VIRT))
+        }),
         // The same service when the screen opens late, from a request: the
         // frame buffer mapped in portions and the longest step of that work.
         job("comp-late-probe", || comp_probe::late(&qemu::VIRT)),
@@ -11923,6 +11946,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The frame time under the loads: ten phases on one boot under
         // -icount, and the waits of the compositor's steps.
         job("frame-probe", || frame_probe::probe(&[])),
+        // The same on a screen of 1024 by 768: the whole screen is 110 bands a frame, over
+        // the 45 a period holds, so its phases report and the others keep their gates.
+        job("frame-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || frame_probe::probe(&[]))
+        }),
         // Focus and composition of two clients: a window with an alpha over
         // another, a click and Super-Tab that switch them, the keys of the
         // window with the focus alone, a tablet's click, the window manager
@@ -18974,5 +19002,44 @@ mod entropy_in_images_tests {
         assert_eq!(without_entropy(&root, without), Ok(Some("relibc-hello")));
         // A program of Rust alone needs none.
         assert_eq!(without_entropy(&root, &with[..1]), Ok(None));
+    }
+
+    #[test]
+    fn another_screen_is_for_the_commands_made_to_follow_it() {
+        use proto_gpu::Mode;
+        // The default mode runs every command; another mode only the commands of
+        // `SCREEN_AWARE`, which a probe that has 640 by 400 in its lines must not be given.
+        for command in [
+            "doom-probe",
+            "desk-probe",
+            "gles-probe",
+            "",
+            "gpu-probe",
+            "comp-probe",
+        ] {
+            assert_eq!(screen_allowed(command, Mode::DEFAULT), Ok(()), "{command}");
+        }
+        for command in SCREEN_AWARE {
+            assert_eq!(
+                screen_allowed(command, Mode::new(1024, 768)),
+                Ok(()),
+                "{command}"
+            );
+        }
+        let refused = screen_allowed("desk-probe", Mode::new(1024, 768)).unwrap_err();
+        assert!(
+            refused.contains("default screen of 640x400 only"),
+            "{refused}"
+        );
+        for command in SCREEN_AWARE {
+            assert!(refused.contains(command), "{refused}");
+        }
+        // `--screen` is taken out of the arguments wherever it stands and its value is checked.
+        let mut args: Vec<String> = ["frame-probe", "--screen"].map(String::from).to_vec();
+        assert!(
+            take_screen_option(&mut args)
+                .unwrap_err()
+                .contains("takes WIDTHxHEIGHT")
+        );
     }
 }

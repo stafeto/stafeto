@@ -5451,6 +5451,105 @@ mod tests {
         assert_eq!((d.x + d.w, d.y + d.h), (WIDTH, HEIGHT));
     }
 
+    /// A scene of the mode the driver reported.
+    fn scene_of(width: u32, height: u32) -> Scene {
+        let mut s = Scene::new();
+        assert!(s.set_mode(Mode::new(width, height)));
+        s
+    }
+
+    #[test]
+    fn the_scene_takes_the_mode_of_the_driver_once_and_before_any_window() {
+        let mut s = Scene::new();
+        assert_eq!(s.mode(), Mode::DEFAULT);
+        assert_eq!(s.screen(), SCREEN);
+        // A mode outside the bounds is refused and the old one stays.
+        for bad in [
+            Mode::new(1920, 1080),
+            Mode::new(32, 400),
+            Mode::new(1280, 820),
+        ] {
+            assert!(!s.set_mode(bad), "{bad:?}");
+            assert_eq!(s.mode(), Mode::DEFAULT);
+        }
+        assert!(s.set_mode(Mode::new(1024, 768)));
+        assert_eq!(s.screen(), rect(0, 0, 1024, 768));
+        // With a window the mode does not change.
+        let i = s.create(1, 1, rect(0, 0, 10, 10), false, 0).unwrap();
+        assert!(!s.set_mode(Mode::DEFAULT));
+        assert_eq!(s.mode(), Mode::new(1024, 768));
+        s.destroy(i);
+    }
+
+    #[test]
+    fn windows_fit_the_screen_of_the_mode_and_the_window_of_the_first_revision_is_all_of_it() {
+        for (w, h) in [(1024, 768), (480, 480), (1280, 800), (640, 400)] {
+            let mut s = scene_of(w, h);
+            let screen = s.screen();
+            // The window of the first revision is the whole screen, XRGB8888 with the stride
+            // of the mode.
+            let i = s.create(1, 1, screen, true, 0).unwrap();
+            assert_eq!(s.window(i).unwrap().stride, w * 4, "{w}x{h}");
+            s.destroy(i);
+            // A window a point past an edge is refused, one at the edge is not.
+            assert_eq!(
+                s.create(2, 2, rect(w - 9, 0, 10, 10), false, 0).err(),
+                Some(Refusal::Invalid)
+            );
+            assert_eq!(
+                s.create(2, 2, rect(0, h - 9, 10, 10), false, 0).err(),
+                Some(Refusal::Invalid)
+            );
+            assert!(
+                s.create(2, 2, rect(w - 10, h - 10, 10, 10), false, 0)
+                    .is_ok()
+            );
+        }
+        // A window that fits a larger screen is refused on the default one.
+        let mut s = Scene::new();
+        assert_eq!(
+            s.create(1, 1, rect(600, 0, 200, 100), false, 0).err(),
+            Some(Refusal::Invalid)
+        );
+        let mut big = scene_of(1024, 768);
+        assert!(big.create(1, 1, rect(600, 0, 200, 100), false, 0).is_ok());
+    }
+
+    #[test]
+    fn the_pointer_is_clamped_to_the_screen_of_the_mode() {
+        let mut s = scene_of(1024, 768);
+        s.pointer_to(5000, 5000);
+        assert_eq!(s.pointer(), Some((1023, 767)));
+        let d = s.begin().unwrap();
+        assert_eq!((d.x + d.w, d.y + d.h), (1024, 768));
+        s.end(true);
+        s.pointer_to(-4, 700);
+        assert_eq!(s.pointer(), Some((0, 700)));
+        // The picture at a place that fits the larger screen only.
+        s.pointer_to(900, 600);
+        assert_eq!(s.pointer(), Some((900, 600)));
+        let mut small = Scene::new();
+        small.pointer_to(900, 600);
+        assert_eq!(small.pointer(), Some((639, 399)));
+    }
+
+    #[test]
+    fn a_frame_of_the_whole_screen_has_the_bands_of_its_mode() {
+        // The bands a copy of the whole screen takes: the default screen's 37, a larger screen's
+        // more, in proportion to its points (the bound of 45 bands is the default mode's).
+        let default = full_screen_bands(&Mode::DEFAULT);
+        let large = full_screen_bands(&Mode::new(1024, 768));
+        let small = full_screen_bands(&Mode::new(480, 480));
+        assert_eq!(default, 37);
+        assert!(large > 45 && large > 2 * default, "{large}");
+        assert!(small <= 45, "{small}");
+        // A band is never wider than the screen.
+        for mode in [Mode::DEFAULT, Mode::new(1024, 768), Mode::new(1280, 800)] {
+            let (w, rows) = band_size(300, 24, 38, mode.width);
+            assert!(w <= mode.width && rows >= 1, "{mode:?}");
+        }
+    }
+
     #[test]
     fn the_focus_passes_to_the_window_on_top_when_its_window_goes() {
         let mut s = Scene::new();
