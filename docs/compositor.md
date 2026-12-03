@@ -14,8 +14,8 @@ and the header version 1 of both.
 
 - `proto_comp` (`proto/comp`): DESCRIBE, WINDOW_CREATE, ATTACH, POST, SET and
   STATS (the frame clock, "The frame clock" below). A
-  client makes a window (a place and a size inside the 640 by 400 screen,
-  XRGB8888), gives it one to three buffers of memory it made itself with
+  client makes a window (a place and a size inside the screen, which is the
+  driver's mode, "The screen mode" below; XRGB8888), gives it one to three buffers of memory it made itself with
   `mem_create` (the compositor maps them read-only), draws in a free buffer
   and posts it with the rectangles it changed. The latest posted buffer
   wins. The compositor tells the client by a bit of the channel it gave
@@ -92,7 +92,7 @@ and the header version 1 of both.
   `libc.so` speaks them (`stafeto_display_open` and `stafeto_display_flush`).
   OPEN makes a window of the whole screen over the driver's pool, the one
   buffer of the window of the first revision (a source of the driver,
-  `SOURCE_KIND_POOL`: 250 pages of the 256 of its object, 640 by 400, XRGB8888,
+  `SOURCE_KIND_POOL`: the mode's pages (250 at 640 by 400) of the 1 024 of its object, XRGB8888,
   asked for when the screen is opened and mapped by the steps of the work, a
   chunk of 32 pages each, so OPEN says CLEARING until that is done); FLUSH
   posts a rectangle of it and its reply comes once the frame that shows it is on
@@ -182,7 +182,7 @@ generation, so the end of an old grant is told from the new one), at its next
 own step and at OPEN; the connection to a driver that is starting again waits
 for it. The tablet
 reports `EV_ABS` `ABS_X` and `ABS_Y` from 0 to 32 767 across the screen and
-`BTN_LEFT` as a key; the compositor scales them to the screen's 640 by 400. The
+`BTN_LEFT` as a key; the compositor scales them to the screen's mode. The
 image of the probe (`table::focus`) has the tablet on the transport 13; the
 base image has no tablet record yet, so its pointer is stage G2's probe image
 only.
@@ -278,9 +278,10 @@ moves the library into `libc.so` and gives the window's channel to `poll`.
 - The quota a program with windows needs: for each window, its buffers times
   `ceil(stride * lines / 4096)` pages, in the program's record of the init
   table and in the POSIX service's record that pays for it (a resizable XRGB8888
-  window of 640 by 400 is 250 pages a buffer; `table::window` shows the sums).
-  `BUFFER_MAX` of 1 MiB limits a `STAFETO_WINDOW_RESIZABLE` window on a larger
-  screen: at 1920 points wide it holds 136 lines, which is its capacity.
+  window of 640 by 400 is 250 pages a buffer, of 1024 by 768 it is 768; `table::window`
+  shows the sums). `BUFFER_MAX` of 4 MiB (the buffer of the largest mode) limits a
+  `STAFETO_WINDOW_RESIZABLE` window: the screens the driver gives (at most 1280 points
+  wide) fit it whole.
 - One channel serves all the windows. The service holds a copy for each
   window, labelled by `comp_client::table::label` (a tag, a sequence number
   that grows with every copy handed out, and the window's number), and a
@@ -295,7 +296,7 @@ moves the library into `libc.so` and gives the window's channel to `poll`.
   meaning; the bits it does not take stay in their windows' accounts. The
   header says a program skips the events of a kind it does not know.
 - A window made with `STAFETO_WINDOW_RESIZABLE` has buffers of the whole
-  screen's lines (the stride of the screen, at most 1 MiB each), so its
+  screen's lines (the stride of the screen, at most 4 MiB each), so its
   capacity is the screen (`stafeto_window_capacity`); another window's capacity
   is its line and the lines its pages hold (`comp_client::table::capacity`
   computes what the service does at ATTACH). `stafeto_window_resize(win, w, h,
@@ -425,6 +426,96 @@ The host then presses a key with QEMU's monitor and moves and clicks the tablet 
 QMP at a point the probe prints: the window with the focus gets them from the two devices,
 which the client says by changing its title.
 
+## The screen mode
+
+The screen is a mode, `proto_gpu::Mode`: `width` by `height` points of 4 bytes (XRGB8888), the
+stride `width * 4`. One source gives it, the display driver (`services/virtio-gpu`), and every
+consumer takes it from the driver through the protocol that was there already.
+
+Where the mode comes from. The driver asks the device for its display information
+(GET_DISPLAY_INFO, `setup::choose`) before it makes the resources. QEMU fills the first scanout
+from the device's properties `xres` and `yres` (`cargo xtask` gives them to the device from
+`--screen`, 640 by 400 when no run says another); a device that tells none (no answer, a scanout
+that is off or has no points) leaves the default, `proto_gpu::Mode::DEFAULT`, 640 by 400, and the
+console says so. The mode is within the bounds of `Mode::check` or the driver gives no screen:
+
+- no side under 64 points (`MIN_SIDE`), the width at most 1 280 (`MAX_WIDTH`), the height at most
+  1 280 (`MAX_HEIGHT`), and the screen's bytes at most 4 MiB (`BUFFER_BYTES`, 1 024 pages), so
+  1280 by 800 (1 000 pages), 1024 by 1024 and 800 by 1280 are the largest modes;
+- over the bounds the driver prints one line, `virtio-gpu: the mode 1920x1080 is not supported
+  (the width is over 1280 points): no screen; the modes are 64 to 1280 wide, 64 to 1280 high,
+  at most 4194304 bytes (set the device's xres and yres)`, makes no resource, and OPEN says
+  NO_DEVICE; the screen is never cut to a part of the mode (`cargo xtask gpu-probe refuse` boots a
+  device of 1920 by 1080 and holds all three). QEMU's own default for `xres` and `yres` is 1280
+  by 800, which is within the bounds.
+
+What follows the mode.
+
+| What | How it follows |
+|---|---|
+| OPEN's reply (`width`, `height`, `stride`, `format`) | the driver's mode; a client refuses a screen that is no XRGB8888 with a stride of `width * 4` or is out of the bounds (`Screen::mode`) |
+| PIPELINES, SOURCE | the primary pipeline's `max_w` and `max_h` and the sizes of sources 1 and 2 are the mode's (`Pipelines::virtio`, `SourceInfo::virtio`); the cursor is 64 by 64 whatever the mode is |
+| FLUSH, COMMIT, LAYERS | rectangles are checked against the mode (`Rect::check`), and a LAYERS row of a cursor against the primary pipeline's size |
+| the device's resources 1 and 2 | created with the mode's size, the backing is the mode's bytes of the object |
+| the compositor's frame buffer and pool | the mode's pages are mapped (the objects are 1 024 pages whatever the mode is); the buffer is cleared as far as the mode goes at the pool's OPEN, and the driver clears whole objects when the screen goes back |
+| `Scene` | the mode is taken once when the screen opens (`Scene::set_mode`), before the first window; windows, the pointer's clamp, damage, the cursor's picture at an edge and the direct frame's test follow it |
+| DESCRIBE | the same width and height; `lib/wfc` takes the size from it, `lib/wfd` from OPEN (`Setup::virtio`) |
+| `stafeto_screen_describe`, the window library, `desk` | the size from DESCRIBE; a resizable window's capacity is the screen's lines |
+
+`REVISION` of `proto_gpu` is 4: it adds no method and no field. The header's version stays 1, so
+a program built for revisions 1 to 3 keeps talking to a driver whose mode is the default, and
+finds another mode in the same fields. Any program that wrote 640 and 400 for the screen has to
+read them (Doom checks and says `640x400 XRGB8888 expected`; the demos of the OpenWF
+libraries and the probes that carry reference pictures of 640 by 400 run on the default mode and
+their commands refuse another, `cargo xtask` says which take `--screen`).
+
+What a mode costs. The driver's objects are the largest mode's whatever mode the device has: `fb`
+and `pool` of 1 024 pages each, `cursor` 4 and `dma` 16, 2 068 pages, which is 8 MiB of DMA where the fixed
+screen had 532 pages. That is the price of one image for every mode up to 1280 by 800 with no
+rebuild; the reserve of init (`INIT_RESERVE_PAGES`) grew from 16 384 to 16 896 pages for the
+restart of the driver (`cargo xtask init-reserve`: the restarts of all records need 14 458 pages
+and a failed stop of the driver leaks 2 068 more, 16 526 in all). The pages a mode uses of them:
+
+| Mode | Bytes | Pages of the screen (the pool's the same) | A resizable window with 3 buffers | Bands of a frame of one copy over the whole screen |
+|---|---|---|---|---|
+| 480 by 480 | 921 600 | 225 | 675 | under 45 |
+| 640 by 400 | 1 024 000 | 250 | 750 | 37 |
+| 800 by 600 | 1 920 000 | 469 | 1 407 | |
+| 1024 by 768 | 3 145 728 | 768 | 2 304 | 110 |
+| 1280 by 800 | 4 096 000 | 1 000 | 3 000 | |
+
+The compositor holds the mapping entries of the screen and the pool in pieces of 32 pages
+(`CHUNK`): 8 and 8 at the default mode, 24 and 24 at 1024 by 768, 32 and 32 at the largest, which
+with the 48 buffers of the windows and the service's own leaves no entry of the table's 128
+(`mapping::OWN_MAPPINGS`, held by a constant assertion).
+
+The frame bounds on a larger screen. The bound of the whole screen is 45 bands a frame
+(`FULL_BANDS_MAX` of `xtask/src/frame_probe.rs`), the number a period of 60 Hz under -icount holds.
+Under -icount, `cargo xtask frame-probe` and `cargo xtask frame-probe --screen 1024x768`
+(2 December 2026, one CPU):
+
+| | 640 by 400 | 1024 by 768 |
+|---|---|---|
+| bands of the whole screen a frame | 37 | 109 |
+| frames in the 240 periods of `full` | 235 | 77 |
+| compose, longest | 12.8 ms (bound 12.95 ms) | 39.4 ms |
+| frame, longest | 14.0 ms | 39.7 ms |
+| `full-loaded` frames, longest compose | 225 of 240, 17.1 ms (bound 32.0 ms) | 77, 41.1 ms |
+| longest band step (gate 16 328) | 14 169 ticks | 14 169 ticks |
+| longest step of the compositor (gate 18 369) | 14 169 | 14 169 |
+| longest step of the driver | 5 020 | 5 422 |
+| `direct` phase, `idle`, `cpu`, `files`, `net` | pass | pass, with the bounds of the scene P |
+| `overload` | passes | passes |
+
+At 1024 by 768 the whole screen does not fit a period (109 bands against a cap of 47 a period, so
+each frame is three periods, 19 frames a second): the phases `full` and `full-loaded` are
+load phases, which the probe reports and does not judge against the 45-band bounds, and the
+gates of the steps and of every other phase stand as they were. What a screen of that size would
+need to hold 60 frames a second is the design of the render thread with a budget (the cap in
+bands is a count of model ticks and does not follow a faster processor), or a frame that
+composes only what changed, which a window manager's screen does; a frame of the whole screen with
+no window covering it is the worst case, as it was at 640 by 400 (50 bands and 2 periods).
+
 ## Limits of the service
 
 The service holds 16 windows (`MAX_WINDOWS`), 4 for one context (`PER_CONTEXT`), so
@@ -485,7 +576,8 @@ tables of the mapping cannot be paid for, INVALID for the rest; the window goes.
 ## Opening the screen
 
 The service opens the screen of the display driver at its start, with up to 150 tries 5 ms apart
-while the driver says CLEARING, outside any step: the driver's frame buffer is 256 pages to map.
+while the driver says CLEARING, outside any step: the driver's frame buffer is the mode's pages to map
+(250 at the default mode, 768 at 1024 by 768).
 A driver that did not answer in those tries is asked again at the first request that needs the
 screen (OPEN, WINDOW_CREATE or DESCRIBE). That late opening runs in the steps of the work, so no
 step maps more than 32 pages (`CHUNK`, a page costs the kernel about 200 ticks).
@@ -498,7 +590,7 @@ The phase of the opening is `compositor::ScreenPhase`, a state of the host-teste
 - `Mapping { done }`: a portion of at most 32 pages is mapped a step, and `done` counts them.
 - `Subscribing`, `Planes`, `Cursor`, `Pool`: one step each, after the last portion: SUBSCRIBE with
   the frame bit's handle, PIPELINES, the cursor's source (4 pages, mapped and filled), the pool's
-  source (its 250 pages are then mapped by the steps of the pool, as before).
+  source (its pages, the mode's, are then mapped by the steps of the pool, as before).
 - `Open`: `screen` holds the driver's owner session, and the frame clock and the requests go on.
 
 In every phase but `Closed` and `Open` a request that needs the screen is answered CLEARING (the
@@ -799,12 +891,12 @@ image on each transfer (virtio-gpu has no other way without `udmabuf`), so
 
 The header version of proto_gpu stays 1 in revision 2. The loop of a service
 takes one version, and the series 0.5 of the ABI (`packages/abi.txt`) holds
-the version in the programs built for it. `proto_gpu::REVISION` is 3.
+the version in the programs built for it. `proto_gpu::REVISION` is 4 ("The screen mode").
 
 Revision 3 gives the owner of the screen the hardware layers, in the words of
 OpenWF Display. PIPELINES (9) lists the display hardware's pipelines: the
 virtio device has a primary pipeline that takes a source of the whole screen
-(640 by 400, XRGB8888) at 0, 0, and a cursor pipeline that takes a source of
+(the screen's mode, XRGB8888) at 0, 0, and a cursor pipeline that takes a source of
 exactly 64 by 64 (ARGB8888, premultiplied) with a hot spot. SOURCE (10) hands
 the owner the memory object of a source, once for each kind: 1 is the pool
 buffer (source 2), 2 the cursor picture (source 3); source 1 is the
@@ -971,7 +1063,7 @@ How a scene reaches the screen:
   copy or a laying over as before; the others are one call of pixman through its
   transform (`elements::matrix`: the steps are the source sides over the target
   sides rounded to 16.16, an error of half a unit a point), and a mask with an
-  alpha is made in the work band first (an A8 surface of 16 lines of 640 points)
+  alpha is made in the work band first (an A8 surface of 16 lines of 1 280 points, the widest screen)
   and laid on as the mask.
 - Input: the keys go to the window with the focus (the scene gives it with MANAGE
   FOCUS); the pointer's moves and buttons go to the scene's ring as events of the
@@ -1127,9 +1219,9 @@ of WINDOW_CREATE is reserved), readiness marks in the service (the signal that
 a client's drawing is done, which `wfcFence` and the fences of EGL need), a
 graphics buffer that is an object of memory the service can see (EGL images as
 the source of an element, and a frame that reaches the screen with no copy; the
-swap of EGL copies the frame into a window buffer today), a screen larger than
-640 by 400 points (the window cases of the dEQP set that open 480 by 480 points
-wait for it), and the C functions for windows in `libc.so`
+swap of EGL copies the frame into a window buffer today), a screen of more than 45
+bands a frame that keeps the period ("The screen mode": the frame of 1024 by 768 takes
+three periods), and the C functions for windows in `libc.so`
 (a change of the ABI series, 0.6; the static library above has them now, and
 `docs/lvgl.md` tells the program that uses them). `docs/openwf.md` is the page
 for the OpenWF interfaces.

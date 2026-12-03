@@ -3,9 +3,12 @@
 
 //! The driver of the Virtio GPU in 2D mode (Virtio 1.2, 5.7) on a
 //! virtio-mmio transport: the display service of stafeto (spec 3). One
-//! screen of 640 by 400 points, one owner at a time (`owner`), who draws in
-//! the buffer init made (the object `fb`, a megabyte of cached memory, the
-//! device's resource 1 over it) and shows what it drew with FLUSH: a
+//! screen, whose mode the device tells (GET_DISPLAY_INFO: QEMU's `xres` and
+//! `yres`, `setup::choose`; 640 by 400 when it tells none, no screen when the
+//! mode is outside the bounds of `proto_gpu::Mode::check`), one owner at a time
+//! (`owner`), who draws in the buffer init made (the object `fb`, 1 024 pages
+//! of cached memory of which the mode's are the screen, the device's resource
+//! 1 over it) and shows what it drew with FLUSH: a
 //! TRANSFER_TO_HOST_2D and a RESOURCE_FLUSH of the rectangle. The commands
 //! are the driver's own (`commands`); of the device's crate it takes the
 //! transport and the queue, as the entropy device's driver does, because
@@ -19,12 +22,12 @@
 //! (display info, the resource, its backing) go the same way, one after
 //! another from the interrupts, and OPEN answers CLEARING until they are
 //! done. A FLUSH and an OPEN are deferred replies the interrupt answers.
-//! The screen's return to free (the scanout off, then 64 portions of 16
-//! KiB cleared, each one a step) is driven by the owner's machine
+//! The screen's return to free (the scanout off, then 256 portions of 16
+//! KiB cleared for each of the two objects, each one a step) is driven by the owner's machine
 //! (`owner`) and the driver's notifications to its own channel.
 //!
 //! The device has two more resources, 2 over the pool (`pool`, a buffer the
-//! owner may have shown directly, 256 pages) and 3 over the cursor's picture
+//! owner may have shown directly, 1 024 pages) and 3 over the cursor's picture
 //! (`cursor`, 4 pages), and a second queue, `cursorq`, for the cursor's
 //! commands (Virtio 1.3, 5.7.6.10), whose chains the device returns with no
 //! answer to read. The owner asks for the records of the display's pipelines
@@ -41,8 +44,8 @@
 //! screen the client's all the same; so it is when GRANT fails.
 //!
 //! Init gives the driver `dma` (16 pages, contiguous and uncached: the
-//! two queues, then the commands and their answers), `fb` and `pool` (256
-//! pages each, contiguous and cached) and `cursor` (4 pages, contiguous and
+//! two queues, then the commands and their answers), `fb` and `pool` (1 024
+//! pages each, the largest mode's, contiguous and cached) and `cursor` (4 pages, contiguous and
 //! uncached) with their physical addresses first in the own arguments, in
 //! this order, the transport's address after them, the window `mmio` and
 //! the binding `irq`. The driver is in the trusted base: the device writes
@@ -782,11 +785,15 @@ impl Driver {
     }
 
     /// The display changed (the host's window): said once in the log and
-    /// cleared with `events_clear`; the screen stays 640 by 400.
+    /// cleared with `events_clear`; the screen stays the mode it was set up with.
     fn config_changed(&mut self) {
         let events = self.transport.read_config_space::<u32>(0).unwrap_or(0);
         let _ = self.transport.write_config_space::<u32>(4, events);
-        rt::println!("virtio-gpu: the display changed ({events:#x}); the screen stays 640 by 400");
+        rt::println!(
+            "virtio-gpu: the display changed ({events:#x}); the screen stays {}x{}",
+            self.mode.width,
+            self.mode.height
+        );
     }
 
     /// The device misbehaves while the screen is in use: the driver ends

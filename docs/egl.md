@@ -269,10 +269,12 @@ repository. What the code does differently:
 - Mesa is built as the Linux platform of its build system (`system = 'linux'`
   of the cross file) with `__linux__` defined for the programs, because the
   headers of relibc need it; the macro `__stafeto__` marks the system.
-- Windows of 480 by 480 points need a screen larger than the 640 by 400 of the
-  service: three cases of the dEQP set (`fence_sync`, `preserve_swap`,
-  `swap_buffers_with_damage`) report `NotSupported` and sit in the list of
-  departures (`tests/deqp/departures.txt`, issue #605).
+- Windows of 480 by 480 points need a screen higher than the 400 of the default
+  mode: three cases of the dEQP set (`fence_sync`, `preserve_swap`,
+  `swap_buffers_with_damage`) report `NotSupported` on the default screen and sit in
+  the list of departures (`tests/deqp/departures.txt`). The screen is the display
+  driver's mode and `cargo xtask deqp ... --screen 1024x768` gives the run another
+  (`docs/deqp.md`, `docs/compositor.md`, "The screen mode").
 - No multisampling: the platform offers no configuration with samples, so the
   ES 3.0 run through `cts_runner`, which asks for it, is not possible; the sets
   run are `deqp-egl`, `deqp-gles2`, `deqp-gles3` and `deqp-gles31`.

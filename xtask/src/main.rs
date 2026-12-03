@@ -2839,7 +2839,13 @@ commands:
 /// The other screen the jobs of `ci` run the display probes on: 1024 by 768 points, 768 pages.
 const LARGE_SCREEN: proto_gpu::Mode = proto_gpu::Mode::new(1024, 768);
 
-const SCREEN_AWARE: &[&str] = &["gpu-probe", "comp-probe", "frame-probe", "display-probe"];
+const SCREEN_AWARE: &[&str] = &[
+    "gpu-probe",
+    "comp-probe",
+    "frame-probe",
+    "display-probe",
+    "deqp",
+];
 
 /// Takes `--screen WIDTHxHEIGHT` out of `args` (the mode of the display of this run, QEMU's
 /// `xres` and `yres` of the device, which the driver reads) and sets `STAFETO_SCREEN` from it;

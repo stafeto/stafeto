@@ -738,7 +738,7 @@ fn main(_: u64) -> u64 {
     );
     service.keys.link = connect_device(&service.parent, service.keys.name);
     service.pointer.link = connect_device(&service.parent, service.pointer.name);
-    // The screen is opened here, outside any step (its buffer is 256 pages
+    // The screen is opened here, outside any step (its buffer is the mode's pages
     // to map): the driver says CLEARING while it sets the device up, and
     // the service asks again on a timer of its own channel. A driver that
     // does not answer is asked again at a request.
@@ -896,7 +896,7 @@ impl Compositor {
         });
         self.phase = self.phase.begin();
         if late {
-            // From a request: the buffer's 256 pages are mapped by the steps
+            // From a request: the buffer's pages are mapped by the steps
             // of the work, and the requests meanwhile are told CLEARING.
             let _ = sys::notify(&self.notify, WORK);
             return Err(code(CLEARING));
