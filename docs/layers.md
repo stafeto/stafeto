@@ -63,8 +63,15 @@ A tree of processes is bounded by its share of clones (`ROOT_CLONES` of the serv
 | Name | 255 | ENAMETOOLONG |
 | LINK_MAX of the layered root and of `/data` | 1 | `link` is EMLINK |
 | LINK_MAX of the RAM file service | 384 | the share of names of one account ends first |
+| Pages of a process's quota that the layer client takes | 36 | the tables of the layered images give each process these pages beside its plain quota |
 
 `<limits.h>` has no LINK_MAX (it varies by path): a program asks `pathconf(path, _PC_LINK_MAX)`.
+
+#### What the layer client costs a process
+
+The client (`lib/posix-abi/src/layer.rs`, with the data client under it) lives in the image of every program of the layered root, so it takes pages of the process's own quota: the quota counts the pages of the loaded segments with the heap and the mappings. The client maps nothing at the start and takes no object of its own: its session with the layer service is a handle the loader gives, and the window for the large calls on `/data` (32 pages of the process's quota) is made at the first large call on `/data` only. What it takes is the code of the two clients (about 17 pages with the protocol code they carry) and their tables of descriptions in the data segment: the 24 directory descriptions of the layer client (`DIRS`, 38,024 bytes) and the 16 listings of the data client (`LISTINGS`, 17,032 bytes), one buffer of a message for each, which come to about 14 pages. An Open POSIX test links to 171 pages of segments on the RAM root and 204 on the layered root: 33 pages, and the largest shared mapping of `mmap/1-2`'s kind that fits the quota (1,312 pages) is 4,144 KiB on the RAM root and was 4,032 KiB on the layered root before the allowance below. The symbols of the client fill 29 to 34 pages in the programs of the test image (34 when a program uses all of it), and the allowance is 36: the 34 and two pages for the rounding of the three loaded segments.
+
+The tables of the layered images (`OS_TEST_LAYER_TABLE`, `TABLE_LAYERED` and `QEMU_TABLE_LAYERED` of init) give every process that many pages beside its plain quota, in the record that starts the programs and in the pool of the process service that holds their quotas, so a program that fits the quota on the RAM root fits it on the layered root. `proto_fs::names::CLIENT_PAGES` holds the number, and the build of a layered image (`cargo xtask`, `layer_client::check_pages`) adds up the sizes of the symbols of the client in each static program and fails when they come to more pages than that.
 
 ### What is surprising
 

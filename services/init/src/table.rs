@@ -3746,6 +3746,27 @@ mod tests {
         }
     }
 
+    /// The Open POSIX tests on the layered root have the quota they have on the RAM root and the
+    /// pages of the layer client beside it (`proto_fs::names::CLIENT_PAGES`), in the runner, which
+    /// its tests inherit, and in the pool of the process service for their 32 places.
+    #[test]
+    fn the_layered_open_posix_tables_add_the_pages_of_the_layer_client() {
+        let quota =
+            |table: &[Record], name: &str| table.iter().find(|r| r.name == name).unwrap().quota;
+        let client = proto_fs::names::CLIENT_PAGES * PAGE;
+        assert!(client > 0);
+        for (plain, layered) in [
+            (ramfs::OS_TEST_TABLE, ramfs::OS_TEST_LAYER_TABLE),
+            (ramfs::OS_TEST_DATA_TABLE, ramfs::OS_TEST_LAYER_TABLE),
+        ] {
+            assert_eq!(
+                quota(layered, "os-test-run"),
+                quota(plain, "os-test-run") + client
+            );
+            assert_eq!(quota(layered, "posix"), quota(plain, "posix") + 32 * client);
+        }
+    }
+
     /// The grants of quota in the tables (spec 2, 3.12.2, K5): every line
     /// is read, the init record it is `under` is the only one of its
     /// program in the same table, and the pool of the process service holds
