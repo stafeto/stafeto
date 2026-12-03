@@ -126,11 +126,17 @@ pub const KIND_FROZEN: u32 = 2;
 pub const KIND_LIVE: u32 = 3;
 
 /// Flags of a LIST entry: the layer is sealed (its root and chain id are set), it lies above the
-/// live layer after a rollback and is kept until REMOVE, its last check found a difference.
+/// live layer after a rollback and is kept until REMOVE, its last check found a difference, its
+/// files are being removed (a REMOVE or a SQUASH took it; it counts against `LAYERS_MAX` until its
+/// line is dropped), it is the new layer of a SQUASH that is under way (not sealed yet). A frozen
+/// layer has at most one of DEFERRED, REMOVING and SQUASH.
 pub const ENTRY_SEALED: u32 = 1;
 pub const ENTRY_DEFERRED: u32 = 2;
 pub const ENTRY_DAMAGED: u32 = 4;
-const ENTRY_FLAGS: u32 = ENTRY_SEALED | ENTRY_DEFERRED | ENTRY_DAMAGED;
+pub const ENTRY_REMOVING: u32 = 8;
+pub const ENTRY_SQUASH: u32 = 16;
+const ENTRY_FLAGS: u32 =
+    ENTRY_SEALED | ENTRY_DEFERRED | ENTRY_DAMAGED | ENTRY_REMOVING | ENTRY_SQUASH;
 
 /// The kinds of a change of DIFF, as `docker diff` letters them: A, C and D.
 pub const CHANGE_ADDED: u32 = 1;
@@ -501,12 +507,15 @@ impl Entry<'_> {
         let sealed = self.flags & ENTRY_SEALED != 0;
         let deferred = self.flags & ENTRY_DEFERRED != 0;
         let damaged = self.flags & ENTRY_DAMAGED != 0;
+        let state = self.flags & (ENTRY_DEFERRED | ENTRY_REMOVING | ENTRY_SQUASH);
+        let one_state = state.count_ones() <= 1;
         let parent_ok =
             self.parent == NO_NUMBER || (self.parent <= NUMBER_MAX && self.parent != self.number);
         let kind_ok = match self.kind {
             KIND_PACKAGES => {
                 self.number == NO_NUMBER
                     && sealed
+                    && state == 0
                     && !deferred
                     && !damaged
                     && self.parent == NO_NUMBER
@@ -516,6 +525,7 @@ impl Entry<'_> {
             }
             KIND_FROZEN => {
                 self.number <= NUMBER_MAX
+                    && one_state
                     && self.composition == 0
                     && (sealed == (self.root != ZERO))
                     && (sealed == (self.chain != ZERO))
@@ -524,6 +534,7 @@ impl Entry<'_> {
             KIND_LIVE => {
                 self.number <= NUMBER_MAX
                     && !sealed
+                    && state == 0
                     && !deferred
                     && !damaged
                     && self.root == ZERO

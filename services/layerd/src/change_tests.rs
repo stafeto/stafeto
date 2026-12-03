@@ -4434,6 +4434,45 @@ fn a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_file
     assert_eq!((core.unnamed_removed, core.unnamed_kept), (1, 1));
 }
 
+/// LIST tells a layer whose files are being removed, and the new layer of a SQUASH under way, by
+/// flags of their own (the command `layer list` says `removing` and `squash`); each is a frozen
+/// layer that is no deferred one.
+#[test]
+fn list_flags_a_layer_that_is_removed_and_the_new_layer_of_a_squash() {
+    let mut world = World::new();
+    let mut core = stack_core(&mut world);
+    let mut text = [0u8; crate::composition::MAX_TEXT];
+    let n = core.composition.render(&mut text);
+    let text = std::string::String::from_utf8(text[..n].to_vec())
+        .unwrap()
+        .replace("layer 00 frozen ", "layer 00 removing ")
+        .replace("layer 01 frozen ", "layer 01 squash ");
+    core.composition = Composition::parse(text.as_bytes()).unwrap();
+    let mut w = Writer::new();
+    core.list(0, &mut w).unwrap();
+    let mut out = [None; proto_layer::LIST_MAX as usize];
+    let (count, _) = proto_layer::read_list(w.as_bytes(), &mut out).unwrap();
+    assert_eq!(count, 4);
+    let flags = |at: usize| out[at].unwrap().flags;
+    assert_eq!(
+        flags(1) & proto_layer::ENTRY_REMOVING,
+        proto_layer::ENTRY_REMOVING
+    );
+    assert_eq!(
+        flags(1) & (proto_layer::ENTRY_DEFERRED | proto_layer::ENTRY_SQUASH),
+        0
+    );
+    assert_eq!(
+        flags(2) & proto_layer::ENTRY_SQUASH,
+        proto_layer::ENTRY_SQUASH
+    );
+    assert_eq!(
+        flags(2) & (proto_layer::ENTRY_DEFERRED | proto_layer::ENTRY_REMOVING),
+        0
+    );
+    assert_eq!(flags(3), 0);
+}
+
 #[test]
 fn list_pages_through_the_lower_set_the_frozen_layers_and_the_live_one() {
     let mut world = World::new();
