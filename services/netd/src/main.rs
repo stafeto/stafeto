@@ -1361,6 +1361,9 @@ struct Driver<'a> {
     held_rx: bool,
     #[cfg(feature = "probe")]
     held_tx: bool,
+    /// The probe holds the steps of waking and ZERO (HOLD_WAKE).
+    #[cfg(feature = "probe")]
+    hold_wake: bool,
     /// The count of merged frames at which the stack says the line of the cut next.
     merged_next: u32,
     /// The count of frames of the segmentation offload at which the next line is said.
@@ -1448,6 +1451,8 @@ impl<'a> Driver<'a> {
             held_rx: false,
             #[cfg(feature = "probe")]
             held_tx: false,
+            #[cfg(feature = "probe")]
+            hold_wake: false,
             merged_next: 1,
             tso_next: 1,
             #[cfg(feature = "probe")]
@@ -2434,8 +2439,13 @@ impl Driver<'_> {
         };
         match value {
             proto_net::HOLD_ON => self.hold = true,
+            proto_net::HOLD_WAKE => self.hold_wake = true,
             proto_net::HOLD_OFF => {
                 self.hold = false;
+                if core::mem::take(&mut self.hold_wake) {
+                    self.tell(WAKE);
+                    self.tell(ZERO);
+                }
                 self.held_rx = false;
                 self.held_tx = false;
                 self.inst.net.step_due = true;
@@ -2550,7 +2560,9 @@ impl Driver<'_> {
     #[inline(never)]
     fn before_wait(&mut self) {
         #[cfg(feature = "probe")]
-        let kept = (u64::from(self.held_tx) * TX) | (u64::from(self.held_rx) * RX);
+        let kept = (u64::from(self.held_tx) * TX)
+            | (u64::from(self.held_rx) * RX)
+            | (u64::from(self.hold_wake) * WAKE);
         #[cfg(not(feature = "probe"))]
         let kept = 0;
         if (self.told | self.yielding.owed() | kept) & (TX | RX | RX1 | WAKE) != 0 {
@@ -2708,6 +2720,11 @@ impl Driver<'_> {
                         }
                     }
                     TX => self.tx_step(false),
+                    // The probe holds these steps (HOLD_WAKE): they run when it lets them go.
+                    #[cfg(feature = "probe")]
+                    WAKE | ZERO if self.hold_wake => {
+                        rt::service::step_own();
+                    }
                     WAKE => {
                         rt::service::step_own();
                         profile::count(Counter::StepWake);

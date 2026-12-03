@@ -2180,12 +2180,25 @@ impl Net {
         self.zero.due()
     }
 
-    /// The step `ZERO`: one parked wait that is due is answered with the records as they stand.
-    /// True when another is due.
+    /// The step `ZERO`: up to `ZERO_BATCH` parked waits that are due are answered, the oldest
+    /// first, each with the records as they stand. True when another is due.
     pub fn answer_zero(&mut self) -> bool {
-        let Some(w) = self.zero.take_due() else {
-            return false;
-        };
+        let mut batch = [const { None }; netd::zero::ZERO_BATCH];
+        let mut count = 0;
+        self.zero.answer_due(netd::zero::ZERO_BATCH, |w| {
+            batch[count] = Some(w);
+            count += 1;
+        });
+        for w in batch.into_iter().flatten() {
+            self.answer_one_zero(w);
+        }
+        if count != 0 {
+            self.step_due = true;
+        }
+        self.zero.due()
+    }
+
+    fn answer_one_zero(&mut self, w: ZeroWait) {
         let mut ready = EpollReady::EMPTY;
         let found = self.interest.find_set(w.label, w.wire);
         if let Some(set) = found {
@@ -2212,8 +2225,6 @@ impl Net {
         if sent.is_err() {
             rt::println!("net: a reply of a parked wait could not be written");
         }
-        self.step_due = true;
-        self.zero.due()
     }
 
     // ----- CLONE -----

@@ -24,6 +24,11 @@
 pub const THREADS: usize = 1024;
 /// The waits that may be parked at once: one for each thread of the system.
 pub const PARKED_MAX: usize = THREADS;
+/// The due waits the step `ZERO` answers at most (`Parked::take_due` called that many times): a
+/// thread that asks for the records with no time to wait is answered in about
+/// `ceil(waits ahead of it / ZERO_BATCH)` steps `ZERO`. Each answer costs about 1,500 ticks of
+/// the step, so 8 keep the longest step (kind 65) near 14,200 against the bound 18,369.
+pub const ZERO_BATCH: usize = 8;
 /// The steps of waking a parked wait stands.
 pub const WAKES: u8 = 3;
 
@@ -158,6 +163,18 @@ impl<T, const N: usize> Parked<T, N> {
         self.head = (self.head + 1) % N;
         self.len -= 1;
         Some(slot.item)
+    }
+
+    /// Up to `most` due waits, the oldest first, each passed to `answer`; how many were
+    /// answered. The step `ZERO` calls it with `ZERO_BATCH`.
+    pub fn answer_due(&mut self, most: usize, mut answer: impl FnMut(T)) -> usize {
+        let mut done = 0;
+        while done < most {
+            let Some(item) = self.take_due() else { break };
+            answer(item);
+            done += 1;
+        }
+        done
     }
 
     /// The waits in the order of parking, each with whether it is due, for a dump.
@@ -306,6 +323,37 @@ mod tests {
         let answered: Vec<usize> = std::iter::from_fn(|| slots.take_due()).collect();
         assert_eq!(answered, (0..count).collect::<Vec<_>>());
         assert!(slots.is_empty() && !slots.due() && !slots.waiting());
+    }
+
+    #[test]
+    fn a_hundred_due_waits_are_answered_in_ceil_of_a_hundred_over_the_batch_steps() {
+        let mut slots: Parked<usize, PARKED_MAX> = Parked::new();
+        for i in 0..100 {
+            slots.park(i).unwrap();
+        }
+        slots.after_wake(true);
+        let mut steps = 0;
+        let mut answered = Vec::new();
+        while slots.due() {
+            steps += 1;
+            let done = slots.answer_due(ZERO_BATCH, |item| answered.push(item));
+            assert!(done <= ZERO_BATCH);
+        }
+        assert_eq!(steps, 100usize.div_ceil(ZERO_BATCH));
+        assert_eq!(answered, (0..100).collect::<Vec<_>>());
+        assert!(slots.is_empty());
+    }
+
+    #[test]
+    fn a_batch_stops_at_the_first_wait_that_is_not_due() {
+        let mut slots = Table::new();
+        slots.park(1).unwrap();
+        slots.after_wake(true);
+        slots.park(2).unwrap();
+        let mut answered = Vec::new();
+        assert_eq!(slots.answer_due(ZERO_BATCH, |i| answered.push(i)), 1);
+        assert_eq!(answered, [1]);
+        assert!(!slots.due() && slots.waiting());
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::{
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
 /// program runs them.
-pub const CHECKS: [&str; 72] = [
+pub const CHECKS: [&str; 73] = [
     "limits",
     "nofile-low",
     "rcvbuf-tiers",
@@ -43,6 +43,7 @@ pub const CHECKS: [&str; 72] = [
     "epoll-lt",
     "epoll-zero-held",
     "epoll-zero-many",
+    "epoll-zero-parked",
     "epoll-et",
     "epoll-et-out",
     "epoll-et-pipe",
