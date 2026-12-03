@@ -1956,7 +1956,7 @@ fn image(args: &[String]) -> Result<(), String> {
     let data_file = s.dir.join("data.raw");
     if layered {
         // The volume of the steps probe: 8,192 names in the live layer, the size of the data volume.
-        data_image::make_layer_steps_volume(&data_file, data_image::DEFAULT_SIZE)?;
+        data_image::make_layer_measure_volume(&data_file, data_image::DEFAULT_SIZE)?;
     } else {
         data_image::make(&data_file, data_image::DEFAULT_SIZE)?;
     }
