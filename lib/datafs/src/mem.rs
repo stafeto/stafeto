@@ -24,6 +24,8 @@ pub struct MemDevice {
     pub written: u64,
     /// The flushes so far.
     pub flushes: u64,
+    /// The calls of `flush`, the failed one counted.
+    pub flush_calls: u64,
     /// The calls of `read` and the sectors they read, the calls of `write` (programs), for the
     /// measurements of the cost of a job.
     pub reads: u64,
@@ -33,6 +35,12 @@ pub struct MemDevice {
     dead: bool,
     /// The read that fails, counted by `reads` (one failure, then reads go on).
     fail_read_at: Option<u64>,
+    /// The write call that fails, counted by `programs` (one failure, nothing written, then writes go
+    /// on).
+    fail_write_at: Option<u64>,
+    /// The flush that fails, counted by `flushes` (one failure: the cache stays as it is, and the
+    /// sectors in it are read as written).
+    fail_flush_at: Option<u64>,
 }
 
 /// Which sectors of the cache a power cut lets through to the medium.
@@ -53,12 +61,15 @@ impl MemDevice {
             cache: BTreeMap::new(),
             written: 0,
             flushes: 0,
+            flush_calls: 0,
             reads: 0,
             read_sectors: 0,
             programs: 0,
             cut_after: None,
             dead: false,
             fail_read_at: None,
+            fail_write_at: None,
+            fail_flush_at: None,
         }
     }
 
@@ -72,6 +83,17 @@ impl MemDevice {
     /// device is alive after it: the failure of one read, or a walk stopped on purpose.
     pub fn fail_read_after(&mut self, n: Option<u64>) {
         self.fail_read_at = n.map(|n| self.reads + n);
+    }
+
+    /// The write call number `n` from now on (0 is the next one) fails with an error, once, and
+    /// writes nothing. The device is alive after it.
+    pub fn fail_write_after(&mut self, n: Option<u64>) {
+        self.fail_write_at = n.map(|n| self.programs + n);
+    }
+
+    /// The flush call number `n` from now on (0 is the next one) fails with an error, once.
+    pub fn fail_flush_after(&mut self, n: Option<u64>) {
+        self.fail_flush_at = n.map(|n| self.flush_calls + n);
     }
 
     pub fn is_dead(&self) -> bool {
@@ -115,12 +137,15 @@ impl MemDevice {
             cache: BTreeMap::new(),
             written: 0,
             flushes: 0,
+            flush_calls: 0,
             reads: 0,
             read_sectors: 0,
             programs: 0,
             cut_after: None,
             dead: false,
             fail_read_at: None,
+            fail_write_at: None,
+            fail_flush_at: None,
         }
     }
 }
@@ -164,6 +189,11 @@ impl Device for MemDevice {
         if sector + count > self.sectors() {
             return Err(DeviceError);
         }
+        if self.fail_write_at == Some(self.programs) {
+            self.fail_write_at = None;
+            self.programs += 1;
+            return Err(DeviceError);
+        }
         self.programs += 1;
         for i in 0..count {
             if self.cut_after == Some(self.written) {
@@ -180,6 +210,11 @@ impl Device for MemDevice {
 
     fn flush(&mut self) -> Result<(), DeviceError> {
         if self.dead {
+            return Err(DeviceError);
+        }
+        self.flush_calls += 1;
+        if self.fail_flush_at == Some(self.flush_calls - 1) {
+            self.fail_flush_at = None;
             return Err(DeviceError);
         }
         for (sector, data) in core::mem::take(&mut self.cache) {

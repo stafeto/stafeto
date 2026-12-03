@@ -37,6 +37,10 @@ netd = { path = "../services/netd" }
 # The build of the index of the layer service over the data service in memory (layer_reads.rs).
 layerd = { path = "../services/layerd" }
 proto-data = { path = "../proto/data" }
+# The pages of the layer client (names::CLIENT_PAGES), which the build of a layered image holds the client to.
+proto-fs = { path = "../proto/fs" }
+# The limits and the codes of the layer service, which the host test of docs/layers.md reads.
+proto-layer = { path = "../proto/layer" }
 proto-wire = { path = "../proto/wire" }
 pkgd = { path = "../services/pkgd", features = ["host"] }
 pkgfmt = { path = "../lib/pkgfmt", features = ["write"] }
@@ -52,5 +56,4 @@ virtio-pci = { path = "../lib/virtio-pci" }
 entries = { path = "../lib/entries" }
 posix-fd = { path = "../lib/posix-fd" }
 posix-types = { path = "../lib/posix-types" }
-proto-fs = { path = "../proto/fs" }
 proto-comp = { path = "../proto/comp" }

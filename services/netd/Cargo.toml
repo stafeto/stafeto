@@ -35,6 +35,8 @@ break-would-block = []
 break-budget-unbound = []
 break-msix-offset = []
 probe = []
+# The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.
+probe-dump = []
 batch-16 = []
 batch-8 = []
 batch-4 = []

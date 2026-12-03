@@ -421,6 +421,27 @@ pub fn make_layer_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, LAYER_VOLUME_ENTRIES)
 }
 
+/// The volume of a layered root with nothing in its live layer (`cargo xtask open-posix
+/// --layered`): the layers' directories and the composition of one live layer, with the format
+/// mark 4 so that the data service converts nothing.
+pub fn make_layer_blank_volume(path: &Path, size: u64) -> Result<(), String> {
+    make_layer_volume_of(path, size, LAYER_BLANK_ENTRIES)
+}
+
+/// The entries of `make_layer_blank_volume`.
+pub const LAYER_BLANK_ENTRIES: &[LayerEntry] = &[
+    LayerEntry::dir("/.layers", 0o700, 0, 0),
+    LayerEntry::dir("/.layers/00", 0o755, 0, 0),
+    LayerEntry::dir("/.layers/work", 0o700, 0, 0),
+    LayerEntry::file(
+        "/.layers/COMPOSITION",
+        0o600,
+        0,
+        0,
+        b"STAFLAYR 1\nnext 01\nino 8\nlower -\nlayer 00 live unsealed - -\n",
+    ),
+];
+
 /// The sizes of the volume of the scale probe (`make_layer_steps_volume`): the live layer holds
 /// `STEPS_NAMES` names, the directory `/etc` of it `STEPS_LISTED` of them (the merged listing over
 /// the lower `/etc`), the chain of directories `STEPS_CHAIN` deep with a file at its end (a path of

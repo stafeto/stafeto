@@ -279,6 +279,8 @@ const CHURN: usize = 200;
 /// the churn. The directory is in the live layer.
 fn run(device: &MemDevice, which: u32, warm: bool, idle: Idle) -> (Churn, u64) {
     let mut rig = mount(device.clone());
+    // The check of the map of predecessors adds reads, and this test counts them.
+    rig.fs.set_pred_check(false);
     let dir = if which == 1 {
         "/.layers/02/d00"
     } else {

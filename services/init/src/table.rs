@@ -1689,6 +1689,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-posix-steps") as usize
     + cfg!(feature = "table-os-test") as usize
     + cfg!(feature = "table-os-test-data") as usize
+    + cfg!(feature = "table-os-test-layer") as usize
     + cfg!(feature = "table-posix-abi-vz") as usize
     + cfg!(feature = "table-busybox-dialog-vz") as usize
     + cfg!(feature = "table-rtbench-vz") as usize
@@ -1834,6 +1835,7 @@ const _: () = assert!(
     feature = "table-posix-steps",
     feature = "table-os-test",
     feature = "table-os-test-data",
+    feature = "table-os-test-layer",
     feature = "table-posix-abi-vz",
     feature = "table-busybox-dialog-vz",
     feature = "table-rtbench-vz",
@@ -1963,6 +1965,8 @@ pub const TABLE: &[Record] = gles::STEPS_TABLE;
 pub const TABLE: &[Record] = ramfs::OS_TEST_TABLE;
 #[cfg(feature = "table-os-test-data")]
 pub const TABLE: &[Record] = ramfs::OS_TEST_DATA_TABLE;
+#[cfg(feature = "table-os-test-layer")]
+pub const TABLE: &[Record] = ramfs::OS_TEST_LAYER_TABLE;
 #[cfg(feature = "table-busybox")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_TABLE;
 #[cfg(feature = "table-busybox-dialog")]
@@ -3739,6 +3743,27 @@ mod tests {
                 0b0001
             };
             assert_eq!(*one, Record { cpus, ..*plain }, "{}", one.name);
+        }
+    }
+
+    /// The Open POSIX tests on the layered root have the quota they have on the RAM root and the
+    /// pages of the layer client beside it (`proto_fs::names::CLIENT_PAGES`), in the runner, which
+    /// its tests inherit, and in the pool of the process service for their 32 places.
+    #[test]
+    fn the_layered_open_posix_tables_add_the_pages_of_the_layer_client() {
+        let quota =
+            |table: &[Record], name: &str| table.iter().find(|r| r.name == name).unwrap().quota;
+        let client = proto_fs::names::CLIENT_PAGES * PAGE;
+        assert!(client > 0);
+        for (plain, layered) in [
+            (ramfs::OS_TEST_TABLE, ramfs::OS_TEST_LAYER_TABLE),
+            (ramfs::OS_TEST_DATA_TABLE, ramfs::OS_TEST_LAYER_TABLE),
+        ] {
+            assert_eq!(
+                quota(layered, "os-test-run"),
+                quota(plain, "os-test-run") + client
+            );
+            assert_eq!(quota(layered, "posix"), quota(plain, "posix") + 32 * client);
         }
     }
 

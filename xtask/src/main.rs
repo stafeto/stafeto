@@ -107,6 +107,7 @@ mod layer_seal;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
+mod limits_doc;
 mod linux_guest;
 mod log_quiet;
 mod lvgl;
@@ -2523,7 +2524,7 @@ commands:
   data-save a file saved the way sed -i saves it (temporary file, mode, fsync, rename) under /data and
             read back after a second boot on the same disk (the Open POSIX runner's image with the data
             file service); replaces the plan's vi scenario
-  open-posix [--data] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+  open-posix [--data | --layered] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
             on relibc in bounded batches, N boots at a time; without --full only
             the tests of tests/open-posix/pass.txt, which must all pass; --only
             runs the tests whose names start with PREFIX and shows their logs; the
@@ -2531,7 +2532,11 @@ commands:
             tests (fsync, aio_*, lio_listio, mmap, munmap) with their scratch files on
             the data volume (data file service, TMPDIR /data/tmp): the tests of
             tests/open-posix/data-pass.txt must pass, those of data-expected-not-pass.txt
-            do not by design, any other failure is a defect
+            do not by design, any other failure is a defect; --layered runs the suite on the
+            layered root (the layer service over a blank data volume, the files of the image
+            as the lower set): the tests of tests/open-posix/layer-pass.txt must pass, those of
+            layer-expected-not-pass.txt are the differences from the RAM root; with --full it
+            also lists every difference from tests/open-posix/pass.txt
   os-test-headers compile and link the pinned include corpus and check namespace
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
@@ -2970,6 +2975,11 @@ fn main() {
                 [flag, rest @ ..] if flag == "--data" => (true, rest),
                 rest => (false, rest),
             };
+            // `--layered`: the suite on the layered root.
+            let (layered, args) = match args {
+                [flag, rest @ ..] if flag == "--layered" => (true, rest),
+                rest => (false, rest),
+            };
             let (select, rest) = match args {
                 [flag, rest @ ..] if flag == "--full" => (openposix::Select::Full, rest),
                 [flag, prefix, rest @ ..] if flag == "--only" => {
@@ -2978,7 +2988,9 @@ fn main() {
                 rest => (openposix::Select::Pinned, rest),
             };
             jobs::parse_jobs("open-posix", rest).and_then(|jobs| {
-                if data {
+                if layered {
+                    openposix::run_layered(select, jobs)
+                } else if data {
                     openposix::run_data(select, jobs)
                 } else {
                     openposix::run(select, jobs)
@@ -3543,7 +3555,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-const DATAFS_BREAKS: [&str; 18] = [
+const DATAFS_BREAKS: [&str; 22] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -3562,6 +3574,10 @@ const DATAFS_BREAKS: [&str; 18] = [
     "break-datafs-numbered-any",
     "break-datafs-writers-any",
     "break-datafs-cache-stale",
+    "break-datafs-pred-reset",
+    "break-datafs-pred-insert",
+    "break-datafs-pred-error",
+    "break-datafs-pred-tail",
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
@@ -4228,6 +4244,7 @@ fn write_boot_image_files(
                     layer_client::check(&target.join("libc-so").join("libc.so"), true)?;
                 } else {
                     layer_client::check(&built, false)?;
+                    layer_client::check_pages(&built)?;
                 }
             }
             let elf = image_elf(&target, name, package);
@@ -11994,14 +12011,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }));
     }
     // The layer service under three busy loops on two CPUs under MTTCG, against its own quiet
-    // phase (stafeto#829); each of the three faults fails it on its own check.
+    // phase (stafeto#829). Its three faults are `cargo xtask layer-load breaks`, kept for the
+    // probe workflow and the nightly run.
     list.push(job("layer-load", layer_load::probe));
-    for (feature, _, _) in layer_load::BREAKS {
-        let short = feature.trim_start_matches("break-");
-        list.push(job(&format!("layer-load break {short}"), move || {
-            layer_load::breaks(Some(feature))
-        }));
-    }
     // os-test (a boot a suite) within its time budget; its passing tests
     // (tests/os-test/pass.txt) still pass (`ostest::finish`). Its boots
     // come after `ls`.
@@ -15561,7 +15573,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-freeze-unpressed,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-freeze-unpressed,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -18805,6 +18817,7 @@ mod entropy_in_images_tests {
         for (program, feature) in [
             ("layerd", "probe-restart"),
             ("datafsd", "probe-restart"),
+            ("datafsd", "probe-pred-check"),
             ("layerd", "break-layerd-epoch"),
             ("nvme-blk", "crash"),
             ("layer-posix", "phase-restart"),

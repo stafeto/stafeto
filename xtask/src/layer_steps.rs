@@ -259,7 +259,14 @@ fn lower_files() -> Vec<crate::rootfs::RootFile> {
 fn programs(layerd: &'static [&'static str]) -> Vec<ImageProgram> {
     // The data file service tells its jobs too: the longest of each method is the most a call of
     // the loop waits behind it.
-    let mut list = layer_names::programs(layerd, &["steps"]);
+    // `STAFETO_PRED_MAP_OFF=1` leaves the map of predecessors of littlefs out, for the figures of the
+    // removal and the rename of a directory before it (issue #646).
+    let data: &'static [&'static str] = if std::env::var_os("STAFETO_PRED_MAP_OFF").is_some() {
+        &["steps", "probe-pred-map-off"]
+    } else {
+        &["steps"]
+    };
+    let mut list = layer_names::programs(layerd, data);
     // The RAM file service tells its steps too: the reads of the copy are among them.
     let at = list
         .iter()

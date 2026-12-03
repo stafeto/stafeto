@@ -572,7 +572,10 @@ draft of the release is green and before it is published, so the notes can carry
 4. **Boot check (manual in the sense that the operator reads the result).**
    `cargo xtask aws boot --try --ami <ami> --end "fast: nginx-fast on 8080" --serial 180
    --session <S>` launches a t4g.small with a key pair of the session, a group open to this
-   host's address alone and a public address, and waits for the console line. Then the steps of
+   host's address alone and a public address, and waits for the console line (with `--serial` the serial console is read live and the wait
+   stops at the first of the serial console and the console output of the API that has the line; the
+   API output lags by minutes and can miss it; `--timeout` counts from the start of the wait and
+   covers the serial time). Then the steps of
    `tools/aws/try-check.sh`: `uname -r` is the release, the clock is right, `/data` mounts and
    keeps the host key over a stop and a start, nginx answers on 80 and 443, `nginx-fast` on 8080,
    SSH logs in, `pkg update` reports the series and a serial. Run `cargo xtask aws boot --ami

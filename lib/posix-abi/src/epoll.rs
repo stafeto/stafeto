@@ -1121,6 +1121,7 @@ impl Sharing {
 
     /// One turn: the events of the records that are not fast, or none when
     /// `until` came or `wake` said so first.
+    #[allow(clippy::too_many_arguments)]
     fn turn(
         &mut self,
         id: u32,
@@ -1129,6 +1130,7 @@ impl Sharing {
         handled: u64,
         consumed: &mut EpollReady,
         wake: Option<fn() -> bool>,
+        late_at: Option<u64>,
     ) -> Result<usize, i32> {
         flush(id)?;
         let mut fresh = gather(id)?;
@@ -1168,6 +1170,9 @@ impl Sharing {
             // tick has less than the turn that sleeps): the service must
             // not take more pairs off its list than fit.
             net.fit(most as u32)?;
+        }
+        if let Some(net) = self.net.as_mut() {
+            net.late_at = late_at;
         }
         let ran = watching.turn(until, handled, wake, self.net.as_mut());
         // What the service gave is kept for the error exits, which put it back.
@@ -1247,7 +1252,15 @@ fn fast_round(
         if due && filled < out.len() {
             let at = wait::now();
             set_shared_at(id, at);
-            match sharing.turn(id, &mut out[filled..], Some(at), handled, consumed, None) {
+            match sharing.turn(
+                id,
+                &mut out[filled..],
+                Some(at),
+                handled,
+                consumed,
+                None,
+                None,
+            ) {
                 Ok(more) => filled += more,
                 // The events of the kqueue are out of it for good (an edge
                 // or a oneshot record would never report again): the call
@@ -1314,6 +1327,7 @@ fn fast_round(
             handled,
             consumed,
             Some(fast_wake),
+            until,
         );
         crate::tracing::point(trace::P_W_WAKE, 0);
         let bits = posix_sync::receiver::take_pending();

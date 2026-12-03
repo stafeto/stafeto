@@ -317,6 +317,18 @@ pub const PROCESS_SERVICE: Record = Record {
     ..super::net::NET_PROCESS_SERVICE
 };
 
+/// The pages the layer client takes in every program of the layered root
+/// (`proto_fs::names::CLIENT_PAGES`), as bytes of quota: the quota of a command in the tables with
+/// the layer service is the plain one and these, so that a command has the same room on both roots.
+pub const LAYER_CLIENT_QUOTA: u64 = proto_fs::names::CLIENT_PAGES * PAGE;
+
+/// The process service of the tables with the layer service: the pool holds the quotas of
+/// `COMMANDS` commands that have the layer client's pages besides.
+pub const PROCESS_SERVICE_LAYERED: Record = Record {
+    quota: PROCESS_SERVICE.quota + COMMANDS * LAYER_CLIENT_QUOTA,
+    ..PROCESS_SERVICE
+};
+
 /// How long the launcher waits for the host key service.
 pub const DATAKEY_READY_MS: u32 = 30_000;
 
@@ -477,6 +489,7 @@ pub const POWER: Record = Record {
 /// built, at most `LAYERD_READY_MS`) as well as for the host key service and for the package
 /// service (a record waits for three services at most).
 pub const LAUNCHER_LAYERED: Record = Record {
+    quota: COMMAND_QUOTA + LAYER_CLIENT_QUOTA,
     waits: &[
         Wait {
             service: "layerd",
@@ -531,7 +544,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     named(DIALOG, "ramfs"),
     // The process service with the pool of the shell's image and the quotas of a command of
     // the try-out (nginx, nginx-fast, the SSH server and its sessions).
-    PROCESS_SERVICE,
+    PROCESS_SERVICE_LAYERED,
     // No PL031 on EC2: the clock starts at the time of the firmware, which the EFI loader writes
     // into the file `boot-time` of the image (UEFI GetTime); without it, at 2026-01-01.
     named(super::ramfs::POSIX_ABI_TABLE, "clock"),
@@ -581,7 +594,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
 pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::net::NET_TABLE[0],
     super::net::NET_TABLE[1],
-    PROCESS_SERVICE,
+    PROCESS_SERVICE_LAYERED,
     super::net::NET_TABLE[3],
     super::net::NET_TABLE[4],
     LAUNCHER_LAYERED,
@@ -945,10 +958,10 @@ mod tests {
         // the image are the files; the zeroed statics are not in them. The data file service's
         // statics: the memory of the volume (`datafs::Storage`, 2.3 MiB: the caches of 24 open
         // files, the allocator's window of 128 KiB for a volume of 4 GiB and the copy of it a walk keeps, 128 KiB more, the 48 KiB table of the
-        // repair of orphans, and the cache of 512 metadata blocks, 2 MiB), 61 pages more than the first
+        // repair of orphans, the 48 KiB map of predecessors of the list of metadata pairs (12 pages), and the cache of 512 metadata blocks, 2 MiB), 61 pages more than the first
         // release's 56 KiB and 512 for the cache, and the server's tables (about 65 KiB, with the
         // 16 KiB table of a walk of a path), 21 pages.
-        const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 21;
+        const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 21 + 12;
         let need = held + IMAGE_PAGES + KERNEL_PAGES + INIT_FREE + DATAFS_STATICS_PAGES;
         assert!(
             need <= T4G_SMALL_PAGES,
@@ -1188,6 +1201,24 @@ mod tests {
             };
             assert_eq!(on_zero(layered), on_zero(plain) + 5_000);
             assert!(on_zero(layered) <= BUDGET_SHARE_MAX_PPM);
+        }
+        // A command has the room it has without the layer service and the pages of the layer client
+        // (`proto_fs::names::CLIENT_PAGES`) beside it, and the pool holds the quotas of all of them.
+        for (plain, layered) in [
+            (TABLE_PLAIN, TABLE_LAYERED),
+            (QEMU_TABLE_PLAIN, QEMU_TABLE_LAYERED),
+        ] {
+            let quota =
+                |table: &[Record], name: &str| table.iter().find(|r| r.name == name).unwrap().quota;
+            let client = proto_fs::names::CLIENT_PAGES * PAGE;
+            assert_eq!(
+                quota(layered, "busybox-probe"),
+                quota(plain, "busybox-probe") + client
+            );
+            assert_eq!(
+                quota(layered, "posix"),
+                quota(plain, "posix") + COMMANDS * client
+            );
         }
         assert_eq!(
             TABLE_LAYERED

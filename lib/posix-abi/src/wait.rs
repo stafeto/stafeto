@@ -414,6 +414,10 @@ pub struct NetWait {
     armed: bool,
     fresh: bool,
     label: u64,
+    /// The deadline the program gave (its timeout), when the turn's own deadline may be an
+    /// earlier one of the layer (the tick of the fast sockets): the take at the deadline is
+    /// made at this time alone, never at a tick that is only a look.
+    pub late_at: Option<u64>,
     /// The pairs taken: the label of a record and its events.
     pub ready: proto_net::sockets::EpollReady,
 }
@@ -464,6 +468,7 @@ impl NetWait {
             armed: false,
             fresh: false,
             label: 0,
+            late_at: None,
             ready: proto_net::sockets::EpollReady::EMPTY,
         }
     }
@@ -605,6 +610,41 @@ impl NetWait {
         Ok(0)
     }
 
+    /// The take at the deadline of a parked wait (Linux looks at the ready list once more after
+    /// the timeout): the parked wait is cancelled (it loses no pair) and the records as they
+    /// stand are asked for by a wait that cannot block, marked late so that the service counts
+    /// the asks that found something. Whatever fails, the wait ends at its deadline; no wait
+    /// place stays held on any path, except a key the service gave to a wait it chose to park,
+    /// which the close of the turn cancels as any other.
+    fn late(&mut self) {
+        if self.key == 0 || self.cancel().is_err() {
+            return;
+        }
+        self.armed = false;
+        for _ in 0..BUSY_ROUNDS {
+            match self.call(
+                &self.wait_request(
+                    None,
+                    proto_net::sockets::EPOLL_DONTWAIT | proto_net::sockets::EPOLL_LATE,
+                ),
+                None,
+            ) {
+                Ok(NetReply::Ready(ready)) => {
+                    self.ready = ready;
+                    return;
+                }
+                // The service parks a wait that cannot block only to answer it with the records
+                // a few steps later, and the call returns that answer: a `Wait` does not
+                // come back from a wait that cannot block (`start` keeps such a key all the
+                // same, if it ever did).
+                Err(NET_BUSY) => {
+                    let _ = sys::yield_now();
+                }
+                _ => return,
+            }
+        }
+    }
+
     fn take(&mut self, channel: &Handle<Channel>, level: u8) -> Result<(), i32> {
         if self.key == 0 {
             return Ok(());
@@ -708,6 +748,9 @@ fn run_waking(
 ) -> Result<usize, i32> {
     let mut watching = Watching::BLANK;
     watching.build(items, selecting, net.as_deref_mut())?;
+    if let Some(net) = net.as_deref_mut() {
+        net.late_at = until;
+    }
     let outcome = watching.turn(until, handled, wake, net.as_deref_mut());
     let closed = watching.close(net);
     closed?;
@@ -947,6 +990,17 @@ impl Watching {
                 }
                 if block.handled.load(Ordering::SeqCst) != handled || threads::cancel::requested() {
                     return Err(EINTR);
+                }
+                // The deadline passed with a wait of the service parked and nothing ready: the
+                // records are looked at once more, as the ready list of Linux is after the
+                // timeout.
+                if ready_count(&self.ready[..len]) == 0
+                    && let Some(net) = net.as_deref_mut()
+                    && net.late_at.is_some_and(|deadline| now() >= deadline)
+                    && net.key != 0
+                    && net.ready.len == 0
+                {
+                    net.late();
                 }
                 if ready_count(&self.ready[..len]) != 0
                     || net.as_deref().is_some_and(|n| n.ready.len != 0)

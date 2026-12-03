@@ -99,6 +99,9 @@ pub fn open<D: Device>(
         device,
     };
     let mut fs = Fs::new(window, state).map_err(|_| Refusal::TooSmall)?;
+    // A probe build compares the map of predecessors with a walk after every commit.
+    #[cfg(feature = "pred-check")]
+    fs.set_pred_check(true);
     if part.attributes & FORMATTED == 0 {
         fs.format().map_err(|_| Refusal::Device)?;
         fs.mount().map_err(|_| Refusal::Device)?;

@@ -28,6 +28,11 @@
 // that is repaired for the keys that did not fit with the walk of the release.
 #define ORPHAN_CELLS 4096u
 
+// The map of predecessors (lfs_config.pred_buffer): a cell of 12 bytes maps one pair of the list of
+// metadata pairs to the pair before it. At most 53 cells in 100 are used, so 4,096 cells hold 2,170
+// pairs, the 2,048 of the plan (`proto_data::PAIRS_MAX`) with room. 48 KiB.
+#define PRED_CELLS 4096u
+
 // The wayposts each open file keeps for finding the blocks of a read (lfs_config.ctz_hints, at most
 // LFS_CTZ_HINTS_MAX). The disk is the same with any number, 0 included.
 #define CTZ_HINTS 16u
@@ -65,6 +70,7 @@ struct datafs {
     // The window as a walk found it: a walk that is stopped puts it back (datafs_walk).
     uint8_t lookahead_kept[LOOKAHEAD_MAX];
     uint32_t orphans[ORPHAN_CELLS * 3u];
+    uint32_t preds[PRED_CELLS * 3u];
     lfs_file_t file[DATAFS_FILES];
     struct lfs_file_config file_cfg[DATAFS_FILES];
     uint8_t file_cache[DATAFS_FILES][BLOCK];
@@ -72,6 +78,9 @@ struct datafs {
     struct lfs_attr file_attr[DATAFS_FILES];
     uint8_t file_attr_data[DATAFS_FILES][64];
     uint32_t erases;
+    // The host tests only: the program call (counted from the call that set it, 1 is the next) that
+    // answers with a bad block (LFS_ERR_CORRUPT), once; 0 is none.
+    uint32_t bad_prog;
     lfs_dir_t dir[DATAFS_DIRS];
     uint8_t dir_used[DATAFS_DIRS];
     // The cache of metadata blocks: the block each slot holds, the time of its last use (0 for an
@@ -222,6 +231,9 @@ static int dev_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off
 {
     struct datafs *d = c->context;
     d->writes++;
+    if (d->bad_prog && --d->bad_prog == 0) {
+        return LFS_ERR_CORRUPT;
+    }
     int err = datafs_rs_prog(d->ctx, block, off, buffer, size);
 #ifndef DATAFS_BREAK_CACHE_STALE
     int slot = mc_find(d, block);
@@ -300,6 +312,10 @@ void datafs_setup(struct datafs *d, uint32_t blocks)
     d->cfg.lookahead_buffer = d->lookahead;
     d->cfg.orphan_buffer = d->orphans;
     d->cfg.orphan_size = sizeof(d->orphans);
+#ifndef DATAFS_PRED_MAP_OFF
+    d->cfg.pred_buffer = d->preds;
+    d->cfg.pred_size = sizeof(d->preds);
+#endif
     // The wayposts of an open file for the blocks of a read in order (a file read from start to end
     // costs a few reads of the disk for each block, and about log2(n) without them).
     d->cfg.ctz_hints = CTZ_HINTS;
@@ -326,6 +342,83 @@ void datafs_set_orphan_table(struct datafs *d, int on)
 {
     d->cfg.orphan_buffer = on ? d->orphans : NULL;
     d->cfg.orphan_size = on ? sizeof(d->orphans) : 0;
+}
+
+// The host tests only: the map of predecessors on (the service's) or off (the walk of the release),
+// set between `datafs_setup` and the next mount.
+void datafs_set_pred_map(struct datafs *d, int on)
+{
+    d->cfg.pred_buffer = on ? d->preds : NULL;
+    d->cfg.pred_size = on ? sizeof(d->preds) : 0;
+}
+
+// The same with `cells` cells (at most PRED_CELLS), for the tests of a map that does not fit.
+void datafs_set_pred_cells(struct datafs *d, uint32_t cells)
+{
+    if (cells > PRED_CELLS) {
+        cells = PRED_CELLS;
+    }
+    d->cfg.pred_buffer = cells ? d->preds : NULL;
+    d->cfg.pred_size = cells * 12u;
+}
+
+// The host tests only: the check of the map against a walk of the list after every commit (a build
+// without LFS_PRED_CHECK has none: the answer is 0), and the state of the map as of now:
+// out[0] the state (0 off, 1 valid, 2 invalid), out[1] the pairs in it, out[2] the times a lookup
+// built it again.
+int datafs_set_pred_check(struct datafs *d, int on)
+{
+#ifdef LFS_PRED_CHECK
+    d->lfs.pred.check = on != 0;
+    return 1;
+#else
+    (void)d;
+    (void)on;
+    return 0;
+#endif
+}
+
+void datafs_set_bad_prog(struct datafs *d, uint32_t n)
+{
+    d->bad_prog = n;
+}
+
+// The host tests only: two cells of the map swap their pairs, so that the map is wrong. Answers 1
+// when the map has two cells with different pairs.
+int datafs_pred_poison(struct datafs *d)
+{
+    struct lfs_pred_cell *first = NULL;
+    for (lfs_size_t i = 0; i < d->lfs.pred.n; i++) {
+        struct lfs_pred_cell *c = &d->lfs.pred.cells[i];
+        if (c->key == NO_BLOCK) {
+            continue;
+        }
+        if (!first) {
+            first = c;
+        } else if (c->pair[0] != first->pair[0]) {
+            lfs_block_t a = c->pair[0], b = c->pair[1];
+            c->pair[0] = first->pair[0];
+            c->pair[1] = first->pair[1];
+            first->pair[0] = a;
+            first->pair[1] = b;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The pairs of the volume as the map of predecessors knows them (one entry for each pair of the
+// list), with no read; -1 when the map is not valid (off, or invalid until the next lookup).
+int64_t datafs_pred_pairs(const struct datafs *d)
+{
+    return d->lfs.pred.state == 1 ? (int64_t)d->lfs.pred.used : -1;
+}
+
+void datafs_pred_state(const struct datafs *d, uint32_t *out)
+{
+    out[0] = d->lfs.pred.state;
+    out[1] = d->lfs.pred.used;
+    out[2] = d->lfs.pred.builds;
 }
 
 // The host tests only: wear levelling on (a pair of metadata moves to a new block every `cycles`

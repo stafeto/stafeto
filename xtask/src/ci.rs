@@ -357,12 +357,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break copy-in-loop", 620),
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
-    // Measured (3 December, on a Mac under the load of other runs): the probe 133 to 165 s, the
-    // breaks 211, about 390 (the wait of 240 s for the new instance) and 129 s.
+    // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
+    // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
     ("layer-load", 170),
-    ("layer-load break datafs-worker-at-programs", 215),
-    ("layer-load break layerd-hasher-below-programs", 390),
-    ("layer-load break layerd-freeze-unpressed", 130),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -453,7 +450,7 @@ const BUDGET_NAMED: [&str; 2] = ["service-budget", "budget-breaks"];
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 17] = [
+const HEAVY: [&str; 14] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -464,9 +461,6 @@ const HEAVY: [&str; 17] = [
     // Two threads of the emulation and three spinning programs of the guest: the ratios of the
     // loaded phase against the quiet one need the host to itself.
     "layer-load",
-    "layer-load break datafs-worker-at-programs",
-    "layer-load break layerd-hasher-below-programs",
-    "layer-load break layerd-freeze-unpressed",
     "posix-procs smp 4",
     "net-probe",
     "fstack-device",
@@ -512,7 +506,8 @@ const TIMING: &[&str] = &[
     // The ratios of the loaded phase against the quiet one (the restart, the wait for a call, the
     // wake of the worker); a silent service and a freeze that does not commit are not marked.
     "layer-load",
-    // The seconds of a flood against a bound.
+    // The longest wait of a request of the network service in a flood, in microseconds of the
+    // guest's time on TCG (four CPUs, so no `-icount`: the guest's time follows the host's).
     "fast-switch-saturate",
     // The rate of the loop below the switch in the worst window of 10 ms; the speeds and the
     // time ratios of the disk of the data service.
@@ -541,7 +536,43 @@ pub fn kind(name: &str) -> Kind {
 /// it was added and the last day of the entry (`YYYY-MM-DD`). An entry lives 14 days from the
 /// day it was added at most. The probe runs, its result is printed, and a failure leaves the
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
-const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
+const QUARANTINE: &[(&str, u32, &str, &str)] = &[("nginx-probe", 826, "2026-12-03", "2026-12-17")];
+
+/// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
+/// part in the quarantine as the boots of the groups do.
+const STANDALONE: &[&str] = &["nginx-probe"];
+
+/// The names the quarantine knows: the boots of the groups and the probes of their own jobs.
+fn known_probes() -> Vec<String> {
+    let mut names = all_boot_names();
+    names.extend(STANDALONE.iter().map(|n| (*n).to_owned()));
+    names
+}
+
+/// `cargo xtask ci --probe NAME`: the probe `name` runs as its job does, and its result goes
+/// through the quarantine (a failure of a quarantined probe prints the line `QUARANTINED: ...`
+/// and ends the run green).
+fn standalone(name: &str) -> Result<(), String> {
+    let result = match name {
+        "nginx-probe" => super::nginx_probe::command(&[]),
+        _ => {
+            return Err(format!(
+                "unknown probe {name}; the probes of their own jobs: {}",
+                STANDALONE.join(", ")
+            ));
+        }
+    };
+    let quarantine = quarantined_in(QUARANTINE, name, today());
+    let ended = settle(
+        name,
+        only_after_boot(quarantine, super::nginx_probe::booted()),
+        result,
+    );
+    for line in retry_summary(&[], &quarantined_so_far()) {
+        println!("{line}");
+    }
+    ended
+}
 
 /// The longest life of an entry of `QUARANTINE`, in days.
 const QUARANTINE_DAYS: i64 = 14;
@@ -747,6 +778,15 @@ fn retry_annotations(label: &str, retries: &[Retry]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The quarantine of a probe of its own job applies to what happens after its guest booted: an
+/// error of the build (relibc, the packages, the image) fails the job whatever the entry says.
+fn only_after_boot(
+    quarantine: Option<(u32, &'static str)>,
+    booted: bool,
+) -> Option<(u32, &'static str)> {
+    quarantine.filter(|_| booted)
 }
 
 /// The end of a probe: a quarantined probe's failure is printed and does not fail the run.
@@ -1380,14 +1420,16 @@ fn summary(label: &str, reports: &[Report], notes: &[String]) -> String {
 struct Options {
     jobs: usize,
     group: Option<String>,
+    probe: Option<String>,
     list: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups]";
+    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --probe NAME]";
     let mut options = Options {
         jobs: jobs::default_jobs(),
         group: None,
+        probe: None,
         list: false,
     };
     let mut args = args.iter();
@@ -1401,6 +1443,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or("ci --jobs expects a number from 1")?;
             }
             "--group" => options.group = Some(args.next().ok_or(usage)?.clone()),
+            "--probe" => options.probe = Some(args.next().ok_or(usage)?.clone()),
             "--list-groups" => options.list = true,
             _ => return Err(usage.to_owned()),
         }
@@ -1423,6 +1466,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .to_owned(),
         );
     }
+    if let Some(name) = &options.probe {
+        if options.group.is_some() {
+            return Err("ci takes one of --group and --probe".to_owned());
+        }
+        jobs::keep_going(true);
+        for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
+            println!("== quarantine: {problem}");
+        }
+        return standalone(name);
+    }
     if let Some(group) = &options.group
         && !known.contains(group)
     {
@@ -1433,7 +1486,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     jobs::keep_going(true);
     // The host test fails on these; a run on an old branch names them in its log.
-    for problem in quarantine_problems(QUARANTINE, &all_boot_names(), today()) {
+    for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
         println!("== quarantine: {problem}");
     }
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
@@ -1826,6 +1879,22 @@ mod tests {
     }
 
     #[test]
+    fn a_build_error_is_not_quarantined_and_a_run_error_is() {
+        let q = Some((826, "2026-12-17"));
+        // The guest never booted: the failure stands.
+        assert_eq!(
+            settle("p", only_after_boot(q, false), Err("relibc failed".into())),
+            Err("relibc failed".to_owned())
+        );
+        // The guest booted: the entry applies.
+        assert_eq!(
+            settle("p", only_after_boot(q, true), Err("4b failed".into())),
+            Ok(())
+        );
+        assert_eq!(only_after_boot(None, true), None);
+    }
+
+    #[test]
     fn the_days_count_from_dates() {
         assert_eq!(day_number("1970-01-01"), Some(0));
         assert_eq!(day_number("2026-12-02"), Some(20_789));
@@ -1859,8 +1928,16 @@ mod tests {
 
     #[test]
     fn the_quarantine_list_of_the_repository_has_no_bad_entry() {
-        let problems = quarantine_problems(QUARANTINE, &all_boot_names(), today());
+        let problems = quarantine_problems(QUARANTINE, &known_probes(), today());
         assert!(problems.is_empty(), "{problems:?}");
+        // The probe of the job of its own is on the list, and `standalone` runs it.
+        assert!(
+            QUARANTINE
+                .iter()
+                .any(|e| e.0 == "nginx-probe" && e.1 == 826)
+        );
+        assert!(STANDALONE.contains(&"nginx-probe"));
+        assert!(standalone("no-such-probe").is_err());
     }
 
     #[test]

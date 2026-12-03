@@ -53,19 +53,18 @@ const CONF9: &str = "/etc/nginx/nginx-fast-9.conf";
 const CONF_B: &str = "/etc/nginx/nginx-fast-b.conf";
 const CONF1: &str = "/etc/nginx/nginx-fast.conf";
 const REQUESTS: usize = 200;
-/// The requests through the proxy to `httpd` on 127.0.0.1:8080, made in batches of this size. A
-/// stream of the service that has closed holds its four until the sweep frees it, and a worker's
-/// next connection may pick the same source port (the workers choose theirs at random from a
-/// block of 512): the service then lets the SYN start a new stream and counts it
-/// (`orphan_reused`). The case comes by chance, so the probe asks for it after each batch.
-const PROXY_BATCH: usize = 100;
-/// The most proxied requests the probe makes while waiting for the case. Forty runs on the
-/// GitHub runners met it after 100 to 1000 requests, 307 on the mean (counted in whole batches,
-/// so the true mean is near 260): one request meets it with a chance of about 1 in 260. With
-/// 4000 requests a false failure has the chance (1 - 1/260)^4000 = 2e-7, and a chance 1.5 times
-/// lower than measured still leaves 4e-5, under the bound of 1e-4 the probe holds. A run that
-/// meets the case early stops early (about 40 s); the worst run makes 4000 requests.
-const PROXY_MAX: usize = 4000;
+/// The requests through the proxy to `httpd` on 127.0.0.1:8080, made in one batch.
+const PROXY_REQUESTS: usize = 100;
+/// The SYNs on the four of a closed stream that `switch-probe orphan` makes. A stream of the
+/// service that has closed holds its four until the sweep frees it (the sweep goes every
+/// millisecond, oldest stream first, and stops at the first stream that is not closed), and a new
+/// SYN on that four starts a new stream and is counted (`orphan_reused`). The probe makes the
+/// case itself: a stream that stays open holds the head of the queue, so the sweep frees none of
+/// the streams behind it, and the same source port connects again right after its stream was
+/// reset.
+const ORPHAN_ROUNDS: u64 = 3;
+/// The first source port of the cases of `ORPHAN_ROUNDS`, under the block the workers choose from.
+const ORPHAN_PORT: u16 = 41000;
 /// The requests to nginx-fast's own port 80 through the proxy of the same worker.
 const SELF_REQUESTS: usize = 20;
 /// How long `posix-net stat` may take to answer in the flood of `share`, in the time of the
@@ -75,11 +74,19 @@ const SELF_REQUESTS: usize = 20;
 const STAT_FLOOD_BOUND: Duration = Duration::from_secs(5);
 /// How long `saturate` floods the ring.
 const SATURATE_SECS: u64 = 300;
-/// How many answers of `posix-net stat` the flood must get, and the bound of each: this many
-/// times the answer of the quiet stack, but not under `SATURATE_FLOOR` (a slow host spends seconds
-/// starting `posix-net` beside three programs at full speed, 6 s on the CI machine; a stack the
-/// switch keeps off the processor is killed by init).
+/// How many samples of the wait of a request the flood must get. A sample is a run of
+/// `switch-probe ask`, which makes the three requests `posix-net stat` makes and times each from
+/// the call to its return on the guest's own clock, so the time that starting a program takes
+/// beside three programs at full speed (seconds on a slow host) is not in it. The bound of a
+/// sample is `SATURATE_BOUND` times the longest wait of the quiet stack, and not under
+/// `SATURATE_FLOOR_US`: a stack the switch keeps off the processor waits for the flood to end
+/// (init kills it as silent).
 const SATURATE_SAMPLES: usize = 3;
+/// The seconds of one sample of `switch-probe ask` in the flood.
+const SATURATE_ASK_SECS: u64 = 1;
+/// The host's time after which the probe stops waiting for the answer of the stack or for the
+/// line of a program. A watchdog for liveness; no number of the probe comes from the host's clock.
+const SATURATE_WATCHDOG: Duration = Duration::from_secs(90);
 /// The flood must last this long before the probe judges init's silence, and the samples lie
 /// this far apart.
 const SATURATE_LONG: Duration = Duration::from_secs(20);
@@ -97,8 +104,14 @@ const FLOOD_THREADS: usize = 3;
 const FLOOD_BYTES: usize = 64;
 /// The guest's port the datagrams go to: held by nobody.
 const FLOOD_PORT: u16 = 9;
-const SATURATE_BOUND: u32 = 40;
-const SATURATE_FLOOR: Duration = Duration::from_secs(12);
+const SATURATE_BOUND: u64 = 40;
+/// The least bound of a wait of a request in the flood, in microseconds of the guest's time. The
+/// flood needs four CPUs, which rules out `-icount` (the counts of several CPUs are chaotic), so
+/// the run is on TCG and the guest's time follows the host's: a host that does not run the guest
+/// for a moment adds to a wait. A request waits for a few steps of the stack and a few periods of
+/// its budget (45 to 51 ms the longest in the runs on a host with a load of 13 to 18), and init
+/// kills a service that stays silent for about a second, so a second is the bound.
+const SATURATE_FLOOR_US: u64 = 1_000_000;
 /// How many programs flood a ring at once.
 const SATURATE_CONSUMERS: usize = 3;
 const READ_WITHIN: Duration = Duration::from_secs(60);
@@ -203,11 +216,17 @@ const ASK_FLOOD_BOUND_US: u64 = 5_000;
 /// `switch-probe ask`: the requests it made and the longest wait of one, in microseconds of the
 /// guest's time.
 fn ask(run: &mut qemu::Run) -> Result<(u64, u64), String> {
-    run.send("switch-probe ask 2")?;
+    ask_for(run, 2, Duration::from_secs(120))
+}
+
+/// `switch-probe ask SECS`, with the time of the host after which the probe gives up waiting for
+/// its line (a watchdog: the numbers are the guest's).
+fn ask_for(run: &mut qemu::Run, secs: u64, watchdog: Duration) -> Result<(u64, u64), String> {
+    run.send(&format!("switch-probe ask {secs}"))?;
     let line = run.expect_line(
         "the waits of `switch-probe ask`",
         |l| l.contains("switch-probe: ask calls "),
-        Duration::from_secs(120),
+        watchdog,
     )?;
     let words: Vec<&str> = line.split_whitespace().collect();
     let number = |name: &str| -> Result<u64, String> {
@@ -646,35 +665,54 @@ fn loopback(
             after_wget.line
         ));
     }
-    // The case comes by chance (see `PROXY_BATCH`): the requests go in batches and stop at the
-    // first batch after which the service has counted it.
-    let mut proxied = 0;
-    while proxied < PROXY_MAX {
-        if let Err(why) = requests(
-            "nginx-fast as a proxy to httpd over 127.0.0.1",
-            nginx,
-            "/up/index.html",
-            crate::rootfs::www_index(),
-            PROXY_BATCH,
-        ) {
-            let seen = stat(run, "lo-dbg").map(|s| s.line).unwrap_or_default();
-            let drops: Vec<String> = run
-                .lines()
-                .iter()
-                .filter(|l| l.contains("net: switch dropped") || l.contains("net: bypass"))
-                .rev()
-                .take(2)
-                .cloned()
-                .collect();
-            return Err(format!("{why}; the service says {seen} {drops:?}"));
+    // The SYN on the four of a closed stream, made on purpose (see `ORPHAN_ROUNDS`).
+    let before = stat(run, "lo-orphan0")?.orphan_reused;
+    run.send(&format!(
+        "switch-probe orphan 8080 {ORPHAN_PORT} {ORPHAN_ROUNDS}"
+    ))?;
+    run.expect_line(
+        "the cases of `switch-probe orphan`",
+        |l| l.contains("switch-probe: orphan ok ") || l.contains("failed errno"),
+        Duration::from_secs(120),
+    )
+    .and_then(|l| {
+        if l.contains("failed errno") {
+            Err(format!("switch-probe orphan: {l}"))
+        } else {
+            Ok(())
         }
-        proxied += PROXY_BATCH;
-        if stat(run, "lo-case")?.orphan_reused > 0 {
-            break;
-        }
+    })?;
+    run.expect("# ", DIALOG_STEP)?;
+    let reused = stat(run, "lo-orphan1")?;
+    if reused.orphan_reused < before + ORPHAN_ROUNDS {
+        return Err(format!(
+            "{ORPHAN_ROUNDS} SYNs on the four of a closed stream were made and the service counted {} of them (orphan_reused {before} to {}): {}",
+            reused.orphan_reused - before,
+            reused.orphan_reused,
+            reused.line
+        ));
+    }
+    if let Err(why) = requests(
+        "nginx-fast as a proxy to httpd over 127.0.0.1",
+        nginx,
+        "/up/index.html",
+        crate::rootfs::www_index(),
+        PROXY_REQUESTS,
+    ) {
+        let seen = stat(run, "lo-dbg").map(|s| s.line).unwrap_or_default();
+        let drops: Vec<String> = run
+            .lines()
+            .iter()
+            .filter(|l| l.contains("net: switch dropped") || l.contains("net: bypass"))
+            .rev()
+            .take(2)
+            .cloned()
+            .collect();
+        return Err(format!("{why}; the service says {seen} {drops:?}"));
     }
     notes.push(format!(
-        "{proxied} proxied requests until a SYN met a closed stream on its four"
+        "{ORPHAN_ROUNDS} SYNs on the four of a closed stream (orphan_reused {before} to {}), {PROXY_REQUESTS} proxied requests",
+        reused.orphan_reused
     ));
     // The last proxied connection is still closing: its final packets count in `looped` until
     // two readings agree.
@@ -691,12 +729,6 @@ fn loopback(
     if after_proxy.looped <= after_wget.looped {
         return Err(format!(
             "the proxy's packets did not go through the tables: {}",
-            after_proxy.line
-        ));
-    }
-    if after_proxy.orphan_reused == 0 {
-        return Err(format!(
-            "no SYN of {proxied} proxied requests met a closed stream on its four: the probe does not reach the case: {}",
             after_proxy.line
         ));
     }
@@ -1486,39 +1518,42 @@ fn frames(
 /// and the programs on its CPU; its kernel time budget and the budget of its consumers' entries
 /// (`CONSUMER_BUDGET_NS`) leave them the rest of CPU 0.
 ///
-/// Checked: at least `SATURATE_SAMPLES` answers of `posix-net stat` spread over a flood of
-/// `SATURATE_LONG`, each within `max(SATURATE_FLOOR, SATURATE_BOUND` times the quiet answer`)`;
-/// and, once the flood has lasted `SATURATE_LONG`, init has not called the network service
-/// silent. The share of CPU 0 a loop below the switch keeps is only logged here (TCG does not
+/// Checked: at least `SATURATE_SAMPLES` samples of the longest wait of a request of the service
+/// (`switch-probe ask`, in the guest's time) spread over a flood of `SATURATE_LONG`, each within
+/// `max(SATURATE_FLOOR_US, SATURATE_BOUND` times the quiet wait`)`; and, once the flood has
+/// lasted `SATURATE_LONG`, init has not called the network service silent. The host's clock is
+/// a watchdog (`SATURATE_WATCHDOG`) for a stack that does not answer at all, which fails the
+/// probe with no mark: the bound on the wait is the matter of time, the silence is a fault. The share of CPU 0 a loop below the switch keeps is only logged here (TCG does not
 /// tell its budget from a pause); `share` checks it under -icount.
 fn saturate(run: &mut qemu::Run, notes: &mut Vec<String>) -> Result<(), String> {
     booted(run)?;
-    let quiet = Instant::now();
-    stat(run, "quiet")?;
-    let bound = SATURATE_FLOOR.max(quiet.elapsed() * SATURATE_BOUND);
+    stat_within(run, "quiet", SATURATE_WATCHDOG)?;
+    let quiet = ask_for(run, SATURATE_ASK_SECS, SATURATE_WATCHDOG)?;
+    let bound = SATURATE_FLOOR_US.max(quiet.1 * SATURATE_BOUND);
     let base = spin_rate(run, "quiet")?;
     for _ in 0..SATURATE_CONSUMERS {
         run.send(&format!("switch-probe saturate {SATURATE_SECS} &"))?;
         run.expect("# ", DIALOG_STEP)?;
     }
     let began = Instant::now();
-    let mut took = Vec::new();
+    let mut waits: Vec<u64> = Vec::new();
     // The programs attach one after another; the stack answers while they do.
-    while took.len() < SATURATE_SAMPLES || began.elapsed() < SATURATE_LONG {
-        let asked = Instant::now();
-        let s = stat(run, "flood")?;
-        let t = asked.elapsed();
-        if t > bound {
-            return Err(format!(
-                "{TIMING_MARK}sample {}: the stack answered `posix-net stat` after {t:?} of a flood (bound {bound:?}): the switch kept it off the processor",
-                took.len() + 1
-            ));
-        }
+    while waits.len() < SATURATE_SAMPLES || began.elapsed() < SATURATE_LONG {
+        // The counters tell how many of the programs have attached; the host's clock only
+        // limits how long the probe waits for the stack to answer.
+        let s = stat_within(run, "flood", SATURATE_WATCHDOG)?;
         if s.consumers == SATURATE_CONSUMERS as u64 {
-            took.push(t);
+            let (calls, max_us) = ask_for(run, SATURATE_ASK_SECS, SATURATE_WATCHDOG)?;
+            if max_us > bound {
+                return Err(format!(
+                    "{TIMING_MARK}sample {}: a request of the network service waited {max_us} us of the guest's time in {calls} requests of a flood (bound {bound} us): the switch kept the stack off the processor",
+                    waits.len() + 1
+                ));
+            }
+            waits.push(max_us);
             // The samples lie apart, so that they spread over the flood.
             std::thread::sleep(SATURATE_APART);
-        } else if began.elapsed() > bound * 2 {
+        } else if began.elapsed() > SATURATE_WATCHDOG {
             return Err(format!(
                 "{} consumers, wanted {SATURATE_CONSUMERS}: {}",
                 s.consumers, s.line
@@ -1534,16 +1569,17 @@ fn saturate(run: &mut qemu::Run, notes: &mut Vec<String>) -> Result<(), String> 
     // The programs flood for a long time; they are ended by the probe, which has its numbers.
     run.send("kill %1 %2 %3")?;
     run.expect("# ", DIALOG_STEP)?;
-    let after = stat(run, "after")?;
-    let waits = counter(&after.line, "budget_waits").ok_or("no `budget_waits`")?;
+    let after = stat_within(run, "after", SATURATE_WATCHDOG)?;
+    let waits_budget = counter(&after.line, "budget_waits").ok_or("no `budget_waits`")?;
     println!(
         "fast-switch: the loop below the switch: {} per 100 ms quiet (least window of 10 ms {}), {} in the flood (least window {}), {share} % (logged, no limit)",
         base.mean, base.least, flooded.mean, flooded.least
     );
     notes.push(format!(
-        "{waits} steps with the consumers' budget spent; {} answers of the stack in {:.0} s of flood: {took:?} (bound {bound:?}); the loop below the switch kept {share} % (logged)",
-        took.len(),
-        began.elapsed().as_secs_f64()
+        "{waits_budget} steps with the consumers' budget spent; {} samples of the longest wait of a request in {:.0} s of flood: {waits:?} us of the guest's time (bound {bound} us, quiet {} us); the loop below the switch kept {share} % (logged)",
+        waits.len(),
+        began.elapsed().as_secs_f64(),
+        quiet.1
     ));
     Ok(())
 }

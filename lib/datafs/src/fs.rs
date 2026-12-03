@@ -20,9 +20,10 @@ pub const CACHE_BLOCKS: usize = 512;
 /// The cache of metadata blocks is 2 MiB of it (the statics of the service grow by 512 pages). The 168
 /// KiB of the last term (the state of the C side grew by 187,016 bytes in all, with the larger tables) are the 40 more open files and 16 more directories of the limits FILES 64 and
 /// DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute). The second 128 KiB hold the
-/// window while a walk runs, for a walk that is stopped (stafeto#683).
+/// window while a walk runs, for a walk that is stopped (stafeto#683). The last 48 KiB are the map of
+/// predecessors of the list of metadata pairs (`PRED_CELLS` cells of 12 bytes in `csrc/glue.c`).
 pub const STORAGE_BYTES: usize =
-    (56 + 68 + 128 + 128 + 48 + 168) * 1024 + CACHE_BLOCKS * 4096 + 8 * 1024;
+    (56 + 68 + 128 + 128 + 48 + 168 + 48) * 1024 + CACHE_BLOCKS * 4096 + 8 * 1024;
 
 unsafe extern "C" {
     fn datafs_state_size() -> usize;
@@ -108,9 +109,15 @@ unsafe extern "C" {
     ) -> c_int;
     fn datafs_removeattr(d: *mut c_void, ctx: *mut c_void, path: *const c_char, kind: u8) -> c_int;
     fn datafs_walk(d: *mut c_void, ctx: *mut c_void) -> c_int;
+    fn datafs_pred_pairs(d: *const c_void) -> i64;
     fn datafs_window_blocks(d: *const c_void) -> u32;
     fn datafs_window_state(d: *const c_void, out: *mut u32);
     fn datafs_window_free(d: *const c_void) -> i64;
+}
+
+#[cfg(any(test, feature = "pred-check"))]
+unsafe extern "C" {
+    fn datafs_set_pred_check(d: *mut c_void, on: i32) -> i32;
 }
 
 // The host measurements (`tests_scale`): the window of the allocator at another size, the erase
@@ -119,6 +126,11 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn datafs_set_lookahead(d: *mut c_void, buffer: *mut u8, size: u32);
     fn datafs_set_orphan_table(d: *mut c_void, on: i32);
+    fn datafs_set_pred_map(d: *mut c_void, on: i32);
+    fn datafs_set_pred_cells(d: *mut c_void, cells: u32);
+    fn datafs_pred_state(d: *const c_void, out: *mut u32);
+    fn datafs_set_bad_prog(d: *mut c_void, n: u32);
+    fn datafs_pred_poison(d: *mut c_void) -> i32;
     fn datafs_set_orphan_cells(d: *mut c_void, cells: u32);
     fn datafs_set_block_cycles(d: *mut c_void, cycles: i32);
     fn datafs_set_ctz_hints(d: *mut c_void, hints: u32);
@@ -465,6 +477,17 @@ pub struct Fs<'a, D: Device> {
     freed: u64,
 }
 
+#[cfg(any(test, feature = "pred-check"))]
+impl<D: Device> Fs<'_, D> {
+    /// The check of the map of predecessors against a walk of the list after every commit (a
+    /// commit that finds a difference fails with CORRUPT), on or off; false when this build has no
+    /// check (the release profile without the feature `pred-check`). It adds device reads.
+    pub fn set_pred_check(&mut self, on: bool) -> bool {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_set_pred_check(self.state.0.as_mut_ptr().cast(), i32::from(on)) != 0 }
+    }
+}
+
 impl<'a, D: Device> Fs<'a, D> {
     /// The volume over `device`, nothing read: `format` or `mount` comes next.
     pub fn new(device: D, state: &'a mut Storage) -> Res<Self> {
@@ -482,13 +505,28 @@ impl<'a, D: Device> Fs<'a, D> {
         let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
         // SAFETY: `state` is writable memory of the size and alignment the checks above name.
         unsafe { datafs_setup(state.0.as_mut_ptr().cast(), blocks) };
-        Ok(Self {
+        #[allow(unused_mut)]
+        let mut fs = Self {
             device,
             state,
             blocks,
             mounted: false,
             freed: 0,
-        })
+        };
+        // The host tests check the map of predecessors against a walk after every commit when asked
+        // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
+        // count reads run without it by default.
+        #[cfg(test)]
+        if std::env::var_os("DATAFS_PRED_CHECK").is_some() {
+            fs.set_pred_check(true);
+        }
+        // `DATAFS_PRED_MAP=0` runs the tests with the walk of the release (the figures of the
+        // measurements before the map).
+        #[cfg(test)]
+        if std::env::var("DATAFS_PRED_MAP").is_ok_and(|v| v == "0") {
+            fs.set_pred_map(false);
+        }
+        Ok(fs)
     }
 
     /// The blocks of the volume.
@@ -507,6 +545,13 @@ impl<'a, D: Device> Fs<'a, D> {
 
     pub fn into_device(self) -> D {
         self.device
+    }
+
+    /// The device and the memory of the volume, which a test sets up again for the next volume (a
+    /// test that makes thousands of volumes would otherwise keep the memory of each).
+    #[cfg(test)]
+    pub(crate) fn into_parts(self) -> (D, &'a mut Storage) {
+        (self.device, self.state)
     }
 
     fn call<R>(&mut self, f: impl FnOnce(*mut c_void, Ctx) -> R) -> R {
@@ -549,6 +594,14 @@ impl<'a, D: Device> Fs<'a, D> {
         // SAFETY: as above; `out` holds the two words.
         check(self.call(|d, ctx| unsafe { datafs_pairs(d, ctx, out.as_mut_ptr()) }))?;
         Ok((u64::from(out[0]), u64::from(out[1])))
+    }
+
+    /// The metadata pairs of the volume from the map of predecessors, with no read of the device:
+    /// `None` when the map is off or invalid (the count is then `metadata_pairs`, a walk of the
+    /// list).
+    pub fn pairs_from_map(&self) -> Option<u64> {
+        // SAFETY: the state is the one `Fs::new` set up; the function reads three fields.
+        u64::try_from(unsafe { datafs_pred_pairs(self.state.0.as_ptr().cast()) }).ok()
     }
 
     /// Whether the file at `path` is inline and not empty (`dry`), or, with `dry` false, moves such
@@ -929,6 +982,43 @@ impl<D: Device> Fs<'_, D> {
     pub fn set_orphan_table(&mut self, on: bool) {
         // SAFETY: sets two fields of the configuration, which littlefs reads at the next mount.
         unsafe { datafs_set_orphan_table(self.state.0.as_mut_ptr().cast(), i32::from(on)) };
+    }
+
+    /// The map of predecessors of the list of metadata pairs on (the service's) or off (the walk of
+    /// the release), before the next mount: the tests compare the two.
+    pub fn set_pred_map(&mut self, on: bool) {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_set_pred_map(self.state.0.as_mut_ptr().cast(), i32::from(on)) };
+    }
+
+    /// A map of predecessors of `cells` cells (0 is none; at most the service's 4,096), before the
+    /// next mount: the tests of a map that does not fit.
+    pub fn set_pred_cells(&mut self, cells: u32) {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_set_pred_cells(self.state.0.as_mut_ptr().cast(), cells) };
+    }
+
+    /// The map of predecessors as of now: the state (0 off, 1 valid, 2 invalid), the pairs in it,
+    /// and how many times a lookup built it again after a failure made it invalid.
+    pub fn pred_state(&self) -> (u32, u32, u32) {
+        let mut out = [0u32; 3];
+        // SAFETY: the state is the one `Fs::new` set up, and `out` has room for three words.
+        unsafe { datafs_pred_state(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
+        (out[0], out[1], out[2])
+    }
+
+    /// The `n`-th program call of littlefs from now on (1 is the next) answers with a bad block
+    /// (CORRUPT) once, which makes littlefs move the block; 0 is none.
+    pub fn set_bad_prog(&mut self, n: u32) {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_set_bad_prog(self.state.0.as_mut_ptr().cast(), n) };
+    }
+
+    /// Makes the map of predecessors wrong (two cells swap their pairs); false when it has fewer
+    /// than two different ones.
+    pub fn poison_pred_map(&mut self) -> bool {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_pred_poison(self.state.0.as_mut_ptr().cast()) != 0 }
     }
 
     /// Wear levelling (`block_cycles`) before the next mount; -1 is off, the service's setting.
