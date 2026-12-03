@@ -31,7 +31,8 @@ use crate::sockets::{
     SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_RCVBUF, SO_RCVTIMEO, SO_REUSEADDR, SO_REUSEPORT,
     SO_SNDBUF, SO_SNDTIMEO, SO_STAFETO_BUFFERED, SO_STAFETO_BUFFERS, SO_STAFETO_CALLS,
     SO_STAFETO_COUNT, SO_STAFETO_HOLD, SO_STAFETO_HOME, SO_STAFETO_HOMING, SO_STAFETO_LATE_READY,
-    SO_STAFETO_REMOTE, SO_TYPE, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    SO_STAFETO_REMOTE, SO_STAFETO_ZERO_BUSY, SO_STAFETO_ZERO_OUT, SO_TYPE, SOCK_DGRAM,
+    SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
 };
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -949,6 +950,8 @@ fn option_number(level: i32, name: i32) -> Result<(u32, bool), i32> {
         SO_STAFETO_HOME => (opt::HOME, false),
         SO_STAFETO_CALLS => (opt::CALLS, false),
         SO_STAFETO_LATE_READY => (opt::LATE_READY, false),
+        SO_STAFETO_ZERO_BUSY => (opt::ZERO_BUSY, false),
+        SO_STAFETO_ZERO_OUT => (opt::ZERO_OUT, false),
         _ => return Err(ENOPROTOOPT),
     })
 }

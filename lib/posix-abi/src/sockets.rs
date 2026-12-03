@@ -81,6 +81,12 @@ pub const SO_STAFETO_HOLD: i32 = 0x7358;
 /// on any socket of the service: a parked wait whose deadline passed asks the service once more
 /// before it returns empty, and the service counts the asks that found something.
 pub const SO_STAFETO_LATE_READY: i32 = 0x7359;
+/// The waits that cannot block which the network service refused with BUSY since it started
+/// (wrapping): it keeps a place for each, so the count stays at zero.
+pub const SO_STAFETO_ZERO_BUSY: i32 = 0x735a;
+/// The waits that cannot block whose last ask was refused, so that the caller reported nothing
+/// (wrapping): zero unless the guard of the client failed.
+pub const SO_STAFETO_ZERO_OUT: i32 = 0x735b;
 pub const SO_REUSEPORT: i32 = 15;
 pub const SO_LINGER: i32 = 13;
 pub const SO_RCVTIMEO: i32 = 20;
