@@ -20,7 +20,9 @@
  *                                service holds N shared buffers
  *   posix-net stat               the shared buffers of the network service and the
  *                                late_ready count (takes at the deadline of a parked
- *                                wait that found records)
+ *                                wait that found records), and the waits that cannot
+ *                                block which the service refused (zero_busy) and whose
+ *                                caller gave up (zero_out): both stay at zero
  *   posix-net dump               the service built with its feature probe-dump prints,
  *                                for each stream with an epoll record, the send queue,
  *                                the peer's window and the records (to its console)
@@ -2839,6 +2841,187 @@ static unsigned buffers_now(int name)
 	return value;
 }
 
+/* Zero-timeout waits of many threads at once, while the steps of the network service are held and
+ * a receive has left bytes queued: the service parked 16 such waits behind its steps and refused
+ * the others (BUSY), which the client asked again 64 times and then reported nothing for. Now
+ * the service keeps a place for each thread, and every wait reports the byte that is queued.
+ * A session has 4 epoll sets, so 4 sockets with a set each serve the threads, 12 on each; the
+ * calls are epoll_wait, poll and select in turn. The service counts the refusals (`posix-net
+ * stat`), and none came. */
+#define SO_STAFETO_ZERO_BUSY 0x735a
+#define SO_STAFETO_ZERO_OUT 0x735b
+#define ZERO_THREADS 48
+#define ZERO_SETS 4
+#define ZERO_ROUNDS 40
+
+static struct { int c, s, ep; } zero_set[ZERO_SETS];
+static int zero_go;
+static int zero_misses[3];
+/* The counters of the workers go under a lock: an atomic add of four bytes would need a helper
+ * of the compiler (__aarch64_ldadd4_relax) that libc.so does not export. */
+static pthread_mutex_t count_lock = PTHREAD_MUTEX_INITIALIZER;
+static void count_one(int *n)
+{
+	pthread_mutex_lock(&count_lock);
+	(*n)++;
+	pthread_mutex_unlock(&count_lock);
+}
+static int counted(int *n)
+{
+	pthread_mutex_lock(&count_lock);
+	int v = *n;
+	pthread_mutex_unlock(&count_lock);
+	return v;
+}
+
+static void *zero_worker(void *arg)
+{
+	int i = (int)(intptr_t)arg % ZERO_SETS;
+	struct epoll_event ev[4];
+	while (!__atomic_load_n(&zero_go, __ATOMIC_ACQUIRE))
+		sched_yield();
+	for (int k = 0; k < ZERO_ROUNDS; k++) {
+		for (int kind = 0; kind < 3; kind++) {
+			int n;
+			if (kind == 0) {
+				n = epoll_wait(zero_set[i].ep, ev, 4, 0);
+				if (n == 1 && ev[0].data.u64 != (uint64_t)i + 1)
+					n = -1;
+			} else if (kind == 1) {
+				struct pollfd pf = {.fd = zero_set[i].s, .events = POLLIN};
+				n = poll(&pf, 1, 0);
+			} else {
+				fd_set rfds;
+				FD_ZERO(&rfds);
+				FD_SET(zero_set[i].s, &rfds);
+				struct timeval none = {0, 0};
+				n = select(zero_set[i].s + 1, &rfds, NULL, NULL, &none);
+			}
+			if (n != 1)
+				count_one(&zero_misses[kind]);
+		}
+	}
+	return NULL;
+}
+
+static void epoll_zero_many(void)
+{
+	int port, lis = listener(4, &port);
+	struct epoll_event ev[4];
+	char buf[2];
+	for (int i = 0; i < ZERO_SETS; i++) {
+		pair(lis, port, &zero_set[i].c, &zero_set[i].s);
+		zero_set[i].ep = ep_new();
+		ep_add(zero_set[i].ep, zero_set[i].s, EPOLLIN, (uint64_t)i + 1);
+		REQUIRE(send(zero_set[i].c, "ab", 2, 0) == 2);
+		REQUIRE(ep_wait(zero_set[i].ep, ev, 2000) == 1);
+		REQUIRE(recv(zero_set[i].s, buf, 1, 0) == 1);
+	}
+	unsigned busy = buffers_now(SO_STAFETO_ZERO_BUSY);
+	unsigned out = buffers_now(SO_STAFETO_ZERO_OUT);
+	REQUIRE(setenv("STAFETO_NET_PROBE", "1", 1) == 0);
+	unsigned on = 1, off = 0;
+	int held = setsockopt(zero_set[0].s, SOL_SOCKET, SO_STAFETO_HOLD, &on, sizeof on) == 0;
+	if (!held)
+		printf("posix-net: epoll-zero-many note: the service has no probe build, its steps are not held\n");
+	zero_go = 0;
+	memset(zero_misses, 0, sizeof zero_misses);
+	pthread_t workers[ZERO_THREADS];
+	for (int i = 0; i < ZERO_THREADS; i++)
+		REQUIRE(pthread_create(&workers[i], NULL, zero_worker, (void *)(intptr_t)i) == 0);
+	__atomic_store_n(&zero_go, 1, __ATOMIC_RELEASE);
+	for (int i = 0; i < ZERO_THREADS; i++)
+		REQUIRE(pthread_join(workers[i], NULL) == 0);
+	if (held)
+		REQUIRE(setsockopt(zero_set[0].s, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) == 0);
+	unsetenv("STAFETO_NET_PROBE");
+	unsigned busy_now = buffers_now(SO_STAFETO_ZERO_BUSY) - busy;
+	unsigned out_now = buffers_now(SO_STAFETO_ZERO_OUT) - out;
+	printf("posix-net: epoll-zero-many note: %d threads, misses epoll %d poll %d select %d, refusals %u, gave up %u\n",
+	       ZERO_THREADS, zero_misses[0], zero_misses[1], zero_misses[2], busy_now, out_now);
+	REQUIRE(zero_misses[0] == 0 && zero_misses[1] == 0 && zero_misses[2] == 0 &&
+		"every zero wait reported the byte that was queued");
+	REQUIRE(busy_now == 0 && out_now == 0 && "the service refused no wait that cannot block");
+	for (int i = 0; i < ZERO_SETS; i++) {
+		REQUIRE(recv(zero_set[i].s, buf, 1, 0) == 1);
+		REQUIRE(close(zero_set[i].c) == 0 && close(zero_set[i].s) == 0 && close(zero_set[i].ep) == 0);
+	}
+	REQUIRE(close(lis) == 0);
+}
+
+/* More threads than the table of waits that cannot block held, all parked at once: the probe
+ * build holds the steps of waking and of the answers (HOLD 5), so that nothing drains the table
+ * while the calls come, and lets them go after the calls were sent. Each call has a byte
+ * queued and must report it; the service refuses none (`zero_busy`, `zero_out`). */
+#define PARK_THREADS 24
+static int park_started;
+static int park_misses;
+
+static void *park_worker(void *arg)
+{
+	int i = (int)(intptr_t)arg % ZERO_SETS;
+	struct epoll_event ev[4];
+	while (!__atomic_load_n(&zero_go, __ATOMIC_ACQUIRE))
+		sched_yield();
+	count_one(&park_started);
+	int n = epoll_wait(zero_set[i].ep, ev, 4, 0);
+	if (n != 1 || ev[0].data.u64 != (uint64_t)i + 1)
+		count_one(&park_misses);
+	return NULL;
+}
+
+static void epoll_zero_parked(void)
+{
+	int port, lis = listener(4, &port);
+	struct epoll_event ev[4];
+	char buf[2];
+	for (int i = 0; i < ZERO_SETS; i++) {
+		pair(lis, port, &zero_set[i].c, &zero_set[i].s);
+		zero_set[i].ep = ep_new();
+		ep_add(zero_set[i].ep, zero_set[i].s, EPOLLIN, (uint64_t)i + 1);
+		REQUIRE(send(zero_set[i].c, "ab", 2, 0) == 2);
+		REQUIRE(ep_wait(zero_set[i].ep, ev, 2000) == 1);
+		REQUIRE(recv(zero_set[i].s, buf, 1, 0) == 1);
+	}
+	REQUIRE(setenv("STAFETO_NET_PROBE", "1", 1) == 0);
+	unsigned wake = 5, off = 0;
+	if (setsockopt(zero_set[0].s, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) != 0) {
+		printf("posix-net: epoll-zero-parked note: skipped, the service has no probe build\n");
+		unsetenv("STAFETO_NET_PROBE");
+	} else {
+		unsigned busy = buffers_now(SO_STAFETO_ZERO_BUSY);
+		unsigned out = buffers_now(SO_STAFETO_ZERO_OUT);
+		REQUIRE(setsockopt(zero_set[0].s, SOL_SOCKET, SO_STAFETO_HOLD, &wake, sizeof wake) == 0);
+		zero_go = 0;
+		park_started = 0;
+		park_misses = 0;
+		pthread_t workers[PARK_THREADS];
+		for (int i = 0; i < PARK_THREADS; i++)
+			REQUIRE(pthread_create(&workers[i], NULL, park_worker, (void *)(intptr_t)i) == 0);
+		__atomic_store_n(&zero_go, 1, __ATOMIC_RELEASE);
+		long until = now_ms() + 20000;
+		while (counted(&park_started) < PARK_THREADS && now_ms() < until)
+			pause_ms(10);
+		/* Time for every call to reach the service and park (or be refused). */
+		pause_ms(300);
+		REQUIRE(setsockopt(zero_set[0].s, SOL_SOCKET, SO_STAFETO_HOLD, &off, sizeof off) == 0);
+		for (int i = 0; i < PARK_THREADS; i++)
+			REQUIRE(pthread_join(workers[i], NULL) == 0);
+		unsetenv("STAFETO_NET_PROBE");
+		unsigned busy_now = buffers_now(SO_STAFETO_ZERO_BUSY) - busy;
+		unsigned out_now = buffers_now(SO_STAFETO_ZERO_OUT) - out;
+		printf("posix-net: epoll-zero-parked note: %d threads, misses %d, refusals %u, gave up %u\n",
+		       PARK_THREADS, park_misses, busy_now, out_now);
+		REQUIRE(park_misses == 0 && "every parked zero wait reported the byte that was queued");
+		REQUIRE(busy_now == 0 && out_now == 0 && "the service refused no wait that cannot block");
+	}
+	for (int i = 0; i < ZERO_SETS; i++) {
+		REQUIRE(recv(zero_set[i].s, buf, 1, 0) == 1);
+		REQUIRE(close(zero_set[i].c) == 0 && close(zero_set[i].s) == 0 && close(zero_set[i].ep) == 0);
+	}
+	REQUIRE(close(lis) == 0);
+}
+
 /* The accept queue of a listener (16 sockets, the most the service keeps) fills
  * with connections that wait for accept; one more SYN finds no room and is
  * dropped. Then each of the 16 is reset by its peer before accept: their
@@ -3598,6 +3781,8 @@ static int stat_buffers(void)
 	unsigned kib = buffers_now(SO_STAFETO_BUFFERED);
 	printf("posix-net: buffers %u limit %u buffered %u KiB\n", buffers & 0xFFFF, buffers >> 16, kib);
 	printf("posix-net: late_ready %u\n", buffers_now(SO_STAFETO_LATE_READY));
+	printf("posix-net: zero_busy %u zero_out %u\n", buffers_now(SO_STAFETO_ZERO_BUSY),
+	       buffers_now(SO_STAFETO_ZERO_OUT));
 	return 0;
 }
 
@@ -3699,6 +3884,8 @@ static const struct {
 	{ "epoll-200", epoll_200 },
 	{ "epoll-lt", epoll_lt },
 	{ "epoll-zero-held", epoll_zero_held },
+	{ "epoll-zero-many", epoll_zero_many },
+	{ "epoll-zero-parked", epoll_zero_parked },
 	{ "epoll-et", epoll_et },
 	{ "epoll-et-out", epoll_et_out },
 	{ "epoll-et-pipe", epoll_et_pipe },

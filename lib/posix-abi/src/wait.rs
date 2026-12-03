@@ -547,27 +547,19 @@ impl NetWait {
     /// is the ordinary one.
     fn start(&mut self, cannot_block: bool) -> Result<(), i32> {
         if cannot_block {
-            for _ in 0..BUSY_ROUNDS {
-                match self.call(
-                    &self.wait_request(None, proto_net::sockets::EPOLL_DONTWAIT),
-                    None,
-                ) {
-                    Ok(NetReply::Ready(ready)) => {
-                        self.ready = ready;
-                        return Ok(());
-                    }
-                    // The service does not park a wait that cannot block today; a key it
-                    // gave is kept, so that the wait is taken or cancelled as any other.
-                    Ok(NetReply::Wait(key)) => {
-                        self.key = key;
-                        return Ok(());
-                    }
-                    Ok(_) => return Err(EIO),
-                    Err(NET_BUSY) => {
-                        let _ = sys::yield_now();
-                    }
-                    Err(errno) => return Err(errno),
+            match self.ask_zero(proto_net::sockets::EPOLL_DONTWAIT)? {
+                Some(NetReply::Ready(ready)) => {
+                    self.ready = ready;
+                    return Ok(());
                 }
+                // The service does not park a wait that cannot block today; a key it
+                // gave is kept, so that the wait is taken or cancelled as any other.
+                Some(NetReply::Wait(key)) => {
+                    self.key = key;
+                    return Ok(());
+                }
+                Some(_) => return Err(EIO),
+                None => {}
             }
         }
         match self.call(&self.wait_request(None, 0), None)? {
@@ -584,30 +576,46 @@ impl NetWait {
     }
 
     /// The next pairs without waiting: the records that are ready now are
-    /// taken into `ready` in place of the pairs it had (a poll over many
+    /// taken into `ready`, replacing the pairs it had (a poll over many
     /// descriptors asks again while each answer is full). How many came.
     pub fn more(&mut self) -> Result<usize, i32> {
-        for _ in 0..BUSY_ROUNDS {
-            match self.call(
-                &self.wait_request(None, proto_net::sockets::EPOLL_DONTWAIT),
-                None,
-            ) {
-                Ok(NetReply::Ready(ready)) => {
-                    self.ready = ready;
-                    return Ok(ready.len);
-                }
-                Ok(_) => return Err(EIO),
-                // The service had no place to park the wait behind its steps: yield and ask
-                // again.
+        match self.ask_zero(proto_net::sockets::EPOLL_DONTWAIT)? {
+            Some(NetReply::Ready(ready)) => {
+                self.ready = ready;
+                Ok(ready.len)
+            }
+            Some(_) => Err(EIO),
+            // The guard ran out (the service keeps a place for each wait, so this does not
+            // happen and the service counts it, `opt::ZERO_OUT`): nothing is reported, the
+            // caller asks again.
+            None => {
+                self.ready = proto_net::sockets::EpollReady::EMPTY;
+                Ok(0)
+            }
+        }
+    }
+
+    /// A wait that cannot block, asked of the service: its reply, or None when the service
+    /// had no place to park it behind its steps (BUSY) on every one of `BUSY_ROUNDS` asks, each
+    /// after a yield. The service keeps a place for each thread that can ask, so this is a
+    /// guard; the last ask carries `EPOLL_LAST`, so that the service counts the caller that gave
+    /// up (`opt::ZERO_OUT`, `posix-net stat`).
+    fn ask_zero(&self, flags: u32) -> Result<Option<NetReply>, i32> {
+        for round in 0..BUSY_ROUNDS {
+            let last = if round + 1 == BUSY_ROUNDS {
+                proto_net::sockets::EPOLL_LAST
+            } else {
+                0
+            };
+            match self.call(&self.wait_request(None, flags | last), None) {
                 Err(NET_BUSY) => {
                     let _ = sys::yield_now();
                 }
                 Err(errno) => return Err(errno),
+                Ok(reply) => return Ok(Some(reply)),
             }
         }
-        // Still no place after the rounds: nothing is reported, the caller asks again.
-        self.ready = proto_net::sockets::EpollReady::EMPTY;
-        Ok(0)
+        Ok(None)
     }
 
     /// The take at the deadline of a parked wait (Linux looks at the ready list once more after
@@ -621,27 +629,13 @@ impl NetWait {
             return;
         }
         self.armed = false;
-        for _ in 0..BUSY_ROUNDS {
-            match self.call(
-                &self.wait_request(
-                    None,
-                    proto_net::sockets::EPOLL_DONTWAIT | proto_net::sockets::EPOLL_LATE,
-                ),
-                None,
-            ) {
-                Ok(NetReply::Ready(ready)) => {
-                    self.ready = ready;
-                    return;
-                }
-                // The service parks a wait that cannot block only to answer it with the records
-                // a few steps later, and the call returns that answer: a `Wait` does not
-                // come back from a wait that cannot block (`start` keeps such a key all the
-                // same, if it ever did).
-                Err(NET_BUSY) => {
-                    let _ = sys::yield_now();
-                }
-                _ => return,
-            }
+        // The service parks a wait that cannot block only to answer it with the records a few
+        // steps later, and the call returns that answer: a `Wait` does not come back from a wait
+        // that cannot block (`start` keeps such a key all the same, if it ever did). Whatever
+        // fails, the wait ends at its deadline.
+        let flags = proto_net::sockets::EPOLL_DONTWAIT | proto_net::sockets::EPOLL_LATE;
+        if let Ok(Some(NetReply::Ready(ready))) = self.ask_zero(flags) {
+            self.ready = ready;
         }
     }
 

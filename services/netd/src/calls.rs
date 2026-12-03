@@ -66,6 +66,18 @@ pub struct ZeroWait {
     pub late: bool,
 }
 
+/// The waits that cannot block refused with BUSY, over all instances (`opt::ZERO_BUSY`), and
+/// those refused on the last ask of the caller (`opt::ZERO_OUT`).
+static ZERO_BUSY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static ZERO_OUT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn count_zero_busy(last: bool) {
+    ZERO_BUSY.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    if last {
+        ZERO_OUT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The late takes (`EPOLL_LATE`) that found records, over all instances.
 static LATE_READY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -498,6 +510,12 @@ impl Net {
                 }
                 if name == opt::LATE_READY {
                     return word(r, LATE_READY.load(core::sync::atomic::Ordering::Relaxed));
+                }
+                if name == opt::ZERO_BUSY {
+                    return word(r, ZERO_BUSY.load(core::sync::atomic::Ordering::Relaxed));
+                }
+                if name == opt::ZERO_OUT {
+                    return word(r, ZERO_OUT.load(core::sync::atomic::Ordering::Relaxed));
                 }
                 if name == opt::CALLS {
                     return word(r, self.counters.calls as u32);
@@ -2096,13 +2114,17 @@ impl Net {
         let steps = core::mem::take(&mut self.steps_pending);
         if steps && !blocking {
             // No step runs in a request and no wait is answered from the state the steps have
-            // not reached: with no place to park it (the table is full, or the token is gone)
-            // the caller is told BUSY and asks again; a slot is held for three steps of waking
-            // at most.
-            if !netd::zero::room(&self.zero) {
+            // not reached. The table has a place for each thread of the system that can ask,
+            // and a place is held for three steps of waking at most plus the steps ZERO of the
+            // waits due before it, so the refusals below are a guard that does not happen: the
+            // caller is told BUSY and asks again (`NetWait`), and the service counts both the
+            // refusal and the refusal of the caller's last ask.
+            if !self.zero.room() {
+                count_zero_busy(flags & sockets::EPOLL_LAST != 0);
                 return refuse(proto_net::BUSY);
             }
             let Some(pending) = r.defer() else {
+                count_zero_busy(flags & sockets::EPOLL_LAST != 0);
                 return refuse(proto_net::BUSY);
             };
             let item = ZeroWait {
@@ -2112,7 +2134,7 @@ impl Net {
                 most,
                 late: flags & sockets::EPOLL_LATE != 0,
             };
-            if netd::zero::park(&mut self.zero, item).is_ok() {
+            if self.zero.park(item).is_ok() {
                 self.wake_wanted = true;
                 self.interest.due |= 1 << set;
             }
@@ -2145,25 +2167,38 @@ impl Net {
     /// A step of waking ran (`quiet`: neither sending nor receiving is told): the waits that
     /// cannot block and are parked count it, and those that are due wait for the step `ZERO`.
     pub fn count_zero(&mut self, quiet: bool) {
-        netd::zero::after_wake(&mut self.zero, quiet);
+        self.zero.after_wake(quiet);
     }
 
     /// Whether the step of waking has waits to count, and whether the step `ZERO` has waits to
     /// answer.
     pub fn zero_waiting(&self) -> bool {
-        netd::zero::waiting(&self.zero)
+        self.zero.waiting()
     }
 
     pub fn zero_due(&self) -> bool {
-        netd::zero::due(&self.zero)
+        self.zero.due()
     }
 
-    /// The step `ZERO`: one parked wait that is due is answered with the records as they stand.
-    /// True when another is due.
+    /// The step `ZERO`: up to `ZERO_BATCH` parked waits that are due are answered, the oldest
+    /// first, each with the records as they stand. True when another is due.
     pub fn answer_zero(&mut self) -> bool {
-        let Some(w) = netd::zero::take_due(&mut self.zero) else {
-            return false;
-        };
+        let mut batch = [const { None }; netd::zero::ZERO_BATCH];
+        let mut count = 0;
+        self.zero.answer_due(netd::zero::ZERO_BATCH, |w| {
+            batch[count] = Some(w);
+            count += 1;
+        });
+        for w in batch.into_iter().flatten() {
+            self.answer_one_zero(w);
+        }
+        if count != 0 {
+            self.step_due = true;
+        }
+        self.zero.due()
+    }
+
+    fn answer_one_zero(&mut self, w: ZeroWait) {
         let mut ready = EpollReady::EMPTY;
         let found = self.interest.find_set(w.label, w.wire);
         if let Some(set) = found {
@@ -2190,8 +2225,6 @@ impl Net {
         if sent.is_err() {
             rt::println!("net: a reply of a parked wait could not be written");
         }
-        self.step_due = true;
-        netd::zero::due(&self.zero)
     }
 
     // ----- CLONE -----

@@ -472,6 +472,24 @@ pub const STEPS_DEEP_BYTES: &[u8] = b"the end of the chain\n";
 /// files and no mark of deletion), the chain, and a directory `/etc` of `STEPS_LISTED` files
 /// `x0000` and on.
 pub fn layer_steps_entries() -> Vec<LayerEntry> {
+    layer_entries_with_listing(STEPS_LISTED)
+}
+
+/// The names of the boot in the directory `/etc` of the live layer that the volume of the
+/// measurement leaves free: the boot script writes `passwd.new`, `group.new` and `shadow.new` there
+/// and moves them over the image's files, and the data service answers NO_SPACE (ENOSPC) for a
+/// name in a directory that holds `proto_data::DIR_ENTRIES_MAX` (1,024) entries. The scale probe
+/// fills the directory on purpose (a merged listing of 1,024 names) and has no boot script.
+pub const MEASURE_BOOT_ROOM: usize = 16;
+
+/// The entries of the volume of the measurement of the layered root (`layer-time`, `aws image
+/// --layered`): the scale volume with `MEASURE_BOOT_ROOM` fewer files in `/etc`, and the same
+/// `STEPS_NAMES` names in all (the files of the directories `d00` and on make up the difference).
+pub fn layer_measure_entries() -> Vec<LayerEntry> {
+    layer_entries_with_listing(STEPS_LISTED - MEASURE_BOOT_ROOM)
+}
+
+fn layer_entries_with_listing(listed: usize) -> Vec<LayerEntry> {
     fn leak(text: String) -> &'static str {
         Box::leak(text.into_boxed_str())
     }
@@ -570,7 +588,7 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
         ));
     }
     names += 4;
-    for k in 0..STEPS_LISTED {
+    for k in 0..listed {
         out.push(LayerEntry::file(
             leak(format!("/.layers/00/etc/x{k:04}")),
             0o644,
@@ -696,6 +714,11 @@ pub fn layer_steps_entries() -> Vec<LayerEntry> {
 /// The volume of the scale probe (`layer_steps_entries`).
 pub fn make_layer_steps_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, &layer_steps_entries())
+}
+
+/// The volume of the measurement of the layered root (`layer_measure_entries`).
+pub fn make_layer_measure_volume(path: &Path, size: u64) -> Result<(), String> {
+    make_layer_volume_of(path, size, &layer_measure_entries())
 }
 
 /// The bytes of the file `name` on the data volume of the disk file `path` (the volume is mounted
@@ -1205,6 +1228,23 @@ mod tests {
         let made = make_layer_steps_volume(&path, crate::layer_steps::DISK_BYTES);
         let _ = std::fs::remove_file(&path);
         made.unwrap();
+    }
+
+    /// The volume of the measurement keeps room in the live `/etc` for the names the boot script
+    /// makes (issue 832) and the same number of names as the scale volume.
+    #[test]
+    fn the_measurement_volume_leaves_room_in_etc_for_the_boot() {
+        let entries = layer_measure_entries();
+        let under = |dir: &str| entries.iter().filter(|e| e.path.starts_with(dir)).count();
+        assert_eq!(
+            under("/.layers/02/etc/"),
+            proto_data::DIR_ENTRIES_MAX - MEASURE_BOOT_ROOM
+        );
+        const _: () = assert!(MEASURE_BOOT_ROOM >= 6, "three .new files and three results");
+        assert_eq!(
+            under("/.layers/02/"),
+            STEPS_NAMES + STEPS_MARKS + STEPS_MK2_MARKS
+        );
     }
 
     #[test]
