@@ -146,6 +146,21 @@ pub fn layer_time_files() -> Vec<RootFile> {
     ]
 }
 
+/// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
+/// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
+/// script of the phases, which takes the file of the script of the measurement.
+pub fn layer_load_files() -> Vec<RootFile> {
+    vec![
+        file("/bin/layer-names", 0o755, ROOT, "layer-names"),
+        of(
+            "/etc/rc.d/layer-time",
+            0o755,
+            ROOT,
+            Source::Bytes("layer-load-rc", include_bytes!("../../tools/rc/layer-load")),
+        ),
+    ]
+}
+
 const fn dir(path: &'static str) -> RootFile {
     RootFile {
         path,

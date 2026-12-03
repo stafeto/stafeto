@@ -97,6 +97,7 @@ mod keys;
 mod late_connect;
 mod layer_client;
 mod layer_cut_ops;
+mod layer_load;
 mod layer_names;
 mod layer_posix;
 mod layer_probe;
@@ -2745,6 +2746,7 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
+  layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call and the wake of the worker of the data file service stay within a ratio of the quiet phase; with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one that does not press its worker for a FREEZE, which the probe must fail
   layer-time build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
@@ -3208,6 +3210,7 @@ fn main() {
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-try") => net_try::command(&args[1..]),
+        Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
@@ -11990,6 +11993,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             layer_steps::breaks(&qemu::VIRT, Some(feature))
         }));
     }
+    // The layer service under three busy loops on two CPUs under MTTCG, against its own quiet
+    // phase (stafeto#829); each of the three faults fails it on its own check.
+    list.push(job("layer-load", layer_load::probe));
+    for (feature, _, _) in layer_load::BREAKS {
+        let short = feature.trim_start_matches("break-");
+        list.push(job(&format!("layer-load break {short}"), move || {
+            layer_load::breaks(Some(feature))
+        }));
+    }
     // os-test (a boot a suite) within its time budget; its passing tests
     // (tests/os-test/pass.txt) still pass (`ostest::finish`). Its boots
     // come after `ls`.
@@ -15549,7 +15561,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-freeze-unpressed,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,datafsd/probe-restart,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -18569,6 +18581,10 @@ mod entropy_in_images_tests {
             (
                 "layer_names::programs",
                 Box::leak(crate::layer_names::plain_programs().into_boxed_slice()),
+            ),
+            (
+                "layer_load::programs",
+                Box::leak(crate::layer_load::plain_programs().into_boxed_slice()),
             ),
             (
                 "layer_restart::programs",

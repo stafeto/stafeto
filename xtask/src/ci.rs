@@ -357,6 +357,12 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break copy-in-loop", 620),
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
+    // Measured (3 December, on a Mac under the load of other runs): the probe 133 to 165 s, the
+    // breaks 211, about 390 (the wait of 240 s for the new instance) and 129 s.
+    ("layer-load", 170),
+    ("layer-load break datafs-worker-at-programs", 215),
+    ("layer-load break layerd-hasher-below-programs", 390),
+    ("layer-load break layerd-freeze-unpressed", 130),
     ("layer-restart", 20),
     ("layer-restart breaks", 15),
     ("layer-posix", 15),
@@ -497,6 +503,9 @@ const TIMING: &[&str] = &[
     "lvgl-probe",
     // 60 seconds of the host's time for the probe to end (the timeout only).
     "posix-lock-pages",
+    // The ratios of the loaded phase against the quiet one (the restart, the wait for a call, the
+    // wake of the worker); a silent service and a freeze that does not commit are not marked.
+    "layer-load",
     // The seconds of a flood against a bound.
     "fast-switch-saturate",
     // The rate of the loop below the switch in the worst window of 10 ms; the speeds and the
@@ -1681,6 +1690,7 @@ mod tests {
             [
                 "lvgl-probe",
                 "posix-lock-pages",
+                "layer-load",
                 "fast-switch-saturate",
                 "fast-switch-share",
                 "data-fast",
