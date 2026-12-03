@@ -1634,7 +1634,7 @@ static int restart_stale_descriptor(void) {
     DATA_CHECK(lseek(fd, 0, SEEK_SET) == 0);
     DATA_CHECK(chdir("/data/rd") == 0);
     /* The service ends when it is asked to open the name `.die` (the build for this probe). */
-    int dead = open("/data/.die", O_RDONLY);
+    int dead = open("/data/.die", O_WRONLY | O_TRUNC);
     if (dead >= 0) {
         printf("posix-data: the service did not end\n");
         return 20;
@@ -3003,7 +3003,7 @@ static int check_restart_body(void) {
     pthread_t t;
     DATA_CHECK(pthread_create(&t, NULL, restart_writer, &fd) == 0);
     pause_ms(150);
-    int dead = open("/data/.die", O_RDONLY);
+    int dead = open("/data/.die", O_WRONLY | O_TRUNC);
     if (dead >= 0) {
         printf("posix-data: the service did not end\n");
         return 20;
