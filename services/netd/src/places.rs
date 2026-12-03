@@ -271,8 +271,32 @@ pub fn orphan_is_over(time_wait: bool, closed: bool, rst_pending: bool) -> bool 
     time_wait || (closed && !rst_pending)
 }
 
+/// Whether a SYN on the four of a stream that a session still holds finds that stream closed (the
+/// peer's reset, or our own abort): the stream is outside every queue and no segment of its
+/// connection can come any more, so it gives up the four and the SYN goes on to the listening
+/// description. The stream keeps its place and its data; only its key in the table leaves.
+pub const fn held_closed_gives_up_four(
+    syn: bool,
+    queue_socket: bool,
+    orphan: bool,
+    closed: bool,
+) -> bool {
+    syn && !queue_socket && !orphan && closed
+}
+
 #[cfg(test)]
 mod tests {
+    /// A SYN on the four of a held stream that has closed takes the four; a stream that is open, in a
+    /// queue or let go of (the sweep frees those), and any frame but a SYN, leave it as it is.
+    #[test]
+    fn a_held_closed_stream_gives_up_its_four_to_a_syn() {
+        assert!(held_closed_gives_up_four(true, false, false, true));
+        assert!(!held_closed_gives_up_four(false, false, false, true));
+        assert!(!held_closed_gives_up_four(true, true, false, true));
+        assert!(!held_closed_gives_up_four(true, false, true, true));
+        assert!(!held_closed_gives_up_four(true, false, false, false));
+    }
+
     /// A closed stream waiting for the sweep gives its four to a new SYN as one in TIME-WAIT does;
     /// one whose RST is still on the way, and a stream that is still open, does not.
     #[test]
