@@ -42,6 +42,12 @@ break-datafs-append-end = ["datafs/break-datafs-append-end"]
 break-datafs-layers-visible = ["datafs/break-datafs-layers-visible"]
 break-datafs-files-24 = ["datafs/break-datafs-files-24"]
 break-datafs-cell-kept = []
+# The worker tells how long it takes to wake after a kick of the request thread (`datafs: worker
+# wake mean ... us max ... us over N`, at most once a second), for `cargo xtask layer-load`.
+wake-stats = []
+# The probe of the layer service under load (`cargo xtask layer-load`) must catch it: the worker
+# stays at the level of the programs with its budget bound.
+break-datafs-worker-at-programs = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }
