@@ -112,6 +112,18 @@ pub fn key_script() -> &'static [u8] {
     })
 }
 
+/// The script of an image that has no ssh login to a key of a run (the probe `layer-cli`): the
+/// placeholder key. It does not read or fix `KEY`: `key_script` keeps the first text it makes for
+/// the life of the process, and a probe that asked first would give `net-try` an image whose key is
+/// no key of its run.
+pub fn placeholder_key_script() -> &'static [u8] {
+    static SCRIPT: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+    SCRIPT.get_or_init(|| {
+        let text = crate::net_ssh::key_script_text(PLACEHOLDER_KEY, "");
+        Box::leak(text.into_bytes().into_boxed_slice())
+    })
+}
+
 // ---- the image check ---------------------------------------------------------------------
 
 /// The bytes of a file of text of the image.
