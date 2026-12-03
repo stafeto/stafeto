@@ -237,8 +237,9 @@ jobs:
 
       - uses: ./.github/actions/fetch-build
 
-      - name: cargo xtask nginx-probe
-        run: cargo xtask nginx-probe
+      # Through `ci`, so that an entry of QUARANTINE (xtask/src/ci.rs) applies to this job.
+      - name: cargo xtask ci --probe nginx-probe
+        run: cargo xtask ci --probe nginx-probe
 
       - name: Collect logs
         if: failure()
