@@ -261,9 +261,12 @@ refuses a build of `libc.so` that defines a name of the library
 statically linked one (`tests/posix-window` is the model); a later series
 moves the library into `libc.so` and gives the window's channel to `poll`.
 
-- The process has up to 8 windows (`STAFETO_WINDOWS_MAX`), numbered from 0;
-  a new window takes the lowest free number, and the ninth is EAGAIN (so is
-  the service's own limit, which gives a context 4 windows). `stafeto_window_open`
+- The table of the library holds up to 8 windows (`STAFETO_WINDOWS_MAX`), numbered
+  from 0; a new window takes the lowest free number. The service limits the
+  windows of a session sooner: 4 for the session of an ordinary process
+  (`PER_CONTEXT`) and 8 for the session of the window manager (`MANAGER_SHARE`),
+  so the fifth window of an ordinary process is EAGAIN and the ninth is EAGAIN
+  for the manager. The constant is the size of the table, which fits the manager's share. `stafeto_window_open`
   asks DESCRIBE for the screen (it waits for a display that is being set up),
   makes the buffers (memory objects of the process, mapped as pieces of the
   memory map of the kind `Window`, a page-rounded `4 w h` bytes each), a
@@ -422,7 +425,7 @@ The host then presses a key with QEMU's monitor and moves and clicks the tablet 
 QMP at a point the probe prints: the window with the focus gets them from the two devices,
 which the client says by changing its title.
 
-## Limits accepted in stage G1
+## Limits of the service
 
 The service holds 16 windows (`MAX_WINDOWS`), 4 for one context (`PER_CONTEXT`), so
 one process can take all 16 window places through three clones of its session. STATS
@@ -434,12 +437,18 @@ client at level 1 that posts without pause drives composition at level 32
 with no budget. On the frame clock the cap bounds the work of a period (the cap
 below), so the service leaves the rest of the period to the levels below it, and one
 client that posts without pause can still fill every period's cap. The cap is the one
-bound of the service's share until the budgets of stage 5. In the free run (the image
+bound of the service's share: the record of the compositor in the table of init has no
+kernel budget (`budgets: &[]`), although other services carry budgets today. The service
+runs at level 32, above every program of POSIX (31 and below), with the cap as its only
+limit, so an image does not put it above tasks of real time that need the whole period
+without a budget for it. In the free run (the image
 of the measures) there is no cap and no period.
 
 ## Steps
 
-Every step of the compositor stays under 16 500 ticks. A page costs the kernel
+Every step of the compositor stays under 18 369 ticks (0.9 of term B, the bound of every
+service's step that `comp-probe` checks), and a step of band work or an interrupt portion
+under 16 328 (`BAND_GATE`, 0.8 of term B, the portion gate of the probes). A page costs the kernel
 about 200 ticks to map and 80 to unmap, so a step never maps a buffer of a window.
 ATTACH looks at its objects in the step of the request and gives each buffer, one
 after the other, to the mapper thread (`rt::mapper`, the thread ramfs uses for its
@@ -520,7 +529,7 @@ of its lines and a price for each of its points (`compositor::PRICES`: the call
 in ticks, the line and the point in hundredths of a tick, for a copy, a layer
 laid over others and the black; the upper fit of the model over the greatest
 ticks measured on 26 shapes of operations under -icount, with a margin of 15 %:
-the model errs only high), and a band holds the lines of the damage's width that
+the model is high on the shapes measured, and only on them: a band of 13 overlapping windows (desk-probe, issue 660) came to 18 987 ticks measured against about 12 000 by the model, because the work of making the groups of the windows in the band was outside it, and that work now has a step of its own, detail 7000), and a band holds the lines of the damage's width that
 14 000 ticks (`BAND_TICKS`, the work of a band by the model: the step around it costs about 1 080 ticks more, so a band of eight windows stays under 15 800 of the gate of 16 328) leave after its calls, a fixed term for every band (`BAND_FIXED`, 644 ticks: what `compose` spends around its operations in a band of no layer, 560 measured, with the margin) and a term for every layer (`LAYER`, 288 ticks: 250 measured on the real bands, with the margin), down the damage and across it, so that eight windows in one band stay
 under the bound (the shapes measured go up to the width of the screen), and then goes to the driver
 as COMMIT of the changed rectangle. COMMIT is proto_gpu's second revision:
