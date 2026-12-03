@@ -666,27 +666,32 @@ static int longest_steps(void) {
     CHECK(pipe(pp) == 0);
     for (int i = 0; i < 8; i++) fds[i] = pp[1];
     for (int kind = SOCK_STREAM; kind <= SOCK_DGRAM; kind++) {
-        int pair[2];
-        /* The buffer of a datagram socket holds two datagrams of 800 bytes, so the datagrams
-           with descriptions are 300 bytes: four of them are held, the descriptions limit them. */
-        size_t size = kind == SOCK_DGRAM ? 300 : sizeof big;
-        CHECK(socketpair(AF_UNIX, kind, 0, pair) == 0);
-        for (int round = 0; round < 3; round++) {
-            for (int i = 0; i < 4; i++) CHECK(send_rights(pair[0], fds, 8, big, size) == (int)size);
-            /* The fifth message: a non-blocking socket is refused (a blocking one waits, see blocking_waits). */
-            CHECK(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
-            CHECK(send_rights(pair[0], fds, 8, big, size) == -1 && errno == EAGAIN);
-            CHECK(fcntl(pair[0], F_SETFL, 0) == 0);
-            for (int i = 0; i < 4; i++) {
-                CHECK(recv_rights(pair[1], fds, &n, back, sizeof back) == (int)size && n == 8);
-                for (int k = 0; k < n; k++) if (fds[k] != pp[1]) close(fds[k]);
-                for (int k = 0; k < 8; k++) fds[k] = pp[1];
+        /* Two shapes of the longest queue: eight messages of eight descriptions (the 64 the service
+           holds in flight, the ninth is ENOBUFS) and sixteen of four (the 16 a socket holds, the
+           seventeenth is EAGAIN). A datagram socket holds two datagrams of 800 bytes, so the
+           datagrams with descriptions are 64 bytes; a stream message is at most {PIPE_BUF}. */
+        for (int shape = 0; shape < 2; shape++) {
+            int pair[2];
+            int count = shape ? 16 : 8, nfd = shape ? 4 : 8;
+            size_t size = kind == SOCK_DGRAM ? 64 : shape ? 200 : 400;
+            CHECK(socketpair(AF_UNIX, kind, 0, pair) == 0);
+            for (int round = 0; round < 3; round++) {
+                for (int i = 0; i < count; i++) CHECK(send_rights(pair[0], fds, nfd, big, size) == (int)size);
+                /* The next message: a non-blocking socket is refused (a blocking one waits, see blocking_waits). */
+                CHECK(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
+                CHECK(send_rights(pair[0], fds, nfd, big, size) == -1 && errno == (shape ? EAGAIN : ENOBUFS));
+                CHECK(fcntl(pair[0], F_SETFL, 0) == 0);
+                for (int i = 0; i < count; i++) {
+                    CHECK(recv_rights(pair[1], fds, &n, back, sizeof back) == (int)size && n == nfd);
+                    for (int k = 0; k < n; k++) if (fds[k] != pp[1]) close(fds[k]);
+                    for (int k = 0; k < 8; k++) fds[k] = pp[1];
+                }
             }
+            /* The socket that goes with a full queue in flight. */
+            for (int i = 0; i < count; i++) CHECK(send_rights(pair[0], fds, nfd, big, size) == (int)size);
+            close(pair[0]); close(pair[1]);
+            pause_ms(100);
         }
-        /* The socket that goes with four messages in flight. */
-        for (int i = 0; i < 4; i++) CHECK(send_rights(pair[0], fds, 8, big, size) == (int)size);
-        close(pair[0]); close(pair[1]);
-        pause_ms(100);
     }
     /* A child holds a crowd of sockets and descriptions and goes. */
     pid_t pid = fork();
@@ -889,7 +894,7 @@ static int rights_cycle(void) {
 }
 
 /* A blocking send waits where a non-blocking one is refused: a datagram into a full buffer, a message
-   with descriptions behind four others, and a long write to a slow reader. */
+   with descriptions behind sixteen others, and a long write to a slow reader. */
 static int blocking_waits(void) {
     int sv[2], pp[2], status;
     char block[800], back[800];
@@ -912,14 +917,14 @@ static int blocking_waits(void) {
     for (int i = 0; i < 3; i++) CHECK(send(sv[0], block, sizeof block, MSG_DONTWAIT) == 800 || i == 2);
     CHECK(send(sv[0], block, sizeof block, MSG_DONTWAIT) == -1 && errno == EAGAIN);
     close(sv[0]); close(sv[1]);
-    /* Messages with descriptions: the sixth waits for the reader. */
+    /* Messages with descriptions: the seventeenth waits for the reader (a socket holds 16). */
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(pp) == 0);
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
         close(sv[0]);
         pause_ms(100);
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 18; i++) {
             int fd[1], n;
             char c;
             if (recv_rights(sv[1], fd, &n, &c, 1) != 1 || n != 1) _exit(1);
@@ -928,7 +933,7 @@ static int blocking_waits(void) {
         _exit(0);
     }
     close(sv[1]);
-    for (int i = 0; i < 6; i++) CHECK(send_rights(sv[0], &pp[1], 1, "m", 1) == 1);
+    for (int i = 0; i < 18; i++) CHECK(send_rights(sv[0], &pp[1], 1, "m", 1) == 1);
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     close(sv[0]); close(pp[0]); close(pp[1]);
     /* 64 KiB in one call to a reader that is slow, by write and by send. */

@@ -97,7 +97,12 @@ pub use named::WatchSet;
 /// Version 4: a word of the kinds of the descriptions of a message (`sock::KIND_NET`,
 /// `sock::KIND_DATA`) in SOCK_SEND, SOCK_SEND_TAKE and in the reply of SOCK_RECV, after the count
 /// of descriptions, so that a pass is of the data file service as well as of the network service.
-pub const VERSION: u16 = 4;
+///
+/// Version 5: SOCK_OPT answers `sock::OPT_PEERCRED`; SOCK_LISTEN, SOCK_CONNECT and SOCK_PAIR may
+/// answer NEED_ID like the calls that take an identity, and the layer then repeats them with the
+/// copy of the session of its identity; `sock::KIND_RAM` is declared; a socket with a full queue of
+/// messages that carry descriptions is not ready for writing.
+pub const VERSION: u16 = 5;
 
 /// The pipes of the service.
 pub const PIPES: usize = 64;

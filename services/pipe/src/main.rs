@@ -19,6 +19,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
 use pipe::carry::{self, Carries, Carry};
 use pipe::ipc::{Block, Flow, IPC_TAG, Out};
+use pipe::sockets::Cred;
 use pipe::{Held, Pipes, Roots, Wakes};
 use posix_credentials::known::Known;
 use proto_init::ServiceArgs;
@@ -1288,6 +1289,33 @@ impl PipeService {
 
     /// The socket calls that answer at once: the body after the socket.
     fn sock_call(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>, m: Method) -> Answer {
+        // The calls that snapshot the caller's credentials (SO_PEERCRED) may bring a copy of the
+        // identity session of its process as their one handle; a session that has none yet is
+        // told NEED_ID and the layer repeats the call with the copy. Any other failure to learn
+        // who the caller is leaves the socket without a snapshot: a connect never fails for it.
+        let snapshot = matches!(
+            m,
+            Method::SockPair | Method::SockListen | Method::SockConnect
+        );
+        let cred = if snapshot {
+            let offered = match r.handles.len() {
+                0 => None,
+                1 => match r.handles.take::<Channel>(0) {
+                    Ok(h) => Some(h),
+                    Err(e) => return Answer::Status(Status::Kernel(e)),
+                },
+                _ => return Answer::Status(Status::BadSize),
+            };
+            match self.who(s, offered) {
+                Ok(who) => Cred::of(who.pid, who.uid, who.gid),
+                Err(NEED_ID) => return status(NEED_ID),
+                Err(_) => Cred::NONE,
+            }
+        } else if r.handles.len() != 0 {
+            return Answer::Status(Status::BadSize);
+        } else {
+            Cred::NONE
+        };
         let mut body = r.body();
         let label = r.label();
         let mut wakes = Wakes::default();
@@ -1312,6 +1340,7 @@ impl PipeService {
                             domain,
                             kind,
                             flags,
+                            cred,
                         ) {
                             Ok((a, b)) => Ok(words(r, &[a, b])),
                             Err(code) => Ok(status(code)),
@@ -1342,11 +1371,13 @@ impl PipeService {
                         Method::SockListen => {
                             let backlog = body.u32().map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            let _ = self.pipes.sock_snapshot(held, end, cred);
                             self.pipes.sock_listen(held, end, backlog).map(|()| None)
                         }
                         Method::SockConnect => {
                             let addr = Addr::read(&mut body).map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            let _ = self.pipes.sock_snapshot(held, end, cred);
                             match self.pipes.sock_connect(held, end, addr, &mut wakes) {
                                 Ok(None) => Ok(None),
                                 // The layer connects again as a long operation.
@@ -1380,6 +1411,15 @@ impl PipeService {
                             let set = body.u32().map_err(Answer::Status)?;
                             let value = body.u32().map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            if option == proto_pipe::sock::OPT_PEERCRED {
+                                if set != 0 {
+                                    return Ok(status(proto_pipe::sock::NO_OPTION));
+                                }
+                                return Ok(match self.pipes.sock_peercred(held, end) {
+                                    Ok(c) => words(r, &[c.pid, c.uid, c.gid]),
+                                    Err(code) => status(code),
+                                });
+                            }
                             self.pipes
                                 .sock_option(held, end, option, set != 0, value)
                                 .map(Some)
