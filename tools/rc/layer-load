@@ -18,8 +18,9 @@ echo "layer-load: first status wait"
 layer-names status wait
 mkdir -p /c5
 
-# A FREEZE is refused with BUSY while the layer service commits something of its own (the counter of
-# numbers): it is sent again after a second, up to twenty times.
+# A FREEZE that finds the layer service busy with a write of its own waits in the service's queue
+# (stafeto#838); it is sent again after a second, up to twenty times, when the session of the old
+# instance is lost at a restart.
 freeze() {
     n=0
     while [ $n -lt 20 ]; do
@@ -32,10 +33,10 @@ freeze() {
     return 1
 }
 
-# The first path after the end of the layer service may meet the session of the old instance.
+# The first write after the end of the layer service succeeds: the session of the old instance is
+# dead, the client sees it closed before it sends the change, and takes a session of the new one.
 touch_c5() {
-    echo "$1" > /c5/$1-last 2>/dev/null
-    echo "$1" > /c5/$1-last 2>/dev/null
+    echo "$1" > /c5/$1-last || echo "layer-names: write after the restart FAILED"
 }
 
 phase() {

@@ -52,10 +52,10 @@ fn method_numbers_are_fixed() {
 #[test]
 fn codes_clear_of_the_wire_and_of_the_services_below() {
     for (i, a) in CODES.iter().enumerate() {
-        assert!((1301..=1319).contains(a), "{a} is outside the series");
+        assert!((1301..=1320).contains(a), "{a} is outside the series");
         assert!(!CODES[i + 1..].contains(a));
     }
-    assert_eq!(CODES.len(), 19);
+    assert_eq!(CODES.len(), 20);
     for other in (1101..=1108).chain(proto_pkg::CODES).chain([256, 257, 258]) {
         assert!(!CODES.contains(&other), "{other}");
     }

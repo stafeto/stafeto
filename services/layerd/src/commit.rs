@@ -227,14 +227,14 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     );
     let next = if makes_dir {
         // The first call of a FREEZE or ROLLBACK: a description open for writing in the live layer
-        // is BUSY. The loop refuses the opens for writing from the order on, so no writer comes
+        // is WRITERS. The loop refuses the opens for writing from the order on, so no writer comes
         // after this look. The deliberate break `break-layerd-freeze-writers` does not look.
         if matches!(order.kind, Kind::Freeze(_) | Kind::Rollback { .. })
             && !cfg!(feature = "break-layerd-freeze-writers")
         {
             match bulk.writers(&layer_root(c.live().number)) {
                 Ok(0) => {}
-                Ok(_) => return failed(l::BUSY),
+                Ok(_) => return failed(l::WRITERS),
                 Err(_) => return failed(l::IO),
             }
         }

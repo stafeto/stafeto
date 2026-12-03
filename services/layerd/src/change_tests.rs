@@ -4334,7 +4334,7 @@ fn a_freeze_freezes_the_live_layer_and_a_new_empty_one_takes_the_writes() {
 }
 
 #[test]
-fn a_freeze_is_busy_with_a_writer_a_copy_in_work_or_a_change_that_runs() {
+fn a_freeze_is_refused_with_a_writer_and_busy_with_a_copy_in_work_or_a_change_that_runs() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
@@ -4344,7 +4344,7 @@ fn a_freeze_is_busy_with_a_writer_a_copy_in_work_or_a_change_that_runs() {
         .volume
         .open(b"/.layers/00/etc/passwd", d::WRITE, 0)
         .unwrap();
-    assert_eq!(freeze_with(&mut core, b""), Err(proto_layer::BUSY));
+    assert_eq!(freeze_with(&mut core, b""), Err(proto_layer::WRITERS));
     assert!(!core.change_locked(), "a refusal lets the lock go");
     core.volume.close(h).unwrap();
     // A read open does not count, and a file of another layer does not.

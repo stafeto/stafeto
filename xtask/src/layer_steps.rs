@@ -363,6 +363,19 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     if !mine.contains(&PASSED) {
         return Err(format!("no line {PREFIX}{PASSED}"));
     }
+    // The copy of 1 MiB keeps four orders in the queue of the service (stafeto#838): the start of
+    // the first with three behind it is the step the gate measures as its own kind.
+    if copy
+        && seal
+        && !lines
+            .iter()
+            .any(|l| l.contains("layerd: a squash waits for its turn, 4 in the queue"))
+    {
+        return Err(
+            "layer-steps: the service did not hold four orders in its queue (no line `a squash waits for its turn, 4 in the queue`)"
+                .into(),
+        );
+    }
     Ok(())
 }
 
@@ -884,6 +897,9 @@ mod tests {
         let mut lines = vec!["layerd: root registered with the process service".to_owned()];
         lines.extend(CHECKS.iter().map(|c| format!("{PREFIX}{c} ok")));
         lines.push(format!("{PREFIX}{PASSED}"));
+        // Without the four orders in the queue of the service the run does not pass.
+        assert!(read_lines(&lines).unwrap_err().contains("four orders"));
+        lines.push("layerd: a squash waits for its turn, 4 in the queue".to_owned());
         assert!(read_lines(&lines).is_ok());
         lines.remove(3);
         assert!(read_lines(&lines).is_err());

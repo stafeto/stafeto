@@ -56,6 +56,8 @@ pub fn is_image(name: &str) -> bool {
 /// with the fault when `broken`.
 pub fn programs(broken: bool) -> Vec<ImageProgram> {
     let mut list = crate::aws_qemu_program_list(true, false);
+    // The program that sends the long requests of the probe of the queue (`layer-names queued`).
+    list.push(("layer-names", "layer-names", 64 * 1024, &[]));
     if broken {
         let features: &'static [&'static str] = &[BREAK_FEATURE];
         for p in list.iter_mut().filter(|p| p.1 == "layer") {
@@ -72,6 +74,7 @@ fn extra_files() -> Result<Vec<crate::rootfs::RootFile>, String> {
         .into_iter()
         .filter(|f| f.path == "/test" || f.path == "/test/runas")
         .collect();
+    files.push(crate::rootfs::layer_names_file());
     files.push(crate::rootfs::RootFile {
         path: "/etc/rc.d/layer-cli",
         mode: 0o755,
@@ -390,6 +393,36 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
     step(&said, "listint").needs(0, "the interrupted layer sealed in the background", |l| {
         list_line(&[l], interrupted, "frozen", "sealed").is_some()
     })?;
+
+    // A rollback sent while a freeze is in progress (stafeto#838): the service keeps it in its
+    // queue (the line of the service), and it ends with the layer rolled back to while the result
+    // of the freeze waits for its TAKE; the freeze is taken after it and ends as well.
+    if !lines
+        .iter()
+        .any(|l| l.contains("layerd: a rollback waits for its turn, "))
+    {
+        return Err(
+            "layer-cli: queuedrb: the service did not queue the rollback that came while the freeze was in progress"
+                .to_owned(),
+        );
+    }
+    step(&said, "queuedrb").needs(0, "the freeze and the rollback that ended", |l| {
+        let Some(rest) = l.strip_prefix("layer-names: queued ok frozen=") else {
+            return false;
+        };
+        rest.split_once(" rolled=").is_some_and(|(f, r)| {
+            !f.is_empty()
+                && f.bytes().all(|c| c.is_ascii_digit())
+                && r.bytes().all(|c| c.is_ascii_digit())
+                && !r.is_empty()
+        })
+    })?;
+    // A freeze with a file of the live layer open for writing is refused with the cause, and goes
+    // through once the file is closed.
+    step(&said, "freezewriters").needs(1, "the refusal that names the cause", |l| {
+        l.starts_with("layer: freeze: WRITERS: ") && l.contains("open for writing")
+    })?;
+    step(&said, "freezereleased").needs(0, "a layer frozen", |l| l.starts_with("froze layer "))?;
     Ok(Phase1 {
         squashed: made.to_owned(),
     })
@@ -404,6 +437,8 @@ pub fn read_phase2(lines: &[String], layer: &str) -> Result<(), String> {
             "layer-cli: boot 2 did not run its script: {said:?}"
         ));
     }
+    // The FREEZE sent at the start of the boot is taken and goes through with no second try.
+    step(&said, "freezestart").needs(0, "a layer frozen", |l| l.starts_with("froze layer "))?;
     let want = format!("layer {layer}: /etc/cli-one differs");
     let check = step(&said, "check");
     if check.exit != Some(1) {
@@ -654,12 +689,21 @@ mod tests {
         "layer-cli: listint: 07 frozen sealed ec0d020f966e 4261c3b4d48f 16777216 2026-12-03 12:54:40 big2",
         "layer-cli: listint: 08 live unsealed - - 0 -",
         "layer-cli: listint exit 0",
+        "layerd: a rollback waits for its turn, 1 in the queue",
+        "layer-cli: queuedrb: layer-names: queued ok frozen=8 rolled=10",
+        "layer-cli: queuedrb exit 0",
+        "layer-cli: freezewriters: layer: freeze: WRITERS: a file of the live layer is open for writing; close it or stop the program that holds it, then try again",
+        "layer-cli: freezewriters exit 1",
+        "layer-cli: freezereleased: froze layer 10, root 6f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 6ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 11",
+        "layer-cli: freezereleased exit 0",
         "layer-cli: phase 1 done",
     ];
 
     const BOOT_TWO: &[&str] = &[
         "layer-cli: servers up after 1 s",
         "layer-cli: phase 2 begin",
+        "layer-cli: freezestart: froze layer 08, root 7f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 7ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 09",
+        "layer-cli: freezestart exit 0",
         "layer-cli: check: layer 05: /etc/cli-one differs",
         "layer-cli: check exit 1",
         "layer-cli: list: [packages] -",
@@ -741,6 +785,9 @@ mod tests {
             ("intcheck", 1),
             ("intfreeze", 0),
             ("listint", 0),
+            ("queuedrb", 0),
+            ("freezewriters", 1),
+            ("freezereleased", 0),
         ] {
             let was = format!("{step} exit {due}");
             let line = format!("{step} exit {}", due + 5);
@@ -800,6 +847,39 @@ mod tests {
             .collect();
         let error = read_phase1(&lines).unwrap_err();
         assert!(error.contains("ended before the signal came"), "{error}");
+    }
+
+    /// A queued rollback that failed or did not wait, and a refusal that does not name the cause,
+    /// fail the probe.
+    #[test]
+    fn the_queued_rollback_and_the_named_refusal_are_checked() {
+        let lines = changed(
+            BOOT_ONE,
+            "queued ok frozen=8 rolled=10",
+            "queued FAILED: the answer is no WAIT",
+        );
+        assert!(read_phase1(&lines).unwrap_err().contains("queuedrb"));
+        let lines = changed(
+            BOOT_ONE,
+            "WRITERS: a file of the live layer is open for writing",
+            "BUSY: the layer service is busy",
+        );
+        assert!(read_phase1(&lines).unwrap_err().contains("freezewriters"));
+        let unqueued: Vec<String> = console(BOOT_ONE)
+            .into_iter()
+            .filter(|l| !l.contains("waits for its turn"))
+            .collect();
+        assert!(
+            read_phase1(&unqueued)
+                .unwrap_err()
+                .contains("did not queue")
+        );
+        let lines = changed(BOOT_TWO, "freezestart exit 0", "freezestart exit 1");
+        assert!(
+            read_phase2(&lines, "05")
+                .unwrap_err()
+                .contains("freezestart")
+        );
     }
 
     #[test]
