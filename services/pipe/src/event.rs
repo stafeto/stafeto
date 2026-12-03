@@ -482,6 +482,7 @@ mod tests {
         assert_eq!(
             p.sock_send(
                 &held,
+                1,
                 a,
                 DONTWAIT,
                 &[e.id],
@@ -509,6 +510,7 @@ mod tests {
         let e2 = make(&mut p, &mut held, 0, 0);
         p.sock_send(
             &held,
+            1,
             a,
             DONTWAIT,
             &[e2.id],
