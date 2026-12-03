@@ -2522,7 +2522,7 @@ commands:
   data-save a file saved the way sed -i saves it (temporary file, mode, fsync, rename) under /data and
             read back after a second boot on the same disk (the Open POSIX runner's image with the data
             file service); replaces the plan's vi scenario
-  open-posix [--data] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+  open-posix [--data | --layered] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
             on relibc in bounded batches, N boots at a time; without --full only
             the tests of tests/open-posix/pass.txt, which must all pass; --only
             runs the tests whose names start with PREFIX and shows their logs; the
@@ -2530,7 +2530,11 @@ commands:
             tests (fsync, aio_*, lio_listio, mmap, munmap) with their scratch files on
             the data volume (data file service, TMPDIR /data/tmp): the tests of
             tests/open-posix/data-pass.txt must pass, those of data-expected-not-pass.txt
-            do not by design, any other failure is a defect
+            do not by design, any other failure is a defect; --layered runs the suite on the
+            layered root (the layer service over a blank data volume, the files of the image
+            as the lower set): the tests of tests/open-posix/layer-pass.txt must pass, those of
+            layer-expected-not-pass.txt are the differences from the RAM root; with --full it
+            also lists every difference from tests/open-posix/pass.txt
   os-test-headers compile and link the pinned include corpus and check namespace
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
@@ -2966,6 +2970,11 @@ fn main() {
                 [flag, rest @ ..] if flag == "--data" => (true, rest),
                 rest => (false, rest),
             };
+            // `--layered`: the suite on the layered root.
+            let (layered, args) = match args {
+                [flag, rest @ ..] if flag == "--layered" => (true, rest),
+                rest => (false, rest),
+            };
             let (select, rest) = match args {
                 [flag, rest @ ..] if flag == "--full" => (openposix::Select::Full, rest),
                 [flag, prefix, rest @ ..] if flag == "--only" => {
@@ -2974,7 +2983,9 @@ fn main() {
                 rest => (openposix::Select::Pinned, rest),
             };
             jobs::parse_jobs("open-posix", rest).and_then(|jobs| {
-                if data {
+                if layered {
+                    openposix::run_layered(select, jobs)
+                } else if data {
                     openposix::run_data(select, jobs)
                 } else {
                     openposix::run(select, jobs)

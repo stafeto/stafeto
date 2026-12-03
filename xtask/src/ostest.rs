@@ -98,6 +98,32 @@ pub(crate) const PROGRAMS_DATA: [ImageProgram; 15] = {
     programs
 };
 
+/// The image of the Open POSIX tests on the layered root (`cargo xtask open-posix --layered`): the
+/// image of the tests on the data volume with the layer service, and the runner and every test with
+/// the layer that sends every path of the root to it.
+pub(crate) const PROGRAMS_LAYER: [ImageProgram; 16] = {
+    let mut programs = [PROGRAMS[0]; 16];
+    let mut at = 0;
+    while at < PROGRAMS_DATA.len() {
+        programs[at] = PROGRAMS_DATA[at];
+        at += 1;
+    }
+    programs[0] = (
+        "init",
+        "init",
+        crate::INIT_STACK_SIZE,
+        &["table-os-test-layer"],
+    );
+    programs[7] = (
+        "os-test-run",
+        "os-test-run",
+        crate::POSIX_STACK_SIZE,
+        &["layer"],
+    );
+    programs[15] = ("layerd", "layerd", crate::LAYERD_STACK_SIZE, &[]);
+    programs
+};
+
 /// The end of the runner in the log, when it ended.
 const ENDED: &str = "init: os-test-run ended";
 /// The marks of the runner (tests/os-test-run/run.c).

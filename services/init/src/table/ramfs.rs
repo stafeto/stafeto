@@ -969,6 +969,43 @@ pub const OS_TEST_DATA_TABLE: &[Record] = &[
     super::entropy::ENTROPY,
 ];
 
+/// The table of the Open POSIX tests on the layered root (`xtask open-posix --layered`): the table
+/// of the tests on the data volume with the layer service after the data file service. The runner
+/// and every test reach each path of the root through the layer service (the layer of the program
+/// has the feature `layer`), the files of the image are the lower set and the volume is the live
+/// layer. The runner waits for the layer service to say READY before it starts a test.
+pub const OS_TEST_LAYER_TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    TTY,
+    RAM_FIFO_CLOCKED,
+    Record {
+        quota: POSIX_ABI_TABLE[1].quota + 32 * OS_TEST_QUOTA + 384 * PAGE,
+        ..POSIX_ABI_TABLE[1]
+    },
+    POSIX_ABI_TABLE[2],
+    PIPE,
+    super::pkg::BLK_DATADISK,
+    super::pkg::DATAFS_CLOCKED,
+    super::pkg::LAYERD,
+    Record {
+        name: "os-test-run",
+        program: "os-test-run",
+        args: b"os-test-run\0",
+        connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
+        root: true,
+        quota: OS_TEST_QUOTA,
+        priority: 35,
+        ceiling: 36,
+        waits: &[super::Wait {
+            service: "layerd",
+            deadline_ms: super::base::LAYERD_READY_MS,
+        }],
+        ..POSIX
+    },
+    super::entropy::RNG,
+    super::entropy::ENTROPY,
+];
+
 /// The quota of the runner of os-test, which each test it starts gets too.
 /// 1,280 pages (it was 610: tests of Open POSIX start 30 threads, each with a
 /// stack of 64 KiB, and the thread tests of Open POSIX that run longer than
