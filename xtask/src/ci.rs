@@ -157,8 +157,8 @@ const NET_PREFIX: &str = "net-";
 /// the packages of `target/pkg`, the probe CA (made under a lock), the development keys of
 /// `target/keys` (made so that a key another job has just made is reused, `keys::load_or_generate`),
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
-/// key of the run of `net-try` to that job. They forward no port of the host. So they need no lane
-/// of their own (`SOLO`).
+/// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
+/// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
 const NET_NAMED: [&str; 20] = [
     "layer-cli",
     "layer-cli breaks",
@@ -489,7 +489,15 @@ const HEAVY: [&str; 14] = [
 /// The probes that run alone on their runner, after the other lanes: the steps of the NVMe
 /// service are read from the start of the console, where the kernel log loses records when the
 /// host is slow (stafeto/stafeto#455), so no other QEMU may run beside it.
-const SOLO: [&str; 1] = ["nvme-persist steps"];
+///
+/// `layer-cli` and `layer-cli breaks` run in this lane as well. They boot the try-out image of
+/// `net-try` under names of their own and take what they share (the packages of `target/pkg`, the
+/// probe CA, the development keys, the lists of files of that image) in one process with it; a
+/// value of that kind, once cached by the probe that asked first, reached `net-try` and fixed its
+/// image without the key of its run (stafeto/stafeto#847). After the other lanes no job of the group
+/// runs beside them, whatever else is found shared. They need no port of the host, so the lane costs
+/// them only their place in the line.
+const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
 
 /// How the failure of a probe is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
