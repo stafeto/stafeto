@@ -52,3 +52,73 @@ pub fn cancel_later(result: Result<(u8, u8), u32>) -> Cancel {
 pub fn commit<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
     crate::commit::run(bulk, order)
 }
+
+/// What the loop looks at to decide whether the worker thread stands at the level of the programs
+/// (`worker::press`): the thread has no budget and stands below them, so every client that waits
+/// for its work lends it the level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// A program waits for a copy up (a WAIT is held).
+    pub copy: bool,
+    /// The table of the copies is full, or the counter of numbers waits for a write.
+    pub copies_full: bool,
+    pub counter: bool,
+    /// A change job waits for the lock while a write of COMPOSITION holds it.
+    pub change_lock: bool,
+    /// A client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE: the order is
+    /// ordered or at the thread.
+    pub order: bool,
+}
+
+impl Waits {
+    /// Whether the worker is to stand at the level of the programs. The break
+    /// `break-layerd-freeze-unpressed` leaves out the clients that wait for an order.
+    pub fn press(self) -> bool {
+        let order = self.order && !cfg!(feature = "break-layerd-freeze-unpressed");
+        self.copy || self.copies_full || self.counter || self.change_lock || order
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Waits;
+
+    #[test]
+    fn nobody_waiting_leaves_the_worker_low() {
+        assert!(!Waits::default().press());
+    }
+
+    #[cfg(not(feature = "break-layerd-freeze-unpressed"))]
+    #[test]
+    fn a_freeze_order_with_no_other_waiter_presses_the_worker() {
+        let freeze = Waits {
+            order: true,
+            ..Waits::default()
+        };
+        assert!(freeze.press());
+    }
+
+    #[test]
+    fn each_other_waiter_presses_the_worker() {
+        for waits in [
+            Waits {
+                copy: true,
+                ..Waits::default()
+            },
+            Waits {
+                copies_full: true,
+                ..Waits::default()
+            },
+            Waits {
+                counter: true,
+                ..Waits::default()
+            },
+            Waits {
+                change_lock: true,
+                ..Waits::default()
+            },
+        ] {
+            assert!(waits.press(), "{waits:?}");
+        }
+    }
+}

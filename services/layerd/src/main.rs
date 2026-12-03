@@ -1328,14 +1328,31 @@ impl Layerd {
     }
 
     /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held),
-    /// the table of the copies is full, or a change waits for the write of the counter of numbers.
+    /// the table of the copies is full, a change waits for the write of the counter of numbers, or a
+    /// client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE.
     fn press(&self) {
         worker::press(
-            !self.waiters.is_empty()
-                || self.core.copies.full()
-                || self.core.hash.ino_wanted.is_some()
-                || self.change_waits_for_a_write(),
+            layerd::freeze::Waits {
+                copy: !self.waiters.is_empty(),
+                copies_full: self.core.copies.full(),
+                counter: self.core.hash.ino_wanted.is_some(),
+                change_lock: self.change_waits_for_a_write(),
+                order: self.order_waits_for_the_worker(),
+            }
+            .press(),
         );
+    }
+
+    /// A FREEZE, a ROLLBACK or a REMOVE has its write of COMPOSITION ordered or at the worker, and
+    /// the client waits for it (a SQUASH runs in the core and does not use the worker).
+    fn order_waits_for_the_worker(&self) -> bool {
+        let freeze = self.freeze_op.is_some()
+            && self.freeze_frozen.is_none()
+            && self.freeze_result.is_none();
+        let layer = self.layer_op.as_ref().is_some_and(|o| {
+            o.phase == OpPhase::Commit && matches!(o.kind, OpKind::Rollback | OpKind::Remove)
+        });
+        freeze || layer
     }
 
     /// A change job waits for the lock while a write of COMPOSITION holds it (a FREEZE, a ROLLBACK or
@@ -1661,6 +1678,7 @@ impl Layerd {
             result: None,
             count,
         });
+        self.press();
         if let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
@@ -1964,6 +1982,7 @@ impl Layerd {
         self.freeze_op = Some((label, key));
         self.freeze_result = None;
         self.freeze_frozen = None;
+        self.press();
         if let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
