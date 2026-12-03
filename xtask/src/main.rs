@@ -4241,6 +4241,7 @@ fn write_boot_image_files(
                     layer_client::check(&target.join("libc-so").join("libc.so"), true)?;
                 } else {
                     layer_client::check(&built, false)?;
+                    layer_client::check_pages(&built)?;
                 }
             }
             let elf = image_elf(&target, name, package);

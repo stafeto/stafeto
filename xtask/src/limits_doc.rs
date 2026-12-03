@@ -308,6 +308,10 @@ mod tests {
                     "LINK_MAX of the RAM file service",
                     source_const("services/ramfs/src/storage.rs", "DENTRY_SHARE"),
                 ),
+                (
+                    "Pages of a process's quota that the layer client takes",
+                    proto_fs::names::CLIENT_PAGES,
+                ),
             ],
         );
         // The probe of the layered root, which runs in ci, says the same number.
