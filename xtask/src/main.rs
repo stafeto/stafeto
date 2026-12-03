@@ -106,6 +106,7 @@ mod layer_seal;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
+mod limits_doc;
 mod linux_guest;
 mod log_quiet;
 mod lvgl;

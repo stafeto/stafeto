@@ -2207,6 +2207,7 @@ dependencies = [
  "proto-comp",
  "proto-data",
  "proto-fs",
+ "proto-layer",
  "proto-loader",
  "proto-net",
  "proto-pkg",
