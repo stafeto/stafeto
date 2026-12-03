@@ -224,7 +224,7 @@ pub fn run_traced(steps: bool, trace: bool) -> Result<Vec<String>, String> {
     if steps {
         // The clock follows the instructions, and sleeps with the host while
         // the guest waits for the disk (stafeto/stafeto#459).
-        cmd.args(["-icount", "shift=4,sleep=on"]);
+        cmd.args(["-icount", "shift=4,sleep=off"]);
     }
     let output = run_until(
         cmd,
