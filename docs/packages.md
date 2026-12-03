@@ -273,7 +273,7 @@ them for the licence notes of the image.
   RSA-MD, Beerware, MIT-CMU, ISC and MIT) is an optional package of the image kind `fstack` that installs only its
   settings, `/etc/fstack.ini`. `tools/build-fstack.py` builds its library
   `libfstack.a` from the pinned commit with `ports/f-stack` (the patch and
-  the host layer of stafeto in place of DPDK) and joins it with the probe
+  the host layer of stafeto, which replaces DPDK) and joins it with the probe
   of `tests/fstack-probe`; `cargo xtask fstack-probe` runs the stack on its
   own loopback in the image `boot-fstack-probe.img`, and `cargo xtask
   fstack-probe device` runs it on the second network device the program
@@ -881,7 +881,7 @@ command is out and no completion has come (and is the only way without MSI-X). A
 of 4 KiB reports `block` 4096, and a request that does not begin and end on a block is `INVALID`.
 `FLUSH` goes to the controller when it has a volatile write cache (VWC) and is done when the
 writes before it are, otherwise. The service is at level 39 with the budget `serve`, 100 us of each
-10 ms on CPU 0 (1 %, so the sum of CPU 0 in the shell image is 72 % of the 75 % the table allows). The layer service (`layerd`, init's feature `layered-root`, off by default until the index of a large layer builds fast: issue 657) takes 50 us of each 10 ms on CPU 0 (0.5 %, the loop's `serve`): the table of EC2 is then at the 75 % the budgets may take, with the reserve of 3 % for the process and package services whole.
+10 ms on CPU 0 (1 %, so the sum of CPU 0 in the shell image is 72 % of the 75 % the table allows). The layer service (`layerd`, init's feature `layered-root`, on in the shell images since the index builds fast, issue 657) takes 50 us of each 10 ms on CPU 0 (0.5 %, the loop's `serve`): the table of EC2 is then at the 75 % the budgets may take, with the reserve of 3 % for the process and package services whole.
 Init stops the controller with a normal shutdown (`CC.SHN`, confirmed by `CSTS.SHST`) and `CC` 0
 before it lets the DMA objects of an instance that ended go. The service writes to the whole disk
 it is given: the table names the data disk, and a disk with a system on it is never named.

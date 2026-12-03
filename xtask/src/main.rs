@@ -157,6 +157,7 @@ mod posix_window;
 mod probe_ca;
 mod qemu;
 mod release;
+mod release_docs;
 mod repo;
 mod resign;
 mod ring;
