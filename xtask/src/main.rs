@@ -108,6 +108,8 @@ mod layer_seal;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
+mod levels_doc;
+mod levels_dump;
 mod limits_doc;
 mod linux_guest;
 mod log_quiet;
@@ -12121,6 +12123,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "levels",
+        "--package",
         "posix-credentials",
         "--package",
         "proto-process",
@@ -15266,6 +15270,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "levels",
+        "--package",
         "posix-credentials",
         "--package",
         "proto-process",
@@ -15478,6 +15484,8 @@ fn ci_lints() -> Result<(), String> {
         "entries",
         "--package",
         "rtc",
+        "--package",
+        "levels",
         "--package",
         "posix-abi",
         "--package",

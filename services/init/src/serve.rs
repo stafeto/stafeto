@@ -86,7 +86,7 @@ const _: () = assert!(MAX_RECORDS <= 32);
 /// The line init prints once the first start of each record is done.
 const STARTED: &str = "init: services started";
 /// The priority and the ceiling of init's main thread (spec 8, 13.3).
-const MAIN: u8 = 63;
+const MAIN: u8 = levels::INIT.level;
 const MS: u64 = 1_000_000;
 const S: u64 = 1_000 * MS;
 

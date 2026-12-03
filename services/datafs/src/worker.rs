@@ -58,12 +58,12 @@ pub fn view<K>(i: usize) -> core::mem::ManuallyDrop<Handle<K>> {
 /// The level of the thread without a budget: below the disk service (39) it calls, at the level of
 /// the POSIX programs (their ceiling is 31). A thread that stood here with a budget would wait out
 /// the quantum of a program that spins on its CPU at every wake-up.
-pub const LEVEL: u8 = 30;
+pub const LEVEL: u8 = levels::DATAFS_WORKER.level;
 /// The level of the thread with its budget bound: above the ceiling of the POSIX programs (31, the
 /// `SERVICE_FREE` of the table of init) and the `SERVICE_LOW` (32) of the loops that spent their
 /// budgets, below the loop of the layer service (34) and the loop of this service (36), which wait
 /// for its work. The budget (3 ms of 10 ms on CPU 1) limits the time it takes from the programs.
-pub const LEVEL_BUDGETED: u8 = 33;
+pub const LEVEL_BUDGETED: u8 = levels::DATAFS_WORKER.other;
 
 // The ceiling of the POSIX programs is 31 (`SERVICE_FREE` of the table of init); the loop of the layer
 // service stands at 34. The compiler holds the level between them.

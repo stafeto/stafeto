@@ -299,7 +299,7 @@ pub const RECORDS: usize = 256;
 /// How far below the process service's level its loop works while walks of
 /// the terminal are queued (TtySignal). The init table checks that the
 /// level so reached lies below the terminal service's.
-pub const TTY_STEP_BELOW: u8 = 3;
+pub const TTY_STEP_BELOW: u8 = levels::TTY_STEP_BELOW;
 /// Generations of a record run from 1 to this. Exhausted indices retire,
 /// so a PID stays a positive i32 and an old endpoint never names a new record.
 pub const GENERATION_MAX: u32 = (1 << 23) - 1;
@@ -307,7 +307,7 @@ pub const GENERATION_MAX: u32 = (1 << 23) - 1;
 /// entropy service's root for EntropyRejoin: the entropy service's own, so
 /// that the service's step in the loop at its level never waits for the
 /// entropy service (the init table checks that the two are equal).
-pub const REJOIN_LEVEL: u8 = 36;
+pub const REJOIN_LEVEL: u8 = levels::POSIX_REJOINER.level;
 /// The parent PID of a record that init created, and of an orphan: the
 /// service itself, the system process that adopts them.
 pub const INIT_PID: u32 = 1;

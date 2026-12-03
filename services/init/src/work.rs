@@ -15,9 +15,9 @@ use crate::table::{MAX_RECORDS, Record};
 use proto_init::Work;
 
 /// The highest level of the worker, under init's 63.
-pub const WORKER_MAX: u8 = 62;
+pub const WORKER_MAX: u8 = levels::WORKER_MAX;
 /// The level of the worker with no job.
-pub const WORKER_IDLE: u8 = 1;
+pub const WORKER_IDLE: u8 = levels::WORKER_IDLE;
 
 /// A job of the worker: its work, the place of its record in init's table,
 /// and the ceiling of that record.

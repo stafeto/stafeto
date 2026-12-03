@@ -39,6 +39,7 @@ calibrate = ["steps"]
 irq-trace = ["steps", "pixman/scan-count"]
 
 [dependencies]
+levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 proto-comp = { path = "../../proto/comp" }
 proto-gpu = { path = "../../proto/gpu" }

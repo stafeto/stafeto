@@ -43,6 +43,7 @@ probe-many-trees = []
 break-no-reserve = []
 
 [dependencies]
+levels = { path = "../../lib/levels" }
 bootimg = { path = "../../lib/bootimg" }
 pkgfmt = { path = "../../lib/pkgfmt" }
 proto-blk = { path = "../../proto/blk" }

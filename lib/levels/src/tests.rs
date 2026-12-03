@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The table's own consistency and the order of the levels the tree relies on today. The
+//! assertions of the order are the pairs whose placement is a reason written in the code (a
+//! comment of a table of init or of a service's worker); the map of later changes moves some of
+//! them, and each change that moves one says so here.
+
+// The pairs compare the constants of the table with each other on purpose: a test that fails
+// names the pair, which a build error of a constant block would not.
+#![allow(clippy::assertions_on_constants)]
+
+use super::*;
+
+#[test]
+fn rows_are_named_once() {
+    for (i, a) in TABLE.iter().enumerate() {
+        for b in &TABLE[i + 1..] {
+            assert_ne!(a.name, b.name, "the row {:?} is twice", a.name);
+        }
+    }
+}
+
+#[test]
+fn a_row_stands_inside_its_ceiling() {
+    for r in TABLE {
+        assert!(r.level <= r.ceiling, "{}: level above its ceiling", r.name);
+        assert!(
+            r.other <= r.ceiling,
+            "{}: other level above ceiling",
+            r.name
+        );
+        assert!(r.ceiling <= 63, "{}: no level above 63", r.name);
+        if let Some(b) = r.budget {
+            assert!(b.c_ns <= b.t_ns, "{}: budget over its period", r.name);
+            assert!(b.low <= r.ceiling, "{}: low above ceiling", r.name);
+        }
+        let has_other = matches!(
+            r.how,
+            How::RaisedWhilePressed | How::WithBudget | How::LowersForWalks
+        );
+        assert_eq!(r.other != 0, has_other, "{}: other level and way", r.name);
+    }
+}
+
+#[test]
+fn a_service_below_its_budget_works_at_low_or_one() {
+    // The request threads that spend their budget fall to SERVICE_LOW, which stands above
+    // the POSIX programs, so a service never waits for a program once its budget is gone.
+    for r in [&UART, &TTY, &RAMFS, &PIPE, &NVME, &DATAFS, &LAYERD] {
+        assert_eq!(r.budget().low, SERVICE_LOW, "{}", r.name);
+    }
+    assert!(SERVICE_LOW > POSIX_CEILING);
+    // The budgets of the network service and the workers fall to 1 and run on idle time.
+    for r in [
+        &NETD_SWITCH,
+        &NETD_STACK0,
+        &NETD_STACK1,
+        &DATAFS_WORKER,
+        &LAYERD_HASHER,
+    ] {
+        assert_eq!(r.budget().low, 1, "{}", r.name);
+    }
+}
+
+#[test]
+fn the_levels_above_the_programs_have_a_reason() {
+    // `free` is the programs' ceiling: a thread of a service with no budget never works above.
+    assert_eq!(SERVICE_FREE, POSIX_CEILING);
+    // A worker pressed by a waiting program stands at the programs' base, never above them.
+    assert!(LAYERD_WORKER.other <= POSIX_CEILING);
+    assert!(LAYERD_WORKER.level < LAYERD_WORKER.other);
+    // The compositor's thread for prepared images is cut at the programs' ceiling and the
+    // compositor stands above it.
+    assert_eq!(COMPOSITOR_PREP.ceiling, POSIX_CEILING);
+    assert!(COMPOSITOR.level > COMPOSITOR_PREP.ceiling);
+    assert!(DESK.ceiling < POSIX_CEILING);
+}
+
+#[test]
+fn a_worker_stands_below_the_loop_that_waits_for_it() {
+    // The budgeted worker of the data file service is above SERVICE_FREE and SERVICE_LOW
+    // (a program that spins on its CPU gives way at each wake-up) and below the loops that wait
+    // for its work: the layer service's and its own.
+    assert!(DATAFS_WORKER.other > SERVICE_LOW);
+    assert!(DATAFS_WORKER.other < LAYERD.level);
+    assert!(LAYERD.level < DATAFS.level);
+    // Without a budget it stands at the programs' base.
+    assert_eq!(DATAFS_WORKER.level, 30);
+    // The worker of the package service stands where the clients of the service stand.
+    assert!(PKGD_WORKER.level < PKGD.level);
+}
+
+#[test]
+fn the_hasher_stands_below_the_worker_it_calls() {
+    // The hasher of the layer service calls the data file service's worker, so it stands below
+    // it, and above SERVICE_FREE when its budget is bound.
+    assert!(LAYERD_HASHER.other > POSIX_CEILING);
+    assert!(LAYERD_HASHER.other < DATAFS_WORKER.other);
+    // Without its budget it stands below the programs, like the layer service's worker.
+    assert_eq!(LAYERD_HASHER.level, LAYERD_WORKER.level);
+    assert!(LAYERD_HASHER.level < POSIX_PROGRAM.ceiling);
+}
+
+#[test]
+fn a_driver_stands_above_the_service_it_serves() {
+    // The disk service stands above its client, the package service, and above the data
+    // file service and the layer service whose workers call it.
+    assert!(BLK.level > PKGD.ceiling);
+    assert!(BLK.level > DATAFS.level);
+    assert_eq!(NVME.level, BLK.level);
+    // The random-number driver stands above the entropy service it feeds.
+    assert!(RNG.level > ENTROPY.level);
+    // The display driver stands above the compositor it draws for, and the input driver
+    // above the display.
+    assert!(DISPLAY.level > COMPOSITOR.level);
+    assert!(INPUT.level > DISPLAY.level);
+    // The console is called by every service and stands above all of them.
+    for r in TABLE {
+        if r.name != "uart" && r.name != "init" && r.name != "init-worker" {
+            assert!(
+                UART.level >= r.ceiling,
+                "{} stands above the console",
+                r.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_service_stands_no_lower_than_the_ceiling_of_its_clients() {
+    // The network service (ceiling 36) reads its configuration from the RAM file service and a
+    // key from the entropy service, so both stand at or above 36.
+    assert!(RAMFS.level >= NETD_SWITCH.ceiling);
+    assert!(ENTROPY.level >= NETD_SWITCH.ceiling);
+    // The clock is a client of nothing but is the file service's server: no lower than it.
+    assert!(CLOCK.level >= RAMFS.level);
+    // The terminal stands above the file and pipe services, the process service above the
+    // terminal, and the lowered level for the walks of the terminal stands below it.
+    assert!(TTY.level > RAMFS.level);
+    assert_eq!(RAMFS.level, PIPE.level);
+    assert!(POSIX.level > TTY.level);
+    assert!(POSIX.other < TTY.level);
+}
+
+#[test]
+fn the_switch_stands_one_above_the_stack() {
+    // The switch of the network service stands at its base plus one, above the stack threads
+    // whose frames it carries, in both images.
+    assert_eq!(NETD_SWITCH.level, NETD_STACK0.level + 1);
+    assert_eq!(NETD_STACK0.level, NETD_STACK1.level);
+    assert_eq!(NETD_SWITCH_FRAME.level, NETD_SWITCH.level);
+    assert_eq!(NETD_STACK0_FRAME.level, NETD_STACK0.level);
+    assert_eq!(NETD_STACK1_FRAME.level, NETD_STACK1.level);
+    // The ceiling of the service's record is the switch's level.
+    assert_eq!(NETD_STACK0.ceiling, NETD_SWITCH.level);
+    // The rejoiner of the process service stands at the entropy service's level, and the
+    // process service's loop stands above it.
+    assert_eq!(POSIX_REJOINER.level, ENTROPY.level);
+    assert!(POSIX.level > POSIX_REJOINER.level);
+}
+
+#[test]
+fn the_workers_of_init_stand_below_init() {
+    assert!(INIT.level > INIT_WORKER.ceiling);
+    assert_eq!(WORKER_MAX, 62);
+    // Init's worker works one above its service's ceiling, so a ceiling of a record is at
+    // most one level under the cap.
+    assert_eq!(INIT.level - WORKER_MAX, 1);
+}
+
+#[test]
+fn the_services_stand_above_the_programs() {
+    for r in [
+        &POSIX,
+        &TTY,
+        &RAMFS,
+        &PIPE,
+        &CLOCK,
+        &BLK,
+        &NVME,
+        &RNG,
+        &ENTROPY,
+        &DATAFS,
+        &LAYERD,
+        &PKGD,
+        &COMPOSITOR,
+        &DISPLAY,
+        &INPUT,
+    ] {
+        assert!(
+            r.level > POSIX_CEILING,
+            "{} stands above the programs",
+            r.name
+        );
+    }
+    assert!(IDLE.level < POSIX_PROGRAM.level);
+}

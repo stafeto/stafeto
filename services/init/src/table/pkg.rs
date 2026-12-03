@@ -79,8 +79,8 @@ pub const BLK: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 39,
-    ceiling: 39,
+    priority: levels::BLK.level,
+    ceiling: levels::BLK.ceiling,
     // Beyond the mappings, the client's buffer of 16 pages and the BAR's 4
     // need page tables.
     quota: 64 * PAGE,
@@ -313,13 +313,7 @@ const NVME_QEMU_WINDOWS: &[Window] = &[
 /// A request takes one copy of a cell (about 5 us on t4g) and a doorbell, so about 15 commands
 /// fit one period, 24 MiB/s, which the store and the keys of the system never come near; the
 /// polling of the queue while a command is out (500 us) is counted in it.
-pub const NVME_BUDGETS: &[Budget] = &[Budget {
-    name: "serve",
-    cpu: 0,
-    c_ns: 100_000,
-    t_ns: 10 * MS,
-    low: super::ramfs::SERVICE_LOW,
-}];
+pub const NVME_BUDGETS: &[Budget] = &[Budget::of("serve", levels::NVME.budget())];
 
 /// The disk service over the second NVMe controller of QEMU's machine with edk2 (the data disk
 /// beside the ESP's: `xtask nvme-persist`), under the name and at the level of the Virtio
@@ -451,20 +445,8 @@ pub const BLK_PROBE_TABLE: &[Record] = &[super::normal::TABLE[0], BLK, BLK_PROBE
 /// cache, the compaction of a pair of metadata blocks, a walk over blocks already read): 30 %, and
 /// what is left of the period only when nothing else wants the CPU.
 pub const DATAFS_BUDGETS: &[Budget] = &[
-    Budget {
-        name: "serve",
-        cpu: 0,
-        c_ns: 100_000,
-        t_ns: 10 * MS,
-        low: super::ramfs::SERVICE_LOW,
-    },
-    Budget {
-        name: "work",
-        cpu: 1,
-        c_ns: 3 * MS,
-        t_ns: 10 * MS,
-        low: 1,
-    },
+    Budget::of("serve", levels::DATAFS.budget()),
+    Budget::of("work", levels::DATAFS_WORKER.budget()),
 ];
 
 /// The data file service (services/datafs): the files of `/data` on the data partition of the disk
@@ -487,8 +469,8 @@ pub const DATAFS: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 36,
-    ceiling: 36,
+    priority: levels::DATAFS.level,
+    ceiling: levels::DATAFS.ceiling,
     quota: 512 * PAGE,
     // The handles the service holds at most: 64 windows (one for each session, until it goes),
     // 64 copies of identity sessions (one for each bound session), 32 identity handles of SESSION
@@ -528,24 +510,12 @@ pub const DATAFS: Record = Record {
 /// and the NVMe service 1 % are in it): with the layer service the sum of the table is the 75 %
 /// the budgets may take, and the reserve of 3 % for the process and package services is whole.
 pub const LAYERD_BUDGETS: &[Budget] = &[
-    Budget {
-        name: "serve",
-        cpu: 0,
-        c_ns: 50_000,
-        t_ns: 10 * MS,
-        low: super::ramfs::SERVICE_LOW,
-    },
+    Budget::of("serve", levels::LAYERD.budget()),
     // The hasher thread (the seals and the checks of the layers, the load of a MANIFEST, the merge of
     // a SQUASH and the removal of layers), as the worker of the data file service has one: 2 ms of
     // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest. The worker thread
     // of the copies up and of the writes of COMPOSITION has no budget.
-    Budget {
-        name: "work",
-        cpu: 1,
-        c_ns: 2 * MS,
-        t_ns: 10 * MS,
-        low: 1,
-    },
+    Budget::of("work", levels::LAYERD_HASHER.budget()),
 ];
 
 /// The layer service (services/layerd): the names of the layered root over the live layer on the
@@ -591,8 +561,8 @@ pub const LAYERD: Record = Record {
         period_ns: 1000 * MS,
         deadline_ns: super::base::LAYERD_READY_MS as u64 * MS,
     }),
-    priority: 34,
-    ceiling: 34,
+    priority: levels::LAYERD.level,
+    ceiling: levels::LAYERD.ceiling,
     // The stack of the loop and of the worker thread, the index (16,384 places, the keys of its
     // directories, their lists of children and the arena: .bss of 1.2 MiB) and the pages of the
     // descriptors are statics that init pays for as segments; the quota is the slots of the sessions the service gives (192), its
@@ -697,8 +667,8 @@ pub const DATAKEY: Record = Record {
         period_ns: 1000 * MS,
         deadline_ns: 30_000 * MS,
     }),
-    priority: 30,
-    ceiling: 30,
+    priority: levels::DATAKEY.level,
+    ceiling: levels::DATAKEY.ceiling,
     quota: 128 * PAGE,
     handle_limit: 64,
     restart: Restart::Never,
@@ -773,8 +743,8 @@ pub const PKGD: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 32,
-    ceiling: 32,
+    priority: levels::PKGD.level,
+    ceiling: levels::PKGD.ceiling,
     quota: 16_896 * PAGE,
     handle_limit: 512,
     restart: Restart::Never,
