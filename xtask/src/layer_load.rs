@@ -269,9 +269,7 @@ pub fn programs(fault: Option<(&'static str, &'static str)>) -> Vec<ImageProgram
     programs.retain(|p| p.0 != "layer-time");
     for p in programs.iter_mut() {
         let mut features: Vec<&'static str> = p.3.to_vec();
-        if p.1 == "datafsd" {
-            features.push("wake-stats");
-        }
+        // The measurement image has `wake-stats` already.
         if let Some((package, feature)) = fault
             && p.1 == package
         {

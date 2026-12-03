@@ -1283,7 +1283,18 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // service built with no feature (the test `no_shipped_image_builds_nvme_blk_with_a_crash_or_a_break_feature` keeps it so), the
         // data file service and the host key service.
         programs.push(("nvme-blk", "nvme-blk", blk_probe::BLK_STACK_SIZE, &[]));
-        programs.push(("datafsd", "datafsd", 32 * 1024, &[]));
+        // The measurement tells how long a job of the data file service ran and how long its
+        // worker took to wake (feature `wake-stats`); no other image has the feature.
+        programs.push((
+            "datafsd",
+            "datafsd",
+            32 * 1024,
+            if timed && layered {
+                &["wake-stats"]
+            } else {
+                &[]
+            },
+        ));
         // The measurement of the layered root rolls back, ends the layer service and tells the hold
         // of its lock: its image alone has the features `probe-restart` and `hold-lines` of the
         // service and the program `layer-names` that sends the long requests (the test
@@ -15835,8 +15846,11 @@ mod tests {
                 programs.iter().all(|p| p.0 != "layer-names"),
                 "{which}: layer-names"
             );
-            for p in programs.iter().filter(|p| p.1 == "layerd") {
-                assert!(p.3.is_empty(), "{which}: layerd has {:?}", p.3);
+            for p in programs
+                .iter()
+                .filter(|p| p.1 == "layerd" || p.1 == "datafsd")
+            {
+                assert!(p.3.is_empty(), "{which}: {} has {:?}", p.1, p.3);
             }
             assert!(
                 programs
@@ -15860,6 +15874,8 @@ mod tests {
             assert!(list.iter().any(|p| p.0 == "layer-names"));
             let layerd = list.iter().find(|p| p.1 == "layerd").unwrap();
             assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
+            let datafs = list.iter().find(|p| p.1 == "datafsd").unwrap();
+            assert_eq!(datafs.3, ["wake-stats"]);
         }
         // The image gets the program's file from `layer_time_files` alone, which only the
         // measurement's variable (`layer_time`) adds.
