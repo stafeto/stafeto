@@ -97,6 +97,11 @@ const DUE_C5: [&str; 16] = [
 
 /// Whether the lines hold every measurement, each once, and no failure.
 pub fn check(lines: &[String]) -> Result<(), String> {
+    // The boot script moves the account files over the image's (issue 832): a full directory of
+    // the volume answers NO_SPACE there, and the shell prints it.
+    if let Some(l) = lines.iter().find(|l| l.contains("No space left on device")) {
+        return Err(format!("the boot ran out of space: {l}"));
+    }
     for due in DUE {
         let n = lines.iter().filter(|l| l.contains(due)).count();
         if n != 1 {
@@ -262,7 +267,7 @@ pub fn command(_args: &[String]) -> Result<(), String> {
     };
     efi::make_disk(&loader, &artifacts, &esp)?;
     let volume = dir.join("data-volume.raw");
-    crate::data_image::make_layer_steps_volume(&volume, crate::data_image::DEFAULT_SIZE)?;
+    crate::data_image::make_layer_measure_volume(&volume, crate::data_image::DEFAULT_SIZE)?;
     let mut cmd = efi::command(&efi::EFI_2G, &firmware, &esp, true, "layer-time")?;
     cmd.arg("-drive").arg(format!(
         "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
@@ -347,6 +352,16 @@ mod tests {
     #[test]
     fn a_run_with_every_measurement_passes() {
         assert!(check(&lines()).is_ok());
+    }
+
+    #[test]
+    fn a_boot_that_ran_out_of_space_does_not_pass() {
+        let mut v = lines();
+        v.insert(
+            2,
+            "/ # mv: can't rename '/etc/passwd.new': No space left on device".to_owned(),
+        );
+        assert!(check(&v).unwrap_err().contains("ran out of space"));
     }
 
     #[test]
