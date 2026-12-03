@@ -1851,7 +1851,7 @@ impl Layerd {
                 // Jobs alone are in the way: no new job is taken until they have ended, and the end
                 // of the last one asks for this step again (`notification`).
                 self.holding = self.quiescing();
-                if self.holding && !was_holding {
+                if self.holding && !was_holding && self.has_jobs() {
                     let what = match w.order {
                         layerd::queue::Order::Remove(_) => "remove",
                         _ => "rollback",

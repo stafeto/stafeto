@@ -149,14 +149,16 @@ pub struct Held {
     pub building: bool,
 }
 
-/// Whether the service holds new jobs: the head of the queue is a ROLLBACK or a REMOVE whose only
-/// obstacle is the jobs in flight. Behind another order, a seal, a check, a write of COMPOSITION,
+/// Whether the service holds new jobs: the head of the queue is a ROLLBACK or a REMOVE and nothing
+/// but jobs blocks it. The hold does not end when the last job does: it lasts until the order
+/// starts (`layer_op` is set) or leaves the head, so a request that was waiting in the channel when
+/// the drain ended is not admitted ahead of the start. An order whose turn comes with no jobs holds
+/// new jobs for the one step (kind 65) that starts it. Behind another order, a seal, a check, a write of COMPOSITION,
 /// the reaper or a build of the index nothing is held, since those end by themselves and the jobs
 /// are no reason to keep the clients out. The jobs in flight are bounded (`jobs::JOBS`, each of
 /// bounded steps), so the hold ends.
 pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
     matches!(head, Some(Order::Rollback(_) | Order::Remove(_)))
-        && held.jobs
         && !held.layer_op
         && !held.freeze_op
         && !held.check_op
@@ -410,10 +412,29 @@ mod tests {
     }
 
     #[test]
+    fn the_hold_stays_when_the_jobs_have_drained() {
+        // The last job ended: the order has not started yet, and no job is admitted before it does.
+        assert!(quiescing(Some(&rollback_head()), &Held::default()));
+        assert!(quiescing(
+            Some(&Order::Remove(l::Selector::Number(3))),
+            &Held::default()
+        ));
+        // It ends when the order starts (`layer_op` set), when a FREEZE or another head comes, and
+        // when the queue is empty (cancelled, session gone, refused).
+        let started = Held {
+            layer_op: true,
+            ..Held::default()
+        };
+        assert!(!quiescing(Some(&rollback_head()), &started));
+        assert!(!quiescing(Some(&Order::freeze(b"x")), &Held::default()));
+        assert!(!quiescing(None, &Held::default()));
+    }
+
+    #[test]
     fn nothing_quiesces_behind_anything_else() {
         let head = rollback_head();
         assert!(!quiescing(None, &jobs_only()));
-        assert!(!quiescing(Some(&head), &Held::default()));
+        // An empty queue and a head that is no ROLLBACK or REMOVE hold nothing.
         assert!(!quiescing(Some(&Order::freeze(b"x")), &jobs_only()));
         assert!(!quiescing(
             Some(&Order::Squash(
