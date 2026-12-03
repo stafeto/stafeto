@@ -133,6 +133,8 @@ table-posix-steps = []
 table-os-test = []
 # The Open POSIX tests with their scratch files on the data volume (xtask open-posix --data).
 table-os-test-data = []
+# The Open POSIX tests on the layered root: the layer service over the data volume (xtask open-posix --layered).
+table-os-test-layer = []
 table-busybox = []
 table-busybox-dialog = []
 # The dialog of the shell with the data volume (xtask vi-dialog).

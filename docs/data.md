@@ -41,19 +41,22 @@ This is what a POSIX program gets from the data volume: the directory `/data`, w
 
 ## Limits
 
+The limits of the layered root (layers, snapshots, the index of names, SQUASH) and of the other services are in `docs/layers.md`; a test of `xtask` holds both documents to the constants of the code.
+
 | Limit | Value | Answer beyond it |
 |---|---|---|
 | Directories on a volume (the root and the hidden directory for unlinked open files count) | 1,024 | ENOSPC for `mkdir` |
 | Metadata pairs on a volume | 2,048 | ENOSPC for `mkdir`, the creation of a file and a `rename` into another directory (at the cap also a `rename` to a longer name) |
 | Entries in a directory | 1,024 | ENOSPC for a creation |
-| Size of a file | 2^31 - 1 bytes | EFBIG |
-| Path | 506 bytes below `/data` | ENAMETOOLONG |
-| Name | 255 bytes | ENAMETOOLONG |
+| Size of a file | 2,147,483,647 | EFBIG (2^31 - 1 bytes) |
+| Path | 506 | ENAMETOOLONG (bytes, below `/data`) |
+| Name | 255 | ENAMETOOLONG (bytes) |
 | Descriptions a session holds | 32 | EMFILE |
 | Descriptions open in the service (all sessions) | 128 | ENFILE |
 | Files of the volume open at once (shared by the descriptions of one path) | 64 | ENFILE |
 | Directories of the volume open at once | 32 | ENFILE |
 | Clones of a process tree (`fork`, `posix_spawn`) | 32 | EAGAIN |
+| LINK_MAX (`pathconf`) | 1 | `link` is EMLINK: the volume has no hard links |
 
 Removal, writes, truncation and changes of mode and times are never refused by the two caps. Every file takes at least 4 KiB (inline data is off). A volume holds about 20,000 to 30,000 files with names up to 32 bytes and about 6,000 with names of 255 bytes. A creation near the cap recounts the pairs, which takes 1.5 to 2 s on an EBS gp3 volume.
 

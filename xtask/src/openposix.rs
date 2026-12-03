@@ -34,6 +34,12 @@ const PASSING: &str = "tests/open-posix/pass.txt";
 /// design (`open-posix --data`).
 const DATA_PASSING: &str = "tests/open-posix/data-pass.txt";
 const DATA_EXPECTED: &str = "tests/open-posix/data-expected-not-pass.txt";
+/// The tests that pass on the layered root, and those of PASSING that do not there, with the outcome
+/// and the cause (`open-posix --layered`).
+const LAYER_PASSING: &str = "tests/open-posix/layer-pass.txt";
+const LAYER_EXPECTED: &str = "tests/open-posix/layer-expected-not-pass.txt";
+/// The disk of one boot on the layered root: the live layer is the rest of the volume.
+const LAYER_DISK_BYTES: u64 = 256 << 20;
 /// The sections of the suite whose tests keep scratch files (they name them through the suite's
 /// tempfile.h and so through `TMPDIR`): fsync, aio_*, lio_listio, mmap and munmap.
 const DATA_SECTIONS: [&str; 6] = [
@@ -62,6 +68,18 @@ const LIMIT_MS: u64 = 60_000;
 const LONG_LIMIT_MS: u64 = 120_000;
 /// How many times a batch is started again after a hang of the guest.
 const RESTARTS: usize = 8;
+
+/// The root the tests run on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    /// The RAM file service.
+    Ram,
+    /// The RAM root with the data volume under /data for the scratch files of some sections.
+    Data,
+    /// The layered root: the files of the image are the lower set and the data volume holds the
+    /// live layer.
+    Layer,
+}
 
 /// A row of tests.tsv.
 struct Test {
@@ -415,7 +433,7 @@ fn run_batch(
     kernel: &crate::Artifacts,
     number: usize,
     mut tests: Vec<(String, Vec<u8>)>,
-    data: bool,
+    root: Root,
 ) -> (Vec<Row>, Vec<String>) {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
@@ -425,9 +443,32 @@ fn run_batch(
         }
         let limits: Vec<u64> = tests.iter().map(|t| limit_of(&t.0)).collect();
         // A blank volume is formatted before the runner starts: a minute more.
-        let budget = limits.iter().sum::<u64>() / 1000 + 180 + if data { 60 } else { 0 };
-        let image = format!("open-posix-{number}-{attempt}.img");
-        let booted = if data {
+        let budget =
+            limits.iter().sum::<u64>() / 1000 + 180 + if root == Root::Ram { 0 } else { 60 };
+        let image = format!(
+            "open-posix{}-{number}-{attempt}.img",
+            if root == Root::Layer { "-layer" } else { "" }
+        );
+        let booted = if root == Root::Layer {
+            // A layered volume of its own for each boot, removed afterwards.
+            let disk = std::env::temp_dir().join(format!(
+                "stafeto-open-posix-layer-{}-{number}-{attempt}.img",
+                std::process::id()
+            ));
+            let made = crate::data_image::make_layer_blank_volume(&disk, LAYER_DISK_BYTES)
+                .and_then(|()| {
+                    ostest::boot_with(
+                        kernel,
+                        &image,
+                        &ostest::PROGRAMS_LAYER,
+                        rootfs::open_posix(&tests, &limits),
+                        Duration::from_secs(budget),
+                        Some(&disk),
+                    )
+                });
+            let _ = std::fs::remove_file(&disk);
+            made
+        } else if root == Root::Data {
             // A disk of its own for each boot, blank, removed afterwards.
             let disk = std::env::temp_dir().join(format!(
                 "stafeto-open-posix-data-{}-{number}-{attempt}.img",
@@ -539,7 +580,16 @@ pub fn run(select: Select, jobs: usize) -> Result<(), String> {
 /// run of the sorted list cut into `count` runs), run and checked on
 /// their own (`cargo xtask ci --group open-posix-N`).
 pub fn run_part(select: Select, jobs: usize, part: Option<(usize, usize)>) -> Result<(), String> {
-    run_inner(select, jobs, part, false)
+    run_inner(select, jobs, part, Root::Ram)
+}
+
+/// `cargo xtask open-posix --layered`: the suite on the layered root. The image has the layer
+/// service over a data volume made blank with one live layer, and the runner and every test send
+/// each path of the root to it. The run fails when a test of tests/open-posix/layer-pass.txt does
+/// not pass, and when a test fails that is on neither list; with `--full` it also prints every
+/// difference from the RAM root (tests/open-posix/pass.txt).
+pub fn run_layered(select: Select, jobs: usize) -> Result<(), String> {
+    run_inner(select, jobs, None, Root::Layer)
 }
 
 /// `cargo xtask open-posix --data`: the file-related tests (fsync, aio_*, lio_listio, mmap and
@@ -549,21 +599,28 @@ pub fn run_part(select: Select, jobs: usize, part: Option<(usize, usize)>) -> Re
 /// tests/open-posix/data-pass.txt does not pass, and reports a test that failed and is on neither
 /// list.
 pub fn run_data(select: Select, jobs: usize) -> Result<(), String> {
-    run_inner(select, jobs, None, true)
+    run_inner(select, jobs, None, Root::Data)
 }
 
 fn run_inner(
     select: Select,
     jobs: usize,
     part: Option<(usize, usize)>,
-    data: bool,
+    root: Root,
 ) -> Result<(), String> {
+    let data = root == Root::Data;
+    let layer = root == Root::Layer;
     let pinned = matches!(select, Select::Pinned);
-    let expected_text = if data {
-        std::fs::read_to_string(crate::root().join(DATA_EXPECTED))
-            .map_err(|e| format!("{DATA_EXPECTED}: {e}"))?
-    } else {
-        String::new()
+    let expected_file = match root {
+        Root::Data => Some(DATA_EXPECTED),
+        Root::Layer => Some(LAYER_EXPECTED),
+        Root::Ram => None,
+    };
+    let expected_text = match expected_file {
+        Some(file) => {
+            std::fs::read_to_string(crate::root().join(file)).map_err(|e| format!("{file}: {e}"))?
+        }
+        None => String::new(),
     };
     let expected_names: Vec<(String, String)> = expected_of(&expected_text);
     let wanted_name = |name: &str, listed: &BTreeSet<&str>| match &select {
@@ -582,7 +639,11 @@ fn run_inner(
     ))?;
     let work = target_dir().join("open-posix");
     ostest::use_licence(LICENCE, work.join("source/COPYING"));
-    let passing = if data { DATA_PASSING } else { PASSING };
+    let passing = match root {
+        Root::Data => DATA_PASSING,
+        Root::Layer => LAYER_PASSING,
+        Root::Ram => PASSING,
+    };
     let list = std::fs::read_to_string(crate::root().join(passing))
         .map_err(|e| format!("{passing}: {e}"))?;
     let list = match part {
@@ -629,7 +690,11 @@ fn run_inner(
             .arg("--bootstrap")
             .arg(&bootstrap),
     )?;
-    let features: &[&str] = if data { &["data"] } else { &[] };
+    let features: &[&str] = match root {
+        Root::Data => &["data"],
+        Root::Layer => &["layer"],
+        Root::Ram => &[],
+    };
     let link = ProbeLink::new_with(
         &bootstrap.display().to_string(),
         &work.join("probe"),
@@ -684,7 +749,7 @@ fn run_inner(
         boots.push(crate::jobs::job(
             &format!("open-posix {number}"),
             move || {
-                let (done, trouble) = run_batch(&kernel, number, tests, data);
+                let (done, trouble) = run_batch(&kernel, number, tests, root);
                 problems
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -734,21 +799,50 @@ fn run_inner(
     if !problems.is_empty() {
         return Err(format!("open-posix boot trouble: {}", problems.join("; ")));
     }
-    if data && !partial {
+    if layer && matches!(select, Select::Full) {
+        // Every difference from the RAM root: the tests of its list of passes that do not pass
+        // here, and the ones that pass here and are not on it.
+        let ram = std::fs::read_to_string(crate::root().join(PASSING))
+            .map_err(|e| format!("{PASSING}: {e}"))?;
+        let (worse, better) = compare(&ram, &rows);
+        for name in &worse {
+            let row = rows.iter().find(|r| &r.name == name);
+            println!(
+                "open-posix --layered {name}: {} on the layered root, passes on the RAM root ({})",
+                row.map_or("-", |r| r.result),
+                row.map_or(String::new(), |r| one_line(&r.detail, 100))
+            );
+        }
+        for name in &better {
+            println!(
+                "open-posix --layered {name}: passes on the layered root and is outside the list of the RAM root"
+            );
+        }
+        println!(
+            "open-posix --layered: {} differ for the worse and {} for the better of the {} of {PASSING}",
+            worse.len(),
+            better.len(),
+            ram.lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .count()
+        );
+    }
+    if (data || layer) && !partial {
+        let flag = if layer { "--layered" } else { "--data" };
         let verdict = data_verdict(&list, &expected_text, &rows);
         println!(
-            "open-posix --data: PASS {} of {}, expected not passing {} listed",
+            "open-posix {flag}: PASS {} of {}, expected not passing {} listed",
             verdict.passed, verdict.total, verdict.listed
         );
         for name in &verdict.now_passing {
-            println!("open-posix --data {name} passes and is listed as not passing");
+            println!("open-posix {flag} {name} passes and is listed as not passing");
         }
         for name in &verdict.other_outcome {
-            println!("open-posix --data {name} ended otherwise than the list says");
+            println!("open-posix {flag} {name} ended otherwise than the list says");
         }
-        if !verdict.unexpected.is_empty() {
+        if !verdict.unexpected.is_empty() && !(layer && !pinned) {
             return Err(format!(
-                "open-posix --data: {} tests fail and are on neither list (a defect of the layer or of the test): {}",
+                "open-posix {flag}: {} tests fail and are on neither list (a defect of the layer or of the test): {}",
                 verdict.unexpected.len(),
                 verdict.unexpected.join(", ")
             ));
@@ -783,6 +877,38 @@ fn part_of(list: &str, index: usize, count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lists of the layered root are the list of the RAM root less the tests the layered root
+    /// does not pass: the two lists of the layered root share no test, and both lie within the
+    /// RAM root's list.
+    #[test]
+    fn the_layered_lists_are_the_ram_list_less_its_differences() {
+        let read = |path: &str| {
+            std::fs::read_to_string(crate::root().join(path))
+                .unwrap_or_else(|e| panic!("{path}: {e}"))
+        };
+        let names = |text: &str| -> BTreeSet<String> {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let ram = names(&read(PASSING));
+        let layered = names(&read(LAYER_PASSING));
+        let expected: BTreeSet<String> = expected_of(&read(LAYER_EXPECTED))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(layered.is_disjoint(&expected));
+        let both: BTreeSet<String> = layered.union(&expected).cloned().collect();
+        assert!(
+            both.is_subset(&ram),
+            "{:?}",
+            both.difference(&ram).collect::<Vec<_>>()
+        );
+        assert_eq!(both, ram);
+    }
 
     #[test]
     fn the_parts_of_the_list_cover_it_once() {
