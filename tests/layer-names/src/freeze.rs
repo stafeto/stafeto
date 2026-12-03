@@ -22,6 +22,10 @@ use proto_wire::{Writer, long};
 /// How many times TAKE is asked (5 ms of the probe's time between two) before a long job counts as
 /// lost: the seal of a layer of 64 MiB and 8,000 names under `-icount` takes minutes of it.
 const LONG_POLLS: u32 = 200_000;
+/// How many times a FREEZE or a ROLLBACK that was refused with BUSY is asked again, and the pause
+/// between the asks.
+const BUSY_RETRIES: u32 = 40;
+const BUSY_PAUSE_US: u32 = 500_000;
 
 /// The code of a refusal of the service as the helper's exit code.
 fn code_of(status: u32) -> i32 {
@@ -152,6 +156,28 @@ fn take_long(
                 return Err(1);
             }
         };
+    }
+    // A FREEZE or a ROLLBACK is refused with BUSY while the layer service commits something of its
+    // own (the counter of numbers, the write of an earlier change): ask again after a pause, a
+    // bounded number of times, and say how many times it took.
+    if what == "freeze" || what == "rollback" {
+        let mut retries = 0u32;
+        while a.status() == l::BUSY && retries < BUSY_RETRIES {
+            retries += 1;
+            unsafe extern "C" {
+                fn usleep(micros: u32) -> core::ffi::c_int;
+            }
+            // SAFETY: a plain call.
+            unsafe { usleep(BUSY_PAUSE_US) };
+            a = match call(s, request, rt::handle::Outgoing::new()) {
+                Some(a) => a,
+                None => {
+                    say(format_args!("{what} FAILED: no answer"));
+                    return Err(1);
+                }
+            };
+        }
+        say(format_args!("{what} BUSY retries {retries}"));
     }
     if a.status() != 0 {
         say(format_args!("{what} refused with {}", a.status()));

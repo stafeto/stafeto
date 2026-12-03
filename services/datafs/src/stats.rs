@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! What the worker thread tells about its own time: the job that runs long, and (the build with
-//! the feature `wake-stats`) how long the thread takes to wake when the request thread kicks it.
+//! What the worker thread tells about its own time, in the build with the feature `wake-stats`
+//! (the images of the measurement and of `cargo xtask layer-load`): the job that runs long, and how
+//! long the thread takes to wake when the request thread kicks it. Each of the hooks reads the
+//! clock, and the hooks stand in the synchronous call the layer service makes into the loop of
+//! this service, so a build without the feature has none of them: the step gates (`cargo xtask
+//! layer-steps`) count the cost of each clock read.
 //! The first shows what was queued when a client waits for the service for seconds; the second
 //! shows whether the worker gets the CPU at once or waits behind the programs of a busy CPU
 //! (`cargo xtask layer-load` reads it).
+
+// The hooks do nothing without the feature, and what only they use stays unused.
+#![cfg_attr(not(feature = "wake-stats"), allow(dead_code))]
 
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Acquire, Ordering::Release};
 
@@ -28,6 +35,14 @@ fn now_ns() -> u64 {
 
 /// The worker takes a job: its kind, the method of its request (if it is one) and its client.
 pub fn job_begin(kind: u8, request: &[u8], owner: u64) {
+    #[cfg(not(feature = "wake-stats"))]
+    let _ = (kind, request, owner);
+    #[cfg(feature = "wake-stats")]
+    job_begin_counted(kind, request, owner);
+}
+
+#[cfg(feature = "wake-stats")]
+fn job_begin_counted(kind: u8, request: &[u8], owner: u64) {
     let method = match (kind, request.get(..2)) {
         (crate::shared::REQUEST, Some(b)) => u16::from_le_bytes([b[0], b[1]]),
         _ => NO_METHOD,
@@ -43,6 +58,12 @@ pub fn job_begin(kind: u8, request: &[u8], owner: u64) {
 /// A call to the disk service of the job in hand has completed: a job that has run too long is told
 /// now, while it still runs.
 pub fn job_disk_call() {
+    #[cfg(feature = "wake-stats")]
+    job_disk_call_counted();
+}
+
+#[cfg(feature = "wake-stats")]
+fn job_disk_call_counted() {
     if SINCE.load(Acquire) == 0 {
         return;
     }
@@ -52,6 +73,12 @@ pub fn job_disk_call() {
 
 /// The job ends.
 pub fn job_end() {
+    #[cfg(feature = "wake-stats")]
+    job_end_counted();
+}
+
+#[cfg(feature = "wake-stats")]
+fn job_end_counted() {
     if SINCE.load(Acquire) == 0 {
         return;
     }
@@ -95,6 +122,9 @@ mod wake {
     /// The counts are said at most this often.
     const EVERY_NS: u64 = 1_000_000_000;
 
+    /// A kick that comes between the check of `IDLE` and the store of the instant is not counted,
+    /// and so is one that comes while the instant of an earlier kick waits: the counts are
+    /// diagnostics and no decision of the service rests on them.
     pub fn kicked() {
         if IDLE.load(Acquire) {
             let _ = KICK_AT.compare_exchange(0, now_ns().max(1), Release, Acquire);

@@ -1331,16 +1331,21 @@ impl Layerd {
     /// the table of the copies is full, a change waits for the write of the counter of numbers, or a
     /// client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE.
     fn press(&self) {
-        worker::press(
-            layerd::freeze::Waits {
-                copy: !self.waiters.is_empty(),
-                copies_full: self.core.copies.full(),
-                counter: self.core.hash.ino_wanted.is_some(),
-                change_lock: self.change_waits_for_a_write(),
-                order: self.order_waits_for_the_worker(),
-            }
-            .press(),
-        );
+        // The loop calls this after every request: the cheap questions come first and the dearer
+        // ones (a walk of the table of the change jobs) only when they are still open.
+        let mut waits = layerd::freeze::Waits {
+            copy: !self.waiters.is_empty(),
+            ..layerd::freeze::Waits::default()
+        };
+        if !waits.press() {
+            waits.copies_full = self.core.copies.full();
+            waits.counter = self.core.hash.ino_wanted.is_some();
+            waits.order = self.order_waits_for_the_worker();
+        }
+        if !waits.press() {
+            waits.change_lock = self.change_waits_for_a_write();
+        }
+        worker::press(waits.press());
     }
 
     /// A FREEZE, a ROLLBACK or a REMOVE has its write of COMPOSITION ordered or at the worker, and
