@@ -109,6 +109,7 @@ mod layer_steps;
 mod layer_tamper;
 mod layer_time;
 mod levels_doc;
+mod levels_dump;
 mod limits_doc;
 mod linux_guest;
 mod log_quiet;

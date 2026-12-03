@@ -126,7 +126,7 @@ pub const NETD: Record = Record {
     priority: levels::NETD_STACK0.level,
     // One above the priority: the switch thread of the service (netd/src/switch.rs)
     // runs at 36, above the stack.
-    ceiling: levels::NETD_STACK0.ceiling,
+    ceiling: levels::NETD_SWITCH.level,
     // What the kernel charges to this quota is the translation tables of the
     // service's mappings (segments, stack, DMA objects, windows, the clients'
     // buffers) and its kernel objects; init pays for the objects of `.data`,
