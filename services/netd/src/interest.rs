@@ -107,6 +107,21 @@ struct Set {
     waiters: u128,
 }
 
+/// One record as the dump of the probe shows it (feature `probe-dump`).
+#[cfg(feature = "probe-dump")]
+pub struct Dumped {
+    pub set: u8,
+    pub ready: bool,
+    pub edge: bool,
+    pub enabled: bool,
+    pub events: u32,
+    pub last: u32,
+    pub seen: u16,
+    /// The operations that wait on the record's set, and whether the set is due.
+    pub waiters: u32,
+    pub due: bool,
+}
+
 /// The tables of the interest sets of `PLACES` places.
 pub struct Interests<const PLACES: usize> {
     entries: [Interest; INTEREST_MAX],
@@ -621,6 +636,33 @@ impl<const PLACES: usize> Interests<PLACES> {
             }
         }
         looked
+    }
+
+    /// The records of `place` for the dump of the probe (feature `probe-dump`), with how many
+    /// times the place changed and the events the service worked out last.
+    #[cfg(feature = "probe-dump")]
+    pub fn dump_place(&self, place: usize, mut each: impl FnMut(Dumped)) -> (u16, u32) {
+        let mut at = self.heads[place];
+        for _ in 0..PLACE_INTEREST {
+            if at == NONE {
+                break;
+            }
+            let e = &self.entries[usize::from(at)];
+            let set = &self.sets[usize::from(e.set)];
+            each(Dumped {
+                set: e.set,
+                ready: e.flags & READY != 0,
+                edge: e.flags & ET != 0,
+                enabled: e.flags & ENABLED != 0,
+                events: e.events,
+                last: e.last,
+                seen: e.seen,
+                waiters: set.waiters.count_ones(),
+                due: self.due & (1 << e.set) != 0,
+            });
+            at = e.next_place;
+        }
+        (self.changes[place], self.cache[place])
     }
 
     /// How many records are on `place`, at most `PLACE_INTEREST`.

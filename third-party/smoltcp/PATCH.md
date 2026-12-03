@@ -1,6 +1,6 @@
 # smoltcp 0.14.0, patched
 
-This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with two changes.
+This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with three changes.
 
 1. In `src/iface/interface/mod.rs`, `InterfaceInner::lookup_hardware_addr`: a destination that is
    an address of the interface itself resolves to the interface's own hardware address, with no
@@ -18,6 +18,10 @@ This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with
    once, and with no entry the stack dropped it (and sent an ARP request, one a second for the
    whole interface), so the peer saw the reset only after its own SYN retransmission a second later
    (stafeto-design#730). The tests are in `tests/neighbour-learn` (`cargo test -p neighbour-learn`).
+
+3. In `src/socket/tcp.rs`, `Socket::remote_window` and `Socket::send_unacked`: read-only accessors
+   of the window the peer announced and of the oldest unacknowledged sequence number, for the dump
+   of the send queues that netd prints in a build with its feature `probe-dump`.
 
 The manifest leaves out the examples, tests, benches and dev-dependencies; `src/`, `build.rs` and the
 licence are unchanged otherwise. Remove this directory and the `[patch.crates-io]` entry of the

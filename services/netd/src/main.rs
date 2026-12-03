@@ -2442,6 +2442,7 @@ impl Driver<'_> {
                 self.tell(RX);
             }
             proto_net::HOLD_DROP => self.inst.device.tx.drop_loop = 1,
+            proto_net::HOLD_DUMP => return Answer::Status(Status::UnknownMethod),
             _ => {
                 self.inst.net.touch_all();
                 self.inst.net.step_due = true;
@@ -2592,6 +2593,11 @@ impl Driver<'_> {
             Some(Method::PingWire) => self.ping(r, proto_net::PING_WIRE_DATA),
             #[cfg(feature = "probe")]
             Some(Method::Crash) => crash(r),
+            #[cfg(feature = "probe-dump")]
+            Some(Method::Hold) if proto_net::read_hold(r.body()) == Ok(proto_net::HOLD_DUMP) => {
+                self.inst.net.dump(&mut self.inst.stack, now_ns());
+                Answer::Status(Status::Ok)
+            }
             #[cfg(feature = "probe")]
             Some(Method::Hold) => self.hold(r),
             Some(Method::Buffer) => self.inst.net.buffer(s, r),

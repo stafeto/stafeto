@@ -18,7 +18,12 @@
  *   posix-net epoll-child FD     the image of the check `epoll-exec`: FD is not open
  *   posix-net buffer-exec-child N the image of the check `buffer-exec`: the
  *                                service holds N shared buffers
- *   posix-net stat               the shared buffers of the network service
+ *   posix-net stat               the shared buffers of the network service and the
+ *                                late_ready count (takes at the deadline of a parked
+ *                                wait that found records)
+ *   posix-net dump               the service built with its feature probe-dump prints,
+ *                                for each stream with an epoll record, the send queue,
+ *                                the peer's window and the records (to its console)
  *   posix-net readfile PATH N    N reads of the file PATH by pread in 32 KiB
  *                                pieces: the time of one read of the file
  *
@@ -3526,6 +3531,21 @@ static int stat_buffers(void)
 	return 0;
 }
 
+/* `posix-net dump`: HOLD 4 of the service (its feature probe-dump). */
+static int dump_interest(void)
+{
+	unsigned dump = 4;
+	if (setenv("STAFETO_NET_PROBE", "1", 1) != 0)
+		return 1;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0)
+		return 1;
+	int rc = setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &dump, sizeof dump);
+	printf("posix-net: dump %s\n", rc == 0 ? "done" : "refused: the service has no probe-dump build");
+	close(fd);
+	return rc == 0 ? 0 : 1;
+}
+
 /* `posix-net readfile PATH N`: N reads of the whole file PATH by pread in
  * pieces of 32 KiB, as nginx reads a file it sends (output_buffers 32k);
  * prints the time of one read of the file, the shortest and the longest. */
@@ -3662,6 +3682,8 @@ int main(int argc, char **argv)
 		return buffer_exec_child((unsigned)atoi(argv[2]));
 	if (argc == 2 && strcmp(argv[1], "stat") == 0)
 		return stat_buffers();
+	if (argc == 2 && strcmp(argv[1], "dump") == 0)
+		return dump_interest();
 	if (argc == 4 && strcmp(argv[1], "readfile") == 0)
 		return readfile(argv[2], atoi(argv[3]));
 	if (argc != 2 && argc != 3) {

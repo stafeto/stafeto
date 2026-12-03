@@ -50,7 +50,7 @@
 //! | HOME (41) | the CPU of the calling thread (u32) and the CPUs of its process (u32, a mask) | status; a handle too when the home is not the instance the session is at: the process's session on the home's channel, which takes the place of the old one |
 //! | HOME_MAKE (42) | the root (u64): only an instance of the service sends it to another | status and one handle: a new session of the root, empty |
 //! | PING (62) | an `Address` of port 0 | status, 4 zero bytes, the round-trip time (u64, nanoseconds); NET_DOWN, TIMEOUT after one second of the guest's time, LIMIT_REACHED for a second PING while the first waits |
-//! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers); only a service built with the feature `probe` has it | status |
+//! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers), 4 prints the send queues and the interest records of the streams to the console; only a service built with the feature `probe` has it (the value 4 also one built with `probe-dump`) | status |
 //! | PING_WIRE (31) | as PING; the echo request carries 1 472 bytes, a frame of 1 514; only a service built with the feature `probe` has it | as PING |
 //! | VERIFY_SESSION (43) | the header alone and one channel with SEND and TRANSFER, through the root session (`ROOT`) alone | status 0 and the channel itself when it is a live session of the service (a copy of its channel with the label of an init client's session or of a clone), a new clone with no descriptions otherwise, so that a channel that is not the service's never receives a request; BAD_SIZE for a body, no channel or more than one, or a channel without the two rights; NOT_ALLOWED from any session other than the root, and for any other method through the root |
 //! | CRASH (63) | the header alone | none: the service ends with a fault; only a service built with the feature `probe` has it |
@@ -326,6 +326,10 @@ pub const HOLD_ON: u32 = 1;
 pub const HOLD_ADDRESS: u32 = 2;
 /// The next frame the stack sends to itself goes nowhere (a test of the timers).
 pub const HOLD_DROP: u32 = 3;
+/// The service prints, for each stream with a record of an interest set, its state, send queue,
+/// the window of the peer and the record's flags to its console (a service built with the
+/// feature `probe-dump`).
+pub const HOLD_DUMP: u32 = 4;
 
 /// The request HOLD with its argument.
 pub fn write_hold(value: u32, w: &mut Writer) -> Result<(), Status> {
@@ -333,12 +337,12 @@ pub fn write_hold(value: u32, w: &mut Writer) -> Result<(), Status> {
     w.u32(value)
 }
 
-/// The argument of HOLD from `body`: BAD_SIZE unless it is one of the three.
+/// The argument of HOLD from `body`: BAD_SIZE unless it is one of the five.
 pub fn read_hold(mut body: Reader<'_>) -> Result<u32, Status> {
     let value = body.u32()?;
     body.finish()?;
     match value {
-        HOLD_OFF | HOLD_ON | HOLD_ADDRESS | HOLD_DROP => Ok(value),
+        HOLD_OFF | HOLD_ON | HOLD_ADDRESS | HOLD_DROP | HOLD_DUMP => Ok(value),
         _ => Err(Status::BadSize),
     }
 }
@@ -757,8 +761,8 @@ mod tests {
     }
 
     #[test]
-    fn hold_round_trips_and_takes_four_values() {
-        for value in [HOLD_OFF, HOLD_ON, HOLD_ADDRESS, HOLD_DROP] {
+    fn hold_round_trips_and_takes_five_values() {
+        for value in [HOLD_OFF, HOLD_ON, HOLD_ADDRESS, HOLD_DROP, HOLD_DUMP] {
             let mut w = Writer::new();
             write_hold(value, &mut w).unwrap();
             let mut r = Reader::new(w.as_bytes());
@@ -766,7 +770,7 @@ mod tests {
             assert_eq!(read_hold(r), Ok(value));
         }
         assert_eq!(
-            read_hold(Reader::new(&4u32.to_le_bytes())),
+            read_hold(Reader::new(&5u32.to_le_bytes())),
             Err(Status::BadSize)
         );
         assert_eq!(read_hold(Reader::new(&[1, 0])), Err(Status::BadSize));
