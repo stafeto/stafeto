@@ -979,7 +979,7 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
     TTY,
     RAM_FIFO_CLOCKED,
     Record {
-        quota: POSIX_ABI_TABLE[1].quota + 32 * OS_TEST_QUOTA + 384 * PAGE,
+        quota: POSIX_ABI_TABLE[1].quota + 32 * OS_TEST_LAYER_QUOTA + 384 * PAGE,
         ..POSIX_ABI_TABLE[1]
     },
     POSIX_ABI_TABLE[2],
@@ -993,7 +993,7 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
         args: b"os-test-run\0",
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
         root: true,
-        quota: OS_TEST_QUOTA,
+        quota: OS_TEST_LAYER_QUOTA,
         priority: 35,
         ceiling: 36,
         waits: &[super::Wait {
@@ -1022,6 +1022,12 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
 /// more of a static test): mmap/1-2 maps 4 MiB of shared memory, which its own
 /// quota pays for, and failed with ENOMEM at 1,280.
 const OS_TEST_QUOTA: u64 = 1312 * PAGE;
+
+/// The quota of the runner of the Open POSIX tests on the layered root, which each test it starts
+/// gets too: the quota on the RAM root and the pages the layer client takes in the image of every
+/// program (`proto_fs::names::CLIENT_PAGES`), so that a test has the same room for its own mappings
+/// on both roots (`mmap/1-2`).
+const OS_TEST_LAYER_QUOTA: u64 = OS_TEST_QUOTA + proto_fs::names::CLIENT_PAGES * PAGE;
 
 /// relibc-hello's record, for the records of its other runs.
 const RELIBC_HELLO: Record = Record {

@@ -463,6 +463,7 @@ conformance/interfaces/mlockall/8-1
 conformance/interfaces/mlockall/9-1
 conformance/interfaces/mlockall/speculative/15-1
 conformance/interfaces/mmap/1-1
+conformance/interfaces/mmap/1-2
 conformance/interfaces/mmap/11-1
 conformance/interfaces/mmap/11-2
 conformance/interfaces/mmap/11-3
