@@ -32,7 +32,12 @@ pub const PROGRAMS: [ImageProgram; 12] = [
         crate::blk_probe::BLK_STACK_SIZE,
         &[],
     ),
-    ("pkgd", "pkgd", crate::store_probe::PKGD_STACK_SIZE, &[]),
+    (
+        "pkgd",
+        "pkgd",
+        crate::store_probe::PKGD_STACK_SIZE,
+        &["probe-many-trees"],
+    ),
     ("pkg-slot", "pkg-slot-probe", crate::POSIX_STACK_SIZE, &[]),
     ("loader", "loader", 0, &[]),
     (
@@ -50,7 +55,7 @@ pub const PROGRAMS: [ImageProgram; 12] = [
 ];
 
 /// The lines of the C probe, each a check that passed.
-const LINES: [&str; 8] = [
+const LINES: [&str; 9] = [
     "pkg-slot: the start gave a session that answers a LIST and a CLONE",
     "pkg-slot: a forked child has a session of its own that answers, the parent's answers after the child ended",
     "pkg-slot: a spawned program has a session of its own",
@@ -59,6 +64,7 @@ const LINES: [&str; 8] = [
     "pkg-slot: exec keeps the session, and the parent's answers after the program ended",
     "pkg-slot: INSTALL_BEGIN is NOT_ALLOWED for a process that is not the superuser, and taken from the superuser",
     "pkg-slot: BUFFER of a process that is user 1000 is BUSY when the places for any session are in use, the superuser still has one",
+    "pkg-slot: a set-ID program still has its session of the service when user 1000 has filled the table of sessions",
 ];
 
 const PRICE: &str = "pkg-slot: fork with the session ";
@@ -99,6 +105,85 @@ pub fn price(lines: &[String]) -> Result<(u64, u64, u64), String> {
     Ok((number(with)?, number(without)?, number(clone)?))
 }
 
+/// The same image with the package service built with `break-no-reserve`.
+pub const BREAK_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = PROGRAMS;
+    programs[PKGD].3 = &["probe-many-trees", "break-no-reserve"];
+    programs
+};
+
+/// The place of the package service in `PROGRAMS` (a test checks it).
+const PKGD: usize = 7;
+
+/// The check of the probe that the deliberate break `break-no-reserve` of the package service
+/// (no place of its tables kept for the root) fails: the set-ID program started while a user has
+/// filled the table finds no session of the service.
+const BREAK_CHECK: &str = "ps_session() == 1";
+
+/// `cargo xtask pkg-slot [breaks]`.
+pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        None => probe(machine),
+        Some("breaks") if args.len() == 1 => breaks(machine),
+        Some(other) => Err(format!("pkg-slot [breaks]: unknown argument {other}")),
+    }
+}
+
+/// The probe against the package service built with `break-no-reserve`: a full table of sessions
+/// stops the verification of a set-ID start, so the probe must fail at the set-ID program's check
+/// of its session, and never print its last line.
+pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let output = run(machine, &BREAK_PROGRAMS, "boot-pkg-slot-break.img")?;
+    let Some(last) = LINES.last() else {
+        return Err("no lines".into());
+    };
+    if output.lines.iter().any(|l| l == last) {
+        return Err(format!(
+            "pkg-slot breaks: break-no-reserve did not fail the probe at {last:?}"
+        ));
+    }
+    if !output
+        .lines
+        .iter()
+        .any(|l| l.starts_with("pkg-slot: check failed") && l.contains(BREAK_CHECK))
+    {
+        return Err(format!(
+            "pkg-slot breaks: break-no-reserve did not fail {BREAK_CHECK:?}; the failures: {:?}",
+            output
+                .lines
+                .iter()
+                .filter(|l| l.starts_with("pkg-slot: check failed"))
+                .collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "pkg-slot breaks on {}: break-no-reserve is caught by {BREAK_CHECK:?} of the set-ID program",
+        machine.name
+    );
+    Ok(())
+}
+
+/// One boot of the probe's image `programs` on `machine`; the console of the run.
+fn run(
+    machine: &qemu::Machine,
+    programs: &'static [ImageProgram],
+    image: &'static str,
+) -> Result<qemu::Outcome, String> {
+    crate::relibc()?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let disk = crate::store_probe::Disk::new("pkg-slot-break");
+    crate::store_probe::write_disk(&disk, None)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
+    run_until(
+        cmd,
+        crate::BOOT_TIMEOUT * 4,
+        Some("init: pkg-slot ended: "),
+        &kernel.elf,
+    )
+}
+
 /// `cargo xtask pkg-slot` and its boot in `test`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
@@ -134,6 +219,16 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_break_is_for_the_package_service() {
+        assert_eq!(PROGRAMS[PKGD].1, "pkgd");
+        assert_eq!(
+            BREAK_PROGRAMS[PKGD].3,
+            ["probe-many-trees", "break-no-reserve"]
+        );
+        assert_eq!(PROGRAMS[PKGD].3, ["probe-many-trees"]);
+    }
 
     #[test]
     fn the_spawn_price_is_read_from_its_line() {

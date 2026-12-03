@@ -16,6 +16,41 @@ pub const PER_CLIENT: usize = 48;
 /// is walked whole.
 pub const ROOTS: usize = 32;
 
+/// The places of a service's table of sessions, and of its table of clones,
+/// kept for its root (spec 3.7, issue 575): the root's own session, and the
+/// clones a verification through the root makes for the programs a loader
+/// starts with a set-ID. Only the root and those clones take them when the
+/// ordinary places are all in use, so that a client that fills the table
+/// cannot stop a verification. A table has room for them beside its
+/// ordinary places: `assert_room` checks that at compile time.
+pub const ROOT_PLACES: usize = 4;
+
+/// The places of a table of sessions, besides the share of one tree of
+/// processes and the places the root keeps, that the other clients still
+/// have when a tree takes all its share: the forks in flight and the
+/// services beside the processes.
+pub const OTHERS_MIN: usize = 64;
+
+/// The check a service with a root makes of its tables at compile time
+/// (`const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);`): a tree of
+/// processes at its share `share` of clones leaves the other clients
+/// `OTHERS_MIN` places of the sessions and the root's `ROOT_PLACES`, and
+/// the table of clones holds the share and the root's places.
+pub const fn assert_room(sessions: usize, clones: usize, share: usize) {
+    assert!(
+        share + OTHERS_MIN + ROOT_PLACES <= sessions,
+        "the share of a tree, the other clients and the root's places must fit the table of sessions"
+    );
+    assert!(
+        share + ROOT_PLACES < clones,
+        "the share of a tree and the root's places must fit the table of clones"
+    );
+    assert!(
+        clones <= sessions,
+        "a clone that sends a request needs a place of the table of sessions"
+    );
+}
+
 /// Why a Clone is refused: the client or the service has its most, or the
 /// table of roots is full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +101,15 @@ pub struct Clones<const N: usize, const BITS: u32 = 16> {
     /// entry).
     root: [u64; ROOTS],
     root_made: [u16; ROOTS],
+    /// The places in use, and which of them hold a clone a verification
+    /// through the root made (`give_verified`).
+    live: u16,
+    verified: [bool; N],
+    /// Whether the tree of a client (a place that is a clone, or an entry
+    /// of the table of roots) holds a verified clone: it has at most one
+    /// at a time.
+    place_hold: [bool; N],
+    root_hold: [bool; ROOTS],
     /// How the table is filled: 1 once `give` was used, 2 once `adopt` was.
     #[cfg(debug_assertions)]
     mode: u8,
@@ -96,6 +140,10 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
             given: 0,
             root: [0; ROOTS],
             root_made: [0; ROOTS],
+            live: 0,
+            verified: [false; N],
+            place_hold: [false; N],
+            root_hold: [false; ROOTS],
             #[cfg(debug_assertions)]
             mode: 0,
             #[cfg(test)]
@@ -160,6 +208,15 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
         self.account(client, most).map(|_| ())
     }
 
+    /// `room_within` for a client that must leave `keep` places of the
+    /// table free (`ROOT_PLACES`, for the root's clones).
+    pub fn room_within_keeping(&self, client: u64, most: usize, keep: usize) -> Result<(), Full> {
+        if usize::from(self.live) + keep >= N {
+            return Err(Full);
+        }
+        self.room_within(client, most)
+    }
+
     /// A new clone of `client` with a label of its own: `tag` (bits the
     /// service keeps for itself, above the generation), the generation and
     /// the place. Full past the limits. A service that cannot finish the
@@ -170,12 +227,64 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
 
     /// `give` with `most` clones of `client` at most (`room_within`).
     pub fn give_within(&mut self, tag: u64, client: u64, most: usize) -> Result<u64, Full> {
+        self.give_within_keeping(tag, client, most, 0)
+    }
+
+    /// `give_within` that leaves `keep` places of the table free: Full
+    /// when no more than `keep` are. An ordinary client keeps
+    /// `ROOT_PLACES`, so that a verification through the root still finds
+    /// its clone (`give_verified`).
+    pub fn give_within_keeping(
+        &mut self,
+        tag: u64,
+        client: u64,
+        most: usize,
+        keep: usize,
+    ) -> Result<u64, Full> {
+        self.give_inner(tag, client, most, keep, false)
+    }
+
+    /// A clone a verification through the root makes, charged to `client`
+    /// (the root of its tree) with `most` of its own at most. The first
+    /// such clone of a tree may take the places the table keeps for the
+    /// root, and `is_verified` knows its label, so that its first request
+    /// may take a place of the table of sessions kept for the root too. A
+    /// tree that holds one already is an ordinary client for the next: it
+    /// is Full when only the kept places are free. The mark ends with the
+    /// clone (`gone`).
+    pub fn give_verified(&mut self, tag: u64, client: u64, most: usize) -> Result<u64, Full> {
+        self.give_inner(tag, client, most, ROOT_PLACES, true)
+    }
+
+    /// Whether `give_verified` for `client` with `most` would find room.
+    pub fn room_verified(&self, client: u64, most: usize) -> Result<(), Full> {
+        let account = self.account(client, most)?;
+        let keep = if self.holds(account) { ROOT_PLACES } else { 0 };
+        if usize::from(self.live) + keep >= N {
+            return Err(Full);
+        }
+        Ok(())
+    }
+
+    fn give_inner(
+        &mut self,
+        tag: u64,
+        client: u64,
+        most: usize,
+        keep: usize,
+        verify: bool,
+    ) -> Result<u64, Full> {
         #[cfg(debug_assertions)]
         {
             assert!(self.mode & 2 == 0, "a table uses give or adopt, not both");
             self.mode |= 1;
         }
         let account = self.account(client, most)?;
+        let first = verify && !self.holds(account);
+        let keep = if first { 0 } else { keep };
+        if usize::from(self.live) + keep >= N {
+            return Err(Full);
+        }
         let given = self.given + 1;
         if given >= 1 << (62 - BITS) {
             return Err(Full);
@@ -194,7 +303,76 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
         self.given = given;
         let label = tag | given << BITS | place as u64;
         self.insert(place, label, client, account);
+        if first {
+            self.verified[place] = true;
+            self.hold(account, true);
+        }
         Ok(label)
+    }
+
+    /// Whether the tree `account` names holds a verified clone.
+    fn holds(&self, account: Account) -> bool {
+        match account {
+            Account::Place(p) => self.place_hold[p],
+            Account::Root(i) => self.root_hold[i],
+        }
+    }
+
+    fn hold(&mut self, account: Account, on: bool) {
+        match account {
+            Account::Place(p) => self.place_hold[p] = on,
+            Account::Root(i) => self.root_hold[i] = on,
+        }
+    }
+
+    /// The account of `client` when it counts clones now.
+    fn account_of(&self, client: u64) -> Option<Account> {
+        self.place_of(client)
+            .map(Account::Place)
+            .or_else(|| self.root_of(client).map(Account::Root))
+    }
+
+    /// The verification through the root gave the live clone `label` back to
+    /// a loader as the session of a set-ID program: it counts as one
+    /// `give_verified` made when its tree holds none. False when it does
+    /// not (the tree holds one already, or `label` is no live clone: an
+    /// init client's session has no place here).
+    pub fn mark_verified(&mut self, label: u64) -> bool {
+        let Some(place) = self.place_of(label) else {
+            return false;
+        };
+        if self.verified[place] {
+            return true;
+        }
+        let Some(account) = self.account_of(self.client[place]) else {
+            return false;
+        };
+        if self.holds(account) {
+            return false;
+        }
+        self.verified[place] = true;
+        self.hold(account, true);
+        true
+    }
+
+    /// The root of the tree `label` belongs to: the client its clone was
+    /// charged to, or `label` itself for a session that is no clone.
+    pub fn tree_of(&self, label: u64) -> u64 {
+        self.client_of(label).unwrap_or(label)
+    }
+
+    /// Whether `label` is a live clone that `give_verified` made. A label
+    /// is the kernel's report of the handle a request came through, which
+    /// only the service makes, so no client claims it.
+    pub fn is_verified(&self, label: u64) -> bool {
+        self.place_of(label).is_some_and(|p| self.verified[p])
+    }
+
+    /// Whether `label` is the service's root session (`root`, its label) or
+    /// a live clone a verification through it made: the labels that may
+    /// take the places the tables keep for the root.
+    pub fn rooted(&self, root: u64, label: u64) -> bool {
+        label == root || self.is_verified(label)
     }
 
     /// The clone `label` of `client` is alive, with a label some other
@@ -227,6 +405,9 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
         match account {
             Account::Place(owner) => self.made[owner] += 1,
             Account::Root(at) => {
+                if self.root_made[at] == 0 {
+                    self.root_hold[at] = false;
+                }
                 self.root[at] = client;
                 self.root_made[at] += 1;
             }
@@ -234,6 +415,9 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
         self.label[place] = label;
         self.client[place] = client;
         self.made[place] = 0;
+        self.verified[place] = false;
+        self.place_hold[place] = false;
+        self.live += 1;
     }
 
     /// The clones `client` has alive.
@@ -259,12 +443,19 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
         };
         // A client that went before its clone counts nothing any more.
         let client = self.client[place];
+        if self.verified[place]
+            && let Some(account) = self.account_of(client)
+        {
+            self.hold(account, false);
+        }
         if let Some(owner) = self.place_of(client) {
             self.made[owner] = self.made[owner].saturating_sub(1);
         } else if let Some(at) = self.root_of(client) {
             self.root_made[at] = self.root_made[at].saturating_sub(1);
         }
         self.label[place] = 0;
+        self.verified[place] = false;
+        self.live -= 1;
         self.next[place] = self.free;
         self.free = place as u16 + 1;
     }
@@ -292,6 +483,176 @@ mod tests {
         assert_eq!((new.free, new.fresh, new.given), (0, 0, 0));
         assert_eq!(new.root, zeros.root);
         assert_eq!(new.root_made, zeros.root_made);
+        assert_eq!((new.live, new.verified), (0, zeros.verified));
+    }
+
+    /// The places kept for the root: ordinary clients stop ROOT_PLACES
+    /// short of the table's end, a clone a verification makes still comes
+    /// while any place is free, and it is known by its label alone.
+    #[test]
+    fn a_full_table_still_gives_the_root_its_clones() {
+        let mut c = Clones::<16>::new();
+        let mut ordinary = Vec::new();
+        // Many clients, one clone each, so that no client's share ends first.
+        for client in 0..(16 - ROOT_PLACES) as u64 {
+            assert_eq!(c.room_within_keeping(client, 8, ROOT_PLACES), Ok(()));
+            ordinary.push(
+                c.give_within_keeping(TAG, client % 3, 16, ROOT_PLACES)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(c.give_within_keeping(TAG, 1, 16, ROOT_PLACES), Err(Full));
+        assert_eq!(c.room_within_keeping(1, 16, ROOT_PLACES), Err(Full));
+        assert!(ordinary.iter().all(|&l| !c.is_verified(l)));
+        let mut verified = Vec::new();
+        // One tree holds one verified place: four trees take the four.
+        for tree in 0..ROOT_PLACES as u64 {
+            verified.push(c.give_verified(TAG, 90 + tree, 16).unwrap());
+        }
+        assert_eq!(c.give_verified(TAG, 99, 16), Err(Full), "the table is full");
+        assert!(verified.iter().all(|&l| c.is_verified(l)));
+        // A label that is no clone, or one that went, is none of them.
+        assert!(!c.is_verified(0) && !c.is_verified(99));
+        c.gone(verified[0]);
+        assert!(!c.is_verified(verified[0]));
+        // The place that went comes back to the ordinary clients only
+        // when more than the kept places are free.
+        assert_eq!(c.give_within_keeping(TAG, 1, 16, ROOT_PLACES), Err(Full));
+        for &l in &ordinary[..ROOT_PLACES] {
+            c.gone(l);
+        }
+        assert!(c.give_within_keeping(TAG, 1, 16, ROOT_PLACES).is_ok());
+        // The place of a clone that went carries no mark to the next.
+        let again = c.give_within(TAG, 5, 16).unwrap();
+        assert!(!c.is_verified(again));
+    }
+
+    /// One client at its share is refused while another client still gets a
+    /// place, and the places come back when its clones end (CLIENT_GONE of
+    /// each label) as a whole tree's do.
+    #[test]
+    fn a_client_at_its_share_is_refused_and_the_others_are_not() {
+        const SHARE: usize = 10;
+        let mut c = Clones::<24>::new();
+        let mut tree: Vec<u64> = (0..SHARE)
+            .map(|_| c.give_within_keeping(TAG, 7, SHARE, ROOT_PLACES).unwrap())
+            .collect();
+        assert_eq!(
+            c.give_within_keeping(TAG, 7, SHARE, ROOT_PLACES),
+            Err(Full),
+            "the tree of client 7 is at its share"
+        );
+        assert_eq!(c.room_within_keeping(7, SHARE, ROOT_PLACES), Err(Full));
+        let other = c.give_within_keeping(TAG, 8, SHARE, ROOT_PLACES).unwrap();
+        // The clients that remain keep the room: the table holds the share,
+        // the other client's clone and the root's places, with room over.
+        assert!(c.room_within_keeping(9, SHARE, ROOT_PLACES).is_ok());
+        // A clone of the tree ends: the share has a place again.
+        c.gone(tree.pop().unwrap());
+        assert!(c.give_within_keeping(TAG, 7, SHARE, ROOT_PLACES).is_ok());
+        // The tree dies: every place comes back, and the other client's
+        // clone is untouched.
+        for label in tree.drain(..) {
+            c.gone(label);
+        }
+        assert_eq!(c.own(7), 1);
+        assert_eq!(c.client_of(other), Some(8));
+        assert!(c.give_within_keeping(TAG, 7, SHARE, ROOT_PLACES).is_ok());
+    }
+
+    #[test]
+    fn the_root_is_its_own_label_and_its_verified_clones() {
+        let mut c = Clones::<8>::new();
+        let root = TAG | 1 << 60;
+        let verified = c.give_verified(TAG, root, 4).unwrap();
+        let ordinary = c.give_within(TAG, root, 4).unwrap();
+        assert!(c.rooted(root, root));
+        assert!(c.rooted(root, verified));
+        assert!(!c.rooted(root, ordinary), "a clone of the root's chain");
+        // A clone the root gives back to a loader is marked when the tree
+        // holds no verified clone, which ends with that clone.
+        assert!(!c.mark_verified(ordinary), "the tree holds one");
+        c.gone(verified);
+        assert!(c.mark_verified(ordinary));
+        assert!(c.rooted(root, ordinary));
+        assert!(!c.mark_verified(5), "an init client's session has no place");
+        assert!(!c.rooted(root, 5), "a label a client holds");
+        assert!(!c.rooted(root, verified ^ (1 << 20)), "a label made up");
+        assert!(!c.rooted(root, verified));
+    }
+
+    /// A tree holds one verified place at a time: the next verification of
+    /// it is an ordinary client's, Full when only the kept places are free,
+    /// and the place goes back to the reserve when the verified clone ends.
+    #[test]
+    fn a_tree_holds_one_verified_place_until_that_clone_ends() {
+        let mut c = Clones::<12>::new();
+        // Ordinary clients of many trees take all but the kept places.
+        let ordinary: Vec<u64> = (0..12 - ROOT_PLACES as u64)
+            .map(|i| c.give_within_keeping(TAG, 100 + i, 4, ROOT_PLACES).unwrap())
+            .collect();
+        assert_eq!(c.room_verified(7, 8), Ok(()));
+        let first = c.give_verified(TAG, 7, 8).unwrap();
+        assert!(c.is_verified(first));
+        // The same tree again: refused, and a fresh check says so.
+        assert_eq!(c.room_verified(7, 8), Err(Full));
+        assert_eq!(c.give_verified(TAG, 7, 8), Err(Full));
+        // Another tree has its own.
+        let other = c.give_verified(TAG, 8, 8).unwrap();
+        assert!(c.is_verified(other));
+        // The tree's second clone takes an ordinary place when more than the
+        // kept places are free.
+        for &l in &ordinary[..3] {
+            c.gone(l);
+        }
+        let second = c.give_verified(TAG, 7, 8).unwrap();
+        assert!(!c.is_verified(second), "an ordinary place, no mark");
+        // The verified clone ends: the tree may hold a verified place again.
+        c.gone(first);
+        assert!(!c.is_verified(first));
+        assert_eq!(c.room_verified(7, 8), Ok(()));
+        let third = c.give_verified(TAG, 7, 8).unwrap();
+        assert!(c.is_verified(third));
+        c.gone(third);
+        c.gone(second);
+        // A live clone the root gives back to a loader counts as the tree's
+        // one, and only while the tree holds none.
+        let plain = c.give_within(TAG, 7, 8).unwrap();
+        assert!(c.mark_verified(plain), "the tree holds none");
+        let other_plain = c.give_within(TAG, 7, 8).unwrap();
+        assert!(!c.mark_verified(other_plain), "the tree holds one");
+        assert!(!c.is_verified(other_plain));
+        assert!(c.mark_verified(plain), "marked once, true again");
+        c.gone(plain);
+        assert!(
+            c.mark_verified(other_plain),
+            "the mark ended with its clone"
+        );
+    }
+
+    /// A chain of clones charged to the root of its tree stops at the
+    /// tree's share, however deep it goes.
+    #[test]
+    fn a_chain_charged_to_its_tree_stops_at_the_share() {
+        const SHARE: usize = 6;
+        let mut c = Clones::<40>::new();
+        let tree = TAG | 1 << 50;
+        let mut last = tree;
+        let mut made = 0;
+        while let Ok(label) = c.give_within_keeping(TAG, c.tree_of(last), SHARE, ROOT_PLACES) {
+            last = label;
+            made += 1;
+        }
+        assert_eq!(made, SHARE);
+        assert_eq!(c.tree_of(last), tree);
+        // Another tree still gets places.
+        assert!(c.give_within_keeping(TAG, 8, SHARE, ROOT_PLACES).is_ok());
+    }
+
+    #[test]
+    fn the_constants_of_a_service_fit_its_tables() {
+        assert_room(320 + ROOT_PLACES, 320 + ROOT_PLACES, 255);
+        assert_room(OTHERS_MIN + ROOT_PLACES + 255, 261, 255);
     }
 
     /// Places come in order while none went, a place that went comes

@@ -116,6 +116,80 @@ pub extern "C" fn ps_buffer(mode: i32) -> i32 {
     code
 }
 
+/// The sessions `ps_fill` made and keeps for the process's life: a place of the service's table
+/// of sessions each.
+static FILLED: [AtomicU64; 400] = [const { AtomicU64::new(0) }; 400];
+
+/// The sessions one session clones at most (proto_wire::clones::PER_CLIENT).
+const PER_CLIENT: usize = proto_wire::clones::PER_CLIENT;
+
+/// LIST on `session`: the status the service answered with (Err for a failed send).
+fn list_on(session: &Handle<Channel>) -> Result<Status, i32> {
+    let mut w = Writer::new();
+    if pkg::write_word(Method::List, 0, &mut w).is_err() {
+        return Err(-1);
+    }
+    let Ok(reply) = sys::send(session, w.as_bytes()) else {
+        return Err(-1);
+    };
+    let mut out = [0; MESSAGE_MAX];
+    Reader::new(reply.bytes(&mut out))
+        .u32()
+        .map(Status::from_code)
+        .map_err(|_| -1)
+}
+
+/// CLONE from the process's session and then from each clone in turn (the clients of a service
+/// each have `PER_CLIENT` clones at most), a LIST on each clone so that it takes a place of the
+/// service's table of sessions, until the table is full: a LIST refused with LIMIT_REACHED.
+/// Every clone is kept. The number of clones kept, or a negative number when the table never
+/// filled (-2 too many clones, -3 the clones came to an end, -4 the service refused a CLONE
+/// before the table was full, -5 another refusal).
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_fill() -> i32 {
+    let Some(own) = packages::session() else {
+        return -1;
+    };
+    let own = Handle::<Channel>::borrowed(own);
+    let request = Method::Clone.header().bytes();
+    let (mut made, mut from, mut of_from) = (0usize, 0usize, 0usize);
+    loop {
+        if made == FILLED.len() {
+            return -2;
+        }
+        if of_from == PER_CLIENT {
+            from += 1;
+            of_from = 0;
+        }
+        if from > made {
+            return -3;
+        }
+        let parent = if from == 0 {
+            None
+        } else {
+            Some(Handle::<Channel>::borrowed(rt::abi::Handle(
+                FILLED[from - 1].load(Ordering::Relaxed),
+            )))
+        };
+        let parent = parent.as_ref().unwrap_or(&own);
+        let clone = match rt::service::clone_session(parent, &request) {
+            Ok(clone) => clone,
+            Err(Status::Unknown(code)) if code == pkg::BUSY => return -4,
+            Err(_) => return -5,
+        };
+        of_from += 1;
+        let table_full = matches!(
+            list_on(&clone),
+            Ok(Status::Kernel(rt::abi::Error::LimitReached))
+        );
+        FILLED[made].store(clone.into_raw().0, Ordering::Relaxed);
+        made += 1;
+        if table_full {
+            return made as i32;
+        }
+    }
+}
+
 /// LIST from the first entry: 0 when the service answers it, else the code.
 #[unsafe(no_mangle)]
 pub extern "C" fn ps_list() -> i32 {

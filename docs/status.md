@@ -259,6 +259,19 @@ Actions.
   `ENOSYS`.
 - 255 POSIX processes at once: the process service holds 256 records,
   and the RAM file and clock services keep 320 sessions each.
+- Sessions of the services with a root (pipe, network, entropy and
+  package): 320 for clients and 4 more kept for the root
+  (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the
+  table of clones. The root's own session and the clones its
+  VERIFY_SESSION makes for a set-ID start take those places when the others
+  are all in use, so a user who fills the table cannot stop the start of a
+  set-ID program. A tree of processes holds one such place at a time, and
+  it goes back to the reserve when that clone ends; another verification of
+  the tree is refused when only the kept places are free. One tree of processes has 255 clones at most (64 for the root's own
+  verification clones in the package service): the next CLONE of it is refused (`LIMIT_REACHED`, BUSY
+  in the package service) while other trees still get theirs. The layer
+  service holds 192 sessions, 16 for a process, and the last 4 of them are
+  for SESSION through its root.
 - Pipes: 64 of 4 KiB in the pipe service; one session (a process) has 16
   live pipes (`EMFILE`), and a tree of processes under one program
   `init` started has 48 of them (`ENFILE`), 96 of the 128 blocking reads

@@ -127,4 +127,28 @@ mod tests {
             }
         }
     }
+
+    /// A chain of clones, each made by the one before, is charged to the root of its tree: it
+    /// stops at the tree's share, and another tree still has places.
+    #[test]
+    fn a_chain_of_clones_stops_at_the_share_of_its_tree() {
+        use proto_wire::clones::ROOT_PLACES;
+        const TREE: usize = 20;
+        let mut clones = Clones::<{ TREE + ROOT_PLACES + 8 }>::new();
+        let mut last = 5;
+        let mut made = 0;
+        while let Ok(label) =
+            clones.give_within_keeping(OWN, clones.tree_of(last), TREE, ROOT_PLACES)
+        {
+            last = label;
+            made += 1;
+        }
+        assert_eq!(made, TREE);
+        assert_eq!(clones.tree_of(last), 5);
+        assert!(
+            clones
+                .give_within_keeping(OWN, 6, TREE, ROOT_PLACES)
+                .is_ok()
+        );
+    }
 }
