@@ -213,6 +213,43 @@ fn live(number: u32, parent: u32, composition: u32) -> Entry<'static> {
     }
 }
 
+/// A layer whose files are being removed and the new layer of a SQUASH under way are frozen
+/// layers with a state of their own, which a deferred layer does not share; the live layer and the
+/// lower set have none.
+#[test]
+fn the_states_removing_and_squash_are_flags_of_a_frozen_layer() {
+    let removing = frozen(1, NONE, ENTRY_SEALED | ENTRY_REMOVING, b"");
+    let squash = frozen(2, 1, ENTRY_SQUASH, b"");
+    for e in [removing, squash] {
+        let wire = reply(|w| {
+            write_list_head(1, 0, w)?;
+            e.write(w)
+        });
+        let mut out = [None; LIST_MAX as usize];
+        assert_eq!(read_list(&wire, &mut out), Ok((1, 0)));
+        assert_eq!(out[0], Some(e));
+    }
+    for state in [ENTRY_REMOVING, ENTRY_SQUASH] {
+        assert!(live(1, NONE, 0).write(&mut Writer::new()).is_ok());
+        assert!(
+            Entry {
+                flags: state,
+                ..live(1, NONE, 0)
+            }
+            .write(&mut Writer::new())
+            .is_err()
+        );
+        assert!(
+            Entry {
+                flags: ENTRY_SEALED | state,
+                ..packages()
+            }
+            .write(&mut Writer::new())
+            .is_err()
+        );
+    }
+}
+
 #[test]
 fn a_list_reply_round_trips() {
     let entries = [
@@ -297,7 +334,10 @@ fn an_entry_that_does_not_make_sense_is_refused_both_ways() {
         frozen(NONE, NONE, 0, b""),
         frozen(1, 100, 0, b""),
         frozen(1, 1, 0, b""),
-        frozen(1, NONE, 8, b""),
+        frozen(1, NONE, 32, b""),
+        // A layer in two of the states that exclude each other.
+        frozen(1, NONE, ENTRY_SEALED | ENTRY_DEFERRED | ENTRY_REMOVING, b""),
+        frozen(1, NONE, ENTRY_REMOVING | ENTRY_SQUASH, b""),
         Entry {
             composition: 1,
             ..frozen(1, NONE, 0, b"")
@@ -385,7 +425,7 @@ fn an_entry_that_does_not_make_sense_is_refused_both_ways() {
         write_list_head(1, 0, w)?;
         good.write(w)
     });
-    for (offset, value) in [(12, 100u8), (16, 9), (20, 8), (20, 0), (24, 100), (28, 1)] {
+    for (offset, value) in [(12, 100u8), (16, 9), (20, 32), (20, 0), (24, 100), (28, 1)] {
         let mut broken = wire.clone();
         broken[offset] = value;
         assert!(

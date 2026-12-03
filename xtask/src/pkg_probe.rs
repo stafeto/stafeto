@@ -315,7 +315,7 @@ fn megabytes_per_second(bytes: u64, took: Duration) -> f64 {
 
 /// The files of the image of the probe besides the base: the program `runas` and the key files
 /// the owner "brought" (`/test/games.pub`, `/test/bad.pub`).
-fn test_files() -> Result<Vec<rootfs::RootFile>, String> {
+pub(crate) fn test_files() -> Result<Vec<rootfs::RootFile>, String> {
     let mut cmd = crate::cargo();
     cmd.arg("build").args(BOOT_PROFILE.args());
     cmd.args(["--target", crate::PROGRAM_TARGET, "--package", "runas"]);

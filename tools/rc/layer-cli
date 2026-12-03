@@ -1,0 +1,144 @@
+# /etc/rc.d/layer-cli: the probe of the command `layer` (`cargo xtask layer-cli`). The image of the
+# probe has this file, the program `/test/runas` and a data volume with a blank layered root; the
+# boot script runs this file last. The probe boots the image twice over one volume, and the host
+# changes one byte of a file of a sealed layer between the boots. The mark of the first boot is the
+# file /data/layer-cli-phase, which the layers do not hold (it is below /data), so a rollback does
+# not take it away.
+#
+# Each command runs through `step`: the lines it prints come to the console as
+# `layer-cli: <name>: <line>` (the lines of the package list under `[packages]` are left out), and
+# `layer-cli: <name> exit <code>` follows them.
+if [ ! -x /bin/layer ] || [ ! -x /test/runas ]; then
+    echo "layer-cli: no command or no runas in this image"
+    exit 0
+fi
+
+# The lines of the file $2 as the lines of the step $1.
+show() {
+    while IFS= read -r line; do
+        case "$line" in
+            "  "*) ;;
+            *) echo "layer-cli: $1: $line" ;;
+        esac
+    done < "$2"
+}
+
+step() {
+    name=$1
+    shift
+    "$@" > /tmp/cli-out 2>&1
+    rc=$?
+    show "$name" /tmp/cli-out
+    echo "layer-cli: $name exit $rc"
+}
+
+# Starts the command in the background, waits until STATUS shows the job $2 running, and sends
+# the command Ctrl+C (SIGINT).
+interrupt() {
+    name=$1
+    job=$2
+    shift 2
+    "$@" > /tmp/cli-int 2>&1 &
+    pid=$!
+    n=0
+    while [ $n -lt 200 ]; do
+        layer status > /tmp/cli-st 2>&1
+        if grep -q "^job: $job" /tmp/cli-st; then
+            break
+        fi
+        n=$((n + 1))
+    done
+    kill -INT $pid
+    wait $pid
+    rc=$?
+    show "$name" /tmp/cli-int
+    echo "layer-cli: $name exit $rc"
+}
+
+# Waits until STATUS says no job runs (the files of a removed layer go in the background).
+quiet() {
+    n=0
+    while [ $n -lt 600 ]; do
+        layer status > /tmp/cli-st 2>&1
+        if grep -q '^job: none' /tmp/cli-st; then
+            return 0
+        fi
+        n=$((n + 1))
+        sleep 1
+    done
+    echo "layer-cli: the job did not end"
+    return 1
+}
+
+# The boot script starts nginx-fast in the background once the network has its lease, and the
+# servers hold files of the live layer open for writing while they start (a FREEZE answers BUSY
+# then): the probe starts when nginx-fast runs and has had a moment.
+n=0
+while [ $n -lt 120 ]; do
+    if grep -qs '^Name:.*nginx-fast' /proc/[0-9]*/status; then
+        break
+    fi
+    n=$((n + 1))
+    sleep 1
+done
+echo "layer-cli: servers up after $n s"
+# Whatever of the servers' start is left holds the layers a moment: wait for the job list of the
+# service to be empty (at most ten minutes), and let the ten tries of a BUSY request absorb the rest.
+quiet
+if [ -f /data/layer-cli-phase ]; then
+    echo "layer-cli: phase 2 begin"
+    step check layer check all
+    step list layer list
+    echo "layer-cli: phase 2 done"
+    exit 0
+fi
+
+echo "layer-cli: phase 1 begin"
+step status layer status
+echo one > /etc/cli-one
+step freeze1 layer freeze -m first
+step list1 layer list
+step check1 layer check all
+echo two > /etc/cli-two
+step freeze2 layer freeze -m second
+echo three > /etc/cli-three
+step freeze3 layer freeze -m third
+step rollback layer rollback 01
+if [ -f /etc/cli-two ]; then
+    echo "layer-cli: cli-two is there"
+fi
+if [ ! -e /etc/cli-three ]; then
+    echo "layer-cli: cli-three is gone"
+fi
+step list2 layer list
+step squash layer squash 00 01
+step list3 layer list
+step remove layer remove 02
+quiet
+step list4 layer list
+# The chain id of the one frozen layer, by its first 12 digits.
+line=$(grep ' frozen sealed ' /tmp/cli-out | head -1)
+set -- $line
+step prefix layer check "$5"
+step checkone layer check "$1"
+step nonroot /test/runas 1000 /bin/layer freeze
+step reading /test/runas 1000 /bin/layer status
+step usage layer frobnicate
+step missing layer rollback 77
+step nochain layer rollback 0123456789ab
+# Ctrl+C: a check that runs is cancelled and changes nothing, a freeze whose seal runs keeps its layer
+# and the seal goes on in the service.
+dd if=/dev/urandom of=/etc/cli-big bs=1024 count=12288 2>/dev/null
+step freezebig layer freeze -m big
+dd if=/dev/urandom of=/etc/cli-bigb bs=1024 count=12288 2>/dev/null
+step freezebigb layer freeze -m bigb
+dd if=/dev/urandom of=/etc/cli-big2 bs=1024 count=12288 2>/dev/null
+dd if=/dev/urandom of=/etc/cli-big3 bs=1024 count=12288 2>/dev/null
+# The check goes through four layers, the seal hashes two files of 8 MiB: the signal comes while it runs.
+interrupt intcheck check layer check all
+interrupt intfreeze seal layer freeze -m big2
+quiet
+step listint layer list
+echo 1 > /data/layer-cli-phase
+sleep 2
+echo "layer-cli: phase 1 done"

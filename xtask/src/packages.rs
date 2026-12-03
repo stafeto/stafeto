@@ -816,6 +816,7 @@ pub fn of_image(name: &str) -> Result<Vec<Package>, String> {
 }
 
 fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
+    let name = crate::rootfs::twin(name);
     let of = |groups: &[Group]| -> Result<Vec<Package>, String> {
         Ok(load()?
             .into_iter()

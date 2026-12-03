@@ -1079,8 +1079,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if layer.sealed {
             flags |= l::ENTRY_SEALED;
         }
-        if layer.state == LayerState::Deferred {
-            flags |= l::ENTRY_DEFERRED;
+        match layer.state {
+            LayerState::Deferred => flags |= l::ENTRY_DEFERRED,
+            LayerState::Removing => flags |= l::ENTRY_REMOVING,
+            LayerState::Squash => flags |= l::ENTRY_SQUASH,
+            LayerState::Live | LayerState::Frozen => {}
         }
         if layer.damaged {
             flags |= l::ENTRY_DAMAGED;

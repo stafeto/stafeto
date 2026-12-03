@@ -344,7 +344,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 81] = [
+const SYSTEM_PATHS: [&str; 82] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -446,6 +446,7 @@ const SYSTEM_PATHS: [&str; 81] = [
     // The package tool and what it trusts: the official repository's line and the roots
     // of the build (the owner's repositories and keys come from the layer of settings).
     "/bin/pkg",
+    "/bin/layer",
     "/etc/pkg",
     "/etc/pkg/keys",
     "/etc/pkg/official",
@@ -816,7 +817,18 @@ pub fn has_data_service(name: &str) -> bool {
 
 /// The images of the try-out on EC2 and on QEMU.
 pub fn is_aws_image(name: &str) -> bool {
-    matches!(name, "boot-aws.img" | "boot-aws-qemu.img")
+    matches!(twin(name), "boot-aws.img" | "boot-aws-qemu.img")
+}
+
+/// The image whose tree and packages `name` has: the images of the probe `layer-cli` are the image of
+/// the try-out on QEMU with files of their own (`layer_cli::extra_files`), so that the probe and
+/// `net-try` write no file together.
+pub fn twin(name: &str) -> &str {
+    if crate::layer_cli::is_image(name) {
+        crate::net_try::IMAGE
+    } else {
+        name
+    }
 }
 
 /// The probes of BusyBox's package (tests of the C library's account and journal calls) that
@@ -833,6 +845,7 @@ fn owns(package: &crate::packages::Package, path: &str) -> bool {
 /// the bytes the list gives them when those differ from the package's own;
 /// all others are the system's.
 pub fn layered(name: &str) -> Result<Layered, String> {
+    let name = twin(name);
     let packages: Vec<crate::packages::Package> = crate::packages::of_image(name)?
         .into_iter()
         .filter(|p| !(p.files.is_empty() && p.dirs.is_empty()))
@@ -2124,6 +2137,8 @@ fn pkg_files(address: &str, roots: &[u8]) -> Vec<RootFile> {
     let roots: &'static [u8] = Box::leak(roots.to_vec().into_boxed_slice());
     vec![
         file("/bin/pkg", 0o755, ROOT, "pkg"),
+        // The command of the layers: a program of every image that has the package tool.
+        file("/bin/layer", 0o755, ROOT, "layer"),
         dir("/etc/pkg"),
         dir("/etc/pkg/keys"),
         of(
@@ -2308,6 +2323,7 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
 
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
+    let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
         "boot-service-budget.img"
@@ -3797,6 +3813,15 @@ mod tests {
                 assert!(is_system(path));
             }
             assert!(is_system("/bin/pkg"));
+            // The command of the layers comes with the package tool.
+            let command = files.iter().find(|f| f.path == "/bin/layer").unwrap();
+            assert_eq!(
+                (command.mode, command.uid, command.gid),
+                (0o755, 0, 0),
+                "{image}"
+            );
+            assert_eq!(command.source, Some(Source::Elf("layer")));
+            assert!(is_system("/bin/layer"));
         }
         for image in ["boot-base.img", "boot-full.img", "boot-aws.img"] {
             assert_eq!(
@@ -3826,7 +3851,7 @@ mod tests {
         assert!(
             files_of("boot-ash-dialog.img")
                 .iter()
-                .all(|f| f.path != "/bin/pkg")
+                .all(|f| f.path != "/bin/pkg" && f.path != "/bin/layer")
         );
     }
 

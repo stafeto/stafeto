@@ -13,6 +13,11 @@ use crate::*;
 pub const BASE_IMAGE: &str = "boot-base.img";
 pub const FULL_IMAGE: &str = "boot-full.img";
 
+/// The stack of the command `layer`, which `apps/layer/build.rs` asks the linker for (`-zstack-size`):
+/// the frames of its requests and of the replies it holds.
+#[cfg(test)]
+pub const LAYER_STACK_SIZE: u32 = 128 * 1024;
+
 /// The stack of the package tool, which `apps/pkg/build.rs` asks the linker for (`-zstack-size`): the
 /// frames of its requests, the walk of the dependencies and the checks of signatures.
 #[cfg(test)]
@@ -52,6 +57,9 @@ pub fn programs(image: &str) -> &'static [ImageProgram] {
     // The tool is started from its file `/bin/pkg`: stack 0 keeps it out of the image as a
     // program of the loader, and its stack is the `PT_GNU_STACK` that build.rs asks the linker for.
     programs.push(("pkg", "pkg", 0, &[]));
+    // The command of the layers, started from its file as `pkg` is (stack 0, the `PT_GNU_STACK`
+    // its build script asks for); an image with no layer service answers it with a line.
+    programs.push(("layer", "layer", 0, &[]));
     programs.push((
         "virtio-input",
         "virtio-input",
@@ -232,6 +240,26 @@ mod tests {
                 hits, 1,
                 "the bytes of pkg are in boot-base.img {hits} times"
             );
+        }
+    }
+
+    /// The command of the layers is in the base and the full image once, started from its file
+    /// with the stack its build script asks for, and its build script says so.
+    #[test]
+    fn the_layer_command_is_in_the_image_once_with_the_stack_the_code_claims() {
+        for image in [BASE_IMAGE, FULL_IMAGE] {
+            let tool: Vec<_> = programs(image).iter().filter(|p| p.1 == "layer").collect();
+            assert_eq!(tool.len(), 1, "{image}");
+            assert_eq!(tool[0].2, 0, "{image}: stack 0, the file alone");
+            let files = crate::rootfs::files_of(image);
+            let n = files.iter().filter(|f| f.path == "/bin/layer").count();
+            assert_eq!(n, 1, "{image}");
+        }
+        let build = std::fs::read_to_string(crate::root().join("apps/layer/build.rs")).unwrap();
+        assert!(build.contains(&format!("-zstack-size={LAYER_STACK_SIZE}")));
+        let target = crate::target_dir();
+        if let Ok(elf) = std::fs::read(target.join("images/boot-base/layer")) {
+            assert_eq!(gnu_stack(&elf), Some(u64::from(LAYER_STACK_SIZE)));
         }
     }
 
