@@ -541,7 +541,7 @@ pub struct Net {
     pub steps_pending: bool,
     /// The waits that cannot block, parked behind the steps of the wire; the step of waking
     /// answers them (`netd::zero`).
-    pub zero: [Option<netd::zero::Slot<ZeroWait>>; netd::zero::PARKED_MAX],
+    pub zero: netd::zero::Parked<ZeroWait, { netd::zero::PARKED_MAX }>,
     /// The places whose waiting operations the step of waking looks at.
     pub wake_due: Mask,
     /// The listening descriptions whose queue lacks sockets of its backlog
@@ -662,7 +662,7 @@ impl Net {
             addr_of_mut!((*at).process).write(Some(Handle::borrowed(process.raw())));
             addr_of_mut!((*at).buffers).write(buffers);
             rt::bss::fill_none(addr_of_mut!((*at).waiting));
-            rt::bss::fill_none(addr_of_mut!((*at).zero));
+            netd::zero::Parked::initialize_at(addr_of_mut!((*at).zero));
             // The ports are the service's, for all its instances (`ports::CLAIMS`).
             (*at).tcp_ports.share(claims, who, Proto::Tcp);
             (*at).udp_ports.share(claims, who, Proto::Udp);
@@ -1458,16 +1458,13 @@ impl Net {
             self.steps_pending,
             self.interest.due
         );
-        let parked = self.zero.iter().flatten().count();
-        let due = self.zero.iter().flatten().filter(|s| s.due).count();
-        rt::println!("net-dump: zero waits parked {parked} due {due}");
-        for slot in self.zero.iter().flatten() {
+        let due = self.zero.iter().filter(|(_, due)| *due).count();
+        rt::println!("net-dump: zero waits parked {} due {due}", self.zero.len());
+        for (wait, due) in self.zero.iter().take(16) {
             rt::println!(
-                "net-dump:   zero wait wakes {} due {} most {} late {}",
-                slot.wakes,
-                slot.due,
-                slot.item.most,
-                slot.item.late
+                "net-dump:   zero wait due {due} most {} late {}",
+                wait.most,
+                wait.late
             );
         }
         for i in 0..SOCKETS_MAX {
