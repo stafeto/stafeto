@@ -220,6 +220,8 @@ fn main(_: u64) -> u64 {
         generations: None,
         step_told: false,
         step_due: false,
+        notary_pending: false,
+        notary_seen: false,
         files_notify: None,
     };
     // The root of the service goes to the process service with the PIPE mark of the notary
@@ -305,6 +307,12 @@ struct PipeService {
     /// A step is due that no notification told: the next request or
     /// notification makes it and tries to tell again.
     step_due: bool,
+    /// The notary session is to be opened in a turn of the service's own (after its first
+    /// client's request, when the process service is up), so that the first call that learns
+    /// who its caller is does not pay for the connection and the registration.
+    notary_pending: bool,
+    /// A client's request has come (`notary_pending` was set for it).
+    notary_seen: bool,
     /// A copy of the file service's channel with NOTIFY alone, which its
     /// first BROKER_JOBS brought: told of a job nobody asked it for.
     files_notify: Option<Handle<Channel>>,
@@ -316,6 +324,9 @@ struct PipeService {
 static PARENT: AtomicU64 = AtomicU64::new(0);
 static CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LEVEL: AtomicU64 = AtomicU64::new(1);
+/// The root is registered with the process service, which is up then (the registrar's flag).
+static PROCESS_SERVICE_UP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 static REGISTRAR: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
 const REGISTRAR_BUFFER: usize = rt::abi::INIT_MSGBUF as usize + 4096;
 
@@ -323,7 +334,14 @@ extern "C" fn register_root(_: u64) -> ! {
     let parent = Handle::<Channel>::borrowed(rt::abi::Handle(PARENT.load(Ordering::Acquire)));
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(CHANNEL.load(Ordering::Acquire)));
     let level = LEVEL.load(Ordering::Acquire) as u8;
-    rt::roots::keep(&parent, &channel, proto_pipe::ROOT, level, "pipe")
+    rt::roots::keep_flagged(
+        &parent,
+        &channel,
+        proto_pipe::ROOT,
+        level,
+        "pipe",
+        &PROCESS_SERVICE_UP,
+    )
 }
 
 /// Where the service maps the process service's page of the credentials
@@ -2026,6 +2044,11 @@ impl Service<0> for PipeService {
 
     fn request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
         self.due();
+        if !self.notary_seen && PROCESS_SERVICE_UP.load(Ordering::Acquire) {
+            self.notary_seen = true;
+            self.notary_pending = true;
+            self.kick();
+        }
         // VerifySession goes through the root alone, and the root has no
         // other request.
         if (r.label() == proto_pipe::ROOT) != (r.method() == Method::VerifySession as u16) {
@@ -2238,6 +2261,15 @@ impl Service<0> for PipeService {
             return;
         }
         self.step_told = false;
+        if self.notary_pending {
+            // Once, as a turn of its own: the connection to the process service and the page of
+            // the generations. A refusal leaves them to the first call that needs them.
+            self.notary_pending = false;
+            rt::service::step_own();
+            let _ = self.notary_ready();
+            self.kick();
+            return;
+        }
         if self.watch_turn() {
             return;
         }

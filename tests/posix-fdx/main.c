@@ -3,10 +3,18 @@
 
 #include "fdx.h"
 
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
+#ifdef FDX_GUEST
+#define FDX_SELF "/bin/posix-fdx"
+#else
+#define FDX_SELF argv[0]
+#endif
+
 int main(int argc, char **argv) {
-    (void)argv;
+    if (argc == 4 && strcmp(argv[1], "exec-eventfd") == 0) return fdx_eventfd_exec_child(argv);
 #ifdef FDX_GUEST
     /* A program the image starts has no region map, which fork needs: a file-loaded image has
      * one, so the probe starts itself once from its file. */
@@ -23,8 +31,10 @@ int main(int argc, char **argv) {
 #endif
     printf("posix-fdx: begin\n");
     fflush(stdout);
+    fdx_self = FDX_SELF;
     fdx_peercred();
     fdx_queue();
+    fdx_eventfd();
     printf("posix-fdx: end\n");
     printf("posix-fdx: ok\n");
     fflush(stdout);

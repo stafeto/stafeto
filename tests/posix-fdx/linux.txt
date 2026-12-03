@@ -13,3 +13,16 @@ scm.queue-16: no
 scm.pollout-when-full: no
 scm.pollout-after-take: yes
 scm.share-per-root: no
+eventfd.read-resets: yes
+eventfd.semaphore: yes
+eventfd.short-buffer-einval: yes
+eventfd.max-einval: yes
+eventfd.overflow-eagain: yes
+eventfd.poll-in-out: yes
+eventfd.epoll-level: yes
+eventfd.fork-shared: yes
+eventfd.scm-shared: yes
+eventfd.exec-kept: yes
+eventfd.blocking-wakes: yes
+eventfd.fstat: yes
+eventfd.epollet-rewrite: yes
