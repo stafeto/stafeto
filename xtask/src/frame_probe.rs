@@ -33,6 +33,24 @@
 //!   band or a portion 16 328), the kinds of SET and STATS and the timer's step
 //!   among them.
 //!
+//! The clock of every number the probe judges is the guest's own: the compositor's frame clock
+//! and the counters of the clients, in microseconds, and the ticks of the services' steps. The
+//! run is under `-icount shift=4,sleep=on` (`frame_image::run`), and with `sleep=on` the guest's
+//! clock follows the instructions only while the CPU runs: while the CPU idles it runs with the
+//! host's clock, so the wake-up of a timer (the start of a period, the client's post) and the
+//! wait for a device that QEMU serves on its main loop thread (the display) are as late in the
+//! guest's clock as the host made them. The phases with the CPU load always have a task to run,
+//! and the others (idle, full, net) are the ones the host's load shows in. A failure of a time
+//! check therefore prints those facts of its phase (`host_facts`): how late the start of a period
+//! woke the compositor (`take-max-us`), the longest wait of the device and the longest post the
+//! window made late. No check reads the host's clock; the host's seconds bound the whole run only.
+//! Two checks take the timer's wake-up out of what they judge: the longest time from the start of
+//! a period to the commit may pass its bound by the longest wake-up past the taking
+//! (`compose_limit_us`), and in a phase with no CPU load a late frame whose own part fits a
+//! period is the timer's (`woke_late`). The window's late posts in a phase with no CPU load, and
+//! every bound in microseconds, still follow the host's pace under `sleep=on`: the probe is
+//! `Timing`.
+//!
 //! `counters` runs the image on QEMU's own clock (no -icount) and asks for
 //! the shape of the lines and the counts alone, with no requirement of time.
 
@@ -512,10 +530,23 @@ struct Phased {
     failed: u64,
     wakeups: u64,
     compose_max_us: u64,
+    take_max_us: u64,
     direct: u64,
     capped: u64,
     releases: u64,
     bands: u64,
+}
+
+/// The longest time from the start of a period to the commit of its frame that the bound allows
+/// (`compose-max-us` counts from the start of the period, so it holds the delay of the period's
+/// timer, `take-max-us`). The bound has the taking as a term of `TAKING` ticks; the wake-up of the
+/// timer beyond that is not the compositor's work: with the CPU idle it is the host's latency
+/// (`sleep=on`), and the guest's clock counts it. Each frame's commit is its taking delay plus
+/// its work, so when every frame's work is within the bound less the taking, the longest commit
+/// is within the bound plus the longest taking delay less the taking: a longest commit past that
+/// has a frame whose own work is past its bound, whatever the host's pace was.
+fn compose_limit_us(p: &Phased, bound: u64) -> u64 {
+    us(bound) + p.take_max_us.saturating_sub(us(TAKING))
 }
 
 fn read_phase(lines: &[String], phase: Phase) -> Result<Phased, String> {
@@ -542,6 +573,7 @@ fn read_phase(lines: &[String], phase: Phase) -> Result<Phased, String> {
         failed: get("failed")?,
         wakeups: get("wakeups")?,
         compose_max_us: get("compose-max-us")?,
+        take_max_us: get("take-max-us")?,
         direct: get("direct")?,
         capped: get("capped")?,
         releases: get("releases")?,
@@ -579,6 +611,31 @@ fn window_of(lines: &[String], phase: Phase) -> Option<(u64, u64, u64, u64)> {
             ))
         })
         .max_by_key(|w| w.0)
+}
+
+/// The facts of a phase that the host's pace decides, in the guest's clock: the longest delay of
+/// the compositor's taking after the start of its period (the timer's wake-up), the longest wait
+/// for the display device, and the longest post of the window that came late (`late-max-us`).
+/// They go after the error of a time check, so that a failure says how slow the host was in the
+/// guest's own numbers.
+fn host_facts(lines: &[String], phase: Phase) -> String {
+    let name = phase.name();
+    let of = |prefix: String, word: &str| {
+        line_of(lines, &prefix)
+            .and_then(|l| field(l, word))
+            .map_or_else(|| "?".to_owned(), |n| n.to_string())
+    };
+    let window = lines
+        .iter()
+        .filter(|l| l.starts_with(&format!("frame-load: window {name} ")))
+        .filter_map(|l| Some((field(l, "posts")?, field(l, "late-max-us")?)))
+        .max_by_key(|w| w.0)
+        .map_or_else(|| "?".to_owned(), |w| w.1.to_string());
+    format!(
+        " [guest clock in {name}: the period's timer woke the compositor up to {} us late, the display answered in up to {} us, the window posted up to {window} us late]",
+        of(format!("frame-load: phase {name} "), "take-max-us"),
+        of(format!("frame-load: phase {name} "), "device-max-us"),
+    )
 }
 
 /// The loops a second the CPU load made in a phase.
@@ -631,6 +688,18 @@ fn late_lines(lines: &[String], phase: Phase) -> Vec<LateLine> {
         .collect()
 }
 
+/// Whether a late frame of `phase` is late for the wake-up of the period's timer alone. In a
+/// phase with no CPU load the CPU idles between the frames, and with `sleep=on` the guest's clock
+/// runs with the host's while it does, so the timer's wake-up is as late as the host's latency
+/// made it (`take` of the frame). The frame is the timer's when it took longer than the taking of
+/// the bound and its own part (the taking of the bound, the compose and the wait for the device)
+/// fits a period: with a timer that woke on time it would have been shown in time.
+fn woke_late(phase: Phase, late: &LateLine) -> bool {
+    !phase.loads().cpu
+        && late.take_us > us(TAKING)
+        && us(TAKING) + late.compose_us + late.device_us <= PERIOD_US
+}
+
 /// Whether the late frames of a phase (at most the compositor's LATE_LOG) are excused: the wait for the emulated device is the
 /// host's (QEMU serves the display device on its main loop thread, so on a loaded host the
 /// wait counts the instructions that pass until that thread has run), and the rest of the
@@ -653,14 +722,16 @@ fn host_late(
     }
     let no = |why: String| {
         Err(format!(
-            "{TIMING_MARK}late {} skipped {} ({why})",
-            p.late, p.skipped
+            "{TIMING_MARK}late {} skipped {} ({why}){}",
+            p.late,
+            p.skipped,
+            host_facts(lines, phase)
         ))
     };
-    if !phase.loads().cpu {
+    let told = late_lines(lines, phase);
+    if !phase.loads().cpu && !told.iter().all(|l| woke_late(phase, l)) {
         return no("no excuse in a phase with no load".to_owned());
     }
-    let told = late_lines(lines, phase);
     if told.len() as u64 != p.late {
         return no(format!(
             "{} late frames and {} told: only the told frames are excused",
@@ -672,14 +743,16 @@ fn host_late(
     let mut periods = 0;
     let mut b = 0;
     for late in &told {
-        if late.cause != "device" {
-            return no(format!("the longest phase is the {}'s", late.cause));
-        }
-        if late.take_us + late.compose_us > limit {
-            return no(format!(
-                "take {} us and compose {} us over {limit} us of the bound",
-                late.take_us, late.compose_us
-            ));
+        if !woke_late(phase, late) {
+            if late.cause != "device" {
+                return no(format!("the longest phase is the {}'s", late.cause));
+            }
+            if late.take_us + late.compose_us > limit {
+                return no(format!(
+                    "take {} us and compose {} us over {limit} us of the bound",
+                    late.take_us, late.compose_us
+                ));
+            }
         }
         periods += (late.frame_us / PERIOD_US).saturating_sub(1);
         if late.frame_us + POST_US > 2 * PERIOD_US {
@@ -730,10 +803,15 @@ fn host_late(
 
 /// The words of a phase's report for its late frame, when one is excused.
 fn excused_report(lines: &[String], phase: Phase) -> String {
-    let frames: Vec<String> = late_lines(lines, phase)
-        .iter()
-        .map(|l| ms(l.frame_us))
-        .collect();
+    let told = late_lines(lines, phase);
+    let frames: Vec<String> = told.iter().map(|l| ms(l.frame_us)).collect();
+    if told.iter().all(|l| woke_late(phase, l)) {
+        return format!(
+            "late {} (the timer's wake-up, {} ms: the host's latency while the CPU idles, excused)",
+            frames.len(),
+            frames.join(" and ")
+        );
+    }
     format!(
         "late {} (the device's, {} ms: emulator main loop, excused)",
         frames.len(),
@@ -822,21 +900,25 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     } else {
                         if p.skipped != 0 {
                             return fail(format!(
-                                "{TIMING_MARK}late {} skipped {}",
-                                p.late, p.skipped
+                                "{TIMING_MARK}late {} skipped {}{}",
+                                p.late,
+                                p.skipped,
+                                host_facts(lines, phase)
                             ));
                         }
                         if wlate != 0 || wmissed != 0 {
                             return fail(format!(
-                                "{TIMING_MARK}the window late {wlate} missed {wmissed}"
+                                "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
+                                host_facts(lines, phase)
                             ));
                         }
                     }
-                    if p.compose_max_us > us(bound) {
+                    if p.compose_max_us > compose_limit_us(&p, bound) {
                         return fail(format!(
-                            "{TIMING_MARK}compose max {} us over the bound {} us (the bound is wrong or the frame too long)",
+                            "{TIMING_MARK}compose max {} us over the bound {} us (the bound is wrong or the frame too long){}",
                             p.compose_max_us,
-                            us(bound)
+                            us(bound),
+                            host_facts(lines, phase)
                         ));
                     }
                 }
@@ -866,11 +948,12 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 let bound = bound_ticks(row).ok_or_else(|| {
                     format!("{name}: the bound of the row {row:?} does not settle")
                 })?;
-                if timed && p.compose_max_us > us(bound) {
+                if timed && p.compose_max_us > compose_limit_us(&p, bound) {
                     return fail(format!(
-                        "{TIMING_MARK}compose max {} us over the bound {} us of the whole screen of {per} bands under all the loads: the analysis does not cover the frame (a finding for the design)",
+                        "{TIMING_MARK}compose max {} us over the bound {} us of the whole screen of {per} bands under all the loads: the analysis does not cover the frame (a finding for the design){}",
                         p.compose_max_us,
-                        us(bound)
+                        us(bound),
+                        host_facts(lines, phase)
                     ));
                 }
                 if timed && p.frames < STRESS_FRAMES_MIN {
@@ -988,15 +1071,18 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                         late_said = excused_report(lines, phase);
                     } else if p.skipped != 0 {
                         return fail(format!(
-                            "{TIMING_MARK}late {} skipped {}",
-                            p.late, p.skipped
+                            "{TIMING_MARK}late {} skipped {}{}",
+                            p.late,
+                            p.skipped,
+                            host_facts(lines, phase)
                         ));
                     }
-                    if p.compose_max_us > us(bound) {
+                    if p.compose_max_us > compose_limit_us(&p, bound) {
                         return fail(format!(
-                            "{TIMING_MARK}compose max {} us over the bound {} us",
+                            "{TIMING_MARK}compose max {} us over the bound {} us{}",
                             p.compose_max_us,
-                            us(bound)
+                            us(bound),
+                            host_facts(lines, phase)
                         ));
                     }
                 }
@@ -1667,6 +1753,31 @@ mod tests {
         assert!(verdict(&lines, false).is_ok());
     }
 
+    /// A failed time check says how slow the host was in the guest's own numbers: the delay of the
+    /// period's timer, the wait of the display and the window's longest late post of its phase.
+    #[test]
+    fn a_failed_time_check_prints_the_host_facts_of_its_phase() {
+        let mut lines = good();
+        let l = lines
+            .iter_mut()
+            .find(|l| l.starts_with("frame-load: window idle "))
+            .unwrap();
+        *l = l
+            .replace("late 0", "late 1")
+            .replace("late-max-us 0", "late-max-us 1674");
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(
+            e.starts_with("idle: TIMING: the window late 1 missed 0"),
+            "{e}"
+        );
+        assert!(
+            e.ends_with(
+                "[guest clock in idle: the period's timer woke the compositor up to 410 us late, the display answered in up to 120 us, the window posted up to 1674 us late]"
+            ),
+            "{e}"
+        );
+    }
+
     const LATE_DEVICE: &str = "compositor: late frame period 7 take 38 us compose 413 us device 19000 us frame 19451 us (the longest: device)";
 
     /// The lines of a good run with one late frame told in `phase`: the late line before the
@@ -1750,6 +1861,37 @@ mod tests {
             "frame-load: window cpu id 1 interval 1 posts 240 taken 240 replaced 0 late 1 missed 0 late-max-us 2165",
         );
         assert!(verdict(&lines, true).is_ok());
+    }
+
+    /// A frame late for the wake-up of the period's timer alone (its taking took 8.7 ms, and with
+    /// a timer on time its own 10 ms fit the period) in a phase with no CPU load, where the CPU
+    /// idles and the host's latency is in the guest's clock; the same frame with a compose that
+    /// does not fit the period is the compositor's.
+    #[test]
+    fn a_frame_late_for_the_wake_up_of_the_timer_is_excused_in_a_phase_with_no_load() {
+        const WOKE: &str = "compositor: late frame period 7 take 8681 us compose 9648 us device 454 us frame 18784 us (the longest: compose)";
+        for phase in ["idle", "full"] {
+            let said = verdict(&with_late(phase, &[WOKE], 1, 0), true).unwrap();
+            let line = said
+                .iter()
+                .find(|l| l.starts_with(&format!("frame-probe: {phase}: ")))
+                .unwrap();
+            assert!(
+                line.contains(
+                    "late 1 (the timer's wake-up, 18.78 ms: the host's latency while the CPU idles, excused)"
+                ),
+                "{line}"
+            );
+        }
+        let own = "compositor: late frame period 7 take 8681 us compose 16400 us device 454 us frame 25535 us (the longest: compose)";
+        let e = verdict(&with_late("idle", &[own], 1, 0), true).unwrap_err();
+        assert!(
+            e.starts_with("idle: TIMING: late 1 skipped 0 (no excuse in a phase with no load)"),
+            "{e}"
+        );
+        // A taking that was on time is no wake-up delay.
+        let on_time = "compositor: late frame period 7 take 38 us compose 9648 us device 9000 us frame 18686 us (the longest: compose)";
+        assert!(verdict(&with_late("idle", &[on_time], 1, 0), true).is_err());
     }
 
     #[test]
@@ -2092,11 +2234,37 @@ mod tests {
             .iter_mut()
             .find(|l| l.starts_with("frame-load: phase cpu "))
             .unwrap();
-        // The bound of P is 14 865 us.
-        *l = l.replace("compose-max-us 2950", "compose-max-us 14900");
+        // The bound of P is 14 865 us, and the phase's longest wake-up of the timer is 410 us, so
+        // 362 us of it (past the 48 us of the taking in the bound) are allowed.
+        *l = l.replace("compose-max-us 2950", "compose-max-us 15300");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.starts_with("cpu: TIMING: compose max 14900 us over the bound 14865 us"),
+            e.starts_with("cpu: TIMING: compose max 15300 us over the bound 14865 us"),
+            "{e}"
+        );
+    }
+
+    /// The time from the start of a period to the commit holds the wake-up of the period's timer
+    /// (the host's latency while the CPU idles): a longest compose past the bound by no more than
+    /// the longest wake-up past the taking passes, and the same compose with a timer that woke on
+    /// time fails.
+    #[test]
+    fn a_compose_time_over_the_bound_by_the_wake_up_of_the_timer_passes() {
+        let mut lines = good();
+        let l = lines
+            .iter_mut()
+            .find(|l| l.starts_with("frame-load: phase cpu "))
+            .unwrap();
+        *l = l.replace("compose-max-us 2950", "compose-max-us 15200");
+        assert!(verdict(&lines, true).is_ok());
+        let l = lines
+            .iter_mut()
+            .find(|l| l.starts_with("frame-load: phase cpu "))
+            .unwrap();
+        *l = l.replace("take-max-us 410", "take-max-us 50");
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(
+            e.contains("compose max 15200 us over the bound 14865 us"),
             "{e}"
         );
     }
