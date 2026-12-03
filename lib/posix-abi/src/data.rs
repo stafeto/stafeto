@@ -170,6 +170,10 @@ pub fn session() -> Option<rt::abi::Handle> {
 enum Attempt {
     /// Not yet: the process service has no root (UNREGISTERED) or the service is busy.
     Retry,
+    /// The root is of an instance that ended: init starts a new one, which registers its own root
+    /// with the process service, replacing this one. Waited for in the window of `Busy`, as the
+    /// layer client does.
+    Gone,
     /// The table of init has no data service (ABSENT): none will come.
     Absent,
     /// The errno of the failure.
@@ -233,6 +237,7 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
     let mut reply = match rt::sys::send_handles(root, &request, [copy]) {
         Ok(reply) => reply,
         Err(refused) if refused.error == Error::Interrupted => return Err(Attempt::Retry),
+        Err(refused) if refused.error == Error::PeerClosed => return Err(Attempt::Gone),
         Err(refused) => {
             why!("SESSION not sent to the root: {:?}", refused.error);
             return Err(Attempt::Failed(EIO));
@@ -264,6 +269,7 @@ static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 /// that read it before never sends to another channel under its number.
 fn ensure() -> Result<rt::abi::Handle, i32> {
     let mut tries = 0;
+    let mut gone = Busy::new();
     loop {
         if let Some(session) = session() {
             return Ok(session);
@@ -294,6 +300,11 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
                 why!("no session after a second of tries");
                 return Err(EIO);
             }
+            Attempt::Gone if gone.wait()? => {}
+            Attempt::Gone => {
+                why!("no root of the data service after the window");
+                return Err(EIO);
+            }
             Attempt::Absent => {
                 // An image with no data service: a path under `/data` is EIO at once, now and
                 // for the rest of the process, with no second of waiting.
@@ -303,6 +314,23 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
             Attempt::Failed(errno) => return Err(errno),
         }
     }
+}
+
+/// Whether `session` is a session of a service that ended, and the request (`class` says its
+/// class) changes: the one case where the question is worth a system call. The kernel marks a channel
+/// closed when its last handle with RECEIVE goes (the service's own end: its exit), the same state
+/// that makes the next send on any session of it fail with PEER_CLOSED, so a closed session is dead
+/// before the request leaves and nothing of the request was carried out. A request that only reads
+/// asks nothing: it goes, and a dead session answers PEER_CLOSED once, after which it is sent to the
+/// new instance. A service that ends after the question stays ambiguous: the send meets it.
+pub(crate) fn stale_for_change(
+    session: rt::abi::Handle,
+    class: impl FnOnce() -> proto_wire::Replay,
+) -> bool {
+    if class().may_resend() {
+        return false;
+    }
+    rt::sys::channel_info(&Handle::<Channel>::borrowed(session)).is_ok_and(|info| info.closed)
 }
 
 /// The table of init has no data service (the process service answered ABSENT): the paths under
@@ -327,6 +355,53 @@ fn forget(raw: rt::abi::Handle) {
 }
 
 // ---------------------------------------------------------------- the calls
+
+/// The calls repeated for a service that is busy or builds its index (STARTING): for a window of
+/// 6.2 s in all (the window of the measurement below), with a pause that begins at a millisecond and
+/// doubles up to 32 ms, so that a process that waits for a place in a table (the copies up) does not
+/// keep a slow CPU busy with its own calls: a pause of a fixed millisecond, in a thread of the level
+/// of the worker of the service, left the worker no time on one CPU. The longest other wait the
+/// service asks for is a compaction of its arena of names that a new name waits for (STARTING for
+/// every such change until it ends): a step moves at most 48 blocks, and each step is a few
+/// microseconds of a CPU under the 50 microseconds in 10 ms of the loop's budget, so the arena of
+/// 256 KiB takes under a second at the worst (names of one byte) and about 0.3 s with names of 100
+/// bytes.
+///
+/// The window is max(5 s, 2 times the longest time from the READY of the data service to that of the
+/// layer service) rounded up, 6.2 s: the measurement of the design report
+/// `2026-11-28-layered-fs-c4-aws-2.md` (t4g.small, 8,192 names, three boots) gives 3,068 ms at most.
+const BUSY_WINDOW_NS: u64 = 6_200_000_000;
+/// The longest pause between two calls to a busy service.
+const PAUSE_MAX_NS: u64 = 32_000_000;
+
+/// The wait of one call that is asked again while the service is busy: the end of the window and the
+/// pause now.
+pub(crate) struct Busy {
+    deadline: u64,
+    delay: u64,
+}
+
+impl Busy {
+    pub(crate) fn new() -> Busy {
+        Busy {
+            deadline: crate::threads::sleep::now_ns().saturating_add(BUSY_WINDOW_NS),
+            delay: 1_000_000,
+        }
+    }
+
+    /// Pauses before the next call: `Ok(false)` once the window is over, else sleeps the pause (no
+    /// point of cancellation, as `data` does) and doubles it.
+    pub(crate) fn wait(&mut self) -> Result<bool, i32> {
+        let now = crate::threads::sleep::now_ns();
+        if now >= self.deadline {
+            return Ok(false);
+        }
+        let pause = self.delay.min(self.deadline - now);
+        crate::threads::sleep::pause(pause as i64)?;
+        self.delay = (self.delay * 2).min(PAUSE_MAX_NS);
+        Ok(true)
+    }
+}
 
 /// The status of a reply for a request the service has no job for (WouldBlock).
 pub(crate) fn busy_code() -> u32 {
@@ -451,6 +526,7 @@ fn call_held(
 ) -> Result<Answer, Failed> {
     let mut bound = false;
     let mut reborn = false;
+    let mut swept = !take;
     let mut tries = 0;
     loop {
         let session = if take {
@@ -459,6 +535,15 @@ fn call_held(
             session().ok_or(Failed::local(EIO))?
         };
         let channel = Handle::<Channel>::borrowed(session);
+        if !swept {
+            swept = true;
+            // A request that changes is not sent on a session that is dead already: nothing of it
+            // was carried out, so the call takes a session of the new instance and sends once.
+            if stale_for_change(session, || p::replay_of(request)) {
+                forget(session);
+                continue;
+            }
+        }
         if let Some((held, live)) = held.as_mut() {
             // `transfer` never runs with an outer deferral held (`rt::fs::send_on_with` guards its
             // own use with `!entries_deferred()`), so the deferral is always granted here.

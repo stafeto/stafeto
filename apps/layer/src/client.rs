@@ -5,8 +5,10 @@
 //! of the service (asked again while it has not registered), SESSION with a copy of the process's
 //! identity session gives a session bound to the process, and every request goes through it. A
 //! request answered STARTING (the service builds its index) is sent again for the window of the
-//! command, one answered BUSY ten times a second apart; a request that changes the layers is not
-//! sent again once the service may have taken it. The long requests answer WAIT with a key, which
+//! command, one answered BUSY (the service holds no more orders: its queue is full) ten times, a
+//! second apart. FREEZE, ROLLBACK, REMOVE and SQUASH that find the service busy are taken and wait
+//! in its queue, so they answer WAIT and TAKE ends with the result (stafeto#838). A request that
+//! changes the layers is not sent again once the service may have taken it. The long requests answer WAIT with a key, which
 //! TAKE asks for until READY; Ctrl+C sends CANCEL.
 
 use crate::sys;

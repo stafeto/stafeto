@@ -176,8 +176,12 @@ pub const JOB_REMOVE: u32 = 7;
 /// The codes of the service (`Status::Unknown`), clear of the codes of the wire (below 512) and
 /// of the services it is a client of (proto_blk 1101 to 1108, proto_data 1201 to 1224).
 pub const NOT_ALLOWED: u32 = 1301;
-/// A description is open for writing in the live layer (FREEZE), the live layer is not empty
-/// (IMPORT_BEGIN), or the queue of jobs is full.
+/// The service cannot take the order now and will not wait for it: the queue of orders is full,
+/// the session has an order that waits already, the table of the service's long operations is
+/// full, the live layer is not empty (IMPORT_BEGIN), or the queue of jobs is full. FREEZE,
+/// ROLLBACK, REMOVE and SQUASH that find the service busy with another order, a seal, a check or a
+/// write of COMPOSITION are not refused: the service answers WAIT and starts them when their turn
+/// comes. A BUSY ends when the work in the way ends, and asking again is right.
 pub const BUSY: u32 = 1302;
 /// No layer has that number or chain id.
 pub const NOT_FOUND: u32 = 1303;
@@ -213,9 +217,12 @@ pub const DAMAGED: u32 = 1317;
 pub const STARTING: u32 = 1318;
 /// EXPORT or FEED before the session has a buffer (BUFFER).
 pub const NO_BUFFER: u32 = 1319;
+/// A description is open for writing in the live layer: FREEZE and ROLLBACK are refused until the
+/// program that holds it closes it. The refusal comes at TAKE when the order had to wait.
+pub const WRITERS: u32 = 1320;
 
 /// Every code of the service, for the check that none repeats.
-pub const CODES: [u32; 19] = [
+pub const CODES: [u32; 20] = [
     NOT_ALLOWED,
     BUSY,
     NOT_FOUND,
@@ -235,6 +242,7 @@ pub const CODES: [u32; 19] = [
     DAMAGED,
     STARTING,
     NO_BUFFER,
+    WRITERS,
 ];
 
 pub const fn code(code: u32) -> Status {
@@ -736,7 +744,7 @@ impl Composed {
 }
 
 /// FREEZE: the note of the snapshot (empty or up to `NOTE_MAX`). The flag that revoked the
-/// descriptions open for writing is not in version 1: a FREEZE with one open is BUSY.
+/// descriptions open for writing is not in version 1: a FREEZE with one open is WRITERS.
 pub fn write_freeze(note: &[u8], w: &mut Writer) -> Result<(), Status> {
     Method::Freeze.header().write(w)?;
     put_text(w, note, NOTE_MAX)

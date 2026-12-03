@@ -83,10 +83,15 @@ while [ $n -lt 120 ]; do
 done
 echo "layer-cli: servers up after $n s"
 # Whatever of the servers' start is left holds the layers a moment: wait for the job list of the
-# service to be empty (at most ten minutes), and let the ten tries of a BUSY request absorb the rest.
+# service to be empty (at most ten minutes).
 quiet
 if [ -f /data/layer-cli-phase ]; then
     echo "layer-cli: phase 2 begin"
+    # The first FREEZE of the second instance of the service: the service answers it with no
+    # second try, whatever it still writes of its own after the start. (Right at the start the
+    # servers hold files of the live layer open for writing while they come up, and the FREEZE
+    # is refused with WRITERS then, which is the right answer and no test of the queue.)
+    step freezestart layer freeze -m start
     step check layer check all
     step list layer list
     echo "layer-cli: phase 2 done"
@@ -139,6 +144,23 @@ interrupt intcheck check layer check all
 interrupt intfreeze seal layer freeze -m big2
 quiet
 step listint layer list
+# A rollback sent while a freeze is in progress (stafeto#838). The helper sends a FREEZE from one
+# session and does not take its result, sends the ROLLBACK to the layer it freezes from a second
+# session right behind it, and takes the ROLLBACK to READY first: the FREEZE holds the change lock
+# until its layer of 12 MiB is sealed, so the service keeps the ROLLBACK in its queue and prints
+# the line the probe looks for; a finished order holds no turn, so the ROLLBACK ends before the
+# result of the FREEZE is taken. No sleep and no poll: the order of the two requests is the whole
+# setup.
+dd if=/dev/urandom of=/etc/cli-seal bs=1024 count=12288 2>/dev/null
+step queuedrb layer-names queued
+quiet
+# A FREEZE while a file of the live layer is held open for writing is refused with the cause, and
+# goes through when the file is closed.
+exec 3> /etc/cli-held
+step freezewriters layer freeze -m held
+exec 3>&-
+step freezereleased layer freeze -m released
+quiet
 echo 1 > /data/layer-cli-phase
 sleep 2
 echo "layer-cli: phase 1 done"

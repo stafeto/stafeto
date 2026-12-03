@@ -146,6 +146,12 @@ pub fn layer_time_files() -> Vec<RootFile> {
     ]
 }
 
+/// The program that sends the long requests of the layer service (`layer-names`) as the file the
+/// probe of the command `layer` uses for the queue of orders.
+pub fn layer_names_file() -> RootFile {
+    file("/bin/layer-names", 0o755, ROOT, "layer-names")
+}
+
 /// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
 /// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
 /// script of the phases, which takes the file of the script of the measurement.
