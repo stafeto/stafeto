@@ -1049,6 +1049,18 @@ impl Tls {
 
     /// curl with `args`, with the probe CA when `checked`.
     fn curl(&self, checked: bool, args: &[String]) -> Result<Ended, String> {
+        self.curl_watched(checked, args, None, &mut || {})
+    }
+
+    /// curl as `curl`, and when it still runs after `watch` seconds `at_watch` is called once
+    /// (with curl running on): the guest is asked for its state while the sockets still stand.
+    fn curl_watched(
+        &self,
+        checked: bool,
+        args: &[String],
+        watch: Option<Duration>,
+        at_watch: &mut dyn FnMut(),
+    ) -> Result<Ended, String> {
         let mut command = Command::new("curl");
         command
             .args(["-sS", "--max-time"])
@@ -1058,9 +1070,31 @@ impl Tls {
         if checked {
             command.arg("--cacert").arg(self.ca.join("ca.crt"));
         }
-        let output = command
+        command
             .args(args)
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let began = Instant::now();
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("the host's curl: {e}"))?;
+        let mut watched = watch.is_none();
+        loop {
+            if child
+                .try_wait()
+                .map_err(|e| format!("the host's curl: {e}"))?
+                .is_some()
+            {
+                break;
+            }
+            if !watched && watch.is_some_and(|w| began.elapsed() >= w) {
+                watched = true;
+                at_watch();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child
+            .wait_with_output()
             .map_err(|e| format!("the host's curl: {e}"))?;
         Ok(Ended {
             code: output.status.code().unwrap_or(-1),
@@ -1183,28 +1217,64 @@ fn failed_transfers(written: &str, slow: f64) -> Vec<String> {
 /// send timeout of 60 s (#826) takes 60 s or more.
 const H2_WITHIN: Duration = Duration::from_secs(20);
 
-/// What the guest says of its sockets after a failure of step 4b: the network service's dump of
-/// the send queues and interest records (`posix-net dump`, a service built with `probe-dump`)
-/// and its counters (`posix-net stat`, with `late_ready`), printed into the log. What the guest
-/// cannot say is told in a line.
-fn guest_diagnosis(run: &mut qemu::Run) {
+/// What the guest says of its sockets while step 4b stands or after it failed: the network
+/// service's dump of the send queues and interest records of both its instances (`posix-net
+/// dump`, a service built with `probe-dump`) and its counters (`posix-net stat`, with
+/// `late_ready`), printed into the log. What the guest cannot say is told in a line.
+fn guest_diagnosis(run: &mut qemu::Run, when: &str) {
     match crate::net_tls::capture(run, "posix-net dump; posix-net stat", "diag", DIALOG_STEP) {
         Ok(lines) => {
-            println!("nginx-probe: the guest after the failure of 4b:");
+            println!("nginx-probe: the guest {when}:");
             for line in lines {
                 println!("nginx-probe:   {}", line.trim_end());
             }
         }
-        Err(e) => {
-            println!("nginx-probe: the guest could not be asked after the failure of 4b: {e}")
-        }
+        Err(e) => println!("nginx-probe: the guest could not be asked {when}: {e}"),
     }
 }
 
-/// `result` of a step 4b, with the guest's diagnosis printed when it failed.
-fn diagnosed(run: &mut qemu::Run, result: Result<(), String>) -> Result<(), String> {
-    if result.is_err() {
-        guest_diagnosis(run);
+/// `late_ready` of `posix-net stat`: the takes at a deadline that found records, since boot.
+fn late_ready(run: &mut qemu::Run) -> Result<u64, String> {
+    let lines = crate::net_tls::capture(run, "posix-net stat", "late", DIALOG_STEP)?;
+    lines
+        .iter()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("posix-net: late_ready ")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .ok_or_else(|| format!("no late_ready line in {lines:?}"))
+}
+
+/// Step 4b with the guest watched: `late_ready` is read before and after and the difference
+/// printed; when 4b has not ended after `H2_WITHIN` the guest's dump is taken at that time, while
+/// curl runs on and the sockets stand; a failure that came with no such time takes it after.
+fn streams_watched(run: &mut qemu::Run, tls: &Tls, when: &str) -> Result<(), String> {
+    let before = late_ready(run);
+    let dumped = std::cell::Cell::new(false);
+    let result = tls_streams_with(tls, when, &mut || {
+        dumped.set(true);
+        guest_diagnosis(
+            run,
+            &format!(
+                "{} s into step 4b {when}, curl still running",
+                H2_WITHIN.as_secs()
+            ),
+        );
+    });
+    if result.is_err() && !dumped.get() {
+        guest_diagnosis(run, &format!("after the failure of step 4b {when}"));
+    }
+    match (before, late_ready(run)) {
+        (Ok(before), Ok(after)) => println!(
+            "nginx-probe: 4b {when}: late_ready {before} before, {after} after, {} during the step",
+            after.saturating_sub(before)
+        ),
+        (before, after) => println!(
+            "nginx-probe: 4b {when}: late_ready could not be read: before {before:?}, after {after:?}"
+        ),
     }
     result
 }
@@ -1212,6 +1282,12 @@ fn diagnosed(run: &mut qemu::Run, result: Result<(), String>) -> Result<(), Stri
 /// Step 4b: 100 requests of the page in one curl, HTTP/2 streams of one
 /// connection, and the file of 256 KiB over HTTP/2.
 pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
+    tls_streams_with(tls, when, &mut || {})
+}
+
+/// Step 4b; `at_watch` is called once when the run of the 100 requests has taken `H2_WITHIN`
+/// and curl still runs.
+fn tls_streams_with(tls: &Tls, when: &str, at_watch: &mut dyn FnMut()) -> Result<(), String> {
     let mut args = vec![
         arg("--http2"),
         arg("--parallel"),
@@ -1228,7 +1304,7 @@ pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
         args.push(tls.url("/index.html"));
     }
     let at = Instant::now();
-    let ended = tls.curl(true, &args)?;
+    let ended = tls.curl_watched(true, &args, Some(H2_WITHIN), at_watch)?;
     let took = at.elapsed();
     let transfers = transfers_of(&ended.written);
     let connects: usize = transfers.iter().map(|t| t.1).sum();
@@ -1490,8 +1566,11 @@ const SCAN_CLIENT: &str = r#"
 import socket, struct, sys
 ports, per = [int(p) for p in sys.argv[1].split(",")], int(sys.argv[2])
 rst = struct.pack("ii", 1, 0)
-def opened(port):
+# SO_LINGER is set before the connect: macOS refuses it (EINVAL) on a socket that is shut down.
+def opened(port, reset=False):
     s = socket.socket()
+    if reset:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
     s.settimeout(2)
     try:
         s.connect(("127.0.0.1", port))
@@ -1501,9 +1580,8 @@ def opened(port):
     return s
 for port in ports:
     for _ in range(per):
-        s = opened(port)
+        s = opened(port, True)
         if s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
             s.close()
     for _ in range(per):
         s = opened(port)
@@ -1511,14 +1589,13 @@ for port in ports:
             s.close()
     for _ in range(per):
         s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
         s.setblocking(False)
         s.connect_ex(("127.0.0.1", port))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
         s.close()
-    held = [opened(port) for _ in range(per)]
+    held = [opened(port, True) for _ in range(per)]
     for s in held:
         if s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, rst)
             s.close()
 "#;
 
@@ -1846,6 +1923,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
     probe(machine, steps)
 }
 
+/// Whether the guest of the probe was started in this process: an error before it is the build's
+/// (relibc, the packages, the image), which no quarantine hides.
+static BOOTED: AtomicBool = AtomicBool::new(false);
+
+pub fn booted() -> bool {
+    BOOTED.load(Ordering::SeqCst)
+}
+
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
@@ -1897,6 +1982,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         cmd.args(["-icount", "shift=4,sleep=on"]);
     }
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    BOOTED.store(true, Ordering::SeqCst);
     // Connected at once and read all the run: QEMU reports each frame it
     // cannot send to a filter's chardev that has no client.
     let tap = if steps {
@@ -1939,8 +2025,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         // 4.
         large_files(&mut run, address)?;
         tls_versions(&tls)?;
-        let streams = tls_streams(&tls, "before the reload");
-        diagnosed(&mut run, streams)?;
+        streams_watched(&mut run, &tls, "before the reload")?;
         if !steps {
             tls_unknown_ca(&tls)?;
             tls_in_guest(&mut run)?;
@@ -1956,8 +2041,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         }
         // 5 (and 4b again), 6.
         reload(&mut run, address, &workers)?;
-        let streams = tls_streams(&tls, "after the reload");
-        diagnosed(&mut run, streams)?;
+        streams_watched(&mut run, &tls, "after the reload")?;
         quit(&mut run, "quit")?;
         // 7.
         start(&mut run, "/etc/nginx/exclusive.conf")?;

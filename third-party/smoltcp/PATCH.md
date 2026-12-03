@@ -25,4 +25,4 @@ This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with
 
 The manifest leaves out the examples, tests, benches and dev-dependencies; `src/`, `build.rs` and the
 licence are unchanged otherwise. Remove this directory and the `[patch.crates-io]` entry of the
-workspace manifest when smoltcp has both changes.
+workspace manifest when smoltcp has all three changes.

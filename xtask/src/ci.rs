@@ -553,7 +553,11 @@ fn standalone(name: &str) -> Result<(), String> {
         }
     };
     let quarantine = quarantined_in(QUARANTINE, name, today());
-    let ended = settle(name, quarantine, result);
+    let ended = settle(
+        name,
+        only_after_boot(quarantine, super::nginx_probe::booted()),
+        result,
+    );
     for line in retry_summary(&[], &quarantined_so_far()) {
         println!("{line}");
     }
@@ -764,6 +768,15 @@ fn retry_annotations(label: &str, retries: &[Retry]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The quarantine of a probe of its own job applies to what happens after its guest booted: an
+/// error of the build (relibc, the packages, the image) fails the job whatever the entry says.
+fn only_after_boot(
+    quarantine: Option<(u32, &'static str)>,
+    booted: bool,
+) -> Option<(u32, &'static str)> {
+    quarantine.filter(|_| booted)
 }
 
 /// The end of a probe: a quarantined probe's failure is printed and does not fail the run.
@@ -1445,7 +1458,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(name) = &options.probe {
         if options.group.is_some() {
-            return Err("ci takes --group or --probe, not both".to_owned());
+            return Err("ci takes one of --group and --probe".to_owned());
         }
         jobs::keep_going(true);
         for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
@@ -1852,6 +1865,22 @@ mod tests {
             quarantine_line("p", 545, "2026-12-10", "broken\nmore"),
             "QUARANTINED: p (#545, until 2026-12-10): broken"
         );
+    }
+
+    #[test]
+    fn a_build_error_is_not_quarantined_and_a_run_error_is() {
+        let q = Some((826, "2026-12-17"));
+        // The guest never booted: the failure stands.
+        assert_eq!(
+            settle("p", only_after_boot(q, false), Err("relibc failed".into())),
+            Err("relibc failed".to_owned())
+        );
+        // The guest booted: the entry applies.
+        assert_eq!(
+            settle("p", only_after_boot(q, true), Err("4b failed".into())),
+            Ok(())
+        );
+        assert_eq!(only_after_boot(None, true), None);
     }
 
     #[test]
