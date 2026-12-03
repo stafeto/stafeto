@@ -453,7 +453,7 @@ const BUDGET_NAMED: [&str; 2] = ["service-budget", "budget-breaks"];
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 13] = [
+const HEAVY: [&str; 17] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -461,6 +461,12 @@ const HEAVY: [&str; 13] = [
     "random restart breaks",
     "efi breaks",
     "layer-probe steps",
+    // Two threads of the emulation and three spinning programs of the guest: the ratios of the
+    // loaded phase against the quiet one need the host to itself.
+    "layer-load",
+    "layer-load break datafs-worker-at-programs",
+    "layer-load break layerd-hasher-below-programs",
+    "layer-load break layerd-freeze-unpressed",
     "posix-procs smp 4",
     "net-probe",
     "fstack-device",
