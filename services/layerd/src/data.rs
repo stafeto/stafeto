@@ -16,6 +16,9 @@ pub struct Data {
     /// What the calls cost the loop in time (the loop's calls alone are read; the worker's session
     /// counts its own and nobody reads them).
     pub stats: Stats,
+    /// Whether the calls count in `TALLY` (the loop's session does; the threads' own do not).
+    #[cfg_attr(not(feature = "steps"), allow(dead_code))]
+    counted: bool,
 }
 
 impl Data {
@@ -23,7 +26,71 @@ impl Data {
         Data {
             session,
             stats: Stats::default(),
+            counted: false,
         }
+    }
+
+    /// The session of the loop: its calls are counted for the kind of step that makes them
+    /// (`TALLY`, the build with the feature `steps`).
+    pub fn of_loop(session: Handle<Channel>) -> Data {
+        Data {
+            counted: true,
+            ..Data::new(session)
+        }
+    }
+}
+
+/// The calls of the loop to the data file service by kind of step (#663).
+#[cfg(feature = "steps")]
+pub static TALLY: layerd::calls::Tally = layerd::calls::Tally::new();
+
+/// The loop's step is of the kind `slot` (`layerd::calls`); nothing without the feature `steps`.
+pub fn kind(slot: usize) {
+    #[cfg(feature = "steps")]
+    TALLY.begin(slot);
+    #[cfg(not(feature = "steps"))]
+    let _ = slot;
+}
+
+/// The part of the step that is in progress (`layerd::calls::Tally::detail`).
+pub fn detail(detail: u32) {
+    #[cfg(feature = "steps")]
+    TALLY.detail(detail);
+    #[cfg(not(feature = "steps"))]
+    let _ = detail;
+}
+
+/// The name of a method for the line of the calls: the one of `proto_data`, or none.
+#[cfg(feature = "steps")]
+struct Called(u16);
+
+#[cfg(feature = "steps")]
+impl core::fmt::Display for Called {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match Method::from_number(self.0) {
+            Some(m) => write!(f, "{m:?}"),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// After each step, the line of a kind whose step made more calls than any before.
+#[cfg(feature = "steps")]
+pub fn tell_calls() {
+    if let Some(l) = TALLY.end() {
+        rt::println!(
+            "layerd: calls kind {} ({}): {} to the data file service in a step, waited {} ticks, the longest {} ticks (method {}, {}), step {}; {} steps, {} calls so far",
+            l.slot,
+            layerd::calls::slot_name(l.slot),
+            l.calls,
+            l.waited,
+            l.longest,
+            l.method,
+            Called(l.method),
+            l.detail,
+            l.steps,
+            l.total
+        );
     }
 }
 
@@ -98,8 +165,12 @@ impl Data {
         let method = u16::from_le_bytes([w.as_bytes()[0], w.as_bytes()[1]]);
         let sent = rt::time::now();
         let answer = sys::send(&self.session, w.as_bytes());
-        self.stats
-            .record(method, rt::time::now().saturating_sub(sent));
+        let waited = rt::time::now().saturating_sub(sent);
+        self.stats.record(method, waited);
+        #[cfg(feature = "steps")]
+        if self.counted {
+            TALLY.call(method, waited);
+        }
         let reply = match answer {
             Ok(reply) => reply,
             Err(abi::Error::PeerClosed) => {

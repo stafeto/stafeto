@@ -403,6 +403,7 @@ fn main(_: u64) -> u64 {
     {
         rt::service::report_steps(18);
         rt::service::table_steps_from(16);
+        rt::service::step_after(data::tell_calls);
     }
     // SAFETY: the statics are used by this thread alone from here on.
     let (index, scan, workers, changes) = unsafe {
@@ -426,11 +427,14 @@ fn main(_: u64) -> u64 {
         index,
         scan,
         workers,
-        data::Data::new(session),
+        data::Data::of_loop(session),
         lower::Ram::new(files),
         epoch,
     );
+    data::kind(layerd::calls::PREPARE);
     core.prepare();
+    #[cfg(feature = "steps")]
+    data::tell_calls();
     if core.cleared != 0 {
         rt::println!(
             "layerd: work/ held {} names an earlier instance left, removed",
@@ -1167,6 +1171,7 @@ impl Layerd {
         if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
             self.squash_turn = false;
             let began = rt::time::now();
+            data::detail(layerd::calls::D_SQUASH);
             let stepped = self.core.squash_step();
             if cfg!(feature = "steps") {
                 let took = rt::time::now().saturating_sub(began);
@@ -1217,6 +1222,7 @@ impl Layerd {
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
+            data::detail(layerd::calls::D_REAP);
             let more = self.core.reap_step();
             #[cfg(feature = "steps")]
             rt::service::step_detail(1300 + u64::from(self.core.index.last_work));
@@ -1240,6 +1246,7 @@ impl Layerd {
         };
         self.next_job = (place + 1) % (JOBS + 1);
         if place == JOBS {
+            data::detail(layerd::calls::D_COMMIT);
             self.commit_job();
             if self.has_jobs() || self.core.reaping() {
                 let _ = sys::notify(&self.walk_step, 1);
@@ -1259,6 +1266,7 @@ impl Layerd {
                 self.core.change_abandon(&mut self.changes[place]);
                 self.jobs[place] = None;
             } else {
+                data::detail(layerd::calls::D_CHANGE);
                 self.change_job(place);
             }
         } else if let Some(job) = self.jobs[place].take() {
@@ -1267,6 +1275,7 @@ impl Layerd {
                     self.core.open_abandon(cont);
                 }
             } else {
+                data::detail(layerd::calls::D_ADVANCE);
                 self.jobs[place] = self.advance(place, job);
             }
         }
@@ -3083,6 +3092,8 @@ impl Service<0> for Layerd {
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
         self.press();
         let method = r.method();
+        data::kind(layerd::calls::slot_of_method(method));
+        data::detail(u32::from(method));
         // The method is the detail of the longest step of its kind (the line of the steps).
         #[cfg(feature = "steps")]
         rt::service::step_detail(u64::from(method));
@@ -3143,6 +3154,7 @@ impl Service<0> for Layerd {
     fn closed(&mut self, label: u64) {
         #[cfg(feature = "steps")]
         serve_line();
+        data::kind(layerd::calls::GONE);
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
@@ -3196,6 +3208,7 @@ impl Service<0> for Layerd {
         if notice.label == LABEL_WALK {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1000);
+            data::kind(layerd::calls::WALK);
             self.walk_job();
             // The last job that ended lets the order that held new jobs start.
             if self.holding && !self.has_jobs() {
@@ -3209,17 +3222,20 @@ impl Service<0> for Layerd {
             rt::service::step_own();
             #[cfg(feature = "steps")]
             rt::service::step_detail(1200);
+            data::kind(layerd::calls::ORDER);
             self.order_step();
             return;
         }
         if notice.label == LABEL_COPY {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1100);
+            data::kind(layerd::calls::COPY);
             self.copies_ended();
             return;
         }
         #[cfg(feature = "steps")]
         rt::service::step_detail(2000);
+        data::kind(layerd::calls::LOOP);
         if notice.label != LABEL_STEP {
             return;
         }

@@ -294,6 +294,14 @@ pub fn steps(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     let rows = crate::layer_steps::gate(&output.lines)?;
     println!(
+        "layer-names-probe steps: calls of the loop to the data file service by kind of step (counted only, no gate yet): {}",
+        crate::layer_steps::calls_text(&output.lines)
+    );
+    println!(
+        "layer-names-probe steps: longest job of the data file service by method with the reads of the device (told only, no gate yet): {}",
+        crate::layer_steps::jobs_text(&output.lines)
+    );
+    println!(
         "layer-names-probe steps on {} under -icount: steps of the layer service (kind, ticks, detail) {rows:?}, none over 0.9 B ({}) in {seconds} s: ok",
         machine.name,
         crate::TERM_B * 9 / 10
