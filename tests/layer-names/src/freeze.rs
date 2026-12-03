@@ -173,6 +173,15 @@ fn take_long(
             return Err(1);
         }
     };
+    take_key(s, key, what)
+}
+
+/// TAKE until the long operation `key` is READY: its record, or the code of its refusal.
+fn take_key(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    key: u64,
+    what: &str,
+) -> Result<([u8; 600], usize), i32> {
     let mut take = Writer::new();
     if l::write_key(l::Method::Take, key, &mut take).is_err() {
         return Err(1);
@@ -212,6 +221,172 @@ fn take_long(
     }
     say(format_args!("{what} FAILED: the job did not end"));
     Err(1)
+}
+
+/// `queued [note]`: a FREEZE of one session that is not taken, and a ROLLBACK to the layer it
+/// freezes from a second session, sent right behind it (stafeto#838). The FREEZE is in progress
+/// until its layer is sealed, so the service keeps the ROLLBACK in its queue and prints `a rollback
+/// waits for its turn`. The ROLLBACK is taken to READY first, while the result of the FREEZE waits
+/// for its TAKE: a finished order holds no turn, so the ROLLBACK ends. Then the FREEZE is taken.
+/// Prints `queued ok frozen=NN rolled=MM`.
+pub fn queued(note: &[u8]) -> i32 {
+    let (Some(a), Some(b)) = (open_session(), open_session()) else {
+        say(format_args!("queued FAILED: no session"));
+        return 1;
+    };
+    let mut status = Writer::new();
+    if l::write_empty(l::Method::Status, &mut status).is_err() {
+        return 1;
+    }
+    let Some(st) = call(&a, status.as_bytes(), rt::handle::Outgoing::new()) else {
+        say(format_args!("queued FAILED: no answer to STATUS"));
+        return 1;
+    };
+    let Ok(st) = l::Stat::read(st.all()) else {
+        say(format_args!("queued FAILED: STATUS"));
+        return 1;
+    };
+    let live = st.live;
+    let mut freeze = Writer::new();
+    let mut rollback = Writer::new();
+    if l::write_freeze(note, &mut freeze).is_err()
+        || l::write_select(
+            l::Method::Rollback,
+            &l::Selector::Number(live),
+            l::ALLOW_STACK,
+            &mut rollback,
+        )
+        .is_err()
+    {
+        return 1;
+    }
+    let (Some(key_a), Some(key_b)) = (
+        start_long(&a, freeze.as_bytes(), "queued freeze"),
+        start_long(&b, rollback.as_bytes(), "queued rollback"),
+    ) else {
+        return 1;
+    };
+    let rolled = match take_key(&b, key_b, "queued rollback") {
+        Ok((bytes, n)) => match l::read_live(&bytes[..n]) {
+            Ok(x) => x,
+            Err(_) => {
+                say(format_args!("queued FAILED: the record of the rollback"));
+                return 1;
+            }
+        },
+        Err(code) => return code,
+    };
+    let frozen = match take_key(&a, key_a, "queued freeze") {
+        Ok((bytes, n)) => match l::Frozen::read(&bytes[..n]) {
+            Ok(f) if f.sealed.is_sealed() && f.sealed.number == live => f.sealed.number,
+            _ => {
+                say(format_args!("queued FAILED: the record of the freeze"));
+                return 1;
+            }
+        },
+        Err(code) => return code,
+    };
+    say(format_args!("queued ok frozen={frozen} rolled={rolled}"));
+    0
+}
+
+/// The four orders of `send_four`: the session and key of each.
+pub struct Four([(rt::handle::Handle<rt::handle::Channel>, u64); 4]);
+
+/// Four sessions send an order each, with no TAKE: a FREEZE with the note, a ROLLBACK to layer 98,
+/// a REMOVE of layer 97 and a SQUASH of the layers 96 to 95 (none of the three exists). While the
+/// caller holds the service busy (a copy up in work, which keeps the FREEZE waiting, and every
+/// order behind a waiting one waits) all four wait in the queue of the service, which prints
+/// `a squash waits for its turn, 4 in the queue` for the last (stafeto#838). The probe of the steps
+/// measures the start of the first of them with the other three behind it.
+pub fn send_four(note: &[u8]) -> Option<Four> {
+    let (a, b, c, d) = (
+        open_session()?,
+        open_session()?,
+        open_session()?,
+        open_session()?,
+    );
+    let (mut freeze, mut rollback, mut remove, mut squash) =
+        (Writer::new(), Writer::new(), Writer::new(), Writer::new());
+    l::write_freeze(note, &mut freeze).ok()?;
+    l::write_select(
+        l::Method::Rollback,
+        &l::Selector::Number(98),
+        l::ALLOW_STACK,
+        &mut rollback,
+    )
+    .ok()?;
+    l::write_select(
+        l::Method::Remove,
+        &l::Selector::Number(97),
+        l::ALLOW_STACK,
+        &mut remove,
+    )
+    .ok()?;
+    l::write_squash(
+        &l::Selector::Number(96),
+        &l::Selector::Number(95),
+        &mut squash,
+    )
+    .ok()?;
+    let ka = start_long(&a, freeze.as_bytes(), "freeze")?;
+    let kb = start_long(&b, rollback.as_bytes(), "rollback")?;
+    let kc = start_long(&c, remove.as_bytes(), "remove")?;
+    let kd = start_long(&d, squash.as_bytes(), "squash")?;
+    Some(Four([(a, ka), (b, kb), (c, kc), (d, kd)]))
+}
+
+/// Ends the four orders: the SQUASH is cancelled (CANCELLED, nothing done), the FREEZE ends with
+/// its layer sealed, and the ROLLBACK and the REMOVE end refused (no such layer). 0 when all four
+/// went so.
+pub fn end_four(four: Four) -> i32 {
+    let [(a, ka), (b, kb), (c, kc), (d, kd)] = four.0;
+    let mut cancel = Writer::new();
+    if l::write_key(l::Method::Cancel, kd, &mut cancel).is_err() {
+        return 1;
+    }
+    let Some(answer) = call(&d, cancel.as_bytes(), rt::handle::Outgoing::new()) else {
+        say(format_args!("four FAILED: no answer to CANCEL"));
+        return 1;
+    };
+    if !matches!(long::Reply::read(answer.all()), Ok(long::Reply::Cancelled)) {
+        say(format_args!(
+            "four FAILED: the squash was not cancelled ({})",
+            answer.status()
+        ));
+        return 1;
+    }
+    let frozen = take_key(&a, ka, "freeze");
+    let rolled = take_key(&b, kb, "rollback");
+    let removed = take_key(&c, kc, "remove");
+    match (frozen, rolled, removed) {
+        (Ok((bytes, n)), Err(_), Err(_)) => result(&bytes[..n]),
+        _ => {
+            say(format_args!(
+                "four FAILED: the freeze ends and the two refusals come"
+            ));
+            1
+        }
+    }
+}
+
+/// Sends a long request and returns its key, with no TAKE.
+fn start_long(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    request: &[u8],
+    what: &str,
+) -> Option<u64> {
+    let a = call(s, request, rt::handle::Outgoing::new())?;
+    match (a.status(), long::Reply::read(a.all())) {
+        (0, Ok(long::Reply::Wait(key))) => Some(key),
+        _ => {
+            say(format_args!(
+                "{what} FAILED: the answer is no WAIT ({})",
+                a.status()
+            ));
+            None
+        }
+    }
 }
 
 /// A layer named by a number or by a chain id (64 hex digits).

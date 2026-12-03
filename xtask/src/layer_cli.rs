@@ -56,6 +56,8 @@ pub fn is_image(name: &str) -> bool {
 /// with the fault when `broken`.
 pub fn programs(broken: bool) -> Vec<ImageProgram> {
     let mut list = crate::aws_qemu_program_list(true, false);
+    // The program that sends the long requests of the probe of the queue (`layer-names queued`).
+    list.push(("layer-names", "layer-names", 64 * 1024, &[]));
     if broken {
         let features: &'static [&'static str] = &[BREAK_FEATURE];
         for p in list.iter_mut().filter(|p| p.1 == "layer") {
@@ -72,6 +74,7 @@ fn extra_files() -> Result<Vec<crate::rootfs::RootFile>, String> {
         .into_iter()
         .filter(|f| f.path == "/test" || f.path == "/test/runas")
         .collect();
+    files.push(crate::rootfs::layer_names_file());
     files.push(crate::rootfs::RootFile {
         path: "/etc/rc.d/layer-cli",
         mode: 0o755,
@@ -391,45 +394,29 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
         list_line(&[l], interrupted, "frozen", "sealed").is_some()
     })?;
 
-    // A rollback sent while the seal of the layer it names runs (stafeto#838): the service takes it
-    // and answers when its turn comes, so it ends with exit 0 and the layer rolled back to, and
-    // the freeze that sealed ends with exit 0 as well. The seal was seen running before the
-    // rollback went.
-    let seen = said
-        .iter()
-        .find_map(|l| l.strip_prefix("seal seen after "))
-        .ok_or("layer-cli: the seal of the queued freeze was not looked for")?;
-    let (polls, live) = seen
-        .split_once(" polls, live layer ")
-        .ok_or_else(|| format!("layer-cli: the line of the seal is odd: {seen}"))?;
-    if polls.parse::<u32>().map_or(true, |n| n >= 2000) {
-        return Err(format!(
-            "layer-cli: the seal of the queued freeze never showed in STATUS: {seen}"
-        ));
-    }
-    step(&said, "queuedfreeze").needs(0, "the layer the freeze sealed", |l| {
-        froze(l, live).is_some()
-    })?;
-    // The service says it took the order and kept it for its turn.
+    // A rollback sent while a freeze is in progress (stafeto#838): the service keeps it in its
+    // queue (the line of the service), and it ends with the layer rolled back to while the result
+    // of the freeze waits for its TAKE; the freeze is taken after it and ends as well.
     if !lines
         .iter()
         .any(|l| l.contains("layerd: a rollback waits for its turn, "))
     {
-        return Err(format!(
-            "layer-cli: rollbackq: the service did not queue the rollback that came while the seal ran ({seen})"
-        ));
+        return Err(
+            "layer-cli: queuedrb: the service did not queue the rollback that came while the freeze was in progress"
+                .to_owned(),
+        );
     }
-    let want = format!("rolled back to layer {live}, live layer ");
-    let queued = step(&said, "rollbackq");
-    queued.needs(0, "the layer the root went back to", |l| {
-        l.starts_with(&want)
+    step(&said, "queuedrb").needs(0, "the freeze and the rollback that ended", |l| {
+        let Some(rest) = l.strip_prefix("layer-names: queued ok frozen=") else {
+            return false;
+        };
+        rest.split_once(" rolled=").is_some_and(|(f, r)| {
+            !f.is_empty()
+                && f.bytes().all(|c| c.is_ascii_digit())
+                && r.bytes().all(|c| c.is_ascii_digit())
+                && !r.is_empty()
+        })
     })?;
-    if queued.lines.iter().any(|l| l.contains("BUSY")) {
-        return Err(format!(
-            "layer-cli: rollbackq: the rollback met BUSY: {:?}",
-            queued.lines
-        ));
-    }
     // A freeze with a file of the live layer open for writing is refused with the cause, and goes
     // through once the file is closed.
     step(&said, "freezewriters").needs(1, "the refusal that names the cause", |l| {
@@ -702,13 +689,9 @@ mod tests {
         "layer-cli: listint: 07 frozen sealed ec0d020f966e 4261c3b4d48f 16777216 2026-12-03 12:54:40 big2",
         "layer-cli: listint: 08 live unsealed - - 0 -",
         "layer-cli: listint exit 0",
-        "layer-cli: seal seen after 3 polls, live layer 08",
         "layerd: a rollback waits for its turn, 1 in the queue",
-        "layer-cli: rollbackq: rolled back to layer 08, live layer 10",
-        "layer-cli: rollbackq: programs that hold directories of the root get EIO; a reboot is the clean way",
-        "layer-cli: rollbackq exit 0",
-        "layer-cli: queuedfreeze: froze layer 08, root 5f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 5ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 09",
-        "layer-cli: queuedfreeze exit 0",
+        "layer-cli: queuedrb: layer-names: queued ok frozen=8 rolled=10",
+        "layer-cli: queuedrb exit 0",
         "layer-cli: freezewriters: layer: freeze: WRITERS: a file of the live layer is open for writing; close it or stop the program that holds it, then try again",
         "layer-cli: freezewriters exit 1",
         "layer-cli: freezereleased: froze layer 10, root 6f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 6ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 11",
@@ -802,8 +785,7 @@ mod tests {
             ("intcheck", 1),
             ("intfreeze", 0),
             ("listint", 0),
-            ("rollbackq", 0),
-            ("queuedfreeze", 0),
+            ("queuedrb", 0),
             ("freezewriters", 1),
             ("freezereleased", 0),
         ] {
@@ -867,28 +849,22 @@ mod tests {
         assert!(error.contains("ended before the signal came"), "{error}");
     }
 
-    /// A rollback that met BUSY, a refusal that does not name the cause, and a seal that never
-    /// showed in STATUS fail the probe.
+    /// A queued rollback that failed or did not wait, and a refusal that does not name the cause,
+    /// fail the probe.
     #[test]
     fn the_queued_rollback_and_the_named_refusal_are_checked() {
         let lines = changed(
             BOOT_ONE,
-            "rolled back to layer 08, live",
-            "BUSY: rolled back to layer 08, live",
+            "queued ok frozen=8 rolled=10",
+            "queued FAILED: the answer is no WAIT",
         );
-        assert!(read_phase1(&lines).unwrap_err().contains("rollbackq"));
+        assert!(read_phase1(&lines).unwrap_err().contains("queuedrb"));
         let lines = changed(
             BOOT_ONE,
             "WRITERS: a file of the live layer is open for writing",
             "BUSY: the layer service is busy",
         );
         assert!(read_phase1(&lines).unwrap_err().contains("freezewriters"));
-        let lines = changed(
-            BOOT_ONE,
-            "seal seen after 3 polls",
-            "seal seen after 2000 polls",
-        );
-        assert!(read_phase1(&lines).unwrap_err().contains("never showed"));
         let unqueued: Vec<String> = console(BOOT_ONE)
             .into_iter()
             .filter(|l| !l.contains("waits for its turn"))

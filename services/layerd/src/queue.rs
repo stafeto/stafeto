@@ -126,6 +126,88 @@ impl Queue {
     }
 }
 
+/// The longest body of a result that waits for its TAKE (the record of a CHECK holds a path).
+pub const BODY_MAX: usize = 600;
+
+/// The bytes of a READY record, or the code of the refusal.
+pub type Body = Result<([u8; BODY_MAX], usize), u32>;
+
+/// A record as a result that waits; INVALID when it is longer than `BODY_MAX`.
+pub fn body_of(bytes: &[u8]) -> Body {
+    let mut out = [0; BODY_MAX];
+    if bytes.len() > out.len() {
+        return Err(l::INVALID);
+    }
+    out[..bytes.len()].copy_from_slice(bytes);
+    Ok((out, bytes.len()))
+}
+
+/// The result of a long operation that has ended, kept until its client takes it (TAKE or CANCEL)
+/// or goes. The operation itself is over: it holds no lock and no turn, so an order of another
+/// session starts at once, and a client that never takes its result stops nobody. Each result
+/// holds a key of the service's table of long operations, which has `JOBS_MAX` places, as many as
+/// this table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finished {
+    pub label: u64,
+    pub key: u64,
+    pub result: Body,
+}
+
+pub struct Results {
+    items: [Option<Finished>; l::JOBS_MAX as usize],
+}
+
+impl Default for Results {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Results {
+    pub const fn new() -> Results {
+        Results {
+            items: [None; l::JOBS_MAX as usize],
+        }
+    }
+
+    /// Keeps a result; false when the table is full.
+    pub fn put(&mut self, label: u64, key: u64, result: Body) -> bool {
+        match self.items.iter_mut().find(|x| x.is_none()) {
+            Some(slot) => {
+                *slot = Some(Finished { label, key, result });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes the result of the operation `key` of the session `label` out.
+    pub fn take(&mut self, label: u64, key: u64) -> Option<Finished> {
+        self.items
+            .iter_mut()
+            .find(|x| x.is_some_and(|f| f.label == label && f.key == key))
+            .and_then(Option::take)
+    }
+
+    /// Drops the results of a session that went.
+    pub fn drop_label(&mut self, label: u64) {
+        for slot in self.items.iter_mut() {
+            if slot.is_some_and(|f| f.label == label) {
+                *slot = None;
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.iter().flatten().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +285,41 @@ mod tests {
             panic!("a freeze");
         };
         assert_eq!(&note[..usize::from(len)], b"hello");
+    }
+
+    /// The order of a session B starts (and ends) while the result of the order of a session A,
+    /// which finished before it, waits for a TAKE that never comes: the result sits in `Results`
+    /// and holds no turn.
+    #[test]
+    fn a_result_nobody_takes_holds_no_turn() {
+        let mut q = Queue::new();
+        let mut done = Results::new();
+        // A's order started first and ended: its result is kept for A.
+        assert!(done.put(1, 10, body_of(b"froze")));
+        // B's order waits behind nothing: the queue is empty of A, so B is first.
+        q.push(2, 20, rollback(7)).unwrap();
+        assert_eq!(q.front().map(|w| w.label), Some(2));
+        let b = q.pop().unwrap();
+        assert!(done.put(b.label, b.key, body_of(b"rolled")));
+        // B takes its result while A's still waits; A takes it later, once.
+        let got = done.take(2, 20).unwrap();
+        assert_eq!(got.result, body_of(b"rolled"));
+        assert_eq!(done.len(), 1);
+        assert_eq!(done.take(1, 99), None);
+        assert_eq!(done.take(1, 10).unwrap().result, body_of(b"froze"));
+        assert_eq!(done.take(1, 10), None);
+    }
+
+    #[test]
+    fn the_results_of_a_session_that_goes_are_dropped_and_the_table_is_bounded() {
+        let mut done = Results::new();
+        for key in 0..u64::from(l::JOBS_MAX) {
+            assert!(done.put(1 + key % 2, key, Err(l::IO)));
+        }
+        assert!(!done.put(3, 99, Err(l::IO)), "full");
+        done.drop_label(1);
+        assert_eq!(done.len(), l::JOBS_MAX as usize / 2);
+        assert!(done.put(3, 99, Err(l::IO)));
+        assert_eq!(body_of(&[0; BODY_MAX + 1]), Err(l::INVALID));
     }
 }
