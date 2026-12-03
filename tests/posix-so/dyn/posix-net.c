@@ -3626,8 +3626,8 @@ static int dump_interest(void)
 		if (child == 0) {
 			int fd = socket(AF_INET, SOCK_DGRAM, 0);
 			int rc = fd < 0 ? -1 : setsockopt(fd, SOL_SOCKET, SO_STAFETO_HOLD, &dump, sizeof dump);
-			printf("posix-net: dump on cpu %d %s\n", cpus[i],
-			       rc == 0 ? "done" : "refused: the service has no probe-dump build");
+			printf("posix-net: dump on cpu %d %s, errno %d\n", cpus[i],
+			       rc == 0 ? "done" : "refused: the service has no probe-dump build", rc == 0 ? 0 : errno);
 			fflush(stdout);
 			_exit(rc == 0 ? 0 : 1);
 		}
