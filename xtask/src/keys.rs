@@ -98,9 +98,61 @@ fn create_new(path: &Path, mode: u32, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A name for a temporary file beside `path` that no other job or thread of any process uses.
+fn temp_beside(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Writes `data` to `path` whole and in one step: to a temporary name first, then renamed over
+/// `path`, so a reader meets the old file or the new one and never half of either. Several jobs
+/// may do it at once.
+fn write_atomic(path: &Path, mode: u32, data: &[u8]) -> Result<(), String> {
+    let temp = temp_beside(path);
+    create_new(&temp, mode, data)?;
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Puts `data` at `path` if nothing is there: written whole to a temporary name and linked into
+/// place, so a reader never meets half a file. Whether this call put it there (false: another did).
+fn link_new(path: &Path, mode: u32, data: &[u8]) -> Result<bool, String> {
+    let temp = temp_beside(path);
+    create_new(&temp, mode, data)?;
+    let made = match fs::hard_link(&temp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    let _ = fs::remove_file(&temp);
+    made
+}
+
 /// A new key pair in `dir` (created with mode 0700 if missing); the public
 /// line. Fails when either file exists.
 pub fn generate(role: Role, name: &str, dir: &Path, root: &Path) -> Result<String, String> {
+    generate_inner(role, name, dir, root, false).map(|line| line.unwrap_or_default())
+}
+
+/// `generate`; with `shared` several jobs may make the pair at once: the one whose public half is
+/// linked first makes the pair and the others get None (they wait for the private half).
+fn generate_inner(
+    role: Role,
+    name: &str,
+    dir: &Path,
+    root: &Path,
+    shared: bool,
+) -> Result<Option<String>, String> {
     if Name::new(name).is_err() || !role_name(name, role) {
         return Err(format!(
             "{name}: a {0} key is named ...-{0} or ...-{0}-N (lower case, digits and dashes, up to 63 bytes)",
@@ -110,6 +162,7 @@ pub fn generate(role: Role, name: &str, dir: &Path, root: &Path) -> Result<Strin
     // A directory that is not there yet is made closed to other users; one
     // that exists keeps the mode its owner gave it.
     if !dir.exists() {
+        // Another job may make the directory at the same moment: `recursive` accepts that.
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -128,10 +181,18 @@ pub fn generate(role: Role, name: &str, dir: &Path, root: &Path) -> Result<Strin
         return Err("the new key does not verify its own signature".into());
     }
     let key_path = dir.join(format!("{name}.key"));
-    create_new(&key_path, 0o600, keyfile::private_pem(&seed).as_bytes())?;
     let line = keyfile::public_line(&pair);
+    if shared {
+        // The public half decides who makes the pair; the private half comes second, whole.
+        if !link_new(&dir.join(format!("{name}.pub")), 0o644, line.as_bytes())? {
+            return Ok(None);
+        }
+        link_new(&key_path, 0o600, keyfile::private_pem(&seed).as_bytes())?;
+        return Ok(Some(line));
+    }
+    create_new(&key_path, 0o600, keyfile::private_pem(&seed).as_bytes())?;
     create_new(&dir.join(format!("{name}.pub")), 0o644, line.as_bytes())?;
-    Ok(line)
+    Ok(Some(line))
 }
 
 /// The development pair `name` in `dir`, made if it does not exist yet; its
@@ -142,10 +203,24 @@ pub fn load_or_generate(
     dir: &Path,
     root: &Path,
 ) -> Result<([u8; 32], Key), String> {
-    if !dir.join(format!("{name}.key")).exists() {
-        generate(role, name, dir, root)?;
+    let key_path = dir.join(format!("{name}.key"));
+    if !key_path.exists() {
+        // A pair that another job is making: wait until its private half is there, whole.
+        if generate_inner(role, name, dir, root, true)?.is_none() {
+            let mut waited = 0;
+            while !key_path.exists() {
+                if waited >= 600 {
+                    return Err(format!(
+                        "{}: another job did not finish the key",
+                        key_path.display()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                waited += 1;
+            }
+        }
     }
-    let seed = read_private(&dir.join(format!("{name}.key")))?;
+    let seed = read_private(&key_path)?;
     let key = Key {
         name: Name::new(name).map_err(|_| format!("{name}: not a key name"))?,
         public: sig::public_key(&seed),
@@ -190,10 +265,7 @@ pub fn dev_keys(tree: &Path) -> Result<DevKeys, String> {
                 from,
                 from + DEFAULT_DAYS * DAY,
             );
-            let temp = path.with_extension("cert.tmp");
-            let _ = fs::remove_file(&temp);
-            create_new(&temp, 0o644, &c.to_bytes())?;
-            fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+            write_atomic(&path, 0o644, &c.to_bytes())?;
             c
         }
     };
@@ -397,10 +469,7 @@ pub fn certify(c: &Certify, tree: &Path) -> Result<(PathBuf, String), String> {
         .out
         .clone()
         .unwrap_or_else(|| c.key.with_extension("cert"));
-    let temp = path.with_extension("cert.tmp");
-    let _ = fs::remove_file(&temp);
-    create_new(&temp, 0o644, &cert.to_bytes())?;
-    fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_atomic(&path, 0o644, &cert.to_bytes())?;
     let summary = format!(
         "{} for {} from {} to {}, issued by {}",
         key.name.as_str(),
@@ -486,10 +555,7 @@ pub struct Revoke {
 }
 
 fn write_closed(path: &Path, data: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension("tmp");
-    let _ = fs::remove_file(&temp);
-    create_new(&temp, 0o644, data)?;
-    fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_atomic(path, 0o644, data)
 }
 
 /// Signs `entries` as the list number `serial` with the root and writes
@@ -819,6 +885,39 @@ pub fn command(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Jobs of `ci` that need the development keys start together: one pair is made, every job gets
+    /// it, and none fails with "File exists".
+    #[test]
+    fn many_jobs_making_the_development_keys_at_once_get_one_pair() {
+        for round in 0..5 {
+            let tree = std::env::temp_dir().join(format!(
+                "stafeto-dev-keys-race-{}-{round}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&tree);
+            fs::create_dir_all(&tree).unwrap();
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let tasks: Vec<_> = (0..12).map(|_| scope.spawn(|| dev_keys(&tree))).collect();
+                tasks.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let first = results[0].as_ref().unwrap_or_else(|e| panic!("{e}"));
+            for r in &results {
+                let k = r.as_ref().unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(k.root_seed, first.root_seed);
+                assert_eq!(k.release_seed, first.release_seed);
+                assert_eq!(k.certificate, first.certificate);
+            }
+            let dir = tree.join("target").join("keys");
+            let stray: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+                .collect();
+            assert!(stray.is_empty(), "{stray:?}");
+            let _ = fs::remove_dir_all(&tree);
+        }
+    }
     use super::*;
     use pkgfmt::{Block, Kind, Trust, trust};
     use std::os::unix::fs::PermissionsExt;

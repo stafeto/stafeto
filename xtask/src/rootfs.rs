@@ -2323,6 +2323,7 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
 
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
+    let image = name;
     let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
@@ -2472,7 +2473,13 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                     }
                 }
                 if name == "boot-aws-qemu.img" {
-                    let script = crate::net_try::key_script();
+                    // The probe of the command `layer` has no login: its image must not fix the key of a run
+                    // of `net-try` that builds its own image in the same process.
+                    let script = if crate::layer_cli::is_image(image) {
+                        crate::net_try::placeholder_key_script()
+                    } else {
+                        crate::net_try::key_script()
+                    };
                     for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/ec2-key") {
                         f.source = Some(Source::Bytes("ec2-key-probe", script));
                     }

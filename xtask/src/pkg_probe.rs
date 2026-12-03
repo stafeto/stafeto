@@ -322,11 +322,18 @@ pub(crate) fn test_files() -> Result<Vec<rootfs::RootFile>, String> {
     crate::run_cmd(&mut cmd)?;
     let path = crate::cargo_output(&target_dir(), crate::PROGRAM_TARGET, BOOT_PROFILE, "runas");
     // The file the linker wrote carries its debug information (6.7 MB); the image holds it stripped.
-    let stripped = target_dir().join("pkg-probe").join("runas");
+    // A name of this call: `pkg-probe` and `layer-cli` strip their copies at the same time.
+    static COPY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let stripped = target_dir().join("pkg-probe").join(format!(
+        "runas.{}.{}",
+        std::process::id(),
+        COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(stripped.parent().ok_or("no directory")?).map_err(|e| e.to_string())?;
     std::fs::copy(&path, &stripped).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::strip_elf(&stripped, &crate::llvm_tool("llvm-objcopy")?)?;
     let runas = std::fs::read(&stripped).map_err(|e| format!("{}: {e}", stripped.display()))?;
+    let _ = std::fs::remove_file(&stripped);
     let leak = |b: Vec<u8>| -> &'static [u8] { Box::leak(b.into_boxed_slice()) };
     let file =
         |path: &'static str, mode: u32, tag: &'static str, bytes: Vec<u8>| rootfs::RootFile {

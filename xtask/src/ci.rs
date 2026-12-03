@@ -148,6 +148,17 @@ struct Split {
 /// The probes with this start of their name run in the group `net`.
 const NET_PREFIX: &str = "net-";
 /// The probes of the group `net` that do not start with the prefix.
+///
+/// `layer-cli` and `layer-cli breaks` run beside `net-try` and the others in the lanes of the group.
+/// What they write under `target/` is theirs alone: the images `boot-layer-cli.img` and
+/// `boot-layer-cli-break.img` with their directories under `images/`, `layer-cli-<pid>-<0|1>/` (the
+/// disk of the loader and the data volume), `efi-vars-layer-cli-*` and the stripped `runas` of
+/// `pkg-probe/` under a name of the call. What they share is made once and read alone: relibc,
+/// the packages of `target/pkg`, the probe CA (made under a lock), the development keys of
+/// `target/keys` (made so that a key another job has just made is reused, `keys::load_or_generate`),
+/// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
+/// key of the run of `net-try` to that job. They forward no port of the host. So they need no lane
+/// of their own (`SOLO`).
 const NET_NAMED: [&str; 20] = [
     "layer-cli",
     "layer-cli breaks",
