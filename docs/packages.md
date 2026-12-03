@@ -1337,6 +1337,10 @@ addresses in `file` (the second directory `/store/v0.0.0-aarch64/` of the mirror
 answers 302 to a third address (`--redirects` of the mirror), and `pkg install doom` puts Doom in
 again. After each refusal `pkg check` and `pkg list` say the same as before.
 
+### The command `layer` beside `pkg`
+
+`/bin/layer` (`apps/layer`) is in every image that has `/bin/pkg`, and it is built, started and checked the same way: a Rust program over the POSIX layer that is started from its file (stack 0 in the image's list, the `PT_GNU_STACK` its build script asks for), whose decisions are a library tested on the host (`cargo test -p layer`) and whose output goes to descriptor 1 and its refusals (`layer: <command>: <CODE>: <reason>`) to descriptor 2. It has the same exit codes as `pkg`: 0 for what was asked, 1 for a refusal or a failure (and for a difference that `layer check` found), 2 for a command line that is not one. `layer list` shows the lower set as the line `[packages]` and a line for each package that `pkg list` shows, under the layers of the root. The commands `freeze`, `rollback`, `squash`, `check` and `remove` need the superuser, which `layer` checks before its first request and the service checks again; `list` and `status` are open to every user. The packages are the lower set of the root, which a snapshot, a rollback or a squash does not touch: they change only through `pkg`, and `layer list` shows the lower set as one line with its root. The commands, the lines and the limits of `layer` are in `docs/layers.md`.
+
 ## What stays for subproject 5
 
 The release of the official repository, and the sandbox and quotas of an application. Nothing here changes the quotas of the
