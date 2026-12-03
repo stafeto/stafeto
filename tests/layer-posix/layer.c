@@ -3129,17 +3129,23 @@ static int cutopsverify_first(void) {
  * an exclusive create is carried out and the service ends before it answers (the names differ,
  * since the layer service passes its names on to the data file service), and an open for writing with O_TRUNC of `.die` ends it at once. A call that changes is
  * not sent again to the next instance (EIO, and the change is there once); a call that reads is
- * sent once to the next instance and answers. */
+ * sent once to the next instance and answers; a call that changes on a session that died with
+ * nothing in flight takes a session of the next instance and succeeds. */
 
-/* Asks again every half second, for up to two minutes, until a stat of `path` answers: the new
- * instance takes a few seconds to mount the volume and build its index. */
+/* Asks again every half second, for up to 60 s of the clock, until a stat of `path` answers: the new
+ * instance takes a few seconds to mount the volume and build its index. A client that waits for
+ * a root that never comes (a service init marked broken) takes seconds in each stat, so the limit
+ * is the clock and not a count. */
 static int up_after(const char *path) {
     struct stat st;
-    for (int i = 0; i < 240; i++) {
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
         if (stat(path, &st) == 0) return 0;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (t.tv_sec - t0.tv_sec >= 60) return -1;
         nap_ms(500);
     }
-    return -1;
 }
 
 /* A process of its own opens `path` for writing with O_TRUNC: the service ends on the name. It
@@ -3159,6 +3165,57 @@ static int ends_service_by(const char *path, const char *after) {
     pid_t pid = 0;
     if (posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ) != 0) return -1;
     return wait_ok(pid);
+}
+
+/* A process that holds a session of the instance that is about to end, and makes a change on it
+ * after the next instance is up, with nothing in flight when the service ended: the change must
+ * succeed with no EIO (the client asks whether its session is closed before it sends a change,
+ * takes a session of the next instance and sends once). It reports on a pipe when it holds the
+ * session and waits for the go on another. The parent starts it before the end of the service,
+ * and sends the go after the read check. */
+static int stale_child(char **argv) {
+    struct stat st;
+    char dir[PATH_MAX];
+    char byte = 'r';
+    int ready = atoi(argv[4]);
+    int go = atoi(argv[5]);
+    if (stat(argv[2], &st) != 0) return 50;
+    if (write(ready, &byte, 1) != 1) return 51;
+    if (read(go, &byte, 1) != 1) return 52;
+    snprintf(dir, sizeof dir, "%s/after-stale", argv[3]);
+    errno = 0;
+    if (mkdir(dir, 0755) != 0) return 53;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 54;
+    if (rmdir(dir) != 0) return 55;
+    return 0;
+}
+
+static pid_t stale_pid[2];
+static int stale_go[2];
+
+static int stale_start(int which, const char *probe, const char *dir) {
+    int ready[2], go[2];
+    char a[16], b[16];
+    if (pipe(ready) != 0 || pipe(go) != 0) return -1;
+    snprintf(a, sizeof a, "%d", ready[1]);
+    snprintf(b, sizeof b, "%d", go[0]);
+    char *argv[] = {"layer-posix", "stale-child", (char *)probe, (char *)dir, a, b, NULL};
+    if (posix_spawn(&stale_pid[which], "/bin/layer-posix", NULL, NULL, argv, environ) != 0) return -1;
+    close(ready[1]);
+    close(go[0]);
+    char byte = 0;
+    if (read(ready[0], &byte, 1) != 1) return -1;
+    close(ready[0]);
+    stale_go[which] = go[1];
+    return 0;
+}
+
+static int stale_finish(int which) {
+    if (stale_pid[which] == 0) return -1;
+    char byte = 'g';
+    if (write(stale_go[which], &byte, 1) != 1) return -1;
+    close(stale_go[which]);
+    return wait_ok(stale_pid[which]);
 }
 
 static int layer_change_after_commit_mkdir(void) {
@@ -3184,6 +3241,7 @@ static int layer_change_after_commit_rmdir(void) {
 static int layer_read_goes_on_once(void) {
     struct stat st;
     LP_CHECK(stat("/rs", &st) == 0); /* this process holds a session of this instance */
+    LP_CHECK(stale_start(0, "/rs", "/rs") == 0);
     LP_CHECK(ends_service_by("/.die", "/rs") == 0);
     /* The next instance is up (the child saw it answer); this process has not touched the service
      * since it ended, so its session is the dead one. The first call meets it and goes on once with
@@ -3224,9 +3282,24 @@ static int data_exclusive_create_after_commit(void) {
 static int data_read_goes_on_once(void) {
     struct stat st;
     LP_CHECK(stat("/data/rsd", &st) == 0);
+    LP_CHECK(stale_start(1, "/data/rsd", "/data/rsd") == 0);
     LP_CHECK(ends_service_by("/data/.die", "/data/rsd") == 0);
     errno = 0;
     LP_CHECK(stat("/data/rsd", &st) == 0 && S_ISDIR(st.st_mode));
+    return 0;
+}
+
+static int layer_change_on_a_dead_session(void) {
+    int code = stale_finish(0);
+    if (code != 0) printf("layer-posix: the process with the dead session ended with %d\n", code);
+    LP_CHECK(code == 0);
+    return 0;
+}
+
+static int data_change_on_a_dead_session(void) {
+    int code = stale_finish(1);
+    if (code != 0) printf("layer-posix: the process with the dead session ended with %d\n", code);
+    LP_CHECK(code == 0);
     return 0;
 }
 
@@ -3234,11 +3307,13 @@ static int restart_first(void) {
     run_check("layer: a mkdir carried out before the service went is EIO and made once", layer_change_after_commit_mkdir);
     run_check("layer: an rmdir carried out before the service went is EIO and done once", layer_change_after_commit_rmdir);
     run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);
+    run_check("layer: a change on a session that died with nothing in flight succeeds", layer_change_on_a_dead_session);
     /* The data file service ends last: the layer service meets its end at its next call to it. */
     run_check("data: a mkdir carried out before the service went is EIO and made once", data_change_after_commit_mkdir);
     run_check("data: an rmdir carried out before the service went is EIO and done once", data_change_after_commit_rmdir);
     run_check("data: an exclusive create carried out before the service went is EIO and made once", data_exclusive_create_after_commit);
     run_check("data: a read is sent once to the next instance", data_read_goes_on_once);
+    run_check("data: a change on a session that died with nothing in flight succeeds", data_change_on_a_dead_session);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -3264,6 +3339,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "child-list") == 0) return child_list(argv);
     if (argc > 1 && strcmp(argv[1], "exit0") == 0) return 0;
     if (argc > 3 && strcmp(argv[1], "die-child") == 0) return die_child(argv[2], argv[3]);
+    if (argc > 5 && strcmp(argv[1], "stale-child") == 0) return stale_child(argv);
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();

@@ -33,10 +33,10 @@ freeze() {
     return 1
 }
 
-# The first path after the end of the layer service may meet the session of the old instance.
+# The first write after the end of the layer service succeeds: the session of the old instance is
+# dead, the client sees it closed before it sends the change, and takes a session of the new one.
 touch_c5() {
-    echo "$1" > /c5/$1-last 2>/dev/null
-    echo "$1" > /c5/$1-last 2>/dev/null
+    echo "$1" > /c5/$1-last || echo "layer-names: write after the restart FAILED"
 }
 
 phase() {

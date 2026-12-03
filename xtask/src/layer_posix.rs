@@ -980,27 +980,30 @@ const PASSED_RESTART: &str = "layer-posix: restart checks passed";
 /// restart`), in the order the probe runs them. The layer service and the data file service are
 /// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
 /// `.die` for writing with O_TRUNC.
-pub const RESTART_CHECKS: [&str; 7] = [
+pub const RESTART_CHECKS: [&str; 9] = [
     "layer: a mkdir carried out before the service went is EIO and made once",
     "layer: an rmdir carried out before the service went is EIO and done once",
     "layer: a read is sent once to the next instance",
+    "layer: a change on a session that died with nothing in flight succeeds",
     "data: a mkdir carried out before the service went is EIO and made once",
     "data: an rmdir carried out before the service went is EIO and done once",
     "data: an exclusive create carried out before the service went is EIO and made once",
     "data: a read is sent once to the next instance",
+    "data: a change on a session that died with nothing in flight succeeds",
 ];
 
 /// The deliberate break of the client (a request that changes is sent again) and the checks it
-/// fails: each change the layer service carried out before it went gets the answer of its second
-/// execution (EEXIST or ENOENT). The checks of the data file service do not tell the break: its
-/// client asks the process service for the new root at once, finds the root of the instance that
-/// ended and gives up (EIO) before init has registered the new one, so a second execution is never
-/// reached there (the layer's client waits for the new root).
+/// fails: each change a service carried out before it went gets the answer of its second execution
+/// (EEXIST or ENOENT). The client of the data file service waits for the new root as the layer's
+/// client does, so the data checks tell the break too.
 pub const RESTART_BREAKS: [(&str, &[&str]); 1] = [(
     "break-resend-all",
     &[
         "layer: a mkdir carried out before the service went is EIO and made once",
         "layer: an rmdir carried out before the service went is EIO and done once",
+        "data: a mkdir carried out before the service went is EIO and made once",
+        "data: an rmdir carried out before the service went is EIO and done once",
+        "data: an exclusive create carried out before the service went is EIO and made once",
     ],
 )];
 
