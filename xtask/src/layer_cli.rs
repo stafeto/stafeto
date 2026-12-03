@@ -371,9 +371,14 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
         }
     }
     step(&said, "freezebig").needs(0, "a layer frozen", |l| l.starts_with("froze layer "))?;
-    step(&said, "intcheck").needs(1, "the check cancelled", |l| {
-        l == "layer: check: cancelled, nothing was changed"
-    })?;
+    step(&said, "intcheck").needs(
+        1,
+        "the check cancelled, or stopped between two layers",
+        |l| {
+            l == "layer: check: cancelled, nothing was changed"
+                || l == "layer: check: interrupted, nothing was sent"
+        },
+    )?;
     let cut = step(&said, "intfreeze");
     let line = cut.needs(0, "the layer that is not sealed yet", |l| {
         l.starts_with("froze layer ") && l.contains(", not sealed yet, live layer ")
