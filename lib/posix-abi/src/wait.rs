@@ -605,6 +605,41 @@ impl NetWait {
         Ok(0)
     }
 
+    /// The take at the deadline of a parked wait (Linux looks at the ready list once more after
+    /// the timeout): the parked wait is cancelled (it loses no pair) and the records as they
+    /// stand are asked for by a wait that cannot block, marked late so that the service counts
+    /// the asks that found something. Whatever fails, the wait ends at its deadline; no wait
+    /// place stays held on any path, except a key the service gave to a wait it chose to park,
+    /// which the close of the turn cancels as any other.
+    fn late(&mut self) {
+        if self.key == 0 || self.cancel().is_err() {
+            return;
+        }
+        self.armed = false;
+        for _ in 0..BUSY_ROUNDS {
+            match self.call(
+                &self.wait_request(
+                    None,
+                    proto_net::sockets::EPOLL_DONTWAIT | proto_net::sockets::EPOLL_LATE,
+                ),
+                None,
+            ) {
+                Ok(NetReply::Ready(ready)) => {
+                    self.ready = ready;
+                    return;
+                }
+                Ok(NetReply::Wait(key)) => {
+                    self.key = key;
+                    return;
+                }
+                Err(NET_BUSY) => {
+                    let _ = sys::yield_now();
+                }
+                _ => return,
+            }
+        }
+    }
+
     fn take(&mut self, channel: &Handle<Channel>, level: u8) -> Result<(), i32> {
         if self.key == 0 {
             return Ok(());
@@ -947,6 +982,17 @@ impl Watching {
                 }
                 if block.handled.load(Ordering::SeqCst) != handled || threads::cancel::requested() {
                     return Err(EINTR);
+                }
+                // The deadline passed with a wait of the service parked and nothing ready: the
+                // records are looked at once more, as the ready list of Linux is after the
+                // timeout.
+                if until.is_some_and(|deadline| now() >= deadline)
+                    && ready_count(&self.ready[..len]) == 0
+                    && let Some(net) = net.as_deref_mut()
+                    && net.key != 0
+                    && net.ready.len == 0
+                {
+                    net.late();
                 }
                 if ready_count(&self.ready[..len]) != 0
                     || net.as_deref().is_some_and(|n| n.ready.len != 0)

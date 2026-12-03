@@ -2721,6 +2721,7 @@ static void epoll_exclusive(void)
 
 #define SO_STAFETO_BUFFERS 0x7351
 #define SO_STAFETO_BUFFERED 0x7352
+#define SO_STAFETO_LATE_READY 0x7359
 
 /* The byte at `i` of the streams of these checks. */
 static unsigned char stream_byte(size_t i, unsigned salt)
@@ -3521,6 +3522,7 @@ static int stat_buffers(void)
 	unsigned buffers = buffers_now(SO_STAFETO_BUFFERS);
 	unsigned kib = buffers_now(SO_STAFETO_BUFFERED);
 	printf("posix-net: buffers %u limit %u buffered %u KiB\n", buffers & 0xFFFF, buffers >> 16, kib);
+	printf("posix-net: late_ready %u\n", buffers_now(SO_STAFETO_LATE_READY));
 	return 0;
 }
 

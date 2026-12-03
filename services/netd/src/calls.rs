@@ -62,6 +62,16 @@ pub struct ZeroWait {
     pub label: u64,
     pub wire: u32,
     pub most: usize,
+    pub late: bool,
+}
+
+/// The late takes (`EPOLL_LATE`) that found records, over all instances.
+static LATE_READY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn count_late(late: bool, found: usize) {
+    if late && found != 0 {
+        LATE_READY.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn long_answer(r: &mut Request<'_>, reply: long::Reply<'_>) -> Answer {
@@ -484,6 +494,9 @@ impl Net {
                 }
                 if name == opt::HOME {
                     return word(r, u32::from(self.instance));
+                }
+                if name == opt::LATE_READY {
+                    return word(r, LATE_READY.load(core::sync::atomic::Ordering::Relaxed));
                 }
                 if name == opt::CALLS {
                     return word(r, self.counters.calls as u32);
@@ -2096,6 +2109,7 @@ impl Net {
                 label: s.label(),
                 wire,
                 most,
+                late: flags & sockets::EPOLL_LATE != 0,
             };
             if netd::zero::park(&mut self.zero, item).is_ok() {
                 self.wake_wanted = true;
@@ -2107,6 +2121,7 @@ impl Net {
             self.interest.take(set, most, &mut ready);
         }
         rt::service::step_detail(ready.len as u64);
+        count_late(flags & sockets::EPOLL_LATE != 0, ready.len);
         if (steps || ready.len == 0) && blocking {
             let answer = self.wait(s, r, key, Kind::Epoll, set, notify);
             // The look at the list was cut short (it is longer than the window
@@ -2153,6 +2168,7 @@ impl Net {
         if let Some(set) = found {
             self.interest.take(set, w.most, &mut ready);
         }
+        count_late(w.late, ready.len);
         let mut body = Writer::new();
         let mut out = Writer::new();
         let sent = match found {
