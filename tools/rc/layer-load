@@ -46,7 +46,12 @@ phase() {
         sleep 10
         # Returns when the layer is sealed: the seal ends with a write of the worker thread of the
         # layer service, which stands below the loops unless the service raises it.
-        layer-names status wait
+        # The wait says the layers stay unsealed while no seal is queued yet: it is asked again.
+        n=0
+        until layer-names status wait || [ $n -ge 60 ]; do
+            sleep 2
+            n=$((n + 1))
+        done
     else
         freeze "$1-1"
     fi

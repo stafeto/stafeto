@@ -274,6 +274,7 @@ pub fn judge(lines: &[String], quiet: &Phase, load: &Phase) -> Vec<String> {
                 // The poll of the new instance meets STARTING, and a FREEZE meets BUSY while the
                 // layer service commits its counter; the script asks again.
                 && !l.contains("status FAILED: the reply")
+                && !l.contains("status FAILED: the layers stay unsealed")
                 && !l.contains("refused with 1302")
                 // The freeze of the loaded phase loses its session when the script ends the
                 // service.
