@@ -367,9 +367,21 @@ pub fn terms_files() -> Result<[(&'static str, Vec<u8>); 4], String> {
 }
 
 /// The programs of the probe's image: those of the shell with the network
-/// and nginx.
+/// and nginx, with the network service built with its feature `probe-dump` (the dump of the
+/// send queues and interest records that step 4b prints when it fails, `posix-net dump`). The
+/// image is the probe's alone: no shipped image has a `probe-*` feature
+/// (`no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature`).
 pub fn programs() -> &'static [ImageProgram] {
-    net::programs()
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "probe-dump"];
+            }
+        }
+        programs
+    })
 }
 
 /// The programs of the image of the run with the counted steps: the network
@@ -1132,15 +1144,69 @@ pub(crate) fn tls_versions(tls: &Tls) -> Result<(), String> {
 }
 
 /// (HTTP version, new connections) of each transfer in what curl wrote
-/// with `-w '%{http_version} %{num_connects}\n'`.
+/// with `-w '%{http_version} %{num_connects} ...\n'`.
 fn transfers_of(written: &str) -> Vec<(String, usize)> {
     written
         .lines()
         .filter_map(|line| {
-            let (version, connects) = line.trim().split_once(' ')?;
-            Some((version.to_owned(), connects.trim().parse().ok()?))
+            let mut words = line.split_whitespace();
+            let version = words.next()?;
+            Some((version.to_owned(), words.next()?.parse().ok()?))
         })
         .collect()
+}
+
+/// The transfers of a line of `-w '%{http_version} %{num_connects} %{exitcode} %{errormsg}
+/// %{size_download} %{time_total}\n'` that did not end with exit code 0, or took past `slow`
+/// seconds, one text each: the exit code, its message, the bytes and the seconds. The message
+/// may hold spaces, so the numbers are taken from the ends of the line.
+fn failed_transfers(written: &str, slow: f64) -> Vec<String> {
+    let mut found = Vec::new();
+    for (n, line) in written.lines().enumerate() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() < 5 || words[1].parse::<usize>().is_err() {
+            continue;
+        }
+        let (code, size, seconds) = (words[2], words[words.len() - 2], words[words.len() - 1]);
+        let message = words[3..words.len() - 2].join(" ");
+        let late = seconds.parse::<f64>().is_ok_and(|s| s > slow);
+        if code != "0" || late {
+            found.push(format!(
+                "transfer {n}: exit code {code} ({message}), {size} bytes, {seconds} s"
+            ));
+        }
+    }
+    found
+}
+
+/// How long step 4b may take: a run takes about 2 s, and a connection that nginx closes after its
+/// send timeout of 60 s (#826) takes 60 s or more.
+const H2_WITHIN: Duration = Duration::from_secs(20);
+
+/// What the guest says of its sockets after a failure of step 4b: the network service's dump of
+/// the send queues and interest records (`posix-net dump`, a service built with `probe-dump`)
+/// and its counters (`posix-net stat`, with `late_ready`), printed into the log. What the guest
+/// cannot say is told in a line.
+fn guest_diagnosis(run: &mut qemu::Run) {
+    match crate::net_tls::capture(run, "posix-net dump; posix-net stat", "diag", DIALOG_STEP) {
+        Ok(lines) => {
+            println!("nginx-probe: the guest after the failure of 4b:");
+            for line in lines {
+                println!("nginx-probe:   {}", line.trim_end());
+            }
+        }
+        Err(e) => {
+            println!("nginx-probe: the guest could not be asked after the failure of 4b: {e}")
+        }
+    }
+}
+
+/// `result` of a step 4b, with the guest's diagnosis printed when it failed.
+fn diagnosed(run: &mut qemu::Run, result: Result<(), String>) -> Result<(), String> {
+    if result.is_err() {
+        guest_diagnosis(run);
+    }
+    result
 }
 
 /// Step 4b: 100 requests of the page in one curl, HTTP/2 streams of one
@@ -1152,7 +1218,9 @@ pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
         arg("--parallel-max"),
         arg(H2_STREAMS.to_string()),
         arg("-w"),
-        arg("%{http_version} %{num_connects}\\n"),
+        arg(
+            "%{http_version} %{num_connects} %{exitcode} %{errormsg} %{size_download} %{time_total}\\n",
+        ),
     ];
     for n in 0..H2_REQUESTS {
         args.push(arg("-o"));
@@ -1164,16 +1232,29 @@ pub(crate) fn tls_streams(tls: &Tls, when: &str) -> Result<(), String> {
     let took = at.elapsed();
     let transfers = transfers_of(&ended.written);
     let connects: usize = transfers.iter().map(|t| t.1).sum();
+    let failed = failed_transfers(&ended.written, H2_WITHIN.as_secs_f64());
+    if took > H2_WITHIN {
+        return Err(format!(
+            "4b {when}: {H2_REQUESTS} requests took {:.1} s, past {} s (a run takes about 2 s; curl ended with {}): {} | {}",
+            took.as_secs_f64(),
+            H2_WITHIN.as_secs(),
+            ended.code,
+            failed.join(" | "),
+            last_lines(&ended.said)
+        ));
+    }
     if ended.code != 0
         || transfers.len() != H2_REQUESTS
         || transfers.iter().any(|t| t.0 != "2")
         || connects != 1
     {
         return Err(format!(
-            "4b {when}: curl --http2 --parallel ended with {}, {} transfers of {H2_REQUESTS} over {connects} connections (wanted one), versions {:?}: {}",
+            "4b {when}: curl --http2 --parallel ended with {}, {} transfers of {H2_REQUESTS} over {connects} connections (wanted one), versions {:?}, after {:.1} s: {} | {}",
             ended.code,
             transfers.len(),
             transfers.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(),
+            took.as_secs_f64(),
+            failed.join(" | "),
             last_lines(&ended.said)
         ));
     }
@@ -1858,7 +1939,8 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         // 4.
         large_files(&mut run, address)?;
         tls_versions(&tls)?;
-        tls_streams(&tls, "before the reload")?;
+        let streams = tls_streams(&tls, "before the reload");
+        diagnosed(&mut run, streams)?;
         if !steps {
             tls_unknown_ca(&tls)?;
             tls_in_guest(&mut run)?;
@@ -1874,7 +1956,8 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         }
         // 5 (and 4b again), 6.
         reload(&mut run, address, &workers)?;
-        tls_streams(&tls, "after the reload")?;
+        let streams = tls_streams(&tls, "after the reload");
+        diagnosed(&mut run, streams)?;
         quit(&mut run, "quit")?;
         // 7.
         start(&mut run, "/etc/nginx/exclusive.conf")?;
@@ -2081,7 +2164,26 @@ mod tests {
             ]
         );
         assert_eq!(transfers_of("1.1 1\n"), [("1.1".to_owned(), 1)]);
+        assert_eq!(
+            transfers_of("2 1 0  3721 0.5\n2 0 18 Transferred a partial file 100 61.9\n"),
+            [("2".to_owned(), 1), ("2".to_owned(), 0)]
+        );
         assert!(transfers_of("curl: (7) refused\n").is_empty());
+    }
+
+    #[test]
+    fn the_failed_transfers_of_curl_parallel() {
+        let written =
+            "2 1 0  3721 0.5\n2 0 18 Transferred a partial file 100 61.9\n2 0 0  3721 25.0\n";
+        assert_eq!(
+            failed_transfers(written, 20.0),
+            [
+                "transfer 1: exit code 18 (Transferred a partial file), 100 bytes, 61.9 s",
+                "transfer 2: exit code 0 (), 3721 bytes, 25.0 s"
+            ]
+        );
+        assert!(failed_transfers("2 1 0  3721 0.5\n", 20.0).is_empty());
+        assert!(failed_transfers("curl: (7) refused\n", 20.0).is_empty());
     }
 
     #[test]
