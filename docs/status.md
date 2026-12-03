@@ -2,7 +2,7 @@
 
 The README gives the short picture; this page keeps the details of each part of the system and its known limits. Numbers are from `main` after #847 (3 December 2026), unless a section names its own step or date. `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
-**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 are no longer signed or maintained.
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them.
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -267,16 +267,18 @@ sessions of the service. The Open POSIX Test Suite passes on this root as on
 the RAM root (1,986 of 2,036; `cargo xtask open-posix --layered`, run by hand,
 about 15 minutes on a Mac, outside the groups of `ci`).
 Measured on AWS, t4g.small, `eu-central-1`, 3 December 2026, two runs of one
-image on fresh volumes, 8,192 names in the live layer and two busy loops for
-the loaded rows (report of the repeat of the C5 measurement): start to READY
-4.69 s (4.69 and 4.68 s); first build of the index of 8,192 names 8.3 s (8.3
-and 8.4 s); a freeze with no load 55 ms to the commit and 90 ms to the seal
-(54 to 56 ms and 88 to 91 ms); three freezes under two busy loops 0.48 to
-0.64 s to the commit, and the second and third seal in 0.96 to 1.04 s; the
-first freeze under load seals after 71 and 73 s (#846); rollback to READY 0.35
-to 0.39 s; restart 0.43 to 0.47 s; a check of all layers (4,859 files) 16 s;
-a copy up of 16 MiB at the first write 5.5 and 5.6 s (2.89 and 2.85 MiB/s).
-They are measures of one machine type with two runs, and no bound is claimed
+image on fresh volumes (report of the repeat of the C5 measurement). `layer
+freeze` replies after the seal (#839), so the times to the seal are what a user
+waits. Start to READY 4.69 s (4.69 and 4.68 s) and first build of the index
+8.3 s (8.3 and 8.4 s), both on 8,192 names in the live layer. A freeze of a
+small layer with no load: 55 ms to the commit and 90 ms to the seal (54 to 56
+ms and 88 to 91 ms). A freeze of a layer with 16 MiB of copies with no load:
+19.5 and 35.1 s to the seal. Under two busy loops: 0.48 to 0.64 s to the
+commit and about 1 s to the seal for the second and third freeze (0.96 to 1.04
+s), and 71 and 73 s to the seal for the first one (#846). On 5,110 names a
+rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
+all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
+write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
 are not in 0.7.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
@@ -305,8 +307,10 @@ Linux guest with nginx and one worker, median of six rounds in two sessions
 with the segmentation offload off. `nginx-fast` on its own device (one
 worker) answered 189,109 requests a second at 1 KiB against 164,183 for the
 Linux guest, and 53,898 against 115,921 at 10 KiB, where the Linux guest was
-faster. These figures are for that Mac and that hypervisor, they were not
-repeated on AWS, and no claim of speed against Linux
+faster. The code was that of the branch of #318 (the figures are in the notes of
+0.3.0), with `nginx-fast` on F-Stack in its own process on a second network
+device; the default stack (`netd` with nginx) was not compared. These figures
+are for that Mac and that hypervisor, they were not repeated on AWS, and no claim of speed against Linux
 follows from them. The first measurement against Linux on AWS is in the
 plan of the next milestone (#761). `docs/net-bench.md` has the method.
 
@@ -317,10 +321,11 @@ signed, with a signed index per series (`docs/packages.md`,
 the accounts, SSH as `user` with `doas`); which root the image of 0.7.0 has
 is the owner's choice at the tag (the notes of 0.7.0). A series of packages
 is supported while it gets the weekly signature: the newest and each older one
-for 30 days after its successor opened. The series 0.3 and 0.4 are no longer
-signed or maintained (their nginx 1.30.6 has nine known issues), and the pages
-drop them from the weekly signature by that rule (`docs/release.md`, "Support
-of series").
+for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
+on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
+has nine known issues); by that rule the weekly signature drops them at the
+first run after 14 December (0.3) and 16 December (0.4), and the pages list
+them until then (`docs/release.md`, "Support of series").
 
 **Graphics.** The composition service (`services/compositor`) draws up to
 sixteen windows with damage lists and a frame clock on the screen of 640 by

@@ -67,14 +67,15 @@ development key and writes the files to `target/dist/`.
 
 ## Before the tag
 
-Check these on the commit that is to be tagged, in this order, and set no tag before every line holds:
+Do these in this order, and set no tag before every line holds. The version bump is a commit of its own, so the checks of the commit to be tagged come after it.
 
-1. The `ci` of the commit is green on `main` (the groups of the file `.github/workflows/ci.yml`).
-2. `README.md`, `docs/status.md` and the notes `docs/releases/<version>.md` say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`, in the group `host` of `ci`): the size of the kernel image of `kernel/size.txt` and the number of system calls in the README and the status page, the figures the two pages share, the notes of the version and their link from the README, every `cargo xtask` command the three documents name, every relative link, the table of the documents of `docs/` and the map of directories in the README, and the wording of real time (soft real time with measured bounds, no claim of hard real time) and of speed (no claim that the network is as fast as Linux). The reader checks the rest by hand: the figures that no test reads (counts of tests, measurements with their machine and date), the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series.
-3. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
-4. The version, `Cargo.lock` and the ABI file are set as in "How a release goes" and `cargo xtask abi --check` is clean.
-5. The root of the public AWS image is chosen and the notes say which it is (see "The public AWS image (AMI)").
-6. The dry run below has passed.
+1. Set the version without its suffix in `Cargo.toml`, refresh `Cargo.lock` and run `cargo xtask abi --freeze` ("How a release goes", step 1). Fill every field of the notes `docs/releases/<version>.md` that says "at the tag" (the AMI, the archive of sources), and remove the words "not tagged yet" and "in preparation" from the notes and from the README. Decide the root of the public AWS image and write the choice in the notes.
+2. Look at `series.txt` on the branch `gh-pages` of `stafeto/packages`: an old series that the rule of "Support of series" has not dropped yet (0.3 and 0.4 until the first weekly run after 14 and 16 December 2026) is taken out by hand when the notes say it is out of support, and the notes and the README say what is true on the day of the tag.
+3. Merge the change to `main` and wait for a green `ci` on the merge commit that is to be tagged (the groups of `.github/workflows/ci.yml`).
+4. `README.md`, `docs/status.md` and the notes say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`, in the group `host` of `ci`): the kernel size and the number of system calls against the tree, the commands and links the documents quote, the table of the documents and the map of directories of the README, and the wording of real time and of speed. The reader checks the rest by hand: every measurement with its machine and date against its report, the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
+5. The dry run below has passed.
+6. Set the tag. After the run publishes the release: cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`; the missing line stopped the run of 0.6.1). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
+7. The public image: build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), then make it public and close the previous public image.
 
 ## The dry run
 

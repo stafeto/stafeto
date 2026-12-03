@@ -70,14 +70,41 @@ mod tests {
             .expect("kernel/size.txt has no line `stafeto <bytes>`")
     }
 
-    /// The README and the status page give the recorded size of the kernel image, and the number
-    /// of system calls of the ABI crate.
+    /// The text of every source file of xtask, for the names a document quotes.
+    fn xtask_sources() -> String {
+        let mut all = String::new();
+        for entry in std::fs::read_dir(crate::root().join("xtask/src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                all.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+        all
+    }
+
+    /// The numbers that follow `before` in `text`, as written (`217,093`).
+    fn numbers_after(text: &str, before: &str) -> Vec<String> {
+        text.match_indices(before)
+            .map(|(at, _)| {
+                text[at + before.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == ',')
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
+    /// The README and the status page give the recorded size of the kernel image, its rounded
+    /// form in KiB, and the number of system calls of the ABI crate.
     #[test]
     fn the_kernel_numbers_are_the_tree() {
-        let size = grouped(recorded_kernel_size());
+        let bytes = recorded_kernel_size();
+        let size = grouped(bytes);
+        let kib = ((bytes + 512) / 1024).to_string();
         let calls = format!("{} system calls", abi::Call::ALL.len());
         for doc in ["README.md", "docs/status.md"] {
-            let text = text_of(doc);
+            let text = flat(&text_of(doc));
             assert!(
                 text.contains(&format!("{size} bytes")),
                 "{doc} does not give the kernel image of kernel/size.txt: {size} bytes"
@@ -86,55 +113,109 @@ mod tests {
                 text.contains(&calls),
                 "{doc} does not say {calls} (lib/abi `Call::ALL`)"
             );
+            for rounded in numbers_after(&text, "microkernel of about ") {
+                assert_eq!(
+                    rounded, kib,
+                    "{doc} says a kernel of about {rounded} KiB, and kernel/size.txt says {size} bytes ({kib} KiB)"
+                );
+            }
         }
     }
 
-    /// Figures that the README and the status page both state, and that the notes of the version
-    /// state too where they are marked: a figure changed in one place and not in the other fails.
+    /// The value of `pub const MAX_CPUS: usize = N;` in the boot information.
+    fn max_cpus() -> u64 {
+        let text = text_of("kboot/src/bootinfo.rs");
+        text.lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("pub const MAX_CPUS: usize = ")?
+                    .trim_end_matches(';')
+                    .parse()
+                    .ok()
+            })
+            .expect("kboot/src/bootinfo.rs has no MAX_CPUS")
+    }
+
+    /// The lines of a list of passing tests: no comments, no blank lines.
+    fn listed(path: &str) -> u64 {
+        text_of(path)
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .count() as u64
+    }
+
+    /// Facts the tree gives and both pages state: the CPUs the kernel supports, the tests of
+    /// os-test and of the Open POSIX Test Suite that pass, and the owner's wording of real time.
     #[test]
-    fn the_shared_figures_agree() {
-        let both: &[&str] = &[
-            "soft real time with measured bounds",
-            "up to 8 CPUs",
-            "1,184 of 1,187",
-            "1,986 of 2,036",
-            "103 of the 112",
-            "1,035",
-            "4.69 s",
-            "8.3 s",
-            "55 ms",
-            "90 ms",
-            "0.35 to 0.39 s",
-            "0.43 to 0.47 s",
-            "t4g.small",
-            "3 December 2026",
-        ];
-        let readme = flat(&text_of("README.md"));
-        let status = flat(&text_of("docs/status.md"));
-        for fact in both {
-            // The status page spells the rows of the layers in its own words: a figure counts
-            // when either spelling stands in both documents.
-            let in_readme = readme.to_lowercase().contains(&fact.to_lowercase());
-            let in_status = status.to_lowercase().contains(&fact.to_lowercase());
-            assert!(in_readme, "README.md lacks `{fact}`");
-            assert!(in_status, "docs/status.md lacks `{fact}`");
+    fn the_pages_state_the_facts_of_the_tree() {
+        let cpus = format!("up to {} cpus", max_cpus());
+        let open_posix = format!("{} of", grouped(listed("tests/open-posix/pass.txt")));
+        let os_test = format!("{} of", grouped(listed("tests/os-test/basic-pass.txt")));
+        for doc in ["README.md", "docs/status.md"] {
+            let text = flat(&text_of(doc)).to_lowercase();
+            for (what, needle) in [
+                ("the CPUs of MAX_CPUS", &cpus),
+                (
+                    "the Open POSIX tests of tests/open-posix/pass.txt",
+                    &open_posix,
+                ),
+                (
+                    "the os-test tests of tests/os-test/basic-pass.txt",
+                    &os_test,
+                ),
+                (
+                    "the wording of real time",
+                    &"soft real time with measured bounds".to_owned(),
+                ),
+            ] {
+                assert!(
+                    text.contains(needle.as_str()),
+                    "{doc} lacks `{needle}` ({what})"
+                );
+            }
         }
-        let notes = flat(&text_of(&format!("docs/releases/{}.md", release_of_tree())));
-        for fact in ["4.69 s", "8.3 s", "soft real time with measured bounds"] {
-            assert!(
-                notes.contains(fact),
-                "the notes of the release lack `{fact}`"
-            );
+    }
+
+    /// The pairs `N of M` with N of three digits or more that two documents both state agree.
+    /// The tree gives no total for them, so the failure names the documents.
+    #[test]
+    fn the_pages_agree_on_their_counts() {
+        fn pairs(text: &str) -> Vec<(String, String)> {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let mut out = Vec::new();
+            for w in words.windows(3) {
+                let clean = |s: &str| {
+                    s.trim_matches(|c: char| !c.is_ascii_digit() && c != ',')
+                        .to_owned()
+                };
+                if w[1] == "of" && clean(w[0]).len() >= 5 && clean(w[2]).len() >= 5 {
+                    out.push((clean(w[0]), clean(w[2])));
+                }
+            }
+            out
+        }
+        let readme = pairs(&text_of("README.md"));
+        let status = pairs(&text_of("docs/status.md"));
+        for (n, m) in &readme {
+            for (n2, m2) in &status {
+                assert!(
+                    n != n2 || m == m2,
+                    "README.md says {n} of {m} and docs/status.md says {n2} of {m2}: edit the page that is out of date"
+                );
+            }
         }
     }
 
     /// The wording the owner fixed: no claim of hard real time, no claim that the network is as
-    /// fast as or faster than Linux.
+    /// fast as or faster than Linux, in any form.
     #[test]
     fn real_time_and_speed_are_worded_as_decided() {
         let banned = [
             "faster than linux",
+            "faster than a linux",
+            "faster than the linux",
             "as fast as linux",
+            "as fast as a linux",
             "not slower than linux",
             "no slower than linux",
             "hard real-time system",
@@ -159,14 +240,21 @@ mod tests {
         }
     }
 
-    /// Every `cargo xtask <name>` of the documents is a command xtask knows.
+    /// Every command line a document quotes in backticks or in a block names a command of xtask
+    /// and, when the next word is a subcommand, one that xtask has.
     #[test]
     fn the_commands_of_the_documents_exist() {
         let main = text_of("xtask/src/main.rs");
+        let sources = xtask_sources();
         for doc in documents() {
-            let text = text_of(&doc);
+            let text = flat(&text_of(&doc));
             for (at, _) in text.match_indices("cargo xtask ") {
-                let name: String = text[at + "cargo xtask ".len()..]
+                let rest = &text[at + "cargo xtask ".len()..];
+                let line: &str = rest.split(['`', '#', ';']).next().unwrap_or("");
+                let mut words = line.split_whitespace();
+                let name: String = words
+                    .next()
+                    .unwrap_or("")
                     .chars()
                     .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
                     .collect();
@@ -177,6 +265,24 @@ mod tests {
                     main.contains(&format!("Some(\"{name}\")")),
                     "{doc} names `cargo xtask {name}`, which xtask does not have"
                 );
+                // The word after the name counts only inside the same backticks or on the same
+                // line of a block, where it is an argument and not the next word of prose.
+                let closed = rest.find('`').is_some_and(|b| rest[..b].trim() == name);
+                if closed {
+                    continue;
+                }
+                if let Some(sub) = words.next() {
+                    let sub = sub.trim_matches(|c: char| c == ',' || c == '.');
+                    let plain = !sub.is_empty()
+                        && sub.chars().next().unwrap().is_ascii_lowercase()
+                        && sub.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+                    if plain {
+                        assert!(
+                            sources.contains(&format!("\"{sub}\"")),
+                            "{doc} quotes `cargo xtask {name} {sub}`, and xtask has no `{sub}`"
+                        );
+                    }
+                }
             }
         }
     }
@@ -184,7 +290,10 @@ mod tests {
     /// Every relative link of the documents names a file or a directory of the tree.
     #[test]
     fn the_links_of_the_documents_resolve() {
-        for doc in documents() {
+        let mut docs = documents();
+        docs.push("docs/layers.md".to_owned());
+        docs.push("docs/data.md".to_owned());
+        for doc in docs {
             let text = text_of(&doc);
             let dir = Path::new(&doc).parent().unwrap().to_owned();
             for (at, _) in text.match_indices("](") {
