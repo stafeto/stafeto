@@ -204,15 +204,22 @@ pub fn check(lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn command(_args: &[String]) -> Result<(), String> {
+pub fn command(args: &[String]) -> Result<(), String> {
+    // `loops N`: the freezes under N busy loops of the shell (the default is none: under the
+    // emulation the loops starve the services unless the levels of the services stand above them).
+    let loops = match args {
+        [] => "0".to_owned(),
+        [word, n] if word == "loops" && n.parse::<u32>().is_ok() => n.clone(),
+        _ => return Err("layer-time [loops N]".to_owned()),
+    };
     // Read where the program list and the files of the image are made.
     // SAFETY: xtask is single-threaded here, before anything is built.
     unsafe {
         std::env::set_var("STAFETO_LAYERED_ROOT", "1");
         std::env::set_var("STAFETO_LAYER_TIME", "1");
-        // Two busy loops starve the services of the emulation (TCG): the twin runs the freezes with
-        // none, and the loops are measured on EC2.
-        std::env::set_var("STAFETO_LAYER_TIME_LOOPS", "0");
+        // The number of busy loops of the freezes under load: none by default (the loops are
+        // measured on EC2), `loops N` for the try of the levels of the services on the emulation.
+        std::env::set_var("STAFETO_LAYER_TIME_LOOPS", &loops);
     }
     let machine = &qemu::VIRT_2G;
     if machine.ram() < 2 << 30 {

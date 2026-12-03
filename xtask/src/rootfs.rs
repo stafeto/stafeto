@@ -2441,14 +2441,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 files.extend(try_files());
                 if crate::layer_time() {
                     files.extend(layer_time_files());
-                    // The try-out on QEMU's emulation runs the freezes with no loops (two loops
-                    // starve the services there); the image of EC2 has no such file and runs two.
-                    if std::env::var("STAFETO_LAYER_TIME_LOOPS").as_deref() == Ok("0") {
+                    // The try-out on QEMU's emulation runs the freezes with no loops by default
+                    // (`cargo xtask layer-time loops N` sets the number); the image of EC2 has no
+                    // such file and runs two.
+                    if let Ok(loops) = std::env::var("STAFETO_LAYER_TIME_LOOPS") {
+                        let text: &'static [u8] =
+                            Box::leak(format!("{loops}\n").into_bytes().into_boxed_slice());
                         files.push(of(
                             "/etc/layer-time-loops",
                             0o644,
                             ROOT,
-                            Source::Bytes("layer-time-loops", b"0\n"),
+                            Source::Bytes("layer-time-loops", text),
                         ));
                     }
                 }
