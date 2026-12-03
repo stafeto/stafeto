@@ -41,6 +41,8 @@ proto-data = { path = "../proto/data" }
 proto-fs = { path = "../proto/fs" }
 # The limits and the codes of the layer service, which the host test of docs/layers.md reads.
 proto-layer = { path = "../proto/layer" }
+# The limits of the command `layer` (the library alone), which the same test reads.
+layer = { path = "../apps/layer" }
 proto-wire = { path = "../proto/wire" }
 pkgd = { path = "../services/pkgd", features = ["host"] }
 pkgfmt = { path = "../lib/pkgfmt", features = ["write"] }

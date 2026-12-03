@@ -1798,6 +1798,7 @@ mod tests {
                 "/bin/dropbearkey",
                 "/bin/openssl",
                 "/bin/pkg",
+                "/bin/layer",
                 "/etc/rc",
                 "/etc/rc.d/ec2-key",
                 "/etc/rc.d/dropbear",

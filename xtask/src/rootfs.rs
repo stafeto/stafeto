@@ -329,7 +329,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 81] = [
+const SYSTEM_PATHS: [&str; 82] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -431,6 +431,7 @@ const SYSTEM_PATHS: [&str; 81] = [
     // The package tool and what it trusts: the official repository's line and the roots
     // of the build (the owner's repositories and keys come from the layer of settings).
     "/bin/pkg",
+    "/bin/layer",
     "/etc/pkg",
     "/etc/pkg/keys",
     "/etc/pkg/official",
@@ -2109,6 +2110,8 @@ fn pkg_files(address: &str, roots: &[u8]) -> Vec<RootFile> {
     let roots: &'static [u8] = Box::leak(roots.to_vec().into_boxed_slice());
     vec![
         file("/bin/pkg", 0o755, ROOT, "pkg"),
+        // The command of the layers: a program of every image that has the package tool.
+        file("/bin/layer", 0o755, ROOT, "layer"),
         dir("/etc/pkg"),
         dir("/etc/pkg/keys"),
         of(
@@ -3779,6 +3782,15 @@ mod tests {
                 assert!(is_system(path));
             }
             assert!(is_system("/bin/pkg"));
+            // The command of the layers comes with the package tool.
+            let command = files.iter().find(|f| f.path == "/bin/layer").unwrap();
+            assert_eq!(
+                (command.mode, command.uid, command.gid),
+                (0o755, 0, 0),
+                "{image}"
+            );
+            assert_eq!(command.source, Some(Source::Elf("layer")));
+            assert!(is_system("/bin/layer"));
         }
         for image in ["boot-base.img", "boot-full.img", "boot-aws.img"] {
             assert_eq!(
@@ -3808,7 +3820,7 @@ mod tests {
         assert!(
             files_of("boot-ash-dialog.img")
                 .iter()
-                .all(|f| f.path != "/bin/pkg")
+                .all(|f| f.path != "/bin/pkg" && f.path != "/bin/layer")
         );
     }
 

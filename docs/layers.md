@@ -81,3 +81,47 @@ The tables of the layered images (`OS_TEST_LAYER_TABLE`, `TABLE_LAYERED` and `QE
 - **Deletions take room.** A mark of deletion is an entry of the index like a name, so a tree that is removed from the lower set takes as many entries as it has names, and the 10,240 are shared by the names and the marks of all layers.
 - **No hard links.** `link` is EMLINK on the layered root and on `/data`.
 - **The first write of a lower file copies it.** The copy of the whole file comes before the write (about 8 MiB/s on gp3); a program of the lower set is never copied (EROFS).
+
+## The command `layer`
+
+`/bin/layer` (`apps/layer`) is the native command of the layers. It is in every shell image beside `pkg` (the images of the try-out on EC2 and on QEMU, `boot-base.img` and `boot-full.img`); in an image whose init table has no layer service it prints `layer: this image has no layer service` and exits with 1. It speaks the protocol of the layer service (`proto_layer`) through a session of its own: TakeRoot for the root of the service, then SESSION with a copy of the process's identity session. The decisions (the command line, the layers a word names, the waits, every line it prints) are in the library of the crate, which `cargo test -p layer` tests on the host.
+
+### Commands
+
+| Command | What it does and prints |
+|---|---|
+| `layer list [-v]` | One line for each layer, bottom up: the number, the state (`frozen`, `live` or `deferred`), `sealed` or `unsealed`, the first 12 hex digits of the root and of the chain id (`-` for a layer that is not sealed), the bytes, the time as `YYYY-MM-DD hh:mm:ss` in UTC (`-` for the live layer), `damaged` when the last check found a difference, and the note. The lower set comes first as `[packages]` with its root, and a line for each package of the package service under it. `-v` prints the whole root and chain id. Open to every user. |
+| `layer status` | The live layer, the counts of names added, changed and deleted, the bytes, the layers held of 16, the job that runs with its progress, the jobs that wait and the flags in words (`starting`, `no store`, `unsealed`, `degraded (until the next start)`, `partial`). Open to every user. |
+| `layer freeze [-m <note>]` | Takes a snapshot and waits for its seal. Prints `froze layer NN, root <hex>, chain <hex>, live layer MM`. The note is at most 63 printable ASCII bytes. |
+| `layer rollback <layer>` | Goes back to a frozen or deferred layer. Prints `rolled back to layer NN, live layer MM` and `programs that hold directories of the root get EIO; a reboot is the clean way`. |
+| `layer squash <from> <to>` | Joins the frozen, sealed layers from the first to the last into one. Prints `squashed layers FF to TT into layer NN, root <hex>, chain <hex>`. |
+| `layer check [<layer>\|all]` | Checks the files of a layer (or of every frozen layer of the main stack) against its MANIFEST, one layer after another. Prints `layer NN: N files match` for each layer, or `layer NN: <path> differs` for the first difference and exits with 1 (the layer is then marked `damaged`, and the root of the stack stays as it is). A layer whose seal is not done is passed over with `layer NN: not sealed yet, not checked`. |
+| `layer remove <layer>` | Removes a deferred layer and the deferred layers on it. Prints `removed N layers` and `the files go in the background`. |
+
+A layer is named by its number (one or two digits) or by its chain id: all 64 hex digits, or the first 12 or more, which the command looks up in LIST and which must begin the chain id of one layer. The commands that change the layers (`freeze`, `rollback`, `squash`, `check`, `remove`) are the superuser's: any other user gets `layer: only the superuser changes the layers` before a request is sent. `diff`, `export`, `import` and `run` are not in the usage yet.
+
+### Exit codes and refusals
+
+| Code | Meaning |
+|---|---|
+| 0 | the command did what it was asked (a check that found no difference included) |
+| 1 | a refusal, a failure or a difference: one line on the standard error names the code of the layer service (`NOT_ALLOWED`, `BUSY`, `NOT_FOUND`, `UNSEALED`, `NOT_FROZEN`, `BAD_RANGE`, `TOO_MANY`, `NO_SPACE`, `NO_STORE`, `DAMAGED`, `STARTING` after its window, `IO`), for example `layer: rollback: NOT_FOUND: no layer has that number or chain id` |
+| 2 | a bad command line: the usage on the standard error |
+
+A request answered BUSY (a file of the live layer is open for writing, a job holds the layers, a table of jobs is full) is sent again, and when it is still BUSY after the last send the line says what STATUS shows running. A request answered STARTING (the layer service builds its index) is sent again for the window of the command. Ctrl+C during a long request sends CANCEL and prints what the service answers: before the commit nothing is done and the line says so (exit 1); after the commit of a `freeze` the layer is there and not sealed yet, the line says `sealing goes on in the background` and the exit code is 0.
+
+**A restart of the service.** A change of the layers is not sent again once the service may have taken it (the rule of the POSIX layer for a call that changes). When the service goes and comes back while a request is in it, the command prints a line with `IO` and `EIO` that says the request may or may not have been done, and tells the operator to check the state with `layer status` and `layer list`; the exit code is 1. The service keeps `STATUS_DEGRADED` in memory only, so `layer status` stops saying `degraded` after a restart.
+
+### Limits of the command
+
+| Limit | Value | At the limit |
+|---|---|---|
+| Seconds the command waits for a service that builds its index | 9 | the line `STARTING` and exit 1 |
+| Sends of a request that is answered BUSY | 10 | the line `BUSY` with what runs, and exit 1 |
+| Seconds between two sends of a BUSY request | 1 | |
+| Bytes of the note of `freeze -m` | 63 | the usage and exit 2 |
+| Digits of a chain id the command accepts at least | 12 | the usage and exit 2 |
+
+The window of 9 s is twice the 4.5 s the service takes from its start to READY on a t4g.small with 8,192 names (the measurement of 3 December 2026). The other times that measurement gives are what an operator waits for: the first build of the index of 8,192 names took 8.0 s, a restart to READY 1.07 s, a FREEZE of a layer with copies of 16 MiB 40 s to its seal, and a check of all layers (14,807 files) 45.6 s. A long request does not use the window: the command asks TAKE until the service says READY, with a pause that grows from 2 ms to 64 ms.
+
+The client of the layer service costs the process the pages that the section "What the layer client costs a process" says, and the build of a layered image holds the command to them as it holds every static program.
