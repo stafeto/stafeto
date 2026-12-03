@@ -18,6 +18,8 @@ int main(int argc, char **argv) {
     }
 #else
     (void)argc;
+    /* A hang ends the probe on the runner. */
+    alarm(120);
 #endif
     printf("posix-fdx: begin\n");
     fflush(stdout);

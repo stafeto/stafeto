@@ -666,20 +666,20 @@ static int longest_steps(void) {
     CHECK(pipe(pp) == 0);
     for (int i = 0; i < 8; i++) fds[i] = pp[1];
     for (int kind = SOCK_STREAM; kind <= SOCK_DGRAM; kind++) {
-        /* Two shapes of the longest queue: eight messages of eight descriptions (the 64 the service
-           holds in flight, the ninth is ENOBUFS) and sixteen of four (the 16 a socket holds, the
+        /* Two shapes of the longest queue: four messages of eight descriptions (the 32 in flight a
+           root may have, the fifth is ETOOMANYREFS) and sixteen of two (the 16 a socket holds, the
            seventeenth is EAGAIN). A datagram socket holds two datagrams of 800 bytes, so the
            datagrams with descriptions are 64 bytes; a stream message is at most {PIPE_BUF}. */
         for (int shape = 0; shape < 2; shape++) {
             int pair[2];
-            int count = shape ? 16 : 8, nfd = shape ? 4 : 8;
+            int count = shape ? 16 : 4, nfd = shape ? 2 : 8;
             size_t size = kind == SOCK_DGRAM ? 64 : shape ? 200 : 400;
             CHECK(socketpair(AF_UNIX, kind, 0, pair) == 0);
             for (int round = 0; round < 3; round++) {
                 for (int i = 0; i < count; i++) CHECK(send_rights(pair[0], fds, nfd, big, size) == (int)size);
                 /* The next message: a non-blocking socket is refused (a blocking one waits, see blocking_waits). */
                 CHECK(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
-                CHECK(send_rights(pair[0], fds, nfd, big, size) == -1 && errno == (shape ? EAGAIN : ENOBUFS));
+                CHECK(send_rights(pair[0], fds, nfd, big, size) == -1 && errno == (shape ? EAGAIN : ETOOMANYREFS));
                 CHECK(fcntl(pair[0], F_SETFL, 0) == 0);
                 for (int i = 0; i < count; i++) {
                     CHECK(recv_rights(pair[1], fds, &n, back, sizeof back) == (int)size && n == nfd);

@@ -12,3 +12,4 @@ peercred.inet: yes
 scm.queue-16: no
 scm.pollout-when-full: no
 scm.pollout-after-take: yes
+scm.share-per-root: no

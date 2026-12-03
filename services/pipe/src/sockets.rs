@@ -41,7 +41,12 @@ pub const ROOT_SOCKS: usize = 28;
 /// descriptions waits, or answers AGAIN on a socket with NONBLOCK.
 pub const ANC_MAX: usize = 16;
 /// The descriptions in flight in the service at most.
-pub const INFLIGHT_MAX: usize = 64;
+pub const INFLIGHT_MAX: usize = 128;
+/// The descriptions in flight that one root (the tree of processes the sending socket belongs
+/// to) may have at once, in messages and in the steps that let go of them: a root that sends and
+/// reads nothing back stops at its share (ETOOMANYREFS, as Linux answers for too many descriptions
+/// in flight) and leaves the rest of the service to the other roots.
+pub const INFLIGHT_PER_ROOT: usize = 32;
 /// The first and the number of the ports `bind` gives for port 0.
 const PORT_FIRST: u32 = 49152;
 const PORT_COUNT: u32 = 16384;
@@ -89,6 +94,8 @@ impl Cred {
 struct Anc {
     at: u32,
     n: u8,
+    /// The root the descriptions are counted for (`INFLIGHT_PER_ROOT`).
+    root: u64,
     ids: [u32; FDS_MAX],
 }
 
@@ -96,6 +103,7 @@ impl Anc {
     const NONE: Anc = Anc {
         at: 0,
         n: 0,
+        root: 0,
         ids: [0; FDS_MAX],
     };
 }
@@ -206,6 +214,10 @@ pub struct Sockets {
     pub(super) dirty: u64,
     /// The descriptions of messages whose socket went, to let go of.
     limbo: [u32; INFLIGHT_MAX],
+    /// The root each description of `limbo` is counted for.
+    limbo_root: [u64; INFLIGHT_MAX],
+    /// The descriptions in flight of each root (a place with count 0 is free).
+    shares: [(u64, u16); INFLIGHT_MAX],
     limbo_len: usize,
     /// The slots of the handles of passes in use, and those whose handle is
     /// to be closed (a bit each).
@@ -239,6 +251,8 @@ impl Sockets {
             dropping: [0; SOCKETS],
             dirty: 0,
             limbo: [0; INFLIGHT_MAX],
+            limbo_root: [0; INFLIGHT_MAX],
+            shares: [(0, 0); INFLIGHT_MAX],
             limbo_len: 0,
             pass_used: 0,
             pass_closing: 0,
@@ -324,11 +338,40 @@ impl Sockets {
         first
     }
 
-    fn limbo_push(&mut self, id: u32) {
+    /// `id` waits in `limbo` for a step to let go of it; its count for `root` stands as it was.
+    fn limbo_push(&mut self, id: u32, root: u64) {
         debug_assert!(self.limbo_len < INFLIGHT_MAX);
         if self.limbo_len < INFLIGHT_MAX {
             self.limbo[self.limbo_len] = id;
+            self.limbo_root[self.limbo_len] = root;
             self.limbo_len += 1;
+        }
+    }
+
+    /// The descriptions of `root` in flight.
+    fn share(&self, root: u64) -> usize {
+        self.shares
+            .iter()
+            .find(|e| e.1 != 0 && e.0 == root)
+            .map_or(0, |e| usize::from(e.1))
+    }
+
+    /// `n` more descriptions of `root` in flight (the room was checked).
+    fn share_add(&mut self, root: u64, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
+            e.1 += n as u16;
+        } else if let Some(e) = self.shares.iter_mut().find(|e| e.1 == 0) {
+            *e = (root, n as u16);
+        }
+    }
+
+    /// `n` descriptions of `root` are out of flight.
+    fn share_sub(&mut self, root: u64, n: usize) {
+        if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
+            e.1 = e.1.saturating_sub(n as u16);
         }
     }
 }
@@ -1079,7 +1122,7 @@ impl Pipes {
             return if nonblock { Err(AGAIN) } else { Ok(None) };
         }
         if !fds.is_empty() {
-            match self.enqueue_fds(p, fds) {
+            match self.enqueue_fds(p, self.sockets.s[i].root, fds) {
                 Err(AGAIN) if !nonblock => return Ok(None),
                 other => other?,
             }
@@ -1097,8 +1140,9 @@ impl Pipes {
     }
 
     /// The message of `fds` for `p`: AGAIN where its list of messages or the
-    /// service's room for descriptions in flight is full.
-    fn enqueue_fds(&mut self, p: usize, fds: &[u32]) -> Result<(), u32> {
+    /// service's room for descriptions in flight is full, and ETOOMANYREFS where `root`, the root of
+    /// the sending socket, has its share in flight.
+    fn enqueue_fds(&mut self, p: usize, root: u64, fds: &[u32]) -> Result<(), u32> {
         // A socket cannot travel in its own message, with descriptions of its
         // own in flight, or to a socket that travels itself: such a cycle
         // would keep its sockets for ever.
@@ -1113,12 +1157,18 @@ impl Pipes {
         if usize::from(self.sockets.s[p].anc_len) >= ANC_MAX {
             return Err(AGAIN);
         }
+        // The share of the sending root first: a root that fills it is told so, and the others
+        // still find room in the service.
+        if self.sockets.share(root) + fds.len() > INFLIGHT_PER_ROOT {
+            return Err(TOO_MANY_REFS);
+        }
         if self.sockets.inflight + fds.len() > INFLIGHT_MAX {
             return Err(NO_BUFFERS);
         }
         let mut anc = Anc {
             at: self.sockets.s[p].tx_total,
             n: fds.len() as u8,
+            root,
             ids: [0; FDS_MAX],
         };
         for (slot, &id) in anc.ids.iter_mut().zip(fds) {
@@ -1129,6 +1179,7 @@ impl Pipes {
             }
         }
         self.sockets.inflight += fds.len();
+        self.sockets.share_add(root, fds.len());
         let s = &mut self.sockets.s[p];
         s.anc[usize::from(s.anc_len)] = anc;
         s.anc_len += 1;
@@ -1194,7 +1245,7 @@ impl Pipes {
             };
         }
         if !fds.is_empty() {
-            match self.enqueue_fds(t, fds) {
+            match self.enqueue_fds(t, self.sockets.s[i].root, fds) {
                 Err(AGAIN) if !nonblock => return Ok(None),
                 other => other?,
             }
@@ -1330,11 +1381,13 @@ impl Pipes {
                 let anc = self.sockets.anc_pop(i);
                 self.sockets.unfly(&anc);
                 self.sockets.inflight -= usize::from(anc.n);
+                self.sockets.share_sub(anc.root, usize::from(anc.n));
                 for (k, &id) in anc.ids[..usize::from(anc.n)].iter().enumerate() {
                     if k >= max_fds {
                         result.flags |= OUT_CTRUNC;
-                        self.sockets.limbo_push(id);
+                        self.sockets.limbo_push(id, anc.root);
                         self.sockets.inflight += 1;
+                        self.sockets.share_add(anc.root, 1);
                     } else if id >= PASS {
                         // A pass goes to the session as a handle: the program
                         // of the service moves it into the reply.
@@ -1342,8 +1395,9 @@ impl Pipes {
                         count += 1;
                     } else if held.holds(id) {
                         // The session has it: this reference goes.
-                        self.sockets.limbo_push(id);
+                        self.sockets.limbo_push(id, anc.root);
                         self.sockets.inflight += 1;
+                        self.sockets.share_add(anc.root, 1);
                         deliver[count] = id;
                         count += 1;
                     } else {
@@ -1548,7 +1602,7 @@ impl Pipes {
         for a in &anc[..anc_len] {
             self.sockets.unfly(a);
             for &id in &a.ids[..usize::from(a.n)] {
-                self.sockets.limbo_push(id);
+                self.sockets.limbo_push(id, a.root);
             }
         }
     }
@@ -1572,6 +1626,8 @@ impl Pipes {
         } else if self.sockets.limbo_len != 0 {
             self.sockets.limbo_len -= 1;
             let id = self.sockets.limbo[self.sockets.limbo_len];
+            self.sockets
+                .share_sub(self.sockets.limbo_root[self.sockets.limbo_len], 1);
             self.sockets.inflight -= 1;
             self.desc_unref(id, wakes);
         }
@@ -2455,6 +2511,80 @@ mod tests {
             Ok(Some(1))
         );
         assert!(!ready(&p, &held, a));
+    }
+
+    #[test]
+    fn a_root_that_sends_and_reads_nothing_stops_at_its_share_and_the_others_still_send() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        assert_eq!((INFLIGHT_PER_ROOT, INFLIGHT_MAX), (32, 128));
+        let (a1, b1) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a2, b2) = p
+            .sock_pair(&mut held, 1, 2, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a1, b1, a2, b2) = (sock(a1), sock(b1), sock(a2), sock(b2));
+        let (_rd, wr) = p.create(&mut held, 1, 1, 0).unwrap();
+        let eight = [wr; FDS_MAX];
+        for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+            assert_eq!(
+                p.sock_send(&held, a1, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        // The share is full: ETOOMANYREFS, a blocking send as well, and nothing is queued.
+        for flags in [DONTWAIT, 0] {
+            assert_eq!(
+                p.sock_send(&held, a1, flags, &eight, &Addr::NONE, b"m", &mut w),
+                Err(TOO_MANY_REFS)
+            );
+        }
+        assert_eq!(p.in_flight(), INFLIGHT_PER_ROOT);
+        // Another root sends at once, and fills its own share, not the first one's.
+        for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+            assert_eq!(
+                p.sock_send(&held, a2, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        assert_eq!(p.in_flight(), 2 * INFLIGHT_PER_ROOT);
+        assert_eq!(
+            p.sock_send(&held, a2, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+            Err(TOO_MANY_REFS)
+        );
+        // A receive gives the share back (this session holds the end, so each reference goes
+        // through `limbo` and the share is back when the steps have let go of them).
+        let mut out = [0; 1];
+        let got = p
+            .sock_recv(&mut held, b1, 0, &mut out, FDS_MAX, &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.nfds, FDS_MAX);
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT - FDS_MAX);
+        assert_eq!(
+            p.sock_send(&held, a1, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+            Ok(Some(1))
+        );
+        // A receive that cuts the descriptions (none wanted) sends them down the same path.
+        p.sock_recv(&mut held, b1, 0, &mut out, 0, &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT - FDS_MAX);
+        // The receiving socket goes with messages unread: the share is back after the steps.
+        p.sock_close(&mut held, b2, &mut w).unwrap();
+        assert_eq!(p.sockets.share(2), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(2), 0);
+        p.sock_close(&mut held, b1, &mut w).unwrap();
+        while p.step(&mut w) {}
+        assert_eq!((p.sockets.share(1), p.in_flight()), (0, 0));
     }
 
     #[test]
