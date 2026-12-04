@@ -21,27 +21,22 @@ What the build makes (target/wayland/):
                          (wayland-util.c, connection.c, wayland-os.c,
                          wayland-protocol.c) each, so a program links one of
                          them and not both
-  lib/libwayland-shim.a  only while libc.a lacks eventfd, timerfd_create,
-                         timerfd_settime or signalfd (steps 1 and 2 of plan
-                         G8v add them): one file of ports/wayland/shim per
-                         missing name, each failing with ENOSYS. The archive
-                         is no part of libc and goes when step 2 lands
   protocols/             the XML files of wayland-protocols 1.50 (the second
                          pinned archive) and its COPYING
-  missing-symbols.txt    the names the libraries need that libc.a does not
-                         define, and where each is used
+  missing-symbols.txt    empty: a name the libraries need that libc.a does not define
+                         stops the build
   COPYING, COPYING.protocols
 
 config.h follows the sysroot: a HAVE_ macro is set when libc.a defines the
 function (accept4, mkostemp, posix_fallocate, memfd_create, strndup, mremap).
 ports/wayland/patches holds the patch of the number of descriptors in one
-message. ports/wayland/include has the shim headers <sys/eventfd.h>,
-<sys/timerfd.h> and <sys/signalfd.h>, put after the sysroot's headers
-(-idirafter) so the real ones win once step 2 adds them.
+message. libwayland builds against the headers and the functions of the C
+library alone (<sys/eventfd.h>, <sys/timerfd.h>, <sys/signalfd.h>,
+memfd_create, mremap, SO_PEERCRED, flock): no stub is left.
 
 The checks after the build: the archives' SHA-256 values, no path of the
 build directory in an object, and every name left undefined is in libc.a or
-libm.a, in the shim or in the list of missing names the script writes."""
+libm.a (libffi.a for the closure-free calls)."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -92,16 +87,6 @@ GENERATED = {
 # libc.a of the sysroot defines the function.
 HAVE_FUNCS = ["accept4", "mkostemp", "posix_fallocate", "prctl", "memfd_create", "mremap",
               "strndup", "gettid"]
-# What the shim of ports/wayland/shim stands for: the function, the file, and
-# the places of the Wayland stack that call it.
-SHIMMED = {
-    "eventfd": ("eventfd.c", "libwayland src/wayland-server.c:1306 (display terminate)"),
-    "timerfd_create": ("timerfd_create.c", "libwayland src/event-loop.c:319 (timers)"),
-    "timerfd_settime": ("timerfd_settime.c", "libwayland src/event-loop.c:267 and :279 (timers)"),
-    "signalfd": ("signalfd.c", "libwayland src/event-loop.c:733 (signals)"),
-}
-
-
 def host_cc() -> str:
     return os.environ.get("CC") or shutil.which("cc") or "cc"
 
@@ -162,8 +147,7 @@ def pair_test(cc: list, scanner: Path, provided: set, linkable: set, objdir: Pat
               lld: Path, nm_tool: Path, lib: Path) -> None:
     """The host check of the pair probe (tests/wl-pair): its protocol goes through the
     scanner, the server and the client compile, and each links, as a relocatable
-    object, with its library, libffi and the shim; what stays undefined is what
-    libc.a gives. The objects are target/wayland/wl-pair-server.o and
+    object, with its library and libffi; what stays undefined is what libc.a gives. The objects are target/wayland/wl-pair-server.o and
     wl-pair-client.o, which the probe of a later step links into its programs."""
     tests = ROOT / "tests" / "wl-pair"
     gen = WORK / "wl-pair"
@@ -172,23 +156,18 @@ def pair_test(cc: list, scanner: Path, provided: set, linkable: set, objdir: Pat
     cport.run(log, scanner, "-s", "server-header", xml, gen / "wl-pair-server-protocol.h")
     cport.run(log, scanner, "-s", "client-header", xml, gen / "wl-pair-client-protocol.h")
     cport.run(log, scanner, "-s", "private-code", xml, gen / "wl-pair-protocol.c")
-    flags = ["-DWL_PAIR_HAVE_MEMFD=1"] if "memfd_create" in provided else []
-    shim = [lib / "libwayland-shim.a"] if (lib / "libwayland-shim.a").exists() else []
     code = objdir / "wl-pair-protocol.o"
     cport.run(log, *cc, f"-I{gen}", "-c", gen / "wl-pair-protocol.c", "-o", code)
     for side, library in (("server", "libwayland-server.a"), ("client", "libwayland-client.a")):
         obj = objdir / f"wl-pair-{side}.o"
-        cport.run(log, *cc, *flags, f"-I{gen}", "-c", tests / f"{side}.c", "-o", obj)
+        cport.run(log, *cc, f"-I{gen}", "-c", tests / f"{side}.c", "-o", obj)
         joined = WORK / f"wl-pair-{side}.o"
         cport.run(log, lld, "-r", "-o", joined, obj, code, lib / library, LIBFFI / "libffi.a")
         undefined = sorted(set(cport.nm(nm_tool, "-u", joined)))
-        # The shim is only for the link check: the object keeps eventfd, signalfd and
-        # timerfd_* undefined, so the C library's own functions win once they exist.
-        shim_names = {n for a in shim for n in cport.nm(nm_tool, "-g", "--defined-only", a)}
-        stray = cport.missing_names(undefined, linkable | shim_names)
+        stray = cport.missing_names(undefined, linkable)
         if stray:
             raise SystemExit(f"wl-pair {side}: names no library defines: {' '.join(stray)}")
-        stray = cport.link_check(log, lld, [joined], shim)
+        stray = cport.link_check(log, lld, [joined], [])
         if stray:
             raise SystemExit(f"wl-pair {side}: a static link leaves {' '.join(stray)} undefined")
         print(f"wl-pair {side}: linked with libc.a; {len(undefined)} names left for it, "
@@ -241,8 +220,7 @@ def main() -> None:
 
     cc = cport.target_cc(clang, "-O2", "-w", "-std=c99", "-D_POSIX_C_SOURCE=200809L",
                          "-fvisibility=hidden", f"-I{source}", f"-I{include}",
-                         f"-I{source / 'src'}", f"-I{LIBFFI / 'include'}",
-                         "-idirafter", str(PORT / "include"))
+                         f"-I{source / 'src'}", f"-I{LIBFFI / 'include'}")
     objdir = WORK / "obj"
     objdir.mkdir()
     common = compile_all(cc, source, UTIL + PRIVATE, objdir, log, "common")
@@ -264,22 +242,12 @@ def main() -> None:
         needed |= set(undefined)
         print(f"wayland {name}: undefined names: " + " ".join(undefined))
     missing = sorted(n for n in cport.missing_names(sorted(needed), linkable))
-    shim_objects = []
-    notes = []
-    for name in missing:
-        if name in SHIMMED:
-            file, where = SHIMMED[name]
-            obj = objdir / f"shim-{name}.o"
-            cport.run(log, *cc, "-c", PORT / "shim" / file, "-o", obj)
-            shim_objects.append(obj)
-            notes.append(f"{name}: not in libc.a, used by {where}; the shim of ports/wayland/shim answers ENOSYS")
-        else:
-            found.append(f"{name} (not in libc.a and no shim stands for it)")
-    if shim_objects:
-        cport.run(log, ar, "rcs", lib / "libwayland-shim.a", *shim_objects)
+    # A name no library gives is a defect of the C library, whose functions are all there:
+    # the build stops, and no stand-in is written for it.
+    found.extend(f"{name} (not in libc.a)" for name in missing)
     if found:
         raise SystemExit("wayland: " + "; ".join(found))
-    (WORK / "missing-symbols.txt").write_text("\n".join(notes) + ("\n" if notes else ""))
+    (WORK / "missing-symbols.txt").write_text("")
     pair_test(cc, scanner, provided, linkable, objdir, log, lld, nm_tool, lib)
 
     # The XML files of wayland-protocols and the licence texts.

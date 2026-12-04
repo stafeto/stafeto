@@ -49,12 +49,12 @@ headless backend, the kiosk shell), libweston-clients.a and libdrm.a; and the
 joined relocatable objects weston.o, weston-simple-shm.o and
 weston-simple-damage.o, each with its libraries resolved (libwayland, libffi,
 libxkbcommon, pixman, libdrm) so that what stays undefined is what relibc's
-libc.a, libm.a or the local shim of ports/wayland/shim gives. missing-symbols.txt
+libc.a or libm.a gives. missing-symbols.txt
 lists the names libc.a does not define and where weston calls each.
 
 The checks after the build: SHA-256 values of every archive, no path of the
 build directory in an object, and every name a joined object leaves undefined
-is in libc.a, libm.a or the shim."""
+is in libc.a or libm.a."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -90,7 +90,6 @@ WAYLAND = ROOT / "target" / "wayland"
 LIBFFI = ROOT / "target" / "libffi"
 XKBCOMMON = ROOT / "target" / "xkbcommon"
 PIXMAN = ROOT / "target" / "pixman-posix"
-WAYLAND_PORT = ROOT / "ports" / "wayland"
 
 # libweston/meson.build:srcs_libweston (lines 12-70), the files of the library.
 LIBWESTON = [
@@ -310,8 +309,7 @@ def main() -> None:
     common = ["-O2", "-w", "-std=gnu11", "-fno-strict-aliasing", f"-I{gen}", f"-I{gen / 'protocols'}",
               f"-I{source}", f"-I{source / 'include'}", f"-I{source / 'libweston'}", f"-I{WAYLAND / 'include'}",
               f"-I{XKBCOMMON / 'include'}", f"-I{PIXMAN / 'include'}", f"-I{include}",
-              f"-I{LIBFFI / 'include'}", "-idirafter", str(PORT / "include"),
-              "-idirafter", str(WAYLAND_PORT / "include")]
+              f"-I{LIBFFI / 'include'}", "-idirafter", str(PORT / "include")]
     cc = cport.target_cc(clang, *common)
     objdir = WORK / "obj"
     objdir.mkdir()
@@ -385,8 +383,7 @@ def main() -> None:
         undefined = sorted(set(cport.nm(nm_tool, "-u", joined)))
         undefined_all[program] = undefined
         print(f"weston {program}: undefined names: " + " ".join(undefined))
-        shim = [WAYLAND / "lib" / "libwayland-shim.a"] if (WAYLAND / "lib" / "libwayland-shim.a").exists() else []
-        stray = cport.link_check(log, lld, [joined], shim)
+        stray = cport.link_check(log, lld, [joined], [])
         if stray:
             found.append(f"{program}: a static link leaves {' '.join(stray)} undefined")
 
