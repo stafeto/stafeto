@@ -201,6 +201,18 @@ const STEP: usize = 2;
 const ROW: usize = 4;
 const PREFIX: &str = "netd: switch response seq ";
 
+/// The step of a phase longest in wall time, and what the kernel said of the budget at its end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worst {
+    pub wall_us: u64,
+    pub own_ticks: u64,
+    pub first: bool,
+    pub left: u64,
+    pub state: u64,
+    pub pending: u64,
+    pub overruns: u64,
+}
+
 /// What the service said of one kind of period in one report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kind {
@@ -221,6 +233,11 @@ pub struct Kind {
     /// step limit (the line `step own max T over N`; the steps' kind only).
     pub own_max_ticks: u64,
     pub own_over: u64,
+    /// The step longest in wall time and the thread's budget at its end (the line `step worst
+    /// ...` of the feature `switch-budget-state`): wall in microseconds, own and left in ticks.
+    pub worst: Option<Worst>,
+    /// The same for a step that is not the first of a run (the line `step inrun ...`).
+    pub inrun: Option<Worst>,
     /// The milliseconds from the end of the longest response to the report.
     pub ago_ms: u64,
     pub hist: [u64; BUCKETS],
@@ -363,7 +380,35 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
         };
         let k = &mut found[at].kinds[kind];
         let body = &text[KINDS[kind].len()..];
-        if let Some(rest) = body.trim_start().strip_prefix("own max ") {
+        let worst_rest = body
+            .trim_start()
+            .strip_prefix("worst ")
+            .map(|r| (true, r))
+            .or_else(|| body.trim_start().strip_prefix("inrun ").map(|r| (false, r)));
+        if let Some((first_of_run, rest)) = worst_rest {
+            let mut w = Worst::default();
+            let mut words = rest.split_whitespace();
+            while let (Some(key), Some(value)) = (words.next(), words.next()) {
+                let n: u64 = value
+                    .parse()
+                    .map_err(|_| format!("the worst step in {line:?}"))?;
+                match key {
+                    "wall" => w.wall_us = n,
+                    "own" => w.own_ticks = n,
+                    "first" => w.first = n != 0,
+                    "left" => w.left = n,
+                    "state" => w.state = n,
+                    "pending" => w.pending = n,
+                    "overruns" => w.overruns = n,
+                    _ => return Err(format!("the worst step in {line:?}")),
+                }
+            }
+            if first_of_run {
+                k.worst = Some(w);
+            } else {
+                k.inrun = Some(w);
+            }
+        } else if let Some(rest) = body.trim_start().strip_prefix("own max ") {
             let mut w = rest.split_whitespace();
             let (Some(m), Some("over"), Some(o)) = (w.next(), w.next(), w.next()) else {
                 return Err(format!("the own time of a step in {line:?}"));
@@ -1073,6 +1118,31 @@ pub fn table(result: &RunResult, label: &str) -> String {
             k.own_over
         );
     }
+    if result
+        .phases
+        .iter()
+        .any(|(_, r)| r.kinds[STEP].worst.is_some())
+    {
+        out += "  longest in wall time among the first steps of runs and among the later ones: wall us, own ticks (16 ns under -icount), budget left ticks, state (1 own level, 2 low), replenishments pending, overruns so far:\n";
+        for (phase, report) in &result.phases {
+            let k = &report.kinds[STEP];
+            for (name, w) in [("first", &k.worst), ("later", &k.inrun)] {
+                if let Some(w) = w {
+                    out += &format!(
+                        "  {:<20} {:<5} {:>9} {:>7} {:>7} {:>2} {:>3} {:>7}\n",
+                        phase.name(),
+                        name,
+                        w.wall_us,
+                        w.own_ticks,
+                        w.left,
+                        w.state,
+                        w.pending,
+                        w.overruns
+                    );
+                }
+            }
+        }
+    }
     out += &format!(
         "  histograms, buckets of {BUCKET_US} us from 0 (the last, from {} us, holds all above):\n",
         (BUCKETS as u64 - 1) * BUCKET_US
@@ -1499,6 +1569,12 @@ mod tests {
             }
             if kind == "step" {
                 lines.push(format!("{PREFIX}{seq} step own max 13374 over 1"));
+                lines.push(format!(
+                    "{PREFIX}{seq} step worst wall 16241 own 12727 first 1 left 0 state 2 pending 3 overruns 14874"
+                ));
+                lines.push(format!(
+                    "{PREFIX}{seq} step inrun wall 1200 own 3000 first 0 left 5 state 1 pending 2 overruns 14880"
+                ));
             }
             for row in 0..BUCKETS / ROW {
                 let values: Vec<String> = hist[row * ROW..(row + 1) * ROW]

@@ -44,6 +44,9 @@ switch-response = []
 # (the kernel feature `stamps`, init's `bench-stamps` gives the resource) and the report dumps the window of that step from CPU 0 (kdump.rs),
 # for the measurement that names what holds the CPU in a long step (`cargo xtask switch-response stamps`). Off in every release image.
 switch-stamps = ["switch-response"]
+# `switch-budget-state`: with `switch-response`, the step of the switch thread that took longest in wall time in a phase is reported with its own
+# time and what the kernel says of the thread's budget at its end (`object_info(BUDGET)`), to tell a wait at the low level from a wait for work.
+switch-budget-state = ["switch-response"]
 # `switch-stamps-short`: the same with the step that stops the rings of 500 us (the calibrated probe has no step of 2 ms), to name what
 # holds the CPU in the longest steps of a run that has no long ones.
 switch-stamps-short = ["switch-stamps"]

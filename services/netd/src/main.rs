@@ -2423,6 +2423,14 @@ impl Driver<'_> {
                 netd::response::own_text(max, over, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
+            #[cfg(feature = "switch-budget-state")]
+            if kind == netd::response::STEP {
+                for worst in switch::RESPONSE.take_worst() {
+                    let mut text = Line::new();
+                    netd::response::worst_text(&worst, &mut text);
+                    rt::println!("netd: switch response seq {seq} {}", text.text());
+                }
+            }
             for row in 0..BUCKETS / ROW {
                 let mut text = Line::new();
                 row_text(kind, &snap, row, &mut text);

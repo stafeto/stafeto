@@ -574,6 +574,9 @@ pub struct Switch {
     /// step of a run, the end of the step before for the others (`netd::response::STEP`).
     #[cfg(feature = "switch-response")]
     step_free_at: u64,
+    /// The next step is the first of a run: the notification began it.
+    #[cfg(feature = "switch-budget-state")]
+    run_first: bool,
 }
 
 /// The records of the response of the switch thread's periods, which the service's main thread
@@ -738,6 +741,8 @@ impl Switch {
             timer_at: 0,
             #[cfg(feature = "switch-response")]
             step_free_at: 0,
+            #[cfg(feature = "switch-budget-state")]
+            run_first: false,
             blocked: false,
             last_sweep: 0,
             settle_until: 0,
@@ -1134,6 +1139,34 @@ impl Switch {
         self.own
             .as_ref()
             .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
+    }
+
+    /// A step that took longer than 2 ms of wall time and than any before in the phase: what the
+    /// kernel says of the thread's budget now (`object_info(BUDGET)`), kept for the report.
+    #[cfg(feature = "switch-budget-state")]
+    fn note_budget_state(&mut self, end: u64, own: u64) {
+        let first = core::mem::take(&mut self.run_first);
+        let wall = end.saturating_sub(self.step_free_at);
+        if wall < 2_000_000 || wall <= RESPONSE.worst_wall_ns(first) {
+            return;
+        }
+        let raw = BUDGET.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let budget = Handle::<Budget>::borrowed(abi::Handle(raw));
+        let Ok(info) = sys::budget_info(&budget) else {
+            return;
+        };
+        RESPONSE.note_worst(netd::response::Worst {
+            wall_ns: wall,
+            own_ticks: own,
+            first,
+            left: info.left,
+            state: info.state,
+            pending: info.pending,
+            overruns: info.overruns,
+        });
     }
 
     /// The ticks the thread has run, its own time without the waits, for the record of the
@@ -2254,7 +2287,10 @@ impl Stepper for Switch {
         {
             let end = now_ns();
             RESPONSE.record(netd::response::STEP, self.step_free_at, end);
-            RESPONSE.own(self.own_ticks().saturating_sub(own_began));
+            let own = self.own_ticks().saturating_sub(own_began);
+            RESPONSE.own(own);
+            #[cfg(feature = "switch-budget-state")]
+            self.note_budget_state(end, own);
             #[cfg(feature = "switch-stamps")]
             LONG.note(self.step_free_at, end);
             self.step_free_at = end;
@@ -2367,6 +2403,10 @@ extern "C" fn run(_: u64) -> ! {
                         netd::response::Mark::event(now_ns())
                     };
                     switch.step_free_at = mark.release();
+                    #[cfg(feature = "switch-budget-state")]
+                    {
+                        switch.run_first = true;
+                    }
                 }
                 if source == abi::Source::Interrupt && switch.msi.is_some() {
                     switch.count_vector(label);

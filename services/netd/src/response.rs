@@ -163,11 +163,29 @@ impl Snapshot {
 /// probes of the steps allow, counted in the ticks the thread ran in it (`ring.rs`, term B).
 pub const STEP_LIMIT_TICKS: u64 = 18_369;
 
+/// The step that took longest in wall time since the last read, with what the kernel said of the
+/// thread's budget at its end (the feature `switch-budget-state`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Worst {
+    /// The wall time of the step and the ticks the thread ran in it, in nanoseconds and ticks.
+    pub wall_ns: u64,
+    pub own_ticks: u64,
+    /// The step was the first of a run: the time before it includes the wait for the notification.
+    pub first: bool,
+    /// The budget at the end of the step (`abi::BudgetInfo`): the ticks left, the state
+    /// (`BUDGET_FULL`, `BUDGET_GONE`), the replenishments pending, the overruns so far.
+    pub left: u64,
+    pub state: u64,
+    pub pending: u64,
+    pub overruns: u64,
+}
+
 /// The records of both kinds of period, and the longest step in the thread's own time.
 pub struct Recorder {
     kinds: [Record; KINDS],
     own_max: AtomicU64,
     own_over: AtomicU32,
+    worst: [[AtomicU64; 7]; 2],
 }
 
 impl Recorder {
@@ -176,7 +194,57 @@ impl Recorder {
             kinds: [Record::new(), Record::new(), Record::new()],
             own_max: AtomicU64::new(0),
             own_over: AtomicU32::new(0),
+            worst: [const { [const { AtomicU64::new(0) }; 7] }; 2],
         }
+    }
+
+    /// The longest wall time so far of a step of the kind `first` (the first step of a run, or
+    /// a later one), which a step that wants to be the worst compares with before it reads the
+    /// budget.
+    pub fn worst_wall_ns(&self, first: bool) -> u64 {
+        self.worst[usize::from(first)][0].load(Ordering::Relaxed)
+    }
+
+    /// A step longer than the worst of its kind so far in wall time. The switch thread alone
+    /// writes; the reader may see the fields of two steps together, which a line of information
+    /// survives.
+    pub fn note_worst(&self, w: Worst) {
+        let slots = &self.worst[usize::from(w.first)];
+        if w.wall_ns <= slots[0].load(Ordering::Relaxed) {
+            return;
+        }
+        let words = [
+            w.wall_ns,
+            w.own_ticks,
+            u64::from(w.first),
+            w.left,
+            w.state,
+            w.pending,
+            w.overruns,
+        ];
+        for (slot, v) in slots.iter().zip(words).skip(1) {
+            slot.store(v, Ordering::Relaxed);
+        }
+        slots[0].store(w.wall_ns, Ordering::Relaxed);
+    }
+
+    /// The worst step of each kind since the last read (the first step of a run, a later step),
+    /// which resets them.
+    pub fn take_worst(&self) -> [Worst; 2] {
+        [true, false].map(|first| {
+            let w: [u64; 7] = core::array::from_fn(|i| {
+                self.worst[usize::from(first)][i].swap(0, Ordering::Relaxed)
+            });
+            Worst {
+                wall_ns: w[0],
+                own_ticks: w[1],
+                first,
+                left: w[3],
+                state: w[4],
+                pending: w[5],
+                overruns: w[6],
+            }
+        })
     }
 
     /// A step that took `ticks` of the thread's own time (the counter's ticks the thread ran in
@@ -341,6 +409,27 @@ pub fn own_text(max_ticks: u64, over: u32, out: &mut impl Write) {
     let _ = write!(out, "{} own max {max_ticks} over {over}", NAMES[STEP]);
 }
 
+/// The line of the worst step of a kind in wall time, after the same prefix (`step worst ...` the
+/// first step of a run, `step inrun ...` a later one): `step worst wall W own O first F
+/// left L state S pending P overruns R` (W in microseconds, O and L in ticks of the counter, F 1
+/// for the first step of a run, S 1 when the thread works at its own level and 2 at the level
+/// `low`).
+pub fn worst_text(w: &Worst, out: &mut impl Write) {
+    let _ = write!(
+        out,
+        "{} {} wall {} own {} first {} left {} state {} pending {} overruns {}",
+        NAMES[STEP],
+        if w.first { "worst" } else { "inrun" },
+        w.wall_ns / 1_000,
+        w.own_ticks,
+        u8::from(w.first),
+        w.left,
+        w.state,
+        w.pending,
+        w.overruns
+    );
+}
+
 /// The row `row` of the histogram, after the same prefix: `KIND hist FIRST a,b,...` with the
 /// number of the first bucket of the row.
 pub fn row_text(kind: usize, snap: &Snapshot, row: usize, out: &mut impl Write) {
@@ -479,6 +568,45 @@ mod tests {
         let mut line = std::string::String::new();
         own_text(13_374, 2, &mut line);
         assert_eq!(line, "step own max 13374 over 2");
+    }
+
+    #[test]
+    fn the_worst_step_of_each_kind_is_the_longest_in_wall_time_and_a_read_resets_it() {
+        let r = Recorder::new();
+        let step = |wall_ns, left, first| Worst {
+            wall_ns,
+            own_ticks: 9_000,
+            first,
+            left,
+            state: 2,
+            pending: 3,
+            overruns: 5,
+        };
+        r.note_worst(step(2_000_000, 7, true));
+        r.note_worst(step(1_000_000, 8, true));
+        r.note_worst(step(3_000_000, 9, true));
+        r.note_worst(step(2_500_000, 4, false));
+        assert_eq!(r.worst_wall_ns(true), 3_000_000);
+        assert_eq!(r.worst_wall_ns(false), 2_500_000);
+        let [first, later] = r.take_worst();
+        assert_eq!(
+            (first.wall_ns, first.left, first.first),
+            (3_000_000, 9, true)
+        );
+        assert_eq!(
+            (later.wall_ns, later.left, later.first),
+            (2_500_000, 4, false)
+        );
+        assert_eq!(r.take_worst().map(|w| w.wall_ns), [0, 0]);
+        let mut line = std::string::String::new();
+        worst_text(&first, &mut line);
+        assert_eq!(
+            line,
+            "step worst wall 3000 own 9000 first 1 left 9 state 2 pending 3 overruns 5"
+        );
+        line.clear();
+        worst_text(&later, &mut line);
+        assert!(line.starts_with("step inrun wall 2500 "), "{line}");
     }
 
     #[test]
