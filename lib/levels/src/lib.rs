@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The levels of the threads of the services, workers and drivers: one table of what the code
+//! writes today (docs/levels.md is the same table in words). A level here is a fixed priority
+//! of the kernel's scheduler (1 to 63, higher runs first). A budget is C nanoseconds of the
+//! thread's CPU time in each period of T nanoseconds at the thread's own level, and after that
+//! the thread works at the level `low` until the next period begins. The table records the
+//! levels as they are: `services/init` (the records of its tables), the service loops, the
+//! workers and the helpers take the numbers from here, and `cargo xtask`'s host test holds the
+//! page `docs/levels.md` to the same rows.
+//!
+//! A row is a thread, or a thread's role where one program makes several (the loop of a
+//! service and its worker). `level` is the level the thread is created at (or stands at when
+//! it has no work), `ceiling` the highest level it works at, `other` the second level it moves
+//! to by its own rule (`how`), `budget` the thread's budget where it has one.
+
+#![no_std]
+
+/// A nanosecond count of a millisecond.
+pub const MS: u64 = 1_000_000;
+
+/// The level the threads of the RAM, pipe and terminal services work at while they have no
+/// budget (`free` of the record): the highest level of the POSIX programs.
+pub const SERVICE_FREE: u8 = 31;
+/// The level a request thread works at once its budget is spent.
+pub const SERVICE_LOW: u8 = 32;
+/// The period of the budgets of the RAM, pipe and terminal services.
+pub const SERVICE_PERIOD_NS: u64 = 5 * MS;
+/// The highest level of the POSIX programs (their ceiling).
+pub const POSIX_CEILING: u8 = 31;
+/// The highest level of the worker thread of init, under init's own.
+pub const WORKER_MAX: u8 = 62;
+/// The level of the worker thread of init with no job.
+pub const WORKER_IDLE: u8 = 1;
+/// How far below its level the process service works for the walks of the terminal.
+pub const TTY_STEP_BELOW: u8 = 3;
+
+/// A budget: `c_ns` of each `t_ns` on CPU `cpu` at the thread's level, `low` after that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub cpu: u8,
+    pub c_ns: u64,
+    pub t_ns: u64,
+    pub low: u8,
+}
+
+/// How the level of a thread moves, as the code does it today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Set when the thread is created; it never moves.
+    Fixed,
+    /// The service's base level plus one (the switch of the network service).
+    BasePlusOne,
+    /// Raised to `other` while a program waits for it (`press`), lowered when none waits.
+    RaisedWhilePressed,
+    /// Raised to the level of the client it works for, cut at its ceiling.
+    ToClient,
+    /// Stands at `other` once its budget is bound, at `level` with none.
+    WithBudget,
+    /// Set by the highest of the jobs it holds or waits for.
+    ByJob,
+    /// Goes to `other` for the walks of the terminal and back.
+    LowersForWalks,
+    /// Set by the program itself, within its ceiling (`pthread_setschedparam`).
+    Program,
+    /// Made at the service's base level, held at `ceiling` (the record's `free`) by the kernel.
+    HeldAtFree,
+}
+
+impl How {
+    /// The words of the page for the way.
+    pub const fn label(self) -> &'static str {
+        match self {
+            How::Fixed => "fixed",
+            How::BasePlusOne => "base plus one",
+            How::RaisedWhilePressed => "raised to the other level while pressed",
+            How::ToClient => "raised to the client's level",
+            How::WithBudget => "the other level once the budget is bound",
+            How::ByJob => "set by the highest job",
+            How::LowersForWalks => "lowered to the other level for terminal walks",
+            How::Program => "set by the program within its ceiling",
+            How::HeldAtFree => "held at the ceiling by the kernel",
+        }
+    }
+}
+
+/// A thread of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub name: &'static str,
+    pub level: u8,
+    pub ceiling: u8,
+    /// The second level the thread moves to by its rule, 0 for none.
+    pub other: u8,
+    pub budget: Option<Budget>,
+    pub how: How,
+    /// The file that sets the level (from the root of the tree).
+    pub set_in: &'static str,
+}
+
+impl Row {
+    /// The budget of a row that has one (a compile-time error for a row that has none).
+    pub const fn budget(&self) -> Budget {
+        match self.budget {
+            Some(b) => b,
+            None => panic!("the row has no budget"),
+        }
+    }
+}
+
+const fn row(
+    name: &'static str,
+    level: u8,
+    ceiling: u8,
+    other: u8,
+    budget: Option<Budget>,
+    how: How,
+    set_in: &'static str,
+) -> Row {
+    Row {
+        name,
+        level,
+        ceiling,
+        other,
+        budget,
+        how,
+        set_in,
+    }
+}
+
+const fn budget(cpu: u8, c_us: u64, t_us: u64, low: u8) -> Option<Budget> {
+    Some(Budget {
+        cpu,
+        c_ns: c_us * 1_000,
+        t_ns: t_us * 1_000,
+        low,
+    })
+}
+
+const T5: u64 = 5_000;
+const T10: u64 = 10_000;
+const T1: u64 = 1_000;
+
+const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
+const PKG_T: &str = "services/init/src/table/pkg.rs";
+const NET_T: &str = "services/init/src/table/net.rs";
+
+/// The idle thread of the kernel.
+pub const IDLE: Row = row("idle", 0, 0, 0, None, How::Fixed, "kernel/src/idle.rs");
+/// The loop of init.
+pub const INIT: Row = row(
+    "init",
+    63,
+    63,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/serve.rs",
+);
+/// The worker thread of init: one above the highest ceiling among its jobs.
+pub const INIT_WORKER: Row = row(
+    "init-worker",
+    WORKER_IDLE,
+    WORKER_MAX,
+    0,
+    None,
+    How::ByJob,
+    "services/init/src/work.rs",
+);
+/// The console driver (the PL011, or the 16550 of EC2).
+pub const UART: Row = row(
+    "uart",
+    60,
+    60,
+    0,
+    budget(0, 150, T10, SERVICE_LOW),
+    How::Fixed,
+    RAMFS_T,
+);
+/// The loop of the process service.
+pub const POSIX: Row = row(
+    "posix",
+    52,
+    52,
+    52 - TTY_STEP_BELOW,
+    None,
+    How::LowersForWalks,
+    RAMFS_T,
+);
+/// The thread of the process service that closes the objects of images.
+pub const POSIX_REAPER: Row = row(
+    "posix-reaper",
+    52,
+    52,
+    0,
+    None,
+    How::ByJob,
+    "services/process/src/reaper.rs",
+);
+/// The copy of a program's image, made on the loop's thread at the client's level.
+pub const POSIX_COPY: Row = row(
+    "posix-copy",
+    52,
+    52,
+    0,
+    None,
+    How::ToClient,
+    "services/process/src/make.rs",
+);
+/// The thread of the process service that takes a restarted service's POSIX processes back.
+pub const POSIX_REJOINER: Row = row(
+    "posix-rejoiner",
+    ENTROPY.level,
+    ENTROPY.level,
+    0,
+    None,
+    How::Fixed,
+    "services/process/src/rejoiner.rs",
+);
+/// The terminal service.
+pub const TTY: Row = row(
+    "tty",
+    50,
+    50,
+    0,
+    budget(0, 75, T5, SERVICE_LOW),
+    How::Fixed,
+    RAMFS_T,
+);
+/// The RAM file service.
+pub const RAMFS: Row = row(
+    "ramfs",
+    48,
+    48,
+    0,
+    budget(0, 250, T5, SERVICE_LOW),
+    How::Fixed,
+    RAMFS_T,
+);
+/// The thread that maps layers (`rt::mapper`) in the RAM file service.
+pub const RAMFS_MAPPER: Row = row(
+    "ramfs-mapper",
+    1,
+    SERVICE_FREE,
+    0,
+    None,
+    How::ToClient,
+    "lib/rt/src/mapper.rs",
+);
+/// The pipe service.
+pub const PIPE: Row = row(
+    "pipe",
+    48,
+    48,
+    0,
+    budget(0, 75, T5, SERVICE_LOW),
+    How::Fixed,
+    RAMFS_T,
+);
+/// The thread of the pipe service that registers its root.
+pub const PIPE_REGISTRAR: Row = row(
+    "pipe-registrar",
+    SERVICE_FREE,
+    SERVICE_FREE,
+    0,
+    None,
+    How::HeldAtFree,
+    "services/pipe/src/main.rs",
+);
+/// The clock service.
+pub const CLOCK: Row = row("clock", 48, 48, 0, None, How::Fixed, RAMFS_T);
+/// The power service (EC2).
+pub const POWER: Row = row(
+    "power",
+    45,
+    45,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/aws.rs",
+);
+/// The disk service over virtio-blk, and over the second NVMe controller of QEMU's machine.
+pub const BLK: Row = row("blk", 39, 39, 0, None, How::Fixed, PKG_T);
+/// The disk service over the NVMe controller of EC2.
+pub const NVME: Row = row(
+    "nvme",
+    39,
+    39,
+    0,
+    budget(0, 100, T10, SERVICE_LOW),
+    How::Fixed,
+    PKG_T,
+);
+/// The random-number driver (QEMU).
+pub const RNG: Row = row(
+    "rng",
+    37,
+    37,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/entropy.rs",
+);
+/// The switch thread of the network service (with the virtio-net and ENA drivers).
+pub const NETD_SWITCH: Row = row(
+    "netd-switch",
+    36,
+    36,
+    0,
+    budget(0, 400, T1, 1),
+    How::BasePlusOne,
+    NET_T,
+);
+/// The stack thread of the network service on CPU 0.
+pub const NETD_STACK0: Row = row(
+    "netd-stack0",
+    35,
+    36,
+    0,
+    budget(0, 200, T1, 1),
+    How::Fixed,
+    NET_T,
+);
+/// The stack thread of the network service on CPU 1.
+pub const NETD_STACK1: Row = row(
+    "netd-stack1",
+    35,
+    36,
+    0,
+    budget(1, 200, T1, 1),
+    How::Fixed,
+    NET_T,
+);
+/// The switch thread in the image of the frame probe (smaller budgets).
+pub const NETD_SWITCH_FRAME: Row = row(
+    "netd-switch-frame",
+    36,
+    36,
+    0,
+    budget(0, 150, T1, 1),
+    How::BasePlusOne,
+    "services/init/src/table/frame.rs",
+);
+/// The stack thread on CPU 0 in the image of the frame probe.
+pub const NETD_STACK0_FRAME: Row = row(
+    "netd-stack0-frame",
+    35,
+    36,
+    0,
+    budget(0, 75, T1, 1),
+    How::Fixed,
+    "services/init/src/table/frame.rs",
+);
+/// The stack thread on CPU 1 in the image of the frame probe.
+pub const NETD_STACK1_FRAME: Row = row(
+    "netd-stack1-frame",
+    35,
+    36,
+    0,
+    budget(1, 75, T1, 1),
+    How::Fixed,
+    "services/init/src/table/frame.rs",
+);
+/// The entropy service.
+pub const ENTROPY: Row = row(
+    "entropy",
+    36,
+    36,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/entropy.rs",
+);
+/// The loop of the data file service.
+pub const DATAFS: Row = row(
+    "datafs",
+    36,
+    36,
+    0,
+    budget(0, 100, T10, SERVICE_LOW),
+    How::Fixed,
+    PKG_T,
+);
+/// The worker thread of the data file service: 30 with no budget, 33 under its budget.
+pub const DATAFS_WORKER: Row = row(
+    "datafs-worker",
+    30,
+    33,
+    33,
+    budget(1, 3_000, T10, 1),
+    How::WithBudget,
+    "services/datafs/src/worker.rs",
+);
+/// The key service of the data volume.
+pub const DATAKEY: Row = row("datakey", 30, 30, 0, None, How::Fixed, PKG_T);
+/// The loop of the layer service.
+pub const LAYERD: Row = row(
+    "layerd",
+    34,
+    34,
+    0,
+    budget(0, 50, T10, SERVICE_LOW),
+    How::Fixed,
+    PKG_T,
+);
+/// The thread of the layer service that copies files up: 29, raised to 30 while a program waits.
+pub const LAYERD_WORKER: Row = row(
+    "layerd-worker",
+    29,
+    30,
+    30,
+    None,
+    How::RaisedWhilePressed,
+    "services/layerd/src/worker.rs",
+);
+/// The hasher thread of the layer service: 29 with no budget, 32 under its budget.
+pub const LAYERD_HASHER: Row = row(
+    "layerd-hasher",
+    29,
+    32,
+    32,
+    budget(1, 2_000, T10, 1),
+    How::WithBudget,
+    "services/layerd/src/hasher.rs",
+);
+/// The thread of the layer service that registers its root.
+pub const LAYERD_REGISTRAR: Row = row(
+    "layerd-registrar",
+    SERVICE_FREE,
+    SERVICE_FREE,
+    0,
+    None,
+    How::HeldAtFree,
+    "services/layerd/src/main.rs",
+);
+/// The package service.
+pub const PKGD: Row = row("pkgd", 32, 32, 0, None, How::Fixed, PKG_T);
+/// The worker thread of the package service.
+pub const PKGD_WORKER: Row = row(
+    "pkgd-worker",
+    30,
+    30,
+    0,
+    None,
+    How::Fixed,
+    "services/pkgd/src/worker.rs",
+);
+/// The driver of the input device.
+pub const INPUT: Row = row(
+    "input",
+    34,
+    34,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/input.rs",
+);
+/// The driver of the display.
+pub const DISPLAY: Row = row(
+    "display",
+    33,
+    33,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/gpu.rs",
+);
+/// The main thread of the compositor.
+pub const COMPOSITOR: Row = row(
+    "compositor",
+    32,
+    32,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/comp.rs",
+);
+/// The thread of the compositor that prepares images, at the level of the top window.
+pub const COMPOSITOR_PREP: Row = row(
+    "compositor-prep",
+    1,
+    POSIX_CEILING,
+    0,
+    None,
+    How::ToClient,
+    "services/compositor/src/prep.rs",
+);
+/// The window manager of the desk image, a POSIX process.
+pub const DESK: Row = row(
+    "desk",
+    22,
+    23,
+    0,
+    None,
+    How::Fixed,
+    "services/init/src/table/desk.rs",
+);
+/// A POSIX program.
+pub const POSIX_PROGRAM: Row = row(
+    "posix-program",
+    1,
+    POSIX_CEILING,
+    0,
+    None,
+    How::Program,
+    "services/init/src/table.rs",
+);
+
+/// Every row, in the order of the page.
+pub const TABLE: &[Row] = &[
+    IDLE,
+    INIT,
+    INIT_WORKER,
+    UART,
+    POSIX,
+    POSIX_REAPER,
+    POSIX_COPY,
+    POSIX_REJOINER,
+    TTY,
+    RAMFS,
+    RAMFS_MAPPER,
+    PIPE,
+    PIPE_REGISTRAR,
+    CLOCK,
+    POWER,
+    BLK,
+    NVME,
+    RNG,
+    NETD_SWITCH,
+    NETD_STACK0,
+    NETD_STACK1,
+    NETD_SWITCH_FRAME,
+    NETD_STACK0_FRAME,
+    NETD_STACK1_FRAME,
+    ENTROPY,
+    DATAFS,
+    DATAFS_WORKER,
+    DATAKEY,
+    LAYERD,
+    LAYERD_WORKER,
+    LAYERD_HASHER,
+    LAYERD_REGISTRAR,
+    PKGD,
+    PKGD_WORKER,
+    INPUT,
+    DISPLAY,
+    COMPOSITOR,
+    COMPOSITOR_PREP,
+    DESK,
+    POSIX_PROGRAM,
+];
+
+/// The row named `name`.
+pub fn find(name: &str) -> Option<&'static Row> {
+    TABLE.iter().find(|r| r.name == name)
+}
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod tests;

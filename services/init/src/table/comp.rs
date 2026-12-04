@@ -55,8 +55,8 @@ pub const COMPOSITOR: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 32,
-    ceiling: 32,
+    priority: levels::COMPOSITOR.level,
+    ceiling: levels::COMPOSITOR.ceiling,
     // The compositor's 150 pages and the pool of the prepared images of
     // its elements (2 MiB, `compositor::prep::POOL_BYTES`: 512 pages).
     // Measured under -icount (a temporary print of `sys::process_memory` and

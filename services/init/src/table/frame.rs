@@ -47,27 +47,9 @@ use crate::PAGE;
 /// and the stack of CPU 0 75 us of each millisecond (22.5 % of CPU 0), the
 /// stack of CPU 1 75 us (7.5 % of CPU 1).
 pub const FRAME_NETD_BUDGETS: &[Budget] = &[
-    Budget {
-        name: "switch",
-        cpu: 0,
-        c_ns: 150_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
-    Budget {
-        name: "stack0",
-        cpu: 0,
-        c_ns: 75_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
-    Budget {
-        name: "stack1",
-        cpu: 1,
-        c_ns: 75_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
+    Budget::of("switch", levels::NETD_SWITCH_FRAME.budget()),
+    Budget::of("stack0", levels::NETD_STACK0_FRAME.budget()),
+    Budget::of("stack1", levels::NETD_STACK1_FRAME.budget()),
 ];
 
 /// The share of CPU 0 the network service's budgets take, in parts per

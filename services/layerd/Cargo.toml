@@ -141,6 +141,7 @@ break-layerd-no-mark = []
 break-layerd-sticky = []
 
 [dependencies]
+levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 posix-perm = { path = "../../lib/posix-perm" }
 proto-data = { path = "../../proto/data" }

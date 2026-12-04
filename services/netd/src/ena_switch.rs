@@ -152,6 +152,9 @@ impl EnaSwitch {
         if self.vectors[0].owed() {
             self.acknowledge(0);
         }
+        // One read of the clock for the step: the frames it submits carry this time.
+        let now = now_ns();
+        self.wire.tick(now);
         let lane = &INNER.lanes[0];
         let rings = Rings {
             rx_ready: &lane.rx_ready,
@@ -167,7 +170,7 @@ impl EnaSwitch {
                 let out = routed.step(
                     &mut self.wire,
                     &rings,
-                    now_ns(),
+                    now,
                     &COMMANDS,
                     &INNER.stats,
                     &mut |handle| {
@@ -190,8 +193,23 @@ impl EnaSwitch {
             }
         };
         if s.broken {
-            svc::ask_reset();
+            svc::ask_reset(self.wire.epoch(), ena::regs::RESET_DRIVER_INVALID_STATE);
         }
+        // The watchdog for missing completions of sending: a bounded check, once in
+        // `ena::txwd::CHECK_NS`, which this thread's own timer (`SAFETY_NS`) brings.
+        if self.wire.watch(svc::link_up(), svc::tx_hints()) {
+            rt::println!(
+                "ena: {} frames of sending have no completion after the device's hint: reset",
+                self.wire.counts().tx_missing
+            );
+            svc::ask_reset(self.wire.epoch(), ena::regs::RESET_MISS_TX_CMPL);
+        }
+        svc::STATS
+            .tx_missing
+            .store(self.wire.counts().tx_missing, Ordering::Relaxed);
+        svc::STATS
+            .tx_late
+            .store(self.wire.counts().tx_late, Ordering::Relaxed);
         let rx = self.wire.counts().rx;
         let got = rx - self.rx_seen;
         self.rx_seen = rx;

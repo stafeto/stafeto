@@ -109,27 +109,9 @@ pub const DMA_TAILS: &[Dma] = &[
 /// for the instance on CPU N. An instance gets the budgets of the CPUs of its
 /// mask alone, and binds what it gets.
 pub const NETD_BUDGETS: &[Budget] = &[
-    Budget {
-        name: "switch",
-        cpu: 0,
-        c_ns: 400_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
-    Budget {
-        name: "stack0",
-        cpu: 0,
-        c_ns: 200_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
-    Budget {
-        name: "stack1",
-        cpu: 1,
-        c_ns: 200_000,
-        t_ns: 1_000_000,
-        low: 1,
-    },
+    Budget::of("switch", levels::NETD_SWITCH.budget()),
+    Budget::of("stack0", levels::NETD_STACK0.budget()),
+    Budget::of("stack1", levels::NETD_STACK1.budget()),
 ];
 
 /// The network service (the same record in the image of the shell and in the
@@ -141,10 +123,10 @@ pub const NETD: Record = Record {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,
     }),
-    priority: 35,
+    priority: levels::NETD_STACK0.level,
     // One above the priority: the switch thread of the service (netd/src/switch.rs)
     // runs at 36, above the stack.
-    ceiling: 36,
+    ceiling: levels::NETD_SWITCH.level,
     // What the kernel charges to this quota is the translation tables of the
     // service's mappings (segments, stack, DMA objects, windows, the clients'
     // buffers) and its kernel objects; init pays for the objects of `.data`,

@@ -108,6 +108,8 @@ mod layer_seal;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
+mod levels_doc;
+mod levels_dump;
 mod limits_doc;
 mod linux_guest;
 mod log_quiet;
@@ -3494,7 +3496,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 35] = [
+const ENA_BREAKS: [(&str, &str); 36] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -3529,6 +3531,7 @@ const ENA_BREAKS: [(&str, &str); 35] = [
     ("ena", "break-msix-order"),
     ("netd", "break-would-block"),
     ("netd", "break-msix-offset"),
+    ("netd", "break-no-txwd"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
 
@@ -12120,6 +12123,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "levels",
+        "--package",
         "posix-credentials",
         "--package",
         "proto-process",
@@ -15265,6 +15270,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "levels",
+        "--package",
         "posix-credentials",
         "--package",
         "proto-process",
@@ -15477,6 +15484,8 @@ fn ci_lints() -> Result<(), String> {
         "entries",
         "--package",
         "rtc",
+        "--package",
+        "levels",
         "--package",
         "posix-abi",
         "--package",

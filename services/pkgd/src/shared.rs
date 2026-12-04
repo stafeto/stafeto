@@ -200,7 +200,7 @@ pub const fn buffer_at(place: usize) -> usize {
     BUFFERS_AT + place * proto_pkg::BUFFER_SIZE as usize
 }
 /// The level of the main thread, the one the notifications carry.
-pub const MAIN_LEVEL: u8 = 32;
+pub const MAIN_LEVEL: u8 = levels::PKGD.level;
 
 /// Where the worker maps the object of the table place `slot` (the settings
 /// layers have the places after the last package).

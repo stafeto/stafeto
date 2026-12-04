@@ -127,6 +127,7 @@ name = "compositor"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "levels",
  "pixman",
  "proto-comp",
  "proto-gpu",
@@ -215,10 +216,11 @@ dependencies = [
 
 [[package]]
 name = "datafsd"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "datafs",
+ "levels",
  "posix-clock",
  "proto-blk",
  "proto-clock",
@@ -231,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "datakey"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "accounts",
@@ -313,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "desk"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -505,14 +507,14 @@ dependencies = [
 
 [[package]]
 name = "gles-cube"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
 
 [[package]]
 name = "gles3-demo"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
@@ -563,6 +565,7 @@ dependencies = [
  "abi",
  "bootimg",
  "console-line",
+ "levels",
  "netd",
  "nvme",
  "nvme-blk",
@@ -615,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -627,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "layer"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "libc-ffi",
  "posix-abi",
@@ -689,9 +692,10 @@ dependencies = [
 
 [[package]]
 name = "layerd"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
+ "levels",
  "posix-perm",
  "proto-data",
  "proto-fs",
@@ -702,6 +706,10 @@ dependencies = [
  "rt",
  "sha2",
 ]
+
+[[package]]
+name = "levels"
+version = "0.1.0"
 
 [[package]]
 name = "libc"
@@ -753,7 +761,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lvgl-demo"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -900,7 +908,7 @@ version = "0.1.0"
 
 [[package]]
 name = "pkg"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "libc-ffi",
  "pkgd",
@@ -925,10 +933,11 @@ dependencies = [
 
 [[package]]
 name = "pkgd"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
+ "levels",
  "pkgfmt",
  "proto-blk",
  "proto-fs",
@@ -1168,7 +1177,7 @@ version = "0.1.0"
 
 [[package]]
 name = "posix-platform"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "dynlink",
  "posix-abi",
@@ -1405,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "power"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "proto-init",
@@ -1553,6 +1562,7 @@ name = "proto-process"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "levels",
  "proto-wire",
 ]
 
@@ -2147,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "wfc-demo"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -2179,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "wfd-demo"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -2198,7 +2208,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.7.0"
+version = "0.8.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -2214,6 +2224,7 @@ dependencies = [
  "kcore",
  "layer",
  "layerd",
+ "levels",
  "netd",
  "pkgd",
  "pkgfmt",
