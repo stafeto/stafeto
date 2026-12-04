@@ -42,8 +42,8 @@ break-wl-no-peercred = []
 # cannot grow.
 break-wl-mremap-enosys = []
 # Deliberate breakage (cargo xtask wl-pair breaks): F_GET_SEALS of a file that is no memfd answers
-# the seals of a sealed one instead of -1 with EINVAL, as libwayland takes for a file that cannot
-# shrink.
+# the seals of a sealed one where the layer answers -1 with EINVAL, and libwayland takes such an
+# answer for a file that cannot shrink.
 break-wl-seals-file = []
 # Deliberate breakage (cargo xtask layer-posix breaks): no path is routed to the layer service.
 break-layer-route = ["layer"]

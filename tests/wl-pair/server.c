@@ -11,7 +11,7 @@
  * collects the client and checks its exit status, and SIGTERM, which the server
  * sends itself when the client says it is finished. The server leaves when both
  * have come and the timer has run its 50 ticks. The argument "file" makes the client take the files of the runtime
- * directory for its pools instead of memfd_create (WL_PAIR_FILE).
+ * directory for its pools and leave memfd_create aside (WL_PAIR_FILE).
  */
 
 #include <errno.h>
