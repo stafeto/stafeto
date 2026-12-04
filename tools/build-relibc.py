@@ -218,7 +218,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # A SIGEV_THREAD timer runs one notice thread at a time: an expiry that comes while a notice
 # lives is counted into the overrun of the next notice, and the count of live notices is
 # lowered by a key destructor (a return, pthread_exit, a cancellation); tagged pin-ecaa31c1.
-COMMIT = "ecaa31c16266195f273c668d00ae0b66b08d76a1"
+# <sys/timerfd.h>: timerfd_create, timerfd_settime and timerfd_gettime, which call the platform
+# layer; on top of the timer fix as 74551154.
+COMMIT = "7455115451d807f5137b4d607e49b170439ae8fc"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

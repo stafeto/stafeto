@@ -427,6 +427,9 @@ fn classify(target: Target) -> Result<Kind, i32> {
             stream: n.stream,
         },
         Target::Pipe(_) | Target::Fifo(_) | Target::Tty(_) => Kind::Other,
+        // A timerfd is a local entry of the wait (`wait::Watching`): its readiness is the
+        // layer's own.
+        Target::Timerfd(_) => Kind::Other,
         // The console is the terminal's descriptors of the process.
         Target::Input | Target::Output | Target::Error => Kind::Other,
         Target::Epoll(_) => return Err(EINVAL),

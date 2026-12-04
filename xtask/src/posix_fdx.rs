@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock"];
+pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd"];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
@@ -211,6 +211,7 @@ fn linux_rows() -> Result<Option<Vec<(String, String)>>, String> {
             "-Wall",
             "-Wextra",
             "-Werror",
+            "-pthread",
         ])
         .args(&sources)
         .arg("-o")

@@ -422,6 +422,16 @@ fn inherited(area: &proto_loader::Start) -> [posix_fs::Inherited; proto_loader::
             }
             #[cfg(not(feature = "layer"))]
             Names::Layer { .. } => continue,
+            // A timerfd of the layer: made again from its clock, deadline and period. A full table
+            // does not inherit the number.
+            Names::Timerfd {
+                word,
+                deadline,
+                period,
+            } => match posix_abi::timerfd::inherit(word, deadline, period) {
+                Some(id) => InheritedTarget::Ready(Target::Timerfd(id)),
+                None => continue,
+            },
             Names::PendingTerminal(_) => continue,
         };
         *place = Inherited { fd: d.fd, target };

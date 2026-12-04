@@ -308,6 +308,9 @@ pub enum Target {
     /// the layer's table: no service holds it, and the last close of it
     /// drops its interest set in the network service.
     Epoll(u32),
+    /// A timerfd of the layer (`posix_abi::timerfd`) by its number in the layer's table: no
+    /// service holds it, and the last close of it frees its place.
+    Timerfd(u32),
     /// A file or a directory of the data file service by its description (`proto_data`), held in
     /// the process's session with that service; read only until the writing paths exist.
     Data(DataTarget),
@@ -392,6 +395,24 @@ fn release_epoll(id: u32) {
     let hook = EPOLL_RELEASE.load(core::sync::atomic::Ordering::Acquire);
     if hook != 0 {
         // SAFETY: only `set_epoll_release` stores a value, a `fn(u32)`.
+        let hook: fn(u32) = unsafe { core::mem::transmute::<usize, fn(u32)>(hook) };
+        hook(id);
+    }
+}
+
+/// The function that frees a timerfd when the last descriptor of it closes (0 until
+/// `set_timerfd_release`).
+static TIMERFD_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Names the function that frees the timerfd `id` of a `Target::Timerfd`.
+pub fn set_timerfd_release(release: fn(u32)) {
+    TIMERFD_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn release_timerfd(id: u32) {
+    let hook = TIMERFD_RELEASE.load(core::sync::atomic::Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: only `set_timerfd_release` stores a value, a `fn(u32)`.
         let hook: fn(u32) = unsafe { core::mem::transmute::<usize, fn(u32)>(hook) };
         hook(id);
     }
@@ -715,6 +736,10 @@ impl Transport {
             }
             Some(Target::Epoll(id)) => {
                 release_epoll(id);
+                Ok(())
+            }
+            Some(Target::Timerfd(id)) => {
+                release_timerfd(id);
                 Ok(())
             }
             Some(Target::Data(data)) => {
@@ -1055,6 +1080,17 @@ impl Transport {
                 device: 7,
                 special_device: 0,
                 inode: u64::from(id) + 1,
+                links: 1,
+                size: 0,
+                block_size: 4096,
+                ..CONSOLE_INFO
+            }),
+            Target::Timerfd(id) => Ok(NodeInfo {
+                kind: ANON,
+                permissions: 0o600,
+                device: 7,
+                special_device: 0,
+                inode: u64::from(id) + 1 + (1 << 32),
                 links: 1,
                 size: 0,
                 block_size: 4096,

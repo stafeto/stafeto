@@ -23,8 +23,11 @@ void fdx_peercred(void);
 void fdx_queue(void);
 void fdx_eventfd(void);
 void fdx_flock(void);
+void fdx_timerfd(void);
 /* The program's own path (to exec itself) and the child of the exec rows: 0 when its checks hold. */
 extern const char *fdx_self;
 int fdx_eventfd_exec_child(char **argv);
+/* The child of the exec row of timerfd (the descriptors are argv[3] to argv[5]). */
+int fdx_timerfd_exec_child(char **argv);
 
 #endif
