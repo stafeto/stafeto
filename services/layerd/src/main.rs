@@ -535,6 +535,7 @@ fn main(_: u64) -> u64 {
         hasher_held: layerd::lent::Held::new(),
         data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
         data_held: layerd::lent::Held::new(),
+        lent_now: ([0; layerd::lent::REASONS], 0, 0),
         #[cfg(feature = "steps")]
         data_late: 0,
         #[cfg(feature = "steps")]
@@ -829,6 +830,8 @@ struct Layerd {
     hasher_held: layerd::lent::Held<1>,
     data_lend: rt::lend::Lend,
     data_held: layerd::lent::Held<1>,
+    /// The levels the reasons lent at the last look (`lend_sync`).
+    lent_now: ([u8; layerd::lent::REASONS], u8, u8),
     #[cfg(feature = "steps")]
     data_late: u64,
     #[cfg(feature = "steps")]
@@ -1582,6 +1585,18 @@ impl Layerd {
         if self.order_waits_for_the_worker() {
             wants.order = self.order_level();
         }
+        wants.data = datathread::ORDERS.highest_level();
+        // Nothing moved since the last look and no change of level waits for the kernel: this is
+        // the case in the step of nearly every request.
+        let now = (wants.worker(), wants.hasher(), wants.data);
+        if now == self.lent_now
+            && self.worker_lend.pending().is_none()
+            && self.hasher_lend.pending().is_none()
+            && self.data_lend.pending().is_none()
+        {
+            return;
+        }
+        self.lent_now = now;
         let worker = &mut self.worker_lend;
         self.worker_held.sync(wants.worker(), |step| match step {
             layerd::lent::Step::Add(level) => drop(worker.add(level)),
@@ -1592,7 +1607,6 @@ impl Layerd {
             layerd::lent::Step::Add(level) => drop(hasher.add(level)),
             layerd::lent::Step::Remove(level) => drop(hasher.remove(level)),
         });
-        wants.data = datathread::ORDERS.highest_level();
         let data = &mut self.data_lend;
         self.data_held.sync([wants.data()], |step| match step {
             layerd::lent::Step::Add(level) => drop(data.add(level)),
@@ -3457,7 +3471,7 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        self.lend_sync();
+        // EXPERIMENT self.lend_sync();
         let method = r.method();
         data::kind(layerd::calls::slot_of_method(method));
         data::detail(u32::from(method));
