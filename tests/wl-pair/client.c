@@ -200,8 +200,10 @@ main(void)
 	wl_display_roundtrip(display);
 
 	printf("wl-pair-client: results %d matches %d\n", state.results, state.matches);
+	/* The round trip after finish: the server has the request before the connection closes
+	 * (a closed connection is a hang-up the server may take before it reads what is left). */
 	wl_pair_finish(state.pair);
-	wl_display_flush(display);
+	wl_display_roundtrip(display);
 	wl_display_disconnect(display);
 	return state.results == 5 && state.matches == 5 ? 0 : 1;
 }
