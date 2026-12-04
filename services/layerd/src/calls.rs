@@ -15,7 +15,7 @@
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// The kinds of step the tally tells apart: the methods below 63, then the slots below.
-pub const SLOTS: usize = 71;
+pub const SLOTS: usize = 76;
 /// The methods from 63 on of the protocols share the kind 63 (as `rt::service` counts them).
 pub const LAST_METHOD: usize = 63;
 /// The notification steps, told apart by the number the loop gives as the detail of the step.
@@ -28,6 +28,14 @@ pub const LOOP: usize = 68;
 pub const OTHER: usize = 69;
 /// The start of the service, before the loop runs: the read of COMPOSITION and the check of the layers.
 pub const PREPARE: usize = 70;
+/// The parts of a step of a walk job, each its own slot from slice 3 of #663 on, so the ratchet can
+/// hold the jobs that open and stat at no call while the changes keep theirs: the reaper, the moves
+/// of a SQUASH, the commit job of a copy up, the change jobs, the open and stat jobs.
+pub const REAP: usize = 71;
+pub const MOVES: usize = 72;
+pub const COMMIT: usize = 73;
+pub const CHANGE: usize = 74;
+pub const ADVANCE: usize = 75;
 
 /// The parts of a step of a walk job (`WALK`) that call the data file service.
 pub const D_SQUASH: u32 = 1400;
@@ -55,6 +63,11 @@ pub const fn slot_name(slot: usize) -> &'static str {
         LOOP => "loop step",
         OTHER => "other",
         PREPARE => "start, before the loop",
+        REAP => "reaper",
+        MOVES => "moves of a squash",
+        COMMIT => "commit job",
+        CHANGE => "change job",
+        ADVANCE => "open and stat job",
         LAST_METHOD => "method 63 and up",
         _ => "method",
     }

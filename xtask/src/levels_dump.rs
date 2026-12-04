@@ -201,4 +201,15 @@ mod tests {
         assert!(seen > 100, "only {seen} records matched a row");
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    /// The handles the layer service holds are counted by `layerd::handles`: 253 of the 256 its
+    /// record allows. A change that adds a thread, a session or a table of handles raises the count
+    /// there and fails here until the record is looked at (the architect asks it before #675).
+    #[test]
+    fn the_handles_of_the_layer_service_are_counted() {
+        assert_eq!(layerd::handles::TOTAL, 253);
+        let limit = init::table::pkg::LAYERD.handle_limit as usize;
+        assert_eq!(limit, 256);
+        assert!(layerd::handles::TOTAL <= limit);
+    }
 }

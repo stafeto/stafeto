@@ -55,6 +55,9 @@ pub struct Wants {
     /// The highest level of the long operations that run (a FREEZE up to its seal, a ROLLBACK,
     /// REMOVE or SQUASH, a CHECK of a client).
     pub ops: u8,
+    /// The highest level of the orders of the data thread that are posted or at the thread (the
+    /// level of the request each is for; the build and the service's own work have none).
+    pub data: u8,
 }
 
 impl Wants {
@@ -72,6 +75,11 @@ impl Wants {
     /// check, the merge of a SQUASH, the removal of layers): the level of that operation.
     pub fn hasher(&self) -> u8 {
         self.ops
+    }
+
+    /// The level the data thread works at while orders are posted: the highest of their requests.
+    pub fn data(&self) -> u8 {
+        self.data
     }
 }
 
@@ -176,6 +184,19 @@ mod tests {
         };
         assert_eq!(w.worker(), [0; REASONS]);
         assert_eq!(w.hasher(), 0);
+    }
+
+    #[test]
+    fn the_data_thread_is_lent_the_level_of_the_highest_order() {
+        let w = Wants {
+            data: 27,
+            ..Wants::default()
+        };
+        assert_eq!(w.data(), 27);
+        // The orders lend the data thread alone: the worker and the hasher stay at their levels.
+        assert_eq!(w.worker(), [0; REASONS]);
+        assert_eq!(w.hasher(), 0);
+        assert_eq!(Wants::default().data(), 0);
     }
 
     #[test]

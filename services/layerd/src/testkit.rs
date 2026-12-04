@@ -25,6 +25,9 @@ pub struct Node {
     pub times: (i64, i64),
 }
 
+/// A step of another session that runs between the two passes of a step.
+pub type Between = std::boxed::Box<dyn FnMut(&mut FakeVolume)>;
+
 #[derive(Default)]
 pub struct FakeVolume {
     pub nodes: BTreeMap<Vec<u8>, Node>,
@@ -47,6 +50,20 @@ pub struct FakeVolume {
     pub read_only: Vec<Vec<u8>>,
     /// A listing gives the names back to front.
     pub reverse_listing: bool,
+    /// The calls of the posting mode (`post_begin`) answer `wait()` once each, as a data thread
+    /// that has not answered yet does, and with the real answer when they are asked again
+    /// (`cargo test -p layerd --features test-wait`, `waits_every_call`).
+    pub waits_every_call: bool,
+    posting: bool,
+    /// The posting-mode CLOSEs that answer `wait()` first (a place of the table of orders that is
+    /// busy), one for each count.
+    pub close_busy: u32,
+    waited: Option<std::string::String>,
+    /// The waits given, for a test that wants to see the path was taken twice.
+    pub waits_given: u32,
+    /// A step of another session that runs between the two passes of a step (the test's own
+    /// `Interleave`), once.
+    pub between: Option<Between>,
     /// The loads of sealed layers from their MANIFEST (`Volume::load_begin`): off, the layers are
     /// read by their directories.
     pub no_loader: bool,
@@ -267,10 +284,39 @@ fn stat_of(n: &Node) -> d::Stat {
     }
 }
 
+impl FakeVolume {
+    /// The gate of the posting mode: `wait()` for the first asking of a call, and the call itself
+    /// for the asking after it.
+    fn gate(&mut self, call: std::string::String) -> R<()> {
+        if !self.posting || !(self.waits_every_call || cfg!(feature = "test-wait")) {
+            return Ok(());
+        }
+        if self.waited.as_ref() == Some(&call) {
+            self.waited = None;
+            return Ok(());
+        }
+        self.waited = Some(call);
+        self.waits_given += 1;
+        if let Some(mut between) = self.between.take() {
+            between(self);
+        }
+        Err(crate::volume::wait())
+    }
+}
+
 impl Volume for FakeVolume {
     type Pass = Vec<u8>;
 
+    fn post_begin(&mut self, _owner: usize) {
+        self.posting = true;
+    }
+
+    fn post_end(&mut self) {
+        self.posting = false;
+    }
+
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
+        self.gate(std::format!("open {path:?} {flags} {mode}"))?;
         self.check("open")?;
         self.open_at(path, flags, mode, None)
     }
@@ -352,6 +398,10 @@ impl Volume for FakeVolume {
     }
 
     fn close(&mut self, handle: u32) -> R<()> {
+        if self.posting && self.close_busy > 0 {
+            self.close_busy -= 1;
+            return Err(crate::volume::wait());
+        }
         self.check("close")?;
         self.writing.remove(&handle);
         self.handles
@@ -386,6 +436,7 @@ impl Volume for FakeVolume {
     }
 
     fn stat(&mut self, path: &[u8]) -> R<d::Stat> {
+        self.gate(std::format!("stat {path:?}"))?;
         self.check("stat")?;
         self.nodes.get(path).map(stat_of).ok_or(st(d::NO_ENTRY))
     }
@@ -486,6 +537,7 @@ impl Volume for FakeVolume {
         handle: u32,
         out: &mut [u8; crate::volume::BATCH_BYTES],
     ) -> R<(usize, bool)> {
+        self.gate(std::format!("read_dir_attr {handle}"))?;
         self.check("read_dir")?;
         let batch = self.batch;
         let (path, pos) = self
@@ -593,6 +645,7 @@ impl Volume for FakeVolume {
     }
 
     fn export(&mut self, handle: u32) -> R<Vec<u8>> {
+        self.gate(std::format!("export {handle}"))?;
         self.check("export")?;
         let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
         Ok(path.clone())

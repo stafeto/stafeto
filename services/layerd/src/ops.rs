@@ -61,6 +61,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// the code of the refusal. The lock stays with the rollback until `rebuilt`.
     pub fn rollback_start(&mut self, selector: &l::Selector) -> Result<Write, u32> {
         self.op_gate()?;
+        // An OPEN for writing that may still open its description ends first.
+        if self.open_writers > 0 {
+            return Err(l::BUSY);
+        }
         let target = self.layer_named(selector).ok_or(l::NOT_FOUND)?;
         match self.composition.layer(target).map(|x| x.state) {
             Some(LayerState::Frozen | LayerState::Deferred) => {}
@@ -118,6 +122,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// The layers a REMOVE of the layer `selector` names takes with it.
     pub fn remove_start(&mut self, selector: &l::Selector) -> Result<(Write, u32), u32> {
         self.op_gate()?;
+        if self.open_writers > 0 {
+            return Err(l::BUSY);
+        }
         let target = self.layer_named(selector).ok_or(l::NOT_FOUND)?;
         let mask = self.composition.removal(target).map_err(|e| match e {
             Removal::Missing => l::NOT_FOUND,
@@ -168,7 +175,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         owner: Option<u64>,
     ) -> Result<(), u32> {
         self.op_gate()?;
-        if self.squash.phase != SqPhase::Idle {
+        if self.squash.phase != SqPhase::Idle || self.open_writers > 0 {
             return Err(l::BUSY);
         }
         let from = self.layer_named(from).ok_or(l::NOT_FOUND)?;

@@ -180,7 +180,51 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub(crate) restarts: u8,
     /// The chain id of the layer the build read last, worked out from the roots.
     chain_below: Option<[u8; 32]>,
+    /// The reads of the build and of the jobs that open and stat are orders of the data thread
+    /// (`posted`): the loop turns it on once the thread runs. The tests of the volume with no
+    /// thread leave it off (`test-wait` turns it on over a volume that answers WAIT once).
+    pub posting: bool,
+    /// The place of the table of orders the next step of a job posts to (`orders`).
+    pub post_place: usize,
+    /// The OPENs for writing of the jobs that have gone as far as asking the data file service for
+    /// the description (from the phase Open to the pass), and so may open it after a FREEZE has
+    /// asked WRITERS: a FREEZE, a ROLLBACK, a REMOVE and a SQUASH are BUSY while there is one.
+    pub open_writers: u32,
+    /// The descriptions whose close the loop could not post (the place of the job was busy): the
+    /// next answers of the data thread post them again (`drain_closes`). The bound is `JOBS`.
+    pending_closes: [u32; crate::orders::JOBS],
+    pending_count: usize,
+    /// A step of a job is under way: its STAT is an order. The same call in the step of a request
+    /// (the break `break-layerd-stat-in-request`) is the loop's own.
+    pub in_job: bool,
+    /// The last step got `wait()`: it stays in its stage and the loop does not ask for another
+    /// until the thread has answered (`take_waiting`).
+    waiting: bool,
 }
+
+/// What a STAT or an ACCESS of a name of the layer asks of the data file service: the path on the
+/// volume, and what the answer is judged by (`Core::stat_finish`).
+#[derive(Clone, Copy)]
+pub struct StatCont {
+    vp: [u8; 512],
+    len: usize,
+    is_link: bool,
+    trailing: bool,
+    /// The bits and the flags of an ACCESS; None for a STAT.
+    access: Option<(u32, u32)>,
+}
+
+/// How far a STAT or an ACCESS got before the call.
+#[allow(clippy::large_enum_variant)]
+pub enum Begun {
+    /// The answer is written (a redirect, or a refusal that is no call).
+    Answered,
+    /// The call to the data file service is next.
+    Ask(StatCont),
+}
+
+/// The place of the table of orders the build posts to (the places before it are the jobs').
+pub const BUILD_PLACE: usize = crate::orders::BUILD;
 
 /// The result of a walk and the plain path it walked, which a redirect carries.
 pub struct Walked {
@@ -207,6 +251,7 @@ pub const SYNC_BYTES: usize = 96;
 /// `SYNC_COMPONENTS` components is made plain and walked `lookup::STEP` components a step, and the
 /// step that finishes the request starts from the walk's result (`Core::open_walked` and its like),
 /// so that no step holds the walk of a long path and the calls to the volume together.
+#[derive(Clone)]
 pub struct Prewalk {
     raw: [u8; 512],
     raw_len: usize,
@@ -260,6 +305,8 @@ pub struct OpenCont {
     handle: u32,
     /// The flags of the OPEN: the rights asked and the flags of the description.
     flags: u32,
+    /// The OPEN is for writing and counts in `Core::open_writers`.
+    counted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,6 +340,10 @@ impl Walked {
 
 /// The mapping of a status of the volume to the status of the names.
 pub(crate) fn from_volume(status: Status) -> Status {
+    // The answer of a posted read that is not there yet is the step's own business (`wait()`).
+    if crate::volume::is_wait(&status) {
+        return status;
+    }
     match status {
         Status::Unknown(code) => st(match code {
             d::NO_ENTRY => proto_fs::NO_ENTRY,
@@ -387,6 +438,36 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             manifest_layers: 0,
             restarts: 0,
             chain_below: None,
+            posting: cfg!(feature = "test-wait"),
+            post_place: 0,
+            in_job: false,
+            open_writers: 0,
+            pending_closes: [0; crate::orders::JOBS],
+            pending_count: 0,
+            waiting: false,
+        }
+    }
+
+    /// Whether the last step got `wait()` (the flag is cleared).
+    pub fn take_waiting(&mut self) -> bool {
+        core::mem::take(&mut self.waiting)
+    }
+
+    /// The step in hand got `wait()`: it asks again when the data thread has answered.
+    fn waits(&mut self) {
+        self.waiting = true;
+    }
+
+    /// The calls of a step are orders of the data thread for `owner`, when the service posts.
+    fn post_on(&mut self, owner: usize) {
+        if self.posting {
+            self.volume.post_begin(owner);
+        }
+    }
+
+    fn post_off(&mut self) {
+        if self.posting {
+            self.volume.post_end();
         }
     }
 
@@ -472,6 +553,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         // A SQUASH moves names between the layers: no layer is frozen over it.
         if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
+        }
+        // An OPEN for writing that was asked of the data file service may open its description after
+        // the WRITERS of the freeze has counted: it ends first.
+        if self.open_writers > 0 {
             return Err(l::BUSY);
         }
         if self.copies.in_work() > 0 {
@@ -644,6 +730,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.loading = false;
         self.chain_below = None;
         self.clearing = Some(0);
+        // A new build: what the old one left at the thread is not its answer.
+        self.volume.new_owner(BUILD_PLACE);
     }
 
     pub(crate) fn read_file(&mut self, path: &[u8], out: &mut [u8]) -> R<usize> {
@@ -897,6 +985,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             return false;
         }
+        self.post_on(BUILD_PLACE);
         let mut stepped = if self.loading {
             self.scan.load_step(self.index, &mut self.volume, layer)
         } else {
@@ -910,7 +999,14 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.scan.step(self.index, &mut self.volume, &root, layer)
             };
         }
+        self.post_off();
         match stepped {
+            // The answer of a read the step posted is not there: the step asks again when the
+            // data thread has answered (`take_waiting`).
+            Err(Failure::Volume(s)) if crate::volume::is_wait(&s) => {
+                self.waits();
+                false
+            }
             Ok(Progress::More) => false,
             // The next layer of the stack, from the bottom up.
             Ok(Progress::Done) if self.build_at + 1 < self.stack_len => {
@@ -933,6 +1029,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.index
                     .set_seed(next_seed(self.index.seed(), u64::from(self.reseeds)));
                 self.clearing = Some(0);
+                self.volume.new_owner(BUILD_PLACE);
                 self.build_at = 0;
                 self.layer_decided = false;
                 self.loading = false;
@@ -957,6 +1054,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                     return true;
                 }
                 self.clearing = Some(0);
+                self.volume.new_owner(BUILD_PLACE);
                 self.build_at = 0;
                 self.layer_decided = false;
                 self.loading = false;
@@ -1408,6 +1506,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 phase: OpenPhase::Stat,
                 handle: 0,
                 flags,
+                counted: false,
             }));
         }
         let path = &vp[..len];
@@ -1462,6 +1561,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// The pass of the description `handle`, which closes whatever the pass came to.
     pub(crate) fn open_pass(&mut self, handle: u32, w: &mut Writer) -> R<Done<V::Pass>> {
         let pass = self.volume.export(handle);
+        // The answer of a posted EXPORT is not there: the description stays open for the next try.
+        if pass.as_ref().is_err_and(crate::volume::is_wait) {
+            return Err(crate::volume::wait());
+        }
         let _ = self.volume.close(handle);
         let pass = pass.map_err(from_volume)?;
         OpenAnswer::Pass.write(w)?;
@@ -1476,13 +1579,53 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         mut cont: OpenCont,
         w: &mut Writer,
     ) -> R<Done<V::Pass>> {
+        let place = self.post_place;
+        self.post_on(place);
+        let stepped = self.open_phase(c, &mut cont, w);
+        self.post_off();
+        // The OPEN for writing that ends here (its pass is given, or it failed) no longer counts.
+        if cont.counted
+            && !matches!(&stepped, Ok(None))
+            && !matches!(&stepped, Err(e) if crate::volume::is_wait(e))
+        {
+            debug_assert!(
+                self.open_writers > 0,
+                "a release of an open for writing that was not counted"
+            );
+            self.open_writers -= 1;
+        }
+        match stepped {
+            // The answer of the read this step posted is not there: the step stays in its phase
+            // and asks again when the data thread has answered.
+            Err(e) if crate::volume::is_wait(&e) => {
+                self.waits();
+                Ok(Done::Continue(cont))
+            }
+            Err(e) => Err(e),
+            Ok(Some(done)) => Ok(done),
+            Ok(None) => Ok(Done::Continue(cont)),
+        }
+    }
+
+    /// The call of the phase `cont` is in: None when the phase is done and the next one follows.
+    fn open_phase(
+        &mut self,
+        c: &Client<'_>,
+        cont: &mut OpenCont,
+        w: &mut Writer,
+    ) -> R<Option<Done<V::Pass>>> {
         let path = &cont.vp[..cont.len];
         match cont.phase {
             OpenPhase::Stat => {
                 self.open_rights(c, path, cont.flags)
                     .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Open;
-                Ok(Done::Continue(cont))
+                // From here the description may be opened at any time: a FREEZE waits for it.
+                if n::open_writes(cont.flags) {
+                    cont.counted = true;
+                    self.open_writers += 1;
+                }
+                Ok(None)
             }
             OpenPhase::Open => {
                 self.freeze_refuses(cont.flags)?;
@@ -1492,9 +1635,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                     .map_err(from_volume)
                     .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Export;
-                Ok(Done::Continue(cont))
+                Ok(None)
             }
-            OpenPhase::Export => self.open_pass(cont.handle, w),
+            OpenPhase::Export => self.open_pass(cont.handle, w).map(Some),
         }
     }
 
@@ -1510,16 +1653,79 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// An OPEN given up between its calls (its client went): the description it holds closes.
     pub fn open_abandon(&mut self, cont: OpenCont) {
-        if cont.phase == OpenPhase::Export {
-            let _ = self.volume.close(cont.handle);
+        if cont.counted {
+            debug_assert!(
+                self.open_writers > 0,
+                "a release of an open for writing that was not counted"
+            );
+            self.open_writers -= 1;
         }
+        if cont.phase == OpenPhase::Export {
+            let place = self.post_place;
+            self.post_on(place);
+            let closed = self.volume.close(cont.handle);
+            self.post_off();
+            // The place of the job is busy (an order of it is at the thread): the close waits in the
+            // list, `JOBS` entries at most, and the answers of the data thread post it.
+            if closed.is_err_and(|e| crate::volume::is_wait(&e))
+                && self.pending_count < self.pending_closes.len()
+            {
+                self.pending_closes[self.pending_count] = cont.handle;
+                self.pending_count += 1;
+            }
+        }
+    }
+
+    /// The closes that wait for a place (`open_abandon`) go out in the spare places. True while
+    /// some are left.
+    pub fn drain_closes(&mut self) -> bool {
+        let mut kept = 0;
+        for i in 0..self.pending_count {
+            let handle = self.pending_closes[i];
+            let spare = crate::orders::SPARE[i % crate::orders::SPARE.len()];
+            self.post_on(spare);
+            let closed = self.volume.close(handle);
+            self.post_off();
+            if closed.is_err_and(|e| crate::volume::is_wait(&e)) {
+                self.pending_closes[kept] = handle;
+                kept += 1;
+            }
+        }
+        self.pending_count = kept;
+        kept != 0
+    }
+
+    /// The closes that wait for a place.
+    pub fn pending_closes(&self) -> usize {
+        self.pending_count
+    }
+
+    /// STAT of `path` on the volume for a job: an order of the data thread when the service posts.
+    /// The status is the step's own `wait()` while the answer is not there (the step asks again).
+    fn stat_posted(&mut self, path: &[u8]) -> R<proto_data::Stat> {
+        let posts = self.in_job || cfg!(feature = "test-wait");
+        let place = self.post_place;
+        if posts {
+            self.post_on(place);
+        }
+        let stat = self.volume.stat(path);
+        if posts {
+            self.post_off();
+        }
+        stat.map_err(from_volume).map_err(|e| self.moving(e))
     }
 
     /// STAT: the node information of a name of the layer. A name of the lower set, and the names
     /// the root passes through, are a redirect: the RAM file service answers with the rights of the
     /// caller's own session and follows the links as the flags say.
     pub fn stat(&mut self, c: &Client<'_>, flags: u32, path: &[u8], w: &mut Writer) -> R<()> {
-        self.stat_walked(c, flags, None, path, w)
+        loop {
+            match self.stat_walked(c, flags, None, path, w) {
+                // The one-call form asks again, as the job that owns the step does.
+                Err(e) if cfg!(feature = "test-wait") && crate::volume::is_wait(&e) => {}
+                done => return done,
+            }
+        }
     }
 
     /// STAT of a path the walk of which was made in steps, or of `path` when None.
@@ -1531,31 +1737,68 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         path: &[u8],
         w: &mut Writer,
     ) -> R<()> {
+        match self.stat_begin(c, flags, walked, path, w)? {
+            Begun::Answered => Ok(()),
+            Begun::Ask(cont) => self.stat_finish(c, &cont, w),
+        }
+    }
+
+    /// The part of STAT before the call to the data file service: the answer when the index and
+    /// the lower set have it, or what the call needs (`StatCont`). A job makes it in the step that
+    /// ends the walk and the call in the next step, so no step holds both.
+    pub fn stat_begin(
+        &mut self,
+        c: &Client<'_>,
+        flags: u32,
+        walked: Option<Walked>,
+        path: &[u8],
+        w: &mut Writer,
+    ) -> R<Begun> {
         self.gate()?;
         let walked =
             walked.unwrap_or_else(|| self.walk(c, path, false, flags & n::STAT_NO_FOLLOW == 0));
         if let Outcome::Link { id, start, end } = walked.outcome {
-            return self.link_redirect(&walked, id, start, end, w);
+            return self
+                .link_redirect(&walked, id, start, end, w)
+                .map(|()| Begun::Answered);
         }
         if let Some(done) = Self::redirect_for(walked.outcome, walked.path(), w) {
-            return done;
+            return done.map(|()| Begun::Answered);
         }
         let Outcome::Upper(id) = walked.outcome else {
             return Err(Self::refusal(walked.outcome));
         };
-        let mut vp = [0u8; 512];
-        let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self
-            .volume
-            .stat(&vp[..len])
-            .map_err(from_volume)
-            .map_err(|e| self.moving(e))?;
-        let is_link = self.index.entry(id).is_some_and(|e| e.kind == Kind::Link);
-        if walked.trailing && (stat.kind != d::KIND_DIRECTORY || is_link) {
+        let mut cont = StatCont {
+            vp: [0u8; 512],
+            len: 0,
+            is_link: self.index.entry(id).is_some_and(|e| e.kind == Kind::Link),
+            trailing: walked.trailing,
+            access: None,
+        };
+        cont.len = self.vpath_of(&walked, id, &mut cont.vp)?;
+        Ok(Begun::Ask(cont))
+    }
+
+    /// The call of a STAT or an ACCESS and what follows it: `wait()` while the answer of the posted
+    /// call is not there (the job asks again with the same `cont`).
+    pub fn stat_finish(&mut self, c: &Client<'_>, cont: &StatCont, w: &mut Writer) -> R<()> {
+        let stat = self.stat_posted(&cont.vp[..cont.len])?;
+        if let Some((bits, flags)) = cont.access {
+            posix_perm::access(
+                c.who.ids,
+                c.who.groups(),
+                &attr_of(&stat),
+                bits & (READ | WRITE | EXEC),
+                flags & d::ACCESS_REAL != 0,
+            )
+            .map_err(|_| st(proto_fs::ACCESS_DENIED))?;
+            return w.u32(0);
+        }
+        if cont.trailing && (stat.kind != d::KIND_DIRECTORY || cont.is_link) {
             return Err(st(proto_fs::NOT_DIRECTORY));
         }
         let mut info = node_from(&stat)?;
-        if is_link {
+        if cont.is_link {
             info.kind = 5;
             info.permissions = 0o777;
         }
@@ -1571,7 +1814,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         path: &[u8],
         w: &mut Writer,
     ) -> R<()> {
-        self.access_walked(c, (bits, flags), None, path, w)
+        loop {
+            match self.access_walked(c, (bits, flags), None, path, w) {
+                Err(e) if cfg!(feature = "test-wait") && crate::volume::is_wait(&e) => {}
+                done => return done,
+            }
+        }
     }
 
     /// ACCESS of a path the walk of which was made in steps (with the identifiers the bits are
@@ -1584,35 +1832,45 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         path: &[u8],
         w: &mut Writer,
     ) -> R<()> {
+        match self.access_begin(c, (bits, flags), walked, path, w)? {
+            Begun::Answered => Ok(()),
+            Begun::Ask(cont) => self.stat_finish(c, &cont, w),
+        }
+    }
+
+    /// `stat_begin` for ACCESS.
+    pub fn access_begin(
+        &mut self,
+        c: &Client<'_>,
+        (bits, flags): (u32, u32),
+        walked: Option<Walked>,
+        path: &[u8],
+        w: &mut Writer,
+    ) -> R<Begun> {
         self.gate()?;
         // The path is walked with the identifiers the bits are checked with.
         let walked =
             walked.unwrap_or_else(|| self.walk(c, path, flags & d::ACCESS_REAL != 0, true));
         if let Outcome::Link { id, start, end } = walked.outcome {
-            return self.link_redirect(&walked, id, start, end, w);
+            return self
+                .link_redirect(&walked, id, start, end, w)
+                .map(|()| Begun::Answered);
         }
         if let Some(done) = Self::redirect_for(walked.outcome, walked.path(), w) {
-            return done;
+            return done.map(|()| Begun::Answered);
         }
         let Outcome::Upper(id) = walked.outcome else {
             return Err(Self::refusal(walked.outcome));
         };
-        let mut vp = [0u8; 512];
-        let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self
-            .volume
-            .stat(&vp[..len])
-            .map_err(from_volume)
-            .map_err(|e| self.moving(e))?;
-        posix_perm::access(
-            c.who.ids,
-            c.who.groups(),
-            &attr_of(&stat),
-            bits & (READ | WRITE | EXEC),
-            flags & d::ACCESS_REAL != 0,
-        )
-        .map_err(|_| st(proto_fs::ACCESS_DENIED))?;
-        w.u32(0)
+        let mut cont = StatCont {
+            vp: [0u8; 512],
+            len: 0,
+            is_link: false,
+            trailing: false,
+            access: Some((bits, flags)),
+        };
+        cont.len = self.vpath_of(&walked, id, &mut cont.vp)?;
+        Ok(Begun::Ask(cont))
     }
 
     /// READLINK: the text of a link of the layer of the user; a name of the layer that is no link
@@ -1657,6 +1915,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     }
 
     pub fn fstat(&mut self, owner: u64, handle: u32, w: &mut Writer) -> R<()> {
+        loop {
+            match self.fstat_step(owner, handle, w) {
+                Err(e) if cfg!(feature = "test-wait") && crate::volume::is_wait(&e) => {}
+                done => return done,
+            }
+        }
+    }
+
+    /// One step of FSTAT: `wait()` while the answer of the posted STAT is not there.
+    pub fn fstat_step(&mut self, owner: u64, handle: u32, w: &mut Writer) -> R<()> {
         self.gate()?;
         let dir = self.table.get(owner, handle).map_err(Self::lost)?.dir;
         if dir == crate::descriptions::GONE {
@@ -1664,11 +1932,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         let mut vp = [0u8; 512];
         let len = self.vpath(dir, &mut vp)?;
-        let stat = self
-            .volume
-            .stat(&vp[..len])
-            .map_err(from_volume)
-            .map_err(|e| self.moving(e))?;
+        let stat = self.stat_posted(&vp[..len])?;
         n::write_info(&node_from(&stat)?, w)
     }
 
