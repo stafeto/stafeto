@@ -545,22 +545,45 @@ fn wait_channel_queue_gives_no_boost() -> Outcome {
 
 /// A timer on a wait channel fires at its own level (spec 6.5, 10): the
 /// receiver at base 5 waits on a channel whose slot and timer have HIGH.
-/// Init, at 20, spins past the deadline with a margin; the firing at 30
-/// comes ahead of it and wakes the receiver, which is not waiting any more
-/// and does not run. Then init lets it run: it works at its base.
+/// Init, at 20, spins until the receiver is no longer receiving: the firing
+/// at 30 comes ahead of init, which cannot change the receiver's state
+/// itself, so the state changes only if the firing ran above 20, and the
+/// clock is then at or past the deadline. The spin ends at the cap
+/// `SPIN_CAP_NS` (a firing that never ran above init). Then init lets the
+/// receiver run: it works at its base.
 fn wait_channel_timer_fires_at_its_level() -> Outcome {
     const AHEAD_NS: u64 = 20_000_000;
-    const MARGIN_NS: u64 = 30_000_000;
+    const SPIN_CAP_NS: u64 = 3_000_000_000;
     reset_marks();
     let c = wait_channel(HIGH)?;
-    let t = timer_at(&c, HIGH)?;
+    // The break: the timer at the level of the receiver, which init (at 20) holds back.
+    let t = timer_at(
+        &c,
+        if cfg!(feature = "break-timer-low") {
+            LOW
+        } else {
+            HIGH
+        },
+    )?;
     let r = spawn(0, receive_then_info, c.raw().0, LOW, Policy::Fifo)?;
     let_run()?;
     let waited = mark(0);
     let now = clock_now()?;
-    arm(&t, now + AHEAD_NS)?;
-    while time::ticks_to_ns(time::now()) <= now + AHEAD_NS + MARGIN_NS {}
-    let state = sys::thread_info(&r).map(|i| i.state);
+    let deadline = now + AHEAD_NS;
+    arm(&t, deadline)?;
+    let limit = deadline + SPIN_CAP_NS;
+    let state = loop {
+        let state = sys::thread_info(&r).map(|i| i.state);
+        let at = time::ticks_to_ns(time::now());
+        if state
+            .as_ref()
+            .map_or(true, |s| *s != abi::ThreadState::Receiving)
+            || at > limit
+        {
+            break (state, at);
+        }
+    };
+    let (state, at) = state;
     let_run()?;
     let (done, level, base) = (mark(0), mark(2), mark(3));
     close(r)?;
@@ -570,6 +593,10 @@ fn wait_channel_timer_fires_at_its_level() -> Outcome {
     check(
         state.is_ok_and(|s| s != abi::ThreadState::Receiving),
         "the timer of a wait channel did not fire above init",
+    )?;
+    check(
+        at >= deadline,
+        "the receiver of a wait channel woke before the deadline of its timer",
     )?;
     check(
         done == 1 && base == LOW.into() && level == LOW.into(),

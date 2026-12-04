@@ -1462,6 +1462,22 @@ const TEST_PROGRAMS: [ImageProgram; 2] = [
     ("init", "test-init", INIT_STACK_SIZE, &[]),
     ("child", "test-child", CHILD_STACK_SIZE, &[]),
 ];
+/// The test init with a break of its own: the time of the notify read after the thread is back in
+/// receive (`smp_test_breaks`).
+const TEST_PLACE_LATE_PROGRAMS: [ImageProgram; 2] = [
+    (
+        "init",
+        "test-init",
+        INIT_STACK_SIZE,
+        &["break-place-sent-late"],
+    ),
+    ("child", "test-child", CHILD_STACK_SIZE, &[]),
+];
+/// The test init with the timer of a wait channel at the level of its receiver.
+const TEST_TIMER_LOW_PROGRAMS: [ImageProgram; 2] = [
+    ("init", "test-init", INIT_STACK_SIZE, &["break-timer-low"]),
+    ("child", "test-child", CHILD_STACK_SIZE, &[]),
+];
 const SVC_PROGRAMS: [ImageProgram; 2] = [
     ("init", "init", INIT_STACK_SIZE, &["table-test"]),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
@@ -2354,6 +2370,8 @@ commands:
             with --short, one round of them on TCG; with --short --icount, as
             ci runs it, under -icount, where the instructions of S5 stay under
             S5_ICOUNT_MAX; with --marks added, the segments of that path
+  smp-test-breaks  the two breaks of the test init itself (the drain check of the place
+            test and the timer of a wait channel), each must fail its test
   smp-idle-bell  the probe of the bell and the poll of the idle loop (the last
             part of smp-window): 20 000 pairs between idle CPUs, a timer in a
             window, and the three kernels with a break
@@ -2968,6 +2986,7 @@ fn main() {
         Some("smp-cpu-check") => smp_cpu_check(),
         Some("smp-window") => smp_window(),
         Some("smp-idle-bell") => smp_idle_bell(),
+        Some("smp-test-breaks") => smp_test_breaks(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
@@ -13485,6 +13504,16 @@ fn program_elfs() -> Result<Vec<(PathBuf, Profile)>, String> {
     for (name, programs, profile) in [
         ("boot.img", &BOOT_PROGRAMS[..], BOOT_PROFILE),
         ("boot-test.img", &TEST_PROGRAMS[..], TEST_PROFILE),
+        (
+            "boot-test-place-late.img",
+            &TEST_PLACE_LATE_PROGRAMS[..],
+            TEST_PROFILE,
+        ),
+        (
+            "boot-test-timer-low.img",
+            &TEST_TIMER_LOW_PROGRAMS[..],
+            TEST_PROFILE,
+        ),
         ("boot-svc.img", &SVC_PROGRAMS[..], TEST_PROFILE),
         ("boot-cycle.img", &CYCLE_PROGRAMS[..], TEST_PROFILE),
         ("boot-ceiling.img", &CEILING_PROGRAMS[..], TEST_PROFILE),
@@ -14242,6 +14271,42 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_test_breaks()
+}
+
+/// The two breaks of the test init itself on four CPUs: the time of the notify read after the thread
+/// is back in receive must fail the drain check of the place test in every round, and the timer of a
+/// wait channel at the level of its receiver (not above init) must fail the test of the firing.
+fn smp_test_breaks() -> Result<(), String> {
+    for (name, programs, test, what) in [
+        (
+            "boot-test-place-late.img",
+            &TEST_PLACE_LATE_PROGRAMS,
+            "smp_thread_place_follows_a_thread_across_cpus",
+            "the time of the notify read after the wake",
+        ),
+        (
+            "boot-test-timer-low.img",
+            &TEST_TIMER_LOW_PROGRAMS,
+            "wait_channel_timer_fires_at_its_level",
+            "the timer of a wait channel at the level of its receiver",
+        ),
+    ] {
+        let a = build(Variant::Normal)?;
+        let image = build_boot_image(name, programs, TEST_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+        cmd.args(["-smp", &SMP_CPUS.to_string()]);
+        cmd.args(qemu::HEADLESS);
+        let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+        let r = qemu::parse_report(&o.lines);
+        if !r.failed.iter().any(|(n, _)| n == test) {
+            return Err(format!(
+                "the test init with {what} did not fail {test}: failed {:?}",
+                r.failed
+            ));
+        }
+        println!("smp test break: with {what}, {test} fails, as it must");
+    }
     Ok(())
 }
 
@@ -14701,6 +14766,13 @@ fn init_tests_in(
             return Err("the test init printed no line of the rounds of THREAD_PLACE".into());
         };
         println!("{place}");
+        if let Some(latency) = o
+            .lines
+            .iter()
+            .find(|l| l.starts_with("smp place: the notify to the drain, "))
+        {
+            println!("{latency}");
+        }
         whole_lines_of_every_cpu(&o.lines, cpus)?;
         let waited = qemu::number_after(&o.lines, "smp: suspend waited ");
         let late = qemu::number_after(
@@ -15776,7 +15848,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "virtio-console",
         "--features",
-        "uart/crash,virtio-console/crash,init/dma-watch,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
+        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
         "--package",
         "loader",
         "--package",
@@ -18881,6 +18953,8 @@ mod entropy_in_images_tests {
             ("main::TTY_VZ_PROGRAMS", &TTY_VZ_PROGRAMS),
             ("main::LS_PROGRAMS", &LS_PROGRAMS),
             ("main::TEST_PROGRAMS", &TEST_PROGRAMS),
+            ("main::TEST_PLACE_LATE_PROGRAMS", &TEST_PLACE_LATE_PROGRAMS),
+            ("main::TEST_TIMER_LOW_PROGRAMS", &TEST_TIMER_LOW_PROGRAMS),
             ("main::SVC_PROGRAMS", &SVC_PROGRAMS),
             ("main::CYCLE_PROGRAMS", &CYCLE_PROGRAMS),
             ("main::CEILING_PROGRAMS", &CEILING_PROGRAMS),
