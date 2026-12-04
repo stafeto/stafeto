@@ -172,6 +172,7 @@ mod service_budget;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
+mod switch_aligned;
 mod switch_response;
 mod switch_stamps;
 mod symbolize;

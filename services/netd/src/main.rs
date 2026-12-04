@@ -2414,7 +2414,7 @@ impl Driver<'_> {
             rt::println!("netd: switch response seq {seq} {}", head.text());
             if kind == netd::response::TIMER {
                 let mut text = Line::new();
-                netd::response::spent_text(spent, &mut text);
+                netd::response::spent_text(spent, &snap, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
             for row in 0..BUCKETS / ROW {

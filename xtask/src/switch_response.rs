@@ -40,6 +40,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::qemu::{self, Forward, Proto};
+use crate::switch_aligned::{self, AlignedRun};
 use crate::{
     BOOT_PROFILE, ImageProgram, SERVICES_STARTED, Variant, build, busybox_build, keys, nano_build,
     probe_ca, relibc,
@@ -71,10 +72,11 @@ pub const STAMPS_SHORT_FEATURE: &str = "switch-stamps-short";
 /// The seconds of the guest's clock of each phase, and the pause of the paced load.
 const PHASE_SECS: u64 = 20;
 const PACE_US: u32 = 100;
-/// The least periods of the switch a phase of 20 s holds when it blocks in every millisecond, and
-/// the least steps a phase must show for its numbers to say anything.
-const MIN_PERIODS: u64 = 10_000;
-const MIN_STEPS: u64 = 10_000;
+/// The least periods of the switch a phase of 20 s holds, and the least steps a phase must show for
+/// its numbers to say anything. The consumer of the mode `one`, calibrated to 4 entries, wakes
+/// about 6 600 times in a phase of load (the one of M1 with 32 entries woke 36 000 times).
+const MIN_PERIODS: u64 = 5_000;
+const MIN_STEPS: u64 = 5_000;
 /// Consumers that keep the switch busy.
 const CONSUMERS: usize = 1;
 /// How many consumers the run starts (`STAFETO_SWR_CONSUMERS` changes it, to see what they do).
@@ -101,9 +103,8 @@ fn entries(mode: Mode) -> u32 {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(match mode {
-            Mode::One => ENTRIES_ONE,
+            Mode::One | Mode::Two => ENTRIES_ONE,
             Mode::OneStream | Mode::OneFlood => ENTRIES_ICOUNT,
-            Mode::Two => ENTRIES,
         })
 }
 
@@ -120,11 +121,10 @@ const FLOOD_PPS: u64 = 4_000;
 /// hardware and the host's seconds are not the guest's: 3 000 a second of the host kept the
 /// switch busy through whole phases (its periods lasted 18 s).
 const FLOOD_PPS_ICOUNT: u64 = 300;
-/// The entries a consumer writes in each wake (a millisecond): the whole ring, and under `-icount`
-/// (where an entry costs the switch eight times its time on hardware) a share of it.
-const ENTRIES: u32 = 256;
+/// The entries a consumer writes in each wake (a millisecond) under `-icount`, where an entry costs
+/// the switch eight times its time on hardware.
 const ENTRIES_ICOUNT: u32 = 32;
-/// The entries of the mode `one`, calibrated (note 11.2): the switch's work for a wake is one step
+/// The entries of the modes `one` and `two`, calibrated (note 11.2, 12.3): the switch's work for a wake is one step
 /// of about 200 us under `-icount`, half of its budget of 400 us in each millisecond, so that a
 /// rest phase has no late period and the budget never runs out. With 32 entries the work of a
 /// period is about 1.3 ms: 20 percent of the periods of a rest phase end late and nearly every
@@ -136,6 +136,9 @@ const FLOOD_PORT: u16 = 9;
 /// The time the probe waits for the guest to boot, and for a phase, in the host's time.
 const BOOT_WITHIN: Duration = Duration::from_secs(3600);
 const PHASE_WITHIN: Duration = Duration::from_secs(3600);
+/// The time the phase `aligned` has, in the host's time (a repetition is a tenth of a second of the
+/// guest's, and the guest runs at the pace of its instructions).
+const ALIGNED_WITHIN: Duration = Duration::from_secs(600);
 const ASK_WITHIN: Duration = Duration::from_secs(600);
 const STEP_WITHIN: Duration = Duration::from_secs(300);
 
@@ -210,6 +213,10 @@ pub struct Kind {
     /// The times the budget of the switch ran out since the last report (the counter of the
     /// kernel's budget, read at the report); the periods of the first kind carry it.
     pub spent: u64,
+    /// The periods begun by the timer with the deadline on the grid of the probe `aligned`
+    /// (`netd::response::GRID_NS`) and the longest response of them.
+    pub grid: u64,
+    pub grid_max_us: u64,
     /// The milliseconds from the end of the longest response to the report.
     pub ago_ms: u64,
     pub hist: [u64; BUCKETS],
@@ -355,10 +362,22 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
         if let Some(rest) = body.trim_start().strip_prefix("spent ") {
             // The times the switch's own budget ran out in the phase (a line of its own; the
             // logs made before it existed have none, and count 0).
-            k.spent = rest
-                .trim()
-                .parse()
-                .map_err(|_| format!("the count of the budget's overruns in {line:?}"))?;
+            let mut w = rest.split_whitespace();
+            k.spent = w
+                .next()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| format!("the count of the budget's overruns in {line:?}"))?;
+            // The grid is in the lines of the service built after the phase `aligned` was made.
+            if let (Some("grid"), Some(g), Some("gridmax"), Some(m)) =
+                (w.next(), w.next(), w.next(), w.next())
+            {
+                k.grid = g
+                    .parse()
+                    .map_err(|_| format!("the grid count in {line:?}"))?;
+                k.grid_max_us = m
+                    .parse()
+                    .map_err(|_| format!("the grid maximum in {line:?}"))?;
+            }
         } else if let Some(rest) = body.trim_start().strip_prefix("hist ") {
             let mut parts = rest.split_whitespace();
             let first: usize = parts
@@ -490,6 +509,8 @@ pub struct RunResult {
     /// The lines of the dump of the time stamps (`stamps::LINE`, `tr k0 ...`), empty for an image
     /// without them.
     pub dump: Vec<String>,
+    /// The phase `aligned` of the mode `one`.
+    pub aligned: Option<AlignedRun>,
 }
 
 impl RunResult {
@@ -742,6 +763,53 @@ fn ask_dump(run: &mut qemu::Run, reporter: u32) -> Result<(), String> {
     ))
 }
 
+/// The phase `aligned` (`switch_aligned`): the clients, the report of the switch for it, then a
+/// quiet phase so that the journal of init says the tail of the overruns it counted.
+fn run_aligned(run: &mut qemu::Run, reporter: u32) -> Result<AlignedRun, String> {
+    let from = run.lines().len();
+    let reps = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
+    let per_kind = switch_aligned::knob("STAFETO_SWR_ALIGNED_PER_KIND", switch_aligned::PER_KIND);
+    run.send(&format!(
+        "switch-probe aligned {reps} {} {} {per_kind} &",
+        switch_aligned::GRID_MS,
+        switch_aligned::LEAD_US,
+    ))?;
+    let ended = run.expect_line(
+        "the end of the aligned phase",
+        |l| {
+            l.contains("switch-probe: aligned done")
+                || l.contains("switch-probe: ") && l.contains(" failed")
+        },
+        ALIGNED_WITHIN,
+    )?;
+    if !ended.contains("aligned done") {
+        return Err(format!(
+            "the program of the aligned phase failed: {ended:?}"
+        ));
+    }
+    let report = ask_report(run, reporter)?;
+    println!(
+        "switch-response: aligned: {} periods, longest {} us, {} late",
+        report.periods(),
+        report.max_us(),
+        report.late()
+    );
+    // The journal of init writes a line for a budget once in 10 s: a quiet phase of 20 s.
+    run.send(&format!("kill -USR2 {reporter}"))?;
+    run.expect_line(
+        "the end of the quiet phase after aligned",
+        |l| l.contains("switch-probe: quiet done"),
+        PHASE_WITHIN,
+    )?;
+    ask_report(run, reporter)?;
+    let lines = run.lines().to_vec();
+    Ok(AlignedRun {
+        report,
+        reps: switch_aligned::reps(&lines[from..]),
+        overruns: switch_aligned::overruns(&lines, from),
+    })
+}
+
 /// The lease of the network service and the prompt of the shell. The lease comes before the end
 /// of the start of the services in this image (the one of the shell's images comes after it).
 fn booted(run: &mut qemu::Run) -> Result<(), String> {
@@ -794,7 +862,8 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let began = Instant::now();
     let mut flood: Option<Flood> = None;
-    let done = (|| -> Result<Vec<(Phase, Report)>, String> {
+    type Phases = (Vec<(Phase, Report)>, Option<AlignedRun>);
+    let done = (|| -> Result<Phases, String> {
         booted(&mut run)?;
         // The consumers: each attaches and keeps its ring full of entries the switch refuses.
         for _ in 0..consumers() {
@@ -879,10 +948,15 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             );
             phases.push((phase, report));
         }
+        let aligned = if mode == Mode::One && !rig.stamps {
+            Some(run_aligned(&mut run, reporter)?)
+        } else {
+            None
+        };
         if rig.stamps {
             ask_dump(&mut run, reporter)?;
         }
-        Ok(phases)
+        Ok((phases, aligned))
     })();
     let sent = flood.take().map_or(0, Flood::finish);
     let output = run.stop();
@@ -894,7 +968,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
     }) {
         return Err("the image of the measurement faulted".into());
     }
-    let phases = done?;
+    let (phases, aligned) = done?;
     println!(
         "switch-response: {sent} datagrams sent from the host in {:.0} s of the host's time",
         began.elapsed().as_secs_f64()
@@ -912,6 +986,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
         seconds: began.elapsed().as_secs(),
         phases,
         dump,
+        aligned,
     })
 }
 
@@ -1141,7 +1216,7 @@ fn show(file: &str) -> Result<(), String> {
             .to_owned();
         let all = reports(&lines[*from..to])?;
         // The first report only starts the phases.
-        if all.len() != PHASES.len() + 1 {
+        if all.len() < PHASES.len() + 1 {
             return Err(format!(
                 "run {}: {} reports, wanted {}",
                 n + 1,
@@ -1164,6 +1239,7 @@ fn show(file: &str) -> Result<(), String> {
             load,
             seconds: 0,
             dump: Vec::new(),
+            aligned: None,
             phases: PHASES
                 .iter()
                 .copied()
@@ -1193,6 +1269,7 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
     let mut results = Vec::new();
     let mut thin: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
+    let mut unproven: Vec<String> = Vec::new();
     for n in 1..=count {
         let r = run_once(rig, mode, false)?;
         println!(
@@ -1200,6 +1277,23 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
             table(&r, &format!("switch-response run {n} of {count}"))
         );
         println!("{}", ratios(&r));
+        if let Some(a) = &r.aligned {
+            println!("{}", switch_aligned::text(a));
+            let want = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
+            for w in switch_aligned::unbuilt(&a.overruns, a.report.kinds[0].grid, want) {
+                println!(
+                    "switch-response: run {n}: the coincidence of the aligned phase was not built: {w}"
+                );
+                unproven.push(format!("run {n}: {w}"));
+            }
+            let want = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
+            if a.reps.len() != want as usize {
+                unproven.push(format!(
+                    "run {n}: the program said {} repetitions of {want}",
+                    a.reps.len()
+                ));
+            }
+        }
         for busy in busy_phases(&r) {
             println!(
                 "switch-response: run {n}: {busy}: the switch blocked fewer than {MIN_PERIODS} times in the phase: it was busy through it, its periods are few and long"
@@ -1228,6 +1322,11 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
     if !thin.is_empty() {
         return Err(format!(
             "fewer than {MIN_STEPS} steps in a phase, which then says nothing: {thin:?}"
+        ));
+    }
+    if !unproven.is_empty() {
+        return Err(format!(
+            "the aligned phase did not build the worst case, so its numbers say nothing: {unproven:?}"
         ));
     }
     if !failed.is_empty() {
@@ -1372,7 +1471,7 @@ mod tests {
                 "{PREFIX}{seq} {kind} periods {periods} max 1234 p99 50 late 2 skipped 1 drops 7 ago 5"
             ));
             if kind == "timer" {
-                lines.push(format!("{PREFIX}{seq} timer spent 3"));
+                lines.push(format!("{PREFIX}{seq} timer spent 3 grid 2 gridmax 450"));
             }
             for row in 0..BUCKETS / ROW {
                 let values: Vec<String> = hist[row * ROW..(row + 1) * ROW]
@@ -1528,6 +1627,7 @@ mod tests {
             seconds: 1,
             phases,
             dump: Vec::new(),
+            aligned: None,
         }
     }
 
@@ -1606,7 +1706,6 @@ mod tests {
         // Four entries are one step of the switch under -icount, half its budget of 400 us.
         assert_eq!(ENTRIES_ONE, 4);
         assert_eq!(ENTRIES_ICOUNT, 32);
-        assert_eq!(ENTRIES, 256);
         assert_eq!(levels::NETD_SWITCH.budget().c_ns, 400_000);
     }
 
@@ -1614,13 +1713,17 @@ mod tests {
     fn the_times_the_budget_ran_out_come_with_the_timer_periods() {
         let all = reports(&report_lines(1, &hist(0, 98), &hist(31, 2))).unwrap();
         assert_eq!(all[0].kinds[0].spent, 3);
+        assert_eq!(
+            (all[0].kinds[0].grid, all[0].kinds[0].grid_max_us),
+            (2, 450)
+        );
         assert_eq!(all[0].spent(), 3);
         // A log from before the line existed has none, and says 0.
         let mut old = report_lines(1, &hist(0, 98), &hist(31, 2));
         old.retain(|l| !l.contains(" spent "));
         assert_eq!(reports(&old).unwrap()[0].spent(), 0);
         let mut bad = report_lines(1, &hist(0, 98), &hist(31, 2));
-        bad.push(format!("{PREFIX}1 timer spent many"));
+        bad.push(format!("{PREFIX}1 timer spent many grid 1 gridmax 1"));
         assert!(reports(&bad).unwrap_err().contains("overruns"));
     }
 

@@ -58,6 +58,16 @@
  *                                start of a program (an exec reads
  *                                its file through the RAM file service, which is the load the
  *                                measurement judges); says `reporter ready` first, and never ends
+ *   switch-probe aligned REPS GRID_MS LEAD_US PER_KIND
+ *                                the worst coincidence of the services' budgets, built on purpose
+ *                                (the phase `aligned` of `cargo xtask switch-response`): PER_KIND
+ *                                threads for each of four kinds of work (files of the RAM file
+ *                                service, pipes, lines to the terminal, files of the data file
+ *                                service) wait at a barrier; after 10 ms or more of silence the
+ *                                barrier opens LEAD_US before the next multiple of GRID_MS of the
+ *                                clock, the deadline the switch's sweep timer is set to in the
+ *                                measurement build, and each thread makes the calls of its kind
+ *                                that queue work for the service. REPS times; says `aligned done`
  *   switch-probe load-files THREADS SECS PACE_US
  *   switch-probe load-pipes PAIRS SECS PACE_US
  *   switch-probe load-tty SECS PACE_US
@@ -617,6 +627,154 @@ static void load_tty(unsigned secs, unsigned pace_us)
 	fflush(stdout);
 }
 
+/* ---- the worst coincidence of the budgets (the phase `aligned`) ---- */
+
+#define AL_KINDS 4
+/* A process has at most 64 threads (PTHREAD_THREADS_MAX): 4 kinds of 15 and the main thread. */
+#define AL_MAX 15
+
+static struct {
+	pthread_mutex_t m;
+	pthread_cond_t go, done;
+	unsigned gen, running;
+} al = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 };
+
+struct al_worker {
+	unsigned kind, id;
+};
+
+/* The calls of one thread in one repetition: enough work to queue for its service. */
+static void al_burst(unsigned kind, unsigned id)
+{
+	static const char block[4096] = { 1 };
+	char buf[4096], path[48], line[80];
+	int fd, p[2];
+
+	switch (kind) {
+	case 0:
+		snprintf(path, sizeof path, "/tmp/swa-%u", id);
+		fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+		if (fd >= 0) {
+			(void)!write(fd, block, sizeof block);
+			lseek(fd, 0, SEEK_SET);
+			(void)!read(fd, buf, sizeof buf);
+			close(fd);
+		}
+		unlink(path);
+		break;
+	case 1:
+		if (pipe(p) == 0) {
+			(void)!write(p[1], block, 512);
+			(void)!read(p[0], buf, 512);
+			close(p[0]);
+			close(p[1]);
+		}
+		break;
+	case 2:
+		memset(line, 'x', sizeof line);
+		line[0] = 'A';
+		line[sizeof line - 1] = '\n';
+		for (unsigned i = 0; i < 4; i++)
+			(void)!write(1, line, sizeof line);
+		break;
+	default:
+		snprintf(path, sizeof path, "/data/swa-%u", id);
+		fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+		if (fd >= 0) {
+			(void)!write(fd, block, 512);
+			close(fd);
+			unlink(path);
+		}
+		break;
+	}
+}
+
+static void *al_thread(void *arg)
+{
+	struct al_worker *w = arg;
+	unsigned seen = 0;
+
+	for (;;) {
+		pthread_mutex_lock(&al.m);
+		while (al.gen == seen)
+			pthread_cond_wait(&al.go, &al.m);
+		seen = al.gen;
+		pthread_mutex_unlock(&al.m);
+		if (seen == UINT32_MAX)
+			return NULL;
+		al_burst(w->kind, w->id);
+		pthread_mutex_lock(&al.m);
+		if (--al.running == 0)
+			pthread_cond_signal(&al.done);
+		pthread_mutex_unlock(&al.m);
+	}
+}
+
+static void aligned(unsigned reps, unsigned grid_ms, unsigned lead_us, unsigned per_kind)
+{
+	static pthread_t t[AL_KINDS * AL_MAX];
+	static struct al_worker w[AL_KINDS * AL_MAX];
+	static uint64_t at[1000], release[1000], opened[1000], finished[1000];
+	uint64_t grid = (uint64_t)grid_ms * 1000000ull, bcast = 0;
+	unsigned n = 0;
+
+	if (per_kind > AL_MAX || reps > 1000 || grid_ms == 0)
+		fail("aligned arguments");
+	for (unsigned k = 0; k < AL_KINDS; k++)
+		for (unsigned i = 0; i < per_kind; i++, n++) {
+			w[n] = (struct al_worker){ .kind = k, .id = n };
+			if (pthread_create(&t[n], NULL, al_thread, &w[n]) != 0)
+				fail("pthread_create");
+		}
+	pause_ms(50);
+	printf("switch-probe: aligned threads %u made\n", n);
+	fflush(stdout);
+	for (unsigned r = 0; r < reps; r++) {
+		struct timespec ts;
+		uint64_t now = clock_ns(), rel, t0;
+
+		/* The next deadline of the switch's timer at least 10 ms away, the release a little
+		 * earlier: by the time the barrier is open (`bcast` of the last repetition) the first
+		 * call of a thread comes LEAD_US before the deadline. */
+		at[r] = (now + 10000000ull) / grid * grid + grid;
+		rel = at[r] - (uint64_t)lead_us * 1000ull - bcast;
+		ts.tv_sec = (time_t)((rel - 300000ull) / 1000000000ull);
+		ts.tv_nsec = (long)((rel - 300000ull) % 1000000000ull);
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+		while (clock_ns() < rel)
+			;
+		release[r] = clock_ns();
+		pthread_mutex_lock(&al.m);
+		al.running = n;
+		al.gen++;
+		t0 = clock_ns();
+		pthread_cond_broadcast(&al.go);
+		opened[r] = clock_ns();
+		bcast = opened[r] - t0 + 10000ull;
+		while (al.running != 0)
+			pthread_cond_wait(&al.done, &al.m);
+		pthread_mutex_unlock(&al.m);
+		finished[r] = clock_ns();
+		if (r < 2) {
+			printf("switch-probe: aligned rep %u over\n", r);
+			fflush(stdout);
+		}
+	}
+	pthread_mutex_lock(&al.m);
+	al.gen = UINT32_MAX;
+	pthread_cond_broadcast(&al.go);
+	pthread_mutex_unlock(&al.m);
+	for (unsigned i = 0; i < n; i++)
+		pthread_join(t[i], NULL);
+	for (unsigned r = 0; r < reps; r++)
+		printf("switch-probe: aligned rep %u deadline_ns %llu release_before_us %lld opened_after_us %llu done_after_us %llu\n",
+		       r, (unsigned long long)at[r], (long long)(at[r] - release[r]) / 1000ll,
+		       (unsigned long long)(opened[r] - release[r]) / 1000ull,
+		       (unsigned long long)(finished[r] - release[r]) / 1000ull);
+	printf("switch-probe: aligned done reps %u threads %u\n", reps, n);
+	fflush(stdout);
+}
+
 /* ---- the report on demand ---- */
 
 #define SO_STAFETO_BUFFERED 0x7352
@@ -902,6 +1060,9 @@ int main(int argc, char **argv)
 		    !strcmp(mode, "saturate-paced")) && argc > 2) {
 		saturate((unsigned)atoi(argv[2]), !strcmp(mode, "saturate-paced"),
 			 argc > 3 ? (unsigned)atoi(argv[3]) : TX_SLOTS);
+	} else if (!strcmp(mode, "aligned") && argc > 5) {
+		aligned((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]),
+			(unsigned)atoi(argv[5]));
 	} else if (!strcmp(mode, "broken-tx") || !strcmp(mode, "broken-fill")) {
 		broken(mode[7] == 'f');
 	} else if (!strcmp(mode, "hold") && argc > 2) {

@@ -1799,10 +1799,18 @@ impl Switch {
             } else {
                 SWEEP_IDLE_NS
             };
-            self.armed = sys::timer_set(&self.timer, now + after).is_ok();
+            #[allow(unused_mut)]
+            let mut at = now + after;
+            // The measurement build puts the idle sweep on a grid of the clock, which the probe
+            // `switch-probe aligned` aims its clients at (`netd::response::next_grid`).
+            #[cfg(feature = "switch-response")]
+            if after == SWEEP_IDLE_NS {
+                at = netd::response::next_grid(now);
+            }
+            self.armed = sys::timer_set(&self.timer, at).is_ok();
             #[cfg(feature = "switch-response")]
             if self.armed {
-                self.timer_at = now + after;
+                self.timer_at = at;
             }
         }
     }

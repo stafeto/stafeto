@@ -44,6 +44,24 @@ pub const STEP: usize = 2;
 /// The names of the kinds in the line.
 pub const NAMES: [&str; KINDS] = ["timer", "event", "step"];
 
+/// The grid the sweep timer of the switch is set on in the measurement build: a multiple of this
+/// many nanoseconds of the clock. The program `switch-probe aligned` knows the grid and releases
+/// its clients just before one of its points, so that the worst coincidence of the budgets of the
+/// services above the switch falls on the switch's deadline. 100 ms is the idle sweep's period.
+pub const GRID_NS: u64 = 100_000_000;
+/// The least time to a deadline on the grid.
+pub const GRID_LEAD_NS: u64 = 10_000_000;
+
+/// The first point of the grid at least `GRID_LEAD_NS` after `now`.
+pub const fn next_grid(now: u64) -> u64 {
+    let at = (now / GRID_NS + 1) * GRID_NS;
+    if at - now < GRID_LEAD_NS {
+        at + GRID_NS
+    } else {
+        at
+    }
+}
+
 /// The bucket of a response of `ns` nanoseconds: `ns / BUCKET_NS`, the last bucket for all
 /// above.
 pub const fn bucket(ns: u64) -> usize {
@@ -75,6 +93,10 @@ struct Record {
     max_end: AtomicU64,
     late: AtomicU32,
     skipped: AtomicU32,
+    /// The periods the timer began with its deadline on the grid (`GRID_NS`) and the longest
+    /// response of them, nanoseconds: the periods the probe `aligned` aims at.
+    grid: AtomicU32,
+    grid_max: AtomicU64,
 }
 
 impl Record {
@@ -85,6 +107,8 @@ impl Record {
             max_end: AtomicU64::new(0),
             late: AtomicU32::new(0),
             skipped: AtomicU32::new(0),
+            grid: AtomicU32::new(0),
+            grid_max: AtomicU64::new(0),
         }
     }
 }
@@ -99,6 +123,10 @@ pub struct Snapshot {
     pub max_end_ns: u64,
     pub late: u32,
     pub skipped: u32,
+    /// The periods begun by the timer with the deadline on the grid, and the longest response of
+    /// them in nanoseconds.
+    pub grid: u32,
+    pub grid_max_ns: u64,
 }
 
 impl Snapshot {
@@ -162,6 +190,10 @@ impl Recorder {
         if took > PERIOD_NS {
             r.late.fetch_add(1, Ordering::Relaxed);
         }
+        if kind == TIMER && release_ns.is_multiple_of(GRID_NS) {
+            r.grid.fetch_add(1, Ordering::Relaxed);
+            r.grid_max.fetch_max(took, Ordering::Relaxed);
+        }
     }
 
     /// Takes the records of `kind` and resets them. The reader's call, from another thread than
@@ -180,6 +212,8 @@ impl Recorder {
             max_end_ns: r.max_end.swap(0, Ordering::Relaxed),
             late: r.late.swap(0, Ordering::Relaxed),
             skipped: r.skipped.swap(0, Ordering::Relaxed),
+            grid: r.grid.swap(0, Ordering::Relaxed),
+            grid_max_ns: r.grid_max.swap(0, Ordering::Relaxed),
         }
     }
 }
@@ -262,10 +296,17 @@ pub fn head_text(kind: usize, snap: &Snapshot, drops: u64, now_ns: u64, out: &mu
 }
 
 /// The line of the times the switch's own time budget ran out since the last report (the kernel's
-/// count of the budget, read at the report), after the same prefix: `timer spent N`. A separate
+/// count of the budget, read at the report) and of the periods the timer began on the grid, after
+/// the same prefix: `timer spent N grid G gridmax M` (M in microseconds). A separate
 /// line, so that the head stays within a part of the console.
-pub fn spent_text(spent: u64, out: &mut impl Write) {
-    let _ = write!(out, "{} spent {spent}", NAMES[TIMER]);
+pub fn spent_text(spent: u64, snap: &Snapshot, out: &mut impl Write) {
+    let _ = write!(
+        out,
+        "{} spent {spent} grid {} gridmax {}",
+        NAMES[TIMER],
+        snap.grid,
+        snap.grid_max_ns / 1_000
+    );
 }
 
 /// The row `row` of the histogram, after the same prefix: `KIND hist FIRST a,b,...` with the
@@ -293,6 +334,21 @@ mod tests {
         assert_eq!(bucket(1_000_000), 31);
         assert_eq!(bucket(u64::MAX), 31);
         assert_eq!(BUCKETS as u64 * BUCKET_NS - BUCKET_NS, 775_000);
+    }
+
+    #[test]
+    fn the_sweep_deadline_is_on_the_grid_and_ten_ms_away_at_least() {
+        assert_eq!(next_grid(0), GRID_NS);
+        assert_eq!(next_grid(1), GRID_NS);
+        assert_eq!(next_grid(GRID_NS - GRID_LEAD_NS), GRID_NS);
+        // Too near: the point after.
+        assert_eq!(next_grid(GRID_NS - GRID_LEAD_NS + 1), 2 * GRID_NS);
+        assert_eq!(next_grid(GRID_NS), 2 * GRID_NS);
+        for now in [5, 123_456_789, 9_999_999_999] {
+            let at = next_grid(now);
+            assert_eq!(at % GRID_NS, 0);
+            assert!(at - now >= GRID_LEAD_NS && at - now <= GRID_NS + GRID_LEAD_NS);
+        }
     }
 
     #[test]
@@ -366,6 +422,20 @@ mod tests {
     }
 
     #[test]
+    fn the_periods_on_the_grid_are_counted_with_their_longest_response() {
+        let r = Recorder::new();
+        r.record(TIMER, 3 * GRID_NS, 3 * GRID_NS + 400_000);
+        r.record(TIMER, 4 * GRID_NS, 4 * GRID_NS + 900_000);
+        // Off the grid, and not a timer period: not counted.
+        r.record(TIMER, 4 * GRID_NS + 1, 4 * GRID_NS + 2_000_000);
+        r.record(EVENT, 5 * GRID_NS, 5 * GRID_NS + 3_000_000);
+        let s = r.take(TIMER);
+        assert_eq!((s.grid, s.grid_max_ns), (2, 900_000));
+        assert_eq!(r.take(EVENT).grid, 0);
+        assert_eq!(r.take(TIMER).grid, 0);
+    }
+
+    #[test]
     fn a_read_resets_the_records() {
         let r = Recorder::new();
         r.record(TIMER, 1, 2_000_000);
@@ -393,6 +463,8 @@ mod tests {
             max_end_ns: 0,
             late: 0,
             skipped: 0,
+            grid: 0,
+            grid_max_ns: 0,
         };
         assert_eq!(full.periods(), BUCKETS as u64 * u64::from(u32::MAX));
     }
@@ -405,6 +477,8 @@ mod tests {
             max_end_ns: 0,
             late: 0,
             skipped: 0,
+            grid: 0,
+            grid_max_ns: 0,
         };
         assert_eq!(s.p99_ns(), 0);
         s.hist[0] = 99;
@@ -440,6 +514,8 @@ mod tests {
             max_end_ns: 9_000_000,
             late: 2,
             skipped: 1,
+            grid: 0,
+            grid_max_ns: 0,
         };
         s.hist[0] = 3;
         s.hist[31] = 4;
@@ -450,10 +526,15 @@ mod tests {
             "timer periods 7 max 1234 p99 1234 late 2 skipped 1 drops 9 ago 3"
         );
         let mut spent = std::string::String::new();
-        spent_text(4, &mut spent);
-        assert_eq!(spent, "timer spent 4");
+        let mut grid = s;
+        grid.grid = 7;
+        grid.grid_max_ns = 456_789;
+        spent_text(4, &grid, &mut spent);
+        assert_eq!(spent, "timer spent 4 grid 7 gridmax 456");
         spent.clear();
-        spent_text(u64::MAX, &mut spent);
+        grid.grid = u32::MAX;
+        grid.grid_max_ns = u64::MAX;
+        spent_text(u64::MAX, &grid, &mut spent);
         assert!(spent.len() + "netd: switch response seq 99 ".len() < 128);
         let mut first = std::string::String::new();
         row_text(TIMER, &s, 0, &mut first);
@@ -469,6 +550,8 @@ mod tests {
             max_end_ns: 1,
             late: u32::MAX,
             skipped: u32::MAX,
+            grid: 0,
+            grid_max_ns: 0,
         };
         row_text(TIMER, &full, 3, &mut worst);
         assert!(worst.len() + "netd: switch response seq 99 ".len() < 128);
@@ -480,6 +563,8 @@ mod tests {
             max_end_ns: 1,
             late: 999_999,
             skipped: 999_999,
+            grid: 0,
+            grid_max_ns: 0,
         };
         let mut head = std::string::String::new();
         head_text(TIMER, &long, 999_999, 999_999_000_000, &mut head);
