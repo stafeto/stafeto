@@ -2389,6 +2389,9 @@ impl Driver<'_> {
     #[cfg(feature = "switch-response")]
     fn report_response(&mut self) {
         use netd::response::{BUCKETS, KINDS, ROW, head_text, row_text};
+        // Blind from here to 100 ms after the last line: the lines are output of the main thread
+        // through the console driver, which stands above the switch.
+        switch::RESPONSE.blind_until(u64::MAX);
         let (_, dropped, _) = self.inst.device.rx.counters();
         let (seq, before, ran_out) = self.response_seen;
         let seq = seq + 1;
@@ -2437,6 +2440,9 @@ impl Driver<'_> {
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
         }
+        // The report is output of the main thread through the console driver, which stands above
+        // the switch: the periods that end in the next 100 ms are the report's doing.
+        switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
     }
 
     /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the

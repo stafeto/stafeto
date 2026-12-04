@@ -26,6 +26,12 @@ pub const REPS: u32 = 100;
 pub const GRID_MS: u32 = 100;
 pub const LEAD_US: u32 = 20;
 pub const PER_KIND: u32 = 15;
+/// The CPUs of the clients in the mode `two`: CPU 1 (a mask).
+pub const CLIENT_CPUS: u32 = 0b10;
+/// The decision of note 13.1: the step 8 goes when more than this share of the periods begun at the
+/// windows are late, and the control phase has no more than the other.
+pub const WINDOW_LATE_SHARE: f64 = 0.05;
+pub const CONTROL_LATE_SHARE: f64 = 0.01;
 
 /// A number from the environment (`STAFETO_SWR_ALIGNED_REPS`, `_PER_KIND`), for a look at the
 /// phase with fewer repetitions or threads.
@@ -154,6 +160,8 @@ pub struct AlignedRun {
     pub report: Report,
     pub reps: Vec<Rep>,
     pub overruns: Vec<Overruns>,
+    /// The mode `two`: the clients on CPU 1, the services and the switch on CPU 0.
+    pub two_cpus: bool,
 }
 
 fn median(mut v: Vec<i64>) -> i64 {
@@ -224,6 +232,39 @@ pub fn text(a: &AlignedRun) -> String {
     out
 }
 
+/// The share of the periods begun at the points of the windows that were late, as a fraction.
+fn window_share(r: &Report) -> Option<f64> {
+    let k = &r.kinds[0];
+    (k.window > 0).then(|| k.window_late as f64 / k.window as f64)
+}
+
+/// The rule of note 13.1 for the mode `two`: the step 8 goes only when more than 5 % of the periods
+/// the timer began at the windows of the barrier are late and the control phase of the same run
+/// has no more than 1 % at the same points.
+pub fn verdict(a: &AlignedRun, control: &Report) -> String {
+    let (win, ctl) = (window_share(&a.report), window_share(control));
+    let show = |s: Option<f64>, r: &Report| match s {
+        Some(s) => format!(
+            "{:.1} % ({} of {})",
+            s * 100.0,
+            r.kinds[0].window_late,
+            r.kinds[0].window
+        ),
+        None => "no period".to_owned(),
+    };
+    let goes = matches!((win, ctl), (Some(w), Some(c)) if w > WINDOW_LATE_SHARE && c <= CONTROL_LATE_SHARE);
+    format!(
+        "  the two CPUs: late periods the timer began at the windows of the barrier: {}; at the same points of the control phase: {}; longest {} us against {} us; the rule of the note (above {:.0} % with the control at {:.0} % or less) says the step 8 {}\n",
+        show(win, &a.report),
+        show(ctl, control),
+        a.report.kinds[0].window_max_us,
+        control.kinds[0].window_max_us,
+        WINDOW_LATE_SHARE * 100.0,
+        CONTROL_LATE_SHARE * 100.0,
+        if goes { "goes" } else { "does not go" }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +333,28 @@ mod tests {
             none.iter()
                 .any(|o| o.service == "uart" && o.grew().is_none())
         );
+    }
+
+    fn report_with(window: u64, late: u64) -> Report {
+        let mut r = Report::default();
+        r.kinds[0].window = window;
+        r.kinds[0].window_late = late;
+        r
+    }
+
+    #[test]
+    fn the_step_goes_only_above_five_percent_late_in_the_windows_with_the_control_at_one_or_less() {
+        let aligned = |late| AlignedRun {
+            report: report_with(100, late),
+            reps: Vec::new(),
+            overruns: Vec::new(),
+            two_cpus: true,
+        };
+        let control = report_with(100, 1);
+        assert!(verdict(&aligned(6), &control).contains("the step 8 goes"));
+        assert!(verdict(&aligned(5), &control).contains("does not go"));
+        // A control with more than 1 % takes the verdict away, and so does an empty phase.
+        assert!(verdict(&aligned(30), &report_with(100, 2)).contains("does not go"));
+        assert!(verdict(&aligned(30), &report_with(0, 0)).contains("does not go"));
     }
 }

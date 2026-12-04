@@ -58,7 +58,7 @@
  *                                start of a program (an exec reads
  *                                its file through the RAM file service, which is the load the
  *                                measurement judges); says `reporter ready` first, and never ends
- *   switch-probe aligned REPS GRID_MS LEAD_US PER_KIND
+ *   switch-probe aligned REPS GRID_MS LEAD_US PER_KIND [CPUS]
  *                                the worst coincidence of the services' budgets, built on purpose
  *                                (the phase `aligned` of `cargo xtask switch-response`): PER_KIND
  *                                threads for each of four kinds of work (files of the RAM file
@@ -67,7 +67,10 @@
  *                                barrier opens LEAD_US before the next multiple of GRID_MS of the
  *                                clock, the deadline the switch's sweep timer is set to in the
  *                                measurement build, and each thread makes the calls of its kind
- *                                that queue work for the service. REPS times; says `aligned done`
+ *                                that queue work for the service. REPS times; says `aligned done`.
+ *                                With CPUS (a mask, bit n for CPU n) the threads run on those CPUs
+ *                                alone: the clients on CPU 1 while the services and the switch
+ *                                stand on CPU 0
  *   switch-probe load-files THREADS SECS PACE_US
  *   switch-probe load-pipes PAIRS SECS PACE_US
  *   switch-probe load-tty SECS PACE_US
@@ -710,7 +713,8 @@ static void *al_thread(void *arg)
 	}
 }
 
-static void aligned(unsigned reps, unsigned grid_ms, unsigned lead_us, unsigned per_kind)
+static void aligned(unsigned reps, unsigned grid_ms, unsigned lead_us, unsigned per_kind,
+		    unsigned cpus)
 {
 	static pthread_t t[AL_KINDS * AL_MAX];
 	static struct al_worker w[AL_KINDS * AL_MAX];
@@ -720,6 +724,8 @@ static void aligned(unsigned reps, unsigned grid_ms, unsigned lead_us, unsigned 
 
 	if (per_kind > AL_MAX || reps > 1000 || grid_ms == 0)
 		fail("aligned arguments");
+	if (cpus != 0)
+		pin(cpus);
 	for (unsigned k = 0; k < AL_KINDS; k++)
 		for (unsigned i = 0; i < per_kind; i++, n++) {
 			w[n] = (struct al_worker){ .kind = k, .id = n };
@@ -1062,7 +1068,7 @@ int main(int argc, char **argv)
 			 argc > 3 ? (unsigned)atoi(argv[3]) : TX_SLOTS);
 	} else if (!strcmp(mode, "aligned") && argc > 5) {
 		aligned((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]),
-			(unsigned)atoi(argv[5]));
+			(unsigned)atoi(argv[5]), argc > 6 ? (unsigned)atoi(argv[6]) : 0);
 	} else if (!strcmp(mode, "broken-tx") || !strcmp(mode, "broken-fill")) {
 		broken(mode[7] == 'f');
 	} else if (!strcmp(mode, "hold") && argc > 2) {

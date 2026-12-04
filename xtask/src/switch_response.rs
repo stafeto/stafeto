@@ -229,6 +229,11 @@ pub struct Kind {
     /// (`netd::response::GRID_NS`) and the longest response of them.
     pub grid: u64,
     pub grid_max_us: u64,
+    /// The periods begun at every second point of the grid (the windows of the clients of the
+    /// mode `two`), the late ones among them and the longest response.
+    pub window: u64,
+    pub window_late: u64,
+    pub window_max_us: u64,
     /// The longest step in the thread's own time, in ticks of the counter, and the steps over the
     /// step limit (the line `step own max T over N`; the steps' kind only).
     pub own_max_ticks: u64,
@@ -424,15 +429,18 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
                 .and_then(|n| n.parse().ok())
                 .ok_or_else(|| format!("the count of the budget's overruns in {line:?}"))?;
             // The grid is in the lines of the service built after the phase `aligned` was made.
-            if let (Some("grid"), Some(g), Some("gridmax"), Some(m)) =
-                (w.next(), w.next(), w.next(), w.next())
-            {
-                k.grid = g
+            while let (Some(key), Some(value)) = (w.next(), w.next()) {
+                let n: u64 = value
                     .parse()
-                    .map_err(|_| format!("the grid count in {line:?}"))?;
-                k.grid_max_us = m
-                    .parse()
-                    .map_err(|_| format!("the grid maximum in {line:?}"))?;
+                    .map_err(|_| format!("the grid statistics in {line:?}"))?;
+                match key {
+                    "grid" => k.grid = n,
+                    "gridmax" => k.grid_max_us = n,
+                    "window" => k.window = n,
+                    "windowlate" => k.window_late = n,
+                    "windowmax" => k.window_max_us = n,
+                    _ => return Err(format!("the grid statistics in {line:?}")),
+                }
             }
         } else if let Some(rest) = body.trim_start().strip_prefix("hist ") {
             let mut parts = rest.split_whitespace();
@@ -821,13 +829,18 @@ fn ask_dump(run: &mut qemu::Run, reporter: u32) -> Result<(), String> {
 
 /// The phase `aligned` (`switch_aligned`): the clients, the report of the switch for it, then a
 /// quiet phase so that the journal of init says the tail of the overruns it counted.
-fn run_aligned(run: &mut qemu::Run, reporter: u32) -> Result<AlignedRun, String> {
+fn run_aligned(run: &mut qemu::Run, reporter: u32, mode: Mode) -> Result<AlignedRun, String> {
     let from = run.lines().len();
     let reps = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
     let per_kind = switch_aligned::knob("STAFETO_SWR_ALIGNED_PER_KIND", switch_aligned::PER_KIND);
+    // The mode `two`: the clients on CPU 1, the services and the switch on CPU 0, at every second
+    // point of the grid (the windows the switch counts apart).
+    let (grid_ms, cpus) = match mode {
+        Mode::Two => (switch_aligned::GRID_MS * 2, switch_aligned::CLIENT_CPUS),
+        _ => (switch_aligned::GRID_MS, 0),
+    };
     run.send(&format!(
-        "switch-probe aligned {reps} {} {} {per_kind} &",
-        switch_aligned::GRID_MS,
+        "switch-probe aligned {reps} {grid_ms} {} {per_kind} {cpus} &",
         switch_aligned::LEAD_US,
     ))?;
     let ended = run.expect_line(
@@ -863,6 +876,7 @@ fn run_aligned(run: &mut qemu::Run, reporter: u32) -> Result<AlignedRun, String>
         report,
         reps: switch_aligned::reps(&lines[from..]),
         overruns: switch_aligned::overruns(&lines, from),
+        two_cpus: mode == Mode::Two,
     })
 }
 
@@ -1004,8 +1018,8 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             );
             phases.push((phase, report));
         }
-        let aligned = if mode == Mode::One && !rig.stamps {
-            Some(run_aligned(&mut run, reporter)?)
+        let aligned = if matches!(mode, Mode::One | Mode::Two) && !rig.stamps {
+            Some(run_aligned(&mut run, reporter, mode)?)
         } else {
             None
         };
@@ -1373,12 +1387,27 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
         println!("{}", ratios(&r));
         if let Some(a) = &r.aligned {
             println!("{}", switch_aligned::text(a));
+            if a.two_cpus
+                && let Some((_, control)) = r.phases.iter().find(|(p, _)| *p == Phase::Control)
+            {
+                println!("{}", switch_aligned::verdict(a, control));
+            }
             let want = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
-            for w in switch_aligned::unbuilt(&a.overruns, a.report.kinds[0].grid, want) {
+            // The periods the timer began at the points the clients aim at: all the grid on one
+            // CPU, every second point (the windows) on two.
+            let began = if a.two_cpus {
+                a.report.kinds[0].window
+            } else {
+                a.report.kinds[0].grid
+            };
+            for w in switch_aligned::unbuilt(&a.overruns, began, want) {
                 println!(
                     "switch-response: run {n}: the coincidence of the aligned phase was not built: {w}"
                 );
-                unproven.push(format!("run {n}: {w}"));
+                // Under MTTCG the numbers are told and no more.
+                if !a.two_cpus {
+                    unproven.push(format!("run {n}: {w}"));
+                }
             }
             let want = switch_aligned::knob("STAFETO_SWR_ALIGNED_REPS", switch_aligned::REPS);
             if a.reps.len() != want as usize {
@@ -1565,7 +1594,7 @@ mod tests {
                 "{PREFIX}{seq} {kind} periods {periods} max 1234 p99 50 late 2 skipped 1 drops 7 ago 5"
             ));
             if kind == "timer" {
-                lines.push(format!("{PREFIX}{seq} timer spent 3 grid 2 gridmax 450"));
+                lines.push(format!("{PREFIX}{seq} timer spent 3 grid 2 gridmax 450 window 1 windowlate 1 windowmax 1500"));
             }
             if kind == "step" {
                 lines.push(format!("{PREFIX}{seq} step own max 13374 over 1"));

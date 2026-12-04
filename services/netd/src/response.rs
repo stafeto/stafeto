@@ -49,6 +49,15 @@ pub const NAMES: [&str; KINDS] = ["timer", "event", "step"];
 /// its clients just before one of its points, so that the worst coincidence of the budgets of the
 /// services above the switch falls on the switch's deadline. 100 ms is the idle sweep's period.
 pub const GRID_NS: u64 = 100_000_000;
+/// The deadlines the probe `aligned` of the mode `two` aims its clients at: every second point of
+/// the grid. The periods the timer began at them are counted apart (`window`), so that the periods
+/// of the clients' repetitions are told from the idle points between.
+pub const WINDOW_NS: u64 = 2 * GRID_NS;
+/// How long after a report the records stay blind, in nanoseconds: the report itself is output of
+/// the service's main thread through the console driver, which stands above the switch, and the
+/// periods it delays are the report's own doing. The periods that end in this time are counted as
+/// skipped.
+pub const BLIND_NS: u64 = 100_000_000;
 /// The least time to a deadline on the grid.
 pub const GRID_LEAD_NS: u64 = 10_000_000;
 
@@ -97,6 +106,11 @@ struct Record {
     /// response of them, nanoseconds: the periods the probe `aligned` aims at.
     grid: AtomicU32,
     grid_max: AtomicU64,
+    /// The same for the deadlines at every second point of the grid (`WINDOW_NS`), with the
+    /// periods of them that were late.
+    window: AtomicU32,
+    window_late: AtomicU32,
+    window_max: AtomicU64,
 }
 
 impl Record {
@@ -109,6 +123,9 @@ impl Record {
             skipped: AtomicU32::new(0),
             grid: AtomicU32::new(0),
             grid_max: AtomicU64::new(0),
+            window: AtomicU32::new(0),
+            window_late: AtomicU32::new(0),
+            window_max: AtomicU64::new(0),
         }
     }
 }
@@ -127,6 +144,11 @@ pub struct Snapshot {
     /// them in nanoseconds.
     pub grid: u32,
     pub grid_max_ns: u64,
+    /// The same for the deadlines at every second point of the grid: the periods, the late ones
+    /// among them, and the longest response in nanoseconds.
+    pub window: u32,
+    pub window_late: u32,
+    pub window_max_ns: u64,
 }
 
 impl Snapshot {
@@ -186,6 +208,8 @@ pub struct Recorder {
     own_max: AtomicU64,
     own_over: AtomicU32,
     worst: [[AtomicU64; 7]; 2],
+    /// Periods that end before this time (the clock in nanoseconds) are not recorded.
+    blind: AtomicU64,
 }
 
 impl Recorder {
@@ -195,7 +219,13 @@ impl Recorder {
             own_max: AtomicU64::new(0),
             own_over: AtomicU32::new(0),
             worst: [const { [const { AtomicU64::new(0) }; 7] }; 2],
+            blind: AtomicU64::new(0),
         }
+    }
+
+    /// Periods that end before `ns` are counted as skipped and not recorded (`BLIND_NS`).
+    pub fn blind_until(&self, ns: u64) {
+        self.blind.store(ns, Ordering::Relaxed);
     }
 
     /// The longest wall time so far of a step of the kind `first` (the first step of a run, or
@@ -271,6 +301,10 @@ impl Recorder {
     #[inline(never)]
     pub fn record(&self, kind: usize, release_ns: u64, end_ns: u64) {
         let r = &self.kinds[kind];
+        if end_ns < self.blind.load(Ordering::Relaxed) {
+            r.skipped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let Some(took) = response(release_ns, end_ns) else {
             r.skipped.fetch_add(1, Ordering::Relaxed);
             return;
@@ -287,6 +321,13 @@ impl Recorder {
         if kind == TIMER && release_ns.is_multiple_of(GRID_NS) {
             r.grid.fetch_add(1, Ordering::Relaxed);
             r.grid_max.fetch_max(took, Ordering::Relaxed);
+            if release_ns.is_multiple_of(WINDOW_NS) {
+                r.window.fetch_add(1, Ordering::Relaxed);
+                r.window_max.fetch_max(took, Ordering::Relaxed);
+                if took > PERIOD_NS {
+                    r.window_late.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
     }
 
@@ -308,6 +349,9 @@ impl Recorder {
             skipped: r.skipped.swap(0, Ordering::Relaxed),
             grid: r.grid.swap(0, Ordering::Relaxed),
             grid_max_ns: r.grid_max.swap(0, Ordering::Relaxed),
+            window: r.window.swap(0, Ordering::Relaxed),
+            window_late: r.window_late.swap(0, Ordering::Relaxed),
+            window_max_ns: r.window_max.swap(0, Ordering::Relaxed),
         }
     }
 }
@@ -391,15 +435,19 @@ pub fn head_text(kind: usize, snap: &Snapshot, drops: u64, now_ns: u64, out: &mu
 
 /// The line of the times the switch's own time budget ran out since the last report (the kernel's
 /// count of the budget, read at the report) and of the periods the timer began on the grid, after
-/// the same prefix: `timer spent N grid G gridmax M` (M in microseconds). A separate
+/// the same prefix: `timer spent N grid G gridmax M window W windowlate L windowmax X` (M and X in
+/// microseconds). A separate
 /// line, so that the head stays within a part of the console.
 pub fn spent_text(spent: u64, snap: &Snapshot, out: &mut impl Write) {
     let _ = write!(
         out,
-        "{} spent {spent} grid {} gridmax {}",
+        "{} spent {spent} grid {} gridmax {} window {} windowlate {} windowmax {}",
         NAMES[TIMER],
         snap.grid,
-        snap.grid_max_ns / 1_000
+        snap.grid_max_ns / 1_000,
+        snap.window,
+        snap.window_late,
+        snap.window_max_ns / 1_000
     );
 }
 
@@ -545,6 +593,15 @@ mod tests {
     #[test]
     fn the_periods_on_the_grid_are_counted_with_their_longest_response() {
         let r = Recorder::new();
+        // Even points of the grid are the windows of the clients.
+        r.record(TIMER, 4 * GRID_NS, 4 * GRID_NS + 1_400_000);
+        r.record(TIMER, 6 * GRID_NS, 6 * GRID_NS + 400_000);
+        let w = r.take(TIMER);
+        assert_eq!(
+            (w.window, w.window_late, w.window_max_ns),
+            (2, 1, 1_400_000)
+        );
+        assert_eq!(w.grid, 2);
         r.record(TIMER, 3 * GRID_NS, 3 * GRID_NS + 400_000);
         r.record(TIMER, 4 * GRID_NS, 4 * GRID_NS + 900_000);
         // Off the grid, and not a timer period: not counted.
@@ -610,6 +667,17 @@ mod tests {
     }
 
     #[test]
+    fn the_periods_that_end_in_the_blind_time_after_a_report_are_skipped() {
+        let r = Recorder::new();
+        r.blind_until(1_000);
+        r.record(TIMER, 100, 999);
+        r.record(EVENT, 900, 1_000);
+        let t = r.take(TIMER);
+        assert_eq!((t.periods(), t.skipped), (0, 1));
+        assert_eq!(r.take(EVENT).periods(), 1);
+    }
+
+    #[test]
     fn a_read_resets_the_records() {
         let r = Recorder::new();
         r.record(TIMER, 1, 2_000_000);
@@ -639,6 +707,9 @@ mod tests {
             skipped: 0,
             grid: 0,
             grid_max_ns: 0,
+            window: 0,
+            window_late: 0,
+            window_max_ns: 0,
         };
         assert_eq!(full.periods(), BUCKETS as u64 * u64::from(u32::MAX));
     }
@@ -653,6 +724,9 @@ mod tests {
             skipped: 0,
             grid: 0,
             grid_max_ns: 0,
+            window: 0,
+            window_late: 0,
+            window_max_ns: 0,
         };
         assert_eq!(s.p99_ns(), 0);
         s.hist[0] = 99;
@@ -690,6 +764,9 @@ mod tests {
             skipped: 1,
             grid: 0,
             grid_max_ns: 0,
+            window: 0,
+            window_late: 0,
+            window_max_ns: 0,
         };
         s.hist[0] = 3;
         s.hist[31] = 4;
@@ -704,11 +781,19 @@ mod tests {
         grid.grid = 7;
         grid.grid_max_ns = 456_789;
         spent_text(4, &grid, &mut spent);
-        assert_eq!(spent, "timer spent 4 grid 7 gridmax 456");
+        assert_eq!(
+            spent,
+            "timer spent 4 grid 7 gridmax 456 window 0 windowlate 0 windowmax 0"
+        );
         spent.clear();
-        grid.grid = u32::MAX;
-        grid.grid_max_ns = u64::MAX;
-        spent_text(u64::MAX, &grid, &mut spent);
+        // A phase of a few minutes: under 10^6 overruns, under 10^5 periods on the grid and in
+        // the windows, responses under 10 s.
+        grid.grid = 99_999;
+        grid.grid_max_ns = 9_999_999_000;
+        grid.window = 99_999;
+        grid.window_late = 99_999;
+        grid.window_max_ns = 9_999_999_000;
+        spent_text(999_999, &grid, &mut spent);
         assert!(spent.len() + "netd: switch response seq 99 ".len() < 128);
         let mut first = std::string::String::new();
         row_text(TIMER, &s, 0, &mut first);
@@ -726,6 +811,9 @@ mod tests {
             skipped: u32::MAX,
             grid: 0,
             grid_max_ns: 0,
+            window: 0,
+            window_late: 0,
+            window_max_ns: 0,
         };
         row_text(TIMER, &full, 3, &mut worst);
         assert!(worst.len() + "netd: switch response seq 99 ".len() < 128);
@@ -739,6 +827,9 @@ mod tests {
             skipped: 999_999,
             grid: 0,
             grid_max_ns: 0,
+            window: 0,
+            window_late: 0,
+            window_max_ns: 0,
         };
         let mut head = std::string::String::new();
         head_text(TIMER, &long, 999_999, 999_999_000_000, &mut head);
