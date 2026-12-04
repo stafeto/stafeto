@@ -229,9 +229,16 @@ pub const NO_BUFFER: u32 = 1319;
 /// A description is open for writing in the live layer: FREEZE and ROLLBACK are refused until the
 /// program that holds it closes it. The refusal comes at TAKE when the order had to wait.
 pub const WRITERS: u32 = 1320;
+/// The index of names is being built (the start, or the rebuild after a ROLLBACK): the answer of the
+/// names while the build runs. A client that gets it waits for the event READY with WAIT
+/// (`proto_fs::names::READY_TICKET`) and sends its request again; the other causes of STARTING
+/// (a full table, a lock, a compaction) keep the code STARTING and the client's paced retries.
+/// The requests of `proto_layer` itself (`layer status`, the operations of the command) are
+/// answered STARTING while the index is built, as before.
+pub const BUILDING: u32 = 1321;
 
 /// Every code of the service, for the check that none repeats.
-pub const CODES: [u32; 20] = [
+pub const CODES: [u32; 21] = [
     NOT_ALLOWED,
     BUSY,
     NOT_FOUND,
@@ -252,6 +259,7 @@ pub const CODES: [u32; 20] = [
     STARTING,
     NO_BUFFER,
     WRITERS,
+    BUILDING,
 ];
 
 pub const fn code(code: u32) -> Status {

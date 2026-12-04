@@ -261,7 +261,21 @@ fn is_busy(status: u32) -> bool {
         STARTING_ANSWERS.fetch_add(1, Ordering::Relaxed);
         return true;
     }
+    // A call that cannot wait for the event (the close of a description with no session of its own
+    // to wait on) takes BUILDING for a paced retry inside the window.
+    if status == pure::BUILDING {
+        BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     status == crate::data::busy_code()
+}
+
+/// The answers BUILDING this process has had from the layer service.
+static BUILDING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How many times the layer service answered BUILDING to this process.
+pub fn building_answers() -> u32 {
+    BUILDING_ANSWERS.load(Ordering::Relaxed)
 }
 
 /// The answers STARTING this process has had from the layer service (the measurement of the
@@ -563,6 +577,17 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
                 _ => return Err(EIO),
             }
         }
+        // The service builds its index: the wait is for the event READY, which a signal ends and
+        // which has no window (the heartbeat of init watches that the service lives), and the same
+        // request goes again. The window of 6.2 s is for the other causes of STARTING.
+        if take
+            && pure::again(status, crate::data::busy_code()) == pure::Again::ForReady
+            && !cfg!(feature = "break-posix-build-window")
+        {
+            BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            wait_event(n::READY_TICKET, interruptible, true)?;
+            continue;
+        }
         if status == proto_fs::AUTHENTICATING && !bound {
             bound = true;
             bind(session)?;
@@ -586,6 +611,14 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
 /// notification, and after a handler, WAIT is asked again: the answer is the outcome, and a
 /// handler's own wait may have taken the notification.
 fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
+    wait_event(ticket, interruptible, false)
+}
+
+/// The wait of `wait_copy`, for a copy (`event` false) or for the event READY of the service
+/// (`event` true: the ticket is `n::READY_TICKET`, BUILDING is the answer that holds the
+/// notification, and a STARTING answer, a table with no place for the waiter, is paused on and asked
+/// again with no window, since the build ends in its own time).
+fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> {
     let block = crate::threads::own_block();
     let _outer = crate::long::OuterRestart::enter(&block.flags);
     let channel =
@@ -644,7 +677,12 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
         let Ok(status) = Reader::new(reply.bytes(&mut buffer)).u32() else {
             return Err(EIO);
         };
-        match pure::waited(status, crate::data::busy_code()) {
+        let plan = if event {
+            pure::waited_ready(status, crate::data::busy_code())
+        } else {
+            pure::waited(status, crate::data::busy_code())
+        };
+        match plan {
             pure::Waited::Over => return Ok(()),
             pure::Waited::Going => armed = true,
             pure::Waited::Bind if !bound => {

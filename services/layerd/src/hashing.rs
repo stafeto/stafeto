@@ -888,7 +888,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The code a request of a check answers while the service cannot serve.
     pub fn gate_for_hash(&self) -> Result<(), proto_wire::Status> {
-        self.gate()
+        self.gate_op()
     }
 
     /// An order of the loop's own write that did not reach the worker: the lock goes.

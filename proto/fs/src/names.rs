@@ -447,6 +447,13 @@ pub fn read_readlink<'a>(mut body: Reader<'a>) -> Result<&'a [u8], Status> {
     check_path(body.bytes(body.left())?)
 }
 
+/// The ticket of the event READY of the layer service: a WAIT that names it asks whether the build
+/// of the index is over (status 0) or goes on (BUILDING of `proto_layer`, with the notification the
+/// request brings kept until the build ends). It is the place 255 with the generation 1 of the
+/// tickets of the copies (`ticket_of` of the service), and the table of copies has fewer than 255
+/// places, so no copy ever has it.
+pub const READY_TICKET: u64 = 1 << 8 | 255;
+
 /// The request WAIT after its header.
 pub fn write_wait(ticket: u64, w: &mut Writer) -> Result<(), Status> {
     NameMethod::Wait.header().write(w)?;

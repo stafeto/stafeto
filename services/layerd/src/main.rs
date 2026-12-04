@@ -575,6 +575,7 @@ fn main(_: u64) -> u64 {
         longest_step: 0,
         longest_method: 0,
         tail: TAIL_NONE,
+        ready_told: false,
         guard_tries: 0,
     };
     // The counts of `rt::lend` assume each thread stands at its base: read it back.
@@ -607,6 +608,18 @@ fn main(_: u64) -> u64 {
             lend_cost("the data thread", &thread, datathread::base());
         }
     }
+    // READY goes to init before the build: the calls of the start are done (the volume is read, the
+    // threads run, the root is being registered), the loop answers while the index is built (the
+    // names say BUILDING and the programs wait for the event READY), and the heartbeat of init
+    // watches that the service lives. The start deadline of init then covers the calls of the
+    // start and no build, so the size of the index has no limit from it. A service with nothing to
+    // build says READY at the end, as before.
+    if service.core.state == State::Starting && !cfg!(feature = "break-layerd-register-late") {
+        match rt::service::ready(&service.parent) {
+            Ok(()) => service.ready_told = true,
+            Err(why) => rt::println!("layerd: READY refused: {why:?}"),
+        }
+    }
     // The first step of the build, or READY at once for a service that has nothing to build.
     let _ = sys::notify(&service.step, 1);
     let config = Config {
@@ -619,6 +632,17 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Layerd, TABLE, 0>(&channel, &mut service, config);
     STOPPED
+}
+
+/// `slow-build`: each step of the build of the index takes 8 ms more, so the build of the 8,192
+/// names runs for tens of seconds, for the probe that shows the build holds no window of the clients
+/// and no limit of the start deadline of init (`cargo xtask layer-restart slow-build`).
+#[cfg(feature = "slow-build")]
+fn slow_build() {
+    let until = rt::time::now() + rt::time::ns_to_ticks(8_000_000);
+    while rt::time::now() < until {
+        core::hint::spin_loop();
+    }
 }
 
 /// The cost of one change of the level of `thread` (the call `rt::lend` makes): 1,000 calls that
@@ -903,6 +927,8 @@ struct Layerd {
     /// Which of the steps after READY is next (`TAIL_*`).
     tail: u8,
     /// The refusals of GUARD so far.
+    /// READY went to init (before the build, or at its end).
+    ready_told: bool,
     guard_tries: u8,
 }
 
@@ -1176,7 +1202,7 @@ impl Layerd {
     /// new jobs (`quiescing`).
     fn place_for(&self, label: u64) -> Result<usize, Answer> {
         if !self.core.walkable() {
-            return Err(st(layerd::starting::code(layerd::starting::Cause::Build)));
+            return Err(st(layerd::starting::building()));
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
@@ -1579,7 +1605,7 @@ impl Layerd {
     /// highest changes.
     fn lend_sync(&mut self) {
         let mut wants = layerd::lent::Wants {
-            copy: self.waiters.highest_level(),
+            copy: self.waiters.highest_copy_level(),
             commit_busy: worker::commit_busy(),
             ..layerd::lent::Wants::default()
         };
@@ -2816,6 +2842,52 @@ impl Layerd {
         }
     }
 
+    /// WAIT for an event of the service. The wait is answered at once, as the wait for a copy is:
+    /// 0 when the event has happened (the build is over: the request goes again), BUILDING while it
+    /// has not, and the notification the request brings is kept in the table of waiters (the
+    /// places the copies use: no copy runs during a build) and told when the event happens. A table
+    /// with no place for the waiter answers STARTING, and the program asks again after a pause.
+    fn wait_event(&mut self, event: copy::Event, r: &mut Request<'_>, label: u64) -> Answer {
+        match event {
+            copy::Event::Ready => {
+                let waiter = if r.handles.len() == 1 {
+                    let Ok(handle) = r.handles.take::<Channel>(0) else {
+                        return Answer::Status(Status::Kernel(abi::Error::WrongType));
+                    };
+                    Some(handle)
+                } else {
+                    None
+                };
+                let building = self.core.building();
+                match copy::wait_ready(&mut self.waiters, building, label, r.level(), waiter) {
+                    copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
+                    copy::ReadyWait::Held => st(l::BUILDING),
+                    copy::ReadyWait::Full(_) => {
+                        st(layerd::starting::code(layerd::starting::Cause::Copies))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The build is over (the names are served, or the service does not serve): the programs that
+    /// wait for READY are told in one step, and ask WAIT once more.
+    fn tell_ready(&mut self) {
+        let building = self.core.building() || cfg!(feature = "break-layerd-ready-unnotified");
+        #[cfg(feature = "steps")]
+        if !building && self.waiters.waiting_for(copy::Event::Ready) != 0 {
+            rt::service::step_detail(2100);
+        }
+        let mut told = 0;
+        while let Some(notify) = copy::take_ready(&mut self.waiters, building) {
+            let _ = sys::notify(&notify, 1);
+            told += 1;
+        }
+        if told != 0 {
+            rt::println!("layerd: READY told to {told} waiting programs");
+        }
+    }
+
     /// The programs that wait for the copy are told, and ask WAIT once more for how it ended.
     fn tell_waiters(&mut self, ticket: u64) {
         while let Some(notify) = self.waiters.take(ticket) {
@@ -3273,6 +3345,9 @@ impl Layerd {
                 // A ticket the table never gave (a bit above its place and generation) is refused:
                 // the table would read it as another ticket, and the notification kept for it would
                 // never be told.
+                if let Some(event) = copy::Event::of(ticket) {
+                    return self.wait_event(event, r, label);
+                }
                 if !copy::ticket_valid(ticket) {
                     return st(proto_fs::INVALID_ARGUMENT);
                 }
@@ -3697,10 +3772,14 @@ impl Service<0> for Layerd {
                 match self.core.guard_lower() {
                     Ok(_) => {
                         rt::println!("layerd: write guard of the root on");
-                        if let Err(why) = rt::service::ready(&self.parent) {
+                        if !self.ready_told
+                            && let Err(why) = rt::service::ready(&self.parent)
+                        {
                             rt::println!("layerd: READY refused: {why:?}");
                         }
+                        self.ready_told = true;
                         self.tail = TAIL_REPORT;
+                        self.tell_ready();
                     }
                     Err(why) => {
                         self.guard_tries += 1;
@@ -3763,6 +3842,8 @@ impl Service<0> for Layerd {
         self.core.volume.inner.stats.begin_step();
         self.core.volume.level = datathread::build_level();
         let finished = self.core.build_step();
+        #[cfg(feature = "slow-build")]
+        slow_build();
         let build_waits = self.core.take_waiting();
         if !self.ready {
             let took = rt::time::now().saturating_sub(started);
@@ -3788,11 +3869,13 @@ impl Service<0> for Layerd {
                         uptime_ms()
                     );
                     self.layer_op_result(Ok(live));
+                    self.tell_ready();
                     self.hash_pump();
                 }
                 other => {
                     rt::println!("layerd: not serving after the rollback: {other:?}");
                     self.layer_op_result(Err(l::IO));
+                    self.tell_ready();
                 }
             }
             return;
@@ -3847,8 +3930,14 @@ impl Service<0> for Layerd {
                     // READY comes with the guard (`TAIL_GUARD`).
                     self.tail = TAIL_GUARD;
                     let _ = sys::notify(&self.step, 1);
-                } else if let Err(why) = rt::service::ready(&self.parent) {
-                    rt::println!("layerd: READY refused: {why:?}");
+                } else {
+                    if !self.ready_told
+                        && let Err(why) = rt::service::ready(&self.parent)
+                    {
+                        rt::println!("layerd: READY refused: {why:?}");
+                    }
+                    self.ready_told = true;
+                    self.tell_ready();
                 }
             }
         } else {

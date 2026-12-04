@@ -104,7 +104,7 @@ fn until_taken(mut step: impl FnMut() -> u32) -> Option<u32> {
     let mut micros = 1_000;
     loop {
         let status = step();
-        if status != l::STARTING {
+        if status != l::STARTING && status != l::BUILDING {
             return Some(status);
         }
         STARTING.fetch_add(1, Relaxed);

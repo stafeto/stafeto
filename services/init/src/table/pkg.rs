@@ -590,7 +590,7 @@ pub const LAYERD: Record = Record {
     // registrar), 8 of the worker thread (its two sessions, the window, the channel it waits on
     // with the kick, the notification it gives and the thread), 6 of the hasher (its session, the
     // window, the channel, the kick, the notification and the thread) and the 16 copies of channels
-    // of programs that wait for a copy (WAIT with a handle, kept until the copy ends), and 5 of the
+    // of programs that wait for a copy or for READY (WAIT with a handle, kept until the copy or the build ends), and 5 of the
     // data thread (its session, its notification, its channel and kick, the thread): 253, and a limit
     // of 256. `layerd::handles` counts them, and a host test of xtask fails when the count changes.
     handle_limit: 256,

@@ -69,6 +69,17 @@ break-layerd-data-no-check = []
 # and of the open and stat jobs itself, as before slice 3, so the ratchet of `cargo xtask layer-steps`
 # (build steps and open and stat job steps to 0 calls) fails.
 break-layerd-data-in-loop = []
+# `slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
+# seconds, `cargo xtask layer-restart slow-build`).
+slow-build = []
+# `break-layerd-ready-unnotified`: the end of the build tells nobody waiting for READY, so a program
+# that waits for it holds its place until the service restarts (`cargo test -p layerd` and
+# `cargo xtask layer-restart breaks`).
+break-layerd-ready-unnotified = []
+# `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
+# build longer than the start deadline of init gets the service restarted (`cargo xtask
+# layer-restart slow-build breaks`).
+break-layerd-register-late = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

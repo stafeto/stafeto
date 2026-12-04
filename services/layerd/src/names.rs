@@ -531,7 +531,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// `freeze_begin` without the copy of the composition: what the order holds besides it (the
     /// loop's step does not copy 3 KiB more than it must).
     pub fn freeze_start(&mut self, note: &[u8]) -> Result<crate::commit::Kind, u32> {
-        if let Err(Status::Unknown(code)) = self.gate() {
+        if let Err(Status::Unknown(code)) = self.gate_op() {
             return Err(code);
         }
         let note = crate::composition::Note::new(note).ok_or(l::INVALID)?;
@@ -1094,10 +1094,33 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// index is built and the RAM file service has accepted GUARD (`guard_lower`), so that no name is
     /// served while a write can still pass the layers.
     pub(crate) fn gate(&self) -> Result<(), Status> {
+        self.gate_names()
+    }
+
+    /// Whether the index is being built: the names answer BUILDING (the start, or the rebuild after
+    /// a ROLLBACK), and a program may wait for the event READY.
+    pub fn building(&self) -> bool {
+        match self.state {
+            State::Starting => true,
+            State::Ready => !self.guard_sent,
+            _ => false,
+        }
+    }
+
+    /// The gate of the operations of `proto_layer` (LIST, FREEZE, the check): STARTING while the
+    /// index is built (`starting::ops_code`).
+    pub(crate) fn gate_op(&self) -> Result<(), Status> {
+        match self.gate_names() {
+            Err(Status::Unknown(code)) => Err(st(crate::starting::ops_code(code))),
+            other => other,
+        }
+    }
+
+    fn gate_names(&self) -> Result<(), Status> {
         match self.state {
             State::Ready if self.guard_sent => Ok(()),
-            State::Ready => Err(st(crate::starting::code(crate::starting::Cause::Build))),
-            State::Starting => Err(st(crate::starting::code(crate::starting::Cause::Build))),
+            State::Ready => Err(st(crate::starting::building())),
+            State::Starting => Err(st(crate::starting::building())),
             State::NoStore => Err(st(l::NO_STORE)),
             State::Damaged => Err(st(l::DAMAGED)),
             State::Failed(code) => Err(st(code)),
@@ -1211,7 +1234,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The reply of LIST: the lower set and the layers, `LIST_MAX` entries a page, from `first`.
     pub fn list(&self, first: u32, w: &mut Writer) -> R<()> {
-        self.gate()?;
+        self.gate_op()?;
         let total = 1 + self.composition.layers().len();
         let from = (first as usize).min(total);
         let count = (total - from).min(l::LIST_MAX as usize);

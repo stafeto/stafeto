@@ -345,10 +345,11 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
     assert_eq!(core.lower.guards, 0);
     while !core.build_step() {}
     assert!(!core.passes_all());
-    // No name is served before GUARD is accepted: STARTING, in the answers and in STATUS.
+    // No name is served before GUARD is accepted: BUILDING in the answers of the names, and STARTING
+    // in STATUS.
     assert_eq!(
         open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
-        Some(st(l::STARTING))
+        Some(st(l::BUILDING))
     );
     let mut w = Writer::new();
     core.status(&mut w, 0, (0, 0)).unwrap();
@@ -380,13 +381,13 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
 }
 
 #[test]
-fn until_the_index_is_built_the_names_answer_starting() {
+fn until_the_index_is_built_the_names_answer_building() {
     let mut world = World::new();
     let mut core = world.core(volume());
     core.prepare();
     assert_eq!(
         open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
-        Some(st(l::STARTING))
+        Some(st(l::BUILDING))
     );
     let mut w = Writer::new();
     core.status(&mut w, 0, (0, 0)).unwrap();
@@ -2034,5 +2035,55 @@ mod orders_of_owners {
         assert_eq!(core.open_writers, 1);
         core.open_abandon(cont);
         assert_eq!(core.open_writers, 0);
+    }
+}
+
+/// The answers of the names while the index is built (#675).
+mod building {
+    use super::*;
+    use proto_wire::Status;
+
+    #[test]
+    fn a_request_during_the_build_is_answered_building() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        core.prepare();
+        assert_eq!(core.state, State::Starting);
+        assert!(core.building());
+        let before = crate::starting::counts()[crate::starting::Cause::Build as usize];
+        // The names: BUILDING, counted as an answer of the cause `build`.
+        assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+        assert_eq!(
+            crate::starting::counts()[crate::starting::Cause::Build as usize],
+            before + 1
+        );
+        // The operations of proto_layer keep STARTING: the command asks again for its window.
+        assert_eq!(core.gate_op(), Err(Status::Unknown(proto_layer::STARTING)));
+        let mut w = proto_wire::Writer::new();
+        assert_eq!(
+            core.list(0, &mut w),
+            Err(Status::Unknown(proto_layer::STARTING))
+        );
+        assert_eq!(core.freeze_start(b"n").err(), Some(proto_layer::STARTING));
+        // The build ends but the guard is not on: still BUILDING. The guard on: served.
+        let mut steps = 0;
+        while !core.build_step() {
+            steps += 1;
+            assert!(steps < 1000);
+        }
+        assert!(core.building());
+        assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+        assert_eq!(core.guard_lower(), Ok(true));
+        assert!(!core.building());
+        assert_eq!(core.gate(), Ok(()));
+    }
+
+    #[test]
+    fn the_codes_do_not_repeat_and_the_client_has_the_same_building() {
+        assert_ne!(proto_layer::BUILDING, proto_layer::STARTING);
+        let mut codes = proto_layer::CODES.to_vec();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), proto_layer::CODES.len());
     }
 }

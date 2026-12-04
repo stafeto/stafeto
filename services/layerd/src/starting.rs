@@ -58,6 +58,24 @@ pub fn code(cause: Cause) -> u32 {
     proto_layer::STARTING
 }
 
+/// Counts an answer for the cause `Build` and gives the code the names answer while the index is
+/// built: BUILDING, which a client waits out with WAIT for the event READY. The operations of
+/// `proto_layer` (`layer status`) get STARTING (`ops_code`).
+pub fn building() -> u32 {
+    COUNTS[Cause::Build as usize].fetch_add(1, Ordering::Relaxed);
+    proto_layer::BUILDING
+}
+
+/// The code of an operation of `proto_layer` for a code of the names: BUILDING is STARTING there, as
+/// the command and the probes of the operations ask again for the window.
+pub const fn ops_code(code: u32) -> u32 {
+    if code == proto_layer::BUILDING {
+        proto_layer::STARTING
+    } else {
+        code
+    }
+}
+
 /// The counts so far, in the order of `NAMES`.
 pub fn counts() -> [u32; 9] {
     core::array::from_fn(|i| COUNTS[i].load(Ordering::Relaxed))
