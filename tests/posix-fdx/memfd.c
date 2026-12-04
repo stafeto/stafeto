@@ -644,6 +644,28 @@ static void shrink_grow_zero(void) {
     row("memfd.shrink-grow-zero", ok);
 }
 
+/* A write seal does not stop a shortening (only F_SEAL_SHRINK does), and what left the file reads
+ * as zeros when it grows again. */
+static void shrink_under_write_seal(void) {
+    int fd = memfd_create("sws", MFD_ALLOW_SEALING), ok = 0;
+    static char b[2 * PAGE];
+    if (fd >= 0 && ftruncate(fd, 2 * PAGE) == 0) {
+        memset(b, 'W', sizeof b);
+        ok = pwrite(fd, b, sizeof b, 0) == (ssize_t)sizeof b &&
+             fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) == 0;
+        struct stat st;
+        ok = ok && ftruncate(fd, 100) == 0 && fstat(fd, &st) == 0 && st.st_size == 100;
+        ok = ok && ftruncate(fd, 2 * PAGE) == 0 && pread(fd, b, sizeof b, 0) == (ssize_t)sizeof b;
+        for (int i = 0; i < 2 * PAGE && ok; i++) ok = b[i] == (i < 100 ? 'W' : 0);
+        /* F_SEAL_SHRINK is the seal that forbids it. */
+        ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) == 0;
+        errno = 0;
+        ok = ok && ftruncate(fd, 10) == -1 && errno == EPERM;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.shrink-under-write-seal", ok);
+}
+
 /* A mapping of one page of a file with a mapping of its own right after it. */
 static char *blocked(int fd, int other, char **second) {
     char *region = mmap(NULL, 8 * PAGE, PROT_READ, MAP_SHARED, other, 0);
@@ -754,6 +776,7 @@ void fdx_memfd(void) {
     write_grows();
     write_sealed_eperm();
     shrink_grow_zero();
+    shrink_under_write_seal();
     mremap_maymove();
     mremap_in_place();
     mremap_other_enosys();

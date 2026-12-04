@@ -16,7 +16,8 @@ use crate::mmap::{self, MAP_PRIVATE, MAP_SHARED, PROT_EXEC, PROT_READ, PROT_WRIT
 use core::ffi::c_int;
 use posix_fs::{Target, Transport};
 use proto_pipe::memfd::{
-    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_PARTS, NAME_KEPT, NO_MORE,
+    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS,
+    NAME_KEPT, NO_MORE,
     NOEXEC_SEAL, PARTS_MAX, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEALS_ADD, SEALS_GET, SIZE_MAX,
 };
 use proto_pipe::{Endpoint, Method};
@@ -199,9 +200,9 @@ pub fn create(name: &[u8], flags: c_int) -> Result<c_int, c_int> {
 /// `ftruncate` and the growth of `posix_fallocate`: the size of the file becomes `length`. A size
 /// the parts hold is set at once; a larger one first takes a part of the grower's own (a memory
 /// object of the missing pages, which the quota of the caller pays for: ENOSPC when it cannot) and
-/// gives it to the service. A shortening zeroes the bytes that leave the file. EPERM when a seal
-/// forbids the change (`F_SEAL_SHRINK`, `F_SEAL_GROW`, and for a shortening a write seal),
-/// ENOSPC past eight parts or 256 MiB.
+/// gives it to the service. A shortening zeroes the bytes that leave the file (also under a write
+/// seal). EPERM when a seal forbids the change (`F_SEAL_SHRINK`, `F_SEAL_GROW`), ENOSPC past
+/// eight parts or 256 MiB.
 pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
     if length > SIZE_MAX {
         return Err(ENOSPC);
@@ -218,10 +219,14 @@ pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
         let was = r.u64().map_err(|_| EIO)?;
         if done == 1 {
             // The bytes that left the file read as zeros when the file grows again within its
-            // parts: they are zeroed now (the service refused the shortening when a write seal
-            // forbids that).
+            // parts: they are zeroed now, through a map the service gives for the cut range
+            // whatever the seals say. A file that grew back over the range meanwhile refuses it
+            // (EPERM): its bytes are the file's again.
             if was > length && !cfg!(feature = "break-memfd-no-zero") {
-                zero(transport, id, length, was)?;
+                match zero(transport, id, length, was) {
+                    Err(EPERM) => {}
+                    other => other?,
+                }
             }
             return Ok(());
         }
@@ -607,13 +612,13 @@ fn through(
     id: u32,
     place: u64,
     count: u64,
-    write: bool,
+    mode: u32,
     mut f: impl FnMut(*mut u8, usize, usize),
 ) -> Result<(), i32> {
-    let (prot, mode) = if write {
-        (PROT_READ | PROT_WRITE, MAP_MODE_WRITE)
+    let prot = if mode == MAP_MODE_READ {
+        PROT_READ
     } else {
-        (PROT_READ, MAP_MODE_READ)
+        PROT_READ | PROT_WRITE
     };
     let mut done = 0u64;
     while done < count {
@@ -651,7 +656,7 @@ fn through(
 
 /// The bytes `[from, to)` of the file are zero.
 fn zero(transport: Transport, id: u32, from: u64, to: u64) -> Result<(), i32> {
-    through(transport, id, from, to - from, true, |pointer, bytes, _| {
+    through(transport, id, from, to - from, MAP_MODE_ZERO, |pointer, bytes, _| {
         // SAFETY: `through` mapped `bytes` writable bytes from `pointer` for this call.
         unsafe { core::ptr::write_bytes(pointer, 0, bytes) }
     })
@@ -678,7 +683,7 @@ pub fn read(transport: Transport, id: u32, out: &mut [u8], at: Option<u64>) -> R
         id,
         got.place,
         got.count,
-        false,
+        MAP_MODE_READ,
         |pointer, bytes, done| {
             // SAFETY: `through` mapped `bytes` readable bytes from `pointer`, and `done + bytes` is
             // within the `count` bytes of `out` that the service gave.
@@ -724,7 +729,7 @@ pub fn write(transport: Transport, id: u32, bytes: &[u8], at: Option<u64>) -> Re
             id,
             got.place,
             got.count,
-            true,
+            MAP_MODE_WRITE,
             |pointer, count, done| {
                 // SAFETY: `through` mapped `count` writable bytes from `pointer`, and `done + count`
                 // is within `bytes`.

@@ -13,9 +13,8 @@
 //! - MEMFD_TRUNCATE: the end, the new size u64. Reply: status, `done` u32, the capacity u64 and
 //!   the size the file had u64. `done` is 1 when the size is set; 0 when the size is above the
 //!   capacity and the caller makes a part for it (MEMFD_GROW). SEALED for `SEAL_SHRINK` or
-//!   `SEAL_GROW` in the way, and for a shortening with `SEAL_WRITE` or `SEAL_FUTURE_WRITE` set
-//!   (the caller zeroes the bytes that leave the file, which a write seal forbids), NO_SPACE past
-//!   `SIZE_MAX`.
+//!   `SEAL_GROW` in the way, NO_SPACE past `SIZE_MAX`. A shortening is allowed under a write seal:
+//!   the caller zeroes the bytes that left the file with a `MAP_MODE_ZERO` map of them.
 //! - MEMFD_GROW: the end, the capacity the caller saw u64, the new size u64, and one handle: the
 //!   part, a memory object with MAP_READ, MAP_WRITE, DUPLICATE and TRANSFER whose first byte is
 //!   byte `capacity` of the file. The service holds the one reference to the part and nothing maps
@@ -30,7 +29,9 @@
 //!   start u64 and its bytes u64, and as many handles (MAP_READ, DUPLICATE, TRANSFER, with
 //!   MAP_WRITE when writable). SEALED when a write mapping is asked for (`MAP_MODE_WRITE`) and
 //!   `SEAL_WRITE` or `SEAL_FUTURE_WRITE` is set; `MAP_MODE_WRITE_IF` gives read-only handles
-//!   then.
+//!   then. `MAP_MODE_ZERO` gives write handles whatever the seals say, for a range that lies
+//!   wholly at or past the size of the file (the bytes a shortening cut off): SEALED for any
+//!   other.
 //! - MEMFD_SEALS: the end, the operation u32 (`SEALS_GET`, `SEALS_ADD`), the seals u32. Reply:
 //!   status, the seals u32. SEALED (EPERM) for an add with `SEAL_SEAL` set, INVALID for a bit that
 //!   is no seal.
@@ -80,6 +81,9 @@ pub const MAP_MODE_READ: u32 = 0;
 pub const MAP_MODE_WRITE: u32 = 1;
 /// MEMFD_MAP mode: the handles map for writing when no seal forbids it.
 pub const MAP_MODE_WRITE_IF: u32 = 2;
+/// MEMFD_MAP mode: the handles map for writing whatever the seals say, for a range past the size
+/// of the file (the zeroing of the bytes a shortening cut off).
+pub const MAP_MODE_ZERO: u32 = 3;
 
 /// Flag of MEMFD_CREATE: seals may be added (`MFD_ALLOW_SEALING`).
 pub const ALLOW_SEALING: u32 = 1;

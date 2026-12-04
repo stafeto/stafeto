@@ -14,7 +14,7 @@ use proto_pipe::Endpoint;
 use proto_pipe::RDWR;
 use proto_pipe::event::EVENTFDS;
 use proto_pipe::memfd::{
-    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_PARTS, MEMFD_END, MEMFDS,
+    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS, MEMFD_END, MEMFDS,
     MEMFDS_PER_ROOT, NAME_KEPT, NO_DATA, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS, PARTS_MAX,
     PARTS_PER_ROOT, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEAL_EXEC, SEAL_FUTURE_WRITE, SEAL_GROW,
     SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD, SEALS_ALL, SEALS_GET, SIZE_MAX, STALE,
@@ -227,8 +227,8 @@ impl Pipes {
     /// the size before: the bytes from `size` to `was` left the file, and the caller zeroes them,
     /// so that a later growth within the parts shows zeros); `Ok((false, capacity, was))` when it
     /// is above the capacity and a part must come first (`memfd_grow`), with nothing changed.
-    /// SEALED when `SEAL_SHRINK` or `SEAL_GROW` forbids the change, or when a shortening meets
-    /// `SEAL_WRITE` or `SEAL_FUTURE_WRITE` (the zeroing is a write), NO_SPACE past SIZE_MAX.
+    /// SEALED when `SEAL_SHRINK` or `SEAL_GROW` forbids the change (a write seal does not),
+    /// NO_SPACE past SIZE_MAX.
     pub fn memfd_truncate(
         &mut self,
         held: &Held,
@@ -239,7 +239,7 @@ impl Pipes {
         let m = &mut self.memfds.m[slot];
         let current = u64::from(m.size);
         let seals = u32::from(m.seals);
-        if size < current && seals & (SEAL_SHRINK | SEAL_WRITE | SEAL_FUTURE_WRITE) != 0
+        if size < current && seals & SEAL_SHRINK != 0
             || size > current && seals & SEAL_GROW != 0
         {
             return Err(SEALED);
@@ -434,6 +434,10 @@ impl Pipes {
             MAP_MODE_WRITE if forbidden => return Err(SEALED),
             MAP_MODE_WRITE => true,
             MAP_MODE_WRITE_IF => !forbidden,
+            // The bytes a shortening cut off are no content of the file: the caller zeroes them
+            // whatever the seals say.
+            MAP_MODE_ZERO if offset < u64::from(m.size) => return Err(SEALED),
+            MAP_MODE_ZERO => true,
             _ => return Err(INVALID),
         };
         let end = offset.checked_add(length).ok_or(INVALID)?;
@@ -805,7 +809,7 @@ mod tests {
             .memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE_IF, 0)
             .unwrap();
         assert!(!soft.writable && soft.count == 1);
-        assert_eq!(p.memfd_map(&held, e, 0, PAGE, 3, 0), Err(INVALID));
+        assert_eq!(p.memfd_map(&held, e, 0, PAGE, 4, 0), Err(INVALID));
         // The future write seal acts alone.
         let f = make(&mut p, &mut held, ALLOW_SEALING);
         grow(&mut p, &held, f, PAGE).unwrap();
@@ -1118,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shortening_reports_the_old_size_and_a_write_seal_forbids_it() {
+    fn a_shortening_reports_the_old_size_and_a_write_seal_leaves_it_to_the_zeroing() {
         let mut p = pipes();
         let mut held = Held::default();
         let e = make(&mut p, &mut held, ALLOW_SEALING);
@@ -1129,12 +1133,24 @@ mod tests {
         );
         // A growth within the parts reports the size it had.
         assert_eq!(p.memfd_truncate(&held, e, PAGE), Ok((true, 3 * PAGE, 10)));
-        p.memfd_seals(&held, e, SEALS_ADD, SEAL_FUTURE_WRITE)
+        // A write seal does not stop a shortening; the cut range maps for zeroing, the rest of
+        // the file does not.
+        p.memfd_seals(&held, e, SEALS_ADD, SEAL_FUTURE_WRITE | SEAL_WRITE)
             .unwrap();
-        assert_eq!(p.memfd_truncate(&held, e, 5), Err(SEALED));
+        assert_eq!(p.memfd_truncate(&held, e, 5), Ok((true, 3 * PAGE, PAGE)));
+        assert_eq!(
+            p.memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE, 0),
+            Err(SEALED)
+        );
+        assert_eq!(
+            p.memfd_map(&held, e, 4, PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        let cut = p.memfd_map(&held, e, 5, 2 * PAGE, MAP_MODE_ZERO, 0).unwrap();
+        assert!(cut.writable && cut.count == 1);
         assert_eq!(
             p.memfd_truncate(&held, e, 2 * PAGE),
-            Ok((true, 3 * PAGE, PAGE))
+            Ok((true, 3 * PAGE, 5))
         );
     }
 

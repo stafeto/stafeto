@@ -89,3 +89,4 @@ memfd.shrink-grow-zero: yes
 memfd.mremap-maymove: yes
 memfd.mremap-in-place: yes
 memfd.mremap-other-enosys: no
+memfd.shrink-under-write-seal: yes
