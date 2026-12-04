@@ -541,43 +541,242 @@ static void blocking_read(void) {
     row("signalfd.blocking-read", ok);
 }
 
-/* Departure: the readiness of a signalfd an epoll set holds is the process's that added it on
- * Linux, the reading thread's here: the child sees the readiness of its own signal. */
-static void epoll_after_fork(void) {
-    int fd = make(SIGUSR1, 0, SFD_NONBLOCK), ep = epoll_create1(0), ok = 0;
-    if (fd >= 0 && ep >= 0) {
-        struct epoll_event ev = {EPOLLIN, {.u32 = 3}}, out[1];
-        ok = epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0;
-        int up[2];
-        ok = ok && pipe(up) == 0;
-        pid_t pid = ok ? fork() : -1;
+/* A child of a fork makes its own epoll set, adds the signalfd it inherited and waits: the signal
+ * sent to the child is its own, and the set reports it. (The epoll set of the parent is of no use
+ * to the child in the guest, and on Linux the readiness of a signalfd in it goes to the parent's
+ * process alone; the child's own set works on both.) */
+static void child_epoll_own(void) {
+    int fd = make(SIGUSR1, 0, SFD_NONBLOCK), up[2], ok = 0;
+    if (fd >= 0 && pipe(up) == 0) {
+        pid_t pid = fork();
         if (pid == 0) {
+            struct epoll_event ev = {EPOLLIN, {.u32 = 3}}, out[1];
+            struct signalfd_siginfo si;
+            int ep = epoll_create1(0);
+            int good = ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0;
             char c = 'r';
             if (write(up[1], &c, 1) != 1) _exit(4);
-            /* The parent sends the child its signal now. */
-            int n = epoll_wait(ep, out, 1, 1500);
-            _exit(n == 1 ? 0 : 5);
+            good = good && epoll_wait(ep, out, 1, 5000) == 1 && out[0].data.u32 == 3 &&
+                   take(fd, &si) && si.ssi_signo == SIGUSR1 && si.ssi_pid != (uint32_t)getpid();
+            _exit(good ? 0 : 5);
         }
         if (pid > 0) {
             char c = 0;
             int status = 0;
-            int got = read(up[0], &c, 1) == 1;
+            ok = read(up[0], &c, 1) == 1;
             pause_ms(100);
-            ok = got && kill(pid, SIGUSR1) == 0;
-            ok = waitpid(pid, &status, 0) == pid && WIFEXITED(status) && ok;
-            ok = ok && WEXITSTATUS(status) == 0;
-        } else {
-            ok = 0;
+            ok = ok && kill(pid, SIGUSR1) == 0;
+            ok = waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
         }
-        if (pid >= 0) {
-            close(up[0]);
-            close(up[1]);
-        }
+        close(up[0]);
+        close(up[1]);
     }
     if (fd >= 0) close(fd);
-    if (ep >= 0) close(ep);
     drain();
-    row("signalfd.epoll-after-fork", ok);
+    row("signalfd.child-epoll-own", ok);
+}
+
+#ifndef SI_TKILL
+#define SI_TKILL (-6)
+#endif
+
+/* A signal one thread sends to a thread says SI_TKILL from the process, for pthread_kill and for
+ * raise alike (the code Linux gives for tgkill). */
+static void thread_code(void) {
+    int fd = make(SIGUSR1, SIGUSR2, SFD_NONBLOCK), ok = 0;
+    if (fd >= 0) {
+        struct signalfd_siginfo si;
+        ok = pthread_kill(pthread_self(), SIGUSR1) == 0 && take(fd, &si) && si.ssi_signo == SIGUSR1 &&
+             si.ssi_code == SI_TKILL && si.ssi_pid == (uint32_t)getpid();
+        ok = ok && raise(SIGUSR2) == 0 && take(fd, &si) && si.ssi_signo == SIGUSR2 &&
+             si.ssi_code == SI_TKILL && si.ssi_pid == (uint32_t)getpid();
+        close(fd);
+    }
+    drain();
+    row("signalfd.thread-code", ok);
+}
+
+static int arm_timer(timer_t *id, int ms, int periodic) {
+    struct sigevent sev;
+    memset(&sev, 0, sizeof sev);
+    sev.sigev_notify = SIGEV_SIGNAL;
+    sev.sigev_signo = SIGUSR1;
+    sev.sigev_value.sival_int = 77;
+    struct itimerspec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.it_value.tv_nsec = ms * 1000000L;
+    if (periodic) spec.it_interval.tv_nsec = ms * 1000000L;
+    return timer_create(CLOCK_MONOTONIC, &sev, id) == 0 && timer_settime(*id, 0, &spec, NULL) == 0;
+}
+
+/* A timer with SIGEV_SIGNAL read through a signalfd: the code SI_TIMER and its value. */
+static void timer_signal(void) {
+    int fd = make(SIGUSR1, 0, 0), ok = 0;
+    timer_t id;
+    if (fd >= 0 && arm_timer(&id, 5, 0)) {
+        struct signalfd_siginfo si;
+        ok = readable(fd, 5000) && take(fd, &si) && si.ssi_signo == SIGUSR1 && si.ssi_code == SI_TIMER &&
+             si.ssi_int == 77 && si.ssi_ptr == 77;
+        timer_delete(id);
+    }
+    if (fd >= 0) close(fd);
+    drain();
+    row("signalfd.timer-signal", ok);
+}
+
+/* Departure: the overrun of a timer (the expirations that came while its signal waited) is in the
+ * record on Linux; the guest keeps it in the process service and leaves the field 0. */
+static void timer_overrun(void) {
+    int fd = make(SIGUSR1, 0, 0), ok = 0;
+    timer_t id;
+    if (fd >= 0 && arm_timer(&id, 2, 1)) {
+        struct signalfd_siginfo si;
+        pause_ms(60);
+        ok = take(fd, &si) && si.ssi_signo == SIGUSR1 && si.ssi_overrun >= 1;
+        timer_delete(id);
+    }
+    if (fd >= 0) close(fd);
+    drain();
+    row("signalfd.timer-overrun", ok);
+}
+
+struct eintr_sender {
+    pthread_t target;
+    int restart;
+};
+
+static void *eintr_send(void *arg) {
+    struct eintr_sender *s = arg;
+    pause_ms(100);
+    pthread_kill(s->target, SIGUSR2);
+    if (s->restart) {
+        pause_ms(100);
+        pthread_kill(s->target, SIGUSR1);
+    }
+    return NULL;
+}
+
+/* A handler for another signal ends a blocking read of a signalfd with EINTR, and the read goes on
+ * when the handler is SA_RESTART. */
+static void read_eintr(void) {
+    int fd = make(SIGUSR1, 0, 0), ok = 1;
+    struct sigaction act, old;
+    sigset_t two = set_of(SIGUSR2, 0);
+    pthread_sigmask(SIG_UNBLOCK, &two, NULL);
+    for (int restart = 0; restart < 2 && ok && fd >= 0; restart++) {
+        memset(&act, 0, sizeof act);
+        sigemptyset(&act.sa_mask);
+        act.sa_handler = on_usr2;
+        act.sa_flags = restart ? SA_RESTART : 0;
+        sigaction(SIGUSR2, &act, &old);
+        ran_usr2 = 0;
+        struct eintr_sender s = {pthread_self(), restart};
+        pthread_t t;
+        struct signalfd_siginfo si;
+        if (pthread_create(&t, NULL, eintr_send, &s) != 0) {
+            ok = 0;
+            break;
+        }
+        ssize_t n = read(fd, &si, sizeof si);
+        pthread_join(t, NULL);
+        if (restart)
+            ok = n == (ssize_t)sizeof si && si.ssi_signo == SIGUSR1 && ran_usr2 == 1;
+        else
+            ok = n == -1 && errno == EINTR && ran_usr2 == 1;
+        sigaction(SIGUSR2, &old, NULL);
+    }
+    pthread_sigmask(SIG_BLOCK, &two, NULL);
+    if (fd >= 0) close(fd); else ok = 0;
+    drain();
+    row("signalfd.read-eintr", ok);
+}
+
+#define ONCE 1000
+static int seen[ONCE];
+static volatile int stop_once;
+
+static void on_rt(int sig, siginfo_t *info, void *context) {
+    (void)sig;
+    (void)context;
+    int v = info->si_value.sival_int;
+    if (v >= 0 && v < ONCE) __atomic_fetch_add(&seen[v], 1, __ATOMIC_SEQ_CST);
+}
+
+static void *once_reader(void *arg) {
+    int fd = *(int *)arg;
+    struct signalfd_siginfo si;
+    while (!stop_once) {
+        if (readable(fd, 50) && take(fd, &si) && si.ssi_int >= 0 && si.ssi_int < ONCE)
+            __atomic_fetch_add(&seen[si.ssi_int], 1, __ATOMIC_SEQ_CST);
+    }
+    return NULL;
+}
+
+static void *once_handler(void *arg) {
+    sigset_t s = set_of(SIGRTMIN, 0);
+    (void)arg;
+    pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+    while (!stop_once) pause_ms(5);
+    return NULL;
+}
+
+/* 1000 queued real-time signals while one thread reads them through a signalfd and another has
+ * them unblocked with a handler: each occurrence reaches exactly one of the two, once. (Run under
+ * STAFETO_SMP=4 as well.) */
+static void smp_once(void) {
+    int rt = SIGRTMIN, ok = 0;
+    sigset_t add = set_of(rt, 0);
+    pthread_sigmask(SIG_BLOCK, &add, NULL);
+    int fd = make(rt, 0, SFD_NONBLOCK);
+    struct sigaction act, old;
+    memset(&act, 0, sizeof act);
+    sigemptyset(&act.sa_mask);
+    act.sa_sigaction = on_rt;
+    act.sa_flags = SA_SIGINFO;
+    sigaction(rt, &act, &old);
+    memset(seen, 0, sizeof seen);
+    stop_once = 0;
+    pthread_t r, h;
+    if (fd >= 0 && pthread_create(&r, NULL, once_reader, &fd) == 0) {
+        if (pthread_create(&h, NULL, once_handler, NULL) == 0) {
+            int sent = 0, spins = 0;
+            while (sent < ONCE && spins < 20000) {
+                union sigval v;
+                v.sival_int = sent;
+                if (sigqueue(getpid(), rt, v) == 0) {
+                    sent++;
+                } else if (errno == EAGAIN) {
+                    spins++;
+                    pause_ms(1);
+                } else {
+                    break;
+                }
+            }
+            int total = 0;
+            for (int i = 0; i < 6000; i++) {
+                total = 0;
+                for (int k = 0; k < ONCE; k++) total += __atomic_load_n(&seen[k], __ATOMIC_SEQ_CST);
+                if (total >= ONCE) break;
+                pause_ms(5);
+            }
+            pause_ms(100);
+            stop_once = 1;
+            pthread_join(h, NULL);
+            ok = sent == ONCE;
+            for (int k = 0; k < ONCE; k++) ok = ok && __atomic_load_n(&seen[k], __ATOMIC_SEQ_CST) == 1;
+        } else {
+            stop_once = 1;
+        }
+        pthread_join(r, NULL);
+    }
+    sigaction(rt, &old, NULL);
+    if (fd >= 0) close(fd);
+    siginfo_t info;
+    struct timespec zero = {0, 0};
+    while (sigtimedwait(&add, &info, &zero) > 0) {
+    }
+    pthread_sigmask(SIG_UNBLOCK, &add, NULL);
+    row("signalfd.smp-once", ok);
 }
 
 /* Departure: a signalfd lives in the library of the process, so SCM_RIGHTS refuses it. */
@@ -634,7 +833,12 @@ void fdx_signalfd(void) {
     fork_child_own();
     exec_carries();
     blocking_read();
-    epoll_after_fork();
+    thread_code();
+    timer_signal();
+    timer_overrun();
+    read_eintr();
+    smp_once();
+    child_epoll_own();
     scm_eopnotsupp();
     pthread_sigmask(SIG_SETMASK, &before, NULL);
 }

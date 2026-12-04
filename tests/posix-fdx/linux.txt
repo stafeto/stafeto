@@ -93,6 +93,11 @@ signalfd.epoll-ready: yes
 signalfd.fork-child-own: yes
 signalfd.exec-carries: yes
 signalfd.blocking-read: yes
-signalfd.epoll-after-fork: no
+signalfd.child-epoll-own: yes
 signalfd.scm-eopnotsupp: no
 signalfd.blocked-not-delivered: yes
+signalfd.thread-code: yes
+signalfd.timer-signal: yes
+signalfd.timer-overrun: yes
+signalfd.read-eintr: yes
+signalfd.smp-once: yes
