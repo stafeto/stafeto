@@ -5169,6 +5169,11 @@ mod hashing_tests {
         assert!(core.check_in_work());
         cancelled(&mut core, &o);
         assert!(!core.check_in_work());
+        // A cancelled job leaves no layer marked checked: no line of a layer checked and no flag
+        // written (a layer is marked checked only from a finished result).
+        assert!(events(&mut core).is_empty());
+        assert!(!core.flags_pending());
+        assert!(!core.composition.layer(o.layer).unwrap().damaged);
         assert!(
             core.rollback_start(&proto_layer::Selector::Number(0))
                 .is_ok()
@@ -5203,6 +5208,10 @@ mod hashing_tests {
         assert_eq!(core.check_yield(), Some(1));
         cancelled(&mut core, &o);
         assert!(core.hash.check.is_none());
+        assert!(
+            events(&mut core).is_empty(),
+            "a cancelled job marked a layer checked"
+        );
         // The next check of all the layers starts at layer 1 and does not check layer 0 again.
         core.check_begin(&proto_layer::Selector::All, None).unwrap();
         assert_eq!(core.check_resume, None);
