@@ -19181,6 +19181,7 @@ mod entropy_in_images_tests {
             ("nvme-blk", "crash"),
             ("layer-posix", "phase-restart"),
             ("layer-posix", "break-resend-all"),
+            ("layer-posix", "break-restart-eintr"),
         ] {
             let features: &'static [&'static str] = Box::leak(Box::new([feature]));
             let list = [("x", program, 0, features)];

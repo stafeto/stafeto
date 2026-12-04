@@ -59,6 +59,9 @@ break-layer-script = ["layer"]
 # system is sent again to the next instance of the service after the service went, as every request
 # was before the classification of `proto_wire::Replay`.
 break-resend-all = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): the pause of a call that waits for a
+# service ends with EINTR at any handler, with or without SA_RESTART.
+break-restart-eintr = ["layer"]
 # Deliberate breakage (cargo xtask posix-fdx --break signalfd-router): the router takes a signal
 # off the page that a thread's poll on a signalfd waits for, so the signalfd has nothing to read.
 break-signalfd-router = []

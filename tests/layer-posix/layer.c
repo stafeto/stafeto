@@ -3351,7 +3351,49 @@ static int data_change_on_a_dead_session(void) {
     return 0;
 }
 
+/* The service ends on `/.die` and the call that follows finds its session dead and waits for the
+ * root of the next instance (the wait takes seconds, and may run out: EIO, but not EINTR). A timer signal every 20 ms runs a handler with
+ * SA_RESTART during the wait: the call goes on and answers, no EINTR. First of the checks: each end
+ * of the layer service counts as a failure for init, five in a minute break it. */
+static int layer_wait_for_the_root_goes_on(void) {
+    struct sigaction sa;
+    struct sigevent ev;
+    struct itimerspec on = {{0, 20000000}, {0, 20000000}};
+    struct itimerspec off = {{0, 0}, {0, 0}};
+    timer_t timer;
+    struct stat st;
+    memset(&sa, 0, sizeof sa);
+    memset(&ev, 0, sizeof ev);
+    ev.sigev_notify = SIGEV_SIGNAL;
+    ev.sigev_signo = SIGALRM;
+    sa.sa_handler = on_alarm;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    LP_CHECK(sigaction(SIGALRM, &sa, NULL) == 0);
+    LP_CHECK(stat("/bin/layer-posix", &st) == 0);
+    errno = 0;
+    LP_CHECK(open("/.die", O_WRONLY | O_TRUNC) == -1 && errno == EIO);
+    alarmed = 0;
+    LP_CHECK(timer_create(CLOCK_MONOTONIC, &ev, &timer) == 0);
+    LP_CHECK(timer_settime(timer, 0, &on, NULL) == 0);
+    errno = 0;
+    int answered = stat("/bin/layer-posix", &st);
+    int err = errno;
+    timer_settime(timer, 0, &off, NULL);
+    timer_delete(timer);
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGALRM, &sa, NULL);
+    if (answered != 0) printf("layer-posix: the stat gave errno %d with %d signals\n", err, (int)alarmed);
+    /* The new instance may take longer than the window of the wait to come up (the call then ends
+     * with EIO): the call has gone on through a hundred handlers at least, and none ended it. */
+    LP_CHECK(answered == 0 ? S_ISREG(st.st_mode) : err == EIO);
+    LP_CHECK(alarmed >= 100 || answered == 0);
+    LP_CHECK(up_after("/bin/layer-posix") == 0);
+    return 0;
+}
+
 static int restart_first(void) {
+    run_check("layer: a call that waits for the new root goes on at a handler with SA_RESTART", layer_wait_for_the_root_goes_on);
     run_check("layer: a mkdir carried out before the service went is EIO and made once", layer_change_after_commit_mkdir);
     run_check("layer: an rmdir carried out before the service went is EIO and done once", layer_change_after_commit_rmdir);
     run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);

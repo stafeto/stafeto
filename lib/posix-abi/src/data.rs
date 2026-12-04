@@ -262,6 +262,21 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
+/// When the root of the service was first found dead (CLOCK_MONOTONIC nanoseconds, 0 for never,
+/// or for a session taken since): the window for a new root runs from there for every call of
+/// the process, so that a service that init marked broken (the process service still gives its
+/// last, dead root) costs the first call the whole window and the later ones nothing.
+static GONE_SINCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// `GONE_SINCE`, set to now by the first call that finds the root dead.
+fn gone_since() -> u64 {
+    let now = crate::threads::sleep::now_ns().max(1);
+    match GONE_SINCE.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => now,
+        Err(earlier) => earlier,
+    }
+}
+
 /// The session of the process: the one it has, or one taken now. The taker holds `TAKE`, so the
 /// others block until the session is there; a try that must wait (no root yet, a busy service)
 /// ends, lets the lock go and sleeps outside it, for a second at most (then EIO). The raw handle
@@ -269,7 +284,6 @@ static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 /// that read it before never sends to another channel under its number.
 fn ensure() -> Result<rt::abi::Handle, i32> {
     let mut tries = 0;
-    let mut gone = Busy::new();
     loop {
         if let Some(session) = session() {
             return Ok(session);
@@ -286,6 +300,7 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
                 Ok(session) => {
                     let raw = session.into_raw();
                     SESSION.store(raw.0, Ordering::Release);
+                    GONE_SINCE.store(0, Ordering::Release);
                     return Ok(raw);
                 }
                 Err(attempt) => attempt,
@@ -300,7 +315,7 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
                 why!("no session after a second of tries");
                 return Err(EIO);
             }
-            Attempt::Gone if gone.wait()? => {}
+            Attempt::Gone if Busy::since(gone_since()).wait()? => {}
             Attempt::Gone => {
                 why!("no root of the data service after the window");
                 return Err(EIO);
@@ -383,8 +398,14 @@ pub(crate) struct Busy {
 
 impl Busy {
     pub(crate) fn new() -> Busy {
+        Busy::since(crate::threads::sleep::now_ns())
+    }
+
+    /// The window that began at `start` (CLOCK_MONOTONIC nanoseconds): a window that is over
+    /// already ends at the first `wait`.
+    pub(crate) fn since(start: u64) -> Busy {
         Busy {
-            deadline: crate::threads::sleep::now_ns().saturating_add(BUSY_WINDOW_NS),
+            deadline: start.saturating_add(BUSY_WINDOW_NS),
             delay: 1_000_000,
         }
     }
@@ -397,7 +418,7 @@ impl Busy {
             return Ok(false);
         }
         let pause = self.delay.min(self.deadline - now);
-        crate::threads::sleep::pause(pause as i64)?;
+        pause_for(pause as i64)?;
         self.delay = (self.delay * 2).min(PAUSE_MAX_NS);
         Ok(true)
     }
@@ -417,7 +438,32 @@ const BUSY_TRIES: u32 = 1000;
 /// thread leaves the processor whatever its level (the worker of the service runs), and a signal
 /// that is caught ends the wait with EINTR.
 fn pause() -> Result<(), i32> {
-    crate::threads::sleep::pause(1_000_000)
+    pause_for(1_000_000)
+}
+
+/// A pause of `ns` nanoseconds that follows the restart rule of the long operations
+/// (`long::OuterRestart`): a handler that has SA_RESTART leaves the pause on to its end, and a
+/// handler without it ends it with EINTR (a request of cancellation is no point here).
+pub(crate) fn pause_for(ns: i64) -> Result<(), i32> {
+    let block = crate::threads::own_block();
+    let _outer = crate::long::OuterRestart::enter(&block.flags);
+    let end = crate::threads::sleep::now_ns().saturating_add(ns.max(0) as u64);
+    let mut left = ns;
+    loop {
+        match crate::threads::sleep::pause(left) {
+            Err(EINTR) if !cfg!(feature = "break-restart-eintr") => {
+                if crate::long::ending(&block.flags, false) {
+                    return Err(EINTR);
+                }
+                let now = crate::threads::sleep::now_ns();
+                if now >= end {
+                    return Ok(());
+                }
+                left = (end - now) as i64;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// A reply: its bytes after the status (in `bytes`, `len` of them) and the handle it brought.
@@ -526,7 +572,6 @@ fn call_held(
 ) -> Result<Answer, Failed> {
     let mut bound = false;
     let mut reborn = false;
-    let mut swept = !take;
     let mut tries = 0;
     loop {
         let session = if take {
@@ -535,14 +580,17 @@ fn call_held(
             session().ok_or(Failed::local(EIO))?
         };
         let channel = Handle::<Channel>::borrowed(session);
-        if !swept {
-            swept = true;
-            // A request that changes is not sent on a session that is dead already: nothing of it
-            // was carried out, so the call takes a session of the new instance and sends once.
-            if stale_for_change(session, || p::replay_of(request)) {
-                forget(session);
-                continue;
-            }
+        // A request that changes is not sent on a session that is dead already: nothing of it
+        // was carried out, so the call takes a session of the new instance and sends. The look is
+        // made on every pass (after BUSY, NOT_BOUND), as a pass has waited since the last one. A
+        // request that carries a description of this session is no such request: the new instance
+        // answers STALE (EIO) for it, and the wait for its root would only delay that answer.
+        if take
+            && !p::carries_description(request)
+            && stale_for_change(session, || p::replay_of(request))
+        {
+            forget(session);
+            continue;
         }
         if let Some((held, live)) = held.as_mut() {
             // `transfer` never runs with an outer deferral held (`rt::fs::send_on_with` guards its

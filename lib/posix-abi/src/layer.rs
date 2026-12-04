@@ -336,7 +336,7 @@ const NO_ROOT_TRIES: u32 = 5000;
 
 /// Waits a millisecond with a timed sleep that is no point of cancellation, as `data` does.
 fn pause() -> Result<(), i32> {
-    crate::threads::sleep::pause(1_000_000)
+    crate::data::pause_for(1_000_000)
 }
 
 /// The session of the process: the one it has, or one taken now.
@@ -490,7 +490,6 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
     let mut reborn = false;
-    let mut swept = !take;
     let mut busy = Busy::new();
     loop {
         let session = if take {
@@ -499,14 +498,13 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             session().ok_or(EIO)?
         };
         let channel = Handle::<Channel>::borrowed(session);
-        if !swept {
-            swept = true;
-            // A request that changes is not sent on a session that is dead already: nothing of it
-            // was carried out, so the call takes a session of the new instance and sends once.
-            if crate::data::stale_for_change(session, || n::replay_of(request)) {
-                forget(session);
-                continue;
-            }
+        // A request that changes is not sent on a session that is dead already: nothing of it
+        // was carried out, so the call takes a session of the new instance and sends. The look is
+        // made on every pass (after BUSY, COPYING, AUTHENTICATING), as a pass has waited since
+        // the last one. Every request of this session names paths: none carries a description.
+        if take && crate::data::stale_for_change(session, || n::replay_of(request)) {
+            forget(session);
+            continue;
         }
         let mut reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,

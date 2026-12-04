@@ -18,6 +18,7 @@ break-layer-fd-guard = ["posix-crt/break-layer-fd-guard"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes is sent again
 # after the service went.
 break-resend-all = ["posix-crt/break-resend-all"]
+break-restart-eintr = ["posix-crt/break-restart-eintr"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []
