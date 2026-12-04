@@ -872,8 +872,11 @@ const STEPS_QUOTA: u64 = 640 * PAGE;
 /// of poll) measured 651 and 649 pages: 11 to 90% of 736. With 768 pages 90% is
 /// 691, 40 pages away, about two threads of a volley. The room that grows
 /// and the search by words (P6b-4a) added 10: 692 measured, and 800 pages
-/// leave 14.3% with 28 pages to 90%.
-pub(super) const PROCS_QUOTA: u64 = 800 * PAGE;
+/// leave 14.3% with 28 pages to 90%. The timerfd and memfd calls of the layer
+/// and of relibc (their tables, calls and tests) brought the slow growth to 721
+/// pages (723 with the larger quota in the table), over 90% of 800; with 832
+/// pages the 723 leave 13.1%, 25 pages to 90%.
+pub(super) const PROCS_QUOTA: u64 = 832 * PAGE;
 
 /// The runner of os-test (cargo xtask os-test, tests/os-test-run): the RAM
 /// files with the tests of the image, the terminal, process and clock services, and
