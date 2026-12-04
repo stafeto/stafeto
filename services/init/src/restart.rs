@@ -15,12 +15,6 @@ pub const PAUSE_MAX_NS: u64 = 5_000_000_000;
 /// longer starts the count in a row again.
 pub const WINDOW_NS: u64 = 60_000_000_000;
 pub const BREAK_AFTER: usize = 5;
-/// An instance that lived this long (10 minutes) ran healthy: its end starts the count of exits with the code of a
-/// `broken_after` rule again. It is longer than `WINDOW_NS`, since an instance that ends with the
-/// rule's code after more than a minute is no healthy one when the cause is in its work (the build
-/// of the layer service that stalls ends the instance after 60 s without progress, so each instance
-/// of a persistent stall lives a little over `WINDOW_NS`).
-pub const HEALTHY_NS: u64 = 600_000_000_000;
 
 /// What init does after a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,32 +69,36 @@ impl Failures {
         self.failed_with(now, lived, None, None)
     }
 
-    /// `failed`, for a record that names an exit code in `broken_after` (`code`, `times`): the
+    /// `failed`, for a record that names an exit code in `broken_after` (`code`, `times`, `healthy_ns`): the
     /// failure ended with exit code `ended_with` (None for a fault, a kill, the watchdog's word or
     /// a start that did not load). `times` failures in a row that all ended with `code` make the
     /// record broken at once; a failure that ended in another way starts the count again, so a stuck
     /// exit followed by an ordinary one is no streak, and so does a failure of an instance that lived
-    /// WINDOW_NS or longer. The record's failures also count toward
+    /// `healthy_ns` of the rule or longer (the healthy span is part of each rule: a stuck exit that can
+    /// come twice within ten minutes must not be counted as a streak of a stall that comes every
+    /// minute). The record's failures also count toward
     /// BREAK_AFTER in WINDOW_NS as for any record.
     pub fn failed_with(
         &mut self,
         now: u64,
         lived: u64,
         ended_with: Option<u64>,
-        broken_after: Option<(u64, u32)>,
+        broken_after: Option<(u64, u32, u64)>,
     ) -> Verdict {
-        // An instance that lived HEALTHY_NS or longer ran healthy: a stall after it is the first of
-        // a new streak, so two stalls weeks apart never mark the record broken. (The pause starts
-        // again and the old failures leave the count of BREAK_AFTER after WINDOW_NS.)
-        if lived >= HEALTHY_NS {
+        // An instance that lived the healthy span of the rule or longer ran healthy: a stall after it
+        // is the first of a new streak, so two stalls weeks apart never mark the record broken. (The
+        // pause starts again and the old failures leave the count of BREAK_AFTER after WINDOW_NS.)
+        if let Some((_, _, healthy_ns)) = broken_after
+            && lived >= healthy_ns
+        {
             self.same_code = 0;
         }
         let streak = match (broken_after, ended_with) {
-            (Some((code, _)), Some(got)) if got == code => self.same_code.saturating_add(1),
+            (Some((code, _, _)), Some(got)) if got == code => self.same_code.saturating_add(1),
             _ => 0,
         };
         self.same_code = streak;
-        if let Some((_, times)) = broken_after
+        if let Some((_, times, _)) = broken_after
             && streak >= times
         {
             self.in_a_row = self.in_a_row.saturating_add(1);
@@ -208,7 +206,7 @@ mod tests {
 
     #[test]
     fn two_stuck_exits_in_a_row_break_a_record_that_names_them() {
-        let rule = Some((STUCK, 2));
+        let rule = Some((STUCK, 2, WINDOW_NS));
         let mut f = Failures::new();
         assert_eq!(
             f.failed_with(0, 25 * S, Some(STUCK), rule),
@@ -222,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_stuck_exit_then_an_ordinary_one_is_no_streak() {
-        let rule = Some((STUCK, 2));
+        let rule = Some((STUCK, 2, WINDOW_NS));
         let mut f = Failures::new();
         let verdicts = [
             f.failed_with(0, 25 * S, Some(STUCK), rule),
@@ -247,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_long_healthy_life_between_two_stuck_exits_starts_the_count_again() {
-        let rule = Some((STUCK, 2));
+        let rule = Some((STUCK, 2, WINDOW_NS));
         let mut f = Failures::new();
         let day = 86_400 * S;
         // A stall, then a long healthy life, then a stall weeks later: restarted, counted as the first.
@@ -278,7 +276,7 @@ mod tests {
         // The layer service ends with the code 8 after 60 s of a build with no progress: each
         // instance of a persistent cause lives more than WINDOW_NS, so the general rule (five in
         // 60 s) never fires, and the count of the code must not start again for such a life.
-        let rule = Some((8, 3));
+        let rule = Some((8, 3, 2 * WINDOW_NS));
         let mut f = Failures::new();
         assert!(matches!(
             f.failed_with(66 * S, 66 * S, Some(8), rule),
@@ -293,12 +291,12 @@ mod tests {
             f.failed_with(200 * S, 66 * S, Some(8), rule),
             Verdict::Broken
         );
-        // A life of ten minutes or more is healthy: the stall after it is the first of a new streak.
+        // A life of two minutes or more is healthy for this rule: the stall after it is the first of a new streak.
         let mut g = Failures::new();
         g.failed_with(66 * S, 66 * S, Some(8), rule);
         g.failed_with(133 * S, 66 * S, Some(8), rule);
         assert!(matches!(
-            g.failed_with(900 * S, HEALTHY_NS, Some(8), rule),
+            g.failed_with(900 * S, 2 * WINDOW_NS, Some(8), rule),
             Verdict::Restart { .. }
         ));
         assert_eq!(g.same_code(), 1);
@@ -327,5 +325,41 @@ mod tests {
             pauses(&mut f, &times)[3],
             Verdict::Restart { pause_ns: 800 * MS }
         );
+    }
+
+    #[test]
+    fn the_healthy_span_is_part_of_each_rule() {
+        // The data file service's stuck exit twice with a life of 90 s between them is no streak: its
+        // healthy span is the old 60 s, and a storage service marked broken comes back only with a
+        // reboot, so it must not become more eager.
+        let data = Some((STUCK, 2, WINDOW_NS));
+        let mut f = Failures::new();
+        assert!(matches!(
+            f.failed_with(25 * S, 25 * S, Some(STUCK), data),
+            Verdict::Restart { .. }
+        ));
+        assert!(matches!(
+            f.failed_with(200 * S, 90 * S, Some(STUCK), data),
+            Verdict::Restart { .. }
+        ));
+        assert_eq!(f.same_code(), 1);
+        // The layer service's stall of 66 s three times is a streak: its healthy span is 120 s.
+        let layer = Some((8, 3, 2 * WINDOW_NS));
+        let mut g = Failures::new();
+        g.failed_with(66 * S, 66 * S, Some(8), layer);
+        g.failed_with(133 * S, 66 * S, Some(8), layer);
+        assert_eq!(
+            g.failed_with(200 * S, 66 * S, Some(8), layer),
+            Verdict::Broken
+        );
+        // And a stall that comes after a life of 90 s when the rule asks 60 s would not be one.
+        let wrong = Some((8, 3, WINDOW_NS));
+        let mut h = Failures::new();
+        h.failed_with(66 * S, 66 * S, Some(8), wrong);
+        h.failed_with(133 * S, 66 * S, Some(8), wrong);
+        assert!(matches!(
+            h.failed_with(200 * S, 66 * S, Some(8), wrong),
+            Verdict::Restart { .. }
+        ));
     }
 }

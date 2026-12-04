@@ -3209,7 +3209,7 @@ mod tests {
     fn the_exit_code_of_a_stalled_build_is_the_one_init_breaks_the_service_on() {
         assert_eq!(
             init::table::pkg::LAYERD.broken_after,
-            Some((layerd::buildwatch::STALL_EXIT_CODE, 3))
+            Some((layerd::buildwatch::STALL_EXIT_CODE, 3, 120_000_000_000))
         );
     }
 }
