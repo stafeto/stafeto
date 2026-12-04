@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
     fdx_peercred();
     fdx_queue();
     fdx_eventfd();
+    fdx_flock();
     printf("posix-fdx: end\n");
     printf("posix-fdx: ok\n");
     fflush(stdout);
