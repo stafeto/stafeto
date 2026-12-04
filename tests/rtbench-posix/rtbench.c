@@ -688,6 +688,32 @@ static int cancel_async(void) {
     return error;
 }
 
+/* --- S31: pthread_create and pthread_join of a thread that returns ---- */
+
+/* The cost of the creator's part of a thread's making (the time from the
+ * call to the return of pthread_create, with the new thread at the creator's
+ * own level) and of the whole of a thread's making and joining. */
+static struct histogram s31[2];
+
+static void *s31_thread(void *argument) { return argument; }
+
+static int create_join(void) {
+    int error = 0;
+    for (int i = 0; i < 50 && !error; i++) {
+        pthread_t thread;
+        uint64_t t0 = ticks();
+        error = pthread_create(&thread, NULL, s31_thread, NULL);
+        if (error) { fail("S31 pthread_create", error); break; }
+        uint64_t t1 = ticks();
+        error = pthread_join(thread, NULL);
+        if (error) { fail("S31 pthread_join", error); break; }
+        uint64_t t2 = ticks();
+        record(&s31[0], ticks_ns(t1 - t0));
+        record(&s31[1], ticks_ns(t2 - t0));
+    }
+    return error;
+}
+
 /* --- inheritance_chain: a mutex through a chain of two holders -------- */
 
 static struct histogram chain_row;
@@ -1735,7 +1761,7 @@ static int child(uint64_t entered, char **argv) {
 /* --- the run ---------------------------------------------------------- */
 
 static int one_round(void) {
-    return mutex_alone() || wake_idle() || futex_slow() || mutex_rivals() || heap_and_table() || signals() || cancel_async() || inheritance() || read_ready()
+    return mutex_alone() || wake_idle() || futex_slow() || mutex_rivals() || heap_and_table() || signals() || cancel_async() || inheritance() || create_join() || read_ready()
             || periodic_sleep() || service_round_trip() || generator() || processes();
 }
 
@@ -1795,6 +1821,8 @@ static void report(void) {
     row("s28_cont_threads_128", &s28[1], 0);
     row("s29_pipe_write_to_poll", &s29, 0);
     row("s30_cancel_async_busy_25", &s30, 0);
+    row("s31_create", &s31[0], 0);
+    row("s31_create_join", &s31[1], 0);
     none("timer_1ms", "POSIX timers come with 5h");
     row("inheritance_chain", &chain_row, 0);
     struct line l = { .length = 0 };

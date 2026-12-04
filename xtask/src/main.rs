@@ -112,6 +112,7 @@ mod levels_doc;
 mod levels_dump;
 mod limits_doc;
 mod linux_guest;
+mod local_relibc;
 mod log_quiet;
 mod lvgl;
 mod lvgl_image;
@@ -1017,6 +1018,13 @@ const RELIBC_THREADS_PROGRAMS: [ImageProgram; 7] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// The same with the layer's `start` waiting for the new thread
+/// (`relibc-threads break-create-waits-child`).
+const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_THREADS_PROGRAMS;
+    programs[4].3 = &["break-create-waits-child"];
+    programs
+};
 /// The image of the sporadic server probe (tests/sporadic): that of the probe
 /// of POSIX processes (the loader, for `fork`) with the probe as its program,
 /// which the same table of init starts under the same name.
@@ -2382,7 +2390,9 @@ commands:
             init stops the function and restarts it
   posix-shared verify cross-thread Rust POSIX file and directory state
   relibc    build relibc for stafeto from the fork at its pinned commit
-            (tools/build-relibc.py) into target/relibc/sysroot
+            (tools/build-relibc.py) into target/relibc/sysroot; with
+            STAFETO_RELIBC_LOCAL=<clone> from the committed HEAD of a local
+            clone of the fork (local work only: ci and releases refuse it)
   libcxx    build libc++, libc++abi and libunwind for stafeto against relibc
             (tools/build-libcxx.py) into target/libcxx
   cxx-probe run a C++ program on relibc with libc++ in QEMU: exceptions through
@@ -2418,7 +2428,7 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
-  relibc-threads run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child] run relibc's pthreads, waits, cancellation and signals
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3154,7 +3164,11 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
-        Some("relibc-threads") => relibc_threads_probe(&qemu::VIRT),
+        Some("relibc-threads") => match args.get(1).map(String::as_str) {
+            None => relibc_threads_probe(&qemu::VIRT),
+            Some("break-create-waits-child") => relibc_threads_break_probe(),
+            Some(_) => Err("relibc-threads [break-create-waits-child]".to_owned()),
+        },
         Some("sporadic-probe") => sporadic_probe(),
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
@@ -9649,6 +9663,41 @@ const SPORADIC_MARKERS: [&str; 5] = [
     "sporadic: ok",
 ];
 
+/// The break of the probe of the creator's wait: the layer's `start` waits
+/// for the new thread to set itself up, as `pthread_create` did before the
+/// creator entered the thread itself. The first half (the new thread below a
+/// spinner) must fail, and the probe must not reach its end.
+fn relibc_threads_break_probe() -> Result<(), String> {
+    relibc()?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image(
+        "boot-relibc-threads-break.img",
+        &RELIBC_THREADS_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(
+        cmd,
+        RELIBC_THREADS_TIMEOUT,
+        Some("init: relibc-threads ended"),
+        &kernel.elf,
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_create of a thread below a spinner returned only after",
+    )?;
+    if output
+        .lines
+        .iter()
+        .any(|line| line.contains("pthread_create does not wait for a thread below a spinner ok"))
+    {
+        return Err("relibc-threads break-create-waits-child: the first half passed".to_owned());
+    }
+    println!("relibc-threads break-create-waits-child: the first half failed, as it must");
+    Ok(())
+}
+
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     let kernel = build(Variant::Normal)?;
@@ -9707,6 +9756,22 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a handler that sleeps leaves the deadline of the wait it interrupted",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_create does not wait for a thread below a spinner ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a thread above its creator does not wait for the creator ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: with no spinner pthread_create takes at most",
     )?;
     qemu::expect_marker(
         &output,
