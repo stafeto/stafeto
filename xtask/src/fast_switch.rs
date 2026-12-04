@@ -1302,12 +1302,59 @@ fn eight_attached(lines: &[String]) -> Result<usize, String> {
     Ok(joined)
 }
 
+/// How long the guest may take to see every killed worker gone.
+const PARK_GONE_WITHIN: Duration = Duration::from_secs(60);
+
+/// What a failed connection of the parking case says about the probe or the service. A
+/// connection that opened before the kill is the probe's own mistake in sequencing (the loss of
+/// a request in flight at a kill is the subject of the scenario `kill`, with `KILL_SLACK` and
+/// `KILL_RESET_WITHIN`): the parking claim holds for connections that begin after every worker
+/// is gone, and none of them may fail.
+fn park_verdict(failed: &[String]) -> Result<(), String> {
+    match failed {
+        [] => Ok(()),
+        [first, ..] => Err(format!(
+            "{} of 16 connections over the loss of every worker failed: {:?}",
+            failed.len(),
+            first
+        )),
+    }
+}
+
+/// The wait the kill needs before it: a request of the probe still unanswered when the workers
+/// die is lost with its worker (the connection lived in the worker's own stack), which says
+/// nothing of the park. So every connection opened before the kill is read in full first, and
+/// the connections that test the park open only after the guest shows the workers gone.
 fn parking_case(
     run: &mut qemu::Run,
     nginx: SocketAddr,
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
+    requests(
+        "before the loss of every worker",
+        nginx,
+        "/tiny.txt",
+        TINY,
+        4,
+    )
+    .map_err(|e| format!("the probe's sequencing: a request before the kill did not end: {e}"))?;
     let (_, workers) = fast_nginx::master_and_workers(run, "sp", false)?;
+    let list: Vec<String> = workers.iter().map(u32::to_string).collect();
+    run.send(&format!(
+        "kill -9 {}; n=0; while [ $n -lt 55 ]; do a=0; for p in {}; do kill -0 $p 2>/dev/null && a=1; done; [ $a = 0 ] && break; n=$((n+1)); sleep 1; done; if [ $a = 0 ]; then echo sp-workers-\"gone\"; else echo sp-workers-\"alive\"; fi",
+        list.join(" "),
+        list.join(" ")
+    ))?;
+    let line = run.expect_line(
+        "the old workers gone after the kill",
+        |l| l.trim() == "sp-workers-gone" || l.trim() == "sp-workers-alive",
+        PARK_GONE_WITHIN,
+    )?;
+    if line.trim() != "sp-workers-gone" {
+        return Err(format!(
+            "the probe's sequencing: the workers {list:?} were still there 55 s after kill -9"
+        ));
+    }
     let attempts: Vec<_> = (0..16u64)
         .map(|i| {
             std::thread::spawn(move || {
@@ -1316,8 +1363,6 @@ fn parking_case(
             })
         })
         .collect();
-    let list: Vec<String> = workers.iter().map(u32::to_string).collect();
-    run.send(&format!("kill -9 {}", list.join(" ")))?;
     let mut failed = Vec::new();
     for a in attempts {
         match a.join() {
@@ -1327,15 +1372,7 @@ fn parking_case(
             Err(_) => failed.push("a thread panicked".to_owned()),
         }
     }
-    if !failed.is_empty() {
-        return Err(format!(
-            "{} of 16 connections over the loss of every worker failed: {:?}",
-            failed.len(),
-            failed.first()
-        ));
-    }
-    // The image of the steps has no `posix-net`, so the parked SYNs are not counted here (the
-    // probe `switch kill` counts them); the steps judged at the end include the handoffs.
+    park_verdict(&failed)?;
     notes.push("every worker killed under 16 connections: all answered".to_owned());
     Ok(())
 }
@@ -1850,6 +1887,19 @@ fn share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_that_fails_after_the_loss_of_every_worker_fails_the_parking_case() {
+        assert_eq!(park_verdict(&[]), Ok(()));
+        let e =
+            park_verdict(&["the connection closed with 0 bytes pending".to_owned()]).unwrap_err();
+        assert!(e.starts_with("1 of 16 connections over the loss of every worker failed"));
+        assert!(
+            park_verdict(&["a".to_owned(), "b".to_owned()])
+                .unwrap_err()
+                .starts_with("2 of 16")
+        );
+    }
 
     #[test]
     fn only_the_effects_of_the_unbound_break_count_as_caught() {
