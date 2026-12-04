@@ -81,6 +81,7 @@ pub mod sched;
 pub mod script;
 pub mod shared;
 pub mod shares;
+pub mod signalfd;
 pub mod signals;
 pub mod sockets;
 pub mod synchronization;
@@ -829,6 +830,7 @@ pub fn pipe_status_flags(number: c_int, set: Option<c_int>) -> Result<Option<c_i
         }
         posix_fs::Target::Net(net) => net::status_flags(net.description, set).map(Some),
         posix_fs::Target::Timerfd(id) => timerfd::status_flags(id, set).map(Some),
+        posix_fs::Target::Signalfd(id) => signalfd::status_flags(id, set).map(Some),
         // A file or directory of /proc, and a directory of the layer service, is read only.
         posix_fs::Target::Proc(_) | posix_fs::Target::Layer(_) => Ok(Some(0)),
         _ => Ok(None),

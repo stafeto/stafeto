@@ -424,6 +424,12 @@ fn inherited(area: &proto_loader::Start) -> [posix_fs::Inherited; proto_loader::
             Names::Layer { .. } => continue,
             // A timerfd of the layer: made again from its clock, deadline and period. A full table
             // does not inherit the number.
+            // A signalfd of the layer: made again from its flag and set. A full table does not
+            // inherit the number.
+            Names::Signalfd { word, mask } => match posix_abi::signalfd::inherit(word, mask) {
+                Some(id) => InheritedTarget::Ready(Target::Signalfd(id)),
+                None => continue,
+            },
             Names::Timerfd {
                 word,
                 deadline,

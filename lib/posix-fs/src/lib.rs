@@ -311,6 +311,9 @@ pub enum Target {
     /// A timerfd of the layer (`posix_abi::timerfd`) by its number in the layer's table: no
     /// service holds it, and the last close of it frees its place.
     Timerfd(u32),
+    /// A signalfd of the layer (`posix_abi::signalfd`) by its number in the layer's table: no
+    /// service holds it, and the last close of it frees its place.
+    Signalfd(u32),
     /// A file or a directory of the data file service by its description (`proto_data`), held in
     /// the process's session with that service; read only until the writing paths exist.
     Data(DataTarget),
@@ -407,6 +410,24 @@ static TIMERFD_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::At
 /// Names the function that frees the timerfd `id` of a `Target::Timerfd`.
 pub fn set_timerfd_release(release: fn(u32)) {
     TIMERFD_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
+}
+
+/// The function that frees a signalfd when the last descriptor of it closes (0 until
+/// `set_signalfd_release`).
+static SIGNALFD_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Names the function that frees the signalfd `id` of a `Target::Signalfd`.
+pub fn set_signalfd_release(release: fn(u32)) {
+    SIGNALFD_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn release_signalfd(id: u32) {
+    let hook = SIGNALFD_RELEASE.load(core::sync::atomic::Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: only `set_signalfd_release` stores a value, a `fn(u32)`.
+        let hook: fn(u32) = unsafe { core::mem::transmute::<usize, fn(u32)>(hook) };
+        hook(id);
+    }
 }
 
 fn release_timerfd(id: u32) {
@@ -740,6 +761,10 @@ impl Transport {
             }
             Some(Target::Timerfd(id)) => {
                 release_timerfd(id);
+                Ok(())
+            }
+            Some(Target::Signalfd(id)) => {
+                release_signalfd(id);
                 Ok(())
             }
             Some(Target::Data(data)) => {
@@ -1108,6 +1133,17 @@ impl Transport {
                 device: 7,
                 special_device: 0,
                 inode: u64::from(id) + 1 + (1 << 32),
+                links: 1,
+                size: 0,
+                block_size: 4096,
+                ..CONSOLE_INFO
+            }),
+            Target::Signalfd(id) => Ok(NodeInfo {
+                kind: ANON,
+                permissions: 0o600,
+                device: 7,
+                special_device: 0,
+                inode: u64::from(id) + 1 + (2 << 32),
                 links: 1,
                 size: 0,
                 block_size: 4096,
