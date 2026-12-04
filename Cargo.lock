@@ -978,6 +978,7 @@ dependencies = [
  "posix-sync",
  "posix-thread",
  "posix-time",
+ "posix-timerfd",
  "posix-types",
  "process-client",
  "proto-clock",
@@ -1384,6 +1385,10 @@ version = "0.1.0"
 dependencies = [
  "proto-clock",
 ]
+
+[[package]]
+name = "posix-timerfd"
+version = "0.1.0"
 
 [[package]]
 name = "posix-tls-probe"

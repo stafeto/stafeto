@@ -93,6 +93,7 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
     SESSION.store(session.map_or(0, |s| s.into_raw().0), Ordering::Release);
     posix_fs::set_net_release(close_description);
     posix_fs::set_epoll_release(crate::epoll::release);
+    posix_fs::set_timerfd_release(crate::timerfd::release);
 }
 
 /// A forked child: `session`, the clone the parent made, takes the place of
