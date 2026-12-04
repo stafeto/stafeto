@@ -113,7 +113,7 @@ fn the_threads_of_the_layer_service_stand_at_the_floor() {
     // Both budgets are on CPU 1.
     assert_eq!(LAYERD_WORKER.budget().cpu, 1);
     assert_eq!(LAYERD_HASHER.budget().cpu, 1);
-    // The worker takes 0.5 ms of each 10 ms: the hasher's 2 ms is four times that.
+    // The worker takes 0.5 ms of each 10 ms: the hasher's 1.5 ms is three times that.
     assert_eq!(LAYERD_WORKER.budget().c_ns, 500_000);
     assert_eq!(LAYERD_WORKER.budget().t_ns, 10_000_000);
 }
