@@ -3856,6 +3856,12 @@ impl Service<0> for Layerd {
             }
             _ => {}
         }
+        // `probe-stall-build`: the build stops after 100 steps and asks for no more, as a lost step
+        // would leave it (the watch of the build ends the instance, `layerd::buildwatch`).
+        #[cfg(feature = "probe-stall-build")]
+        if !self.ready && self.core.build_steps() >= 100 {
+            return;
+        }
         let started = rt::time::now();
         self.core.volume.inner.stats.begin_step();
         self.core.volume.level = datathread::build_level();

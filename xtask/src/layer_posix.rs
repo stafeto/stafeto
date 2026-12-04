@@ -1128,6 +1128,49 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The watch of the build (`layerd::buildwatch`) with a build that stops after 100 steps
+/// (`probe-stall-build`): the service ends itself after 60 s with no progress and says so, and with
+/// `break-layerd-build-stall-unwatched` it does not, so the run times out with no such line.
+pub fn stall_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    const SAID: &str = "layerd: the build of the index made no progress for 60 s";
+    for unwatched in [false, true] {
+        let layerd: &'static [&'static str] = if unwatched {
+            &["probe-stall-build", "break-layerd-build-stall-unwatched"]
+        } else {
+            &["probe-stall-build"]
+        };
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe: BUILDING_PROBE,
+                layerd,
+                ..Build::default()
+            },
+            &building_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(150),
+            &[],
+            SAID,
+        )?;
+        let said = output.lines.iter().any(|l| l.contains(SAID));
+        if said == unwatched {
+            return Err(format!(
+                "layer-posix building breaks: a stalled build with unwatched {unwatched}: the line {SAID:?} came {said}"
+            ));
+        }
+        if unwatched {
+            println!(
+                "layer-posix building breaks: break-layerd-build-stall-unwatched is caught: a stalled build is not ended after {seconds} s"
+            );
+        } else {
+            println!(
+                "layer-posix building breaks: a stalled build is ended by its watch after 60 s of no progress (in {seconds} s)"
+            );
+        }
+    }
+    Ok(())
+}
+
 // ----------------------------------------------------------------------------------- restartloop
 
 const PASSED_RESTARTLOOP: &str = "layer-posix: restartloop checks passed";
@@ -1498,7 +1541,7 @@ pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
         }
         println!("layer-posix building breaks: {feature} is caught by {caught:?} (in {seconds} s)");
     }
-    Ok(())
+    stall_breaks(machine)
 }
 
 // ---------------------------------------------------------------------------------------- copy

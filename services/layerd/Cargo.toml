@@ -84,6 +84,9 @@ break-layerd-register-late = []
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
 break-layerd-build-stall-unwatched = []
+# `probe-stall-build`: the build stops after 100 steps and asks for no more (`cargo xtask layer-posix
+# building breaks`: the watch of the build must end the instance).
+probe-stall-build = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []
