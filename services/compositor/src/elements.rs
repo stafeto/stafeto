@@ -17,7 +17,7 @@
 //! source at the fraction below (the inverse of the turns and the
 //! reflection), and `target_of` is the map the other way round.
 
-use crate::{Format, HEIGHT, Rect, WIDTH};
+use crate::{Format, Mode, Rect};
 use proto_comp::{
     BILINEAR, Element, MAX_ELEMENTS, MIRROR, NO_WINDOW, ROTATION, SceneCommit, TRANSPARENCY_MASK,
     TRANSPARENCY_SOURCE, union,
@@ -398,20 +398,24 @@ pub fn source_fits(e: &Element, w: u32, h: u32) -> bool {
 
 /// The target rectangle of an element, cut to the screen: None when nothing
 /// of it is on the screen.
-pub fn target_bounds(e: &Element) -> Option<Rect> {
+pub fn target_bounds(e: &Element, screen: &Mode) -> Option<Rect> {
     clip(
         i64::from(e.dx),
         i64::from(e.dy),
         i64::from(e.dx) + i64::from(e.dw),
         i64::from(e.dy) + i64::from(e.dh),
+        screen,
     )
 }
 
 /// The rectangle with corners (`x0`, `y0`) and (`x1`, `y1`) cut to the
 /// screen.
-pub fn clip(x0: i64, y0: i64, x1: i64, y1: i64) -> Option<Rect> {
+pub fn clip(x0: i64, y0: i64, x1: i64, y1: i64, screen: &Mode) -> Option<Rect> {
     let (x0, y0) = (x0.max(0), y0.max(0));
-    let (x1, y1) = (x1.min(i64::from(WIDTH)), y1.min(i64::from(HEIGHT)));
+    let (x1, y1) = (
+        x1.min(i64::from(screen.width)),
+        y1.min(i64::from(screen.height)),
+    );
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
@@ -448,9 +452,9 @@ fn fractions(e: &Element, u: i64, v: i64) -> ((i64, i64), (i64, i64)) {
 /// the bilinear mean (a point of the target reads the four around it), cut to
 /// the screen. None when `r` meets no point of the source rectangle or the
 /// result is not on the screen.
-pub fn target_of(e: &Element, r: Rect) -> Option<Rect> {
+pub fn target_of(e: &Element, r: Rect, screen: &Mode) -> Option<Rect> {
     let (x0, y0, x1, y1) = target_raw(e, r)?;
-    clip(x0, y0, x1, y1)
+    clip(x0, y0, x1, y1, screen)
 }
 
 /// `target_of` in the points of the target rectangle itself (from its corner,
@@ -505,23 +509,29 @@ fn target_raw(e: &Element, r: Rect) -> Option<(i64, i64, i64, i64)> {
 /// `id` change when the window's rectangle `r` changes (a mask: its whole
 /// target rectangle, for a mask is all or nothing under an element); None when
 /// no element uses the window, or what they show of it is off the screen.
-pub fn window_damage(def: &Def, id: u32, r: Rect) -> Option<Rect> {
-    window_damage_by(def, id, r, false)
+pub fn window_damage(def: &Def, id: u32, r: Rect, screen: &Mode) -> Option<Rect> {
+    window_damage_by(def, id, r, false, screen)
 }
 
 /// `window_damage` for a service that makes the images of the elements that turn
 /// or stretch (`prepared`): the change of such an element shows when its image is
 /// made, so a window's change is damage only of the plain elements and the masks.
-pub fn window_damage_by(def: &Def, id: u32, r: Rect, prepared: bool) -> Option<Rect> {
+pub fn window_damage_by(
+    def: &Def,
+    id: u32,
+    r: Rect,
+    prepared: bool,
+    screen: &Mode,
+) -> Option<Rect> {
     let mut sum = None;
     for e in def.elements() {
         let part = if e.source == id {
             if prepared && !is_plain(e) {
                 continue;
             }
-            target_of(e, r)
+            target_of(e, r, screen)
         } else if e.transparency & TRANSPARENCY_MASK != 0 && e.mask == id {
-            target_bounds(e)
+            target_bounds(e, screen)
         } else {
             None
         };
@@ -537,13 +547,8 @@ pub fn window_damage_by(def: &Def, id: u32, r: Rect, prepared: bool) -> Option<R
 /// (the elements are compared place by place, so one inserted below moves the
 /// rest, which are redrawn), the whole screen for another background or when
 /// there was no scene.
-pub fn scene_damage(old: Option<&Def>, new: &Def) -> Option<Rect> {
-    let screen = Rect {
-        x: 0,
-        y: 0,
-        w: WIDTH,
-        h: HEIGHT,
-    };
+pub fn scene_damage(old: Option<&Def>, new: &Def, mode: &Mode) -> Option<Rect> {
+    let screen = mode.rect();
     let Some(old) = old else {
         return Some(screen);
     };
@@ -558,7 +563,7 @@ pub fn scene_damage(old: Option<&Def>, new: &Def) -> Option<Rect> {
             continue;
         }
         for e in [x, y].into_iter().flatten() {
-            if let Some(r) = target_bounds(e) {
+            if let Some(r) = target_bounds(e, mode) {
                 sum = Some(union(sum, r));
             }
         }
@@ -569,6 +574,27 @@ pub fn scene_damage(old: Option<&Def>, new: &Def) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MODE: Mode = Mode::DEFAULT;
+    const WIDTH: u32 = MODE.width;
+    const HEIGHT: u32 = MODE.height;
+
+    // The functions of the module on the default screen.
+    fn target_bounds(e: &Element) -> Option<Rect> {
+        super::target_bounds(e, &MODE)
+    }
+
+    fn target_of(e: &Element, r: Rect) -> Option<Rect> {
+        super::target_of(e, r, &MODE)
+    }
+
+    fn window_damage(def: &Def, id: u32, r: Rect) -> Option<Rect> {
+        super::window_damage(def, id, r, &MODE)
+    }
+
+    fn scene_damage(old: Option<&Def>, new: &Def) -> Option<Rect> {
+        super::scene_damage(old, new, &MODE)
+    }
     use proto_comp::{ACTIVE, NEAREST, TRANSPARENCY_ALPHA};
 
     fn el(source: u32) -> Element {

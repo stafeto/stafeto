@@ -29,8 +29,8 @@ mod tests;
 
 use consts::*;
 use proto_gpu::{
-    LayerRow, Layers, MAX_PIPELINES, PIPELINE_CURSOR, PIPELINE_FULL_SCREEN, PIPELINE_HOT_SPOT,
-    Pipeline, Pipelines, Rect, SourceInfo,
+    LayerRow, Layers, MAX_PIPELINES, Mode, PIPELINE_CURSOR, PIPELINE_FULL_SCREEN,
+    PIPELINE_HOT_SPOT, Pipeline, Pipelines, Rect, SourceInfo,
 };
 
 /// The id of the device and of its port.
@@ -66,14 +66,17 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The device of QEMU's virtio-gpu at 60 hertz.
-    pub const VIRTIO: Setup = Setup {
-        width: proto_gpu::WIDTH,
-        height: proto_gpu::HEIGHT,
-        refresh_hz: 60,
-        pipelines: Pipelines::VIRTIO,
-        sources: SourceInfo::VIRTIO,
-    };
+    /// The device of QEMU's virtio-gpu at 60 hertz with the screen of `mode`
+    /// (the driver's own tables, which the layer below reads from it).
+    pub const fn virtio(mode: &Mode) -> Setup {
+        Setup {
+            width: mode.width,
+            height: mode.height,
+            refresh_hz: 60,
+            pipelines: Pipelines::virtio(mode),
+            sources: SourceInfo::virtio(mode),
+        }
+    }
 }
 
 /// The configuration of a pipeline that commit applies together.

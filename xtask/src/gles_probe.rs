@@ -738,7 +738,7 @@ fn run_image(
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     // -icount and HVF exclude each other: the hypervisor's run keeps the host's clock.
     if !machine.is_hvf() {
         cmd.args(qemu::ICOUNT);
@@ -1088,7 +1088,7 @@ fn scene(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);
     let outcome = run.stop();

@@ -843,11 +843,38 @@ pub fn is_aws_image(name: &str) -> bool {
 /// `net-try` write no file together; the images of `switch-response` are the same image with the
 /// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`).
 pub fn twin(name: &str) -> &str {
+    // The image of a large screen (`large_name`) has the files of the image it is made from.
+    if let Some(base) = small_name(name) {
+        return base;
+    }
     if crate::layer_cli::is_image(name) || crate::switch_response::is_image(name) {
         crate::net_try::IMAGE
     } else {
         name
     }
+}
+
+/// The name of the image `name` made with the large buffers of the display driver: `boot-x.img`
+/// becomes `boot-x-large.img`.
+pub fn large_name(name: &str) -> String {
+    format!("{}-large.img", name.strip_suffix(".img").unwrap_or(name))
+}
+
+/// The image a `large_name` was made from: `boot-x-large.img` gives `boot-x.img`; `None` for a
+/// name that is no large one. The few names are leaked once each (a name is asked for a few
+/// times in a run).
+fn small_name(name: &str) -> Option<&'static str> {
+    static KNOWN: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let base = name.strip_suffix("-large.img")?;
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, found)) = known.iter().find(|(n, _)| n == name) {
+        return Some(found);
+    }
+    let small: &'static str = Box::leak(format!("{base}.img").into_boxed_str());
+    known.push((name.to_owned(), small));
+    Some(small)
 }
 
 /// The probes of BusyBox's package (tests of the C library's account and journal calls) that

@@ -37,11 +37,12 @@
 #![no_main]
 
 use abi::{Access, Error, MESSAGE_MAX, Rights};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use proto_gpu::{
-    BUFFER_BYTES, BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, HEIGHT, INVALID, LIMIT, LayerRow,
-    Layers, Method, NO_INPUT, NOT_ALLOWED, PIPELINE_CURSOR, PIPELINE_PRIMARY, Pipelines, REVOKED,
-    Rect, SOURCE_CURSOR, SOURCE_KIND_CURSOR, SOURCE_KIND_POOL, SOURCE_POOL, SOURCE_TARGET, STRIDE,
-    Screen, SourceInfo, WIDTH, code,
+    BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, INVALID, LIMIT, LayerRow, Layers, Method, Mode,
+    NO_INPUT, NOT_ALLOWED, PIPELINE_CURSOR, PIPELINE_PRIMARY, Pipelines, REVOKED, Rect,
+    SOURCE_CURSOR, SOURCE_KIND_CURSOR, SOURCE_KIND_POOL, SOURCE_POOL, SOURCE_TARGET, Screen,
+    SourceInfo, code,
 };
 use proto_init::ServiceArgs;
 use proto_wire::{Status, Writer};
@@ -50,6 +51,36 @@ use rt::wait::Waiter;
 use rt::{Handle, sys, time};
 
 rt::entry!(main);
+
+/// The screen's mode as OPEN reported it (`open` stores it): every size the probe draws or
+/// checks is the driver's, and the host checks the lines the probe prints against the mode it
+/// asked the device for.
+static MODE_WIDTH: AtomicU32 = AtomicU32::new(Mode::DEFAULT.width);
+static MODE_HEIGHT: AtomicU32 = AtomicU32::new(Mode::DEFAULT.height);
+
+/// The bytes of the screen's buffer object as OPEN gave it (`open` stores it): what the image's
+/// table gave the driver, 1 MiB in the images that ship and 4 MiB in the probe table of a
+/// screen above 1 MiB; the pool's object has as many.
+static BUFFER_SIZE: AtomicU64 = AtomicU64::new(0);
+
+fn buffer_size() -> u64 {
+    BUFFER_SIZE.load(Ordering::Relaxed)
+}
+
+fn mode() -> Mode {
+    Mode::new(
+        MODE_WIDTH.load(Ordering::Relaxed),
+        MODE_HEIGHT.load(Ordering::Relaxed),
+    )
+}
+
+fn width() -> u32 {
+    mode().width
+}
+
+fn height() -> u32 {
+    mode().height
+}
 
 /// Where the probe maps the screen's buffer, one address for each OPEN.
 const FB_AT: usize = 0x20_0000_0000;
@@ -171,6 +202,11 @@ fn open(session: &Handle<Channel>) -> Result<Opened, Fail> {
     let mut buffer = [0; MESSAGE_MAX];
     let bytes = reply.bytes(&mut buffer);
     let (_, screen) = Screen::read(bytes).map_err(|_| Fail::Bad("OPEN's reply"))?;
+    let reported = screen
+        .mode()
+        .map_err(|_| Fail::Bad("OPEN's screen is no mode"))?;
+    MODE_WIDTH.store(reported.width, Ordering::Relaxed);
+    MODE_HEIGHT.store(reported.height, Ordering::Relaxed);
     let (Ok(buffer), Ok(owner)) = (
         reply.handles.take::<Memory>(0),
         reply.handles.take::<Channel>(1),
@@ -180,6 +216,12 @@ fn open(session: &Handle<Channel>) -> Result<Opened, Fail> {
     if !reply.handles.is_empty() && reply.handles.len() != 2 {
         return Err(Fail::Bad("OPEN's handle count"));
     }
+    BUFFER_SIZE.store(
+        sys::memory_info(&buffer)
+            .map_err(|_| Fail::Bad("OPEN's buffer"))?
+            .size,
+        Ordering::Relaxed,
+    );
     Ok(Opened {
         screen,
         status,
@@ -228,7 +270,7 @@ fn source(session: &Handle<Channel>, kind: u32) -> Result<(SourceInfo, Handle<Me
 /// FLUSH of `rect` through the owner's session.
 fn flush(owner: &Handle<Channel>, rect: Rect) -> Result<(), Fail> {
     let mut w = Writer::new();
-    rect.write(&mut w).map_err(Fail::Status)?;
+    rect.write(&mode(), &mut w).map_err(Fail::Status)?;
     match call(owner, w.as_bytes())? {
         (Status::Ok, _) => Ok(()),
         (status, _) => Err(Fail::Status(status)),
@@ -300,8 +342,8 @@ fn screen_crc(points: &[u32]) -> u32 {
 
 /// The colour of the point (x, y) of the pattern.
 fn pattern(x: u32, y: u32) -> u32 {
-    let r = x * 255 / (WIDTH - 1);
-    let g = y * 255 / (HEIGHT - 1);
+    let r = x * 255 / (width() - 1);
+    let g = y * 255 / (height() - 1);
     let b = (x ^ y) & 0xFF;
     r << 16 | g << 8 | b
 }
@@ -310,7 +352,9 @@ fn pattern(x: u32, y: u32) -> u32 {
 fn points(at: usize) -> &'static mut [u32] {
     // SAFETY: `map` mapped the buffer's object, read and write, at `at`;
     // the probe is its only user, in one thread.
-    unsafe { core::slice::from_raw_parts_mut(at as *mut u32, (STRIDE / 4 * HEIGHT) as usize) }
+    unsafe {
+        core::slice::from_raw_parts_mut(at as *mut u32, (mode().stride() / 4 * height()) as usize)
+    }
 }
 
 impl Probe<'_> {
@@ -336,7 +380,7 @@ impl Probe<'_> {
             self.process,
             &opened.buffer,
             0,
-            u64::from(BUFFER_BYTES),
+            buffer_size(),
             at,
             Access::ReadWrite,
         )
@@ -367,8 +411,8 @@ impl Probe<'_> {
             rt::println!("gpu-probe: OPEN: {f:?}");
             "OPEN"
         })?;
-        if opened.screen != Screen::FIXED || !opened.screen.fits() {
-            return Err("the screen is not 640 by 400");
+        if opened.screen != mode().screen() || !opened.screen.fits() {
+            return Err("the screen is not the mode OPEN reported");
         }
         if opened.status != code(NO_INPUT) {
             return Err("a session of focus without a service of input");
@@ -386,16 +430,21 @@ impl Probe<'_> {
         if points.iter().any(|&p| p != 0) {
             return Err("the buffer of a new screen is not zero");
         }
-        rt::println!("gpu-probe: screen 640x400, stride 2560, a cleared buffer");
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                points[(y * WIDTH + x) as usize] = pattern(x, y);
+        rt::println!(
+            "gpu-probe: screen {}x{}, stride {}, a cleared buffer",
+            width(),
+            height(),
+            mode().stride()
+        );
+        for y in 0..height() {
+            for x in 0..width() {
+                points[(y * width() + x) as usize] = pattern(x, y);
             }
         }
-        flush(&opened.owner, Rect::SCREEN).map_err(|_| "FLUSH of the screen")?;
+        flush(&opened.owner, mode().rect()).map_err(|_| "FLUSH of the screen")?;
         rt::println!(
             "gpu-probe: pattern crc {:08x}",
-            screen_crc(&points[..(WIDTH * HEIGHT) as usize])
+            screen_crc(&points[..(width() * height()) as usize])
         );
         self.sleep(SNAPSHOT_NS);
         // A rectangle inside, in another colour, alone to the device: the
@@ -408,22 +457,22 @@ impl Probe<'_> {
         };
         for y in inside.y..inside.y + inside.h {
             for x in inside.x..inside.x + inside.w {
-                points[(y * WIDTH + x) as usize] = 0x00FF_8000;
+                points[(y * width() + x) as usize] = 0x00FF_8000;
             }
         }
         flush(&opened.owner, inside).map_err(|_| "FLUSH of a rectangle")?;
         rt::println!(
             "gpu-probe: partial crc {:08x}",
-            screen_crc(&points[..(WIDTH * HEIGHT) as usize])
+            screen_crc(&points[..(width() * height()) as usize])
         );
         self.sleep(SNAPSHOT_NS);
         for numbers in [
-            [WIDTH, 0, 1, 1],
-            [0, HEIGHT, 1, 1],
+            [width(), 0, 1, 1],
+            [0, height(), 1, 1],
             [0, 0, 0, 1],
             [0, 0, 1, 0],
-            [1, 0, WIDTH, 1],
-            [0, 1, 1, HEIGHT],
+            [1, 0, width(), 1],
+            [0, 1, 1, height()],
             [u32::MAX, 0, 2, 1],
             [2, 0, u32::MAX, 1],
             [0, u32::MAX, 1, 2],
@@ -447,7 +496,7 @@ impl Probe<'_> {
         // A session may call only its own methods.
         let not_allowed = Fail::Status(code(NOT_ALLOWED));
         if open(&opened.owner).err() != Some(Fail::Status(code(NOT_ALLOWED)))
-            || flush(&display, Rect::SCREEN) != Err(Fail::Status(code(NOT_ALLOWED)))
+            || flush(&display, mode().rect()) != Err(Fail::Status(code(NOT_ALLOWED)))
             || plain(&display, Method::Close) != Err(not_allowed)
             || plain(&opened.owner, Method::Clone).is_ok()
         {
@@ -458,7 +507,7 @@ impl Probe<'_> {
         self.layers(
             &opened.owner,
             &display,
-            &points[..(WIDTH * HEIGHT) as usize],
+            &points[..(width() * height()) as usize],
             (pool_at, cursor_at),
         )?;
         // The process ends with the screen: its end returns it.
@@ -476,7 +525,7 @@ impl Probe<'_> {
         owner: &Handle<Channel>,
     ) -> Result<(usize, usize), &'static str> {
         let mut at = [0; 2];
-        if pipelines(owner).map_err(|_| "PIPELINES")? != Pipelines::VIRTIO {
+        if pipelines(owner).map_err(|_| "PIPELINES")? != Pipelines::virtio(&mode()) {
             return Err("PIPELINES did not give the records of the display");
         }
         if pipelines(display) != Err(Fail::Status(code(NOT_ALLOWED)))
@@ -491,7 +540,7 @@ impl Probe<'_> {
         }
         // A source that SOURCE has not given the owner is not its to bind:
         // the pool and the cursor's picture are refused before SOURCE.
-        let unbound_pool = LayerRow::primary(PIPELINE_PRIMARY, SOURCE_POOL, Some(Rect::SCREEN));
+        let unbound_pool = LayerRow::primary(PIPELINE_PRIMARY, SOURCE_POOL, Some(mode().rect()));
         let unbound_cursor = LayerRow::cursor(PIPELINE_CURSOR, SOURCE_CURSOR, 1, 1, (0, 0));
         for row in [unbound_pool, unbound_cursor] {
             if Self::layers_call(owner, &[row]) != Err(Fail::Status(code(INVALID))) {
@@ -502,7 +551,7 @@ impl Probe<'_> {
         // picture of the cursor; both are zero, and the owner may write
         // them; only the pool has a DUPLICATE to copy it with.
         for (n, (kind, info, bytes)) in [
-            (SOURCE_KIND_POOL, SourceInfo::POOL, u64::from(BUFFER_BYTES)),
+            (SOURCE_KIND_POOL, SourceInfo::pool(&mode()), buffer_size()),
             (SOURCE_KIND_CURSOR, SourceInfo::CURSOR, 4 * 4096),
         ]
         .into_iter()
@@ -605,7 +654,7 @@ impl Probe<'_> {
         target: &[u32],
         maps: (usize, usize),
     ) -> Result<(), &'static str> {
-        let pool = |source| LayerRow::primary(PIPELINE_PRIMARY, source, Some(Rect::SCREEN));
+        let pool = |source| LayerRow::primary(PIPELINE_PRIMARY, source, Some(mode().rect()));
         let invalid = Err(Fail::Status(code(INVALID)));
         if Self::layers_call(display, &[pool(SOURCE_POOL)]) != Err(Fail::Status(code(NOT_ALLOWED)))
         {
@@ -643,13 +692,13 @@ impl Probe<'_> {
         // KiB); the probe is their only user, in one thread.
         let (words, picture) = unsafe {
             (
-                core::slice::from_raw_parts_mut(maps.0 as *mut u32, (WIDTH * HEIGHT) as usize),
+                core::slice::from_raw_parts_mut(maps.0 as *mut u32, (width() * height()) as usize),
                 core::slice::from_raw_parts_mut(maps.1 as *mut u32, 64 * 64),
             )
         };
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                words[(y * WIDTH + x) as usize] = pattern(WIDTH - 1 - x, y);
+        for y in 0..height() {
+            for x in 0..width() {
+                words[(y * width() + x) as usize] = pattern(width() - 1 - x, y);
             }
         }
         Self::layers_call(owner, &[pool(SOURCE_POOL)]).map_err(|_| "LAYERS of the pool")?;
@@ -744,11 +793,11 @@ impl Probe<'_> {
         for (i, p) in points
             .iter_mut()
             .enumerate()
-            .take((WIDTH * HEIGHT) as usize)
+            .take((width() * height()) as usize)
         {
             *p = 0x00DE_AD00 | (i as u32 & 0xFF);
         }
-        flush(&opened.owner, Rect::SCREEN).map_err(|_| "FLUSH")?;
+        flush(&opened.owner, mode().rect()).map_err(|_| "FLUSH")?;
         self.sleep(SNAPSHOT_NS / 5);
         // CLOSE returns the screen. The service runs above the probe and
         // the device answers within the doorbell, so the way back (the
@@ -761,7 +810,7 @@ impl Probe<'_> {
         // the last reference of the former owner is gone.
         let (first, former) = (opened.owner, opened.buffer);
         plain(&first, Method::Close).map_err(|_| "CLOSE")?;
-        if flush(&first, Rect::SCREEN) != Err(Fail::Status(code(REVOKED))) {
+        if flush(&first, mode().rect()) != Err(Fail::Status(code(REVOKED))) {
             return Err("FLUSH after CLOSE was not REVOKED");
         }
         let end = time::ticks_to_ns(time::now()).saturating_add(WAIT_NS);
@@ -784,7 +833,7 @@ impl Probe<'_> {
             sys::mem_unmap(
                 self.process,
                 FB_AT + (self.maps - 1) * FB_STEP,
-                u64::from(BUFFER_BYTES),
+                buffer_size(),
             )
         }
         .map_err(|_| "unmap the former buffer")?;
@@ -793,14 +842,14 @@ impl Probe<'_> {
             .open_when_clear(&display)
             .map_err(|_| "OPEN after CLOSE")?;
         rt::println!("gpu-probe: OPEN is BUSY while a former owner keeps its buffer");
-        flush(&again.owner, Rect::SCREEN).map_err(|_| "FLUSH of the new owner")?;
+        flush(&again.owner, mode().rect()).map_err(|_| "FLUSH of the new owner")?;
         // Kill the service: it never replies, and the channel's end is the
         // answer. The owner's session leads nowhere now.
         let crashed = sys::send(&display, &Method::Crash.header().bytes());
         if crashed.is_ok() {
             return Err("CRASH was answered");
         }
-        if flush(&again.owner, Rect::SCREEN) != Err(Fail::Kernel(Error::PeerClosed)) {
+        if flush(&again.owner, mode().rect()) != Err(Fail::Kernel(Error::PeerClosed)) {
             return Err("FLUSH after the service ended was not refused by the channel");
         }
         rt::println!("gpu-probe: FLUSH after the service ended is PEER_CLOSED");
@@ -823,7 +872,7 @@ impl Probe<'_> {
         if points.iter().any(|&p| p != 0) {
             return Err("the buffer of the new instance is not zero");
         }
-        flush(&reopened.owner, Rect::SCREEN).map_err(|_| "FLUSH after the restart")?;
+        flush(&reopened.owner, mode().rect()).map_err(|_| "FLUSH after the restart")?;
         rt::println!("gpu-probe: a new session after the restart opened the screen");
         Ok(())
     }

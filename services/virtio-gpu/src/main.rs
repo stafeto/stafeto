@@ -3,9 +3,13 @@
 
 //! The driver of the Virtio GPU in 2D mode (Virtio 1.2, 5.7) on a
 //! virtio-mmio transport: the display service of stafeto (spec 3). One
-//! screen of 640 by 400 points, one owner at a time (`owner`), who draws in
-//! the buffer init made (the object `fb`, a megabyte of cached memory, the
-//! device's resource 1 over it) and shows what it drew with FLUSH: a
+//! screen, whose mode the device tells (GET_DISPLAY_INFO: QEMU's `xres` and
+//! `yres`, `setup::choose`; 640 by 400 when it tells none, when the mode is
+//! outside the bounds of `proto_gpu::Mode::check` or when the buffers of the
+//! image do not hold it), one owner at a time
+//! (`owner`), who draws in the buffer init made (the object `fb`, 1 024 pages
+//! of cached memory of which the mode's are the screen, the device's resource
+//! 1 over it) and shows what it drew with FLUSH: a
 //! TRANSFER_TO_HOST_2D and a RESOURCE_FLUSH of the rectangle. The commands
 //! are the driver's own (`commands`); of the device's crate it takes the
 //! transport and the queue, as the entropy device's driver does, because
@@ -19,12 +23,12 @@
 //! (display info, the resource, its backing) go the same way, one after
 //! another from the interrupts, and OPEN answers CLEARING until they are
 //! done. A FLUSH and an OPEN are deferred replies the interrupt answers.
-//! The screen's return to free (the scanout off, then 64 portions of 16
-//! KiB cleared, each one a step) is driven by the owner's machine
+//! The screen's return to free (the scanout off, then 256 portions of 16
+//! KiB cleared for each of the two objects, each one a step) is driven by the owner's machine
 //! (`owner`) and the driver's notifications to its own channel.
 //!
 //! The device has two more resources, 2 over the pool (`pool`, a buffer the
-//! owner may have shown directly, 256 pages) and 3 over the cursor's picture
+//! owner may have shown directly, 1 024 pages) and 3 over the cursor's picture
 //! (`cursor`, 4 pages), and a second queue, `cursorq`, for the cursor's
 //! commands (Virtio 1.3, 5.7.6.10), whose chains the device returns with no
 //! answer to read. The owner asks for the records of the display's pipelines
@@ -41,8 +45,8 @@
 //! screen the client's all the same; so it is when GRANT fails.
 //!
 //! Init gives the driver `dma` (16 pages, contiguous and uncached: the
-//! two queues, then the commands and their answers), `fb` and `pool` (256
-//! pages each, contiguous and cached) and `cursor` (4 pages, contiguous and
+//! two queues, then the commands and their answers), `fb` and `pool` (1 024
+//! pages each, the largest mode's, contiguous and cached) and `cursor` (4 pages, contiguous and
 //! uncached) with their physical addresses first in the own arguments, in
 //! this order, the transport's address after them, the window `mmio` and
 //! the binding `irq`. The driver is in the trusted base: the device writes
@@ -60,8 +64,8 @@ use core::mem::ManuallyDrop;
 use core::slice;
 use proto_gpu::{
     BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, INVALID, IO, KIND_CURSOR, KIND_PRIMARY, Layers,
-    Method, NO_DEVICE, NO_INPUT, NOT_ALLOWED, Pipelines, REVOKED, Rect, SOURCE_KIND_POOL, STRIDE,
-    Screen, SourceInfo, VERSION, code,
+    Method, Mode, NO_DEVICE, NO_INPUT, NOT_ALLOWED, Pipelines, REVOKED, Rect, SOURCE_KIND_POOL,
+    SourceInfo, VERSION, code,
 };
 use proto_init::ServiceArgs;
 use proto_input::{self, Method as InputMethod};
@@ -80,7 +84,7 @@ use virtio_gpu::dma::{
 };
 use virtio_gpu::layers::{self, Cursor, Frame, Row, Send, Step};
 use virtio_gpu::owner::{self, Denied, Object, Owner, Refusal, Source as Kind};
-use virtio_gpu::setup::{CURSOR_BYTES, RESOURCES, Setup};
+use virtio_gpu::setup::{CURSOR_BYTES, Chosen, Setup, Why, choose, resources};
 use virtio_mmio::{DmaHal, Isr, OpenError, StartError};
 
 rt::entry!(main);
@@ -190,8 +194,16 @@ fn main(_: u64) -> u64 {
     };
     let rw = Access::ReadWrite;
     let page = PAGE as u64;
-    let fb_len = u64::from(proto_gpu::BUFFER_BYTES);
-    if dma_pa == 0
+    // The buffers are what the image's table gave (`table::gpu::SCREEN_PAGES`): the pool as large
+    // as the screen's buffer, a multiple of a portion of clearing, at most the largest mode's. The
+    // driver maps and clears that much and refuses a mode that needs more.
+    let fb_len = sys::memory_info(&fb).map_or(0, |info| info.size);
+    let sound = fb_len != 0
+        && sys::memory_info(&pool).is_ok_and(|info| info.size == fb_len)
+        && fb_len <= u64::from(proto_gpu::BUFFER_BYTES)
+        && fb_len.is_multiple_of(u64::from(owner::PORTION));
+    if !sound
+        || dma_pa == 0
         || pas.contains(&0)
         || sys::mem_map(&s.process, &dma, 0, PAGES as u64 * page, DMA_AT, rw).is_err()
         || sys::mem_map(&s.process, &fb, 0, fb_len, FB_AT, rw).is_err()
@@ -261,9 +273,11 @@ fn main(_: u64) -> u64 {
         notify,
         level,
         pas,
-        owner: Owner::new(),
+        owner: Owner::with_buffer(fb_len as u32),
+        buffer_bytes: fb_len,
         clones: Clones::new(),
         setup: Setup::Info,
+        mode: Mode::DEFAULT,
         flight: None,
         opening: None,
         parent: Handle::borrowed(s.parent.raw()),
@@ -377,13 +391,19 @@ struct Driver {
     notify: Handle<Channel>,
     level: u8,
     /// The physical addresses of the objects of the three resources
-    /// (RESOURCES), `fb`, `pool` and `cursor`.
+    /// (`resources`), `fb`, `pool` and `cursor`.
     pas: [u64; 3],
     owner: Owner,
     /// The `Display` sessions CLONE gave that live, bounded for each
     /// client.
     clones: Clones<CLONES>,
     setup: Setup,
+    /// The bytes of each of the buffers `fb` and `pool`: the largest screen this image holds.
+    buffer_bytes: u64,
+    /// The mode of the screen: the default until the device's display
+    /// information is in (`setup::choose`), and from then on the mode
+    /// every reply, rectangle and resource has.
+    mode: Mode,
     flight: Option<Flight>,
     opening: Option<Opening>,
     /// Init's channel, to connect to the input service by, and the link to
@@ -577,7 +597,7 @@ impl Driver {
     }
 
     fn issue_create(&mut self, i: usize) {
-        let r = RESOURCES[i];
+        let r = resources(&self.mode)[i];
         let sent = self.one(Job::Create, ANSWER_AT[0], HEADER, |b| {
             commands::resource_create_2d(b, r.id, r.format, r.width, r.height)
         });
@@ -587,7 +607,7 @@ impl Driver {
     }
 
     fn issue_attach(&mut self, i: usize) {
-        let (r, pa) = (RESOURCES[i], self.pas[i]);
+        let (r, pa) = (resources(&self.mode)[i], self.pas[i]);
         let sent = self.one(Job::Attach, ANSWER_AT[0], HEADER, |b| {
             commands::attach_backing(b, r.id, pa, r.bytes)
         });
@@ -604,8 +624,9 @@ impl Driver {
         } else {
             commands::NO_RESOURCE
         };
+        let screen = self.mode.rect();
         let sent = self.one(job, ANSWER_AT[0], HEADER, |b| {
-            commands::set_scanout(b, &Rect::SCREEN, commands::SCANOUT, resource)
+            commands::set_scanout(b, &screen, commands::SCANOUT, resource)
         });
         if !sent && job == Job::ScanoutOff {
             // Nothing to wait for: clear the buffer all the same.
@@ -623,15 +644,15 @@ impl Driver {
     /// first.
     fn frame_chains(&mut self, frame: &Frame) -> Option<Option<Chain>> {
         let resource = frame.source;
+        let mode = self.mode;
+        let screen = mode.rect();
         let mut chains = [None; 3];
         let mut bad = false;
         for (slot, step) in frame.steps().iter().enumerate() {
             let step = *step;
             let chain = self.submit(slot, ANSWER_AT[slot], HEADER, |b| match step {
-                Step::Transfer(r) => commands::transfer_to_host_2d(b, &r, resource),
-                Step::Scanout => {
-                    commands::set_scanout(b, &Rect::SCREEN, commands::SCANOUT, resource)
-                }
+                Step::Transfer(r) => commands::transfer_to_host_2d(b, &r, &mode, resource),
+                Step::Scanout => commands::set_scanout(b, &screen, commands::SCANOUT, resource),
                 Step::Flush(r) => commands::resource_flush(b, &r, resource),
             });
             if chain.is_none() {
@@ -661,6 +682,7 @@ impl Driver {
             commands::RESOURCE,
             commands::RESOURCE,
             Some(*rect),
+            self.mode.rect(),
         ))
     }
 
@@ -775,11 +797,15 @@ impl Driver {
     }
 
     /// The display changed (the host's window): said once in the log and
-    /// cleared with `events_clear`; the screen stays 640 by 400.
+    /// cleared with `events_clear`; the screen stays the mode it was set up with.
     fn config_changed(&mut self) {
         let events = self.transport.read_config_space::<u32>(0).unwrap_or(0);
         let _ = self.transport.write_config_space::<u32>(4, events);
-        rt::println!("virtio-gpu: the display changed ({events:#x}); the screen stays 640 by 400");
+        rt::println!(
+            "virtio-gpu: the display changed ({events:#x}); the screen stays {}x{}",
+            self.mode.width,
+            self.mode.height
+        );
     }
 
     /// The device misbehaves while the screen is in use: the driver ends
@@ -848,15 +874,78 @@ impl Driver {
                 // device wrote it before the chain came back.
                 let bytes =
                     unsafe { slice::from_raw_parts(stage(INFO_AT) as *const u8, INFO_REPLY) };
-                match commands::first_mode(bytes) {
+                let info = if flight.bad {
+                    None
+                } else {
+                    commands::first_mode(bytes)
+                };
+                match info {
                     Some((w, h, on)) => rt::println!(
                         "virtio-gpu: the device's display is {w}x{h}, {}",
                         if on { "enabled" } else { "disabled" }
                     ),
                     None => rt::println!("virtio-gpu: no display info"),
                 }
-                // The info is for the log: a failure does not stop the setup.
-                self.setup = self.setup.after(false);
+                // The info gives the mode. A device that tells none keeps the
+                // default; so does a mode over the bounds or past the buffers
+                // of the image, and the reason goes to the console. Only buffers
+                // that do not hold the default give no screen (OPEN's status is
+                // then NO_DEVICE).
+                match choose(info, self.buffer_bytes) {
+                    Chosen::Reported(mode) => {
+                        self.mode = mode;
+                        self.setup = self.setup.after(false);
+                    }
+                    Chosen::Default(why) => {
+                        rt::println!(
+                            "virtio-gpu: {why}: the mode is the default {}x{}",
+                            Mode::DEFAULT.width,
+                            Mode::DEFAULT.height
+                        );
+                        self.setup = self.setup.after(false);
+                    }
+                    Chosen::Fallback(mode, why) => {
+                        // The screen is the default mode, as the images that ship always
+                        // showed: QEMU sizes its display from the scanout rectangle.
+                        self.mode = Mode::DEFAULT;
+                        match why {
+                            Why::Bounds(why) => rt::println!(
+                                "virtio-gpu: the mode {}x{} is not supported ({why}; each side \
+                                 from 64 to {} points and the screen within {} bytes): the \
+                                 screen is the default {}x{}",
+                                mode.width,
+                                mode.height,
+                                proto_gpu::MAX_WIDTH,
+                                proto_gpu::BUFFER_BYTES,
+                                Mode::DEFAULT.width,
+                                Mode::DEFAULT.height
+                            ),
+                            Why::Buffers(capacity) => rt::println!(
+                                "virtio-gpu: the mode {}x{} needs {} pages and the buffers of \
+                                 this image have {} pages each: the screen is the default \
+                                 {}x{} (a probe takes a larger screen with --screen)",
+                                mode.width,
+                                mode.height,
+                                mode.pages(),
+                                capacity / PAGE as u64,
+                                Mode::DEFAULT.width,
+                                Mode::DEFAULT.height
+                            ),
+                        }
+                        self.setup = self.setup.after(false);
+                    }
+                    Chosen::NoRoom(capacity) => {
+                        rt::println!(
+                            "virtio-gpu: the buffers of this image have {} pages each and the \
+                             default mode {}x{} needs {}: no screen",
+                            capacity / PAGE as u64,
+                            Mode::DEFAULT.width,
+                            Mode::DEFAULT.height,
+                            Mode::DEFAULT.pages()
+                        );
+                        self.setup = Setup::Failed;
+                    }
+                }
             }
             Job::Create | Job::Attach => {
                 self.setup = self.setup.after(flight.bad);
@@ -864,9 +953,9 @@ impl Driver {
                     Setup::Failed => rt::println!("virtio-gpu: the setup of the screen failed"),
                     Setup::Ready => rt::println!(
                         "virtio-gpu: screen ready, {}x{}, stride {}",
-                        proto_gpu::WIDTH,
-                        proto_gpu::HEIGHT,
-                        STRIDE
+                        self.mode.width,
+                        self.mode.height,
+                        self.mode.stride()
                     ),
                     _ => {}
                 }
@@ -932,7 +1021,7 @@ impl Driver {
             code(NO_INPUT)
         };
         let mut w = Writer::new();
-        if Screen::FIXED.write(status, &mut w).is_err() {
+        if self.mode.screen().write(status, &mut w).is_err() {
             self.release(opening.label);
             return;
         }
@@ -1118,7 +1207,7 @@ impl Driver {
 
     /// FLUSH of the owner's session.
     fn flush(&mut self, r: &mut Request<'_>) -> Answer {
-        let rect = match Rect::read(r.body()) {
+        let rect = match Rect::read(r.body(), &self.mode) {
             Ok(rect) => rect,
             Err(status) => return Answer::Status(status),
         };
@@ -1166,7 +1255,7 @@ impl Driver {
     /// queue and the reply goes at once; the end comes as a bit on the
     /// subscribed channel. BUSY while the device holds a job.
     fn commit(&mut self, r: &mut Request<'_>) -> Answer {
-        let rect = match Rect::read(r.body()) {
+        let rect = match Rect::read(r.body(), &self.mode) {
             Ok(rect) => rect,
             Err(status) => return Answer::Status(status),
         };
@@ -1189,12 +1278,17 @@ impl Driver {
         } else {
             self.primary
         };
-        self.begin_frame(layers::frame(self.primary, source, Some(rect)));
+        self.begin_frame(layers::frame(
+            self.primary,
+            source,
+            Some(rect),
+            self.mode.rect(),
+        ));
         Answer::Status(Status::Ok)
     }
 
     /// PIPELINES of the owner's session: the records of the display's
-    /// pipelines (`Pipelines::VIRTIO`), the primary and the cursor's.
+    /// pipelines (`Pipelines::virtio`), the primary of the mode's size and the cursor's.
     fn pipelines(&mut self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
@@ -1202,7 +1296,7 @@ impl Driver {
         if !self.owner.owns(r.label()) {
             return Answer::Status(code(REVOKED));
         }
-        match Pipelines::VIRTIO.write(r.reply()) {
+        match Pipelines::virtio(&self.mode).write(r.reply()) {
             Ok(()) => Answer::Reply(Outgoing::new()),
             Err(status) => Answer::Status(status),
         }
@@ -1222,7 +1316,7 @@ impl Driver {
             return Answer::Status(Status::BadSize);
         }
         let (which, info, object) = if kind == SOURCE_KIND_POOL {
-            (Kind::Pool, SourceInfo::POOL, &self.objects[1])
+            (Kind::Pool, SourceInfo::pool(&self.mode), &self.objects[1])
         } else {
             (Kind::Cursor, SourceInfo::CURSOR, &self.objects[2])
         };
@@ -1270,7 +1364,7 @@ impl Driver {
         if !self.owner.owns(r.label()) || self.setup != Setup::Ready {
             return Answer::Status(code(REVOKED));
         }
-        if let Err(status) = rows.check_virtio() {
+        if let Err(status) = rows.check_virtio(&self.mode) {
             return Answer::Status(status);
         }
         // A pool or a cursor source is the owner's only once SOURCE gave it
@@ -1287,7 +1381,7 @@ impl Driver {
                 return Answer::Status(code(INVALID));
             }
         }
-        let pipelines = Pipelines::VIRTIO;
+        let pipelines = Pipelines::virtio(&self.mode);
         let kind_of = |id: u32| pipelines.find(id).map(|p| p.kind);
         let frame_row = rows
             .rows()
@@ -1301,7 +1395,12 @@ impl Driver {
             if self.frame_busy() {
                 return Answer::Status(code(BUSY));
             }
-            frame = Some(layers::frame(self.primary, row.source, row.area()));
+            frame = Some(layers::frame(
+                self.primary,
+                row.source,
+                row.area(),
+                self.mode.rect(),
+            ));
         }
         for row in rows.rows() {
             if kind_of(row.pipeline) == Some(KIND_CURSOR) {

@@ -10,7 +10,7 @@ use pixman::{
     Filter, Format as Px, Images, Mask, Source, Target, composite, composite_element, fill, prepare,
 };
 use proto_comp::Rect;
-use proto_gpu::{HEIGHT, STRIDE, WIDTH};
+use proto_gpu::{MAX_WIDTH, Mode};
 
 /// One point on a 4-byte boundary, as pixman wants its memory.
 #[repr(align(4))]
@@ -25,10 +25,12 @@ pub struct Pixman {
     /// The element and the area of the product the work band holds (the first step
     /// of an element with a mask and an alpha), none when the last failed.
     product: Option<(u32, Rect)>,
+    /// The screen's mode, which the surfaces of the screen's buffer have.
+    mode: Mode,
 }
 
-// The work band holds a band of a frame: the screen's width and the lines of a band.
-const _: () = assert!(pixman::WORK_W >= WIDTH && pixman::WORK_H >= compositor::BAND_ROWS);
+// The work band holds a band of a frame: the width of the widest screen and the lines of a band.
+const _: () = assert!(pixman::WORK_W >= MAX_WIDTH && pixman::WORK_H >= compositor::BAND_ROWS);
 
 // The images pixman keeps cover every buffer the scene can name: three of each
 // window, the screen, the pointer's picture and the pool.
@@ -713,7 +715,13 @@ impl Pixman {
             images,
             refused: 0,
             product: None,
+            mode: Mode::DEFAULT,
         }
+    }
+
+    /// The screen's mode: the one the buffer `fb` of the operations has.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
     }
 
     /// The image of a window's buffer is made now (a post), so that no band
@@ -836,9 +844,9 @@ impl Raster for Pixman {
         let mut target = Target {
             bytes: fb,
             format: Px::Xrgb8888,
-            stride: STRIDE,
-            width: WIDTH,
-            height: HEIGHT,
+            stride: self.mode.stride(),
+            width: self.mode.width,
+            height: self.mode.height,
         };
         #[cfg(feature = "steps")]
         let began = rt::time::now();
@@ -870,9 +878,9 @@ impl Raster for Pixman {
         let mut target = Target {
             bytes: fb,
             format: Px::Xrgb8888,
-            stride: STRIDE,
-            width: WIDTH,
-            height: HEIGHT,
+            stride: self.mode.stride(),
+            width: self.mode.width,
+            height: self.mode.height,
         };
         let source = Source {
             bytes: src,
@@ -920,9 +928,9 @@ impl Raster for Pixman {
         let mut target = Target {
             bytes: fb,
             format: Px::Xrgb8888,
-            stride: STRIDE,
-            width: WIDTH,
-            height: HEIGHT,
+            stride: self.mode.stride(),
+            width: self.mode.width,
+            height: self.mode.height,
         };
         #[cfg(feature = "steps")]
         let began = rt::time::now();

@@ -4,6 +4,7 @@
 //! The top-window protocol of the scene: SET_TEXT, SIZE, CONFIGURE, CLOSE, LINK,
 //! the manager's own windows and their tier.
 
+use super::default_screen::{HEIGHT, SCREEN, WIDTH};
 use super::*;
 use proto_comp::{CREATE, STATE_MAXIMIZED, STATES, TEXT_APP, TEXT_TITLE};
 
