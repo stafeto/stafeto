@@ -3089,6 +3089,8 @@ static int the_layer_is_sealed_when_the_service_has_started_again(void) {
         snprintf(text, sizeof text, "file number %d\n", i);
         LP_CHECK(has_bytes(name, text));
     }
+    /* SEALED of the layer the cut seal belonged to ends with the seal of the new instance. */
+    LP_CHECK(run_helper("sealed", "0", NULL) == 0);
     LP_CHECK(run_helper("check", "all", NULL) == 0);
     return 0;
 }

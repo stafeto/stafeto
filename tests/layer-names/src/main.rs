@@ -368,6 +368,7 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
         b"die" => Some(freeze::die()),
         b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
         b"rollback" => Some(freeze::rollback(arg(argc, argv, 2)?)),
+        b"sealed" => Some(freeze::sealed(number(arg(argc, argv, 2)?)?)),
         b"remove" => Some(freeze::remove(arg(argc, argv, 2)?)),
         b"squash" => Some(freeze::squash(arg(argc, argv, 2)?, arg(argc, argv, 3)?)),
         b"list" => {

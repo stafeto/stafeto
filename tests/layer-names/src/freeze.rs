@@ -65,6 +65,47 @@ fn open_session() -> Option<rt::handle::Handle<rt::handle::Channel>> {
     session(&root, l::Method::Session.header())
 }
 
+/// `sealed <n>`: SEALED of the layer `n` until it is sealed (at once for a sealed layer). Prints
+/// `sealed ok number=N root=R chain=C`, or `sealed refused with <code>`.
+pub fn sealed(number: u32) -> i32 {
+    timed(format_args!("sealed {number}"), || {
+        let Some(s) = open_session() else {
+            say(format_args!("sealed FAILED: no session"));
+            return 1;
+        };
+        let mut w = Writer::new();
+        if l::write_select(
+            l::Method::Sealed,
+            &l::Selector::Number(number),
+            l::ALLOW_STACK,
+            &mut w,
+        )
+        .is_err()
+        {
+            return 1;
+        }
+        let (bytes, n) = match take_long(&s, w.as_bytes(), "sealed") {
+            Ok(done) => done,
+            Err(code) => return code,
+        };
+        match l::Sealed::read(&bytes[..n]) {
+            Ok(r) if r.is_sealed() => {
+                say(format_args!(
+                    "sealed ok number={} root={} chain={}",
+                    r.number,
+                    core::str::from_utf8(&hex(&r.root)).unwrap_or("?"),
+                    core::str::from_utf8(&hex(&r.chain)).unwrap_or("?"),
+                ));
+                0
+            }
+            _ => {
+                say(format_args!("sealed FAILED: the record"));
+                1
+            }
+        }
+    })
+}
+
 pub fn freeze(note: &[u8]) -> i32 {
     let text = core::str::from_utf8(note).unwrap_or("?");
     timed(format_args!("freeze {text}"), || freeze_run(note))
