@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! F_GETLK and F_SETLK, with their OFD forms, in one request to the file
+//! F_GETLK and F_SETLK, with their OFD forms and flock(2), in one request to the file
 //! service. The service answers in the same step and keeps nothing, so the
 //! client keeps nothing either. A reply lost to a signal costs a repeat: a
 //! query changes nothing and a set is idempotent for one owner.
@@ -66,7 +66,7 @@ fn send(transport: &posix_fs::Transport, wire: LockStart) -> Turn {
 /// deferred from the begin of the command to its end, so that a handler
 /// that leaves by a jump cannot leave the command count raised.
 pub(crate) fn operation(fd: u32, input: crate::lock_fields::Input) -> Result<LockReply, i32> {
-    // An OFD command keeps the description of the first try for the repeats:
+    // An OFD command or a flock keeps the description of the first try for the repeats:
     // a number that another thread closed meanwhile must not hide a lock the
     // first try took. A process lock goes by the number each time, for the
     // close dropped the locks of the process on the file.
@@ -74,7 +74,7 @@ pub(crate) fn operation(fd: u32, input: crate::lock_fields::Input) -> Result<Loc
     loop {
         let turn = (|| {
             let _entries = rt::upcall::defer_entries().map_err(|_| EIO)?;
-            let (description, transport) = match named.filter(|_| input.command.ofd()) {
+            let (description, transport) = match named.filter(|_| input.command.described()) {
                 None => crate::shared::with_fd(fd, |files| {
                     let description = files.lock_begins(fd).map_err(crate::error)?;
                     Ok((description, files.transport()))

@@ -21,8 +21,9 @@ use posix_fs::{Target, Transport};
 use proto_pipe::sock::{
     ADDR_INET, ADDR_NONE, ADDR_UNIX, Addr, DGRAM, DONTWAIT, FDS_MAX, INET, KIND_DATA, KIND_NET,
     NAME_MAX, OOB, OPT_ACCEPTCONN, OPT_ATMARK, OPT_BROADCAST, OPT_DOMAIN, OPT_ERROR, OPT_KEEPALIVE,
-    OPT_PASSES, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE, OUT_CTRUNC, OUT_TRUNC, PASS,
-    PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END, STREAM, Send, UNIX,
+    OPT_PASSES, OPT_PEERCRED, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE, OUT_CTRUNC,
+    OUT_TRUNC, PASS, PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END, STREAM, Send,
+    UNIX,
 };
 use proto_pipe::{Endpoint, Method};
 use proto_wire::{Reader, Status, Writer};
@@ -91,6 +92,7 @@ pub const SO_REUSEPORT: i32 = 15;
 pub const SO_LINGER: i32 = 13;
 pub const SO_RCVTIMEO: i32 = 20;
 pub const SO_SNDTIMEO: i32 = 21;
+pub const SO_PEERCRED: i32 = 17;
 pub const SO_ACCEPTCONN: i32 = 30;
 pub const SO_DOMAIN: i32 = 39;
 pub const TCP_NODELAY: i32 = 1;
@@ -155,6 +157,7 @@ pub(crate) fn refusal(status: Status) -> Option<i32> {
         proto_pipe::sock::NO_FAMILY => EAFNOSUPPORT,
         proto_pipe::sock::TOO_MANY_REFS => ETOOMANYREFS,
         proto_pipe::sock::CONNECT_WAIT => CONNECT_WAITS,
+        proto_pipe::ipc::NEED_ID => crate::ipc::NEED_ID,
         _ => return None,
     })
 }
@@ -167,6 +170,76 @@ fn rpc(transport: Transport, request: &[u8], out: &mut [u8; MESSAGE_MAX]) -> Res
     let reply = loop {
         match rt::sys::send(&pipes, request) {
             Err(rt::abi::Error::Interrupted) => continue,
+            other => break other.map_err(|_| EIO)?,
+        }
+    };
+    let bytes = reply.bytes(out);
+    let len = bytes.len();
+    let mut r = Reader::new(&out[..len]);
+    match Status::from_code(r.u32().map_err(|_| EIO)?) {
+        Status::Ok => {
+            let left = r.left();
+            out.copy_within(len - left..len, 0);
+            Ok(left)
+        }
+        status => Err(refusal(status).unwrap_or(EIO)),
+    }
+}
+
+/// `rpc` for a call that snapshots the caller's credentials (socketpair, listen, connect): the
+/// service learns who the caller is from a copy of the identity session of its process, which the
+/// first such call of the image sends, and a call again where the service answers NEED_ID (the
+/// session of a child of fork, or of a new image).
+fn rpc_identity(
+    transport: Transport,
+    request: &[u8],
+    out: &mut [u8; MESSAGE_MAX],
+) -> Result<usize, i32> {
+    use crate::ipc::{IDENTITY_SENT, NEED_ID};
+    use core::sync::atomic::Ordering;
+    let mut attach = !IDENTITY_SENT.load(Ordering::Acquire);
+    loop {
+        let result = if attach {
+            rpc_with_copy(transport, request, out)
+        } else {
+            rpc(transport, request, out)
+        };
+        match result {
+            Err(NEED_ID) if !attach => {
+                IDENTITY_SENT.store(false, Ordering::Release);
+                attach = true;
+            }
+            Ok(_) if attach => {
+                IDENTITY_SENT.store(true, Ordering::Release);
+                return result;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// `rpc` with a copy of the identity session of the process as the request's handle.
+#[inline(never)]
+fn rpc_with_copy(
+    transport: Transport,
+    request: &[u8],
+    out: &mut [u8; MESSAGE_MAX],
+) -> Result<usize, i32> {
+    let pipes = transport.pipes().map_err(crate::error)?;
+    let reply = loop {
+        let copy = crate::process::identity()
+            .and_then(|identity| {
+                rt::sys::handle_duplicate(
+                    identity,
+                    rt::abi::Rights::NOTIFY
+                        | rt::abi::Rights::TRANSFER
+                        | rt::abi::Rights::DUPLICATE,
+                )
+                .ok()
+            })
+            .ok_or(EIO)?;
+        match rt::sys::send_handles(&pipes, request, [copy.erase()]) {
+            Err(refused) if refused.error == rt::abi::Error::Interrupted => continue,
             other => break other.map_err(|_| EIO)?,
         }
     };
@@ -211,7 +284,14 @@ fn simple(transport: Transport, method: Method, end: u32, words: &[u32]) -> Resu
     for &word in words {
         w.u32(word).map_err(|_| EIO)?;
     }
-    rpc(transport, w.as_bytes(), &mut [0; MESSAGE_MAX]).map(drop)
+    let snapshot = method == Method::SockListen;
+    let mut out = [0; MESSAGE_MAX];
+    if snapshot {
+        rpc_identity(transport, w.as_bytes(), &mut out)
+    } else {
+        rpc(transport, w.as_bytes(), &mut out)
+    }
+    .map(drop)
 }
 
 fn option(transport: Transport, end: u32, option: u32, set: bool, value: u32) -> Result<u32, i32> {
@@ -318,7 +398,7 @@ pub fn socketpair(domain: i32, kind: i32, protocol: i32) -> Result<[i32; 2], i32
     let transport = transport()?;
     let request = create_request(Method::SockPair, domain, ty, nonblock);
     let mut out = [0; MESSAGE_MAX];
-    let n = rpc(transport, request.as_bytes(), &mut out)?;
+    let n = rpc_identity(transport, request.as_bytes(), &mut out)?;
     let mut r = Reader::new(&out[..n]);
     let (a, b) = (r.u32().map_err(|_| EIO)?, r.u32().map_err(|_| EIO)?);
     let first = match publish(transport, a, kept) {
@@ -501,7 +581,7 @@ pub fn connect(fd: i32, raw: &[u8]) -> Result<(), i32> {
             .map_err(|_| EIO)?;
         endpoint(end).write(&mut w).map_err(|_| EIO)?;
         addr.write(&mut w).map_err(|_| EIO)?;
-        match rpc(transport, w.as_bytes(), &mut [0; MESSAGE_MAX]) {
+        match rpc_identity(transport, w.as_bytes(), &mut [0; MESSAGE_MAX]) {
             // The listener's queue is full: wait for it to accept.
             Err(CONNECT_WAITS) => connect_wait(transport, end, &addr),
             other => other.map(drop),
@@ -690,8 +770,44 @@ fn option_number(level: i32, name: i32) -> Result<Option<u32>, i32> {
     }))
 }
 
+/// SO_PEERCRED: a `struct ucred` (pid, uid, gid) of the snapshot the pipe service took when the
+/// socket connected, listened or was made by `socketpair`, `min(len, 12)` bytes of it, whose count
+/// is the length. A socket of the network service has no snapshot: pid 0, uid and gid -1.
+fn peercred(fd: i32, out: &mut [u8]) -> Result<usize, i32> {
+    let words = if crate::fastnet::is_fast(fd) || crate::net::is_net(fd) {
+        [0, u32::MAX, u32::MAX]
+    } else {
+        with_socket(fd, |transport, end| {
+            let mut w = Writer::new();
+            Method::SockOpt.header().write(&mut w).map_err(|_| EIO)?;
+            endpoint(end).write(&mut w).map_err(|_| EIO)?;
+            for word in [OPT_PEERCRED, 0, 0] {
+                w.u32(word).map_err(|_| EIO)?;
+            }
+            let mut reply = [0; MESSAGE_MAX];
+            let n = rpc(transport, w.as_bytes(), &mut reply)?;
+            let mut r = Reader::new(&reply[..n]);
+            let mut words = [0u32; 3];
+            for word in &mut words {
+                *word = r.u32().map_err(|_| EIO)?;
+            }
+            Ok(words)
+        })?
+    };
+    let mut bytes = [0u8; 12];
+    for (k, word) in words.iter().enumerate() {
+        bytes[4 * k..4 * k + 4].copy_from_slice(&word.to_ne_bytes());
+    }
+    let n = out.len().min(12);
+    out[..n].copy_from_slice(&bytes[..n]);
+    Ok(n)
+}
+
 /// getsockopt: the int of the option into `out`; its true length, 4.
 pub fn getsockopt(fd: i32, level: i32, name: i32, out: &mut [u8]) -> Result<usize, i32> {
+    if level == SOL_SOCKET && name == SO_PEERCRED {
+        return peercred(fd, out);
+    }
     if crate::fastnet::is_fast(fd) {
         return crate::fastnet::getsockopt(fd, level, name, out);
     }
