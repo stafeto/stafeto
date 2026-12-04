@@ -9775,6 +9775,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         &output,
+        "relibc-threads: the notices of a timer run in order and one at a time",
+    )?;
+    qemu::expect_marker(
+        &output,
         "relibc-threads: with no spinner pthread_create takes at most",
     )?;
     qemu::expect_marker(

@@ -1656,7 +1656,7 @@ static void many_threads_and_timers(void) {
     CHECK(timer_delete(fast) == 0);
     int ran = notices_run;
     printf("relibc-threads: a timer of 200 us made %d notices in 100 ms and the table held at most %d places over its %d\n", ran, peak, start);
-    if (peak > start + 1 + 4 + 2) FAIL("the notice threads of one timer piled up to %d places over %d", peak, start);
+    if (peak > start + 1 + 1 + 2) FAIL("the notice threads of one timer piled up to %d places over %d", peak, start);
     CHECK(ran > 0);
     CHECK(settled_places() == start);
     timer_t after;
@@ -1667,6 +1667,114 @@ static void many_threads_and_timers(void) {
     CHECK(pthread_join(thread, NULL) == 0);
     CHECK(settled_places() == start);
     printf("relibc-threads: 300 threads and 100 timers over a table of 64 places, then a timer and a thread, and the places are back ok\n");
+}
+
+/* The notices of one timer: in order, one at a time, with the expiries that
+ * came meanwhile as the overrun of the next; and a notice that ends with
+ * pthread_exit or is cancelled leaves the timer able to give the next. */
+static pthread_mutex_t notice_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int notice_running, notice_overlaps, notice_count, notice_overrun_sum, notice_mode;
+static pthread_t notice_thread;
+static int notice_cancel_ready;
+static void ordered_notice(union sigval value) {
+    (void)value;
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    if (notice_running) notice_overlaps++;
+    notice_running = 1;
+    notice_count++;
+    notice_thread = pthread_self();
+    int mode = notice_mode;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    if (mode == 1) {
+        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+        notice_running = 0;
+        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+        pthread_exit(NULL);
+    } else {
+        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+        notice_cancel_ready = 1;
+        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+        sleep_ms(1000);
+    }
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_running = 0;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+}
+static timer_t notice_timer;
+static void overrun_notice(union sigval value) {
+    (void)value;
+    int over = timer_getoverrun(notice_timer);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    if (notice_running) notice_overlaps++;
+    notice_running = 1;
+    notice_count++;
+    notice_overrun_sum += over;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    sleep_ms(10);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_running = 0;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+}
+static void one_notice_at_a_time(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 1000000}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    /* A function that sleeps 10 ms under a period of 1 ms. */
+    event.sigev_notify_function = overrun_notice;
+    notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
+    long long begin = now_ns();
+    CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
+    sleep_ms(400);
+    CHECK(timer_delete(notice_timer) == 0);
+    long long elapsed_ms = (now_ns() - begin) / 1000000;
+    sleep_ms(30);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    int count = notice_count, over = notice_overrun_sum, overlaps = notice_overlaps;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    long long total = count + over;
+    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms, %d overlaps\n", count, over, elapsed_ms, overlaps);
+    if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
+    if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
+    if (total > elapsed_ms + 5 || total < elapsed_ms - elapsed_ms / 5 - 12)
+        FAIL("%d notices and %d overruns do not add up to the %lld expiries", count, over, elapsed_ms);
+    /* A notice that ends with pthread_exit, many times the limit of one. */
+    event.sigev_notify_function = ordered_notice;
+    notice_mode = 1;
+    notice_running = notice_count = 0;
+    timer_t exiting;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &exiting) == 0);
+    CHECK(timer_settime(exiting, 0, &every, NULL) == 0);
+    for (int i = 0; i < 400 && notice_count < 12; i++) sleep_ms(5);
+    int exits = notice_count;
+    CHECK(timer_delete(exiting) == 0);
+    if (exits < 12) FAIL("a timer whose function ends with pthread_exit gave %d notices", exits);
+    /* A notice that is cancelled while it sleeps. */
+    notice_mode = 2;
+    notice_count = notice_cancel_ready = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &exiting) == 0);
+    CHECK(timer_settime(exiting, 0, &every, NULL) == 0);
+    for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < 600; i++) {
+            CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+            int ready = notice_cancel_ready;
+            pthread_t victim = notice_thread;
+            if (ready) notice_cancel_ready = 0;
+            CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+            if (ready) {
+                CHECK(pthread_cancel(victim) == 0);
+                break;
+            }
+            sleep_ms(5);
+        }
+    }
+    CHECK(timer_delete(exiting) == 0);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    int cancelled = notice_count;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    if (cancelled < 6) FAIL("a timer whose notices are cancelled gave %d notices", cancelled);
+    printf("relibc-threads: the notices of a timer run in order and one at a time, overruns add up, and a notice that exits or is cancelled leaves the timer firing (%d exits, %d cancels) ok\n", exits, cancelled);
 }
 
 static void creation_has_no_inversion(void) {
@@ -1695,6 +1803,7 @@ static void creation_has_no_inversion(void) {
     printf("relibc-threads: a thread above its creator does not wait for the creator ok\n");
     refused_start();
     many_threads_and_timers();
+    one_notice_at_a_time();
 }
 
 int main(void) {
