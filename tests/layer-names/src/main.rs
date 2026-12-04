@@ -390,6 +390,13 @@ extern "C" fn main(
     if let Some(code) = helper(argc, argv) {
         return code;
     }
+    // The service says READY to init before it builds its index: the probes wait for the build.
+    if !freeze::wait_built() {
+        say(format_args!(
+            "session FAILED: the service did not end its build"
+        ));
+        return 1;
+    }
     match option_env!("STAFETO_LAYER_NAMES_MODE") {
         Some("scale") => return scale::run(),
         Some("restart") => return restart::run(),

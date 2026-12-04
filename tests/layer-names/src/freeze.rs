@@ -623,6 +623,37 @@ pub fn status(wait: bool) -> i32 {
     }
 }
 
+/// Waits until the layer service has built its index: it says READY to init before the build (#675),
+/// and the probes that speak the names to it directly (not through the POSIX layer, whose calls wait
+/// for the build themselves) start when it has said so. A STATUS that carries the flag STARTING is
+/// asked again; None when the service does not answer.
+pub fn wait_built() -> bool {
+    let Some(s) = open_session() else {
+        return false;
+    };
+    let mut w = Writer::new();
+    if l::write_empty(l::Method::Status, &mut w).is_err() {
+        return false;
+    }
+    for _ in 0..36_000 {
+        let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
+            return false;
+        };
+        match l::Stat::read(a.all()) {
+            Ok(st) if st.flags & l::STATUS_STARTING == 0 => return true,
+            Ok(_) | Err(_) if a.status() == 0 || a.status() == l::STARTING => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn status_run(wait: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("status FAILED: no session"));
