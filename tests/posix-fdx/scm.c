@@ -353,9 +353,14 @@ static int refused(int fd) {
 /* Departure: a terminal, a FIFO and an epoll set stay with the library of the process and the
  * services of their own: EOPNOTSUPP in the guest, passed on Linux. */
 static void tty_eopnotsupp(void) {
-    /* The console of the process, its standard input: a terminal in the guest. Linux passes
-     * whatever the descriptor is (a pipe, a file or a terminal), or refuses a closed one. */
-    row("scm.tty-eopnotsupp", refused(0));
+    /* The master of a pty pair: the terminal service holds it, so the guest refuses it. */
+    int fd = posix_openpt(O_RDWR | O_NOCTTY);
+    if (fd >= 0 && (grantpt(fd) != 0 || unlockpt(fd) != 0)) {
+        close(fd);
+        fd = -1;
+    }
+    row("scm.tty-eopnotsupp", refused(fd));
+    if (fd >= 0) close(fd);
 }
 
 static void fifo_eopnotsupp(void) {

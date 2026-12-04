@@ -24,4 +24,5 @@ break-signalfd-publish-late = ["posix-crt/break-signalfd-publish-late"]
 break-signalfd-foreign-read = ["posix-crt/break-signalfd-foreign-read"]
 
 [dependencies]
-posix-crt = { path = "../../lib/posix-crt", features = ["memfd-probe"] }
+# uart-input: the terminal service reaches the program, for the row that opens a pty.
+posix-crt = { path = "../../lib/posix-crt", features = ["memfd-probe", "uart-input"] }
