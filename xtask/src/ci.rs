@@ -366,7 +366,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-poll", 42),
     ("posix-fdx", 15),
     ("posix-fdx-steps", 11),
-    ("posix-fdx-breaks", 45),
+    ("posix-fdx-breaks", 70),
     ("posix-sock", 32),
     ("posix-sock-steps", 31),
     ("posix-ipc", 45),
