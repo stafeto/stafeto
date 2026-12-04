@@ -124,3 +124,10 @@ unsafe extern "C" fn relibc_threads_info(
     }
     0
 }
+
+/// Sets (or clears) a function that runs in each new thread once its TCB is
+/// set up, before its start routine.
+#[unsafe(no_mangle)]
+extern "C" fn relibc_threads_started_hook(hook: Option<extern "C" fn()>) {
+    posix_abi::relibc::probe_started_hook(hook);
+}

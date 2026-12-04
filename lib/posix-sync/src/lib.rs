@@ -830,6 +830,25 @@ pub fn raise_section() -> Raised {
     Raised { raised: raise() }
 }
 
+/// The two halves of `raise_section` for a caller that cannot keep the
+/// guard in a variable (relibc's platform hook, which holds a lock across
+/// calls): `section_enter` enters the section and keeps the guard,
+/// `section_leave` ends the section of the same thread, in the reverse order
+/// of the enters.
+pub fn section_enter() {
+    core::mem::forget(raise_section());
+}
+
+/// Ends the section `section_enter` began on this thread.
+///
+/// # Safety
+/// The calling thread has one `section_enter` that no `section_leave` ended.
+pub unsafe fn section_leave() {
+    drop(Raised {
+        raised: current().is_some(),
+    });
+}
+
 impl Drop for Raised {
     fn drop(&mut self) {
         if self.raised {
