@@ -254,6 +254,10 @@ pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
 pub fn seals(number: c_int, command: c_int, argument: u64) -> Result<c_int, c_int> {
     let number = u32::try_from(number).map_err(|_| EBADF)?;
     crate::shared::held(number, |transport, target| {
+        #[cfg(feature = "break-wl-seals-file")]
+        if command == F_GET_SEALS && !matches!(target, Target::Pipe(_)) {
+            return Ok(0x2);
+        }
         let Target::Pipe(id) = target else {
             return Err(EINVAL);
         };
@@ -1092,6 +1096,8 @@ pub const MREMAP_DONTUNMAP: c_int = 4;
 /// without `MREMAP_MAYMOVE`. The mappings hold the description in the service, so the growth
 /// works after the last descriptor of the file was closed.
 pub fn remap(old: usize, old_len: usize, new_len: usize, flags: c_int) -> Result<usize, c_int> {
+    #[cfg(feature = "break-wl-mremap-enosys")]
+    return Err(ENOSYS);
     if flags & !(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 {
         return Err(EINVAL);
     }

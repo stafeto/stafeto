@@ -35,6 +35,16 @@ break-memfd-remap-copy = []
 # A memfd that a mapping shows is closed with its last descriptor: mremap after the close and the
 # room of a root see no hold.
 break-memfd-no-hold = []
+# Deliberate breakage (cargo xtask wl-pair breaks): SO_PEERCRED of a socket answers ENOPROTOOPT, so
+# libwayland refuses every client of the server.
+break-wl-no-peercred = []
+# Deliberate breakage (cargo xtask wl-pair breaks): mremap answers ENOSYS, so a pool of the server
+# cannot grow.
+break-wl-mremap-enosys = []
+# Deliberate breakage (cargo xtask wl-pair breaks): F_GET_SEALS of a file that is no memfd answers
+# the seals of a sealed one instead of -1 with EINVAL, as libwayland takes for a file that cannot
+# shrink.
+break-wl-seals-file = []
 # Deliberate breakage (cargo xtask layer-posix breaks): no path is routed to the layer service.
 break-layer-route = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix breaks): a fork or a spawn gives the child no session
