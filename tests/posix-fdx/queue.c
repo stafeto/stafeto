@@ -74,28 +74,50 @@ static int writable(int s) {
     return poll(&p, 1, 0) == 1 && (p.revents & POLLOUT) != 0;
 }
 
+/* The service lets go of the descriptions of a closed socket in steps of its own, and the share
+ * of a root in flight (32) is full until it has. A send that is refused with ETOOMANYREFS only for
+ * that reason is made again every 2 ms, 5 s at most; the sends move the steps of the service. */
+static void pause_2ms(void) {
+    struct timespec t = {0, 2 * 1000000L};
+    nanosleep(&t, NULL);
+}
+
+static int send_fds_wait(int s, int fd, int n) {
+    int r = -1;
+    for (int tries = 0; tries < 2500; tries++) {
+        r = send_fds(s, fd, n);
+        if (!(r == -1 && errno == ETOOMANYREFS)) break;
+        pause_2ms();
+    }
+    return r;
+}
+
 /* A root may have 32 descriptions in flight: four messages of eight, the fifth is ETOOMANYREFS,
  * and a receive gives the share back. Linux counts them per user against the limit of open files
- * (the superuser has none), so it takes the fifth. */
+ * (the superuser has none), so it takes the fifth. A pair that finds the share not yet free (the
+ * descriptions of an earlier pair are still going) is closed and a fresh one is tried. */
 static void share_per_root(void) {
-    int sv[2], p[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || pipe(p) != 0) {
-        row("scm.share-per-root", 0);
-        return;
+    int ok = 0;
+    for (int tries = 0; tries < 2500 && !ok; tries++) {
+        int sv[2], p[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0 || pipe(p) != 0) break;
+        int sent = 0;
+        while (sent < 4 && send_fds(sv[0], p[0], 8) == 1) sent++;
+        if (sent == 4) {
+            int refused = send_fds(sv[0], p[0], 8) == -1 && errno == ETOOMANYREFS;
+            int took = take(sv[1]) == 1;
+            ok = refused && took && send_fds_wait(sv[0], p[0], 8) == 1;
+            /* A refusal without the share being full is a fault, not a reason to try again. */
+            tries = ok ? tries : 2500;
+        } else {
+            pause_2ms();
+        }
+        close(sv[0]);
+        close(sv[1]);
+        close(p[0]);
+        close(p[1]);
     }
-    int sent = 0;
-    while (sent < 4 && send_fds(sv[0], p[0], 8) == 1) sent++;
-    int refused = send_fds(sv[0], p[0], 8) == -1 && errno == ETOOMANYREFS;
-    int took = take(sv[1]) == 1;
-    row("scm.share-per-root", sent == 4 && refused && took && send_fds(sv[0], p[0], 8) == 1);
-    close(sv[0]);
-    close(sv[1]);
-    close(p[0]);
-    close(p[1]);
-    /* The service lets go of the descriptions of a closed socket in steps of its own: the rows
-     * after this one start with no share in flight. */
-    struct timespec t = {0, 200 * 1000000L};
-    nanosleep(&t, NULL);
+    row("scm.share-per-root", ok);
 }
 
 void fdx_queue(void) {
@@ -108,13 +130,13 @@ void fdx_queue(void) {
         return;
     }
     int sent = 0;
-    while (sent < 16 && send_fd(sv[0], p[0]) == 1) sent++;
+    while (sent < 16 && send_fds_wait(sv[0], p[0], 1) == 1) sent++;
     /* Sixteen are accepted, the seventeenth is refused with EAGAIN (the queue is full). */
     int again = send_fd(sv[0], p[0]) == -1 && errno == EAGAIN;
     row("scm.queue-16", sent == 16 && again);
     row("scm.pollout-when-full", sent == 16 && !writable(sv[0]));
     int took = take(sv[1]) == 1;
-    row("scm.pollout-after-take", took && writable(sv[0]) && send_fd(sv[0], p[0]) == 1);
+    row("scm.pollout-after-take", took && writable(sv[0]) && send_fds_wait(sv[0], p[0], 1) == 1);
     close(sv[0]);
     close(sv[1]);
     close(p[0]);
