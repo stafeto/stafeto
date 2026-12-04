@@ -4,8 +4,9 @@
 //! The driver of the Virtio GPU in 2D mode (Virtio 1.2, 5.7) on a
 //! virtio-mmio transport: the display service of stafeto (spec 3). One
 //! screen, whose mode the device tells (GET_DISPLAY_INFO: QEMU's `xres` and
-//! `yres`, `setup::choose`; 640 by 400 when it tells none, no screen when the
-//! mode is outside the bounds of `proto_gpu::Mode::check`), one owner at a time
+//! `yres`, `setup::choose`; 640 by 400 when it tells none, when the mode is
+//! outside the bounds of `proto_gpu::Mode::check` or when the buffers of the
+//! image do not hold it), one owner at a time
 //! (`owner`), who draws in the buffer init made (the object `fb`, 1 024 pages
 //! of cached memory of which the mode's are the screen, the device's resource
 //! 1 over it) and shows what it drew with FLUSH: a
@@ -83,7 +84,7 @@ use virtio_gpu::dma::{
 };
 use virtio_gpu::layers::{self, Cursor, Frame, Row, Send, Step};
 use virtio_gpu::owner::{self, Denied, Object, Owner, Refusal, Source as Kind};
-use virtio_gpu::setup::{CURSOR_BYTES, Chosen, Setup, choose, resources};
+use virtio_gpu::setup::{CURSOR_BYTES, Chosen, Setup, Why, choose, resources};
 use virtio_mmio::{DmaHal, Isr, OpenError, StartError};
 
 rt::entry!(main);
@@ -886,8 +887,10 @@ impl Driver {
                     None => rt::println!("virtio-gpu: no display info"),
                 }
                 // The info gives the mode. A device that tells none keeps the
-                // default; a mode over the bounds gets no screen, and the
-                // reason goes to the console (OPEN's status is then NO_DEVICE).
+                // default; so does a mode over the bounds or past the buffers
+                // of the image, and the reason goes to the console. Only buffers
+                // that do not hold the default give no screen (OPEN's status is
+                // then NO_DEVICE).
                 match choose(info, self.buffer_bytes) {
                     Chosen::Reported(mode) => {
                         self.mode = mode;
@@ -901,28 +904,44 @@ impl Driver {
                         );
                         self.setup = self.setup.after(false);
                     }
-                    Chosen::Refused(mode, why) => {
-                        rt::println!(
-                            "virtio-gpu: the mode {}x{} is not supported ({why}): no screen; \
-                             the modes have each side from 64 to {} points and the screen within \
-                             {} bytes (set the device's xres and yres)",
-                            mode.width,
-                            mode.height,
-                            proto_gpu::MAX_WIDTH,
-                            proto_gpu::BUFFER_BYTES
-                        );
-                        self.setup = Setup::Failed;
+                    Chosen::Fallback(mode, why) => {
+                        // The screen is the default mode, as the images that ship always
+                        // showed: QEMU sizes its display from the scanout rectangle.
+                        self.mode = Mode::DEFAULT;
+                        match why {
+                            Why::Bounds(why) => rt::println!(
+                                "virtio-gpu: the mode {}x{} is not supported ({why}; each side \
+                                 from 64 to {} points and the screen within {} bytes): the \
+                                 screen is the default {}x{}",
+                                mode.width,
+                                mode.height,
+                                proto_gpu::MAX_WIDTH,
+                                proto_gpu::BUFFER_BYTES,
+                                Mode::DEFAULT.width,
+                                Mode::DEFAULT.height
+                            ),
+                            Why::Buffers(capacity) => rt::println!(
+                                "virtio-gpu: the mode {}x{} needs {} pages and the buffers of \
+                                 this image have {} pages each: the screen is the default \
+                                 {}x{} (a probe takes a larger screen with --screen)",
+                                mode.width,
+                                mode.height,
+                                mode.pages(),
+                                capacity / PAGE as u64,
+                                Mode::DEFAULT.width,
+                                Mode::DEFAULT.height
+                            ),
+                        }
+                        self.setup = self.setup.after(false);
                     }
-                    Chosen::TooBig(mode, capacity) => {
+                    Chosen::NoRoom(capacity) => {
                         rt::println!(
-                            "virtio-gpu: the mode {}x{} needs {} pages and the buffers of this \
-                             image have {} pages each: no screen (the table of the image gives \
-                             the display service the buffers; a probe takes a larger screen with \
-                             --screen)",
-                            mode.width,
-                            mode.height,
-                            mode.pages(),
-                            capacity / PAGE as u64
+                            "virtio-gpu: the buffers of this image have {} pages each and the \
+                             default mode {}x{} needs {}: no screen",
+                            capacity / PAGE as u64,
+                            Mode::DEFAULT.width,
+                            Mode::DEFAULT.height,
+                            Mode::DEFAULT.pages()
                         );
                         self.setup = Setup::Failed;
                     }

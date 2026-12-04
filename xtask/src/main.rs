@@ -11974,8 +11974,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("gpu-probe 1024x768", || {
             qemu::with_screen(LARGE_SCREEN, || gpu_probe::probe(&qemu::VIRT))
         }),
-        // A device of 1920 by 1080, over the bounds: no screen, the reason on the console, OPEN
-        // is NO_DEVICE.
+        // A device of 1920 by 1080 (over the bounds), of 800 by 600 and a plain device (over the
+        // buffers of the shipped image): the screen is 640 by 400 and the console says why.
         job("gpu-probe refuse", || gpu_probe::refuse(&qemu::VIRT)),
         // The composition service on that driver: windows against QEMU's
         // screenshot, the end of a process, a program of the first

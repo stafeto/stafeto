@@ -432,28 +432,35 @@ The screen is a mode, `proto_gpu::Mode`: `width` by `height` points of 4 bytes (
 stride `width * 4`. One source gives it, the display driver (`services/virtio-gpu`), and every
 consumer takes it from the driver through the protocol that was there already.
 
-Where the mode comes from. The driver asks the device for its display information
-(GET_DISPLAY_INFO, `setup::choose`) before it makes the resources. QEMU fills the first scanout
-from the device's properties `xres` and `yres` (`cargo xtask` gives them to the device from
-`--screen`, 640 by 400 when no run says another); a device that tells none (no answer, a scanout
-that is off or has no points) leaves the default, `proto_gpu::Mode::DEFAULT`, 640 by 400, and the
-console says so. The mode is within the bounds of `Mode::check` or the driver gives no screen:
+Where the mode comes from. The images that ship show a screen of 640 by 400 whatever the device's
+`xres` and `yres` say, as they always did: a user who starts one with a plain
+`-device virtio-gpu-device` (QEMU sizes it 1280 by 800) sees the screen of 640 by 400 and one line
+on the console that says why. A larger mode is for the probe images that `--screen` builds. The
+driver asks the device for its display information (GET_DISPLAY_INFO, `setup::choose`) before it
+makes the resources; QEMU fills the first scanout from the device's properties `xres` and
+`yres` (`cargo xtask` gives them to the device from `--screen`, 640 by 400 when no run says
+another). The device's mode is the screen when both of these hold, and the default mode,
+`proto_gpu::Mode::DEFAULT`, 640 by 400, is the screen when one does not (QEMU sizes its display
+from the scanout rectangle the driver sets, so 640 by 400 shows right on a device of any size):
 
-- each side at least 64 points (`MIN_SIDE`) and at most 1 280 (`MAX_WIDTH`, `MAX_HEIGHT`), and
-  the screen's bytes at most 4 MiB (`BUFFER_BYTES`, 1 024 pages): the rule is "within 4 MiB, each
-  side at most 1 280", so 1280 by 800 (1 000 pages), 1024 by 1024 and 800 by 1280 are modes, and
-  1920 by 1080 and 1280 by 820 are not;
-- the mode also has to fit the buffers the image's table gave the driver (below): the driver
-  compares the mode's pages with the size of its objects (`memory_info`) and refuses a larger
-  one in the same way;
-- over the bounds the driver prints one line, `virtio-gpu: the mode 1920x1080 is not supported
-  (the width is over 1280 points): no screen; the modes have each side from 64 to 1280 points
-  and the screen within 4194304 bytes (set the device's xres and yres)`, makes no resource, and
-  OPEN says NO_DEVICE; the screen is never cut to a part of the mode (`cargo xtask gpu-probe
-  refuse` boots a device of 1920 by 1080 and holds all three). Over the buffers of the image the
-  line says `the mode 1024x768 needs 768 pages and the buffers of this image have 256 pages
-  each: no screen`. QEMU's own default for `xres` and `yres` is 1280 by 800, which is within the
-  bounds and needs the large buffers.
+- the mode is within the bounds of `Mode::check`: each side at least 64 points (`MIN_SIDE`) and at
+  most 1 280 (`MAX_WIDTH`, `MAX_HEIGHT`), and the screen's bytes at most 4 MiB (`BUFFER_BYTES`,
+  1 024 pages), "within 4 MiB, each side at most 1 280", so 1280 by 800 (1 000 pages), 1024 by 1024
+  and 800 by 1280 are modes, and 1920 by 1080 and 1280 by 820 are not;
+- the buffers the image's table gave the driver hold it (below): the driver compares the mode's
+  pages with the size of its objects (`memory_info`).
+
+A device that tells no usable mode (no answer, a scanout that is off or has no points) gets the
+default as well. The console has one line for each case, `virtio-gpu: the mode 1920x1080 is not
+supported (the width is over 1280 points; each side from 64 to 1280 points and the screen within
+4194304 bytes): the screen is the default 640x400`, or `the mode 1280x800 needs 1000 pages and the
+buffers of this image have 256 pages each: the screen is the default 640x400 (a probe takes a
+larger screen with --screen)`. Only buffers that do not hold the default mode either give no screen
+(NO_DEVICE and a line); the screen is never cut to a part of a mode. `cargo xtask gpu-probe refuse`
+boots a device of 1920 by 1080 on the large probe image, a device of 800 by 600 and a plain device
+(1280 by 800) on the shipped image, and holds the line and the screen of 640 by 400 for each.
+`tools/dist/run.sh` and the xtask commands that start the shell images give the device
+`xres=640,yres=400`, so the screen is the mode of the device and the console has no such line.
 
 What follows the mode.
 

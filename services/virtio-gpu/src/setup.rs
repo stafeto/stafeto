@@ -60,12 +60,22 @@ pub enum Chosen {
     /// The device tells no usable mode (no answer, a scanout that is off
     /// or empty): the default, for the reason given.
     Default(&'static str),
-    /// The device's mode is outside the bounds: no screen. The reason is
-    /// `Mode::check`'s.
-    Refused(Mode, &'static str),
+    /// The device's mode cannot be the screen (`Why`): the screen is the default mode all the
+    /// same, as it is on a device that tells none. QEMU sizes its display from the scanout
+    /// rectangle the driver sets, so 640 by 400 shows right on a device of another size.
+    Fallback(Mode, Why),
+    /// Not even the default mode fits the buffers (`capacity` bytes each): no screen.
+    NoRoom(u64),
+}
+
+/// Why the device's mode is not the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The mode is outside the bounds of `Mode::check`, for the reason it gives.
+    Bounds(&'static str),
     /// The mode is within the bounds and does not fit the buffers the image's table gave the
-    /// driver (`capacity` bytes each): no screen.
-    TooBig(Mode, u64),
+    /// driver (`capacity` bytes each).
+    Buffers(u64),
 }
 
 impl Chosen {
@@ -73,8 +83,8 @@ impl Chosen {
     pub const fn mode(self) -> Option<Mode> {
         match self {
             Chosen::Reported(mode) => Some(mode),
-            Chosen::Default(_) => Some(Mode::DEFAULT),
-            Chosen::Refused(..) | Chosen::TooBig(..) => None,
+            Chosen::Default(_) | Chosen::Fallback(..) => Some(Mode::DEFAULT),
+            Chosen::NoRoom(_) => None,
         }
     }
 }
@@ -82,7 +92,10 @@ impl Chosen {
 /// The mode of the screen from the first scanout of GET_DISPLAY_INFO's
 /// answer (`commands::first_mode`: width, height, enabled). QEMU fills it
 /// from the device's `xres` and `yres`. `capacity` is the size of each of the buffers `fb` and
-/// `pool` init gave the driver, in bytes: a mode (the default too) that needs more is `TooBig`.
+/// `pool` init gave the driver, in bytes. The device's mode is the screen when it is within the
+/// bounds and the buffers hold it; otherwise the screen is the default mode, which is what the
+/// images that ship always showed (a plain device has QEMU's own 1280 by 800), and only a
+/// default mode that the buffers do not hold gives no screen.
 pub const fn choose(info: Option<(u32, u32, bool)>, capacity: u64) -> Chosen {
     let chosen = match info {
         None => Chosen::Default("no display info"),
@@ -91,18 +104,22 @@ pub const fn choose(info: Option<(u32, u32, bool)>, capacity: u64) -> Chosen {
         Some((w, h, true)) => {
             let mode = Mode::new(w, h);
             match mode.check() {
+                Ok(()) if mode.pages() * 4096 > capacity => {
+                    Chosen::Fallback(mode, Why::Buffers(capacity))
+                }
                 Ok(()) => Chosen::Reported(mode),
-                Err(why) => Chosen::Refused(mode, why),
+                Err(why) => Chosen::Fallback(mode, Why::Bounds(why)),
             }
         }
     };
-    match chosen {
-        Chosen::Reported(mode) if mode.pages() * 4096 > capacity => Chosen::TooBig(mode, capacity),
-        Chosen::Default(_) if Mode::DEFAULT.pages() * 4096 > capacity => {
-            Chosen::TooBig(Mode::DEFAULT, capacity)
+    if chosen.mode().is_some() && Mode::DEFAULT.pages() * 4096 > capacity {
+        // Whatever the device said, the default does not fit: the buffers are too small.
+        if let Chosen::Reported(_) = chosen {
+            return chosen;
         }
-        other => other,
+        return Chosen::NoRoom(capacity);
     }
+    chosen
 }
 
 /// The bytes of the cursor's object, four pages.
@@ -273,19 +290,28 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_over_the_bounds_gets_no_screen() {
+    fn a_mode_over_the_bounds_falls_back_to_the_default_with_its_reason() {
         let c = choose(Some((1920, 1080, true)), LARGE);
         assert_eq!(
             c,
-            Chosen::Refused(Mode::new(1920, 1080), "the width is over 1280 points")
+            Chosen::Fallback(
+                Mode::new(1920, 1080),
+                Why::Bounds("the width is over 1280 points")
+            )
         );
-        assert_eq!(c.mode(), None);
-        assert_eq!(choose(Some((1280, 820, true)), LARGE).mode(), None);
-        assert_eq!(choose(Some((32, 400, true)), LARGE).mode(), None);
+        assert_eq!(c.mode(), Some(Mode::DEFAULT));
+        assert_eq!(
+            choose(Some((1280, 820, true)), LARGE).mode(),
+            Some(Mode::DEFAULT)
+        );
+        assert_eq!(
+            choose(Some((32, 400, true)), LARGE).mode(),
+            Some(Mode::DEFAULT)
+        );
     }
 
     #[test]
-    fn a_mode_that_does_not_fit_the_buffers_of_the_image_gets_no_screen() {
+    fn a_mode_that_does_not_fit_the_buffers_of_the_image_falls_back_to_the_default() {
         // The images that ship have 256 pages for each buffer (1 MiB).
         let small = 256 * 4096;
         assert_eq!(
@@ -296,25 +322,39 @@ mod tests {
             choose(Some((480, 480, true)), small).mode(),
             Some(Mode::new(480, 480))
         );
-        // 800 by 600 is 469 pages, 1024 by 768 768: they need the large buffers.
+        // 800 by 600 is 469 pages, 1024 by 768 768, QEMU's own 1280 by 800 1 000: the screen is
+        // 640 by 400 on a shipped image, as it always was.
         for (w, h) in [(800, 600), (1024, 768), (1280, 800)] {
             let c = choose(Some((w, h, true)), small);
-            assert_eq!(c, Chosen::TooBig(Mode::new(w, h), small), "{w}x{h}");
-            assert_eq!(c.mode(), None);
-            assert!(
-                choose(Some((w, h, true)), LARGE).mode().is_some(),
+            assert_eq!(
+                c,
+                Chosen::Fallback(Mode::new(w, h), Why::Buffers(small)),
                 "{w}x{h}"
             );
+            assert_eq!(c.mode(), Some(Mode::DEFAULT));
+            assert!(choose(Some((w, h, true)), LARGE).mode() == Some(Mode::new(w, h)));
         }
-        // The default mode is no excuse: a buffer under 250 pages holds no screen.
+        // A mode over the bounds is a fallback for its bounds first.
         assert_eq!(
-            choose(None, 100 * 4096),
-            Chosen::TooBig(Mode::DEFAULT, 100 * 4096)
-        );
-        // A mode over the bounds is refused for its bounds first.
-        assert!(matches!(
             choose(Some((1920, 1080, true)), small),
-            Chosen::Refused(..)
-        ));
+            Chosen::Fallback(
+                Mode::new(1920, 1080),
+                Why::Bounds("the width is over 1280 points")
+            )
+        );
+    }
+
+    #[test]
+    fn only_buffers_that_do_not_hold_the_default_give_no_screen() {
+        let tiny = 100 * 4096;
+        assert_eq!(choose(None, tiny), Chosen::NoRoom(tiny));
+        assert_eq!(choose(Some((1280, 800, true)), tiny), Chosen::NoRoom(tiny));
+        assert_eq!(choose(Some((1920, 1080, true)), tiny), Chosen::NoRoom(tiny));
+        assert_eq!(choose(None, tiny).mode(), None);
+        // A mode the tiny buffers do hold is the screen.
+        assert_eq!(
+            choose(Some((100, 100, true)), tiny),
+            Chosen::Reported(Mode::new(100, 100))
+        );
     }
 }

@@ -8,9 +8,10 @@
 //! bytes a line, FORMAT_XRGB8888 (a point is the word 0x00RRGGBB, low byte
 //! first). The driver reads the mode from the device (virtio-gpu's display
 //! information, which QEMU fills from the device's `xres` and `yres`) and
-//! keeps DEFAULT_WIDTH by DEFAULT_HEIGHT when the device tells none; a mode
-//! outside the bounds (`Mode::check`) gets no screen. Every number goes low
-//! byte first.
+//! keeps DEFAULT_WIDTH by DEFAULT_HEIGHT when the device tells none, a mode
+//! outside the bounds (`Mode::check`) or past the buffers of the image: the
+//! images that ship show the default whatever the device says. Every number
+//! goes low byte first.
 //!
 //! | Method | Session | Request | Reply | Refusals |
 //! |---|---|---|---|---|

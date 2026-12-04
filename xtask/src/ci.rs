@@ -343,7 +343,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pkg-slot breaks", 12),
     ("gpu-probe", 8),
     ("gpu-probe 1024x768", 8),
-    ("gpu-probe refuse", 8),
+    ("gpu-probe refuse", 20),
     ("input-probe", 40),
     ("posix-random", 19),
     ("posix-random-steps", 19),
