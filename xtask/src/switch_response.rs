@@ -1575,6 +1575,15 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_one_writes_the_calibrated_entries_and_the_others_keep_theirs() {
+        // Four entries are one step of the switch under -icount, half its budget of 400 us.
+        assert_eq!(ENTRIES_ONE, 4);
+        assert_eq!(ENTRIES_ICOUNT, 32);
+        assert_eq!(ENTRIES, 256);
+        assert_eq!(levels::NETD_SWITCH.budget().c_ns, 400_000);
+    }
+
+    #[test]
     fn the_times_the_budget_ran_out_come_with_the_timer_periods() {
         let all = reports(&report_lines(1, &hist(0, 98), &hist(31, 2))).unwrap();
         assert_eq!(all[0].kinds[0].spent, 3);

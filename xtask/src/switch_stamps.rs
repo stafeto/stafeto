@@ -286,22 +286,24 @@ pub fn report(lines: &[String]) -> Option<String> {
             );
         }
     }
-    // The switch is the thread that ran at the end (it froze the rings). A stint of about the
-    // whole budget says the budget ran out: the thread works at the level `low` from then until
-    // the next period of the budget begins, and every thread above `low` goes before it.
+    // The switch is the thread that ran at the end (it froze the rings). Its budget lets it run
+    // C of each T at its own level, and at the level `low` after that: a share of the CPU at
+    // or above C/T over a step of many periods says the step was held up by the budget.
     if let Some(switch) = last_run {
-        let budget_us = levels::NETD_SWITCH.budget().c_ns as f64 / 1_000.0;
-        let own: Vec<Stint> = stints(&stamps, long.free, long.end)
-            .into_iter()
-            .filter(|st| st.thread == switch)
-            .collect();
-        let spent = own
+        let budget = levels::NETD_SWITCH.budget();
+        let own: u64 = who
             .iter()
-            .filter(|st| long.us(st.to - st.from) >= budget_us * 0.9)
-            .count();
+            .filter(|h| h.thread == switch)
+            .map(|h| h.ticks)
+            .sum();
         out += &format!(
-            "the switch (thread {switch}): {} stints in the step, {spent} of them of at least 90 % of its budget ({budget_us:.0} us): the budget ran out {spent} times, and between those stints the switch stood at the level `low`\n",
-            own.len()
+            "the switch (thread {switch}) held {:.0} us of the {:.0} us ({:.1} %); its budget is {} us of each {} us ({:.1} %)\n",
+            long.us(own),
+            long.us(window),
+            100.0 * own as f64 / window.max(1) as f64,
+            budget.c_ns / 1_000,
+            budget.t_ns / 1_000,
+            100.0 * budget.c_ns as f64 / budget.t_ns as f64
         );
     }
     let irqs = stamps
@@ -433,6 +435,10 @@ mod tests {
         assert!(text.contains("  thread     7  "), "{text}");
         assert!(!text.contains("WARNING"), "{text}");
         assert!(text.contains("(ran at the end: the switch)"), "{text}");
+        assert!(
+            text.contains("the switch (thread 5) held 100 us of the 8000 us (1.2 %); its budget is 400 us of each 1000 us (40.0 %)"),
+            "{text}"
+        );
         // Thread 7 held 7000 us in one stint.
         assert!(text.contains("7000 us"), "{text}");
         assert!(report(&["netd: switch stamps seq 6 none".to_owned()]).is_none());
