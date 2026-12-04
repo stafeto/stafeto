@@ -523,6 +523,12 @@ pub const BUDGET_SHARE_MAX_PPM: u64 = 750_000;
 /// them (the guarantee of the budgets is for the levels at 33 and above).
 pub const CPU0_RESERVE_PPM: u64 = 30_000;
 
+/// What the budgets of CPU 1 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
+/// does not have yet: the data thread of the layer service first (3 %). The sum of the table's
+/// budgets on CPU 1 and this is at most the limit, so a budget added later for either finds its
+/// room.
+pub const CPU1_RESERVE_PPM: u64 = 30_000;
+
 /// A time budget of one thread of a record (spec 8, `budget_create`):
 /// init makes it on `cpu` with the system resource's right `BUDGET`, and
 /// gives it to each instance of the record in its start data under `name`;
@@ -1096,7 +1102,7 @@ impl fmt::Display for TableError<'_> {
             ),
             TableError::BudgetShare { cpu, ppm } => write!(
                 f,
-                "the budgets on CPU {cpu} take {ppm} parts per million of it (CPU 0 with its reserve of {CPU0_RESERVE_PPM}), at most {BUDGET_SHARE_MAX_PPM}"
+                "the budgets on CPU {cpu} take {ppm} parts per million of it (CPU 0 with its reserve of {CPU0_RESERVE_PPM}, CPU 1 with {CPU1_RESERVE_PPM}), at most {BUDGET_SHARE_MAX_PPM}"
             ),
             TableError::Free { record } => write!(
                 f,
@@ -1250,10 +1256,10 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
         }
     }
     for (cpu, &sum) in ppm.iter().enumerate() {
-        let sum = if cpu == 0 {
-            sum + CPU0_RESERVE_PPM
-        } else {
-            sum
+        let sum = match cpu {
+            0 => sum + CPU0_RESERVE_PPM,
+            1 => sum + CPU1_RESERVE_PPM,
+            _ => sum,
         };
         // The break: a table whose budgets take all of a CPU passes.
         if cfg!(not(feature = "break-budget-share")) && sum > BUDGET_SHARE_MAX_PPM {
@@ -5222,10 +5228,22 @@ mod tests {
                 ppm: 750_001
             })
         );
-        // The reserve of CPU 0 is that CPU's alone: the same share fits CPU 1 up to the limit.
-        static FULL: [Budget; 1] = [budget("full", 1, 750_000, 1_000_000)];
-        assert!(check(&[budgeted("a", &FULL)]).is_ok());
+        // CPU 1 has a reserve of its own: its budgets fit up to the limit less that reserve, and
+        // a CPU above them (CPU 2) has none.
+        static FULL1: [Budget; 1] = [budget("full", 1, 720_000, 1_000_000)];
+        assert!(check(&[budgeted("a", &FULL1)]).is_ok());
+        static OVER1: [Budget; 1] = [budget("over", 1, 720_001, 1_000_000)];
+        assert_eq!(
+            check(&[budgeted("a", &OVER1)]),
+            Err(TableError::BudgetShare {
+                cpu: 1,
+                ppm: 750_001
+            })
+        );
+        static FULL2: [Budget; 1] = [budget("full", 2, 750_000, 1_000_000)];
+        assert!(check(&[budgeted("a", &FULL2)]).is_ok());
         assert_eq!(CPU0_RESERVE_PPM, 30_000);
+        assert_eq!(CPU1_RESERVE_PPM, 30_000);
     }
 
     #[test]
@@ -5331,15 +5349,16 @@ mod tests {
     #[test]
     fn the_budgets_of_cpu_one_with_the_layer_service_worker_stay_within_the_cap() {
         // The hasher of the layer service (the seals and the checks, and with them the start from a
-        // MANIFEST, which waits for it) has 2 ms of each 10 ms on CPU 1: 20 %, and its worker (the
+        // MANIFEST, which waits for it) has 1.5 ms of each 10 ms on CPU 1: 15 %, and its worker (the
         // copies up and the writes of COMPOSITION) 0.5 ms of each 10 ms: 5 %. With the data file
-        // service's worker (30 %) and the network stack (20 %) CPU 1 of EC2 is at the 75 % the
-        // table allows.
+        // service's worker (30 %) and the network stack (20 %) CPU 1 of EC2 is at 70 %, and with
+        // the console driver (1.5 %) and the reserve of CPU 1 (3 %) at 74.5 % of the 75 % the table
+        // allows.
         let work = pkg::LAYERD_BUDGETS
             .iter()
             .find(|b| b.name == "work")
             .unwrap();
-        assert_eq!((work.cpu, work.share_ppm()), (1, 200_000));
+        assert_eq!((work.cpu, work.share_ppm()), (1, 150_000));
         let copy = pkg::LAYERD_BUDGETS
             .iter()
             .find(|b| b.name == "copy")
@@ -5351,8 +5370,8 @@ mod tests {
             .filter(|b| b.cpu == 1)
             .map(Budget::share_ppm)
             .sum();
-        assert_eq!(on_one, 750_000);
-        assert_eq!(on_one, BUDGET_SHARE_MAX_PPM);
+        assert_eq!(on_one, 700_000);
+        assert!(on_one + CPU1_RESERVE_PPM <= BUDGET_SHARE_MAX_PPM);
     }
 
     #[test]

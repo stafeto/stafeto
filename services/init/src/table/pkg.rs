@@ -512,7 +512,7 @@ pub const DATAFS: Record = Record {
 pub const LAYERD_BUDGETS: &[Budget] = &[
     Budget::of("serve", levels::LAYERD.budget()),
     // The hasher thread (the seals and the checks of the layers, the load of a MANIFEST, the merge of
-    // a SQUASH and the removal of layers), as the worker of the data file service has one: 2 ms of
+    // a SQUASH and the removal of layers), as the worker of the data file service has one: 1.5 ms of
     // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest.
     Budget::of("work", levels::LAYERD_HASHER.budget()),
     // The worker thread of the copies up and of the writes of COMPOSITION: 0.5 ms of each 10 ms on
@@ -540,8 +540,8 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// changes for its calls, so the budget is short and its `low` level is 30, which the lock waits
 /// out in 9.5 ms at most), with sessions of its own with the two file services (a second CONNECT
 /// to each gives a session of its own: init labels each) and a window of 128 KiB. The hasher
-/// (`services/layerd/src/hasher.rs`) works under the budget `work` (2 ms of each 10 ms, as the
-/// worker of the data file service, which also stands at 33 and which it calls): it
+/// (`services/layerd/src/hasher.rs`) works under the budget `work` (1.5 ms of each 10 ms; the worker of
+/// the data file service, which also stands at 33 and which it calls, has 3 ms): it
 /// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
 /// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH
 /// and removes the files of removed layers, with a third session with the data file service and a
