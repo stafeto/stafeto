@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <poll.h>
+#include <sys/epoll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
@@ -28,6 +29,7 @@ int stafeto_watch_kill_pipe(uint32_t);
 int stafeto_poll_level(uint32_t);
 uint64_t stafeto_poll_leaks(void);
 uint64_t stafeto_poll_queued(void);
+uint64_t stafeto_poll_sleeps(void);
 #define CHECK(c) do { if (!(c)) { printf("posix-poll: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
 #define IN 1u
 #define OUT 4u
@@ -638,6 +640,37 @@ static int server_gone(void) {
     return 0;
 }
 
+/* A timed wait with nothing ready sleeps once: the timer ends it. The timer of a wait is made with
+ * a labelled copy of the channel, whose drop left a CLIENT_GONE that the first sleep took (#884):
+ * a wasted turn that made a lost wakeup look like a timeout. */
+static int first_timed_wait(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    struct pollfd item = {ends[0], POLLIN, 0};
+    uint64_t before = stafeto_poll_sleeps();
+    CHECK(poll(&item, 1, 30) == 0);
+    uint64_t polled = stafeto_poll_sleeps() - before;
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(ends[0], &reads);
+    struct timeval timeout = {0, 30000};
+    before = stafeto_poll_sleeps();
+    CHECK(select(ends[0] + 1, &reads, NULL, NULL, &timeout) == 0);
+    uint64_t selected = stafeto_poll_sleeps() - before;
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLIN, .data.fd = ends[0]}, out;
+    CHECK(ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, ends[0], &ev) == 0);
+    before = stafeto_poll_sleeps();
+    CHECK(epoll_wait(ep, &out, 1, 30) == 0);
+    uint64_t waited = stafeto_poll_sleeps() - before;
+    CHECK(close(ep) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: sleeps of a timed wait with nothing ready: poll %d, select %d, epoll_wait %d\n", (int)polled,
+           (int)selected, (int)waited);
+    CHECK(polled == 1 && selected == 1 && waited <= 1);
+    printf("posix-poll: a timed wait with nothing ready sleeps once\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* A file-loaded image supplies the region map required by fork. */
     if (argc == 1) {
@@ -649,6 +682,7 @@ int main(int argc, char **argv) {
     CHECK(argc == 6 && lifecycle_resume(argv) == 0);
     CHECK(lower_writer_ready() == 0);
     CHECK(channel_stays_empty() == 0);
+    CHECK(first_timed_wait() == 0);
     int result = frontends();
     if (result != 0) return result;
     result = service_watches();

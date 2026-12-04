@@ -6306,6 +6306,10 @@ fn posix_poll_probe() -> Result<(), String> {
     )?;
     qemu::expect_marker(&output, "posix-poll: poll and select of 64 descriptions ok")?;
     qemu::expect_marker(&output, "posix-poll: server gone reports POLLERR, no panic")?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a timed wait with nothing ready sleeps once",
+    )?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
         &output,

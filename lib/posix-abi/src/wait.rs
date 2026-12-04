@@ -31,6 +31,13 @@ static BUILDS: AtomicU64 = AtomicU64::new(0);
 pub fn probe_watch_builds() -> u64 {
     BUILDS.load(Ordering::Relaxed)
 }
+/// How many times a wait slept and was woken (a `receive` of the engine returned), for the probes.
+static SLEEPS: AtomicU64 = AtomicU64::new(0);
+
+/// The number of sleeps of waits in this process so far.
+pub fn probe_sleeps() -> u64 {
+    SLEEPS.load(Ordering::Relaxed)
+}
 /// How many subscriptions were dropped with a cleanup that was not confirmed.
 static LEAKS: AtomicU64 = AtomicU64::new(0);
 
@@ -767,6 +774,11 @@ pub(crate) struct Watching {
     // descriptions are still held.
     subscriptions: [Subscription; 8],
     timer: Option<Handle<Timer>>,
+    /// The labelled copy of the thread's channel the timer was made through. It lives as long as
+    /// the timer: its drop, when the timer was made, left a CLIENT_GONE of its session on the
+    /// channel that the first sleep took, a turn with nothing ready (#884). Dropped with the
+    /// timer, the notice comes after the wait and `close` empties it with the others.
+    timer_label: Option<Handle<Channel>>,
     pins: Pins,
     /// What the snapshot already knows (a descriptor that is not open).
     known: [u32; LIMIT],
@@ -831,6 +843,7 @@ impl Watching {
     pub(crate) const BLANK: Self = Self {
         subscriptions: [Subscription::BLANK; 8],
         timer: None,
+        timer_label: None,
         pins: Pins::BLANK,
         known: [0; LIMIT],
         ready: [0; LIMIT],
@@ -963,6 +976,7 @@ impl Watching {
         self.len = items.len();
         self.id = id;
         self.timer = None;
+        self.timer_label = None;
         Ok(())
     }
 
@@ -1194,11 +1208,13 @@ impl Watching {
                                 .map_err(kernel_error)?;
                         self.timer =
                             Some(sys::timer_create(&labelled, level).map_err(kernel_error)?);
+                        self.timer_label = Some(labelled);
                     }
                     sys::timer_set(self.timer.as_ref().ok_or(EIO)?, until).map_err(kernel_error)?;
                 }
                 let incoming = crate::fast::receive(&channel);
                 drop(guard);
+                SLEEPS.fetch_add(1, Ordering::Relaxed);
                 match incoming {
                     Ok(_) | Err(Error::Interrupted) => {}
                     Err(error) => return Err(kernel_error(error)),
@@ -1238,6 +1254,7 @@ impl Watching {
             cleanup_error.get_or_insert(error);
         }
         self.timer = None;
+        self.timer_label = None;
         // Late wakeups and the CLIENT_GONE of the sessions above stay queued on the
         // thread's channel and each holds a source place; drain them so the places
         // of the next wait are free.
