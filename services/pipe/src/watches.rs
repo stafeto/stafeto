@@ -184,9 +184,10 @@ impl<const N: usize> Pool<N> {
         let ready = check
             && last
             && (0..r.set.len).any(|i| {
-                pipes.queue_readiness(u32::from(r.queues[i]))
-                    & (r.set.items[i].events | proto_wire::watch::ALWAYS)
-                    != 0
+                proto_wire::watch::answer(
+                    pipes.queue_readiness(u32::from(r.queues[i])),
+                    r.set.items[i].events,
+                ) != 0
             });
         Ok(Portion {
             subscribed,

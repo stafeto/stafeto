@@ -730,7 +730,7 @@ fn run(
     selecting: bool,
     net: Option<&mut NetWait>,
 ) -> Result<usize, i32> {
-    run_waking(items, until, handled, selecting, net, None)
+    run_waking(items, &[], None, until, handled, selecting, net, None)
 }
 
 /// `run` that also ends when `wake` says so. `wake` is asked at the top of
@@ -739,8 +739,11 @@ fn run(
 /// notifications) is set by a receiver that runs outside this loop, and the
 /// kernel keeps a notification until a receive takes it, so a notification
 /// that comes after the second look ends the receive at once.
+#[allow(clippy::too_many_arguments)]
 fn run_waking(
     items: &mut [PollFd],
+    extra: &[u32],
+    seq: Option<&mut [u8]>,
     until: Option<u64>,
     handled: u64,
     selecting: bool,
@@ -748,7 +751,7 @@ fn run_waking(
     wake: Option<fn() -> bool>,
 ) -> Result<usize, i32> {
     let mut watching = Watching::BLANK;
-    watching.build(items, selecting, net.as_deref_mut())?;
+    watching.build(items, extra, selecting, net.as_deref_mut())?;
     if let Some(net) = net.as_deref_mut() {
         net.late_at = until;
     }
@@ -760,6 +763,9 @@ fn run_waking(
         || threads::cancel::requested()
     {
         return Err(EINTR);
+    }
+    if let Some(seq) = seq {
+        watching.sequences(seq);
     }
     Ok(watching.revents(items))
 }
@@ -852,6 +858,7 @@ impl Watching {
     pub(crate) fn build(
         &mut self,
         items: &[PollFd],
+        extra: &[u32],
         selecting: bool,
         net: Option<&mut NetWait>,
     ) -> Result<(), i32> {
@@ -921,7 +928,9 @@ impl Watching {
                 Some(Target::Pipe(end)) => {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
                     subscriptions[at].owner = transport.pipes().map_err(crate::error)?.raw().0;
-                    subscriptions[at].add(*end, requested, index);
+                    // The write sequence of an eventfd by edge rides with the events.
+                    let more = extra.get(index).copied().unwrap_or(0);
+                    subscriptions[at].add(*end, requested | more, index);
                 }
                 Some(Target::Fifo(target)) => {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
@@ -1285,6 +1294,13 @@ impl Watching {
         cleanup_error.map_or(Ok(()), Err)
     }
 
+    /// The write sequence each entry of an eventfd came back with (`watch::SEQ`), into `out`.
+    pub(crate) fn sequences(&self, out: &mut [u8]) {
+        for (seq, word) in out.iter_mut().zip(&self.ready) {
+            *seq = (*word >> watch::SEQ_SHIFT) as u8;
+        }
+    }
+
     /// The events that came, into the entries; how many entries have some.
     pub(crate) fn revents(&self, items: &mut [PollFd]) -> usize {
         // A socket of the pipe service whose peer went says POLLRDHUP with its
@@ -1359,11 +1375,13 @@ pub fn poll(items: &mut [PollFd], duration: Option<u64>, mask: Option<u64>) -> R
 /// service's set with them (`epoll::pwait`): `run` with the set's wait.
 pub(crate) fn run_net(
     items: &mut [PollFd],
+    extra: &[u32],
+    seq: &mut [u8],
     net: Option<&mut NetWait>,
     until: Option<u64>,
     handled: u64,
 ) -> Result<usize, i32> {
-    run_waking(items, until, handled, false, net, None)
+    run_waking(items, extra, Some(seq), until, handled, false, net, None)
 }
 
 /// POLLRDHUP of Linux: the peer of a stream shut its writing or went.

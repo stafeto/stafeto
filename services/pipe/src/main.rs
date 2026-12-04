@@ -989,7 +989,7 @@ impl PipeService {
                 Err(code) => return status(code),
             };
             *queue = canonical as u16;
-            ready.events[i] = events & (set.items[i].events | watch::ALWAYS);
+            ready.events[i] = watch::answer(events, set.items[i].events);
         }
         rt::service::step_detail(set.len as u64);
         if ready.any() {

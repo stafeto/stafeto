@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,7 +131,7 @@ static void epoll_level(void) {
     row("eventfd.epoll-level", ok);
 }
 
-/* Linux reports an edge for every write; the guest reports the change from empty. */
+/* Linux reports an edge for every write, also while the counter has a value (the waker of mio). */
 static void epollet_rewrite(void) {
     int fd = eventfd(0, EFD_NONBLOCK), ep = epoll_create1(0), ok = 0;
     if (fd >= 0 && ep >= 0) {
@@ -144,6 +145,50 @@ static void epollet_rewrite(void) {
     if (fd >= 0) close(fd);
     if (ep >= 0) close(ep);
     row("eventfd.epollet-rewrite", ok);
+}
+
+/* The waker of mio: an edge-triggered watch that is never read from, written to by another thread
+ * and by a child, wakes the wait each time (and a wait finds nothing when nothing was written). */
+static void *write_later(void *arg) {
+    int fd = *(int *)arg;
+    struct timespec t = {0, 60 * 1000000L};
+    nanosleep(&t, NULL);
+    return put(fd, 1) ? NULL : arg;
+}
+
+static void epollet_waker(void) {
+    int fd = eventfd(0, EFD_NONBLOCK), ep = epoll_create1(0), ok = 0;
+    if (fd >= 0 && ep >= 0) {
+        struct epoll_event ev = {EPOLLIN | EPOLLET, {.fd = fd}}, out[2];
+        ok = epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0;
+        for (int round = 0; ok && round < 4; round++) {
+            pthread_t t;
+            ok = pthread_create(&t, NULL, write_later, &fd) == 0;
+            if (!ok) break;
+            ok = epoll_wait(ep, out, 2, 3000) == 1 && out[0].data.fd == fd;
+            void *failed;
+            ok = pthread_join(t, &failed) == 0 && failed == NULL && ok;
+            /* Nothing was written since: no edge. */
+            ok = ok && epoll_wait(ep, out, 2, 0) == 0;
+        }
+        /* A write of another process is an edge too. */
+        pid_t pid = ok ? fork() : -1;
+        if (pid == 0) {
+            struct timespec t = {0, 60 * 1000000L};
+            nanosleep(&t, NULL);
+            _exit(put(fd, 1) ? 0 : 1);
+        }
+        ok = ok && epoll_wait(ep, out, 2, 3000) == 1;
+        if (pid > 0) {
+            int status = 0;
+            ok = waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+        }
+        /* The counter never was read, so it holds what the writes made. */
+        ok = ok && get(fd) == 5;
+    }
+    if (fd >= 0) close(fd);
+    if (ep >= 0) close(ep);
+    row("eventfd.epollet-waker", ok);
 }
 
 static void fork_shared(void) {
@@ -276,6 +321,7 @@ void fdx_eventfd(void) {
     poll_in_out();
     epoll_level();
     epollet_rewrite();
+    epollet_waker();
     fork_shared();
     scm_shared();
     exec_kept();

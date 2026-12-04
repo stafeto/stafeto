@@ -120,3 +120,4 @@ signalfd.timer-signal: yes
 signalfd.timer-overrun: yes
 signalfd.read-eintr: yes
 signalfd.smp-once: yes
+eventfd.epollet-waker: yes

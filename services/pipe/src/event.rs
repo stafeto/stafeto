@@ -20,6 +20,9 @@ pub(super) struct Event {
     nonblock: bool,
     semaphore: bool,
     count: u64,
+    /// The writes of the eventfd, counted modulo 256 (`watch::SEQ_MASK` of its readiness): an
+    /// edge-triggered watch of the layer is told of each one.
+    writes: u8,
     root: u64,
     waiters: End,
 }
@@ -31,6 +34,7 @@ impl Event {
         nonblock: false,
         semaphore: false,
         count: 0,
+        writes: 0,
         root: 0,
         waiters: End::NONE,
     };
@@ -88,6 +92,7 @@ impl Events {
         }
         (if e.count != 0 { watch::READ } else { 0 })
             | (if e.count < MAX_COUNT { watch::WRITE } else { 0 })
+            | u32::from(e.writes) << watch::SEQ_SHIFT
     }
 }
 
@@ -138,6 +143,7 @@ impl Pipes {
             nonblock: flags & NONBLOCK != 0,
             semaphore: flags & SEMAPHORE != 0,
             count: u64::from(initial),
+            writes: 0,
             root,
             waiters: End::NONE,
         };
@@ -192,6 +198,9 @@ impl Pipes {
             Some(sum) if sum <= MAX_COUNT => {
                 e.count = sum;
                 if add != 0 {
+                    if !cfg!(feature = "break-eventfd-no-sequence") {
+                        e.writes = e.writes.wrapping_add(1);
+                    }
                     wakes.add(e.waiters.waiters);
                 }
                 Ok(Some(WIDTH))
@@ -410,6 +419,37 @@ mod tests {
         assert_eq!(queue, event_queue(e));
         assert_eq!(ready & watch::READ, 0);
         assert_eq!(p.queue_readiness(queue), ready);
+    }
+
+    #[test]
+    fn each_write_changes_the_sequence_of_the_readiness_and_a_read_does_not() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, 0, 0);
+        let seq = |p: &Pipes| p.queue_readiness(event_queue(e)) >> watch::SEQ_SHIFT & 0xff;
+        assert_eq!(seq(&p), 0);
+        put(&mut p, &held, e, 1).unwrap();
+        assert_eq!(seq(&p), 1);
+        // A write that finds the counter not 0 changes it too: the edge of Linux.
+        put(&mut p, &held, e, 1).unwrap();
+        assert_eq!(seq(&p), 2);
+        let (_, ready) = p.watch_endpoint(&held, e).unwrap();
+        let asked = watch::IN | watch::SEQ | watch::SINCE | 2 << watch::SEQ_SHIFT;
+        assert_eq!(watch::answer(ready, asked), 0);
+        put(&mut p, &held, e, 1).unwrap();
+        let (_, ready) = p.watch_endpoint(&held, e).unwrap();
+        assert_eq!(
+            watch::answer(ready, asked),
+            watch::IN | 3 << watch::SEQ_SHIFT
+        );
+        // A read and a write of 0 leave it alone; the counter of 256 writes comes round.
+        assert_eq!(take(&mut p, &held, e), Ok(Some(3)));
+        put(&mut p, &held, e, 0).unwrap();
+        assert_eq!(seq(&p), 3);
+        for _ in 0..256 {
+            put(&mut p, &held, e, 1).unwrap();
+        }
+        assert_eq!(seq(&p), 3);
     }
 
     #[test]

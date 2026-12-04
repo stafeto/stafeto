@@ -30,6 +30,34 @@ pub const ALWAYS: u32 = ERR | HUP | NVAL;
 pub const RDHUP: u32 = 0x2000;
 /// The bits an item and a readiness may carry.
 pub const WIRE_EVENTS: u32 = EVENTS | RDHUP;
+/// Item bit (eventfd only): the readiness carries the write sequence of the eventfd in bits 16 to
+/// 23 (`SEQ_MASK`), when it has an event to give.
+pub const SEQ: u32 = 0x4000;
+/// Item bit (eventfd only, with `SEQ`): the events `READ` count only when the write sequence of
+/// the eventfd differs from the one in bits 16 to 23 of the item, which the layer saw last. A
+/// write changes the sequence, so an edge-triggered watch is told of each write, whatever the
+/// counter held.
+pub const SINCE: u32 = 0x8000;
+pub const SEQ_SHIFT: u32 = 16;
+/// The bits of the write sequence in a readiness and in an item.
+pub const SEQ_MASK: u32 = 0xff << SEQ_SHIFT;
+/// The bits of the write sequence an item may carry.
+pub const SEQ_BITS: u32 = SEQ | SINCE | SEQ_MASK;
+/// The bits an item may carry.
+pub const ITEM_BITS: u32 = WIRE_EVENTS | SEQ_BITS;
+
+/// The events of the element asked for as `asked` out of the readiness `word` of its queue (an
+/// eventfd's word carries its write sequence in `SEQ_MASK`).
+pub const fn answer(word: u32, asked: u32) -> u32 {
+    let mut out = word & ((asked & WIRE_EVENTS) | ALWAYS);
+    if asked & SINCE != 0 && (word & SEQ_MASK) == (asked & SEQ_MASK) {
+        out &= !READ;
+    }
+    if asked & (SEQ | SINCE) != 0 && out != 0 {
+        out |= word & SEQ_MASK;
+    }
+    out
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Item {
@@ -71,7 +99,7 @@ impl Set {
                 description: body.u32()?,
                 events: body.u32()?,
             };
-            if item.events & !WIRE_EVENTS != 0 {
+            if item.events & !ITEM_BITS != 0 {
                 return Err(Status::BadSize);
             }
         }
@@ -85,7 +113,7 @@ impl Set {
         }
         w.u32(self.len as u32)?;
         for item in &self.items[..self.len] {
-            if item.events & !WIRE_EVENTS != 0 {
+            if item.events & !ITEM_BITS != 0 {
                 return Err(Status::BadSize);
             }
             w.u32(item.description)?;
@@ -139,7 +167,7 @@ impl Set {
             events: [0; MAX],
         };
         for (out, item) in ready.events[..self.len].iter_mut().zip(&self.items) {
-            *out = readiness(item.description) & (item.events | ALWAYS);
+            *out = answer(readiness(item.description), item.events);
         }
         ready
     }
@@ -186,7 +214,7 @@ impl Ready {
         };
         for event in &mut ready.events[..len] {
             *event = body.u32()?;
-            if *event & !WIRE_EVENTS != 0 {
+            if *event & !(WIRE_EVENTS | SEQ_MASK) != 0 {
                 return Err(Status::BadSize);
             }
         }
@@ -374,8 +402,37 @@ mod tests {
         let mut w = Writer::new();
         set.write(&mut w).unwrap();
         assert_eq!(Set::parse(Reader::new(w.as_bytes())), Ok(set));
-        set.items[0].events = 0x4000;
+        set.items[0].events = 0x400;
         assert_eq!(set.write(&mut Writer::new()), Err(Status::BadSize));
         assert_eq!(key(Reader::new(&0u64.to_le_bytes())), Err(Status::BadSize));
+        // The write sequence of an eventfd goes in an item and comes back in a readiness.
+        set.items[0].events = IN | SEQ | SINCE | 7 << SEQ_SHIFT;
+        let mut w = Writer::new();
+        set.write(&mut w).unwrap();
+        assert_eq!(Set::parse(Reader::new(w.as_bytes())), Ok(set));
+    }
+
+    #[test]
+    fn a_since_item_hears_of_a_write_the_counter_hid() {
+        let word = |seq: u32| READ | WRITE | seq << SEQ_SHIFT;
+        // An item with no sequence takes the events as before, and the sequence stays out.
+        assert_eq!(answer(word(3), IN), IN);
+        assert_eq!(answer(word(3), OUT), OUT);
+        // SEQ brings the sequence with an event.
+        assert_eq!(answer(word(3), IN | SEQ), IN | 3 << SEQ_SHIFT);
+        assert_eq!(answer(READ, OUT | SEQ), 0);
+        // SINCE: the same sequence is no event, another is, whatever the counter held.
+        assert_eq!(answer(word(3), IN | SEQ | SINCE | 3 << SEQ_SHIFT), 0);
+        assert_eq!(
+            answer(word(4), IN | SEQ | SINCE | 3 << SEQ_SHIFT),
+            IN | 4 << SEQ_SHIFT
+        );
+        // An eventfd that holds nothing has no event to give, whatever its sequence.
+        assert_eq!(answer(WRITE | 9 << SEQ_SHIFT, IN | SEQ | SINCE), 0);
+        // The events that are always told come through.
+        assert_eq!(
+            answer(HUP | 3 << SEQ_SHIFT, IN | SEQ | SINCE | 3 << SEQ_SHIFT),
+            HUP | 3 << SEQ_SHIFT
+        );
     }
 }

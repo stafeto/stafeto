@@ -330,7 +330,9 @@ impl WatchSet {
             };
             let events = le32(rest, at).ok_or(Status::BadSize)?;
             at += 4;
-            if !(Endpoint { id, generation }).valid() || events & !proto_wire::watch::EVENTS != 0 {
+            if !(Endpoint { id, generation }).valid()
+                || events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS) != 0
+            {
                 return Err(Status::BadSize);
             }
             set.items[i] = proto_wire::watch::Item {
@@ -351,7 +353,9 @@ impl WatchSet {
         w.u32(self.len as u32)?;
         for i in 0..self.len {
             self.endpoint(i).write(w)?;
-            if self.items[i].events & !proto_wire::watch::EVENTS != 0 {
+            if self.items[i].events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS)
+                != 0
+            {
                 return Err(Status::BadSize);
             }
             w.u32(self.items[i].events)?;
@@ -370,7 +374,7 @@ impl WatchSet {
         };
         for i in 0..self.len {
             ready.events[i] =
-                readiness(self.endpoint(i)) & (self.items[i].events | proto_wire::watch::ALWAYS);
+                proto_wire::watch::answer(readiness(self.endpoint(i)), self.items[i].events);
         }
         ready
     }
@@ -390,7 +394,7 @@ mod tests {
         for i in 0..set.len {
             let endpoint = Endpoint::parse(&mut body)?;
             let events = body.u32()?;
-            if events & !proto_wire::watch::EVENTS != 0 {
+            if events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS) != 0 {
                 return Err(Status::BadSize);
             }
             set.items[i] = proto_wire::watch::Item {
