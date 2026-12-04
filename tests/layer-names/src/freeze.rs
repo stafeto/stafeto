@@ -80,9 +80,58 @@ fn freeze_run(note: &[u8]) -> i32 {
         say(format_args!("freeze FAILED: the note"));
         return 1;
     }
-    match take_long(&s, w.as_bytes(), "freeze") {
-        Ok((bytes, n)) => result(&bytes[..n]),
-        Err(code) => code,
+    let (bytes, n) = match take_long(&s, w.as_bytes(), "freeze") {
+        Ok(done) => done,
+        Err(code) => return code,
+    };
+    // FREEZE answers at the commit (#839): the time of the reply is told, and the seal is waited for
+    // with SEALED.
+    let text = core::str::from_utf8(note).unwrap_or("?");
+    say(format_args!(
+        "freeze {text} replied at {} ms of uptime",
+        up_ms()
+    ));
+    let frozen = match l::Frozen::read(&bytes[..n]) {
+        Ok(f) => f,
+        Err(_) => {
+            say(format_args!("freeze FAILED: the record is none"));
+            return 1;
+        }
+    };
+    if frozen.sealed.is_sealed() {
+        return result(&bytes[..n]);
+    }
+    let mut ask = Writer::new();
+    if l::write_select(
+        l::Method::Sealed,
+        &l::Selector::Number(frozen.sealed.number),
+        l::ALLOW_STACK,
+        &mut ask,
+    )
+    .is_err()
+    {
+        say(format_args!("freeze FAILED: the request SEALED"));
+        return 1;
+    }
+    let (sealed, m) = match take_long(&s, ask.as_bytes(), "sealed") {
+        Ok(done) => done,
+        Err(code) => return code,
+    };
+    match l::Sealed::read(&sealed[..m]) {
+        Ok(record) if record.is_sealed() => {
+            say(format_args!(
+                "freeze ok frozen={} live={} root={} chain={}",
+                record.number,
+                frozen.live,
+                core::str::from_utf8(&hex(&record.root)).unwrap_or("?"),
+                core::str::from_utf8(&hex(&record.chain)).unwrap_or("?"),
+            ));
+            0
+        }
+        _ => {
+            say(format_args!("freeze FAILED: the record of SEALED"));
+            1
+        }
     }
 }
 
@@ -278,7 +327,9 @@ pub fn queued(note: &[u8]) -> i32 {
     };
     let frozen = match take_key(&a, key_a, "queued freeze") {
         Ok((bytes, n)) => match l::Frozen::read(&bytes[..n]) {
-            Ok(f) if f.sealed.is_sealed() && f.sealed.number == live => f.sealed.number,
+            // The FREEZE answers at the commit (the layer unsealed); the ROLLBACK to that layer waited
+            // in the queue for its seal (#839).
+            Ok(f) if f.sealed.number == live => f.sealed.number,
             _ => {
                 say(format_args!("queued FAILED: the record of the freeze"));
                 return 1;

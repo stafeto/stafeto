@@ -147,16 +147,17 @@ fn is_hex(text: &str, digits: usize) -> bool {
     text.len() == digits && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The fields of `froze layer NN, root R, chain C, live layer MM`: R, C and MM.
-fn froze(line: &str, layer: &str) -> Option<(String, String, String)> {
-    let rest = line.strip_prefix(&format!("froze layer {layer}, root "))?;
-    let (root, rest) = rest.split_once(", chain ")?;
-    let (chain, live) = rest.split_once(", live layer ")?;
-    (is_hex(root, 64)
-        && is_hex(chain, 64)
-        && live.len() == 2
-        && live.bytes().all(|c| c.is_ascii_digit()))
-    .then(|| (root.to_owned(), chain.to_owned(), live.to_owned()))
+/// The live layer of `froze layer NN, live layer MM`: the line of the commit of a freeze.
+fn froze(line: &str, layer: &str) -> Option<String> {
+    let live = line.strip_prefix(&format!("froze layer {layer}, live layer "))?;
+    (live.len() == 2 && live.bytes().all(|c| c.is_ascii_digit())).then(|| live.to_owned())
+}
+
+/// The fields of `layer NN sealed, root R, chain C`: R and C, the line of the seal of a freeze.
+fn sealed(line: &str, layer: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix(&format!("layer {layer} sealed, root "))?;
+    let (root, chain) = rest.split_once(", chain ")?;
+    (is_hex(root, 64) && is_hex(chain, 64)).then(|| (root.to_owned(), chain.to_owned()))
 }
 
 /// A line of `layer list` of layer `number` in `state` with `seal` (`sealed` or `unsealed`).
@@ -190,7 +191,9 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
 
     let one = step(&said, "freeze1");
     let line = one.needs(0, "`froze layer 00`", |l| froze(l, "00").is_some())?;
-    let (root, chain, live) = froze(line, "00").ok_or("freeze1")?;
+    let live = froze(line, "00").ok_or("freeze1")?;
+    let sealed_line = one.needs(0, "`layer 00 sealed`", |l| sealed(l, "00").is_some())?;
+    let (root, chain) = sealed(sealed_line, "00").ok_or("freeze1")?;
     if root != chain || live != "01" {
         return Err(format!(
             "layer-cli: freeze1: the first layer's chain id is its root and the live layer is 01: {line}"
@@ -224,7 +227,9 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
 
     let two = step(&said, "freeze2");
     let line = two.needs(0, "`froze layer 01`", |l| froze(l, "01").is_some())?;
-    let (root2, chain2, live2) = froze(line, "01").ok_or("freeze2")?;
+    let live2 = froze(line, "01").ok_or("freeze2")?;
+    let sealed_line = two.needs(0, "`layer 01 sealed`", |l| sealed(l, "01").is_some())?;
+    let (root2, chain2) = sealed(sealed_line, "01").ok_or("freeze2")?;
     if live2 != "02" || root2 == chain2 {
         return Err(format!(
             "layer-cli: freeze2: the second layer's chain id is not its root and the live layer is 02: {line}"
@@ -232,7 +237,8 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
     }
     let three = step(&said, "freeze3");
     let line = three.needs(0, "`froze layer 02`", |l| froze(l, "02").is_some())?;
-    if froze(line, "02").ok_or("freeze3")?.2 != "03" {
+    three.needs(0, "`layer 02 sealed`", |l| sealed(l, "02").is_some())?;
+    if froze(line, "02").ok_or("freeze3")? != "03" {
         return Err(format!("layer-cli: freeze3: the live layer is 03: {line}"));
     }
 
@@ -360,12 +366,15 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
         l.starts_with("froze layer ")
     })?;
     // A job that ended before the signal came left the line of its end: say so plainly.
-    for (name, ended) in [("intcheck", " files match"), ("intfreeze", "froze layer ")] {
+    for (name, ended) in [
+        ("intcheck", " files match"),
+        ("intfreeze", " sealed, root "),
+    ] {
         let s = step(&said, name);
         let finished = s.exit == Some(0)
             && s.lines
                 .iter()
-                .any(|l| l.ends_with(ended) && !l.contains("not sealed yet"));
+                .any(|l| l.ends_with(ended) || (ended.starts_with(" sealed") && l.contains(ended)));
         if finished {
             return Err(format!(
                 "layer-cli: {name}: the job ended before the signal came, so Ctrl+C had nothing to stop (a host this fast needs more work for the job): {:?}",
@@ -384,9 +393,11 @@ pub fn read_phase1(lines: &[String]) -> Result<Phase1, String> {
     )?;
     let cut = step(&said, "intfreeze");
     let line = cut.needs(0, "the layer that is not sealed yet", |l| {
-        l.starts_with("froze layer ") && l.contains(", not sealed yet, live layer ")
+        l.starts_with("froze layer ") && l.contains(", live layer ")
     })?;
-    cut.needs(0, "the note", |l| l == "sealing goes on in the background")?;
+    cut.needs(0, "the note", |l| {
+        l == "sealing goes on in the background; layer status shows it"
+    })?;
     let interrupted = line
         .get("froze layer ".len().."froze layer ".len() + 2)
         .ok_or("intfreeze")?;
@@ -612,7 +623,8 @@ mod tests {
         "layer-cli: status: jobs waiting: 0",
         "layer-cli: status: flags: none",
         "layer-cli: status exit 0",
-        "layer-cli: freeze1: froze layer 00, root 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36, chain 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36, live layer 01",
+        "layer-cli: freeze1: froze layer 00, live layer 01",
+        "layer-cli: freeze1: layer 00 sealed, root 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36, chain 4dd7182d9d98dfcafdb53b474a9e8b6667cc586c7c447d3d77e4c8d8b1a2ed36",
         "layer-cli: freeze1 exit 0",
         "layer-cli: list1: [packages] -",
         "layer-cli: list1: 00 frozen sealed 4dd7182d9d98 4dd7182d9d98 5447 2026-12-03 12:54:22 first",
@@ -620,9 +632,11 @@ mod tests {
         "layer-cli: list1 exit 0",
         "layer-cli: check1: layer 00: 16 files match",
         "layer-cli: check1 exit 0",
-        "layer-cli: freeze2: froze layer 01, root f5998fcbd8c88b867511da1f7b615f0f5de90845142c1a5facb6f8731c53737e, chain d704b2bde5a192489d64aa16d73d2e126819b112da6e2201fd41985ea19b104e, live layer 02",
+        "layer-cli: freeze2: froze layer 01, live layer 02",
+        "layer-cli: freeze2: layer 01 sealed, root f5998fcbd8c88b867511da1f7b615f0f5de90845142c1a5facb6f8731c53737e, chain d704b2bde5a192489d64aa16d73d2e126819b112da6e2201fd41985ea19b104e",
         "layer-cli: freeze2 exit 0",
-        "layer-cli: freeze3: froze layer 02, root 3bc50ebe564e154f265a64777f0cd4bd4377cbc44ad490e9fe55fa1daf24aa1c, chain e5920141fa85bc531522018f370b829c4e414efe4ce503d1ac0fed13b71137dd, live layer 03",
+        "layer-cli: freeze3: froze layer 02, live layer 03",
+        "layer-cli: freeze3: layer 02 sealed, root 3bc50ebe564e154f265a64777f0cd4bd4377cbc44ad490e9fe55fa1daf24aa1c, chain e5920141fa85bc531522018f370b829c4e414efe4ce503d1ac0fed13b71137dd",
         "layer-cli: freeze3 exit 0",
         "layer-cli: rollback: rolled back to layer 01, live layer 04",
         "layer-cli: rollback: programs that hold directories of the root get EIO; a reboot is the clean way",
@@ -672,15 +686,17 @@ mod tests {
         "layer-cli: missing exit 1",
         "layer-cli: nochain: layer: rollback: NOT_FOUND: no frozen layer has a chain id that begins with 0123456789ab",
         "layer-cli: nochain exit 1",
-        "layer-cli: freezebig: froze layer 04, root 3f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 3ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 06",
+        "layer-cli: freezebig: froze layer 04, live layer 06",
+        "layer-cli: freezebig: layer 04 sealed, root 3f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 3ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8",
         "layer-cli: freezebig exit 0",
-        "layer-cli: freezebigb: froze layer 06, root d71f295ca44bd3a31971527ae1390fe0dd319e369977484d78a691a068b05d41, chain 2be3b7dd5f0368cfd6b0db48dcf863626a567f9c64a2e6e909b620a4a1052d33, live layer 07",
+        "layer-cli: freezebigb: froze layer 06, live layer 07",
+        "layer-cli: freezebigb: layer 06 sealed, root d71f295ca44bd3a31971527ae1390fe0dd319e369977484d78a691a068b05d41, chain 2be3b7dd5f0368cfd6b0db48dcf863626a567f9c64a2e6e909b620a4a1052d33",
         "layer-cli: freezebigb exit 0",
         "layer-cli: intcheck: layer 05: 17 files match",
         "layer-cli: intcheck: layer: check: cancelled, nothing was changed",
         "layer-cli: intcheck exit 1",
-        "layer-cli: intfreeze: froze layer 07, not sealed yet, live layer 08",
-        "layer-cli: intfreeze: sealing goes on in the background",
+        "layer-cli: intfreeze: froze layer 07, live layer 08",
+        "layer-cli: intfreeze: sealing goes on in the background; layer status shows it",
         "layer-cli: intfreeze exit 0",
         "layer-cli: listint: [packages] -",
         "layer-cli: listint: 05 frozen sealed a745e42dce7b a745e42dce7b 5451 2026-12-03 12:54:23",
@@ -694,7 +710,8 @@ mod tests {
         "layer-cli: queuedrb exit 0",
         "layer-cli: freezewriters: layer: freeze: WRITERS: a file of the live layer is open for writing; close it or stop the program that holds it, then try again",
         "layer-cli: freezewriters exit 1",
-        "layer-cli: freezereleased: froze layer 10, root 6f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 6ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 11",
+        "layer-cli: freezereleased: froze layer 10, live layer 11",
+        "layer-cli: freezereleased: layer 10 sealed, root 6f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 6ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8",
         "layer-cli: freezereleased exit 0",
         "layer-cli: phase 1 done",
     ];
@@ -702,7 +719,8 @@ mod tests {
     const BOOT_TWO: &[&str] = &[
         "layer-cli: servers up after 1 s",
         "layer-cli: phase 2 begin",
-        "layer-cli: freezestart: froze layer 08, root 7f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 7ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8, live layer 09",
+        "layer-cli: freezestart: froze layer 08, live layer 09",
+        "layer-cli: freezestart: layer 08 sealed, root 7f8061316225040ae6a45f3ed7600331af491be3f89abbe5cad84f3aaaeddd2d, chain 7ee4fedcbf4c0cb831ac9de6b04137af2a61a4e9bdb6c952659e8ad66a78d8c8",
         "layer-cli: freezestart exit 0",
         "layer-cli: check: layer 05: /etc/cli-one differs",
         "layer-cli: check exit 1",
