@@ -25,12 +25,17 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd", "memfd"];
+pub const PARTS: &[&str] = &[
+    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd",
+];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
 
-const fn programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
+const fn programs(
+    steps: &'static [&'static str],
+    probe: &'static [&'static str],
+) -> [ImageProgram; 11] {
     [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-fdx"]),
         ("uart", "uart", crate::UART_STACK_SIZE, &[]),
@@ -39,14 +44,34 @@ const fn programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
         ("pipe", "pipe", PIPE_STACK_SIZE, steps),
         crate::POSIX_PROCS_PROGRAMS[3],
         crate::POSIX_PROCS_PROGRAMS[4],
-        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, &[]),
+        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, probe),
         crate::POSIX_PROCS_PROGRAMS[6],
         crate::POSIX_PROCS_PROGRAMS[8],
         crate::POSIX_PROCS_PROGRAMS[9],
     ]
 }
-pub static PROGRAMS: [ImageProgram; 11] = programs(&[]);
-pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"]);
+pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[]);
+pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[]);
+
+/// The deliberate breaks of the layer the probe must see: the name of the break (the feature
+/// `break-NAME` of the probe), the image with it and the row that has to read `no`.
+pub static BREAKS: [(&str, [ImageProgram; 11], &str); 3] = [
+    (
+        "signalfd-router",
+        programs(&[], &["break-signalfd-router"]),
+        "signalfd.epoll-ready",
+    ),
+    (
+        "signalfd-publish-late",
+        programs(&[], &["break-signalfd-publish-late"]),
+        "signalfd.poll-ready",
+    ),
+    (
+        "signalfd-foreign-read",
+        programs(&[], &["break-signalfd-foreign-read"]),
+        "signalfd.thread-directed-other-not-seen",
+    ),
+];
 
 /// The rows in `lines`, in order: the lines of the probe between its begin and end lines that
 /// read `part.row: outcome`. Err when a line of the probe is missing.
@@ -307,11 +332,15 @@ fn judge(lines: &[String], part: Option<&str>) -> Result<(), String> {
 }
 
 fn run_guest(steps: bool) -> Result<Vec<String>, String> {
+    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
+    run_image(programs)
+}
+
+fn run_image(programs: &'static [ImageProgram]) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
     let image = build_boot_image("boot-posix-fdx.img", programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
@@ -326,8 +355,44 @@ fn run_guest(steps: bool) -> Result<Vec<String>, String> {
     Ok(output.lines)
 }
 
-/// `cargo xtask posix-fdx [--part P]`.
+/// `cargo xtask posix-fdx --break NAME`: the probe on a layer with the break `NAME` must print
+/// `no` for the row that watches it.
+fn break_probe(name: &str) -> Result<(), String> {
+    let Some((_, programs, row)) = BREAKS.iter().find(|(n, _, _)| *n == name) else {
+        let names: Vec<&str> = BREAKS.iter().map(|(n, _, _)| *n).collect();
+        return Err(format!("no break {name:?}; the breaks are {names:?}"));
+    };
+    let lines = run_image(programs)?;
+    let guest = rows(&lines)?;
+    match guest.iter().find(|(n, _)| n == row) {
+        Some((_, outcome)) if outcome == "no" => {
+            println!("posix-fdx break {name}: {row} is no, as it must");
+            Ok(())
+        }
+        Some((_, outcome)) => Err(format!(
+            "posix-fdx break {name}: {row} is {outcome}, the break went unseen"
+        )),
+        None => Err(format!(
+            "posix-fdx break {name}: the probe printed no {row}"
+        )),
+    }
+}
+
+/// `cargo xtask posix-fdx-breaks`: every break of `BREAKS`, each seen by its row.
+pub fn breaks() -> Result<(), String> {
+    for (name, _, _) in &BREAKS {
+        break_probe(name)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-fdx [--part P | --break NAME]`.
 pub fn probe(args: &[String]) -> Result<(), String> {
+    if let [flag, name] = args
+        && flag == "--break"
+    {
+        return break_probe(name);
+    }
     let part = match args {
         [] => None,
         [flag, p] if flag == "--part" => {
@@ -336,7 +401,7 @@ pub fn probe(args: &[String]) -> Result<(), String> {
             }
             Some(p.as_str())
         }
-        _ => return Err("usage: cargo xtask posix-fdx [--part P]".to_owned()),
+        _ => return Err("usage: cargo xtask posix-fdx [--part P | --break NAME]".to_owned()),
     };
     let lines = run_guest(false)?;
     judge(&lines, part)

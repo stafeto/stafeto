@@ -13,5 +13,10 @@ name = "posix-fdx"
 test = false
 bench = false
 
+[features]
+break-signalfd-router = ["posix-crt/break-signalfd-router"]
+break-signalfd-publish-late = ["posix-crt/break-signalfd-publish-late"]
+break-signalfd-foreign-read = ["posix-crt/break-signalfd-foreign-read"]
+
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }

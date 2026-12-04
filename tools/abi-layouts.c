@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <sys/time.h>
@@ -56,6 +57,7 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     S(struct pollfd)
     S(struct epoll_event)
     S(eventfd_t)
+    S(struct signalfd_siginfo)
     S(struct sockaddr)
     S(struct sockaddr_in)
     S(struct sockaddr_in6)
@@ -82,6 +84,10 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     O(struct stat, st_rdev) O(struct stat, st_size) O(struct stat, st_blksize)
     O(struct stat, st_blocks) O(struct stat, st_atim) O(struct stat, st_mtim)
     O(struct stat, st_ctim)
+#define SFD(f) O(struct signalfd_siginfo, f)
+    SFD(ssi_signo) SFD(ssi_errno) SFD(ssi_code) SFD(ssi_pid) SFD(ssi_uid) SFD(ssi_tid)
+    SFD(ssi_overrun) SFD(ssi_status) SFD(ssi_int) SFD(ssi_ptr) SFD(ssi_utime) SFD(ssi_stime)
+    SFD(ssi_addr)
     /* Short names: a row's name holds 47 characters. */
 #define SP(f) V("offsetof sched_param." #f, __builtin_offsetof(struct sched_param, f))
     SP(sched_priority) SP(sched_ss_low_priority) SP(sched_ss_repl_period)
@@ -138,7 +144,8 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     C(SIGSEGV) C(SIGSTKFLT) C(SIGSTKSZ) C(SIGSTOP) C(SIGSYS) C(SIGTERM) C(SIGTRAP) C(SIGTSTP)
     C(SIGTTIN) C(SIGTTOU) C(SIGURG) C(SIGUSR1) C(SIGUSR2) C(SIGVTALRM) C(SIGWINCH) C(SIGXCPU)
     C(SIGXFSZ) C(SIG_ATOMIC_MAX) C(SIG_BLOCK) C(SIG_DFL) C(SIG_ERR) C(SIG_HOLD) C(SIG_IGN)
-    C(SIG_SETMASK) C(SIG_UNBLOCK) C(SOCK_CLOEXEC) C(SOCK_CLOFORK) C(SOCK_DGRAM) C(SOCK_NONBLOCK)
+    C(SFD_CLOEXEC) C(SFD_NONBLOCK) C(SIG_SETMASK) C(SIG_UNBLOCK) C(SOCK_CLOEXEC) C(SOCK_CLOFORK)
+    C(SOCK_DGRAM) C(SOCK_NONBLOCK)
     C(SOCK_RAW) C(SOCK_RDM) C(SOCK_SEQPACKET) C(SOCK_STREAM) C(SOL_SOCKET) C(SO_ACCEPTCONN)
     C(SO_BROADCAST) C(SO_BSDCOMPAT) C(SO_DEBUG) C(SO_DOMAIN) C(SO_DONTROUTE) C(SO_ERROR)
     C(SO_KEEPALIVE) C(SO_LINGER) C(SO_NO_CHECK) C(SO_OOBINLINE) C(SO_PASSCRED) C(SO_PEERCRED)

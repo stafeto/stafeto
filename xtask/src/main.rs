@@ -2816,7 +2816,8 @@ commands:
   display-probe run the C probe of the screen and the keys of libc.so in QEMU: stafeto_display_open, _flush, _close and stafeto_input_read, the screen compared with QEMU's screenshot, keys sent by the monitor, fork, exec, a restart of the display service
   layer-probe [steps] attach and detach layers of the RAM file service in QEMU; steps
             measures the steps of the layer calls under -icount
-  posix-fdx [--part P] run the C probe of the descriptor calls Wayland needs (SO_PEERCRED, descriptors in flight, later flock, eventfd, memfd, timerfd, signalfd) in QEMU and set its lines against Linux's: on a Linux host the same C files are built and run there and must print tests/posix-fdx/linux.txt; elsewhere `linux: skipped`; the departures are in tests/posix-fdx/departures.txt
+  posix-fdx [--part P | --break NAME] run the C probe of the descriptor calls Wayland needs (SO_PEERCRED, descriptors in flight, later flock, eventfd, memfd, timerfd, signalfd) in QEMU and set its lines against Linux's: on a Linux host the same C files are built and run there and must print tests/posix-fdx/linux.txt; elsewhere `linux: skipped`; the departures are in tests/posix-fdx/departures.txt
+  posix-fdx-breaks run the probe on the layer with each deliberate break of signalfd (the features break-signalfd-*): the row that watches the break must print `no`
   posix-fdx-steps run that probe under -icount with the pipe service's steps told, against term B
   posix-sock run the C probe of sockets in QEMU
   posix-sock-steps measure the steps of the socket calls under -icount, against term B
@@ -3144,6 +3145,7 @@ fn main() {
         Some("layer-probe") => layer_probe::dispatch(&args[1..]),
         Some("posix-fdx") => posix_fdx::probe(&args[1..]),
         Some("posix-fdx-steps") => posix_fdx::steps(),
+        Some("posix-fdx-breaks") => posix_fdx::breaks(),
         Some("posix-sock") => posix_sock_probe(),
         Some("posix-sock-steps") => posix_sock_steps(),
         Some("posix-ipc") => posix_ipc_probe(),
@@ -11624,6 +11626,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("posix-fdx", || posix_fdx::probe(&[])),
         job("posix-fdx-steps", posix_fdx::steps),
+        job("posix-fdx-breaks", posix_fdx::breaks),
         job("posix-sock", posix_sock_probe),
         job("posix-sock-steps", posix_sock_steps),
         job("posix-ipc", posix_ipc_probe),
@@ -15956,6 +15959,19 @@ fn ci_lints() -> Result<(), String> {
         "posix-ipc",
         "--package",
         "gencat",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The deliberate breaks of signalfd (`cargo xtask posix-fdx-breaks`) compile and stay clean.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-fdx",
+        "--features",
+        "break-signalfd-router,break-signalfd-publish-late,break-signalfd-foreign-read",
         "--target",
         PROGRAM_TARGET,
         "--",
