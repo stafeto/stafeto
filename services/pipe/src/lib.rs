@@ -16,13 +16,15 @@
 
 pub mod admissions;
 pub mod carry;
+pub mod event;
 pub mod ipc;
 pub mod named;
 pub mod sockets;
 pub mod verify;
 pub mod watches;
 pub use named::NamedInode;
-use proto_pipe::sock::{SOCK_END, SOCKETS};
+use proto_pipe::event::{EVENT_END, EVENTFDS};
+use proto_pipe::sock::{PASS, SOCK_END, SOCKETS};
 use proto_pipe::{Endpoint, NAMED_END, NAMED_MAX};
 
 pub use proto_pipe::{
@@ -42,23 +44,34 @@ pub struct Held {
     bits: u128,
     named: u128,
     socks: u64,
+    events: u128,
 }
 
 impl Held {
     pub fn holds(&self, description: u32) -> bool {
-        if description & NAMED_END != 0 {
+        // The numbers of passes (`PASS` and above) have bits 28 to 31 set: a number is told
+        // from them before any of its bits is looked at.
+        if description >= PASS {
+            false
+        } else if description & NAMED_END != 0 {
             let slot = (description & !NAMED_END) as usize;
             slot < NAMED_MAX && self.named & 1 << slot != 0
         } else if description & SOCK_END != 0 {
             let slot = (description & !SOCK_END) as usize;
             slot < SOCKETS && self.socks & 1 << slot != 0
+        } else if description & EVENT_END != 0 {
+            let slot = (description & !EVENT_END) as usize;
+            slot < EVENTFDS && self.events & 1 << slot != 0
         } else {
             (description as usize) < DESCRIPTIONS && self.bits & 1 << description != 0
         }
     }
 
     pub fn count(&self) -> usize {
-        (self.bits.count_ones() + self.named.count_ones() + self.socks.count_ones()) as usize
+        (self.bits.count_ones()
+            + self.named.count_ones()
+            + self.socks.count_ones()
+            + self.events.count_ones()) as usize
     }
 
     /// The exact subset of live descriptions this session already holds.
@@ -95,14 +108,25 @@ impl Held {
             Some(NAMED_END | slot)
         });
         let mut socks = self.socks;
-        anonymous.chain(named).chain(core::iter::from_fn(move || {
-            if socks == 0 {
-                return None;
-            }
-            let slot = socks.trailing_zeros();
-            socks &= socks - 1;
-            Some(SOCK_END | slot)
-        }))
+        let mut events = self.events;
+        anonymous
+            .chain(named)
+            .chain(core::iter::from_fn(move || {
+                if socks == 0 {
+                    return None;
+                }
+                let slot = socks.trailing_zeros();
+                socks &= socks - 1;
+                Some(SOCK_END | slot)
+            }))
+            .chain(core::iter::from_fn(move || {
+                if events == 0 {
+                    return None;
+                }
+                let slot = events.trailing_zeros();
+                events &= events - 1;
+                Some(EVENT_END | slot)
+            }))
     }
 
     fn add(&mut self, description: usize) {
@@ -110,6 +134,8 @@ impl Held {
             self.named |= 1 << (description & !(NAMED_END as usize));
         } else if description & SOCK_END as usize != 0 {
             self.socks |= 1 << (description & !(SOCK_END as usize));
+        } else if description & EVENT_END as usize != 0 {
+            self.events |= 1 << (description & !(EVENT_END as usize));
         } else {
             self.bits |= 1 << description;
         }
@@ -120,6 +146,8 @@ impl Held {
             self.named &= !(1 << (description & !(NAMED_END as usize)));
         } else if description & SOCK_END as usize != 0 {
             self.socks &= !(1 << (description & !(SOCK_END as usize)));
+        } else if description & EVENT_END as usize != 0 {
+            self.events &= !(1 << (description & !(EVENT_END as usize)));
         } else {
             self.bits &= !(1 << description);
         }
@@ -283,6 +311,7 @@ pub struct Pipes {
     named_dropping: [u16; NAMED_MAX],
     named_dirty: u128,
     sockets: sockets::Sockets,
+    events: event::Events,
     ipc: ipc::Ipc,
 }
 
@@ -347,6 +376,7 @@ impl Pipes {
             named_dropping: [0; NAMED_MAX],
             named_dirty: 0,
             sockets: sockets::Sockets::new(),
+            events: event::Events::new(),
             ipc: ipc::Ipc::new(),
         }
     }
@@ -502,6 +532,8 @@ impl Pipes {
     fn queue_of(&mut self, queue: u32) -> Result<&mut End, u32> {
         if (queue as usize) < DESCRIPTIONS + SOCKETS {
             self.sockets.queue(queue)
+        } else if queue >= event::QUEUE_BASE {
+            self.events.queue(queue)
         } else {
             self.ipc_queue(queue)
         }
@@ -579,6 +611,10 @@ impl Pipes {
             self.readiness_at(index, usize::from(is_write))
         } else if queue < DESCRIPTIONS + SOCKETS {
             self.sock_readiness(queue - DESCRIPTIONS)
+        } else if queue >= event::QUEUE_BASE as usize
+            && queue < event::QUEUE_BASE as usize + EVENTFDS
+        {
+            self.event_readiness(queue - event::QUEUE_BASE as usize)
         } else {
             watch::NVAL
         }
@@ -721,10 +757,18 @@ impl Pipes {
             self.sockets.dropping[slot] += 1;
             self.sockets.dirty |= 1 << slot;
         }
+        let mut events = held.events;
+        while events != 0 {
+            let slot = events.trailing_zeros() as usize;
+            events &= events - 1;
+            self.events.dropping[slot] += 1;
+            self.events.dirty |= 1 << slot;
+        }
         held.bits = 0;
         held.named = 0;
         held.socks = 0;
-        self.dirty != 0 || self.named_dirty != 0 || self.sockets.due() || self.ipc.due()
+        held.events = 0;
+        self.work_due()
     }
 
     /// One description that sessions which went let go of: its references
@@ -739,10 +783,12 @@ impl Pipes {
             self.named_step(wakes);
         } else if self.sockets.due() {
             self.sock_step(wakes);
+        } else if self.events.due() {
+            self.event_step(wakes);
         } else {
             self.ipc_step(wakes);
         }
-        self.dirty != 0 || self.named_dirty != 0 || self.sockets.due() || self.ipc.due()
+        self.work_due()
     }
 
     /// Clone: a new session's holding of the descriptions `list` of
@@ -794,7 +840,11 @@ impl Pipes {
 
     /// Whether `step` has work.
     pub fn work_due(&self) -> bool {
-        self.dirty != 0 || self.named_dirty != 0 || self.sockets.due() || self.ipc.due()
+        self.dirty != 0
+            || self.named_dirty != 0
+            || self.sockets.due()
+            || self.events.due()
+            || self.ipc.due()
     }
 
     /// The pipes in use.
@@ -1383,14 +1433,14 @@ mod tests {
         }
     }
 
-    fn watch_of(elements: &[u32]) -> (proto_pipe::WatchSet, [u8; proto_wire::watch::MAX]) {
+    fn watch_of(elements: &[u32]) -> (proto_pipe::WatchSet, [u16; proto_wire::watch::MAX]) {
         let mut set = proto_pipe::WatchSet::new();
-        let mut queues = [0u8; proto_wire::watch::MAX];
+        let mut queues = [0u16; proto_wire::watch::MAX];
         set.len = elements.len();
         for (i, &queue) in elements.iter().enumerate() {
             set.items[i].description = queue;
             set.items[i].events = proto_wire::watch::READ;
-            queues[i] = queue as u8;
+            queues[i] = queue as u16;
         }
         (set, queues)
     }

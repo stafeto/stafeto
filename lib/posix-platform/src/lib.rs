@@ -334,6 +334,27 @@ pub unsafe extern "C" fn stafeto_pipe2(fds: *mut c_int, flags: c_int) -> c_int {
     }
 }
 
+/// eventfd(2): `flags` are EFD_SEMAPHORE (1), EFD_CLOEXEC (O_CLOEXEC) and EFD_NONBLOCK
+/// (O_NONBLOCK); EINVAL for another bit.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_eventfd(initial: u32, flags: c_int) -> c_int {
+    const EFD_SEMAPHORE: c_int = 1;
+    if flags & !(EFD_SEMAPHORE | O_CLOEXEC | O_NONBLOCK) != 0 {
+        return -EINVAL;
+    }
+    let mut ours = 0;
+    for (theirs, layer) in [
+        (O_CLOEXEC, posix_abi::constants::O_CLOEXEC),
+        (O_NONBLOCK, posix_abi::constants::O_NONBLOCK),
+    ] {
+        if flags & theirs != 0 {
+            ours |= layer;
+        }
+    }
+    value(call(|| posix_abi::eventfd(initial, flags & EFD_SEMAPHORE != 0, ours)).map(i64::from))
+        as c_int
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_close(fd: c_int) -> c_int {
     value(call(|| posix_abi::close(fd)).map(|()| 0)) as c_int

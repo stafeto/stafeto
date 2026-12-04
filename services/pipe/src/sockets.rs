@@ -36,10 +36,17 @@ use proto_wire::{Reader, Writer};
 pub const SOCK_CREATED_MAX: usize = 20;
 /// The live sockets one root has at most, a pending connection among them.
 pub const ROOT_SOCKS: usize = 28;
-/// The messages with descriptions one socket holds at most.
-const ANC_MAX: usize = 4;
+/// The messages with descriptions one socket holds at most. While the receiver of a socket holds
+/// this many, the socket is not ready for writing (`sock_readiness`), and a send that carries
+/// descriptions waits, or answers AGAIN on a socket with NONBLOCK.
+pub const ANC_MAX: usize = 16;
 /// The descriptions in flight in the service at most.
-pub const INFLIGHT_MAX: usize = 64;
+pub const INFLIGHT_MAX: usize = 128;
+/// The descriptions in flight that one root (the tree of processes of the session that
+/// sends, whoever made the socket) may have at once, in messages and in the steps that let go of them: a root that sends and
+/// reads nothing back stops at its share (ETOOMANYREFS, as Linux answers for too many descriptions
+/// in flight) and leaves the rest of the service to the other roots.
+pub const INFLIGHT_PER_ROOT: usize = 32;
 /// The first and the number of the ports `bind` gives for port 0.
 const PORT_FIRST: u32 = 49152;
 const PORT_COUNT: u32 = 16384;
@@ -52,12 +59,43 @@ const MIN_BUF: usize = 4 + ADDR_MAX + SEND_MAX;
 /// SEND_MAX bytes, each with its record and the longest sender's address.
 const DGRAM_RCVBUF: usize = 2 * MIN_BUF;
 
+/// The credentials of a process as the service saw them at a call: the snapshot SO_PEERCRED
+/// answers with. `set` is false for a socket that has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cred {
+    pub pid: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub set: bool,
+}
+
+impl Cred {
+    /// No snapshot: SO_PEERCRED answers pid 0, uid and gid -1 for it.
+    pub const NONE: Cred = Cred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+        set: false,
+    };
+
+    pub const fn of(pid: u32, uid: u32, gid: u32) -> Cred {
+        Cred {
+            pid,
+            uid,
+            gid,
+            set: true,
+        }
+    }
+}
+
 /// The descriptions a message carries and where in the receiver's stream
 /// (the count of bytes before, or of datagrams) they belong.
 #[derive(Clone, Copy)]
 struct Anc {
     at: u32,
     n: u8,
+    /// The root the descriptions are counted for (`INFLIGHT_PER_ROOT`).
+    root: u64,
     ids: [u32; FDS_MAX],
 }
 
@@ -65,6 +103,7 @@ impl Anc {
     const NONE: Anc = Anc {
         at: 0,
         n: 0,
+        root: 0,
         ids: [0; FDS_MAX],
     };
 }
@@ -117,6 +156,10 @@ pub(super) struct Sock {
     oob_at: u32,
     /// How many messages in flight carry this socket.
     flying: u16,
+    /// The credentials of the caller of the last `listen`, `connect` or `socketpair` of this
+    /// socket, and those the peer had at its own (`peer_cred`, what SO_PEERCRED answers).
+    own: Cred,
+    peer_cred: Cred,
 }
 
 impl Sock {
@@ -158,6 +201,8 @@ impl Sock {
         oob_byte: 0,
         oob_at: 0,
         flying: 0,
+        own: Cred::NONE,
+        peer_cred: Cred::NONE,
     };
 }
 
@@ -169,6 +214,10 @@ pub struct Sockets {
     pub(super) dirty: u64,
     /// The descriptions of messages whose socket went, to let go of.
     limbo: [u32; INFLIGHT_MAX],
+    /// The root each description of `limbo` is counted for.
+    limbo_root: [u64; INFLIGHT_MAX],
+    /// The descriptions in flight of each root (a place with count 0 is free).
+    shares: [(u64, u16); INFLIGHT_MAX],
     limbo_len: usize,
     /// The slots of the handles of passes in use, and those whose handle is
     /// to be closed (a bit each).
@@ -202,6 +251,8 @@ impl Sockets {
             dropping: [0; SOCKETS],
             dirty: 0,
             limbo: [0; INFLIGHT_MAX],
+            limbo_root: [0; INFLIGHT_MAX],
+            shares: [(0, 0); INFLIGHT_MAX],
             limbo_len: 0,
             pass_used: 0,
             pass_closing: 0,
@@ -287,11 +338,40 @@ impl Sockets {
         first
     }
 
-    fn limbo_push(&mut self, id: u32) {
+    /// `id` waits in `limbo` for a step to let go of it; its count for `root` stands as it was.
+    fn limbo_push(&mut self, id: u32, root: u64) {
         debug_assert!(self.limbo_len < INFLIGHT_MAX);
         if self.limbo_len < INFLIGHT_MAX {
             self.limbo[self.limbo_len] = id;
+            self.limbo_root[self.limbo_len] = root;
             self.limbo_len += 1;
+        }
+    }
+
+    /// The descriptions of `root` in flight.
+    fn share(&self, root: u64) -> usize {
+        self.shares
+            .iter()
+            .find(|e| e.1 != 0 && e.0 == root)
+            .map_or(0, |e| usize::from(e.1))
+    }
+
+    /// `n` more descriptions of `root` in flight (the room was checked).
+    fn share_add(&mut self, root: u64, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
+            e.1 += n as u16;
+        } else if let Some(e) = self.shares.iter_mut().find(|e| e.1 == 0) {
+            *e = (root, n as u16);
+        }
+    }
+
+    /// `n` descriptions of `root` are out of flight.
+    fn share_sub(&mut self, root: u64, n: usize) {
+        if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
+            e.1 = e.1.saturating_sub(n as u16);
         }
     }
 }
@@ -479,7 +559,8 @@ impl Pipes {
         Ok(id)
     }
 
-    /// A connected pair of sockets of AF_UNIX.
+    /// A connected pair of sockets of AF_UNIX, each with the snapshot `cred` of the caller.
+    #[allow(clippy::too_many_arguments)]
     pub fn sock_pair(
         &mut self,
         held: &mut Held,
@@ -488,6 +569,7 @@ impl Pipes {
         domain: u32,
         kind: u32,
         flags: u32,
+        cred: Cred,
     ) -> Result<(u32, u32), u32> {
         if domain != UNIX {
             return Err(NOT_SUPPORTED);
@@ -516,6 +598,11 @@ impl Pipes {
         };
         self.link(a, b);
         self.link(b, a);
+        for i in [a, b] {
+            let s = &mut self.sockets.s[i];
+            s.own = cred;
+            s.peer_cred = cred;
+        }
         for i in [a, b] {
             held.add((SOCK_END | i as u32) as usize);
         }
@@ -627,7 +714,34 @@ impl Pipes {
         let s = &mut self.sockets.s[i];
         s.listening = true;
         s.backlog = backlog.clamp(1, BACKLOG_MAX as u32) as u8;
+        // A listener answers SO_PEERCRED with its own snapshot, as in Linux.
+        s.peer_cred = s.own;
         Ok(())
+    }
+
+    /// The snapshot of `cred` as the credentials of a local stream socket that is about to listen or
+    /// connect: taken by the call, so a later change of the caller's credentials leaves it as it
+    /// was. A socket that is connected already or is listening keeps what it has.
+    pub fn sock_snapshot(
+        &mut self,
+        held: &Held,
+        endpoint: Endpoint,
+        cred: Cred,
+    ) -> Result<(), u32> {
+        let i = self.sock_slot(held, endpoint)?;
+        let s = &mut self.sockets.s[i];
+        // The loopback of INET has no snapshot, as a TCP socket of Linux has none.
+        if s.domain == UNIX && s.kind == STREAM && !s.connected {
+            s.own = cred;
+        }
+        Ok(())
+    }
+
+    /// The credentials of the peer of a socket, as they were when it connected, listened or was
+    /// made by `socketpair`; `Cred::NONE` for a socket with no snapshot.
+    pub fn sock_peercred(&self, held: &Held, endpoint: Endpoint) -> Result<Cred, u32> {
+        let i = self.sock_slot(held, endpoint)?;
+        Ok(self.sockets.s[i].peer_cred)
     }
 
     /// The socket `addr` names for a socket `i` of the kind `kind`.
@@ -715,6 +829,12 @@ impl Pipes {
         }
         self.link(i, server);
         self.link(server, i);
+        // The credentials: the acceptor's socket sees the connector's snapshot, the connector the
+        // listener's snapshot of its `listen`.
+        let (connector, listener) = (self.sockets.s[i].own, self.sockets.s[l].own);
+        self.sockets.s[server].own = listener;
+        self.sockets.s[server].peer_cred = connector;
+        self.sockets.s[i].peer_cred = listener;
         self.sockets.s[i].peer_addr = local;
         let n = usize::from(self.sockets.s[l].queued);
         self.sockets.s[l].queue[n] = server as u8;
@@ -898,6 +1018,8 @@ impl Pipes {
     fn desc_ref(&mut self, id: u32) {
         if id >= PASS {
             // The pass has its slot: one holder.
+        } else if id & EVENT_END != 0 {
+            self.events.e[(id & !EVENT_END) as usize].refs += 1;
         } else if id & SOCK_END != 0 {
             self.sockets.s[(id & !SOCK_END) as usize].refs += 1;
         } else {
@@ -911,6 +1033,8 @@ impl Pipes {
         if id >= PASS {
             // The handle of the pass closes: the program of the service does it.
             self.sockets.pass_closing |= 1 << (id - PASS);
+        } else if id & EVENT_END != 0 {
+            self.event_unref((id & !EVENT_END) as usize, 1, &mut mine);
         } else if id & SOCK_END != 0 {
             self.sock_unref((id & !SOCK_END) as usize, 1, &mut mine);
         } else {
@@ -920,11 +1044,13 @@ impl Pipes {
     }
 
     /// SEND: the bytes put (None to wait), the descriptions of `fds` and the
-    /// destination `to` (NONE for the connected peer).
+    /// destination `to` (NONE for the connected peer). The descriptions count for `root`, the root
+    /// of the session that sends (`INFLIGHT_PER_ROOT`), whoever made the socket.
     #[allow(clippy::too_many_arguments)]
     pub fn sock_send(
         &mut self,
         held: &Held,
+        root: u64,
         endpoint: Endpoint,
         flags: u32,
         fds: &[u32],
@@ -950,11 +1076,11 @@ impl Pipes {
             return Err(INVALID);
         }
         if self.sockets.s[i].kind == STREAM {
-            self.stream_send(i, nonblock, flags & OOB != 0, fds, to, bytes, wakes)
+            self.stream_send(i, root, nonblock, flags & OOB != 0, fds, to, bytes, wakes)
         } else if flags & OOB != 0 {
             Err(NOT_SUPPORTED)
         } else {
-            self.dgram_send(i, nonblock, fds, to, bytes, wakes)
+            self.dgram_send(i, root, nonblock, fds, to, bytes, wakes)
         }
     }
 
@@ -962,6 +1088,7 @@ impl Pipes {
     fn stream_send(
         &mut self,
         i: usize,
+        root: u64,
         nonblock: bool,
         oob: bool,
         fds: &[u32],
@@ -1002,7 +1129,7 @@ impl Pipes {
             return if nonblock { Err(AGAIN) } else { Ok(None) };
         }
         if !fds.is_empty() {
-            match self.enqueue_fds(p, fds) {
+            match self.enqueue_fds(p, root, fds) {
                 Err(AGAIN) if !nonblock => return Ok(None),
                 other => other?,
             }
@@ -1020,8 +1147,9 @@ impl Pipes {
     }
 
     /// The message of `fds` for `p`: AGAIN where its list of messages or the
-    /// service's room for descriptions in flight is full.
-    fn enqueue_fds(&mut self, p: usize, fds: &[u32]) -> Result<(), u32> {
+    /// service's room for descriptions in flight is full, and ETOOMANYREFS where `root`, the root of
+    /// the session that sends, has its share in flight.
+    fn enqueue_fds(&mut self, p: usize, root: u64, fds: &[u32]) -> Result<(), u32> {
         // A socket cannot travel in its own message, with descriptions of its
         // own in flight, or to a socket that travels itself: such a cycle
         // would keep its sockets for ever.
@@ -1036,12 +1164,18 @@ impl Pipes {
         if usize::from(self.sockets.s[p].anc_len) >= ANC_MAX {
             return Err(AGAIN);
         }
+        // The share of the sending root first: a root that fills it is told so, and the others
+        // still find room in the service.
+        if self.sockets.share(root) + fds.len() > INFLIGHT_PER_ROOT {
+            return Err(TOO_MANY_REFS);
+        }
         if self.sockets.inflight + fds.len() > INFLIGHT_MAX {
             return Err(NO_BUFFERS);
         }
         let mut anc = Anc {
             at: self.sockets.s[p].tx_total,
             n: fds.len() as u8,
+            root,
             ids: [0; FDS_MAX],
         };
         for (slot, &id) in anc.ids.iter_mut().zip(fds) {
@@ -1052,15 +1186,18 @@ impl Pipes {
             }
         }
         self.sockets.inflight += fds.len();
+        self.sockets.share_add(root, fds.len());
         let s = &mut self.sockets.s[p];
         s.anc[usize::from(s.anc_len)] = anc;
         s.anc_len += 1;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dgram_send(
         &mut self,
         i: usize,
+        root: u64,
         nonblock: bool,
         fds: &[u32],
         to: &Addr,
@@ -1117,7 +1254,7 @@ impl Pipes {
             };
         }
         if !fds.is_empty() {
-            match self.enqueue_fds(t, fds) {
+            match self.enqueue_fds(t, root, fds) {
                 Err(AGAIN) if !nonblock => return Ok(None),
                 other => other?,
             }
@@ -1253,11 +1390,13 @@ impl Pipes {
                 let anc = self.sockets.anc_pop(i);
                 self.sockets.unfly(&anc);
                 self.sockets.inflight -= usize::from(anc.n);
+                self.sockets.share_sub(anc.root, usize::from(anc.n));
                 for (k, &id) in anc.ids[..usize::from(anc.n)].iter().enumerate() {
                     if k >= max_fds {
                         result.flags |= OUT_CTRUNC;
-                        self.sockets.limbo_push(id);
+                        self.sockets.limbo_push(id, anc.root);
                         self.sockets.inflight += 1;
+                        self.sockets.share_add(anc.root, 1);
                     } else if id >= PASS {
                         // A pass goes to the session as a handle: the program
                         // of the service moves it into the reply.
@@ -1265,8 +1404,9 @@ impl Pipes {
                         count += 1;
                     } else if held.holds(id) {
                         // The session has it: this reference goes.
-                        self.sockets.limbo_push(id);
+                        self.sockets.limbo_push(id, anc.root);
                         self.sockets.inflight += 1;
+                        self.sockets.share_add(anc.root, 1);
                         deliver[count] = id;
                         count += 1;
                     } else {
@@ -1325,7 +1465,7 @@ impl Pipes {
         bytes: &[u8],
         wakes: &mut Wakes,
     ) -> Result<Option<usize>, u32> {
-        self.sock_send(held, endpoint, 0, &[], &Addr::NONE, bytes, wakes)
+        self.sock_send(held, 0, endpoint, 0, &[], &Addr::NONE, bytes, wakes)
     }
 
     pub(super) fn sock_flags(&self, held: &Held, endpoint: Endpoint) -> Result<u32, u32> {
@@ -1357,6 +1497,14 @@ impl Pipes {
         Ok((PIPES as u32 + i as u32, u32::from(self.sockets.s[i].len)))
     }
 
+    /// Whether the receiver of socket `i` holds `ANC_MAX` messages with descriptions: the sender is
+    /// then not ready for writing until a receive takes one.
+    fn anc_full(&self, i: usize) -> bool {
+        self.sockets
+            .peer_of(i)
+            .is_some_and(|p| usize::from(self.sockets.s[p].anc_len) >= ANC_MAX)
+    }
+
     pub(super) fn sock_readiness(&self, i: usize) -> u32 {
         use proto_wire::watch;
         let s = &self.sockets.s[i];
@@ -1384,6 +1532,7 @@ impl Pipes {
                     .sockets
                     .peer_of(i)
                     .is_some_and(|p| self.sockets.room(p) < MIN_BUF);
+            let full = full || self.anc_full(i);
             if !full {
                 ready |= watch::WRITE;
             }
@@ -1393,6 +1542,7 @@ impl Pipes {
                     .sockets
                     .peer_of(i)
                     .is_some_and(|p| self.sockets.room(p) != 0)
+                && !self.anc_full(i)
             {
                 ready |= watch::WRITE;
             }
@@ -1461,7 +1611,7 @@ impl Pipes {
         for a in &anc[..anc_len] {
             self.sockets.unfly(a);
             for &id in &a.ids[..usize::from(a.n)] {
-                self.sockets.limbo_push(id);
+                self.sockets.limbo_push(id, a.root);
             }
         }
     }
@@ -1485,6 +1635,8 @@ impl Pipes {
         } else if self.sockets.limbo_len != 0 {
             self.sockets.limbo_len -= 1;
             let id = self.sockets.limbo[self.sockets.limbo_len];
+            self.sockets
+                .share_sub(self.sockets.limbo_root[self.sockets.limbo_len], 1);
             self.sockets.inflight -= 1;
             self.desc_unref(id, wakes);
         }
@@ -1642,7 +1794,7 @@ mod tests {
         let option = |p: &mut Pipes, h: &Held, e| p.sock_option(h, e, OPT_ATMARK, false, 0);
         assert_eq!(option(&mut p, &held, c), Ok(0));
         let send = |p: &mut Pipes, flags, bytes: &[u8], w: &mut Wakes| {
-            p.sock_send(&held, s, flags, &[], &Addr::NONE, bytes, w)
+            p.sock_send(&held, 1, s, flags, &[], &Addr::NONE, bytes, w)
         };
         assert_eq!(send(&mut p, 0, b"ab", &mut w), Ok(Some(2)));
         assert_eq!(send(&mut p, OOB, b"X", &mut w), Ok(Some(1)));
@@ -1674,7 +1826,7 @@ mod tests {
         // A datagram socket has none.
         let d = make(&mut p, &mut held, INET, DGRAM);
         assert_eq!(
-            p.sock_send(&held, d, OOB, &[], &inet(1), b"x", &mut w),
+            p.sock_send(&held, 1, d, OOB, &[], &inet(1), b"x", &mut w),
             Err(NOT_SUPPORTED)
         );
     }
@@ -1795,7 +1947,7 @@ mod tests {
         let y = make(&mut p, &mut held, INET, DGRAM);
         let z = make(&mut p, &mut held, INET, DGRAM);
         let send = |p: &mut Pipes, from: Endpoint, to: Addr, w: &mut Wakes| {
-            p.sock_send(&held, from, 0, &[], &to, b"x", w)
+            p.sock_send(&held, 1, from, 0, &[], &to, b"x", w)
         };
         // a is not connected: it takes a datagram of anyone; b takes from a only.
         assert_eq!(send(&mut p, c, name(51), &mut w), Ok(Some(1)));
@@ -1830,7 +1982,9 @@ mod tests {
         let mut held = Held::default();
         let mut w = Wakes::default();
         let (a, b) = {
-            let (x, y) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0).unwrap();
+            let (x, y) = p
+                .sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, Cred::NONE)
+                .unwrap();
             (sock(x), sock(y))
         };
         assert_eq!(p.readiness_endpoint(&held, a) & watch::WRITE, watch::WRITE);
@@ -1838,7 +1992,7 @@ mod tests {
         let big = [7u8; SEND_MAX];
         for _ in 0..2 {
             assert_eq!(
-                p.sock_send(&held, a, DONTWAIT, &[], &Addr::NONE, &big, &mut w),
+                p.sock_send(&held, 1, a, DONTWAIT, &[], &Addr::NONE, &big, &mut w),
                 Ok(Some(SEND_MAX))
             );
         }
@@ -1870,8 +2024,17 @@ mod tests {
         }
         let big = [7u8; SEND_MAX];
         for _ in 0..2 {
-            p.sock_send(&held, senders[0], DONTWAIT, &[], &Addr::NONE, &big, &mut w)
-                .unwrap();
+            p.sock_send(
+                &held,
+                1,
+                senders[0],
+                DONTWAIT,
+                &[],
+                &Addr::NONE,
+                &big,
+                &mut w,
+            )
+            .unwrap();
         }
         for (n, s) in senders.iter().enumerate() {
             p.wait_new(
@@ -1967,11 +2130,11 @@ mod tests {
         p.sock_bind(&held, a, inet(6000)).unwrap();
         p.sock_bind(&held, b, inet(6001)).unwrap();
         assert_eq!(
-            p.sock_send(&held, a, 0, &[], &inet(6001), b"one", &mut w),
+            p.sock_send(&held, 1, a, 0, &[], &inet(6001), b"one", &mut w),
             Ok(Some(3))
         );
         assert_eq!(
-            p.sock_send(&held, a, 0, &[], &inet(6001), b"second", &mut w),
+            p.sock_send(&held, 1, a, 0, &[], &inet(6001), b"second", &mut w),
             Ok(Some(6))
         );
         let mut out = [0; 4];
@@ -1990,11 +2153,11 @@ mod tests {
         assert_eq!(p.sock_recv(&mut held, b, 0, &mut out, 0, &mut w), Ok(None));
         // No destination, and a port nobody has: lost.
         assert_eq!(
-            p.sock_send(&held, a, 0, &[], &Addr::NONE, b"x", &mut w),
+            p.sock_send(&held, 1, a, 0, &[], &Addr::NONE, b"x", &mut w),
             Err(NO_DESTINATION)
         );
         assert_eq!(
-            p.sock_send(&held, a, 0, &[], &inet(1), b"x", &mut w),
+            p.sock_send(&held, 1, a, 0, &[], &inet(1), b"x", &mut w),
             Ok(Some(1))
         );
         // A connected socket sends to its peer, and an unbound sender gets a port.
@@ -2009,7 +2172,7 @@ mod tests {
         assert_eq!(got.from, p.sock_name(&held, c, false).unwrap());
         assert!(got.from.port >= 49152);
         assert_eq!(
-            p.sock_send(&held, a, 0, &[], &inet(6001), &[0; SEND_MAX + 1], &mut w),
+            p.sock_send(&held, 1, a, 0, &[], &inet(6001), &[0; SEND_MAX + 1], &mut w),
             Err(TOO_BIG)
         );
     }
@@ -2048,7 +2211,9 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let mut w = Wakes::default();
-        let (a, b) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (a, b) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (a, b) = (sock(a), sock(b));
         p.sock_write(&held, a, b"ping", &mut w).unwrap();
         let mut out = [0; 8];
@@ -2056,10 +2221,12 @@ mod tests {
         p.sock_write(&held, b, b"pong", &mut w).unwrap();
         assert_eq!(p.sock_read(&held, a, &mut out, &mut w), Ok(Some(4)));
         assert_eq!(
-            p.sock_pair(&mut held, 1, 1, INET, STREAM, 0),
+            p.sock_pair(&mut held, 1, 1, INET, STREAM, 0, Cred::NONE),
             Err(NOT_SUPPORTED)
         );
-        let (c, d) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0).unwrap();
+        let (c, d) = p
+            .sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, Cred::NONE)
+            .unwrap();
         p.sock_write(&held, sock(c), b"d1", &mut w).unwrap();
         p.sock_write(&held, sock(c), b"d2", &mut w).unwrap();
         let got = p
@@ -2108,13 +2275,15 @@ mod tests {
         let mut a = Held::default();
         let mut w = Wakes::default();
         // The pair's two sockets, one in each session.
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let moved = p.clone_endpoints(&a, &[sock(y)]).unwrap();
         let mut b = moved;
         p.sock_close(&mut a, sock(y), &mut w).unwrap();
         let (rd, wr) = p.create(&mut a, 1, 1, 0).unwrap();
         assert_eq!(
-            p.sock_send(&a, sock(x), 0, &[wr], &Addr::NONE, b"f", &mut w),
+            p.sock_send(&a, 1, sock(x), 0, &[wr], &Addr::NONE, b"f", &mut w),
             Ok(Some(1))
         );
         assert_eq!(p.in_flight(), 1);
@@ -2135,7 +2304,7 @@ mod tests {
         assert_eq!(p.read(&a, rd, &mut out, &mut w2), Ok(Some(3)));
         // Another message, whose socket goes with it still in flight.
         let (rd2, wr2) = p.create(&mut a, 1, 1, 0).unwrap();
-        p.sock_send(&a, sock(x), 0, &[wr2], &Addr::NONE, b"g", &mut w)
+        p.sock_send(&a, 1, sock(x), 0, &[wr2], &Addr::NONE, b"g", &mut w)
             .unwrap();
         p.close(&mut a, wr2, &mut w).unwrap();
         p.sock_close(&mut a, sock(x), &mut w).unwrap();
@@ -2152,15 +2321,18 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let mut w = Wakes::default();
-        let (a, b) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (a, b) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (rd, wr) = p.create(&mut held, 1, 1, 0).unwrap();
         assert_eq!(
-            p.sock_send(&held, sock(a), 0, &[99], &Addr::NONE, b"x", &mut w),
+            p.sock_send(&held, 1, sock(a), 0, &[99], &Addr::NONE, b"x", &mut w),
             Err(BAD_FD)
         );
         assert_eq!(
             p.sock_send(
                 &held,
+                1,
                 sock(a),
                 0,
                 &[NAMED_END | 1],
@@ -2171,11 +2343,11 @@ mod tests {
             Err(NOT_SUPPORTED)
         );
         assert_eq!(
-            p.sock_send(&held, sock(a), 0, &[wr], &Addr::NONE, b"", &mut w),
+            p.sock_send(&held, 1, sock(a), 0, &[wr], &Addr::NONE, b"", &mut w),
             Err(INVALID)
         );
         p.sock_write(&held, sock(a), b"abc", &mut w).unwrap();
-        p.sock_send(&held, sock(a), 0, &[rd], &Addr::NONE, b"def", &mut w)
+        p.sock_send(&held, 1, sock(a), 0, &[rd], &Addr::NONE, b"def", &mut w)
             .unwrap();
         let mut out = [0; 16];
         let got = p
@@ -2201,19 +2373,289 @@ mod tests {
         assert_eq!(p.in_flight(), 0);
         // The messages with descriptions one socket holds are bounded.
         for _ in 0..ANC_MAX {
-            p.sock_send(&held, sock(a), 0, &[rd], &Addr::NONE, b"m", &mut w)
+            p.sock_send(&held, 1, sock(a), 0, &[rd], &Addr::NONE, b"m", &mut w)
                 .unwrap();
         }
         // A blocking send waits for the reader; a non-blocking one is refused.
         assert_eq!(
-            p.sock_send(&held, sock(a), 0, &[rd], &Addr::NONE, b"m", &mut w),
+            p.sock_send(&held, 1, sock(a), 0, &[rd], &Addr::NONE, b"m", &mut w),
             Ok(None)
         );
         assert_eq!(
-            p.sock_send(&held, sock(a), DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+            p.sock_send(
+                &held,
+                1,
+                sock(a),
+                DONTWAIT,
+                &[rd],
+                &Addr::NONE,
+                b"m",
+                &mut w
+            ),
             Err(AGAIN)
         );
         assert_eq!(p.in_flight(), ANC_MAX);
+    }
+
+    #[test]
+    fn a_pair_gives_both_ends_the_creator() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let who = Cred::of(41, 1000, 100);
+        let (a, b) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, who).unwrap();
+        for end in [a, b] {
+            assert_eq!(p.sock_peercred(&held, sock(end)), Ok(who));
+        }
+        let (c, d) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, who).unwrap();
+        assert_eq!(p.sock_peercred(&held, sock(c)), Ok(who));
+        assert_eq!(p.sock_peercred(&held, sock(d)), Ok(who));
+    }
+
+    #[test]
+    fn the_acceptor_sees_the_connector_and_the_connector_the_listener() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        let server = Cred::of(7, 0, 0);
+        let client = Cred::of(9, 1000, 100);
+        let l = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_bind(&held, l, Addr::unix(5, b"/s").unwrap())
+            .unwrap();
+        p.sock_snapshot(&held, l, server).unwrap();
+        p.sock_listen(&held, l, 1).unwrap();
+        let c = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_snapshot(&held, c, client).unwrap();
+        p.sock_connect(&held, c, Addr::unix(5, b"/s").unwrap(), &mut w)
+            .unwrap();
+        let (a, _) = p
+            .sock_accept(&mut held, l, 1, 1, &mut Wakes::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.sock_peercred(&held, sock(a)), Ok(client));
+        assert_eq!(p.sock_peercred(&held, c), Ok(server));
+    }
+
+    #[test]
+    fn a_snapshot_does_not_follow_a_later_change_of_the_caller() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        let l = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_bind(&held, l, Addr::unix(8, b"/t").unwrap())
+            .unwrap();
+        p.sock_snapshot(&held, l, Cred::of(7, 0, 0)).unwrap();
+        p.sock_listen(&held, l, 1).unwrap();
+        let c = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_snapshot(&held, c, Cred::of(9, 0, 0)).unwrap();
+        p.sock_connect(&held, c, Addr::unix(8, b"/t").unwrap(), &mut w)
+            .unwrap();
+        let (a, _) = p
+            .sock_accept(&mut held, l, 1, 1, &mut Wakes::default())
+            .unwrap()
+            .unwrap();
+        // The connector lowered its uid after the connect, and calls again (a new snapshot is
+        // offered, as `setuid` and a repeated call would): the connected socket keeps what it had.
+        p.sock_snapshot(&held, c, Cred::of(9, 1000, 100)).unwrap();
+        assert_eq!(p.sock_peercred(&held, sock(a)), Ok(Cred::of(9, 0, 0)));
+        // A listener keeps its own snapshot as its answer.
+        assert_eq!(p.sock_peercred(&held, l), Ok(Cred::of(7, 0, 0)));
+    }
+
+    #[test]
+    fn a_socket_without_a_snapshot_answers_pid_0_and_ids_minus_1() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        let u = make(&mut p, &mut held, UNIX, STREAM);
+        let d = make(&mut p, &mut held, INET, DGRAM);
+        for end in [u, d] {
+            let c = p.sock_peercred(&held, end).unwrap();
+            assert_eq!((c.pid, c.uid, c.gid, c.set), (0, u32::MAX, u32::MAX, false));
+        }
+        // A datagram socket that connects takes no snapshot.
+        let e = make(&mut p, &mut held, INET, DGRAM);
+        p.sock_bind(&held, e, inet(5401)).unwrap();
+        p.sock_snapshot(&held, d, Cred::of(1, 2, 3)).unwrap();
+        p.sock_connect(&held, d, inet(5401), &mut w).unwrap();
+        assert_eq!(p.sock_peercred(&held, d), Ok(Cred::NONE));
+        assert_eq!(p.sock_peercred(&held, sock(99)), Err(BAD_FD));
+        // The loopback of INET takes none either, whatever the call offered.
+        let l = make(&mut p, &mut held, INET, STREAM);
+        p.sock_bind(&held, l, inet(5402)).unwrap();
+        p.sock_snapshot(&held, l, Cred::of(7, 0, 0)).unwrap();
+        p.sock_listen(&held, l, 1).unwrap();
+        let c = make(&mut p, &mut held, INET, STREAM);
+        p.sock_snapshot(&held, c, Cred::of(9, 0, 0)).unwrap();
+        p.sock_connect(&held, c, inet(5402), &mut w).unwrap();
+        let (a, _) = p
+            .sock_accept(&mut held, l, 1, 1, &mut Wakes::default())
+            .unwrap()
+            .unwrap();
+        for end in [c, sock(a)] {
+            assert_eq!(p.sock_peercred(&held, end), Ok(Cred::NONE));
+        }
+    }
+
+    #[test]
+    fn sixteen_messages_with_descriptions_are_taken_the_seventeenth_waits_and_pollout_follows_the_queue()
+     {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        assert_eq!(ANC_MAX, 16);
+        let (a, b) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a, b) = (sock(a), sock(b));
+        let (rd, _wr) = p.create(&mut held, 1, 1, 0).unwrap();
+        let ready = |p: &Pipes, _held: &Held, e: Endpoint| {
+            p.queue_readiness(DESCRIPTIONS as u32 + (e.id & !SOCK_END)) & watch::WRITE != 0
+        };
+        for k in 0..ANC_MAX {
+            assert!(ready(&p, &held, a), "writable with {k} queued");
+            assert_eq!(
+                p.sock_send(&held, 1, a, DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        // Full: not ready for writing, the next send is AGAIN on a socket with DONTWAIT.
+        assert!(!ready(&p, &held, a));
+        assert_eq!(
+            p.sock_send(&held, 1, a, DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+            Err(AGAIN)
+        );
+        // A plain send is no more ready either (the whole socket is not writable).
+        // The receiver takes one: the sender is told, and ready again.
+        let mut w = Wakes::default();
+        let mut out = [0; 1];
+        let got = p
+            .sock_recv(&mut held, b, 0, &mut out, 1, &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!((got.n, got.nfds), (1, 1));
+        assert!(ready(&p, &held, a));
+        assert_eq!(
+            p.sock_send(&held, 1, a, DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+            Ok(Some(1))
+        );
+        assert!(!ready(&p, &held, a));
+    }
+
+    #[test]
+    fn a_root_that_sends_and_reads_nothing_stops_at_its_share_and_the_others_still_send() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        assert_eq!((INFLIGHT_PER_ROOT, INFLIGHT_MAX), (32, 128));
+        let (a1, b1) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a2, b2) = p
+            .sock_pair(&mut held, 1, 2, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a1, b1, a2, b2) = (sock(a1), sock(b1), sock(a2), sock(b2));
+        let (_rd, wr) = p.create(&mut held, 1, 1, 0).unwrap();
+        let eight = [wr; FDS_MAX];
+        for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+            assert_eq!(
+                p.sock_send(&held, 1, a1, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        // The share is full: ETOOMANYREFS, a blocking send as well, and nothing is queued.
+        for flags in [DONTWAIT, 0] {
+            assert_eq!(
+                p.sock_send(&held, 1, a1, flags, &eight, &Addr::NONE, b"m", &mut w),
+                Err(TOO_MANY_REFS)
+            );
+        }
+        assert_eq!(p.in_flight(), INFLIGHT_PER_ROOT);
+        // Another root sends at once, and fills its own share, not the first one's.
+        for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+            assert_eq!(
+                p.sock_send(&held, 2, a2, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        assert_eq!(p.in_flight(), 2 * INFLIGHT_PER_ROOT);
+        assert_eq!(
+            p.sock_send(&held, 2, a2, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+            Err(TOO_MANY_REFS)
+        );
+        // A receive gives the share back (this session holds the end, so each reference goes
+        // through `limbo` and the share is back when the steps have let go of them).
+        let mut out = [0; 1];
+        let got = p
+            .sock_recv(&mut held, b1, 0, &mut out, FDS_MAX, &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.nfds, FDS_MAX);
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT - FDS_MAX);
+        assert_eq!(
+            p.sock_send(&held, 1, a1, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+            Ok(Some(1))
+        );
+        // A receive that cuts the descriptions (none wanted) sends them down the same path.
+        p.sock_recv(&mut held, b1, 0, &mut out, 0, &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(1), INFLIGHT_PER_ROOT - FDS_MAX);
+        // The receiving socket goes with messages unread: the share is back after the steps.
+        p.sock_close(&mut held, b2, &mut w).unwrap();
+        assert_eq!(p.sockets.share(2), INFLIGHT_PER_ROOT);
+        while p.step(&mut w) {}
+        assert_eq!(p.sockets.share(2), 0);
+        p.sock_close(&mut held, b1, &mut w).unwrap();
+        while p.step(&mut w) {}
+        assert_eq!((p.sockets.share(1), p.in_flight()), (0, 0));
+    }
+
+    #[test]
+    fn the_share_is_the_sender_s_whoever_made_the_socket() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        // Root 1 made the pair; root 2 got the end `a` in a message and sends through it.
+        let (a, b) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let (a, b) = (sock(a), sock(b));
+        let (_rd, wr) = p.create(&mut held, 1, 2, 0).unwrap();
+        let eight = [wr; FDS_MAX];
+        for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+            assert_eq!(
+                p.sock_send(&held, 2, a, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        // The share of root 2 is full, the creator's is as it was.
+        assert_eq!(p.sockets.share(2), INFLIGHT_PER_ROOT);
+        assert_eq!(p.sockets.share(1), 0);
+        assert_eq!(
+            p.sock_send(&held, 2, a, DONTWAIT, &eight, &Addr::NONE, b"m", &mut w),
+            Err(TOO_MANY_REFS)
+        );
+        // The creator still sends on its own sockets, through the same pair.
+        assert_eq!(
+            p.sock_send(
+                &held,
+                1,
+                b,
+                DONTWAIT,
+                &eight[..1],
+                &Addr::NONE,
+                b"m",
+                &mut w
+            ),
+            Ok(Some(1))
+        );
+        assert_eq!(p.sockets.share(1), 1);
+        assert_eq!(p.sockets.share(2), INFLIGHT_PER_ROOT);
     }
 
     #[test]
@@ -2221,34 +2663,40 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (x, y) = (sock(x), sock(y));
         // y in a message to y itself.
         assert_eq!(
-            p.sock_send(&held, x, 0, &[y.id], &Addr::NONE, b"c", &mut w),
+            p.sock_send(&held, 1, x, 0, &[y.id], &Addr::NONE, b"c", &mut w),
             Err(TOO_MANY_REFS)
         );
         // y holds an unread message with a description: y cannot travel.
-        let (u, v) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (u, v) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (u, v) = (sock(u), sock(v));
         let (rd, wr) = p.create(&mut held, 1, 1, 0).unwrap();
         let _ = rd;
-        p.sock_send(&held, x, 0, &[wr], &Addr::NONE, b"1", &mut w)
+        p.sock_send(&held, 1, x, 0, &[wr], &Addr::NONE, b"1", &mut w)
             .unwrap();
         assert_eq!(
-            p.sock_send(&held, u, 0, &[y.id], &Addr::NONE, b"2", &mut w),
+            p.sock_send(&held, 1, u, 0, &[y.id], &Addr::NONE, b"2", &mut w),
             Err(TOO_MANY_REFS)
         );
         // A socket in flight cannot receive one: n travels to v, and m,
         // its peer, cannot carry u to it.
-        let (m, n) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (m, n) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (m, n) = (sock(m), sock(n));
         assert_eq!(
-            p.sock_send(&held, u, 0, &[n.id], &Addr::NONE, b"3", &mut w),
+            p.sock_send(&held, 1, u, 0, &[n.id], &Addr::NONE, b"3", &mut w),
             Ok(Some(1))
         );
         assert_eq!(
-            p.sock_send(&held, m, 0, &[u.id], &Addr::NONE, b"4", &mut w),
+            p.sock_send(&held, 1, m, 0, &[u.id], &Addr::NONE, b"4", &mut w),
             Err(TOO_MANY_REFS)
         );
         let _ = v;
@@ -2266,7 +2714,9 @@ mod tests {
     fn a_buffer_is_never_set_below_one_datagram_with_the_longest_address() {
         let mut p = pipes();
         let mut held = Held::default();
-        let (c, _) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0).unwrap();
+        let (c, _) = p
+            .sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, Cred::NONE)
+            .unwrap();
         let c = sock(c);
         assert_eq!(
             p.sock_option(&held, c, OPT_RCVBUF, true, 256),
@@ -2279,7 +2729,9 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let mut w = Wakes::default();
-        let (c, d) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0).unwrap();
+        let (c, d) = p
+            .sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, Cred::NONE)
+            .unwrap();
         let (c, _d) = (sock(c), sock(d));
         let mut path = vec![b'a'; proto_pipe::sock::NAME_MAX];
         path[0] = b'/';
@@ -2296,7 +2748,9 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let mut w = Wakes::default();
-        let (c, d) = p.sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0).unwrap();
+        let (c, d) = p
+            .sock_pair(&mut held, 1, 1, UNIX, DGRAM, 0, Cred::NONE)
+            .unwrap();
         let (c, d) = (sock(c), sock(d));
         let big = [1u8; SEND_MAX];
         let mut sent = 0;
@@ -2384,12 +2838,14 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let (_rd, wr) = p.create(&mut a, 1, 1, 0).unwrap();
         let slots = p.pass_alloc(2, 1).unwrap();
         let ids = [PASS + u32::from(slots[0]), wr, PASS + u32::from(slots[1])];
         assert_eq!(
-            p.sock_send(&a, sock(x), 0, &ids, &Addr::NONE, b"m", &mut w),
+            p.sock_send(&a, 1, sock(x), 0, &ids, &Addr::NONE, b"m", &mut w),
             Ok(Some(1))
         );
         assert_eq!(p.in_flight(), 3);
@@ -2416,10 +2872,13 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let slot = p.pass_alloc(1, 1).unwrap()[0];
         p.sock_send(
             &a,
+            1,
             sock(x),
             0,
             &[PASS + u32::from(slot)],
@@ -2447,10 +2906,13 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let slot = p.pass_alloc(1, 1).unwrap()[0];
         p.sock_send(
             &a,
+            1,
             sock(x),
             0,
             &[PASS + u32::from(slot)],
@@ -2477,10 +2939,12 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         let slots = p.pass_alloc(3, 1).unwrap();
         let ids = slots.map(|s| PASS + u32::from(s));
-        p.sock_send(&a, sock(x), 0, &ids[..3], &Addr::NONE, b"m", &mut w)
+        p.sock_send(&a, 1, sock(x), 0, &ids[..3], &Addr::NONE, b"m", &mut w)
             .unwrap();
         // The receiver's socket goes: the message's references go to limbo.
         p.sock_close(&mut a, sock(y), &mut w).unwrap();
@@ -2532,7 +2996,9 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         // Roots of eight fill the places below 31.
         for root in 1..=3u64 {
             p.pass_alloc(4, root).unwrap();
@@ -2548,7 +3014,7 @@ mod tests {
         let (_rd, wr) = p.create(&mut a, 1, 1, 0).unwrap();
         let ids = [wr, PASS + u32::from(top[2])];
         assert_eq!(
-            p.sock_send(&a, sock(x), 0, &ids, &Addr::NONE, b"m", &mut w),
+            p.sock_send(&a, 1, sock(x), 0, &ids, &Addr::NONE, b"m", &mut w),
             Ok(Some(1))
         );
         let mut b = p.clone_endpoints(&a, &[sock(y)]).unwrap();
@@ -2587,7 +3053,9 @@ mod tests {
     fn the_count_of_passes_is_an_option_of_any_socket() {
         let mut p = pipes();
         let mut a = Held::default();
-        let (x, _y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, _y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         assert_eq!(p.sock_option(&a, sock(x), OPT_PASSES, false, 0), Ok(0));
         p.pass_alloc(3, 1).unwrap();
         assert_eq!(p.sock_option(&a, sock(x), OPT_PASSES, false, 0), Ok(3));
@@ -2602,12 +3070,15 @@ mod tests {
         let mut p = pipes();
         let mut a = Held::default();
         let mut w = Wakes::default();
-        let (x, y) = p.sock_pair(&mut a, 1, 1, UNIX, STREAM, 0).unwrap();
+        let (x, y) = p
+            .sock_pair(&mut a, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
         // The numbers of passes have the bits of a socket's number set.
         assert_ne!(PASS & SOCK_END, 0);
         let slot = p.pass_alloc(1, 1).unwrap()[0];
         p.sock_send(
             &a,
+            1,
             sock(x),
             0,
             &[PASS + u32::from(slot)],

@@ -1,0 +1,6 @@
+# Rows where the guest prints another outcome than Linux: name | guest outcome | Linux outcome | reason
+# The guest's outcome is the one the plan wants; the xtask checks both outcomes of a listed row.
+scm.queue-16 | yes | no | the guest bounds the messages that carry descriptions to 16 for one receiver and answers EAGAIN to the 17th; Linux bounds them by the memory of the socket and takes it
+scm.pollout-when-full | yes | no | the guest's socket is not writable while the receiver holds 16 such messages; Linux's stays writable
+scm.share-per-root | yes | no | the guest lets one root (a tree of processes) have 32 descriptions in flight at once and answers ETOOMANYREFS for more, so that one socket nobody reads cannot take the room of the other roots; Linux counts them per user against the limit of open files, which the superuser (the probe runs as root) does not have
+eventfd.epollet-rewrite | no | yes | the guest's edge (EPOLLET) is the change from an empty counter to a counter with a value, kept by the library; Linux reports an edge for every write, also while the counter has a value (mio, the library of events under tokio, writes 1 to an eventfd at each wake and counts on every write being reported again)

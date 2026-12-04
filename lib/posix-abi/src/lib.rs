@@ -764,6 +764,34 @@ pub fn pipe2(flags: c_int) -> Result<[c_int; 2], c_int> {
     }
 }
 
+/// eventfd: a new eventfd of the pipe service with the counter `initial` (reads and writes of 8
+/// bytes, EFD_SEMAPHORE as `semaphore`), at the lowest free descriptor, with O_NONBLOCK on the
+/// description and FD_CLOEXEC and FD_CLOFORK as `flags` say; EINVAL for another flag, ENOSYS for a
+/// process without a session with the pipe service, ENFILE and EMFILE past the service's limits or
+/// the table's.
+pub fn eventfd(initial: u32, semaphore: bool, flags: c_int) -> Result<c_int, c_int> {
+    if flags & !(O_NONBLOCK | O_CLOEXEC | O_CLOFORK) != 0 {
+        return Err(EINVAL);
+    }
+    let transport = shared::with_files(|files| {
+        files.pipes().ok_or(ENOSYS)?;
+        Ok(files.transport())
+    })?;
+    let id = transport
+        .event_create(initial, semaphore, flags & O_NONBLOCK != 0)
+        .map_err(error)?;
+    let inserted = shared::growing(|files| {
+        files
+            .insert(posix_fs::Target::Pipe(id), descriptor_flags(flags))
+            .map(|fd| fd as c_int)
+            .map_err(shared::page_error)
+    });
+    if inserted.is_err() {
+        let _ = transport.release(Some(posix_fs::Target::Pipe(id)));
+    }
+    inserted
+}
+
 /// F_GETFL (`set` None) or F_SETFL of `number` when it names a pipe: its
 /// flags, or 0 once set; None for a descriptor of another kind.
 pub fn pipe_status_flags(number: c_int, set: Option<c_int>) -> Result<Option<c_int>, c_int> {

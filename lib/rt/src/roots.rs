@@ -18,6 +18,7 @@ use crate::abi::{Error, MESSAGE_MAX, Rights};
 use crate::handle::{Channel, Handle};
 use crate::wait::{Waited, Waiter};
 use crate::{service, sys, time};
+use core::sync::atomic::{AtomicBool, Ordering};
 use proto_process::retry::{Attempt, Retry};
 
 /// Register with `channel`'s root of the label `label` (SEND, DUPLICATE and
@@ -91,6 +92,20 @@ pub fn keep(
     level: u8,
     who: &str,
 ) -> ! {
+    static NEVER_READ: AtomicBool = AtomicBool::new(false);
+    keep_flagged(parent, channel, label, level, who, &NEVER_READ)
+}
+
+/// `keep`, and `registered` is set (Release) when the root is registered: the process service is
+/// up then, and the loop of the service may open its own session with it without waiting in init.
+pub fn keep_flagged(
+    parent: &Handle<Channel>,
+    channel: &Handle<Channel>,
+    label: u64,
+    level: u8,
+    who: &str,
+    registered: &AtomicBool,
+) -> ! {
     let waits = sys::channel_create(level)
         .and_then(|own| Waiter::new(&own, 0, level).map(|timer| (own, timer)));
     let mut retry = Retry::new();
@@ -123,6 +138,7 @@ pub fn keep(
                 } else {
                     crate::println!("{who}: root registered with the process service");
                 }
+                registered.store(true, Ordering::Release);
                 sys::thread_exit()
             }
             Attempt::Failed {
