@@ -25,7 +25,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd", "memfd"];
+pub const PARTS: &[&str] = &[
+    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd",
+];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
@@ -51,9 +53,10 @@ const fn programs(
 pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[]);
 pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[]);
 
-/// The deliberate breaks of the memfd rows: the feature of the probe's program that does the
-/// wrong thing, the programs it builds, and the rows that must then print another outcome.
-static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 5] = [
+/// The deliberate breaks of the layer and the services the probe must see: the feature that does
+/// the wrong thing (of the probe's program, or of the pipe service), the programs it builds, and
+/// the rows that must then print another outcome than the reference.
+pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 8] = [
     (
         "break-memfd-layer-offset",
         programs(&[], &["break-memfd-layer-offset"]),
@@ -82,6 +85,21 @@ static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 5] = [
         "break-memfd-zero-floor",
         programs(&["break-memfd-zero-floor"], &[]),
         &["memfd.zero-grant-refused"],
+    ),
+    (
+        "break-signalfd-router",
+        programs(&[], &["break-signalfd-router"]),
+        &["signalfd.epoll-ready"],
+    ),
+    (
+        "break-signalfd-publish-late",
+        programs(&[], &["break-signalfd-publish-late"]),
+        &["signalfd.poll-ready"],
+    ),
+    (
+        "break-signalfd-foreign-read",
+        programs(&[], &["break-signalfd-foreign-read"]),
+        &["signalfd.thread-directed-other-not-seen"],
     ),
 ];
 
@@ -370,8 +388,59 @@ fn run_programs(
     Ok(output.lines)
 }
 
-/// `cargo xtask posix-fdx [--part P]`.
+/// One break built into the probe and run: the rows it is made for must print another outcome than
+/// the reference (`linux.txt`). The images of the breaks have a name of their own, so that the
+/// jobs of `ci` that run the normal probe at the same time keep their image.
+fn break_probe(name: &str) -> Result<(), String> {
+    let Some((feature, programs, rows_named)) = BREAKS
+        .iter()
+        .find(|(n, _, _)| *n == name || n.strip_prefix("break-") == Some(name))
+    else {
+        let names: Vec<&str> = BREAKS.iter().map(|(n, _, _)| *n).collect();
+        return Err(format!("no break {name:?}; the breaks are {names:?}"));
+    };
+    let reference = parse_reference(
+        &std::fs::read_to_string(probe_dir().join("linux.txt"))
+            .map_err(|e| format!("linux.txt: {e}"))?,
+    )?;
+    let lines = run_programs("boot-posix-fdx-break.img", programs)?;
+    let guest = map(&rows(&lines)?, None)?;
+    for name in *rows_named {
+        let outcome = guest
+            .get(*name)
+            .ok_or_else(|| format!("{feature}: the probe printed no row {name}"))?;
+        let want = reference
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| o)
+            .ok_or_else(|| format!("{name} is not in linux.txt"))?;
+        if outcome == want {
+            return Err(format!(
+                "{feature}: the row {name} still prints {outcome:?}; the break is not caught"
+            ));
+        }
+        println!(
+            "posix-fdx-breaks: {feature}: {name} prints {outcome:?} (the reference says {want:?})"
+        );
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-fdx-breaks`: every break of `BREAKS`, each seen by its rows.
+pub fn breaks() -> Result<(), String> {
+    for (name, _, _) in &BREAKS {
+        break_probe(name)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-fdx [--part P | --break NAME]`.
 pub fn probe(args: &[String]) -> Result<(), String> {
+    if let [flag, name] = args
+        && flag == "--break"
+    {
+        return break_probe(name);
+    }
     let part = match args {
         [] => None,
         [flag, p] if flag == "--part" => {
@@ -380,42 +449,10 @@ pub fn probe(args: &[String]) -> Result<(), String> {
             }
             Some(p.as_str())
         }
-        _ => return Err("usage: cargo xtask posix-fdx [--part P]".to_owned()),
+        _ => return Err("usage: cargo xtask posix-fdx [--part P | --break NAME]".to_owned()),
     };
     let lines = run_guest(false)?;
     judge(&lines, part)
-}
-
-/// `cargo xtask posix-fdx-breaks`: each deliberate break of the memfd rows is built into the probe
-/// and run, and the rows it is made for must print another outcome than the reference.
-pub fn breaks() -> Result<(), String> {
-    let reference = parse_reference(
-        &std::fs::read_to_string(probe_dir().join("linux.txt"))
-            .map_err(|e| format!("linux.txt: {e}"))?,
-    )?;
-    for (feature, programs, rows_named) in &BREAKS {
-        let lines = run_programs("boot-posix-fdx-break.img", programs)?;
-        let guest = map(&rows(&lines)?, None)?;
-        for name in *rows_named {
-            let outcome = guest
-                .get(*name)
-                .ok_or_else(|| format!("{feature}: the probe printed no row {name}"))?;
-            let want = reference
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, o)| o)
-                .ok_or_else(|| format!("{name} is not in linux.txt"))?;
-            if outcome == want {
-                return Err(format!(
-                    "{feature}: the row {name} still prints {outcome:?}; the break is not caught"
-                ));
-            }
-            println!(
-                "posix-fdx-breaks: {feature}: {name} prints {outcome:?} (the reference says {want:?})"
-            );
-        }
-    }
-    Ok(())
 }
 
 /// `cargo xtask posix-fdx-steps`: the same probe with the pipe service's step statistics: the

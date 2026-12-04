@@ -43,6 +43,13 @@ const fn parse(text: &str) -> u64 {
     value
 }
 
+/// The longest hold of the lock of the thread table by one walk of the router, in counter ticks,
+/// since the last call (S32).
+#[unsafe(no_mangle)]
+pub extern "C" fn rtbench_walk_hold() -> u64 {
+    posix_abi::relibc::probe_walk_hold()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rtbench_seconds() -> u64 {
     SECONDS

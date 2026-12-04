@@ -87,6 +87,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/signalfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -685,6 +686,63 @@ static int cancel_async(void) {
     }
     bursts = 0;
     error |= finish(&spinner);
+    return error;
+}
+
+/* --- S32: the router's hold of the thread table with signalfd pollers --- */
+
+/* A kill of the process while 16 threads poll a signalfd of that signal: the router walks the
+ * table of threads once and tells each poller. The row is the longest hold of the table's lock by
+ * one walk (kernel calls under the lock would show here), in the time of the counter. */
+#define S32_POLLERS 16
+extern uint64_t rtbench_walk_hold(void);
+static struct histogram s32;
+static int s32_fd;
+static int s32_stop, s32_up;
+
+static void *s32_poller(void *argument) {
+    struct pollfd p = { s32_fd, POLLIN, 0 };
+    struct signalfd_siginfo si;
+    __atomic_fetch_add(&s32_up, 1, __ATOMIC_SEQ_CST);
+    while (!load(&s32_stop)) {
+        if (poll(&p, 1, 100) == 1) {
+            if (read(s32_fd, &si, sizeof si) < 0 && errno != EAGAIN) break;
+        }
+    }
+    (void)argument;
+    return NULL;
+}
+
+static int route_hold(void) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    s32_fd = signalfd(-1, &set, SFD_NONBLOCK);
+    if (s32_fd < 0) { fail("S32 signalfd", errno); return 1; }
+    pthread_t threads[S32_POLLERS];
+    int made = 0, error = 0;
+    store(&s32_stop, 0);
+    store(&s32_up, 0);
+    for (; made < S32_POLLERS; made++) {
+        error = pthread_create(&threads[made], NULL, s32_poller, NULL);
+        if (error) { fail("S32 pthread_create", error); break; }
+    }
+    while (!error && load(&s32_up) < made) sleep_ns(1 * MS);
+    for (int i = 0; i < 20 && !error; i++) {
+        sleep_ns(5 * MS);
+        (void)rtbench_walk_hold();
+        if (kill(getpid(), SIGUSR1)) { fail("S32 kill", errno); error = 1; break; }
+        sleep_ns(5 * MS);
+        record(&s32, ticks_ns(rtbench_walk_hold()));
+    }
+    store(&s32_stop, 1);
+    for (int i = 0; i < made; i++) error |= pthread_join(threads[i], NULL);
+    close(s32_fd);
+    siginfo_t info;
+    struct timespec zero = { 0, 0 };
+    while (sigtimedwait(&set, &info, &zero) > 0) {}
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
     return error;
 }
 
@@ -1761,7 +1819,7 @@ static int child(uint64_t entered, char **argv) {
 /* --- the run ---------------------------------------------------------- */
 
 static int one_round(void) {
-    return mutex_alone() || wake_idle() || futex_slow() || mutex_rivals() || heap_and_table() || signals() || cancel_async() || inheritance() || create_join() || read_ready()
+    return mutex_alone() || wake_idle() || futex_slow() || mutex_rivals() || heap_and_table() || signals() || cancel_async() || route_hold() || inheritance() || create_join() || read_ready()
             || periodic_sleep() || service_round_trip() || generator() || processes();
 }
 
@@ -1821,6 +1879,7 @@ static void report(void) {
     row("s28_cont_threads_128", &s28[1], 0);
     row("s29_pipe_write_to_poll", &s29, 0);
     row("s30_cancel_async_busy_25", &s30, 0);
+    row("s32_route_hold_16_pollers", &s32, 0);
     row("s31_create", &s31[0], 0);
     row("s31_create_join", &s31[1], 0);
     none("timer_1ms", "POSIX timers come with 5h");

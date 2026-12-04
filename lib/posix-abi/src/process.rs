@@ -1183,6 +1183,11 @@ impl Shadow {
                         },
                         None => continue,
                     },
+                    // The new image makes the signalfd again from its flag and set.
+                    posix_fs::Target::Signalfd(id) => match crate::signalfd::carried(id) {
+                        Some((word, mask)) => Names::Signalfd { word, mask },
+                        None => continue,
+                    },
                     #[cfg(feature = "procfs")]
                     posix_fs::Target::Proc(id) => match crate::procfs::carried(id) {
                         Some((node, pid, offset)) => Names::Proc { node, pid, offset },

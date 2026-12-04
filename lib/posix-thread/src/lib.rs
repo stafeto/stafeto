@@ -71,8 +71,13 @@ pub mod flag {
     pub const RAISED_MASK: u32 = 0x3f << RAISED_SHIFT;
     /// The thread waits with a timerfd of its own process in the set of a poll, a select or an
     /// epoll wait, or reads one: a `timerfd_settime` of another thread tells its channel to look
-    /// again (`posix_abi::timerfd`). Bit 17 is free for the next kind of local entry of a wait.
+    /// again (`posix_abi::timerfd`).
     pub const TIMERFD_WAIT: u32 = 1 << 16;
+    /// The thread waits with a signalfd of its own process in the set of a poll, a select or an
+    /// epoll wait: `Block::wait_set` holds the signals it blocks and a signalfd reads, and the
+    /// router and the senders of a signal to one thread tell its channel when one comes
+    /// (`posix_abi::signalfd`). A sigwait sets SIGNAL_WAIT for the same two paths.
+    pub const SIGNAL_POLL: u32 = 1 << 17;
     /// The depth of the critical sections: a section adds DEPTH_ONE.
     pub const DEPTH_SHIFT: u32 = 18;
     pub const DEPTH_ONE: u32 = 1 << DEPTH_SHIFT;

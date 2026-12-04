@@ -13,12 +13,15 @@ name = "posix-fdx"
 test = false
 bench = false
 
-[dependencies]
-posix-crt = { path = "../../lib/posix-crt", features = ["memfd-probe"] }
-
-# Deliberate breakages of the memfd rows (cargo xtask posix-fdx-breaks).
+# Deliberate breakages of the rows of memfd and signalfd (cargo xtask posix-fdx-breaks).
 [features]
 break-memfd-layer-offset = ["posix-crt/break-memfd-layer-offset"]
 break-memfd-no-zero = ["posix-crt/break-memfd-no-zero"]
 break-memfd-remap-copy = ["posix-crt/break-memfd-remap-copy"]
 break-memfd-no-hold = ["posix-crt/break-memfd-no-hold"]
+break-signalfd-router = ["posix-crt/break-signalfd-router"]
+break-signalfd-publish-late = ["posix-crt/break-signalfd-publish-late"]
+break-signalfd-foreign-read = ["posix-crt/break-signalfd-foreign-read"]
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt", features = ["memfd-probe"] }

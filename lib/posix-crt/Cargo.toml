@@ -35,6 +35,9 @@ break-memfd-no-zero = ["posix-abi/break-memfd-no-zero"]
 break-memfd-remap-copy = ["posix-abi/break-memfd-remap-copy"]
 memfd-probe = ["posix-platform/memfd-probe"]
 break-memfd-no-hold = ["posix-abi/break-memfd-no-hold"]
+break-signalfd-router = ["posix-abi/break-signalfd-router"]
+break-signalfd-publish-late = ["posix-abi/break-signalfd-publish-late"]
+break-signalfd-foreign-read = ["posix-abi/break-signalfd-foreign-read"]
 # Part of libc.so, the C library that dynamically linked programs share:
 # `stafeto_start(area, main)` replaces the program's `main` symbol and
 # `__ehdr_start`; the loader writes the auxiliary vector (spec 2, 3.12.3).

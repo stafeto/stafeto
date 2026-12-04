@@ -224,7 +224,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # F_SEAL_*); the chain is tagged pin-2ebb81e3.
 # mremap goes to the layer (stafeto_mremap), which resizes and moves the mappings of a memfd;
 # tagged pin-2fa62f04.
-COMMIT = "2fa62f04b71958eda8a0bbd44da157082e040c98"
+# <sys/signalfd.h>: signalfd, struct signalfd_siginfo and the flags, which call the platform
+# layer; the chain is tagged pin-179b5aa7.
+COMMIT = "179b5aa76be6e8ad8d679732a2c3e03798f7c809"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

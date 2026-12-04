@@ -515,6 +515,23 @@ pub unsafe extern "C" fn stafeto_timerfd_settime(
     }
 }
 
+/// signalfd(2): `fd` is -1 for a new signalfd or the descriptor of one whose set changes, `mask`
+/// the set of signals (a Linux `sigset_t` of 8 bytes: bit n - 1 for signal n; SIGKILL and SIGSTOP
+/// are dropped), `flags` SFD_CLOEXEC (O_CLOEXEC) and SFD_NONBLOCK (O_NONBLOCK), the values of
+/// Linux that the layer's constants share. The descriptor, or the negated errno.
+///
+/// # Safety
+/// `mask` is readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_signalfd(fd: c_int, mask: *const u64, flags: c_int) -> c_int {
+    if mask.is_null() {
+        return -posix_abi::constants::EFAULT;
+    }
+    // SAFETY: the caller's promise.
+    let mask = unsafe { mask.read() };
+    value(call(|| posix_abi::signalfd::signalfd(fd, mask, flags)).map(i64::from)) as c_int
+}
+
 /// The alarm of the process (ITIMER_REAL): arms it `value_ns` nanoseconds
 /// from now and then every `interval_ns` when `set` (a value 0 disarms it),
 /// reads it otherwise; the setting before goes to `out`, the time left and

@@ -430,6 +430,8 @@ fn classify(target: Target) -> Result<Kind, i32> {
         // A timerfd is a local entry of the wait (`wait::Watching`): its readiness is the
         // layer's own.
         Target::Timerfd(_) => Kind::Other,
+        // A signalfd too: `wait::Watching` looks at the signals itself.
+        Target::Signalfd(_) => Kind::Other,
         // The console is the terminal's descriptors of the process.
         Target::Input | Target::Output | Target::Error => Kind::Other,
         Target::Epoll(_) => return Err(EINVAL),
