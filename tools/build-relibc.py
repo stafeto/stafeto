@@ -210,7 +210,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-d30e1e51.
 # <sys/eventfd.h>: eventfd, eventfd_read and eventfd_write, which call stafeto_eventfd of the
 # platform layer; tagged pin-6132c89f.
-COMMIT = "6132c89fc8b9e1308259ba97584468ad91290c55"
+# flock calls stafeto_flock of the platform layer, which asks the file service for a lock of
+# the open file description; tagged pin-66e78e58.
+COMMIT = "66e78e58abc08242e3cff0cb568cb8f64ad36232"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
