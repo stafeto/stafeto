@@ -261,6 +261,13 @@ pub fn head_text(kind: usize, snap: &Snapshot, drops: u64, now_ns: u64, out: &mu
     );
 }
 
+/// The line of the times the switch's own time budget ran out since the last report (the kernel's
+/// count of the budget, read at the report), after the same prefix: `timer spent N`. A separate
+/// line, so that the head stays within a part of the console.
+pub fn spent_text(spent: u64, out: &mut impl Write) {
+    let _ = write!(out, "{} spent {spent}", NAMES[TIMER]);
+}
+
 /// The row `row` of the histogram, after the same prefix: `KIND hist FIRST a,b,...` with the
 /// number of the first bucket of the row.
 pub fn row_text(kind: usize, snap: &Snapshot, row: usize, out: &mut impl Write) {
@@ -442,6 +449,12 @@ mod tests {
             head,
             "timer periods 7 max 1234 p99 1234 late 2 skipped 1 drops 9 ago 3"
         );
+        let mut spent = std::string::String::new();
+        spent_text(4, &mut spent);
+        assert_eq!(spent, "timer spent 4");
+        spent.clear();
+        spent_text(u64::MAX, &mut spent);
+        assert!(spent.len() + "netd: switch response seq 99 ".len() < 128);
         let mut first = std::string::String::new();
         row_text(TIMER, &s, 0, &mut first);
         assert_eq!(first, "timer hist 0 3,0,0,0");

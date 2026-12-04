@@ -49,15 +49,21 @@ use crate::{
 /// service built without and with the fault. Two names, so that two runs write no file together.
 pub const IMAGE: &str = "boot-switch-response.img";
 pub const IMAGE_BREAK: &str = "boot-switch-response-break.img";
+/// The image of the measurement that names the threads of a long step: the kernel with the time
+/// stamps, the network service with `switch-stamps`, init with `bench-stamps`.
+pub const IMAGE_STAMPS: &str = "boot-switch-response-stamps.img";
 
-/// Whether `name` is the image of the measurement or of its break.
+/// Whether `name` is the image of the measurement, of its break or of its time stamps.
 pub fn is_image(name: &str) -> bool {
-    name == IMAGE || name == IMAGE_BREAK
+    name == IMAGE || name == IMAGE_BREAK || name == IMAGE_STAMPS
 }
 
 /// The features of the network service in the image.
 const FEATURE: &str = "switch-response";
 pub const BREAK_FEATURE: &str = "break-switch-below-stack";
+/// The feature that freezes the rings of the kernel's time stamps at the first long step of the
+/// switch and dumps the window of that step (`netd::kdump`).
+pub const STAMPS_FEATURE: &str = "switch-stamps";
 
 /// The seconds of the guest's clock of each phase, and the pause of the paced load.
 const PHASE_SECS: u64 = 20;
@@ -92,7 +98,8 @@ fn entries(mode: Mode) -> u32 {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(match mode {
-            Mode::One | Mode::OneStream | Mode::OneFlood => ENTRIES_ICOUNT,
+            Mode::One => ENTRIES_ONE,
+            Mode::OneStream | Mode::OneFlood => ENTRIES_ICOUNT,
             Mode::Two => ENTRIES,
         })
 }
@@ -114,6 +121,13 @@ const FLOOD_PPS_ICOUNT: u64 = 300;
 /// (where an entry costs the switch eight times its time on hardware) a share of it.
 const ENTRIES: u32 = 256;
 const ENTRIES_ICOUNT: u32 = 32;
+/// The entries of the mode `one`, calibrated (note 11.2): the switch's work for a wake is one step
+/// of about 200 us under `-icount`, half of its budget of 400 us in each millisecond, so that a
+/// rest phase has no late period and the budget never runs out. With 32 entries the work of a
+/// period is about 1.3 ms: 20 percent of the periods of a rest phase end late and nearly every
+/// period spends the budget, and what the switch then waits for at the level `low` is its own
+/// doing.
+const ENTRIES_ONE: u32 = 4;
 const FLOOD_BYTES: usize = 64;
 const FLOOD_PORT: u16 = 9;
 /// The time the probe waits for the guest to boot, and for a phase, in the host's time.
@@ -123,12 +137,22 @@ const ASK_WITHIN: Duration = Duration::from_secs(600);
 const STEP_WITHIN: Duration = Duration::from_secs(300);
 
 /// The programs of the image: those of the try-out on QEMU with the layered root, the network
-/// service with the record of the response (and the fault when `broken`).
-pub fn programs(broken: bool) -> Vec<ImageProgram> {
+/// service with the record of the response, the fault when `broken`, the time stamps of the kernel
+/// when `stamps`.
+fn programs_of(broken: bool, stamps: bool) -> Vec<ImageProgram> {
     let mut list = crate::aws_qemu_program_list(true, false);
     let mut names: Vec<&'static str> = vec![FEATURE];
     if broken {
         names.push(BREAK_FEATURE);
+    }
+    if stamps {
+        names.push(STAMPS_FEATURE);
+        // The network service dumps the rings with a resource that init's table gives it.
+        for p in list.iter_mut().filter(|p| p.1 == "init") {
+            let mut features = p.3.to_vec();
+            features.push("bench-stamps");
+            p.3 = Box::leak(features.into_boxed_slice());
+        }
     }
     // More features of the network service for a look at what it does (`STAFETO_SWR_EXTRA=probe`
     // adds its counters to the lines of `posix-net stat`); none in the runs that give numbers.
@@ -177,6 +201,9 @@ pub struct Kind {
     pub late: u64,
     pub skipped: u64,
     pub drops: u64,
+    /// The times the budget of the switch ran out since the last report (the counter of the
+    /// kernel's budget, read at the report); the periods of the first kind carry it.
+    pub spent: u64,
     /// The milliseconds from the end of the longest response to the report.
     pub ago_ms: u64,
     pub hist: [u64; BUCKETS],
@@ -257,6 +284,11 @@ impl Report {
         self.kinds[..PERIODS].iter().map(|k| k.late).sum()
     }
 
+    /// The times the switch's budget ran out in the phase.
+    pub fn spent(&self) -> u64 {
+        self.kinds[..PERIODS].iter().map(|k| k.spent).sum()
+    }
+
     /// The periods of both kinds as one: the counts and the histograms added, the longest of the two.
     pub fn period_kind(&self) -> Kind {
         let mut merged = Kind::default();
@@ -264,6 +296,7 @@ impl Report {
             merged.periods += k.periods;
             merged.late += k.late;
             merged.skipped += k.skipped;
+            merged.spent += k.spent;
             merged.max_us = merged.max_us.max(k.max_us);
             for (m, n) in merged.hist.iter_mut().zip(k.hist.iter()) {
                 *m += n;
@@ -313,7 +346,14 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
         };
         let k = &mut found[at].kinds[kind];
         let body = &text[KINDS[kind].len()..];
-        if let Some(rest) = body.trim_start().strip_prefix("hist ") {
+        if let Some(rest) = body.trim_start().strip_prefix("spent ") {
+            // The times the switch's own budget ran out in the phase (a line of its own; the
+            // logs made before it existed have none, and count 0).
+            k.spent = rest
+                .trim()
+                .parse()
+                .map_err(|_| format!("the count of the budget's overruns in {line:?}"))?;
+        } else if let Some(rest) = body.trim_start().strip_prefix("hist ") {
             let mut parts = rest.split_whitespace();
             let first: usize = parts
                 .next()
@@ -441,6 +481,9 @@ pub struct RunResult {
     pub load: String,
     pub seconds: u64,
     pub phases: Vec<(Phase, Report)>,
+    /// The lines of the dump of the time stamps (`stamps::LINE`, `tr k0 ...`), empty for an image
+    /// without them.
+    pub dump: Vec<String>,
 }
 
 impl RunResult {
@@ -506,27 +549,47 @@ fn sleep() -> &'static str {
 struct Rig {
     kernel: crate::Artifacts,
     image: std::path::PathBuf,
+    /// The image has the time stamps: the run asks for the dump after its phases.
+    stamps: bool,
 }
 
 fn prepare(broken: bool) -> Result<Rig, String> {
+    prepare_of(broken, false)
+}
+
+fn prepare_of(broken: bool, stamps: bool) -> Result<Rig, String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = build(if stamps {
+        Variant::Stamps
+    } else {
+        Variant::Normal
+    })?;
     probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let roots = crate::pkg_probe::roots_path();
     let roots_text = roots.display().to_string();
-    let name = if broken { IMAGE_BREAK } else { IMAGE };
+    let name = if stamps {
+        IMAGE_STAMPS
+    } else if broken {
+        IMAGE_BREAK
+    } else {
+        IMAGE
+    };
     let image = crate::write_boot_image_files(
         name,
-        &programs(broken),
+        &programs_of(broken, stamps),
         BOOT_PROFILE,
         &[("STAFETO_PKG_ROOTS", &roots_text)],
         extra_files(),
     )?;
-    Ok(Rig { kernel, image })
+    Ok(Rig {
+        kernel,
+        image,
+        stamps,
+    })
 }
 
 /// A free UDP port of the host.
@@ -624,6 +687,43 @@ fn ask_report(run: &mut qemu::Run, reporter: u32) -> Result<Report, String> {
         1 => Ok(all.remove(0)),
         n => Err(format!("{n} reports after one ask: {all:?}")),
     }
+}
+
+/// The lines of the service about the long step it froze the rings at: after
+/// `netd: switch stamps seq N`, `none`, `long free F end E hz H`, `more` or `done`.
+const STAMPS_PREFIX: &str = "netd: switch stamps seq ";
+/// The start of a record of the kernel's ring on CPU 0 in the dump: `tr k0 POINT TICKS KEY`.
+const KERNEL_LINE: &str = "tr k0 ";
+/// The asks for the dump at most (a part of it comes with each).
+const DUMP_ASKS: usize = 60;
+
+/// Asks the service for the dump of the window of the long step, a part with each ask, until it
+/// says `done` or that no step froze the rings.
+fn ask_dump(run: &mut qemu::Run, reporter: u32) -> Result<(), String> {
+    for _ in 0..DUMP_ASKS {
+        let from = run.lines().len();
+        ask_report(run, reporter)?;
+        let said = |word: &str| {
+            run.lines()[from..].iter().any(|l| {
+                l.find(STAMPS_PREFIX).is_some_and(|at| {
+                    l[at + STAMPS_PREFIX.len()..]
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|w| w == word)
+                })
+            })
+        };
+        if said("none") {
+            println!("switch-response: no step of the switch froze the rings");
+            return Ok(());
+        }
+        if said("done") {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "the dump of the time stamps did not end in {DUMP_ASKS} asks"
+    ))
 }
 
 /// The lease of the network service and the prompt of the shell. The lease comes before the end
@@ -763,6 +863,9 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             );
             phases.push((phase, report));
         }
+        if rig.stamps {
+            ask_dump(&mut run, reporter)?;
+        }
         Ok(phases)
     })();
     let sent = flood.take().map_or(0, Flood::finish);
@@ -780,12 +883,19 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
         "switch-response: {sent} datagrams sent from the host in {:.0} s of the host's time",
         began.elapsed().as_secs_f64()
     );
+    let dump = output
+        .lines
+        .iter()
+        .filter(|l| l.contains(STAMPS_PREFIX) || l.contains(KERNEL_LINE))
+        .cloned()
+        .collect();
     Ok(RunResult {
         mode,
         broken,
         load,
         seconds: began.elapsed().as_secs(),
         phases,
+        dump,
     })
 }
 
@@ -804,12 +914,11 @@ pub fn table(result: &RunResult, label: &str) -> String {
         result.load,
         result.seconds
     );
-    out +=
-        "  phase                kind     count  max us  p99 us  late  skipped  drops  max ago ms\n";
+    out += "  phase                kind     count  max us  p99 us  late  skipped  drops  spent  max ago ms\n";
     for (phase, report) in &result.phases {
         for (i, k) in report.kinds.iter().enumerate() {
             out += &format!(
-                "  {:<20} {:<6} {:>8} {:>7} {:>7} {:>5} {:>8} {:>6} {:>11}\n",
+                "  {:<20} {:<6} {:>8} {:>7} {:>7} {:>5} {:>8} {:>6} {:>6} {:>11}\n",
                 phase.name(),
                 KINDS[i],
                 k.periods,
@@ -818,18 +927,22 @@ pub fn table(result: &RunResult, label: &str) -> String {
                 k.late,
                 k.skipped,
                 k.drops,
+                k.spent,
                 k.ago_ms
             );
         }
         let periods = report.period_kind();
         out += &format!(
-            "  {:<20} {:<6} {:>8} {:>7} {:>7} {:>5}\n",
+            "  {:<20} {:<6} {:>8} {:>7} {:>7} {:>5} {:>8} {:>6} {:>6}\n",
             phase.name(),
             "periods",
             periods.periods,
             periods.max_us,
             periods.quantile_text(99),
-            periods.late
+            periods.late,
+            periods.skipped,
+            "",
+            periods.spent
         );
     }
     out += "  steps: percentiles in us (upper edge of the bucket; >775 is in the last bucket)\n";
@@ -917,6 +1030,74 @@ pub fn busy_phases(result: &RunResult) -> Vec<String> {
         .collect()
 }
 
+// ---- the gate ------------------------------------------------------------------------------
+
+/// The deadline of the switch's period, in microseconds: the longest response of a period the gate
+/// of the mode `one` allows (note 11.2, D = 1 ms).
+pub const GATE_US: u64 = 1_000;
+/// How many times the share of late periods under load may exceed the control's before the mode
+/// `two` warns (note 11.2).
+pub const SHARE_FACTOR: f64 = 1.2;
+
+/// What the gate of the mode `one` finds wrong in a run: in every phase the longest period above
+/// `GATE_US`, any late period, any time the switch's own budget ran out. Empty when the run holds.
+pub fn gate(result: &RunResult) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (phase, report) in &result.phases {
+        let name = phase.name();
+        if report.max_us() > GATE_US {
+            wrong.push(format!(
+                "{name}: the longest period is {} us, the gate is {GATE_US} us",
+                report.max_us()
+            ));
+        }
+        if report.late() > 0 {
+            wrong.push(format!("{name}: {} late periods", report.late()));
+        }
+        if report.spent() > 0 {
+            wrong.push(format!(
+                "{name}: the switch's budget ran out {} times",
+                report.spent()
+            ));
+        }
+    }
+    wrong
+}
+
+/// The share of late periods of a phase, as a fraction (0 for none).
+fn late_share(report: &Report) -> f64 {
+    match report.periods() {
+        0 => 0.0,
+        n => report.late() as f64 / n as f64,
+    }
+}
+
+/// The warnings of the mode `two`: a phase of load whose share of late periods is above
+/// `SHARE_FACTOR` times the control's. The control with no late period at all warns for any late
+/// period of the load. Never an error: the host's load enters these numbers.
+pub fn share_warnings(result: &RunResult) -> Vec<String> {
+    let Some((_, control)) = result.phases.iter().find(|(p, _)| *p == Phase::Control) else {
+        return Vec::new();
+    };
+    let base = late_share(control);
+    result
+        .phases
+        .iter()
+        .filter(|(p, _)| p.pace().is_some())
+        .filter_map(|(p, r)| {
+            let share = late_share(r);
+            (share > base * SHARE_FACTOR && r.late() > 0).then(|| {
+                format!(
+                    "{}: the late share is {:.3} %, the control's is {:.3} % (more than {SHARE_FACTOR} times)",
+                    p.name(),
+                    share * 100.0,
+                    base * 100.0
+                )
+            })
+        })
+        .collect()
+}
+
 // ---- the commands --------------------------------------------------------------------------
 
 /// `show FILE`: the tables of the runs a console log holds (the log of an earlier run of this
@@ -966,6 +1147,7 @@ fn show(file: &str) -> Result<(), String> {
             broken: label.contains("below the stack"),
             load,
             seconds: 0,
+            dump: Vec::new(),
             phases: PHASES
                 .iter()
                 .copied()
@@ -981,7 +1163,7 @@ fn show(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | break [one|one-stream|one-flood|two] | show FILE | all]";
+const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | break [one|one-stream|one-flood|two] | show FILE | all]";
 
 /// `all`: three runs on one CPU without the stream and three with it, two on two, and the break.
 const ONE_RUNS: usize = 3;
@@ -994,6 +1176,7 @@ const BREAK_PCT: u64 = 75;
 fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
     let mut results = Vec::new();
     let mut thin: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for n in 1..=count {
         let r = run_once(rig, mode, false)?;
         println!(
@@ -1007,12 +1190,32 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
             );
         }
         thin.extend(thin_phases(&r).into_iter().map(|t| format!("run {n}: {t}")));
+        if mode == Mode::One {
+            let wrong = gate(&r);
+            for w in &wrong {
+                println!("switch-response: run {n}: the gate fails: {w}");
+            }
+            if wrong.is_empty() {
+                println!(
+                    "switch-response: run {n}: the gate holds (every phase: the longest period at most {GATE_US} us, no late period, the switch's budget never ran out)"
+                );
+            }
+            failed.extend(wrong.into_iter().map(|w| format!("run {n}: {w}")));
+        }
+        if mode == Mode::Two {
+            for w in share_warnings(&r) {
+                println!("switch-response: run {n}: WARNING: {w}");
+            }
+        }
         results.push(r);
     }
     if !thin.is_empty() {
         return Err(format!(
             "fewer than {MIN_STEPS} steps in a phase, which then says nothing: {thin:?}"
         ));
+    }
+    if !failed.is_empty() {
+        return Err(format!("the gate of the mode one fails: {failed:?}"));
     }
     Ok(results)
 }
@@ -1056,6 +1259,26 @@ fn breaks(normal: &Rig, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
+/// `stamps`: runs of the mode `one` on the image with the time stamps of the kernel, each ending in
+/// the list of the threads that held CPU 0 in the first step of the switch longer than 2 ms.
+fn stamps(count: usize) -> Result<(), String> {
+    let rig = prepare_of(false, true)?;
+    for n in 1..=count {
+        let r = run_once(&rig, Mode::One, false)?;
+        println!(
+            "{}",
+            table(&r, &format!("switch-response stamps run {n} of {count}"))
+        );
+        match crate::switch_stamps::report(&r.dump) {
+            Some(text) => println!("switch-response stamps run {n}:\n{text}"),
+            None => println!(
+                "switch-response stamps run {n}: no step of the switch was longer than 2 ms after the phases began, or the dump has no records"
+            ),
+        }
+    }
+    Ok(())
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     let count = |rest: &[String], default: usize| -> Result<usize, String> {
         match rest {
@@ -1096,6 +1319,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             let rig = rig()?;
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
+        Some("stamps") => stamps(count(&args[1..], 1)?),
         Some("break") => {
             let mode = match args.get(1).map(String::as_str) {
                 None => BREAK_MODE,
@@ -1124,6 +1348,9 @@ mod tests {
             lines.push(format!(
                 "{PREFIX}{seq} {kind} periods {periods} max 1234 p99 50 late 2 skipped 1 drops 7 ago 5"
             ));
+            if kind == "timer" {
+                lines.push(format!("{PREFIX}{seq} timer spent 3"));
+            }
             for row in 0..BUCKETS / ROW {
                 let values: Vec<String> = hist[row * ROW..(row + 1) * ROW]
                     .iter()
@@ -1277,6 +1504,7 @@ mod tests {
             load: "1 2 3".into(),
             seconds: 1,
             phases,
+            dump: Vec::new(),
         }
     }
 
@@ -1322,7 +1550,7 @@ mod tests {
     #[test]
     fn the_break_builds_the_service_with_both_features_and_the_others_with_one() {
         let netd = |broken| {
-            programs(broken)
+            programs_of(broken, false)
                 .iter()
                 .find(|p| p.1 == "netd")
                 .map(|p| p.3)
@@ -1330,6 +1558,83 @@ mod tests {
         };
         assert_eq!(netd(false), &[FEATURE]);
         assert_eq!(netd(true), &[FEATURE, BREAK_FEATURE]);
+    }
+
+    #[test]
+    fn the_image_of_the_time_stamps_has_them_in_the_service_and_in_init() {
+        let list = programs_of(false, true);
+        let features = |name: &str| list.iter().find(|p| p.1 == name).map(|p| p.3).unwrap();
+        assert_eq!(features("netd"), &[FEATURE, STAMPS_FEATURE]);
+        assert!(features("init").contains(&"bench-stamps"));
+        // The other images give init no such feature.
+        let plain = programs_of(false, false);
+        let init = plain.iter().find(|p| p.1 == "init").map(|p| p.3).unwrap();
+        assert!(!init.contains(&"bench-stamps"));
+        assert!(is_image(IMAGE_STAMPS));
+        assert_eq!(crate::rootfs::twin(IMAGE_STAMPS), crate::net_try::IMAGE);
+    }
+
+    #[test]
+    fn the_times_the_budget_ran_out_come_with_the_timer_periods() {
+        let all = reports(&report_lines(1, &hist(0, 98), &hist(31, 2))).unwrap();
+        assert_eq!(all[0].kinds[0].spent, 3);
+        assert_eq!(all[0].spent(), 3);
+        // A log from before the line existed has none, and says 0.
+        let mut old = report_lines(1, &hist(0, 98), &hist(31, 2));
+        old.retain(|l| !l.contains(" spent "));
+        assert_eq!(reports(&old).unwrap()[0].spent(), 0);
+        let mut bad = report_lines(1, &hist(0, 98), &hist(31, 2));
+        bad.push(format!("{PREFIX}1 timer spent many"));
+        assert!(reports(&bad).unwrap_err().contains("overruns"));
+    }
+
+    /// A run whose phases have `late` late periods, longest period `max` and `spent` overruns of the
+    /// switch's budget, each of 10 000 periods.
+    fn phased(max: [u64; 4], late: [u64; 4], spent: [u64; 4]) -> RunResult {
+        let mut r = result(max);
+        for (i, (_, report)) in r.phases.iter_mut().enumerate() {
+            report.kinds[0].periods = 10_000;
+            report.kinds[0].late = late[i];
+            report.kinds[0].spent = spent[i];
+            report.kinds[1].late = 0;
+            report.kinds[1].periods = 0;
+        }
+        r
+    }
+
+    #[test]
+    fn the_gate_wants_every_phase_inside_the_period_with_no_late_period_and_no_overrun() {
+        assert!(gate(&phased([900, 1000, 800, 700], [0; 4], [0; 4])).is_empty());
+        let wrong = gate(&phased([900, 1001, 800, 700], [0; 4], [0; 4]));
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(wrong[0].contains("load unpaced"), "{wrong:?}");
+        let wrong = gate(&phased([1; 4], [0, 0, 0, 2], [3, 0, 0, 0]));
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        assert!(
+            wrong
+                .iter()
+                .any(|w| w.starts_with("quiet:") && w.contains("budget"))
+        );
+        assert!(
+            wrong
+                .iter()
+                .any(|w| w.contains("control") && w.contains("late"))
+        );
+    }
+
+    #[test]
+    fn the_two_cpu_mode_warns_when_the_late_share_of_a_load_is_over_one_and_a_fifth_of_the_control()
+    {
+        // The control: 10 late in 10 000. A load at 12 is at the limit, at 13 over it.
+        assert!(share_warnings(&phased([1; 4], [0, 12, 12, 10], [0; 4])).is_empty());
+        let w = share_warnings(&phased([1; 4], [0, 13, 9, 10], [0; 4]));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("load unpaced"), "{w:?}");
+        // A control with none warns for any late period of a load, and the quiet phase is no load.
+        assert_eq!(
+            share_warnings(&phased([1; 4], [5, 1, 0, 0], [0; 4])).len(),
+            1
+        );
     }
 
     #[test]

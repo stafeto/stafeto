@@ -305,6 +305,13 @@ static void saturate(unsigned secs, int paced, unsigned per_wake)
 		uint32_t tail = __atomic_load_n(word(TX_TAIL_AT), __ATOMIC_ACQUIRE);
 
 		if (paced && (sent - tail >= TX_SLOTS || since_pause >= per_wake)) {
+			/* The switch is told once for the entries of the wake, so that they are the work
+			 * of one period of its own (the measurement of its response calibrates the
+			 * program by the entries of a wake). */
+			if (since_pause) {
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+				stafeto_fast_poke();
+			}
 			since_pause = 0;
 			pause_ms(1);
 			clock_gettime(CLOCK_MONOTONIC, &t);
@@ -322,7 +329,7 @@ static void saturate(unsigned secs, int paced, unsigned per_wake)
 			entries++;
 			since_pause++;
 			__atomic_store_n(word(TX_HEAD_AT), sent, __ATOMIC_RELEASE);
-			if ((entries & 31) == 1) {
+			if (!paced && (entries & 31) == 1) {
 				__atomic_thread_fence(__ATOMIC_SEQ_CST);
 				stafeto_fast_poke();
 			}

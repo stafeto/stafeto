@@ -40,6 +40,10 @@ probe = []
 # `switch-response`: the response of the switch thread's period, from its release to the moment it blocks in `receive`, in a histogram
 # that CONFIG makes the service say (response.rs), for the measurement of the levels (`cargo xtask switch-response`). Off in every release image.
 switch-response = []
+# `switch-stamps`: with `switch-response`, the first step of the switch thread longer than 2 ms stops the rings of the kernel's time stamps
+# (the kernel feature `stamps`, init's `bench-stamps` gives the resource) and the report dumps the window of that step from CPU 0 (kdump.rs),
+# for the measurement that names what holds the CPU in a long step (`cargo xtask switch-response stamps`). Off in every release image.
+switch-stamps = ["switch-response"]
 # Deliberate break of that measurement: the switch thread is put one level below the stack's (the normal build puts it one above), so that the probe must see a slower switch.
 break-switch-below-stack = []
 # The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.

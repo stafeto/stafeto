@@ -581,6 +581,92 @@ pub struct Switch {
 #[cfg(feature = "switch-response")]
 pub static RESPONSE: netd::response::Recorder = netd::response::Recorder::new();
 
+/// The raw handle of the switch thread's time budget, which the service's main thread reads for
+/// the times the budget ran out (the report's `spent`); 0 for a switch with no budget.
+#[cfg(feature = "switch-response")]
+pub static BUDGET: AtomicU64 = AtomicU64::new(0);
+
+/// The step of the switch that stopped the rings of the kernel's time stamps (the feature
+/// `switch-stamps`): the first one after the probe armed it that lasted longer than `LONG_STEP_NS`.
+/// The switch thread freezes the rings at the end of that step and notes where it lay on the
+/// counter; the service's main thread reads the note and dumps the rings when the probe asks.
+#[cfg(feature = "switch-stamps")]
+pub static LONG: LongStep = LongStep::new();
+
+/// A step longer than this stops the rings once, in nanoseconds.
+#[cfg(feature = "switch-stamps")]
+const LONG_STEP_NS: u64 = 2_000_000;
+
+#[cfg(feature = "switch-stamps")]
+pub struct LongStep {
+    /// The system resource with KSTATS (the raw handle), 0 for none.
+    resource: core::sync::atomic::AtomicU64,
+    armed: core::sync::atomic::AtomicBool,
+    frozen: core::sync::atomic::AtomicBool,
+    /// Where the step lay, in counter ticks: when it was free to run and when it ended.
+    free: core::sync::atomic::AtomicU64,
+    end: core::sync::atomic::AtomicU64,
+}
+
+#[cfg(feature = "switch-stamps")]
+impl LongStep {
+    const fn new() -> LongStep {
+        LongStep {
+            resource: core::sync::atomic::AtomicU64::new(0),
+            armed: core::sync::atomic::AtomicBool::new(false),
+            frozen: core::sync::atomic::AtomicBool::new(false),
+            free: core::sync::atomic::AtomicU64::new(0),
+            end: core::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The raw handle of the system resource the main thread was given.
+    pub fn give(&self, resource: u64) {
+        self.resource.store(resource, Ordering::Relaxed);
+    }
+
+    /// From now on the first long step stops the rings (the probe's first report starts it: the
+    /// boot has steps of its own).
+    pub fn arm(&self) {
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    /// The step the switch thread ended at `end_ns`, free to run since `free_ns` (both on the
+    /// scale of `clock_now`). Called by the switch thread alone at the end of every step.
+    fn note(&self, free_ns: u64, end_ns: u64) {
+        if !self.armed.load(Ordering::Relaxed)
+            || self.frozen.load(Ordering::Relaxed)
+            || end_ns.wrapping_sub(free_ns) < LONG_STEP_NS
+        {
+            return;
+        }
+        let raw = self.resource.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let resource = Handle::<rt::handle::Resource>::borrowed(abi::Handle(raw));
+        let mut records = [[0; 2]; abi::STAMPS_BATCH];
+        if sys::stamps_read(&resource, 0, 0, true, &mut records).is_err() {
+            return;
+        }
+        self.free
+            .store(rt::time::ns_to_ticks(free_ns), Ordering::Relaxed);
+        self.end
+            .store(rt::time::ns_to_ticks(end_ns), Ordering::Relaxed);
+        self.frozen.store(true, Ordering::Release);
+    }
+
+    /// The step that stopped the rings, as (free, end) in counter ticks, once there is one.
+    pub fn step(&self) -> Option<(u64, u64)> {
+        self.frozen.load(Ordering::Acquire).then(|| {
+            (
+                self.free.load(Ordering::Relaxed),
+                self.end.load(Ordering::Relaxed),
+            )
+        })
+    }
+}
+
 /// Adds one to a counter only the switch thread writes (no read-modify-write instruction).
 fn bump(counter: &AtomicU32) {
     counter.store(
@@ -2146,6 +2232,8 @@ impl Stepper for Switch {
         {
             let end = now_ns();
             RESPONSE.record(netd::response::STEP, self.step_free_at, end);
+            #[cfg(feature = "switch-stamps")]
+            LONG.note(self.step_free_at, end);
             self.step_free_at = end;
         }
         #[cfg(feature = "steps")]
