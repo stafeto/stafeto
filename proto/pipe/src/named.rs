@@ -432,7 +432,7 @@ impl WatchSet {
             events: [0; proto_wire::watch::MAX],
         };
         *counts = [0; proto_wire::watch::MAX];
-        for i in 0..self.len {
+        for (i, slot) in counts[..self.len].iter_mut().enumerate() {
             let asked = self.items[i].events;
             let mut events = readiness(self.endpoint(i)) & ((asked & WIRE_EVENTS) | ALWAYS);
             let count = if asked & (SEQ | SINCE) != 0 {
@@ -445,7 +445,7 @@ impl WatchSet {
                     events &= !READ;
                 }
                 if events != 0 {
-                    counts[i] = now;
+                    *slot = now;
                 }
             }
             ready.events[i] = events;
