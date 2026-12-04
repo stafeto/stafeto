@@ -135,9 +135,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # All the groups at night and on a run by hand with `all`; the one chosen otherwise
-        # (a choice of the input, so that no free text reaches this expression).
-        group: ${{ fromJSON((inputs.group == '' || inputs.group == 'all') && '["nightly-boots","nightly-breaks","nightly-stress"]' || format('["{0}"]', inputs.group)) }}
+        # The groups of a night and of a run by hand with `all`; the one chosen otherwise (a choice
+        # of the input, so that no free text reaches this expression). `nightly-stress` joins the
+        # list here when `NIGHTLY_STRESS` in xtask/src/ci.rs holds a case; a test holds the two
+        # together. It can always be chosen by name.
+        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks"]' || format('["{0}"]', inputs.group)) }}
     env:
       GROUP: ${{ matrix.group }}
     steps:
@@ -175,8 +177,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The report of the night. `issues: write` is the only permission of this job; it checks nothing
-  # out and reads no secret.
+  # The report of the night. `issues: write` opens, comments on and closes the issues, and
+  # `actions: read` lets it list the failed jobs of the run; nothing else is granted, and the job
+  # checks nothing out and reads no secret.
   report:
     name: report
     if: always() && (github.event_name == 'schedule' || inputs.report == true)
@@ -185,6 +188,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       issues: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -192,6 +196,8 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       COMMIT: ${{ github.sha }}
       REF: ${{ github.ref_name }}
+      EVENT: ${{ github.event_name }}
+      GROUP_INPUT: ${{ inputs.group }}
       BUILD_RESULT: ${{ needs.build.result }}
       GROUP_RESULT: ${{ needs.group.result }}
     steps:
@@ -200,19 +206,34 @@ jobs:
           set -eu
           prefix="nightly: failed on"
           day="$(date -u +%F)"
-          echo "build: $BUILD_RESULT, groups: $GROUP_RESULT"
+          echo "event: $EVENT, build: $BUILD_RESULT, groups: $GROUP_RESULT"
 
-          # The open issues of earlier nights, oldest first.
-          open="$(gh issue list --state open --label area:ci --limit 100 --json number,title \
+          # A night, and a run by hand of all the groups, speak for the whole nightly run; a run of
+          # one group does not, and a green one leaves the issues open.
+          whole=no
+          if [ "$EVENT" = schedule ] || [ "$GROUP_INPUT" = all ]; then whole=yes; fi
+
+          # What a night reports: on the schedule anything but success (a failure, a group
+          # cancelled by its timeout of 90 minutes, a skipped group after a failed build). A night
+          # cancelled by hand from the page of the run is rare and gets a report too, which is
+          # acceptable. A run by hand reports a failure only.
+          red=no
+          if [ "$EVENT" = schedule ]; then
+            if [ "$BUILD_RESULT" != success ] || [ "$GROUP_RESULT" != success ]; then red=yes; fi
+          elif [ "$BUILD_RESULT" = failure ] || [ "$GROUP_RESULT" = failure ]; then
+            red=yes
+          fi
+
+          # The open issues of earlier nights, oldest first: a search by title with the label, so
+          # that the length of a listing cannot hide one.
+          open="$(gh issue list --state open --label area:ci --limit 100 \
+            --search 'in:title "nightly: failed on"' --json number,title \
             --jq "[.[] | select(.title | startswith(\"$prefix\"))] | sort_by(.number) | .[].number")"
 
-          if [ "$BUILD_RESULT" = failure ] || [ "$GROUP_RESULT" = failure ]; then
-            # The failed jobs with their links: through the token of this job, then with no token
-            # (the repository is public). Without either the run link stands alone.
-            query='.jobs[] | select(.conclusion == "failure") | "- [\(.name)](\(.html_url))"'
-            failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq "$query" 2>/dev/null \
-              || curl -fsS "https://api.github.com/repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" 2>/dev/null | jq -r "$query" \
-              || true)"
+          if [ "$red" = yes ]; then
+            # The failed jobs with their links; without the list the run link stands alone.
+            query='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .name != "report") | "- [\(.name)](\(.html_url)): \(.conclusion // "running")"'
+            failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq "$query" 2>/dev/null || true)"
             if [ -z "$failed" ]; then
               failed="- build: $BUILD_RESULT, groups: $GROUP_RESULT (the list of jobs could not be read: see the run)"
             fi
@@ -220,7 +241,7 @@ jobs:
               printf 'The nightly run of %s failed on %s at %s.\n\n' "$day" "$REF" "$COMMIT"
               printf 'Run: %s\n\n' "$RUN_URL"
               printf 'Failed jobs:\n\n%s\n\n' "$failed"
-              printf 'The logs of a failed job are the artifact `nightly-logs-NAME` of the run. A case runs by hand with `cargo xtask ci --group NAME` or `gh workflow run nightly.yml -f group=NAME` (docs/debugging.md). The next green night comments here and closes this issue.\n'
+              printf 'The logs of a failed job are the artifact `nightly-logs-NAME` of the run. A case runs by hand with `cargo xtask ci --group NAME` or `gh workflow run nightly.yml -f group=NAME` (docs/debugging.md). The next green night comments here and closes this issue when nobody is assigned to it.\n'
             } > body.md
             number="$(printf '%s\n' "$open" | sed -n 1p)"
             if [ -n "$number" ]; then
@@ -229,11 +250,17 @@ jobs:
             else
               gh issue create --title "$prefix $day" --label area:ci --label P1 --body-file body.md
             fi
-          elif [ "$BUILD_RESULT" = success ] && [ "$GROUP_RESULT" = success ]; then
+          elif [ "$BUILD_RESULT" = success ] && [ "$GROUP_RESULT" = success ] && [ "$whole" = yes ]; then
             for number in $open; do
-              gh issue close "$number" --comment "The nightly run of $day is green: $RUN_URL"
-              echo "closed #$number"
+              assigned="$(gh issue view "$number" --json assignees --jq '.assignees | length')"
+              if [ "$assigned" = 0 ]; then
+                gh issue close "$number" --comment "The nightly run of $day is green: $RUN_URL"
+                echo "closed #$number"
+              else
+                gh issue comment "$number" --body "The nightly run of $day is green: $RUN_URL. Someone is assigned to this issue, so it stays open."
+                echo "commented on #$number: assigned, left open"
+              fi
             done
           else
-            echo "the run was cancelled or skipped: the issues stay as they are"
+            echo "nothing to report: a run of one group, or a cancelled or skipped run by hand, leaves the issues as they are"
           fi

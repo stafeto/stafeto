@@ -64,16 +64,24 @@ pub fn nightly_groups() -> Vec<String> {
     NIGHTLY_GROUPS.map(str::to_owned).to_vec()
 }
 
-/// The boots that run in the nightly run and in no request: 14 of the 19 variants of
-/// `nvme-persist`. A request keeps the five that guard the main paths of the disk service: the
-/// plain run, `breaks` (the service that writes one sector off must be caught), `steps` (the
-/// bound of every step), `key` (the host key on the volume) and `upgrade` (the volume of the
-/// 0.5.1 image). The 14 are the same code on a variant of the disk or of the key case (a
-/// 4096-byte block, a transfer of one block, a foreign or a missing disk, the image of the AMI,
-/// the stop of the system), whose break would show in the plain run as well.
-const NIGHTLY_BOOTS: [&str; 14] = [
-    "nvme-persist lba4096",
-    "nvme-persist mdts1",
+/// The groups that a night with no choice runs (`all` in nightly.yml): `nightly-stress` joins them
+/// as soon as `stress` holds a case, so that an empty list costs no runner and no fetch of the
+/// build every night. The workflow names the same list; a test holds the two together.
+fn nightly_all_for(stress: &[(&str, &[&str])]) -> Vec<String> {
+    nightly_groups()
+        .into_iter()
+        .filter(|g| g != "nightly-stress" || !stress.is_empty())
+        .collect()
+}
+
+/// The boots that run in the nightly run and in no request: 9 of the 19 variants of
+/// `nvme-persist`, the ones on the key and the volume of the data disk (a missing, a foreign and a
+/// wrong disk, the image of the AMI) and the probe of the disk service over NVMe. A request keeps
+/// the plain run, `breaks`, `steps`, `key` and `upgrade`, and five that guard paths a change of a
+/// request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues
+/// #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain
+/// run never takes.
+const NIGHTLY_BOOTS: [&str; 9] = [
     "nvme-persist key nodisk",
     "nvme-persist key wrongdisk",
     "nvme-persist key wrongdisk breaks",
@@ -83,9 +91,6 @@ const NIGHTLY_BOOTS: [&str; 14] = [
     "nvme-persist key image",
     "nvme-persist key image grown",
     "nvme-persist blk-probe",
-    "nvme-persist shutdown",
-    "nvme-persist stop-handlers",
-    "nvme-persist stop-handlers breaks",
 ];
 
 /// Boots of the nightly run that the list of probes may or may not hold: the screens of
@@ -836,6 +841,29 @@ fn after_failure(kind: Kind, runs: u32, error: &str) -> Verdict {
 /// How many retries a group may make; one more marked failure fails the group.
 const MAX_RETRIES: usize = 2;
 
+/// The slowest of the six measured runs of the probes that can be run again (the `Timing` ones, and
+/// `nvme-persist steps` of the lane `SOLO`, which printed no time: twice its weight). A retry is
+/// planned with it, since the median would let a slow second run pass the deadline of the job.
+const SLOWEST: &[(&str, u32)] = &[
+    ("lvgl-probe", 103),
+    ("posix-lock-pages", 66),
+    ("layer-load", 267),
+    ("fast-switch-saturate", 58),
+    ("fast-switch-share", 15),
+    ("data-fast", 84),
+    ("frame-probe", 91),
+    ("nvme-persist steps", 62),
+    ("smp 4 window", 348),
+];
+
+/// The seconds a probe may take on its slowest run: `SLOWEST`, else its weight.
+fn slowest(name: &str) -> u32 {
+    SLOWEST
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or_else(|| weight(name), |(_, w)| *w)
+}
+
 /// The seconds a retry of a probe of weight `weight` needs: its weight with a margin, and a
 /// reserve for the end of the job.
 fn retry_needs(weight: u32) -> u64 {
@@ -1029,7 +1057,7 @@ fn second_run(
     left: Option<u64>,
     again: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    if let Err(skipped) = retry_fits(name, left, weight(name)) {
+    if let Err(skipped) = retry_fits(name, left, slowest(name)) {
         println!("{skipped}");
         note_retry(Retry {
             name: name.to_owned(),
@@ -1525,7 +1553,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
 /// The steps of `group` and the steps they need, in the order of the list;
 /// all the steps for no group.
 fn select(steps: Vec<Step>, group: Option<&str>) -> Vec<Step> {
-    let Some(group) = group else { return steps };
+    // A run with no group is a request's: the nightly groups run only when named.
+    let Some(group) = group else {
+        return steps
+            .into_iter()
+            .filter(|s| !s.group.starts_with("nightly-"))
+            .collect();
+    };
     let mut wanted: Vec<String> = steps
         .iter()
         .filter(|s| s.group == group)
@@ -1728,7 +1762,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if options.list_nightly {
         for group in nightly_groups() {
-            println!("{group}");
+            let all = nightly_all_for(NIGHTLY_STRESS).contains(&group);
+            println!("{group}{}", if all { "" } else { " (named only)" });
         }
         return Ok(());
     }
@@ -1990,6 +2025,11 @@ mod tests {
             assert!(!is_nightly(name), "{name} is in a request and the night");
         }
         for stays in [
+            "nvme-persist lba4096",
+            "nvme-persist mdts1",
+            "nvme-persist shutdown",
+            "nvme-persist stop-handlers",
+            "nvme-persist stop-handlers breaks",
             "nvme-persist",
             "nvme-persist breaks",
             "nvme-persist steps",
@@ -1999,7 +2039,7 @@ mod tests {
             assert!(!is_nightly(stays), "{stays}");
             assert!(names.iter().any(|n| n == stays), "{stays}");
         }
-        // 19 variants of the family in all, 5 in a request, 14 in the night.
+        // 19 variants of the family in all, 10 in a request, 9 in the night.
         let family = names
             .iter()
             .filter(|n| n.starts_with("nvme-persist"))
@@ -2010,7 +2050,7 @@ mod tests {
                 .iter()
                 .filter(|n| n.starts_with("nvme-persist"))
                 .count(),
-            14
+            9
         );
     }
 
@@ -2074,13 +2114,86 @@ mod tests {
                 .any(|s| s.group == "nightly-stress" && s.name == "stress cases")
         );
         assert!(workflow.contains("cargo xtask ci --group \"$GROUP\""));
-        // The night with no input runs all the groups.
-        let all = nightly_groups()
+        // The night with no input runs the groups of `nightly_all_for`: the stress group joins
+        // them as soon as its list holds a case, and then the workflow must name it.
+        let all = nightly_all_for(NIGHTLY_STRESS)
             .iter()
             .map(|g| format!("\"{g}\""))
             .collect::<Vec<_>>()
             .join(",");
         assert!(workflow.contains(&format!("'[{all}]'")), "{all}");
+    }
+
+    /// An empty list of stress cases keeps its group out of the night with no choice, and the
+    /// first case brings it in; a run with no group never takes a nightly group.
+    #[test]
+    fn the_stress_group_joins_the_night_with_its_first_case() {
+        assert_eq!(nightly_all_for(&[]), ["nightly-boots", "nightly-breaks"]);
+        let one: &[(&str, &[&str])] = &[("fuzz pkgfmt", &["fuzz", "pkgfmt"])];
+        assert_eq!(
+            nightly_all_for(one),
+            ["nightly-boots", "nightly-breaks", "nightly-stress"]
+        );
+        let local = select(all_steps(1), None);
+        assert!(
+            local.iter().all(|s| !s.group.starts_with("nightly-")),
+            "a local run takes a nightly group"
+        );
+        assert!(!local.is_empty());
+        for group in nightly_groups() {
+            assert!(
+                select(all_steps(1), Some(&group))
+                    .iter()
+                    .any(|s| s.group == group)
+            );
+        }
+    }
+
+    /// The retry of every probe that can be run again is planned with its slowest measured run,
+    /// and the expected time of its group, the setup of the job and the two retries a group may
+    /// make fit in the limit of the job (`CI_DEADLINE_S` is 3300 s from its start).
+    #[test]
+    fn the_retries_of_the_timing_probes_fit_before_the_deadline() {
+        const SETUP: u64 = 300;
+        const DEADLINE: u64 = 3300;
+        let Split {
+            kernel,
+            guests,
+            net,
+            ..
+        } = split(&all_boot_names());
+        let mut groups: Vec<(String, Vec<String>)> = vec![("kernel".to_owned(), kernel)];
+        groups.extend(
+            guests
+                .into_iter()
+                .enumerate()
+                .map(|(n, g)| (format!("guests-{}", n + 1), g)),
+        );
+        groups.push(("net".to_owned(), net));
+        let mut checked = 0;
+        for (group, names) in &groups {
+            let [a, b, c] = predicted_seconds(names, 2);
+            let mut needs: Vec<u64> = names
+                .iter()
+                .filter(|n| kind(n) == Kind::Timing || SOLO.contains(&n.as_str()))
+                .map(|n| retry_needs(slowest(n)))
+                .collect();
+            checked += needs.len();
+            needs.sort_by_key(|n| std::cmp::Reverse(*n));
+            let retries: u64 = needs.iter().take(MAX_RETRIES).sum();
+            let total = u64::from(a + b + c) + SETUP + retries;
+            assert!(total <= DEADLINE, "{group}: {total} s past {DEADLINE} s");
+        }
+        for timing in TIMING {
+            assert!(slowest(timing) >= weight(timing), "{timing}");
+            assert!(retry_needs(slowest(timing)) < DEADLINE, "{timing}");
+        }
+        assert!(checked >= TIMING.len());
+        // `nvme-persist steps` printed no time: its bound is twice its weight.
+        assert_eq!(
+            slowest("nvme-persist steps"),
+            2 * weight("nvme-persist steps")
+        );
     }
 
     /// Every case of the list of stress cases runs, one after the other, and a failed one does
