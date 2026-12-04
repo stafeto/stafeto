@@ -253,6 +253,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    calls_at: 0,
 };
 
 const fn same(a: &str, b: &str) -> bool {

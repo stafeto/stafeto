@@ -55,10 +55,12 @@ const DMA: &[Dma] = &[Dma {
     duplicate: false,
 }];
 
-/// The driver on QEMU: level 37, above the entropy service, its client.
-/// Both stay below the services at 40 (RAM files, processes, pipes), which
-/// never call them: at 45 and 44 the service's CLONE for each child ran
-/// inside their steps (READ_INTO 23,664 ticks against term B 20,536).
+/// The driver on QEMU: one above the entropy service, its client (`lib/levels`: 49 and 48). The
+/// entropy service stands at the level of the network service's first thread, which calls it each
+/// time the service starts (rule 6.6 holds a service to the level of its clients' calls), and
+/// the process service's rejoiner stands with it. The service's CLONE for each child runs in the
+/// caller's step by the level the request lends; the probe `entropy` keeps those steps under
+/// their bound.
 pub const RNG: Record = Record {
     name: "rng",
     program: "virtio-rng",
@@ -110,6 +112,7 @@ pub const RNG: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The driver on VZ.
@@ -201,6 +204,7 @@ pub const ENTROPY: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The probe: seeds that wait for the first bytes, a seed and the seeds at
@@ -234,6 +238,7 @@ const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// A second client of the service: its key differs from the first's; on

@@ -90,6 +90,7 @@ pub const COMPOSITOR: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The compositor of the images that take keys: it asks the input service
@@ -146,6 +147,7 @@ pub const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The second probe (role `l`): waits for the first one's window to go,

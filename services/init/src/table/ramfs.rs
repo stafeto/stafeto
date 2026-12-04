@@ -130,6 +130,7 @@ const RAM_BASE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// Standalone RAM probes use an explicit deterministic source.
@@ -185,6 +186,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     },
 ];
 

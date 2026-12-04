@@ -40,6 +40,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     },
     Record {
         name: "high",
@@ -69,5 +70,6 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     },
 ];

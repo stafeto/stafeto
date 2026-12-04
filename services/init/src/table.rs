@@ -702,6 +702,28 @@ pub struct Record {
     /// restarting repeats (the data file service's stuck exit, whose restart mounts the same
     /// damaged volume again). `None` for every other record.
     pub broken_after: Option<(u64, u32)>,
+    /// The highest level of the threads of the record that call services (the services it
+    /// `connects` to), counting the calls a thread makes when it starts (a service starts again
+    /// when it fails): 0 for the ceiling, the level a thread may be raised to. A record whose
+    /// thread above this level calls no service (the switch of the network service) names the
+    /// lower level, and rule 6.6 holds its services to that: the base of a service is not below
+    /// the `calls_at` of any client (`check`). The table cannot see the code: the statement of the
+    /// network service is held by the text test `the_switch_thread_calls_no_service`
+    /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
+    /// calls a service.
+    pub calls_at: u8,
+}
+
+impl Record {
+    /// The level the rule 6.6 holds the services of the record to: `calls_at`, the ceiling when it
+    /// is 0.
+    pub const fn calls_level(&self) -> u8 {
+        if self.calls_at == 0 || cfg!(feature = "break-calls-at-ignored") {
+            self.ceiling
+        } else {
+            self.calls_at
+        }
+    }
 }
 
 /// A service a record waits for: its name, and how long the record waits at
@@ -788,6 +810,7 @@ impl Record {
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     };
 
     /// The watchdog of a service; None for a client.
@@ -873,6 +896,12 @@ pub enum TableError<'a> {
     },
     Levels {
         record: &'static str,
+        priority: u8,
+        ceiling: u8,
+    },
+    CallsAt {
+        record: &'static str,
+        calls_at: u8,
         priority: u8,
         ceiling: u8,
     },
@@ -1013,6 +1042,15 @@ impl fmt::Display for TableError<'_> {
             } => write!(
                 f,
                 "{service} at priority {priority} is below the ceiling {ceiling} of its client {client}"
+            ),
+            TableError::CallsAt {
+                record,
+                calls_at,
+                priority,
+                ceiling,
+            } => write!(
+                f,
+                "{record} says its threads call services at {calls_at}: a level from its priority {priority} to its ceiling {ceiling}, or 0 for the ceiling"
             ),
             TableError::Levels {
                 record,
@@ -1163,13 +1201,13 @@ pub fn check(table: &[Record]) -> Result<Order, TableError<'_>> {
         for s in connections(table, client) {
             let service = &table[s];
             if !loader_grant(client.name, service.name.as_bytes())
-                && service.priority < client.ceiling
+                && service.priority < client.calls_level()
             {
                 return Err(TableError::BelowClient {
                     service: service.name,
                     priority: service.priority,
                     client: client.name,
-                    ceiling: client.ceiling,
+                    ceiling: client.calls_level(),
                 });
             }
         }
@@ -1420,6 +1458,14 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     if r.priority == 0 || r.priority > r.ceiling || r.ceiling > MAX_CEILING {
         return Err(TableError::Levels {
             record,
+            priority: r.priority,
+            ceiling: r.ceiling,
+        });
+    }
+    if r.calls_at != 0 && !(r.priority..=r.ceiling).contains(&r.calls_at) {
+        return Err(TableError::CallsAt {
+            record,
+            calls_at: r.calls_at,
             priority: r.priority,
             ceiling: r.ceiling,
         });
@@ -2517,6 +2563,7 @@ mod tests {
             budgets: &[],
             free: 0,
             broken_after: None,
+            calls_at: 0,
         }
     }
 
@@ -2837,6 +2884,120 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Rule 6.6 holds a service to the `calls_at` of its client, the level of the client's threads
+    /// that call services, and to its ceiling when `calls_at` is 0: the network service's
+    /// switch at 58 calls none, so the file service at 48 stands high enough for the record
+    /// (priority 48, ceiling 58, `calls_at` 48).
+    #[test]
+    fn a_service_is_held_to_the_calls_at_of_its_client() {
+        let net = Record {
+            connects: &["ramfs"],
+            calls_at: 48,
+            ..client("net", 48, 58, &["ramfs"])
+        };
+        let files = service("ramfs", 48, 48);
+        assert!(check(&[files, net]).is_ok(), "{}", {
+            check(&[files, net])
+                .err()
+                .map_or(String::new(), |e| e.to_string())
+        });
+        // With no `calls_at` the ceiling counts, and the file service is below it.
+        let plain = Record { calls_at: 0, ..net };
+        assert_eq!(
+            refused(&[files, plain]),
+            "ramfs at priority 48 is below the ceiling 58 of its client net"
+        );
+        // A service below the `calls_at` is refused, and the message names that level.
+        assert_eq!(
+            refused(&[service("ramfs", 47, 47), net]),
+            "ramfs at priority 47 is below the ceiling 48 of its client net"
+        );
+        // The entropy service is called when the network service starts, from the first thread
+        // at 48, so it stands at 48 too (the service starts again after a failure).
+        assert!(matches!(
+            check(&[
+                service("ramfs", 48, 48),
+                service("entropy", 36, 36),
+                Record {
+                    connects: &["ramfs", "entropy"],
+                    ..net
+                }
+            ]),
+            Err(TableError::BelowClient {
+                service: "entropy",
+                ..
+            })
+        ));
+        assert!(
+            check(&[
+                service("ramfs", 48, 48),
+                service("entropy", 48, 48),
+                Record {
+                    connects: &["ramfs", "entropy"],
+                    ..net
+                }
+            ])
+            .is_ok()
+        );
+    }
+
+    /// `calls_at` is a level of the record's own threads: from its priority to its ceiling.
+    #[test]
+    fn a_calls_at_outside_the_levels_of_the_record_is_refused() {
+        for calls_at in [47, 59, 63] {
+            let r = Record {
+                calls_at,
+                ..client("net", 48, 58, &[])
+            };
+            assert!(
+                matches!(check(&[r]), Err(TableError::CallsAt { .. })),
+                "calls_at {calls_at}"
+            );
+        }
+        for calls_at in [0, 48, 53, 58] {
+            let r = Record {
+                calls_at,
+                ..client("net", 48, 58, &[])
+            };
+            assert!(check(&[r]).is_ok(), "calls_at {calls_at}");
+        }
+        let text = refused(&[Record {
+            calls_at: 59,
+            ..client("net", 48, 58, &[])
+        }]);
+        assert!(
+            text.starts_with("net says its threads call services at 59"),
+            "{text}"
+        );
+    }
+
+    /// The tables with the network service: its record stands at 48 with the ceiling 58 (the
+    /// switch's level), calls services at 48, and every service it connects to stands at or above
+    /// that.
+    #[test]
+    fn the_network_service_calls_services_at_its_stack_level_and_they_stand_there() {
+        for table in [aws::QEMU_TABLE, aws::TABLE, net::NET_VZ_TABLE] {
+            let net = table
+                .iter()
+                .find(|r| r.name == NET_SERVICE)
+                .expect("the table has the network service");
+            assert_eq!(net.priority, levels::NETD_STACK0.level);
+            assert_eq!(net.ceiling, levels::NETD_SWITCH.level);
+            assert_eq!(net.calls_at, levels::NETD_STACK0.level);
+            for to in net.connects {
+                let service = table.iter().find(|r| r.name == *to).unwrap();
+                assert!(
+                    service.priority >= net.calls_at,
+                    "{} stands at {}, below the {} the network service calls it at",
+                    service.name,
+                    service.priority,
+                    net.calls_at
+                );
+            }
+            assert!(check(table).is_ok());
+        }
     }
 
     #[test]
@@ -3582,7 +3743,7 @@ mod tests {
         assert_eq!(shell[8], NET_SERVICE);
         assert_eq!(
             order_of(net::NET_PROBE_TWO_TABLE),
-            ["ramfs", "rng", "entropy", "net", "net-probe"]
+            ["rng", "ramfs", "entropy", "net", "net-probe"]
         );
         // The shell's image of QEMU with both devices: the shell's order,
         // the service with the objects of the second device.
@@ -3600,11 +3761,11 @@ mod tests {
             [
                 "uart",
                 "tty",
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "net",
                 "busybox-probe"
@@ -4124,11 +4285,11 @@ mod tests {
             [
                 "uart",
                 "tty",
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "posix-procs"
             ]
@@ -4176,11 +4337,11 @@ mod tests {
             [
                 "uart",
                 "long",
+                "rng",
                 "clock",
                 "ramfs",
                 "posix",
                 "clock-peer",
-                "rng",
                 "entropy",
                 "posix-abi-probe",
                 "posix-sender"
@@ -4192,11 +4353,11 @@ mod tests {
                 [
                     "uart",
                     "tty",
+                    "rng",
                     "clock",
                     "pipe",
                     "ramfs",
                     "posix",
-                    "rng",
                     "entropy",
                     "posix-tty"
                 ]
@@ -4210,11 +4371,11 @@ mod tests {
             [
                 "uart",
                 "tty",
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "busybox-probe"
             ]
@@ -4224,11 +4385,11 @@ mod tests {
             [
                 "uart",
                 "tty",
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "busybox-probe"
             ]
@@ -4238,11 +4399,11 @@ mod tests {
             [
                 "uart",
                 "tty",
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "os-test-run"
             ]
@@ -4251,10 +4412,10 @@ mod tests {
         assert_eq!(
             order_of(ramfs::RELIBC_TABLE),
             [
+                "rng",
                 "clock",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "relibc-hello",
                 "relibc-abort",
@@ -4265,10 +4426,10 @@ mod tests {
         assert_eq!(
             order_of(ramfs::RELIBC_THREADS_TABLE),
             [
+                "rng",
                 "clock",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "relibc-threads"
             ]
@@ -4276,11 +4437,11 @@ mod tests {
         assert_eq!(
             order_of(ramfs::POSIX_PROCS_TABLE),
             [
+                "rng",
                 "clock",
                 "pipe",
                 "ramfs",
                 "posix",
-                "rng",
                 "entropy",
                 "posix-procs"
             ]
@@ -4291,13 +4452,13 @@ mod tests {
                 [
                     "uart",
                     "tty",
+                    "rng",
                     "clock",
                     "pipe",
                     "ramfs",
                     "posix",
                     "bench-uart",
                     "rtbench-load",
-                    "rng",
                     "entropy",
                     "rtbench-posix"
                 ]
@@ -4361,7 +4522,7 @@ mod tests {
         );
         assert_eq!(
             order_of(net::NET_PROBE_TABLE),
-            ["ramfs", "rng", "entropy", "net", "net-probe"]
+            ["rng", "ramfs", "entropy", "net", "net-probe"]
         );
         let shell = order_of(net::NET_TABLE);
         assert!(shell.contains(&NET_SERVICE));

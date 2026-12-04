@@ -9,7 +9,7 @@
 //! side (`ena::Ena`: reset, the admin queue, the features, the queues, the
 //! MSI-X table, the keep-alive and the watchdog, the reset in place), runs it
 //! on a timer and on the notifications of vector 0, and never touches a ring of
-//! data. The switch thread (`ena_switch.rs`, one level above the stack) owns the
+//! data. The switch thread (`ena_switch.rs`, above the stack and the services) owns the
 //! pair's rings, the doorbells and vector 1. The stack instance is the one of
 //! the Virtio kinds. The admin side tells the switch thread that the pair is
 //! up or down by an epoch (`IO_EPOCH`, odd while down) and the registers of its
@@ -613,7 +613,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         return NOT_REGISTERED;
     };
     // The service's own channel (the instance's loop serves it) with its timer, and the switch
-    // thread's, one level above.
+    // thread's, at the level of the switch (`switch_level`).
     let Ok(channel) = sys::channel_create(level) else {
         return NOT_REGISTERED;
     };
@@ -626,7 +626,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let Ok(timer) = sys::timer_create(&view, level) else {
         return NOT_REGISTERED;
     };
-    let Ok(switch_channel) = sys::channel_create(level + 1) else {
+    let Ok(switch_channel) = sys::channel_create(crate::switch_level(level)) else {
         return NOT_REGISTERED;
     };
     let Ok(wake_switch) = sys::handle_duplicate(&switch_channel, Rights::NOTIFY) else {
@@ -800,7 +800,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         mac,
         flows_key,
         &settings,
-        level + 1,
+        crate::switch_level(level),
         instances,
     ) {
         Ok(made) => made,
@@ -847,13 +847,20 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
         netd::routed::Routed::new(tables, rt::time::now, crate::now_ns)
     });
-    let Some(switch) = EnaSwitch::new(wire, switch_channel, irq, msi, level + 1, routed) else {
+    let Some(switch) = EnaSwitch::new(
+        wire,
+        switch_channel,
+        irq,
+        msi,
+        crate::switch_level(level),
+        routed,
+    ) else {
         return NOT_STARTED;
     };
     let Ok(switch_thread) = ena_switch::start(
         switch,
         &s.process,
-        level + 1,
+        crate::switch_level(level),
         &wake_switch,
         budgets.switch(),
     ) else {
