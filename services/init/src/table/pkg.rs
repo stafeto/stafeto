@@ -504,7 +504,7 @@ pub const DATAFS: Record = Record {
     calls_at: 0,
 };
 
-/// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 34
+/// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
 /// once spent no more than the 32 of `SERVICE_LOW`, above every program of POSIX. A request is a
 /// walk of a path over the index or a batch of a listing, 17,546 ticks at most under `-icount`
 /// (the steps of `cargo xtask layer-steps`, 0.9 B), which is a few microseconds of a CPU of EC2:
@@ -515,14 +515,19 @@ pub const DATAFS: Record = Record {
 pub const LAYERD_BUDGETS: &[Budget] = &[
     Budget::of("serve", levels::LAYERD.budget()),
     // The hasher thread (the seals and the checks of the layers, the load of a MANIFEST, the merge of
-    // a SQUASH and the removal of layers), as the worker of the data file service has one: 2 ms of
-    // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest. The worker thread
-    // of the copies up and of the writes of COMPOSITION has no budget.
+    // a SQUASH and the removal of layers), as the worker of the data file service has one: 1.5 ms of
+    // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest.
     Budget::of("work", levels::LAYERD_HASHER.budget()),
+    // The worker thread of the copies up and of the writes of COMPOSITION: 0.5 ms of each 10 ms on
+    // CPU 1 (5 %), and once spent it works at the level 30 (round robin with the busiest program,
+    // as the pressed worker stood before) until the budget fills. A write of COMPOSITION holds the
+    // lock of the changes for its data calls, so a thread that spends its budget in the middle of
+    // one holds the lock for the rest of the period, 9.5 ms at most.
+    Budget::of("copy", levels::LAYERD_WORKER.budget()),
 ];
 
 /// The layer service (services/layerd): the names of the layered root over the live layer on the
-/// data volume. Its loop works at 34, above the clients of POSIX (ceiling 31) and below the data
+/// data volume. Its loop works at 33, above the clients of POSIX (ceiling 31) and below the data
 /// file service (36) it is a native client of; the RAM file service of the lower set runs above
 /// both. It connects to the RAM file service (the boot profile, for the lower names) and to the
 /// data file service (the label `SERVICE`, for the live layer), and asks the process service who
@@ -530,19 +535,21 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// with Register (the mark `LAYER`). The loop runs under the budget `LAYERD_BUDGETS` and the
 /// thread that registers the root works at the level `free`, 31.
 ///
-/// Two more threads. The worker (`services/layerd/src/worker.rs`) works at 29 (30 while a program
-/// waits for a copy, a FREEZE, a ROLLBACK or a REMOVE) with no budget, on the CPUs of the service:
-/// it moves the bytes of a lower file that is written for the first time into the layer and writes
-/// COMPOSITION (a write holds the lock of the changes for its calls, so it may not fall to the
-/// level 1 behind the programs), with sessions of its own with the two file services (a second CONNECT to each gives a session of its
-/// own: init labels each) and a window of 128 KiB. The hasher (`services/layerd/src/hasher.rs`)
-/// works at 32 under the budget `work` of `LAYERD_BUDGETS` (2 ms of each 10 ms on CPU 1, as the
-/// worker of the data file service, which stands at 33 and which it calls), and at 29 on the CPU of
-/// the loop when the record has no CPU 1: it
+/// Two more threads, both at the floor of the services (33) under a budget of their own and on
+/// CPU 1, and both lent the level of the highest request they serve while work is queued for them
+/// (`rt::lend`, never above the ceiling 34). The worker (`services/layerd/src/worker.rs`) works
+/// under the budget `copy` (0.5 ms of each 10 ms): it moves the bytes of a lower file that is
+/// written for the first time into the layer and writes COMPOSITION (a write holds the lock of the
+/// changes for its calls, so the budget is short and its `low` level is 30, which the lock waits
+/// out in 9.5 ms at most), with sessions of its own with the two file services (a second CONNECT
+/// to each gives a session of its own: init labels each) and a window of 128 KiB. The hasher
+/// (`services/layerd/src/hasher.rs`) works under the budget `work` (1.5 ms of each 10 ms; the worker of
+/// the data file service, which also stands at 33 and which it calls, has 3 ms): it
 /// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
 /// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH
 /// and removes the files of removed layers, with a third session with the data file service and a
-/// window of its own. The work of the RAM file service goes on at its level in steps of 12 KiB, and
+/// window of its own. A thread whose budget the record cannot give (no CPU 1) stands at 29 on the
+/// CPU of the loop. The work of the RAM file service goes on at its level in steps of 12 KiB, and
 /// the work of the data file service under its budget.
 ///
 /// It restarts. A new instance registers its root again (the process service replaces the old
@@ -1225,7 +1232,7 @@ mod tests {
     #[test]
     fn the_layer_service_sits_above_the_posix_clients_and_below_the_data_service() {
         use crate::table::ramfs::{LAYER_NAMES_TABLE, POSIX};
-        assert_eq!((LAYERD.priority, LAYERD.ceiling), (34, 34));
+        assert_eq!((LAYERD.priority, LAYERD.ceiling), (33, 34));
         const { assert!(POSIX.ceiling < LAYERD.priority && LAYERD.priority < DATAFS.priority) };
         assert_eq!(LAYERD.connects, &["ramfs", "datafs"]);
         assert!(

@@ -460,10 +460,13 @@ mod tests {
         // The constants of the services' own threads: each line of the constant must take
         // its number from lib/levels.
         let constants: &[(&str, &[&str])] = &[
-            ("services/layerd/src/worker.rs", &["LEVEL", "LEVEL_PRESSED"]),
+            (
+                "services/layerd/src/worker.rs",
+                &["LEVEL", "LEVEL_UNBUDGETED"],
+            ),
             (
                 "services/layerd/src/hasher.rs",
-                &["LEVEL", "LEVEL_BUDGETED", "DATAFS_WORKER_BUDGETED"],
+                &["LEVEL", "LEVEL_UNBUDGETED"],
             ),
             (
                 "services/datafs/src/worker.rs",

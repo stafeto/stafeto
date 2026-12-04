@@ -32,6 +32,7 @@ pub mod hashing;
 pub mod identity;
 pub mod index;
 pub mod jobs;
+pub mod lent;
 pub mod listing;
 pub mod lookup;
 pub mod manifest;

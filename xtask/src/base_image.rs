@@ -151,6 +151,7 @@ const USAGE: &str = "usage: cargo xtask image base|full [--without PACKAGE] [run
 /// image without an optional package and the packages that depend on it, as
 /// `target/boot-full-without-<package>.img`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    crate::local_relibc::refuse()?;
     let mut rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let mut name: &'static str = match args.first().map(String::as_str) {
         Some("base") => BASE_IMAGE,
