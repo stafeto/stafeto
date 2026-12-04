@@ -35,5 +35,8 @@ flock.open-independent: yes
 flock.vs-fcntl-independent: yes
 flock.eintr: yes
 flock.wait-then-get: yes
+flock.upgrade-two-sharers: yes
+flock.upgrade-nb-drops: yes
+flock.directory: yes
 flock.errors: yes
 flock.pipe: yes

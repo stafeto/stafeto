@@ -251,11 +251,90 @@ static void wait_then_get(void) {
     row("flock.wait-then-get", ok);
 }
 
+/* Two holders of LOCK_SH that both ask for LOCK_EX: the old lock is dropped before the wait, so
+ * one of them gets the lock and the other after its unlock. The parent bounds the wait. */
+static void upgrade_two_sharers(void) {
+    int ready[2], go[2], ok = 0;
+    pid_t kids[2] = {-1, -1};
+    if (pipe(ready) == 0 && pipe(go) == 0) {
+        for (int i = 0; i < 2; i++) {
+            kids[i] = fork();
+            if (kids[i] == 0) {
+                int b = open_file();
+                char c = 'r';
+                alarm(60);
+                if (b < 0 || flock(b, LOCK_SH) != 0 || write(ready[1], &c, 1) != 1) _exit(2);
+                /* Both hold the shared lock before either asks for the exclusive one. */
+                if (read(go[0], &c, 1) != 1) _exit(3);
+                if (flock(b, LOCK_EX) != 0 || flock(b, LOCK_UN) != 0) _exit(1);
+                _exit(0);
+            }
+        }
+        char c[2] = {'g', 'g'};
+        int both = kids[0] > 0 && kids[1] > 0 && read(ready[0], &c[0], 1) == 1 &&
+                   read(ready[0], &c[1], 1) == 1;
+        c[0] = c[1] = 'g';
+        if (both) both = write(go[1], c, 2) == 2;
+        int done = 0;
+        struct timespec t = {0, 5 * 1000000L};
+        for (int i = 0; i < 4000 && both && done < 2; i++) {
+            for (int k = 0; k < 2; k++) {
+                int status = 0;
+                if (kids[k] > 0 && waitpid(kids[k], &status, WNOHANG) == kids[k]) {
+                    kids[k] = -1;
+                    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) done++;
+                    else done = 100;
+                }
+            }
+            if (done < 2) nanosleep(&t, NULL);
+        }
+        ok = both && done == 2;
+        for (int k = 0; k < 2; k++)
+            if (kids[k] > 0) {
+                kill(kids[k], SIGKILL);
+                waitpid(kids[k], NULL, 0);
+            }
+        close(ready[0]);
+        close(ready[1]);
+        close(go[0]);
+        close(go[1]);
+    }
+    row("flock.upgrade-two-sharers", ok);
+}
+
+/* Linux drops the old lock before it tests the new one, so a refused LOCK_NB change loses the
+ * lock it had; the guest keeps it. */
+static void upgrade_nb_drops(void) {
+    int a = open_file(), b = open_file(), c = open_file(), ok = 0;
+    if (a >= 0 && b >= 0 && c >= 0 && flock(a, LOCK_SH) == 0 && flock(b, LOCK_SH) == 0) {
+        ok = refused(a, LOCK_EX) && flock(b, LOCK_UN) == 0;
+        ok = ok && attempt(c, LOCK_EX | LOCK_NB) == 0;
+    }
+    if (a >= 0) close(a);
+    if (b >= 0) close(b);
+    if (c >= 0) close(c);
+    row("flock.upgrade-nb-drops", ok);
+}
+
+/* A directory takes a flock as a file does. */
+static void directory(void) {
+    int a = open("/tmp", O_RDONLY), b = open("/tmp", O_RDONLY), ok = 0;
+    if (a >= 0 && b >= 0) {
+        ok = flock(a, LOCK_EX | LOCK_NB) == 0 && refused(b, LOCK_SH);
+        ok = ok && flock(a, LOCK_UN) == 0 && attempt(b, LOCK_EX | LOCK_NB) == 0;
+    }
+    if (a >= 0) close(a);
+    if (b >= 0) close(b);
+    row("flock.directory", ok);
+}
+
 static void errors(void) {
     int a = open_file(), ok = 0;
     if (a >= 0) {
         ok = attempt(a, 0) == EINVAL && attempt(a, LOCK_SH | LOCK_EX) == EINVAL &&
              attempt(a, LOCK_NB) == EINVAL && attempt(-1, LOCK_SH) == EBADF;
+        /* The operation is checked before the descriptor. */
+        ok = ok && attempt(-1, 0) == EINVAL && attempt(-1, LOCK_SH | LOCK_EX) == EINVAL;
         close(a);
         int closed = a;
         ok = ok && attempt(closed, LOCK_SH) == EBADF;
@@ -286,6 +365,9 @@ void fdx_flock(void) {
     vs_fcntl_independent();
     eintr();
     wait_then_get();
+    upgrade_two_sharers();
+    upgrade_nb_drops();
+    directory();
     errors();
     pipe_row();
     unlink(PATH);
