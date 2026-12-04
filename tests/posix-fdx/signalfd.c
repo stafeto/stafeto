@@ -258,6 +258,46 @@ static void sigkill_ignored(void) {
     row("signalfd.sigkill-ignored", ok);
 }
 
+static volatile sig_atomic_t ran_usr1, ran_usr2;
+static void on_usr1(int sig) {
+    (void)sig;
+    ran_usr1++;
+}
+static void on_usr2(int sig) {
+    (void)sig;
+    ran_usr2++;
+}
+
+/* A signal the thread blocks is read and no handler runs for it; one it lets through goes to its
+ * handler and is not readable. */
+static void blocked_not_delivered(void) {
+    struct sigaction act, old1, old2;
+    memset(&act, 0, sizeof act);
+    sigemptyset(&act.sa_mask);
+    act.sa_handler = on_usr1;
+    sigaction(SIGUSR1, &act, &old1);
+    act.sa_handler = on_usr2;
+    sigaction(SIGUSR2, &act, &old2);
+    ran_usr1 = ran_usr2 = 0;
+    int fd = make(SIGUSR1, SIGUSR2, SFD_NONBLOCK), ok = 0;
+    if (fd >= 0) {
+        sigset_t one = set_of(SIGUSR2, 0);
+        struct signalfd_siginfo si[2];
+        /* SIGUSR1 stays blocked (the part blocks it), SIGUSR2 is let through. */
+        pthread_sigmask(SIG_UNBLOCK, &one, NULL);
+        ok = kill(getpid(), SIGUSR1) == 0 && kill(getpid(), SIGUSR2) == 0;
+        pthread_sigmask(SIG_BLOCK, &one, NULL);
+        ssize_t n = ok ? read(fd, si, sizeof si) : -1;
+        ok = ok && n == (ssize_t)sizeof si[0] && si[0].ssi_signo == SIGUSR1 && ran_usr1 == 0 &&
+             ran_usr2 == 1 && eagain(fd);
+        close(fd);
+    }
+    sigaction(SIGUSR1, &old1, NULL);
+    sigaction(SIGUSR2, &old2, NULL);
+    drain();
+    row("signalfd.blocked-not-delivered", ok);
+}
+
 static void short_buffer_einval(void) {
     int fd = make(SIGUSR1, 0, SFD_NONBLOCK), ok = 0;
     if (fd >= 0) {
@@ -325,9 +365,10 @@ static int64_t elapsed_ms(const struct timespec *a, const struct timespec *b) {
     return ((int64_t)(b->tv_sec - a->tv_sec) * SEC + (b->tv_nsec - a->tv_nsec)) / MS;
 }
 
-/* A poll of `fd` (which reads SIGUSR1 and SIGUSR2) with no timeout, started before a signal sent
- * by another thread: it must end within 1 s of the signal. */
-static int poll_then_send(int fd, int armed, int directed) {
+/* A poll of `fd` (which reads SIGUSR1 and SIGUSR2), or an epoll wait on `ep` when it is not -1,
+ * with no timeout, started before a signal sent by another thread: it must end within 1 s of the
+ * signal. */
+static int wait_then_send(int fd, int ep, int armed, int directed) {
     struct sender s = {armed, 0, 100, SIGUSR1, directed, pthread_self()};
     pthread_t t;
     if (pthread_create(&t, NULL, send_later, &s) != 0) return 0;
@@ -336,7 +377,9 @@ static int poll_then_send(int fd, int armed, int directed) {
 #endif
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
-    int ok = readable(fd, -1);
+    struct epoll_event out[1];
+    int ok = ep >= 0 ? epoll_wait(ep, out, 1, -1) == 1 && (out[0].events & EPOLLIN)
+                     : readable(fd, -1);
     clock_gettime(CLOCK_MONOTONIC, &b);
     s.done = 1;
     pthread_join(t, NULL);
@@ -358,10 +401,10 @@ static void poll_ready(void) {
         ok = !readable(fd, 0) && kill(getpid(), SIGUSR1) == 0 && readable(fd, 5000);
         ok = ok && take(fd, &si) && !readable(fd, 0);
         /* A signal that arrives while the poll sleeps wakes it. */
-        ok = ok && poll_then_send(fd, 0, 0) && poll_then_send(fd, 0, 1);
+        ok = ok && wait_then_send(fd, -1, 0, 0) && wait_then_send(fd, -1, 0, 1);
         /* And one that arrives after the last look of the poll, before it sleeps: sent to the
          * thread that polls, or to the process. */
-        for (int trial = 0; trial < 4; trial++) ok = ok && poll_then_send(fd, 1, trial % 2);
+        for (int trial = 0; trial < 4; trial++) ok = ok && wait_then_send(fd, -1, 1, trial % 2);
         close(fd);
     }
     drain();
@@ -389,6 +432,11 @@ static void epoll_ready(void) {
         /* One that was there before the wait is reported by level until it is read. */
         ok = ok && kill(getpid(), SIGUSR1) == 0 && epoll_wait(ep, out, 2, 5000) == 1 &&
              epoll_wait(ep, out, 2, 0) == 1 && take(fd, &si) && epoll_wait(ep, out, 2, 0) == 0;
+        /* And one that arrives after the last look of the wait, before it sleeps (the guest
+         * holds the wait there): to the waiting thread or to the process. */
+        sigset_t both = set_of(SIGUSR1, SIGUSR2);
+        ok = ok && signalfd(fd, &both, 0) == fd;
+        for (int trial = 0; ok && trial < 4; trial++) ok = wait_then_send(fd, ep, 1, trial % 2);
     }
     if (fd >= 0) close(fd);
     if (ep >= 0) close(ep);
@@ -578,6 +626,7 @@ void fdx_signalfd(void) {
     rt_queue_order();
     replace_mask();
     sigkill_ignored();
+    blocked_not_delivered();
     short_buffer_einval();
     nonblock_eagain();
     poll_ready();

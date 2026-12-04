@@ -95,3 +95,4 @@ signalfd.exec-carries: yes
 signalfd.blocking-read: yes
 signalfd.epoll-after-fork: no
 signalfd.scm-eopnotsupp: no
+signalfd.blocked-not-delivered: yes
