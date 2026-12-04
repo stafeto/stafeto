@@ -322,7 +322,7 @@ mod tests {
             unique_queues(&[320, 64, 192, 320, 319, 0, 319]).collect::<Vec<_>>(),
             [320, 64, 192, 319, 0]
         );
-        assert!(QUEUE_LIMIT > 255);
+        const { assert!(QUEUE_LIMIT > 255) };
     }
 
     #[test]
