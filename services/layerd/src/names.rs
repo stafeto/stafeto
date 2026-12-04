@@ -191,6 +191,27 @@ pub struct Core<'a, V: Volume, L: Lower> {
     waiting: bool,
 }
 
+/// What a STAT or an ACCESS of a name of the layer asks of the data file service: the path on the
+/// volume, and what the answer is judged by (`Core::stat_finish`).
+#[derive(Clone, Copy)]
+pub struct StatCont {
+    vp: [u8; 512],
+    len: usize,
+    is_link: bool,
+    trailing: bool,
+    /// The bits and the flags of an ACCESS; None for a STAT.
+    access: Option<(u32, u32)>,
+}
+
+/// How far a STAT or an ACCESS got before the call.
+#[allow(clippy::large_enum_variant)]
+pub enum Begun {
+    /// The answer is written (a redirect, or a refusal that is no call).
+    Answered,
+    /// The call to the data file service is next.
+    Ask(StatCont),
+}
+
 /// The place of the table of orders the build posts to (the places before it are the jobs').
 pub const BUILD_PLACE: usize = crate::orders::BUILD;
 
@@ -219,6 +240,7 @@ pub const SYNC_BYTES: usize = 96;
 /// `SYNC_COMPONENTS` components is made plain and walked `lookup::STEP` components a step, and the
 /// step that finishes the request starts from the walk's result (`Core::open_walked` and its like),
 /// so that no step holds the walk of a long path and the calls to the volume together.
+#[derive(Clone)]
 pub struct Prewalk {
     raw: [u8; 512],
     raw_len: usize,
@@ -1625,27 +1647,68 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         path: &[u8],
         w: &mut Writer,
     ) -> R<()> {
+        match self.stat_begin(c, flags, walked, path, w)? {
+            Begun::Answered => Ok(()),
+            Begun::Ask(cont) => self.stat_finish(c, &cont, w),
+        }
+    }
+
+    /// The part of STAT before the call to the data file service: the answer when the index and
+    /// the lower set have it, or what the call needs (`StatCont`). A job makes it in the step that
+    /// ends the walk and the call in the next step, so no step holds both.
+    pub fn stat_begin(
+        &mut self,
+        c: &Client<'_>,
+        flags: u32,
+        walked: Option<Walked>,
+        path: &[u8],
+        w: &mut Writer,
+    ) -> R<Begun> {
         self.gate()?;
         let walked =
             walked.unwrap_or_else(|| self.walk(c, path, false, flags & n::STAT_NO_FOLLOW == 0));
         if let Outcome::Link { id, start, end } = walked.outcome {
-            return self.link_redirect(&walked, id, start, end, w);
+            return self
+                .link_redirect(&walked, id, start, end, w)
+                .map(|()| Begun::Answered);
         }
         if let Some(done) = Self::redirect_for(walked.outcome, walked.path(), w) {
-            return done;
+            return done.map(|()| Begun::Answered);
         }
         let Outcome::Upper(id) = walked.outcome else {
             return Err(Self::refusal(walked.outcome));
         };
-        let mut vp = [0u8; 512];
-        let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.stat_posted(&vp[..len])?;
-        let is_link = self.index.entry(id).is_some_and(|e| e.kind == Kind::Link);
-        if walked.trailing && (stat.kind != d::KIND_DIRECTORY || is_link) {
+        let mut cont = StatCont {
+            vp: [0u8; 512],
+            len: 0,
+            is_link: self.index.entry(id).is_some_and(|e| e.kind == Kind::Link),
+            trailing: walked.trailing,
+            access: None,
+        };
+        cont.len = self.vpath_of(&walked, id, &mut cont.vp)?;
+        Ok(Begun::Ask(cont))
+    }
+
+    /// The call of a STAT or an ACCESS and what follows it: `wait()` while the answer of the posted
+    /// call is not there (the job asks again with the same `cont`).
+    pub fn stat_finish(&mut self, c: &Client<'_>, cont: &StatCont, w: &mut Writer) -> R<()> {
+        let stat = self.stat_posted(&cont.vp[..cont.len])?;
+        if let Some((bits, flags)) = cont.access {
+            posix_perm::access(
+                c.who.ids,
+                c.who.groups(),
+                &attr_of(&stat),
+                bits & (READ | WRITE | EXEC),
+                flags & d::ACCESS_REAL != 0,
+            )
+            .map_err(|_| st(proto_fs::ACCESS_DENIED))?;
+            return w.u32(0);
+        }
+        if cont.trailing && (stat.kind != d::KIND_DIRECTORY || cont.is_link) {
             return Err(st(proto_fs::NOT_DIRECTORY));
         }
         let mut info = node_from(&stat)?;
-        if is_link {
+        if cont.is_link {
             info.kind = 5;
             info.permissions = 0o777;
         }
@@ -1679,31 +1742,45 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         path: &[u8],
         w: &mut Writer,
     ) -> R<()> {
+        match self.access_begin(c, (bits, flags), walked, path, w)? {
+            Begun::Answered => Ok(()),
+            Begun::Ask(cont) => self.stat_finish(c, &cont, w),
+        }
+    }
+
+    /// `stat_begin` for ACCESS.
+    pub fn access_begin(
+        &mut self,
+        c: &Client<'_>,
+        (bits, flags): (u32, u32),
+        walked: Option<Walked>,
+        path: &[u8],
+        w: &mut Writer,
+    ) -> R<Begun> {
         self.gate()?;
         // The path is walked with the identifiers the bits are checked with.
         let walked =
             walked.unwrap_or_else(|| self.walk(c, path, flags & d::ACCESS_REAL != 0, true));
         if let Outcome::Link { id, start, end } = walked.outcome {
-            return self.link_redirect(&walked, id, start, end, w);
+            return self
+                .link_redirect(&walked, id, start, end, w)
+                .map(|()| Begun::Answered);
         }
         if let Some(done) = Self::redirect_for(walked.outcome, walked.path(), w) {
-            return done;
+            return done.map(|()| Begun::Answered);
         }
         let Outcome::Upper(id) = walked.outcome else {
             return Err(Self::refusal(walked.outcome));
         };
-        let mut vp = [0u8; 512];
-        let len = self.vpath_of(&walked, id, &mut vp)?;
-        let stat = self.stat_posted(&vp[..len])?;
-        posix_perm::access(
-            c.who.ids,
-            c.who.groups(),
-            &attr_of(&stat),
-            bits & (READ | WRITE | EXEC),
-            flags & d::ACCESS_REAL != 0,
-        )
-        .map_err(|_| st(proto_fs::ACCESS_DENIED))?;
-        w.u32(0)
+        let mut cont = StatCont {
+            vp: [0u8; 512],
+            len: 0,
+            is_link: false,
+            trailing: false,
+            access: Some((bits, flags)),
+        };
+        cont.len = self.vpath_of(&walked, id, &mut cont.vp)?;
+        Ok(Begun::Ask(cont))
     }
 
     /// READLINK: the text of a link of the layer of the user; a name of the layer that is no link

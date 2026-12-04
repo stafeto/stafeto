@@ -163,7 +163,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 9] = [
+pub const BREAKS: [(&str, bool); 10] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -184,6 +184,9 @@ pub const BREAKS: [(&str, bool); 9] = [
     // A STAT or an ACCESS of a short path asks the data file service in the step of its request:
     // the limit of the calls of a step (`ratchet`) catches it; the step gate stays quiet.
     ("break-layerd-stat-in-request", false),
+    // The reads of the build and of the jobs that open and stat made by the loop, as before the data
+    // thread: the ratchet of the calls (the build, kind 68, and the open and stat jobs, kind 75).
+    ("break-layerd-data-in-loop", false),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -520,18 +523,25 @@ pub fn waits(lines: &[String]) -> Vec<(usize, u64)> {
 /// The most synchronous calls to the data file service one step of a kind may make, by the kinds of
 /// the tally of the service (`layerd::calls`): the methods of the requests (0 to 63), the steps of
 /// the jobs (64), the orders (65), the departure of a session (66), the end of the copies (67),
-/// the steps of the build (68), the other steps (69) and the start before the loop (70). The probe
+/// the steps of the build (68), the other steps (69), the start before the loop (70), and the parts of a step of a walk job: the reaper (71), the moves of a SQUASH (72), the commit job (73), the change jobs (74) and the jobs that open and stat (75). The probe
 /// fails when a kind made more calls in a step. The ceilings only go down: each slice that takes a
 /// call out of the loop lowers the ceiling of its kind, and the last of them leaves 0 for every
 /// kind that serves a client (#663).
 pub fn call_ceiling(kind: usize) -> u32 {
     match kind {
         0..=63 => 0,
-        64 => 2,
+        // The notifications that are no step of a job (the answers of the data thread, 1900).
+        64 => 0,
         65..=67 => 0,
-        68 => 2,
+        // The build asks the data thread for its reads (slice 3 of #663).
+        68 => 0,
         69 => 0,
         70 => 16,
+        // The reaper, the moves of a SQUASH, the commit job and the change jobs keep their calls
+        // until the slice that takes them out; the jobs that open and stat make none.
+        71 => 1,
+        72..=74 => 2,
+        75 => 0,
         _ => 0,
     }
 }
@@ -544,8 +554,9 @@ pub fn call_ceiling(kind: usize) -> u32 {
 #[cfg(test)]
 pub fn call_record(kind: usize) -> u32 {
     match kind {
-        64 | 68 => 2,
         70 => 16,
+        71 => 1,
+        72..=74 => 2,
         _ => 0,
     }
 }
@@ -867,7 +878,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     );
     println!(
         "layer-steps: calls of the loop to the data file service by kind of step (the ratchet holds them to {:?}): {}",
-        (0..=70)
+        (0..=75)
             .map(|k| (k, call_ceiling(k)))
             .filter(|c| c.1 != 0)
             .collect::<Vec<_>>(),
@@ -920,11 +931,19 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
                 | "break-layerd-no-quiesce"
         );
         // The STAT in the step of its request shows without the copy and the seal.
-        let ratchet_only = feature == "break-layerd-stat-in-request";
+        let ratchet_only = matches!(
+            feature,
+            "break-layerd-stat-in-request" | "break-layerd-data-in-loop"
+        );
         let (output, seconds) = boot_with(machine, features, !ratchet_only, seal)?;
         if ratchet_only {
             match ratchet(&output.lines) {
-                Err(why) if why.contains("ratchet") && why.contains("kind 63") => {
+                Err(why)
+                    if why.contains("ratchet")
+                        && ["kind 63", "kind 68", "kind 75"]
+                            .iter()
+                            .any(|k| why.contains(k)) =>
+                {
                     println!(
                         "layer-steps breaks: {feature} is caught by the ratchet of the calls ({why}) in {seconds} s"
                     );
@@ -1238,17 +1257,26 @@ mod tests {
     #[test]
     fn a_kind_over_its_ceiling_of_calls_fails_the_ratchet() {
         // The start told its line, the jobs and the build made two calls, the requests none.
-        let ok = vec![calls_line(70, 16), calls_line(64, 2), calls_line(68, 2)];
-        assert_eq!(ratchet(&ok).unwrap().len(), 3);
+        let ok = vec![
+            calls_line(70, 16),
+            calls_line(74, 2),
+            calls_line(73, 2),
+            calls_line(71, 1),
+            calls_line(68, 0),
+        ];
+        assert_eq!(ratchet(&ok).unwrap().len(), 5);
         // A STAT in the step of its request (kind 63), a third call in a step of a job, a call in the
         // step of an order or of the departure of a session, and 17 calls at the start fail.
         for (kind, n) in [
             (63, 1),
-            (64, 3),
+            (64, 1),
             (65, 1),
             (66, 1),
-            (68, 3),
+            (68, 1),
             (70, 17),
+            (71, 2),
+            (74, 3),
+            (75, 1),
             (20, 1),
         ] {
             let mut lines = ok.clone();
@@ -1274,8 +1302,12 @@ mod tests {
                 "the ceiling of kind {kind} and its record differ"
             );
         }
-        // Slice 2 of #663 took kind 63 to 0; slice 1 had it at 1.
-        assert_eq!([63, 64, 68, 70].map(call_ceiling), [0, 2, 2, 16]);
+        // Slice 2 of #663 took kind 63 to 0; slice 3 took the build (68) and the jobs that open and
+        // stat (75) to 0; the changes (74) stay at 2 and the reaper (71) at 1 until a later slice.
+        assert_eq!(
+            [63, 64, 68, 70, 71, 74, 75].map(call_ceiling),
+            [0, 0, 0, 16, 1, 2, 0]
+        );
     }
 
     #[test]

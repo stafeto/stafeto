@@ -974,7 +974,7 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
         ceiling: 36,
         waits: &[super::Wait {
             service: "layerd",
-            deadline_ms: super::base::LAYERD_READY_MS,
+            deadline_ms: super::base::LAYERD_READY_ONE_CPU_MS,
         }],
         ..POSIX
     },
@@ -1421,7 +1421,7 @@ pub const LAYER_NAMES_TABLE: &[Record] = &[
         quota: PROCS_QUOTA,
         waits: &[super::Wait {
             service: "layerd",
-            deadline_ms: super::base::LAYERD_READY_MS,
+            deadline_ms: super::base::LAYERD_READY_ONE_CPU_MS,
         }],
         ..POSIX
     },
@@ -1454,7 +1454,7 @@ pub const LAYER_POSIX_TABLE: &[Record] = &[
         quota: PROCS_QUOTA,
         waits: &[super::Wait {
             service: "layerd",
-            deadline_ms: super::base::LAYERD_READY_MS,
+            deadline_ms: super::base::LAYERD_READY_ONE_CPU_MS,
         }],
         ..POSIX
     },
@@ -1480,7 +1480,7 @@ pub const LAYER_ASH_TABLE: &[Record] = &[
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         waits: &[super::Wait {
             service: "layerd",
-            deadline_ms: super::base::LAYERD_READY_MS,
+            deadline_ms: super::base::LAYERD_READY_ONE_CPU_MS,
         }],
         ..BUSYBOX_TABLE[3]
     },

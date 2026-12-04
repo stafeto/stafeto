@@ -521,6 +521,10 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
     // lock of the changes for its data calls, so a thread that spends its budget in the middle of
     // one holds the lock for the rest of the period, 9.5 ms at most.
     Budget::of("copy", levels::LAYERD_WORKER.budget()),
+    // The data thread (the reads of the build and of the jobs that open and stat, as orders of the
+    // loop): 50 us of each 10 ms on CPU 1 (0.5 %), which the hasher gave; once spent it works at
+    // the level 30 round robin with the programs.
+    Budget::of("data", levels::LAYERD_DATA.budget()),
 ];
 
 /// The layer service (services/layerd): the names of the layered root over the live layer on the
@@ -540,7 +544,7 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// changes for its calls, so the budget is short and its `low` level is 30, which the lock waits
 /// out in 9.5 ms at most), with sessions of its own with the two file services (a second CONNECT
 /// to each gives a session of its own: init labels each) and a window of 128 KiB. The hasher
-/// (`services/layerd/src/hasher.rs`) works under the budget `work` (2 ms of each 10 ms, as the
+/// (`services/layerd/src/hasher.rs`) works under the budget `work` (1.95 ms of each 10 ms, as the
 /// worker of the data file service, which also stands at 33 and which it calls): it
 /// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
 /// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH

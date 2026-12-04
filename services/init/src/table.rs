@@ -5331,7 +5331,7 @@ mod tests {
     #[test]
     fn the_budgets_of_cpu_one_with_the_layer_service_worker_stay_within_the_cap() {
         // The hasher of the layer service (the seals and the checks, and with them the start from a
-        // MANIFEST, which waits for it) has 2 ms of each 10 ms on CPU 1: 20 %, and its worker (the
+        // MANIFEST, which waits for it) has 1.95 ms of each 10 ms on CPU 1: 19.5 %, its data thread 50 us (0.5 %), and its worker (the
         // copies up and the writes of COMPOSITION) 0.5 ms of each 10 ms: 5 %. With the data file
         // service's worker (30 %) and the network stack (20 %) CPU 1 of EC2 is at the 75 % the
         // table allows.
@@ -5339,12 +5339,17 @@ mod tests {
             .iter()
             .find(|b| b.name == "work")
             .unwrap();
-        assert_eq!((work.cpu, work.share_ppm()), (1, 200_000));
+        assert_eq!((work.cpu, work.share_ppm()), (1, 195_000));
         let copy = pkg::LAYERD_BUDGETS
             .iter()
             .find(|b| b.name == "copy")
             .unwrap();
         assert_eq!((copy.cpu, copy.share_ppm(), copy.low), (1, 50_000, 30));
+        let data = pkg::LAYERD_BUDGETS
+            .iter()
+            .find(|b| b.name == "data")
+            .unwrap();
+        assert_eq!((data.cpu, data.share_ppm(), data.low), (1, 5_000, 30));
         let on_one: u64 = [net::NETD.budgets, pkg::DATAFS.budgets, pkg::LAYERD.budgets]
             .iter()
             .flat_map(|b| b.iter())

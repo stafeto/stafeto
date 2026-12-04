@@ -65,6 +65,10 @@ test-wait = []
 # the method and the bytes, so a step that went another way between its two passes takes another order's
 # answer (`cargo test -p layerd --features break-layerd-data-no-check` fails the tests of `posted`).
 break-layerd-data-no-check = []
+# `break-layerd-data-in-loop`: the data thread does not start and the loop makes the reads of the build
+# and of the open and stat jobs itself, as before slice 3, so the ratchet of `cargo xtask layer-steps`
+# (build steps and open and stat job steps to 0 calls) fails.
+break-layerd-data-in-loop = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []
