@@ -215,7 +215,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pthread_create: on stafeto the creator enters the new thread into the table of threads and
 # then starts it, and holds the table from the insertion to the end of the start; this pin has
 # that change with eventfd and flock; tagged pin-711120fe.
-COMMIT = "711120fe51abe25221890dad66708ecffe0ff611"
+# <sys/timerfd.h>: timerfd_create, timerfd_settime and timerfd_gettime, which call the platform
+# layer; tagged pin-03bd1c3d.
+COMMIT = "03bd1c3d8de5729b0d81b1b1418d9b953594b26b"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
