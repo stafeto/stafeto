@@ -1242,6 +1242,14 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
     }
 
+    /// Whether a STAT or an ACCESS of `path` ends in a call to the data file service: the name is
+    /// one of the layer (a link, a name of the lower set, an absent one and a refused one are
+    /// answered from the index and the RAM file service). The walk is the one of the request
+    /// itself, a few components of the index.
+    pub fn asks_data(&self, c: &Client<'_>, path: &[u8], real: bool, follow: bool) -> bool {
+        matches!(self.walk(c, path, real, follow).outcome, Outcome::Upper(_))
+    }
+
     /// The walk of `path` after it is made plain (`lookup::normalize`), with the real identifiers
     /// when `real` (ACCESS with `ACCESS_REAL`) and the effective ones otherwise.
     pub(crate) fn walk(&self, c: &Client<'_>, path: &[u8], real: bool, follow: bool) -> Walked {
@@ -1662,6 +1670,14 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             .map_err(from_volume)
             .map_err(|e| self.moving(e))?;
         n::write_info(&node_from(&stat)?, w)
+    }
+
+    /// Whether an FSTAT of the description `handle` ends in a call to the data file service: the
+    /// description is the caller's and its directory is still there.
+    pub fn fstat_asks_data(&mut self, owner: u64, handle: u32) -> bool {
+        self.table
+            .get(owner, handle)
+            .is_ok_and(|d| d.dir != crate::descriptions::GONE)
     }
 
     /// READ_DIR: the reply is returned whole, with its length.

@@ -137,6 +137,10 @@ break-layerd-hash-in-loop = []
 # for the jobs in flight, so under steady writes the order does not start (`cargo xtask layer-steps
 # breaks`: the probe of the rollback that meets writers fails by its time limit).
 break-layerd-no-quiesce = []
+# `break-layerd-stat-in-request`: a STAT or an ACCESS of a short path, and an FSTAT, ask the data file service in
+# the step of its request, as before the jobs took them (`cargo xtask layer-steps breaks`: the
+# limit of the calls of a step of kind 63).
+break-layerd-stat-in-request = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
 

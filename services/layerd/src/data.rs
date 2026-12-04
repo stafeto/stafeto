@@ -44,10 +44,23 @@ impl Data {
 #[cfg(feature = "steps")]
 pub static TALLY: layerd::calls::Tally = layerd::calls::Tally::new();
 
+/// The calls of the loop to the RAM file service (`lower::Ram`) by kind of step, told like the
+/// calls to the data file service and judged by nothing.
+#[cfg(feature = "steps")]
+pub static RAM_TALLY: layerd::calls::Tally = layerd::calls::Tally::new();
+
+/// A call of the loop to the RAM file service waited `ticks`.
+#[cfg(feature = "steps")]
+pub fn ram_call(ticks: u64) {
+    RAM_TALLY.call(0, ticks);
+}
+
 /// The loop's step is of the kind `slot` (`layerd::calls`); nothing without the feature `steps`.
 pub fn kind(slot: usize) {
     #[cfg(feature = "steps")]
     TALLY.begin(slot);
+    #[cfg(feature = "steps")]
+    RAM_TALLY.begin(slot);
     #[cfg(not(feature = "steps"))]
     let _ = slot;
 }
@@ -56,6 +69,8 @@ pub fn kind(slot: usize) {
 pub fn detail(detail: u32) {
     #[cfg(feature = "steps")]
     TALLY.detail(detail);
+    #[cfg(feature = "steps")]
+    RAM_TALLY.detail(detail);
     #[cfg(not(feature = "steps"))]
     let _ = detail;
 }
@@ -87,6 +102,19 @@ pub fn tell_calls() {
             l.longest,
             l.method,
             Called(l.method),
+            l.detail,
+            l.steps,
+            l.total
+        );
+    }
+    if let Some(l) = RAM_TALLY.end() {
+        rt::println!(
+            "layerd: ramfs calls kind {} ({}): {} to the RAM file service in a step, waited {} ticks, the longest {} ticks, step {}; {} steps, {} calls so far",
+            l.slot,
+            layerd::calls::slot_name(l.slot),
+            l.calls,
+            l.waited,
+            l.longest,
             l.detail,
             l.steps,
             l.total

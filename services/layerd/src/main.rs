@@ -579,6 +579,8 @@ struct Job {
 enum Stage {
     Walking(Prewalk),
     Opening(OpenCont),
+    /// The FSTAT of a description of a directory: its one call to the data file service.
+    Fstat(u32),
     /// A change of names: its state is `Layerd::changes[place]` (a change job runs in steps, one
     /// call to a service in each, and never in the step of its request).
     Changing,
@@ -589,6 +591,7 @@ enum JobKind {
     Stat { flags: u32 },
     Access { bits: u32, flags: u32 },
     Readlink,
+    Fstat,
     Change,
 }
 
@@ -2654,10 +2657,14 @@ impl Layerd {
                         .core
                         .readlink_walked(&c, Some(walked), b"", &mut w)
                         .map(|()| Done::Written),
-                    JobKind::Change => Err(Status::BadSize),
+                    JobKind::Fstat | JobKind::Change => Err(Status::BadSize),
                 }
             }
             Stage::Changing => Err(Status::BadSize),
+            Stage::Fstat(handle) => self
+                .core
+                .fstat(label, handle, &mut w)
+                .map(|()| Done::Written),
             Stage::Opening(cont) => self.core.open_continue(&c, cont, &mut w),
         };
         let none = rt::handle::Outgoing::new;
@@ -2676,6 +2683,26 @@ impl Layerd {
             Err(status) => pending.answer(&proto_wire::reply(status), none()),
         };
         None
+    }
+
+    /// Whether a STAT or an ACCESS of a short path ends in a call to the data file service, so that
+    /// it waits as a job and the call is made in the step of the job: the step of the request
+    /// makes no call to the data file service. False when the service does not walk yet (the
+    /// request then gives its own refusal) and with the break `break-layerd-stat-in-request`,
+    /// which keeps the call in the step of the request.
+    fn short_asks_data(
+        &self,
+        who: &Vouched,
+        label: u64,
+        path: &[u8],
+        real: bool,
+        follow: bool,
+    ) -> bool {
+        if cfg!(feature = "break-layerd-stat-in-request") || !self.core.walkable() {
+            return false;
+        }
+        let c = Client { owner: label, who };
+        self.core.asks_data(&c, path, real, follow)
     }
 
     /// The look at the binding of a session before a request: the generation of the process's
@@ -2781,13 +2808,14 @@ impl Layerd {
                 let Ok((flags, path)) = n::read_stat(body) else {
                     return bad;
                 };
-                if Prewalk::long(path)
+                let follow = flags & n::STAT_NO_FOLLOW == 0;
+                if (Prewalk::long(path) || self.short_asks_data(&who, label, path, false, follow))
                     && let Some(deferred) = self.defer_walk(
                         r,
                         who,
                         label,
                         JobKind::Stat { flags },
-                        Stage::Walking(Prewalk::new(path, false, flags & n::STAT_NO_FOLLOW == 0)),
+                        Stage::Walking(Prewalk::new(path, false, follow)),
                     )
                 {
                     return deferred;
@@ -2806,17 +2834,14 @@ impl Layerd {
                 let Ok((bits, flags, path)) = n::read_access(body) else {
                     return bad;
                 };
-                if Prewalk::long(path)
+                let real = flags & proto_data::ACCESS_REAL != 0;
+                if (Prewalk::long(path) || self.short_asks_data(&who, label, path, real, true))
                     && let Some(deferred) = self.defer_walk(
                         r,
                         who,
                         label,
                         JobKind::Access { bits, flags },
-                        Stage::Walking(Prewalk::new(
-                            path,
-                            flags & proto_data::ACCESS_REAL != 0,
-                            true,
-                        )),
+                        Stage::Walking(Prewalk::new(path, real, true)),
                     )
                 {
                     return deferred;
@@ -2932,6 +2957,18 @@ impl Layerd {
                 let Ok(handle) = n::read_handle(body) else {
                     return bad;
                 };
+                // The call to the data file service is made in the step of a job (the step of the
+                // request makes none); a session with no binding, a description that is gone and a
+                // bad handle are answered here.
+                if let Some(who) = who
+                    && !cfg!(feature = "break-layerd-stat-in-request")
+                    && self.core.walkable()
+                    && self.core.fstat_asks_data(label, handle)
+                    && let Some(deferred) =
+                        self.defer_walk(r, who, label, JobKind::Fstat, Stage::Fstat(handle))
+                {
+                    return deferred;
+                }
                 reply_of(self.core.fstat(label, handle, r.reply()))
             }
             NameMethod::ReadDir => {

@@ -160,7 +160,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 8] = [
+pub const BREAKS: [(&str, bool); 9] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -178,6 +178,9 @@ pub const BREAKS: [(&str, bool); 8] = [
     // No job is held for a ROLLBACK that waits for the jobs in flight: under the steady writes of
     // the last check it does not start, and the probe fails by its time limit (`QUIESCE_CHECK`).
     ("break-layerd-no-quiesce", false),
+    // A STAT or an ACCESS of a short path asks the data file service in the step of its request:
+    // the limit of the calls of a step (`ratchet`) catches it; the step gate stays quiet.
+    ("break-layerd-stat-in-request", false),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -511,6 +514,63 @@ pub fn waits(lines: &[String]) -> Vec<(usize, u64)> {
     out
 }
 
+/// The most synchronous calls to the data file service one step of a kind may make, by the kinds of
+/// the tally of the service (`layerd::calls`): the methods of the requests (0 to 63), the steps of
+/// the jobs (64), the orders (65), the departure of a session (66), the end of the copies (67),
+/// the steps of the build (68), the other steps (69) and the start before the loop (70). The probe
+/// fails when a kind made more calls in a step. The ceilings only go down: each slice that takes a
+/// call out of the loop lowers the ceiling of its kind, and the last of them leaves 0 for every
+/// kind that serves a client (#663).
+pub fn call_ceiling(kind: usize) -> u32 {
+    match kind {
+        0..=63 => 0,
+        64 => 2,
+        65..=67 => 0,
+        68 => 2,
+        69 => 0,
+        70 => 16,
+        _ => 0,
+    }
+}
+
+/// The highest ceiling each kind ever had: the numbers the first count showed (cargo xtask
+/// layer-steps, 3 December, slice 1 of #663: kind 63 one call, the steps of the jobs and of the build
+/// two, the start sixteen). A ceiling above its record fails the host test
+/// `the_ceilings_of_the_calls_only_go_down`. The record is edited by nobody to make room for a call:
+/// a kind that needs more than it had is a step that went back into the loop, and the slice that
+/// does it says why in its own note first.
+#[cfg(test)]
+pub fn call_record(kind: usize) -> u32 {
+    match kind {
+        63 => 1,
+        64 | 68 => 2,
+        70 => 16,
+        _ => 0,
+    }
+}
+
+/// The ratchet: no kind of step made more synchronous calls to the data file service than its
+/// ceiling. The start before the loop must have told its line, or the counter was lost.
+pub fn ratchet(lines: &[String]) -> Result<Vec<CallRow>, String> {
+    let rows = calls(lines);
+    if !rows.iter().any(|r| r.kind == 70) {
+        return Err("layer-steps: ratchet: the service told no line of the calls of its start (the counter is missing)".into());
+    }
+    if let Some(r) = rows.iter().find(|r| r.calls > call_ceiling(r.kind)) {
+        return Err(format!(
+            "layer-steps: ratchet: a step of kind {} ({}, step {}) made {} synchronous calls to the data file service, over its ceiling of {} (the longest {} ticks, {})",
+            r.kind,
+            r.name,
+            r.detail,
+            r.calls,
+            call_ceiling(r.kind),
+            r.longest,
+            r.method
+        ));
+    }
+    Ok(rows)
+}
+
 /// What the loop's steps of one kind did in calls to the data file service (#663), from the lines
 /// `layerd: calls kind K (name): N to the data file service in a step, waited W ticks, the longest
 /// L ticks (method M, NAME), step D; S steps, T calls so far` (the build with `steps`: a line tells a step
@@ -534,7 +594,16 @@ pub struct CallRow {
 
 /// The rows of `CallRow`, one for each kind that made a call, by kind.
 pub fn calls(lines: &[String]) -> Vec<CallRow> {
-    let key = "layerd: calls kind ";
+    calls_by(lines, "layerd: calls kind ")
+}
+
+/// The same for the calls of the loop to the RAM file service (`lower::Ram`), told and judged by
+/// nothing: the lines `layerd: ramfs calls kind K (name): N to the RAM file service in a step, ...`.
+pub fn ram_calls(lines: &[String]) -> Vec<CallRow> {
+    calls_by(lines, "layerd: ramfs calls kind ")
+}
+
+fn calls_by(lines: &[String], key: &str) -> Vec<CallRow> {
     let mut out: Vec<CallRow> = Vec::new();
     for line in lines {
         let Some(at) = line.find(key) else { continue };
@@ -593,9 +662,23 @@ pub fn calls(lines: &[String]) -> Vec<CallRow> {
 /// The rows of `calls` for the console: `kind (name): most calls in a step, ticks waited, longest
 /// call; calls in all`. The rows are told only: no limit judges them yet.
 pub fn calls_text(lines: &[String]) -> String {
-    let rows = calls(lines);
+    rows_text(
+        &calls(lines),
+        "no step of the loop called the data file service",
+    )
+}
+
+/// `calls_text` for the RAM file service.
+pub fn ram_calls_text(lines: &[String]) -> String {
+    rows_text(
+        &ram_calls(lines),
+        "no step of the loop called the RAM file service",
+    )
+}
+
+fn rows_text(rows: &[CallRow], none: &str) -> String {
     if rows.is_empty() {
-        return "no step of the loop called the data file service".to_owned();
+        return none.to_owned();
     }
     let parts: Vec<String> = rows
         .iter()
@@ -765,6 +848,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         ));
     }
     let rows = gate(&output.lines)?;
+    ratchet(&output.lines)?;
     let read = ram_gate(&output.lines)?;
     let (part_ticks, wait63) = copy_gate(&output.lines)?;
     let (hold, waited) = hold_gate(&output.lines)?;
@@ -781,8 +865,16 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "layer-steps: the arena of names was compacted: {dead} dead bytes in {compact_steps} steps"
     );
     println!(
-        "layer-steps: calls of the loop to the data file service by kind of step (counted only, no gate yet): {}",
+        "layer-steps: calls of the loop to the data file service by kind of step (the ratchet holds them to {:?}): {}",
+        (0..=70)
+            .map(|k| (k, call_ceiling(k)))
+            .filter(|c| c.1 != 0)
+            .collect::<Vec<_>>(),
         calls_text(&output.lines)
+    );
+    println!(
+        "layer-steps: calls of the loop to the RAM file service by kind of step (counted only, no gate): {}",
+        ram_calls_text(&output.lines)
     );
     println!(
         "layer-steps: longest job of the data file service by method, with the reads of the device it made (told only, no gate yet): {}",
@@ -822,7 +914,24 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
                 | "break-layerd-commit-budgeted"
                 | "break-layerd-no-quiesce"
         );
-        let (output, seconds) = boot_with(machine, features, true, seal)?;
+        // The STAT in the step of its request shows without the copy and the seal.
+        let ratchet_only = feature == "break-layerd-stat-in-request";
+        let (output, seconds) = boot_with(machine, features, !ratchet_only, seal)?;
+        if ratchet_only {
+            match ratchet(&output.lines) {
+                Err(why) if why.contains("ratchet") && why.contains("kind 63") => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught by the ratchet of the calls ({why}) in {seconds} s"
+                    );
+                    continue;
+                }
+                other => {
+                    return Err(format!(
+                        "layer-steps breaks: {feature} passed the ratchet of the calls: {other:?}"
+                    ));
+                }
+            }
+        }
         // A step the watch of init finds too long kills the service (`went silent`).
         let silent = output
             .lines
@@ -903,9 +1012,11 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-names ended: exit code 0, not restarted",
     )?;
     let rows = gate(&output.lines)?;
+    ratchet(&output.lines)?;
     println!(
-        "layer-steps nocopy: calls of the loop to the data file service by kind of step (counted only, no gate yet): {}",
-        calls_text(&output.lines)
+        "layer-steps nocopy: calls of the loop to the data file service by kind of step (the ratchet holds them): {}; to the RAM file service (counted only): {}",
+        calls_text(&output.lines),
+        ram_calls_text(&output.lines)
     );
     println!(
         "layer-steps nocopy on {}: steps of the layer service {rows:?}; longest wait of the loop in a call (kind, ticks) {:?} (not gated: host I/O and load), in the window before the copy check {:?}; longest job of the data file service: a part {} us, an FSYNC {} us, a CHOWN {} us, a Rename {} us, an Unlink {} us; ResolveStart of the RAM file service {} ticks, in {seconds} s",
@@ -1114,6 +1225,74 @@ mod tests {
         );
         assert!(jobs_text(&lines).starts_with("Rename 867008 us (750 reads)"));
         assert!(jobs_text(&[]).is_empty());
+    }
+
+    fn calls_line(kind: usize, n: u32) -> String {
+        format!(
+            "layerd: calls kind {kind} (x): {n} to the data file service in a step, waited 5 ticks, the longest 5 ticks (method 8, Stat), step 74; 3 steps, 3 calls so far"
+        )
+    }
+
+    #[test]
+    fn a_kind_over_its_ceiling_of_calls_fails_the_ratchet() {
+        // The start told its line, the jobs and the build made two calls, the requests none.
+        let ok = vec![calls_line(70, 16), calls_line(64, 2), calls_line(68, 2)];
+        assert_eq!(ratchet(&ok).unwrap().len(), 3);
+        // A STAT in the step of its request (kind 63), a third call in a step of a job, a call in the
+        // step of an order or of the departure of a session, and 17 calls at the start fail.
+        for (kind, n) in [
+            (63, 1),
+            (64, 3),
+            (65, 1),
+            (66, 1),
+            (68, 3),
+            (70, 17),
+            (20, 1),
+        ] {
+            let mut lines = ok.clone();
+            lines.push(calls_line(kind, n));
+            let why = ratchet(&lines).unwrap_err();
+            assert!(
+                why.contains("ratchet") && why.contains(&format!("kind {kind} ")),
+                "{why}"
+            );
+        }
+        // A run with no line of the start has lost its counter.
+        assert!(ratchet(&[]).unwrap_err().contains("counter is missing"));
+    }
+
+    #[test]
+    fn the_ceilings_of_the_calls_only_go_down() {
+        for kind in 0..=80 {
+            assert!(
+                call_ceiling(kind) <= call_record(kind),
+                "the ceiling of kind {kind} is {}, over its record {}",
+                call_ceiling(kind),
+                call_record(kind)
+            );
+        }
+        // The record is the first count of the calls (slice 1 of #663).
+        assert_eq!(
+            [63, 64, 68, 70].map(call_record),
+            [1, 2, 2, 16],
+            "the record is not edited to make room for a call"
+        );
+        // The first slice that takes a call out of the loop took kind 63 to 0.
+        assert_eq!(call_ceiling(63), 0);
+    }
+
+    #[test]
+    fn the_calls_to_the_ram_file_service_are_read_apart() {
+        let lines = vec![
+            "layerd: ramfs calls kind 68 (loop step): 3 to the RAM file service in a step, waited 900 ticks, the longest 400 ticks, step 2000; 5 steps, 9 calls so far".to_owned(),
+            calls_line(70, 16),
+        ];
+        assert_eq!(ram_calls(&lines).len(), 1);
+        assert_eq!(ram_calls(&lines)[0].calls, 3);
+        // The two kinds of line do not mix, and the RAM file service has no ceiling.
+        assert_eq!(calls(&lines).len(), 1);
+        assert!(ratchet(&lines).is_ok());
+        assert!(ram_calls_text(&lines).contains("at most 3 calls"));
     }
 
     #[test]
