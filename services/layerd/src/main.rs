@@ -2700,6 +2700,7 @@ impl Layerd {
         };
         self.check_op = Some((label, key));
         self.check_level = r.level();
+        self.lend_sync();
         self.hash_pump();
         long_answer(r, proto_wire::long::Reply::Wait(key))
     }
@@ -3297,6 +3298,8 @@ impl Layerd {
                             {
                                 return st(layerd::starting::code(layerd::starting::Cause::Copies));
                             }
+                            // The program waits for the copy: the worker is lent its level.
+                            self.lend_sync();
                         }
                         match n::write_copying(ticket, r.reply()) {
                             Ok(()) => Answer::Reply(rt::handle::Outgoing::new()),
@@ -3479,7 +3482,10 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        self.lend_sync();
+        // The levels the threads are lent change where the state they come from changes (an
+        // order, a job, a waiter, a check: each calls `lend_sync` itself) and in the steps of the
+        // notifications; the look at the reasons is not made in the step of every request, which
+        // costs 1,300 ticks of the 17,500 of its step.
         let method = r.method();
         data::kind(layerd::calls::slot_of_method(method));
         data::detail(u32::from(method));
@@ -3555,6 +3561,7 @@ impl Service<0> for Layerd {
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
+        self.lend_sync();
         if self
             .freeze_cancel
             .as_ref()
