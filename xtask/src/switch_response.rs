@@ -64,6 +64,9 @@ pub const BREAK_FEATURE: &str = "break-switch-below-stack";
 /// The feature that freezes the rings of the kernel's time stamps at the first long step of the
 /// switch and dumps the window of that step (`netd::kdump`).
 pub const STAMPS_FEATURE: &str = "switch-stamps";
+/// The same with a step of 500 us freezing the rings (`stamps-short`), where the calibrated probe
+/// has no step of 2 ms.
+pub const STAMPS_SHORT_FEATURE: &str = "switch-stamps-short";
 
 /// The seconds of the guest's clock of each phase, and the pause of the paced load.
 const PHASE_SECS: u64 = 20;
@@ -139,14 +142,17 @@ const STEP_WITHIN: Duration = Duration::from_secs(300);
 /// The programs of the image: those of the try-out on QEMU with the layered root, the network
 /// service with the record of the response, the fault when `broken`, the time stamps of the kernel
 /// when `stamps`.
-fn programs_of(broken: bool, stamps: bool) -> Vec<ImageProgram> {
+fn programs_of(broken: bool, stamps: Stamps) -> Vec<ImageProgram> {
     let mut list = crate::aws_qemu_program_list(true, false);
     let mut names: Vec<&'static str> = vec![FEATURE];
     if broken {
         names.push(BREAK_FEATURE);
     }
-    if stamps {
+    if stamps != Stamps::No {
         names.push(STAMPS_FEATURE);
+        if stamps == Stamps::Short {
+            names.push(STAMPS_SHORT_FEATURE);
+        }
         // The network service dumps the rings with a resource that init's table gives it.
         for p in list.iter_mut().filter(|p| p.1 == "init") {
             let mut features = p.3.to_vec();
@@ -553,16 +559,26 @@ struct Rig {
     stamps: bool,
 }
 
-fn prepare(broken: bool) -> Result<Rig, String> {
-    prepare_of(broken, false)
+/// Whether the image has the time stamps of the kernel, and the step that freezes their rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stamps {
+    No,
+    /// A step of the switch longer than 2 ms.
+    Long,
+    /// A step longer than 500 us.
+    Short,
 }
 
-fn prepare_of(broken: bool, stamps: bool) -> Result<Rig, String> {
+fn prepare(broken: bool) -> Result<Rig, String> {
+    prepare_of(broken, Stamps::No)
+}
+
+fn prepare_of(broken: bool, stamps: Stamps) -> Result<Rig, String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(if stamps {
+    let kernel = build(if stamps != Stamps::No {
         Variant::Stamps
     } else {
         Variant::Normal
@@ -571,7 +587,7 @@ fn prepare_of(broken: bool, stamps: bool) -> Result<Rig, String> {
     keys::dev_keys(&crate::root())?;
     let roots = crate::pkg_probe::roots_path();
     let roots_text = roots.display().to_string();
-    let name = if stamps {
+    let name = if stamps != Stamps::No {
         IMAGE_STAMPS
     } else if broken {
         IMAGE_BREAK
@@ -588,7 +604,7 @@ fn prepare_of(broken: bool, stamps: bool) -> Result<Rig, String> {
     Ok(Rig {
         kernel,
         image,
-        stamps,
+        stamps: stamps != Stamps::No,
     })
 }
 
@@ -1163,7 +1179,7 @@ fn show(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | break [one|one-stream|one-flood|two] | show FILE | all]";
+const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | break [one|one-stream|one-flood|two] | show FILE | all]";
 
 /// `all`: three runs on one CPU without the stream and three with it, two on two, and the break.
 const ONE_RUNS: usize = 3;
@@ -1259,10 +1275,16 @@ fn breaks(normal: &Rig, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
-/// `stamps`: runs of the mode `one` on the image with the time stamps of the kernel, each ending in
-/// the list of the threads that held CPU 0 in the first step of the switch longer than 2 ms.
-fn stamps(count: usize) -> Result<(), String> {
-    let rig = prepare_of(false, true)?;
+/// `stamps` and `stamps-short`: runs of the mode `one` on the image with the time stamps of the
+/// kernel, each ending in the list of the threads that held CPU 0 in the first step of the switch
+/// longer than 2 ms (500 us), after the quiet phase.
+fn stamps(count: usize, which: Stamps) -> Result<(), String> {
+    let what = if which == Stamps::Short {
+        "500 us"
+    } else {
+        "2 ms"
+    };
+    let rig = prepare_of(false, which)?;
     for n in 1..=count {
         let r = run_once(&rig, Mode::One, false)?;
         println!(
@@ -1272,7 +1294,7 @@ fn stamps(count: usize) -> Result<(), String> {
         match crate::switch_stamps::report(&r.dump) {
             Some(text) => println!("switch-response stamps run {n}:\n{text}"),
             None => println!(
-                "switch-response stamps run {n}: no step of the switch was longer than 2 ms after the phases began, or the dump has no records"
+                "switch-response stamps run {n}: no step of the switch was longer than {what} after the quiet phase, or the dump has no records"
             ),
         }
     }
@@ -1319,7 +1341,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
             let rig = rig()?;
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
-        Some("stamps") => stamps(count(&args[1..], 1)?),
+        Some("stamps") => stamps(count(&args[1..], 1)?, Stamps::Long),
+        Some("stamps-short") => stamps(count(&args[1..], 1)?, Stamps::Short),
         Some("break") => {
             let mode = match args.get(1).map(String::as_str) {
                 None => BREAK_MODE,
@@ -1550,7 +1573,7 @@ mod tests {
     #[test]
     fn the_break_builds_the_service_with_both_features_and_the_others_with_one() {
         let netd = |broken| {
-            programs_of(broken, false)
+            programs_of(broken, Stamps::No)
                 .iter()
                 .find(|p| p.1 == "netd")
                 .map(|p| p.3)
@@ -1562,14 +1585,18 @@ mod tests {
 
     #[test]
     fn the_image_of_the_time_stamps_has_them_in_the_service_and_in_init() {
-        let list = programs_of(false, true);
+        let list = programs_of(false, Stamps::Long);
         let features = |name: &str| list.iter().find(|p| p.1 == name).map(|p| p.3).unwrap();
         assert_eq!(features("netd"), &[FEATURE, STAMPS_FEATURE]);
         assert!(features("init").contains(&"bench-stamps"));
         // The other images give init no such feature.
-        let plain = programs_of(false, false);
+        let plain = programs_of(false, Stamps::No);
         let init = plain.iter().find(|p| p.1 == "init").map(|p| p.3).unwrap();
         assert!(!init.contains(&"bench-stamps"));
+        // The short step adds its feature to the long one's.
+        let short = programs_of(false, Stamps::Short);
+        let netd = short.iter().find(|p| p.1 == "netd").map(|p| p.3).unwrap();
+        assert_eq!(netd, &[FEATURE, STAMPS_FEATURE, STAMPS_SHORT_FEATURE]);
         assert!(is_image(IMAGE_STAMPS));
         assert_eq!(crate::rootfs::twin(IMAGE_STAMPS), crate::net_try::IMAGE);
     }

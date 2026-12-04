@@ -593,9 +593,12 @@ pub static BUDGET: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "switch-stamps")]
 pub static LONG: LongStep = LongStep::new();
 
-/// A step longer than this stops the rings once, in nanoseconds.
-#[cfg(feature = "switch-stamps")]
+/// A step longer than this stops the rings once, in nanoseconds: 2 ms, or 500 us with the feature
+/// `switch-stamps-short`.
+#[cfg(all(feature = "switch-stamps", not(feature = "switch-stamps-short")))]
 const LONG_STEP_NS: u64 = 2_000_000;
+#[cfg(feature = "switch-stamps-short")]
+const LONG_STEP_NS: u64 = 500_000;
 
 #[cfg(feature = "switch-stamps")]
 pub struct LongStep {
