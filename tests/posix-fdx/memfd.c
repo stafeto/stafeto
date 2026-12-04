@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,10 +54,14 @@ static void name_too_long(void) {
     row("memfd.name-too-long", ok);
 }
 
+/* The size is 0, and the file is ready for reading and writing at once (poll). */
 static void size_zero(void) {
     int fd = memfd_create("zero", 0), ok = 0;
     struct stat st;
-    if (fd >= 0 && fstat(fd, &st) == 0) ok = st.st_size == 0;
+    if (fd >= 0 && fstat(fd, &st) == 0) {
+        struct pollfd p = {fd, POLLIN | POLLOUT, 0};
+        ok = st.st_size == 0 && poll(&p, 1, 0) == 1 && p.revents == (POLLIN | POLLOUT);
+    }
     if (fd >= 0) close(fd);
     row("memfd.size-zero", ok);
 }

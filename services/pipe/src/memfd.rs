@@ -459,10 +459,7 @@ mod tests {
         let mut held = Held::default();
         let plain = make(&mut p, &mut held, 0);
         assert_eq!(p.memfd_stat(&held, plain), Ok((plain.slot() as u32, 0)));
-        assert_eq!(
-            p.memfd_seals(&held, plain, SEALS_GET, 0),
-            Ok(SEAL_SEAL)
-        );
+        assert_eq!(p.memfd_seals(&held, plain, SEALS_GET, 0), Ok(SEAL_SEAL));
         assert_eq!(
             p.memfd_seals(&held, plain, SEALS_ADD, SEAL_WRITE),
             Err(SEALED)
@@ -470,10 +467,7 @@ mod tests {
         let sealing = make(&mut p, &mut held, ALLOW_SEALING);
         assert_eq!(p.memfd_seals(&held, sealing, SEALS_GET, 0), Ok(0));
         let noexec = make(&mut p, &mut held, NOEXEC_SEAL);
-        assert_eq!(
-            p.memfd_seals(&held, noexec, SEALS_GET, 0),
-            Ok(SEAL_EXEC)
-        );
+        assert_eq!(p.memfd_seals(&held, noexec, SEALS_GET, 0), Ok(SEAL_EXEC));
         assert_eq!(p.memfd_create(&mut held, 1, 4, b""), Err(INVALID));
         assert_eq!(p.memfd_name(plain.slot()), b"test");
         // A name past the bytes kept is cut.
