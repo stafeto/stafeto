@@ -274,7 +274,7 @@ pub fn api(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().with_file_name("qmp.sock").display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     cmd.args(qemu::DESK_TABLET);
     let mut run = Run::start(cmd, Input::Null)?;
@@ -451,7 +451,7 @@ fn desk_command(
         "unix:{},server=on,wait=off",
         scratch.socket().with_file_name("qmp.sock").display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     cmd.args(qemu::DESK_TABLET);
     cmd.args(more);
@@ -766,7 +766,7 @@ pub fn window(args: &[String]) -> Result<(), String> {
         "-mon",
         "chardev=console,mode=readline",
     ]);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     cmd.args(qemu::DESK_TABLET);
     println!(

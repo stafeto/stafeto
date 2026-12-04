@@ -2440,6 +2440,69 @@ fn chmod_chown_utimens_and_truncate_of_a_file_of_the_layer() {
     );
 }
 
+/// The mode of a directory of the layer set while a description of it is open (what `fchmod` of that
+/// description comes to: the POSIX layer sends the CHMOD of the path the description kept, since the
+/// description of a directory is the service's own and holds no handle of the data file service for
+/// a program to use): the index, the volume and the description agree, and the next walk checks it.
+#[test]
+fn the_mode_of_a_directory_of_the_layer_set_through_its_description_reaches_the_index_and_the_volume()
+ {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    mkdir(&mut core, 1000, "/shared/mine", 0o755).unwrap();
+    open(
+        &mut core,
+        1000,
+        creating(f::WRITE_ONLY, 0o600),
+        "/shared/mine/f",
+    )
+    .unwrap();
+    change(
+        &mut core,
+        1000,
+        ChangeOp::Chmod,
+        0o644,
+        "/shared/mine/f",
+        "",
+    )
+    .unwrap();
+    let (reply, pass) = open(
+        &mut core,
+        1000,
+        f::READ_ONLY | f::DIRECTORY_ONLY,
+        "/shared/mine",
+    )
+    .unwrap();
+    // The description of a directory carries no pass: no handle of the data file service goes to the
+    // program, so no `fchmod` of it can reach that service past this one.
+    assert!(pass.is_none());
+    let handle = match OpenAnswer::read(&reply).unwrap() {
+        OpenAnswer::Directory { handle } => handle,
+        other => panic!("{other:?}"),
+    };
+    let owner = 40 + 1000;
+    let mode_of_description = |core: &mut C<'_>| {
+        let mut w = Writer::new();
+        core.fstat(owner, handle, &mut w).unwrap();
+        n::read_info(w.as_bytes()).unwrap().permissions
+    };
+    assert_eq!(mode_of_description(&mut core), 0o755);
+    assert!(open(&mut core, 1001, f::READ_ONLY, "/shared/mine/f").is_ok());
+    change(&mut core, 1000, ChangeOp::Chmod, 0o700, "/shared/mine", "").unwrap();
+    // The volume, the description and the walk of the next path say the same.
+    assert_eq!(node(&core, "/.layers/00/shared/mine").unwrap().mode, 0o700);
+    assert_eq!(mode_of_description(&mut core), 0o700);
+    assert_eq!(
+        open(&mut core, 1001, f::READ_ONLY, "/shared/mine/f").err(),
+        Some(st(f::ACCESS_DENIED))
+    );
+    assert!(open(&mut core, 1000, f::READ_ONLY, "/shared/mine/f").is_ok());
+    change(&mut core, 1000, ChangeOp::Chmod, 0o755, "/shared/mine", "").unwrap();
+    assert_eq!(mode_of_description(&mut core), 0o755);
+    assert!(open(&mut core, 1001, f::READ_ONLY, "/shared/mine/f").is_ok());
+}
+
 // ---------------------------------------------------------------------- the index
 
 #[test]

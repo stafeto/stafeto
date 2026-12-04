@@ -342,6 +342,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pkg-slot", 12),
     ("pkg-slot breaks", 12),
     ("gpu-probe", 8),
+    ("gpu-probe 1024x768", 8),
+    ("gpu-probe refuse", 20),
     ("input-probe", 40),
     ("posix-random", 19),
     ("posix-random-steps", 19),
@@ -371,6 +373,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break hash-in-loop", 835),
     ("layer-steps break commit-budgeted", 810),
     ("layer-steps break no-quiesce", 810),
+    // Without the copy and the seal the boot is that of `layer-steps nocopy`.
+    ("layer-steps break stat-in-request", 170),
     // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
     // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
     ("layer-load", 170),
@@ -420,6 +424,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("wfd-probe", 105),
     ("wfc-probe", 202),
     ("display-probe", 25),
+    ("display-probe 1024x768", 25),
     ("lvgl-probe", 74),
     ("comp-late-probe", 25),
     ("comp-probe breaks", 75),
@@ -427,6 +432,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-probe", 55),
     ("entropy seed", 50),
     ("comp-probe", 75),
+    ("comp-probe 1024x768", 75),
     ("posix-net wait-churn smp 2", 80),
     ("posix-net steps", 130),
     ("its breaks", 50),

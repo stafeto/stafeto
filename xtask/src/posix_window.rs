@@ -178,7 +178,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);
     let outcome = run.stop();

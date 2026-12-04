@@ -1563,3 +1563,72 @@ fn a_clone_shares_the_directory_position_with_the_parent() {
     core.gone(child);
     assert_eq!(core.descriptions(), 0);
 }
+
+#[test]
+fn a_stat_or_an_access_of_a_short_path_asks_the_data_service_only_for_a_name_of_the_layer() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let v = who(1000);
+    let c = Client { owner: 40, who: &v };
+    // A file and a directory of the layer end in a call (it is made in the step of a job); a name of
+    // the lower set, an absent name and a path through a file end in none, so the step of the
+    // request answers them as before.
+    for (path, asks) in [
+        ("/etc/own.conf", true),
+        ("/etc", true),
+        ("/bin/ls", false),
+        ("/bin", false),
+        ("/usr/none", false),
+        ("/etc/own.conf/x", false),
+    ] {
+        assert_eq!(
+            core.asks_data(&c, path.as_bytes(), false, true),
+            asks,
+            "{path}"
+        );
+        let before = core.volume.calls.len();
+        let mut w = Writer::new();
+        let _ = core.stat(&c, 0, path.as_bytes(), &mut w);
+        let mut a = Writer::new();
+        let _ = core.access(&c, 4, 0, path.as_bytes(), &mut a);
+        let made = core.volume.calls.len() - before;
+        assert_eq!(made, if asks { 2 } else { 0 }, "{path}: {made} calls");
+        // The job's step gives the same bytes as the request did, with one call each.
+        let before = core.volume.calls.len();
+        let mut pw = crate::names::Prewalk::new(path.as_bytes(), false, true);
+        let walked = loop {
+            if let Some(done) = core.prewalk_step(&v, &mut pw) {
+                break done;
+            }
+        };
+        let mut j = Writer::new();
+        let _ = core.stat_walked(&c, 0, Some(walked), b"", &mut j);
+        assert_eq!(j.as_bytes(), w.as_bytes(), "{path}");
+        assert_eq!(
+            core.volume.calls.len() - before,
+            usize::from(asks),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn an_fstat_of_a_directory_description_asks_the_data_service_in_the_step_of_a_job() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let (reply, _) = open(&mut core, 1000, f::READ_ONLY | f::DIRECTORY_ONLY, "/etc").unwrap();
+    let handle = handle_of(&reply);
+    let owner = 40 + 1000;
+    // The description asks (the request is deferred); a handle that is not the owner's, and a stale
+    // one, do not, and the request answers them.
+    assert!(core.fstat_asks_data(owner, handle));
+    assert!(!core.fstat_asks_data(owner + 1, handle));
+    assert!(!core.fstat_asks_data(owner, handle ^ 0x4000));
+    let before = core.volume.calls.len();
+    let mut w = Writer::new();
+    core.fstat(owner, handle, &mut w).unwrap();
+    assert_eq!(core.volume.calls.len() - before, 1);
+    assert!(!w.as_bytes().is_empty());
+}

@@ -293,6 +293,16 @@ pub fn steps(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-names ended: exit code 0, not restarted",
     )?;
     let rows = crate::layer_steps::gate(&output.lines)?;
+    crate::layer_steps::ratchet(&output.lines)?;
+    println!(
+        "layer-names-probe steps: calls of the loop to the data file service by kind of step (the ratchet holds them): {}; to the RAM file service (counted only): {}",
+        crate::layer_steps::calls_text(&output.lines),
+        crate::layer_steps::ram_calls_text(&output.lines)
+    );
+    println!(
+        "layer-names-probe steps: longest job of the data file service by method with the reads of the device (told only, no gate yet): {}",
+        crate::layer_steps::jobs_text(&output.lines)
+    );
     println!(
         "layer-names-probe steps on {} under -icount: steps of the layer service (kind, ticks, detail) {rows:?}, none over 0.9 B ({}) in {seconds} s: ok",
         machine.name,

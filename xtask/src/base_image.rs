@@ -94,7 +94,7 @@ pub fn memory_programs() -> &'static [ImageProgram] {
 /// network device on user-mode networking, and the disk of the package
 /// service, the file `store` (`qemu::store_file` makes it).
 pub fn machine_args(store: &Path) -> Vec<String> {
-    let mut args: Vec<String> = qemu::GPU.iter().map(|s| (*s).to_owned()).collect();
+    let mut args: Vec<String> = qemu::gpu_args();
     args.extend(qemu::KEYBOARD.iter().map(|s| (*s).to_owned()));
     args.extend(qemu::net(&[]));
     args.extend(qemu::store(store, None));
@@ -103,7 +103,7 @@ pub fn machine_args(store: &Path) -> Vec<String> {
 
 /// The devices of the machine of the memory image: `machine_args` without the disk.
 pub fn memory_machine_args() -> Vec<String> {
-    let mut args: Vec<String> = qemu::GPU.iter().map(|s| (*s).to_owned()).collect();
+    let mut args: Vec<String> = qemu::gpu_args();
     args.extend(qemu::KEYBOARD.iter().map(|s| (*s).to_owned()));
     args.extend(qemu::net(&[]));
     args

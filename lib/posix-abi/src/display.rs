@@ -343,7 +343,11 @@ pub fn flush(x: u32, y: u32, w: u32, h: u32) -> Result<(), i32> {
         }
     }
     let mut request = Writer::new();
-    rect.write(&mut request).map_err(|_| EINVAL)?;
+    rect.write(
+        &proto_gpu::Mode::new(screen.width, screen.height),
+        &mut request,
+    )
+    .map_err(|_| EINVAL)?;
     let owner = Handle::<Channel>::borrowed(rt::abi::Handle(OWNER.load(Ordering::Acquire)));
     let reply = call(&owner, request.as_bytes()).map_err(channel_errno)?;
     match status_of(&reply)? {
