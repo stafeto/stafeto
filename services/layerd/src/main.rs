@@ -526,7 +526,6 @@ fn main(_: u64) -> u64 {
         freeze_op: None,
         finished: Results::new(),
         freeze_frozen: None,
-        seal_later: false,
         seal_waits: layerd::sealwait::SealWaits::new(),
         check_op: None,
         layer_op: None,
@@ -812,9 +811,6 @@ impl Go {
     }
 }
 
-/// A key of SEALED that is told: the session, the key and the result.
-type SealedTold = (u64, u64, Result<l::Sealed, u32>);
-
 struct Layerd {
     core: CoreOf,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
@@ -847,8 +843,6 @@ struct Layerd {
     /// The commit of the FREEZE is made (the layers frozen and live) and the reply waits for the
     /// seal of the layer.
     freeze_frozen: Option<(u8, u8)>,
-    /// The step of a commit leaves the order of the seal to the next step (`maintenance`).
-    seal_later: bool,
     /// The keys of SEALED that wait for the seal of a layer (`layerd::sealwait`).
     seal_waits: layerd::sealwait::SealWaits,
     /// The session that has a CHECK under way and its key.
@@ -1764,9 +1758,7 @@ impl Layerd {
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
         }
-        if !self.seal_later {
-            self.hash_pump();
-        }
+        self.hash_pump();
         self.next_commit();
         self.kick_squash();
     }
@@ -1827,10 +1819,9 @@ impl Layerd {
         let result = self.core.freeze_done(&ended);
         drop(ended);
         match result {
-            // The line of the commit is not printed here: a line of the console is a few thousand
-            // ticks, and the step that holds the copy of the composition must stay under the gate (the
-            // line `layer NN sealed` and the reply say it).
-            Ok(_) => {}
+            Ok((frozen, live)) => {
+                rt::println!("layerd: froze layer {frozen:02}, live layer {live:02}")
+            }
             Err(code) => rt::println!("layerd: the freeze failed with the code {code}"),
         }
         if let Some((label, key)) = self.freeze_op {
@@ -1863,12 +1854,7 @@ impl Layerd {
                     Ok(done) if cfg!(feature = "break-layerd-freeze-waits-seal") => {
                         self.freeze_frozen = Some(done)
                     }
-                    Ok(done) => {
-                        self.freeze_finish(Ok(done));
-                        // The seal of the layer is ordered in a later step (`maintenance`): this one
-                        // holds the copy of the composition and the reply.
-                        self.seal_later = true;
-                    }
+                    Ok(done) => self.freeze_finish(Ok(done)),
                     Err(code) => self.freeze_finish(Err(code)),
                 }
             } else {
@@ -1876,9 +1862,7 @@ impl Layerd {
                 self.freeze_op = None;
             }
         }
-        if !self.seal_later {
-            self.hash_pump();
-        }
+        self.hash_pump();
     }
 
     /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
@@ -2025,14 +2009,21 @@ impl Layerd {
             return;
         };
         self.freeze_frozen = None;
-        let body = result.and_then(|done| {
+        if self.slot_of(label).is_none() {
+            return;
+        }
+        let record = result.map(|done| self.freeze_record(done));
+        let kept = self.finished.put_with(label, key, |buf| {
+            let record = record?;
             let mut w = proto_wire::Writer::new();
-            self.freeze_record(done)
-                .write(&mut w)
-                .map_err(|_| l::INVALID)?;
-            body_of(&w)
+            record.write(&mut w).map_err(|_| l::INVALID)?;
+            let bytes = w.as_bytes();
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
         });
-        self.finish_now(label, key, body);
+        if kept {
+            self.ops.tell(label, key);
+        }
     }
 
     /// Keeps a result for the TAKE of its session and tells the session.
@@ -2568,28 +2559,29 @@ impl Layerd {
     /// frame of the arrays stays out of the steps that call `hash_tell`).
     #[inline(never)]
     fn tell_sealed(&mut self) {
-        let mut told: [Option<SealedTold>; layerd::sealwait::PLACES] =
-            [const { None }; layerd::sealwait::PLACES];
-        let mut n = 0;
-        {
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(1150);
+        loop {
             let core = &self.core;
-            self.seal_waits.over(
-                |layer| core.seal_state(layer),
-                |label, key, result| {
-                    if n < told.len() {
-                        told[n] = Some((label, key, result));
-                        n += 1;
-                    }
-                },
-            );
-        }
-        for (label, key, result) in told.into_iter().flatten() {
-            let body = result.and_then(|record| {
+            let Some((label, key, result)) =
+                self.seal_waits.next_over(|layer| core.seal_state(layer))
+            else {
+                break;
+            };
+            if self.slot_of(label).is_none() {
+                continue;
+            }
+            let kept = self.finished.put_with(label, key, |buf| {
+                let record = result?;
                 let mut w = proto_wire::Writer::new();
                 record.write(&mut w).map_err(|_| l::INVALID)?;
-                body_of(&w)
+                let bytes = w.as_bytes();
+                buf[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
             });
-            self.finish_now(label, key, body);
+            if kept {
+                self.ops.tell(label, key);
+            }
         }
     }
 
@@ -3787,11 +3779,6 @@ impl Service<0> for Layerd {
         {
             self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
-        }
-        // The step of a commit of a FREEZE leaves the order of its seal to the next step: it holds the
-        // copy of the composition and the reply of the operation.
-        if core::mem::take(&mut self.seal_later) {
-            return;
         }
         self.hash_pump();
     }

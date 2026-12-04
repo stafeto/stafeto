@@ -78,6 +78,33 @@ impl SealWaits {
         self.len() == 0
     }
 
+    /// The next key whose wait is over, taken out, with its result (the loop that tells them needs no
+    /// array of results: a step that holds the copy of the composition counts every byte). With
+    /// `break-layerd-sealed-untold` none is ever over.
+    pub fn next_over(
+        &mut self,
+        state: impl Fn(u8) -> SealState,
+    ) -> Option<(u64, u64, Result<l::Sealed, u32>)> {
+        if cfg!(feature = "break-layerd-sealed-untold") {
+            return None;
+        }
+        for place in &mut self.held {
+            let Some(w) = *place else {
+                continue;
+            };
+            let result = match state(w.layer) {
+                SealState::Ready(record) => Ok(record),
+                SealState::Failed(code) => Err(code),
+                SealState::NotFound => Err(l::NOT_FOUND),
+                SealState::NotFrozen => Err(l::NOT_FROZEN),
+                SealState::Wait => continue,
+            };
+            *place = None;
+            return Some((w.label, w.key, result));
+        }
+        None
+    }
+
     /// The keys whose wait is over, taken out: each with its result, the `Sealed` record or the code
     /// of the failure. `state` says what the layer of a key is now. With `break-layerd-sealed-untold`
     /// none is ever over.

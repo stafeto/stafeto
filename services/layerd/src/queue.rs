@@ -272,6 +272,32 @@ impl Results {
         }
     }
 
+    /// Keeps a result whose record `write` makes in place (it returns the length): the body is
+    /// written into the slot, with no copy of the 600 bytes on the way (a step that holds the copy of
+    /// the composition counts them). False when the table is full.
+    pub fn put_with(
+        &mut self,
+        label: u64,
+        key: u64,
+        write: impl FnOnce(&mut [u8; BODY_MAX]) -> Result<usize, u32>,
+    ) -> bool {
+        let Some(slot) = self.items.iter_mut().find(|x| x.is_none()) else {
+            return false;
+        };
+        let f = slot.insert(Finished {
+            label,
+            key,
+            result: Ok(([0; BODY_MAX], 0)),
+        });
+        if let Ok((buf, n)) = &mut f.result {
+            match write(buf) {
+                Ok(len) => *n = len,
+                Err(code) => f.result = Err(code),
+            }
+        }
+        true
+    }
+
     /// Takes the result of the operation `key` of the session `label` out.
     pub fn take(&mut self, label: u64, key: u64) -> Option<Finished> {
         self.items
