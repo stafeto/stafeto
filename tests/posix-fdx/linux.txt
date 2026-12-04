@@ -131,3 +131,9 @@ scm.tty-eopnotsupp: no
 scm.fifo-eopnotsupp: no
 scm.epoll-eopnotsupp: no
 scm.socket-cycle: no
+scm.cmsg-len-unaligned: yes
+scm.control-short: yes
+scm.cmsg-len-over: yes
+scm.two-headers: yes
+scm.recv-ctrunc: yes
+scm.data-before-hup: yes

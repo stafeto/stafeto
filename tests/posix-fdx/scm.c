@@ -389,6 +389,205 @@ static void socket_cycle(void) {
     row("scm.socket-cycle", ok);
 }
 
+/* The header after `h` in the control of `m`, or NULL: CMSG_NXTHDR written out, since the macro of
+ * relibc compares a size with a difference and the probe builds with -Werror. */
+static struct cmsghdr *next_header(struct msghdr *m, struct cmsghdr *h) {
+    size_t step = (h->cmsg_len + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1);
+    char *next = (char *)h + step;
+    char *end = (char *)m->msg_control + m->msg_controllen;
+    if (h->cmsg_len < sizeof(struct cmsghdr) || next + sizeof(struct cmsghdr) > end) return NULL;
+    return (struct cmsghdr *)next;
+}
+
+/* A control message built by hand: `len` bytes of control, one header of `header_len` with
+ * `n` descriptors from `fds`. The result of sendmsg. */
+static int send_raw(int s, const int *fds, int n, size_t control_len, size_t header_len) {
+    union {
+        char buf[CMSG_SPACE(8 * sizeof(int))];
+        struct cmsghdr align;
+    } u;
+    char b = 'm';
+    struct iovec iov = {&b, 1};
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    memset(&u, 0, sizeof u);
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = u.buf;
+    m.msg_controllen = control_len;
+    struct cmsghdr *h = (struct cmsghdr *)u.buf;
+    if (control_len >= sizeof(struct cmsghdr)) {
+        h->cmsg_level = SOL_SOCKET;
+        h->cmsg_type = SCM_RIGHTS;
+        h->cmsg_len = header_len;
+        if (n > 0) memcpy(CMSG_DATA(h), fds, n * sizeof(int));
+    }
+    return (int)sendmsg(s, &m, 0);
+}
+
+/* Receives one message and gives every descriptor of every SCM_RIGHTS header in `out`; the count,
+ * or -1 for a failed receive. `ctrunc` tells MSG_CTRUNC. `room` is the control length given. */
+static int receive_all(int s, int *out, int max, size_t room, int *ctrunc) {
+    union {
+        char buf[CMSG_SPACE(8 * sizeof(int))];
+        struct cmsghdr align;
+    } u;
+    char b;
+    struct iovec iov = {&b, 1};
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = u.buf;
+    m.msg_controllen = room;
+    if (recvmsg(s, &m, 0) != 1) return -1;
+    if (ctrunc) *ctrunc = (m.msg_flags & MSG_CTRUNC) != 0;
+    int total = 0;
+    for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); h; h = next_header(&m, h)) {
+        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+        int count = (int)((h->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        for (int i = 0; i < count && total < max; i++)
+            memcpy(&out[total++], CMSG_DATA(h) + i * sizeof(int), sizeof(int));
+    }
+    return total;
+}
+
+/* A control message of CMSG_LEN(4), the length libwayland sends for one descriptor, with a buffer of
+ * exactly that length (no padding): accepted, and the descriptor arrives. */
+static void cmsg_len_unaligned(void) {
+    int sv[2] = {-1, -1}, p[2] = {-1, -1}, got[4], ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(p) == 0 && write(p[1], "w", 1) == 1) {
+        ok = send_raw(sv[0], &p[0], 1, CMSG_LEN(sizeof(int)), CMSG_LEN(sizeof(int))) == 1;
+        char c = 0;
+        ok = ok && receive_all(sv[1], got, 4, CMSG_SPACE(sizeof(int)), NULL) == 1 &&
+             read(got[0], &c, 1) == 1 && c == 'w';
+        close(got[0]);
+    }
+    close_all(sv, 2);
+    close_all(p, 2);
+    row("scm.cmsg-len-unaligned", ok);
+}
+
+/* A control length below a header: no message in it, and the send succeeds (the byte arrives, no
+ * descriptor with it). */
+static void control_short(void) {
+    int sv[2] = {-1, -1}, p[2] = {-1, -1}, got[4], ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(p) == 0) {
+        ok = send_raw(sv[0], &p[0], 1, sizeof(struct cmsghdr) - 8, 0) == 1;
+        ok = ok && receive_all(sv[1], got, 4, CMSG_SPACE(sizeof(int)), NULL) == 0;
+    }
+    close_all(sv, 2);
+    close_all(p, 2);
+    row("scm.control-short", ok);
+}
+
+/* A cmsg_len past the control length is EINVAL (also a length near the top of size_t). */
+static void cmsg_len_over(void) {
+    int sv[2] = {-1, -1}, p[2] = {-1, -1}, ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(p) == 0) {
+        ok = send_raw(sv[0], &p[0], 1, CMSG_LEN(sizeof(int)), CMSG_LEN(2 * sizeof(int))) == -1 &&
+             errno == EINVAL;
+        ok = ok && send_raw(sv[0], &p[0], 1, CMSG_LEN(sizeof(int)), (size_t)-4) == -1 && errno == EINVAL;
+        ok = ok && send_raw(sv[0], &p[0], 1, CMSG_LEN(sizeof(int)), sizeof(struct cmsghdr) - 1) == -1 &&
+             errno == EINVAL;
+    }
+    close_all(sv, 2);
+    close_all(p, 2);
+    row("scm.cmsg-len-over", ok);
+}
+
+/* Two SCM_RIGHTS headers in one message: both are taken. */
+static void two_headers(void) {
+    int sv[2] = {-1, -1}, p[2] = {-1, -1}, q[2] = {-1, -1}, got[4] = {-1, -1, -1, -1}, ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(p) == 0 && pipe(q) == 0 &&
+        write(p[1], "p", 1) == 1 && write(q[1], "q", 1) == 1) {
+        union {
+            char buf[2 * CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } u;
+        char b = 'm';
+        struct iovec iov = {&b, 1};
+        struct msghdr m;
+        memset(&m, 0, sizeof m);
+        memset(&u, 0, sizeof u);
+        m.msg_iov = &iov;
+        m.msg_iovlen = 1;
+        m.msg_control = u.buf;
+        m.msg_controllen = sizeof u.buf;
+        int fd[2] = {p[0], q[0]};
+        struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+        for (int i = 0; i < 2; i++) {
+            h->cmsg_level = SOL_SOCKET;
+            h->cmsg_type = SCM_RIGHTS;
+            h->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(h), &fd[i], sizeof(int));
+            h = next_header(&m, h);
+        }
+        ok = sendmsg(sv[0], &m, 0) == 1;
+        char c1 = 0, c2 = 0;
+        ok = ok && receive_all(sv[1], got, 4, sizeof u.buf, NULL) == 2 && read(got[0], &c1, 1) == 1 &&
+             read(got[1], &c2, 1) == 1 && c1 == 'p' && c2 == 'q';
+    }
+    close_all(sv, 2);
+    close_all(p, 2);
+    close_all(q, 2);
+    close_all(got, 4);
+    row("scm.two-headers", ok);
+}
+
+/* A receive with room for one descriptor (CMSG_LEN(4) bytes: both kernels count the room as the
+ * length less the header, over 4) while two arrive: MSG_CTRUNC, one descriptor, and the
+ * other is closed (the write end of its pipe is gone: its reader sees the end of the file). */
+static void recv_ctrunc(void) {
+    int sv[2] = {-1, -1}, a[2] = {-1, -1}, b[2] = {-1, -1}, got[4] = {-1, -1, -1, -1}, ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && pipe(a) == 0 && pipe(b) == 0) {
+        int two[2] = {a[1], b[1]};
+        ok = send_many(sv[0], two, 2) == 1;
+        /* The sender lets go of its own ends: the copies in flight hold the pipes. */
+        close(a[1]);
+        close(b[1]);
+        a[1] = b[1] = -1;
+        int ctrunc = 0;
+        ok = ok && receive_all(sv[1], got, 4, CMSG_LEN(sizeof(int)), &ctrunc) == 1 && ctrunc;
+        /* The second copy of the write end was closed with the truncated message: the reader of
+         * its pipe sees the end of the file, within 5 s (the service lets go in steps). */
+        int ended = 0;
+        for (int i = 0; ok && i < 1000 && !ended; i++) {
+            char c;
+            int fl = fcntl(b[0], F_GETFL);
+            fcntl(b[0], F_SETFL, fl | O_NONBLOCK);
+            ended = read(b[0], &c, 1) == 0;
+            if (!ended) pause_ms(5);
+        }
+        /* The first arrived: its pipe still has a writer. */
+        char c;
+        int fl = fcntl(a[0], F_GETFL);
+        fcntl(a[0], F_SETFL, fl | O_NONBLOCK);
+        ok = ok && ended && read(a[0], &c, 1) == -1 && errno == EAGAIN;
+    }
+    close_all(sv, 2);
+    close_all(a, 2);
+    close_all(b, 2);
+    close_all(got, 4);
+    row("scm.recv-ctrunc", ok);
+}
+
+/* The peer writes and closes: poll gives POLLIN with POLLHUP, the read gives the data, then 0. */
+static void data_before_hup(void) {
+    int sv[2] = {-1, -1}, ok = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && write(sv[0], "hello", 5) == 5) {
+        close(sv[0]);
+        sv[0] = -1;
+        struct pollfd p = {sv[1], POLLIN, 0};
+        char buf[8];
+        ok = poll(&p, 1, 5000) == 1 && (p.revents & POLLIN) && (p.revents & POLLHUP);
+        ok = ok && read(sv[1], buf, sizeof buf) == 5 && memcmp(buf, "hello", 5) == 0 &&
+             read(sv[1], buf, sizeof buf) == 0;
+    }
+    close_all(sv, 2);
+    row("scm.data-before-hup", ok);
+}
+
 void fdx_scm(void) {
     ram_file();
     ram_dir();
@@ -401,4 +600,10 @@ void fdx_scm(void) {
     fifo_eopnotsupp();
     epoll_eopnotsupp();
     socket_cycle();
+    cmsg_len_unaligned();
+    control_short();
+    cmsg_len_over();
+    two_headers();
+    recv_ctrunc();
+    data_before_hup();
 }

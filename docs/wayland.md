@@ -88,7 +88,7 @@ sysroot's.
 | `signalfd` | `src/event-loop.c:733` (`wl_event_loop_add_signal`); `frontend/main.c` for SIGTERM, SIGUSR2 and SIGCHLD | `<sys/signalfd.h>`; the program blocks the signal before it reads it |
 | `memfd_create` and the seals | `src/wayland-shm.c:379`; `shared/os-compatibility.c:197`, `:319` | `config.h` sets `HAVE_MEMFD_CREATE` from libc.a; `F_GET_SEALS` is -1 with EINVAL on a file that is no memfd |
 | `flock` | `src/wayland-server.c:1871` (the lock of the socket) | the file service of RAM |
-| `mremap` | `src/wayland-shm.c:110` (a pool grows) | resizes and moves a mapping of a memfd, also after the descriptor was closed; ENOSYS for a mapping of a file (a departure) |
+| `mremap` | `src/wayland-shm.c:110` (a pool grows) | resizes and moves a mapping of a memfd, also after the descriptor was closed; ENOSYS for a mapping of a file (a departure): a client built without `memfd_create` that resizes a pool made from a file is disconnected with "failed mremap" until #892 is done |
 | `SO_PEERCRED` | `src/wayland-os.c:121`, `src/wayland-server.c:602` | the credentials of the peer at `connect` or `socketpair` |
 | SCM_RIGHTS | `src/connection.c` | pipes, sockets, memfds and the files of the file service of RAM (`shm_open` among them) |
 
