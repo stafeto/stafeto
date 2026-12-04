@@ -586,7 +586,7 @@ fn numbers(quiet: &Phase, load: &Phase) -> String {
 /// of the first instance (`probe-lend`): the median and the 99th percentile in nanoseconds.
 pub fn lend_cost(lines: &[String]) -> String {
     let mut told = Vec::new();
-    for what in ["the loop", "the worker", "the hasher"] {
+    for what in ["the loop", "the worker", "the hasher", "the data thread"] {
         let prefix = format!("layerd: lend cost of {what}: ");
         if let Some(l) = lines.iter().find(|l| l.starts_with(&prefix))
             && let (Some(p50), Some(p99)) = (number_after(l, " p50 "), number_after(l, " p99 "))
@@ -831,11 +831,12 @@ mod tests {
         let v = [
             "layerd: lend cost of the loop: 1000 calls of thread_set_priority, p50 2100 ns, p99 4000 ns, longest 9000 ns",
             "layerd: lend cost of the worker: 1000 calls of thread_set_priority, p50 6300 ns, p99 20100 ns, longest 99000 ns",
+            "layerd: lend cost of the data thread: 1000 calls of thread_set_priority, p50 2500 ns, p99 9000 ns, longest 99000 ns",
         ]
         .map(str::to_owned);
         assert_eq!(
             lend_cost(&v),
-            "one change of level (p50/p99): loop 2100/4000 ns, worker 6300/20100 ns"
+            "one change of level (p50/p99): loop 2100/4000 ns, worker 6300/20100 ns, data thread 2500/9000 ns"
         );
         assert!(lend_cost(&[]).starts_with("no line"));
     }
