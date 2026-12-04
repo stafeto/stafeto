@@ -261,6 +261,10 @@ mod tests {
                 ),
                 ("Jobs one session holds", layerd::jobs::PER_SESSION as u64),
                 (
+                    "Seconds the build of the index may go on with no step that made progress",
+                    layerd::buildwatch::STALL_NS / 1_000_000_000,
+                ),
+                (
                     "Programs that wait for the end of the build of the index",
                     layerd::copy::WAITERS as u64,
                 ),

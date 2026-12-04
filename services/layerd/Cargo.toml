@@ -80,6 +80,10 @@ break-layerd-ready-unnotified = []
 # build longer than the start deadline of init gets the service restarted (`cargo xtask
 # layer-restart probe-slow-build breaks`).
 break-layerd-register-late = []
+# `break-layerd-build-stall-unwatched`: the watch of the build never says the build has stalled, so
+# a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
+# break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
+break-layerd-build-stall-unwatched = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

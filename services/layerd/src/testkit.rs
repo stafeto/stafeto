@@ -54,6 +54,9 @@ pub struct FakeVolume {
     /// that has not answered yet does, and with the real answer when they are asked again
     /// (`cargo test -p layerd --features test-wait`, `waits_every_call`).
     pub waits_every_call: bool,
+    /// Every call of a posting step is answered `wait()` for ever: the answer of the order never
+    /// comes back (the stall of the build, `buildwatch`).
+    pub waits_forever: bool,
     posting: bool,
     /// The posting-mode CLOSEs that answer `wait()` first (a place of the table of orders that is
     /// busy), one for each count.
@@ -288,6 +291,10 @@ impl FakeVolume {
     /// The gate of the posting mode: `wait()` for the first asking of a call, and the call itself
     /// for the asking after it.
     fn gate(&mut self, call: std::string::String) -> R<()> {
+        if self.posting && self.waits_forever {
+            self.waits_given += 1;
+            return Err(crate::volume::wait());
+        }
         if !self.posting || !(self.waits_every_call || cfg!(feature = "test-wait")) {
             return Ok(());
         }

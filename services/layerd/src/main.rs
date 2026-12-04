@@ -576,6 +576,8 @@ fn main(_: u64) -> u64 {
         longest_method: 0,
         tail: TAIL_NONE,
         ready_told: false,
+        watch: layerd::buildwatch::BuildWatch::new(),
+        build_progress: false,
         guard_tries: 0,
     };
     // The counts of `rt::lend` assume each thread stands at its base: read it back.
@@ -929,6 +931,9 @@ struct Layerd {
     /// The refusals of GUARD so far.
     /// READY went to init (before the build, or at its end).
     ready_told: bool,
+    /// The watch of the build, and whether a step of it made progress since the last look.
+    watch: layerd::buildwatch::BuildWatch,
+    build_progress: bool,
     guard_tries: u8,
 }
 
@@ -943,6 +948,8 @@ const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
 const WORK_BUDGET: &str = "work";
 const GUARD_REFUSED: u64 = 7;
+/// The exit code of an instance whose build made no progress for `layerd::buildwatch::STALL_NS`.
+const BUILD_STALLED: u64 = 8;
 
 const TAIL_NONE: u8 = 0;
 const TAIL_GUARD: u8 = 1;
@@ -3593,6 +3600,17 @@ impl Service<0> for Layerd {
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // The build is watched: READY went to init before it, so nobody else notices a build that
+        // never ends, and its waiters have no window.
+        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
+        let progressed = core::mem::take(&mut self.build_progress);
+        if self.watch.look(self.core.building(), progressed, now) {
+            rt::println!(
+                "layerd: the build of the index made no progress for {} s, ending for a new instance",
+                layerd::buildwatch::STALL_NS / 1_000_000_000
+            );
+            sys::process_exit(BUILD_STALLED);
+        }
         // A change of level the kernel refused is made again in every step while it is pending
         // (`rt::lend`): no add or remove may be left to trigger it.
         if self.worker_lend.pending().is_some()
@@ -3608,7 +3626,6 @@ impl Service<0> for Layerd {
         if notice.label != LABEL_ORDER {
             self.kick_orders();
         }
-        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
         if self.ready_ns == 0 {
             self.ready_ns = now;
         }
@@ -3820,10 +3837,11 @@ impl Service<0> for Layerd {
                 );
                 let (calls, waited) = self.core.volume.inner.stats.totals();
                 rt::println!(
-                    "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({})",
+                    "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({}), the longest gap between two steps that made progress {} ms",
                     rt::time::ticks_to_ns(waited) / 1_000_000,
                     rt::time::ticks_to_ns(self.longest_step) / 1000,
-                    data::method_name(self.longest_method)
+                    data::method_name(self.longest_method),
+                    self.watch.longest_gap_ns() / 1_000_000
                 );
                 self.tail = TAIL_STARTING;
                 let _ = sys::notify(&self.step, 1);
@@ -3845,6 +3863,10 @@ impl Service<0> for Layerd {
         #[cfg(feature = "probe-slow-build")]
         slow_build();
         let build_waits = self.core.take_waiting();
+        // A step that waits for the answer of an order made no progress: its answer asks for the next.
+        if !build_waits {
+            self.build_progress = true;
+        }
         if !self.ready {
             let took = rt::time::now().saturating_sub(started);
             if took > self.longest_step {
