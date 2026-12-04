@@ -36,6 +36,7 @@ int relibc_threads_ended(pthread_t thread);
 unsigned relibc_threads_waiting(void);
 int relibc_threads_info(pthread_t thread, int *base, int *priority);
 void relibc_threads_started_hook(void (*hook)(void));
+void relibc_threads_fail_next_start(void);
 
 #define FAIL(...) do { printf("relibc-threads: " __VA_ARGS__); printf("\n"); exit(10 + __LINE__ % 80); } while (0)
 #define CHECK(cond) do { if (!(cond)) FAIL("check failed at line %d: %s", __LINE__, #cond); } while (0)
@@ -1478,8 +1479,9 @@ static void handler_keeps_the_deadline(void) {
  * thread at 20 starts to spin when the new thread has set itself up (the
  * probe hook of the layer). Before the change the new thread waited for the
  * creator to register it, and the creator could not run below the spinner. */
-#define CREATE_BOUND_NS 20000000LL
 #define SPIN_LIMIT_NS 2000000000LL
+#define CONTROL_ROUNDS 10
+#define SLACK_NS 2000000LL
 static volatile int spin_stop;
 static sem_t spin_sem;
 static long long spin_end;
@@ -1496,29 +1498,37 @@ static void spawn_spinner(pthread_t *thread) {
     CHECK(sem_init(&spin_sem, 0, 0) == 0);
     *thread = spawn_at(22, spinner_waits, NULL);
 }
-static void creation_waits_for_nothing_above(void) {
+static void explicit_attr(pthread_attr_t *attr, int priority) {
+    struct sched_param param = {.sched_priority = priority};
+    CHECK(pthread_attr_init(attr) == 0);
+    CHECK(pthread_attr_setstacksize(attr, 65536) == 0);
+    CHECK(pthread_attr_setinheritsched(attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(attr, SCHED_FIFO) == 0);
+    CHECK(pthread_attr_setschedparam(attr, &param) == 0);
+}
+
+/* The time pthread_create takes in the creator (main, level 30) for a new
+ * thread at level 10, with a spinner at 20 on the processor or without. */
+static long long create_below(int with_spinner) {
     pthread_t spinner, child;
     pthread_attr_t attr;
-    struct sched_param param = {.sched_priority = 12};
-    spawn_spinner(&spinner);
-    CHECK(sem_post(&spin_sem) == 0);
-    sleep_ms(5);
-    CHECK(pthread_attr_init(&attr) == 0);
-    CHECK(pthread_attr_setstacksize(&attr, 65536) == 0);
-    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
-    CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0);
-    CHECK(pthread_attr_setschedparam(&attr, &param) == 0);
+    if (with_spinner) {
+        spawn_spinner(&spinner);
+        CHECK(sem_post(&spin_sem) == 0);
+        sleep_ms(5);
+    }
+    explicit_attr(&attr, 12);
     long long begin = now_ns();
     CHECK(pthread_create(&child, &attr, idle_child, NULL) == 0);
     long long took = now_ns() - begin;
     spin_stop = 1;
     CHECK(pthread_attr_destroy(&attr) == 0);
-    CHECK(pthread_join(spinner, NULL) == 0);
+    if (with_spinner) {
+        CHECK(pthread_join(spinner, NULL) == 0);
+        CHECK(sem_destroy(&spin_sem) == 0);
+    }
     CHECK(pthread_join(child, NULL) == 0);
-    CHECK(sem_destroy(&spin_sem) == 0);
-    printf("relibc-threads: pthread_create returned after %lld us with a thread at level 20 spinning and the new thread at level 10\n", took / 1000);
-    if (took > CREATE_BOUND_NS)
-        FAIL("pthread_create of a thread below a spinner returned only after %lld us (bound %lld us)", took / 1000, CREATE_BOUND_NS / 1000);
+    return took;
 }
 
 static volatile int hook_armed;
@@ -1531,6 +1541,7 @@ static void release_spinner(void) {
     }
 }
 static volatile long long first_line_ns, create_begin_ns;
+static volatile int with_spinner_now;
 static void *first_line(void *arg) {
     (void)arg;
     first_line_ns = now_ns();
@@ -1541,39 +1552,87 @@ static void *creates_above(void *arg) {
     (void)arg;
     pthread_t child;
     pthread_attr_t attr;
-    struct sched_param param = {.sched_priority = 32};
-    CHECK(pthread_attr_init(&attr) == 0);
-    CHECK(pthread_attr_setstacksize(&attr, 65536) == 0);
-    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
-    CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0);
-    CHECK(pthread_attr_setschedparam(&attr, &param) == 0);
-    hook_armed = 1;
+    explicit_attr(&attr, 32);
+    hook_armed = with_spinner_now;
     create_begin_ns = now_ns();
     CHECK(pthread_create(&child, &attr, first_line, NULL) == 0);
     CHECK(pthread_attr_destroy(&attr) == 0);
     CHECK(pthread_join(child, NULL) == 0);
     return NULL;
 }
-static void creation_waits_for_nothing_below(void) {
+/* From the call of pthread_create at level 10 to the first line of a new
+ * thread at level 30, with the spinner released when the new thread has set
+ * itself up, or without one. */
+static long long first_line_above(int with_spinner) {
     pthread_t spinner, creator;
-    spawn_spinner(&spinner);
+    with_spinner_now = with_spinner;
+    if (with_spinner) spawn_spinner(&spinner);
     first_line_ns = create_begin_ns = 0;
     relibc_threads_started_hook(release_spinner);
     creator = spawn_at(12, creates_above, NULL);
     CHECK(pthread_join(creator, NULL) == 0);
     relibc_threads_started_hook(NULL);
-    CHECK(pthread_join(spinner, NULL) == 0);
-    CHECK(sem_destroy(&spin_sem) == 0);
-    long long took = first_line_ns - create_begin_ns;
-    printf("relibc-threads: a thread at level 30 made by a thread at level 10 ran its first line after %lld us with a thread at level 20 spinning\n", took / 1000);
-    if (first_line_ns == 0 || took > CREATE_BOUND_NS)
-        FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, CREATE_BOUND_NS / 1000);
+    if (with_spinner) {
+        CHECK(pthread_join(spinner, NULL) == 0);
+        CHECK(sem_destroy(&spin_sem) == 0);
+    }
+    CHECK(first_line_ns != 0);
+    return first_line_ns - create_begin_ns;
 }
+
+/* A start the layer refuses (the probe feature of the layer) is EAGAIN, the
+ * places of the table and the entry of the thread go, and the next creation
+ * works. */
+static void *never_runs(void *arg) { (void)arg; FAIL("a thread whose start was refused ran"); return NULL; }
+/* The places the table holds once what ended has been collected. */
+static int settled_places(void) {
+    int last = -1, same = 0;
+    for (int i = 0; i < 1000 && same < 3; i++) {
+        relibc_threads_collect();
+        int now = relibc_threads_places();
+        same = now == last ? same + 1 : 0;
+        last = now;
+        sleep_ms(5);
+    }
+    return last;
+}
+static void refused_start(void) {
+    pthread_t thread;
+    int places = settled_places();
+    relibc_threads_fail_next_start();
+    CHECK(pthread_create(&thread, &small, never_runs, NULL) == EAGAIN);
+    CHECK(settled_places() == places);
+    CHECK(pthread_create(&thread, &small, idle_child, NULL) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(settled_places() == places);
+    printf("relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok\n");
+}
+
 static void creation_has_no_inversion(void) {
-    creation_waits_for_nothing_above();
+    /* The control: the same calls with no spinner give what the host's
+     * speed makes of them; each half is held to 3 times the control's
+     * largest plus 2 ms. */
+    long long control_below = 0, control_above = 0;
+    for (int i = 0; i < CONTROL_ROUNDS; i++) {
+        long long t = create_below(0);
+        if (t > control_below) control_below = t;
+        t = first_line_above(0);
+        if (t > control_above) control_above = t;
+    }
+    long long bound_below = 3 * control_below + SLACK_NS, bound_above = 3 * control_above + SLACK_NS;
+    printf("relibc-threads: with no spinner pthread_create takes at most %lld us and a new thread above its creator runs its first line after at most %lld us\n",
+           control_below / 1000, control_above / 1000);
+    long long took = create_below(1);
+    printf("relibc-threads: pthread_create returned after %lld us with a thread at level 20 spinning and the new thread at level 10 (bound %lld us)\n", took / 1000, bound_below / 1000);
+    if (took > bound_below)
+        FAIL("pthread_create of a thread below a spinner returned only after %lld us (bound %lld us)", took / 1000, bound_below / 1000);
     printf("relibc-threads: pthread_create does not wait for a thread below a spinner ok\n");
-    creation_waits_for_nothing_below();
+    took = first_line_above(1);
+    printf("relibc-threads: a thread at level 30 made by a thread at level 10 ran its first line after %lld us with a thread at level 20 spinning (bound %lld us)\n", took / 1000, bound_above / 1000);
+    if (took > bound_above)
+        FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, bound_above / 1000);
     printf("relibc-threads: a thread above its creator does not wait for the creator ok\n");
+    refused_start();
 }
 
 int main(void) {

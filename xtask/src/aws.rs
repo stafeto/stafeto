@@ -1881,6 +1881,7 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
 }
 
 fn image(args: &[String]) -> Result<(), String> {
+    crate::local_relibc::refuse()?;
     let dump = args.iter().any(|a| a == "--dump");
     let marks = args.iter().any(|a| a == "--marks");
     let broken = args.iter().any(|a| a == "--ena-break-aenq");

@@ -110,6 +110,7 @@ mod layer_tamper;
 mod layer_time;
 mod limits_doc;
 mod linux_guest;
+mod local_relibc;
 mod log_quiet;
 mod lvgl;
 mod lvgl_image;
@@ -9659,6 +9660,14 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread above its creator does not wait for the creator ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: with no spinner pthread_create takes at most",
     )?;
     qemu::expect_marker(
         &output,

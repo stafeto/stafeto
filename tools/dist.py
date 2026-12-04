@@ -18,6 +18,7 @@ import gzip
 import hashlib
 import json
 import lzma
+import os
 import re
 import shutil
 import subprocess
@@ -486,6 +487,17 @@ def pack_packages(args: argparse.Namespace) -> None:
         print(f"{p.stat().st_size:>10}  {p}")
 
 
+def refuse_local_relibc() -> None:
+    """A release holds the pinned relibc: the stamps of a build over a local
+    clone (STAFETO_RELIBC_LOCAL) start with `local:`."""
+    if os.environ.get("STAFETO_RELIBC_LOCAL"):
+        raise SystemExit("dist: STAFETO_RELIBC_LOCAL is set; a release ships the pinned relibc")
+    for stamp in ("target/relibc/stamp", "target/libc-so/relibc/stamp"):
+        path = ROOT / stamp
+        if path.exists() and path.read_text().startswith("local:"):
+            raise SystemExit(f"dist: {stamp} was made from a local clone; build the pinned relibc")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     steps = parser.add_subparsers(dest="step", required=True)
@@ -518,6 +530,8 @@ def main() -> None:
     three.add_argument("--index-sig", type=Path, required=True)
     three.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.step == "stage":
+        refuse_local_relibc()
     {"stage": stage, "pack": pack, "pack-packages": pack_packages}[args.step](args)
 
 

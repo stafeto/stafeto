@@ -131,3 +131,9 @@ unsafe extern "C" fn relibc_threads_info(
 extern "C" fn relibc_threads_started_hook(hook: Option<extern "C" fn()>) {
     posix_abi::relibc::probe_started_hook(hook);
 }
+
+/// The layer refuses the start of the next thread (probe).
+#[unsafe(no_mangle)]
+extern "C" fn relibc_threads_fail_next_start() {
+    posix_abi::relibc::probe_fail_start();
+}
