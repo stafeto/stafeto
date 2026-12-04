@@ -350,7 +350,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 82] = [
+const SYSTEM_PATHS: [&str; 85] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -379,6 +379,9 @@ const SYSTEM_PATHS: [&str; 82] = [
     "/var",
     "/var/log",
     "/var/run",
+    "/var/lock",
+    "/run",
+    "/run/utmpx",
     "/var/mail",
     "/var/spool",
     "/var/spool/at",
@@ -768,7 +771,6 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
         },
         dir("/var"),
         dir("/var/log"),
-        dir("/var/run"),
         dir("/var/mail"),
         dir("/var/spool"),
         dir("/var/spool/at"),
@@ -779,13 +781,35 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
             ROOT,
             Source::Bytes("mtab", b"ramfs / ramfs rw 0 0\n"),
         ),
-        of(
-            "/var/run/utmpx",
-            0o644,
-            ROOT,
-            Source::Bytes("utmpx", &UTMPX),
-        ),
     ]);
+    if crate::layered_root() {
+        // On the layered root /run and /tmp pass through to the RAM file service, which has the
+        // locks; what the upper layer holds under /var lives in the data service, which has none.
+        // So /var/run and /var/lock lead into /run, where lock files and pid files can be locked.
+        let link = |path: &'static str| RootFile {
+            path,
+            mode: bootimg::rootfs::SYMLINK_MODE,
+            uid: ROOT.0,
+            gid: ROOT.1,
+            source: Some(Source::Link("/run")),
+        };
+        files.extend([
+            dir("/run"),
+            of("/run/utmpx", 0o644, ROOT, Source::Bytes("utmpx", &UTMPX)),
+            link("/var/lock"),
+            link("/var/run"),
+        ]);
+    } else {
+        files.extend([
+            dir("/var/run"),
+            of(
+                "/var/run/utmpx",
+                0o644,
+                ROOT,
+                Source::Bytes("utmpx", &UTMPX),
+            ),
+        ]);
+    }
     files.extend(package_files(&crate::packages::of_image(image)?)?);
     if is_aws_image(image) {
         files.retain(|f| !AWS_WITHOUT.contains(&f.path));
@@ -1070,8 +1094,19 @@ pub fn check_owners(
         }
     }
     // A link names a file of its own directory that the image has and that
-    // is no link itself.
+    // is no link itself; a link to an absolute path names a directory the image has.
     for f in files {
+        if let Some(Source::Link(target)) = f.source
+            && target.starts_with('/')
+        {
+            if !files.iter().any(|g| g.path == target && g.source.is_none()) {
+                wrong.push(format!(
+                    "{} links to {target}, which is no directory of the image",
+                    f.path
+                ));
+            }
+            continue;
+        }
         if let Some(Source::Link(target)) = f.source {
             let at = f.path.rfind('/').unwrap_or(0);
             let whole = format!("{}/{target}", &f.path[..at]);
@@ -2323,6 +2358,13 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
         if let Some(at) = files.iter().position(|f| f.path == "/bin/layer-posix-suid") {
             files.insert(at, link("/bin/layer-posix-ln", "layer-posix"));
         }
+        // The links of the shell images into /run (a pass-through name): a lock file below them
+        // reaches the RAM file service, which has the locks.
+        files.extend([
+            dir("/var"),
+            link("/var/lock", "/run"),
+            link("/var/run", "/run"),
+        ]);
     }
     files
 }

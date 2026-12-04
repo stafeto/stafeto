@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -875,6 +876,29 @@ static int setid_keeps_the_genuine_session(void) {
     return 0;
 }
 
+/* ---- a lock file below /var/lock and /var/run reaches the locks of the RAM file service ---- */
+
+/* The lower set has /var/lock and /var/run, links to /run, a pass-through name: the shell images
+ * have the same two links. A file made below them is a file of the RAM file service, which has
+ * flock. */
+static int locks_below_var(void) {
+    static const char *const names[] = {"/var/lock/lp-lock", "/var/run/lp-lock"};
+    char buf[16];
+    /* /run is made by the check of the pass-through names, which runs first. */
+    LP_CHECK(readlink("/var/lock", buf, sizeof buf) == 4 && memcmp(buf, "/run", 4) == 0);
+    for (int i = 0; i < 2; i++) {
+        int a = open(names[i], O_CREAT | O_RDWR, 0644);
+        int b = open(names[i], O_RDWR);
+        LP_CHECK(a >= 0 && b >= 0);
+        LP_CHECK(flock(a, LOCK_EX | LOCK_NB) == 0);
+        LP_CHECK(FAILS(flock(b, LOCK_EX | LOCK_NB), EWOULDBLOCK));
+        LP_CHECK(flock(a, LOCK_UN) == 0 && flock(b, LOCK_EX | LOCK_NB) == 0);
+        LP_CHECK(close(a) == 0 && close(b) == 0);
+    }
+    LP_CHECK(unlink("/run/lp-lock") == 0);
+    return 0;
+}
+
 /* ---- a lower link leads through the merged view ---- */
 
 /* The lower set has /lowlink (to `lower`) and /lower/ln (to `keep`). The RAM file service answers
@@ -1472,6 +1496,7 @@ static int first(void) {
     run_check("writes to the lower set are refused", writes_to_the_lower_set_are_refused);
     run_check("the attributes of descriptions are kept", attributes_of_descriptions);
     run_check("a lower link leads through the merged view", lower_links);
+    run_check("a lock file below /var/lock is locked", locks_below_var);
     run_check("descriptions keep the device across fork and exec", device_across_fork_and_exec);
     run_check("a description of the service has no path after exec", no_path_after_exec);
     run_check("a set-ID program is given the service's session", slot_checks);

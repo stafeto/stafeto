@@ -55,7 +55,7 @@ pub(crate) const DISK_BYTES: u64 = 64 << 20;
 pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
-pub const CHECKS: [&str; 31] = [
+pub const CHECKS: [&str; 32] = [
     "a file of the layer of the user is read",
     "a lower file is read",
     "a name of the layer shadows the lower one",
@@ -82,6 +82,7 @@ pub const CHECKS: [&str; 31] = [
     "writes to the lower set are refused",
     "the attributes of descriptions are kept",
     "a lower link leads through the merged view",
+    "a lock file below /var/lock is locked",
     "descriptions keep the device across fork and exec",
     "a description of the service has no path after exec",
     "a set-ID program is given the service's session",
