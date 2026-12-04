@@ -20,10 +20,10 @@ use core::cell::RefCell;
 use posix_fs::{Target, Transport};
 use proto_pipe::sock::{
     ADDR_INET, ADDR_NONE, ADDR_UNIX, Addr, DGRAM, DONTWAIT, FDS_MAX, INET, KIND_DATA, KIND_NET,
-    NAME_MAX, OOB, OPT_ACCEPTCONN, OPT_ATMARK, OPT_BROADCAST, OPT_DOMAIN, OPT_ERROR, OPT_KEEPALIVE,
-    OPT_PASSES, OPT_PEERCRED, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE, OUT_CTRUNC,
-    OUT_TRUNC, PASS, PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END, STREAM, Send,
-    UNIX,
+    KIND_RAM, NAME_MAX, OOB, OPT_ACCEPTCONN, OPT_ATMARK, OPT_BROADCAST, OPT_DOMAIN, OPT_ERROR,
+    OPT_KEEPALIVE, OPT_PASSES, OPT_PEERCRED, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE,
+    OUT_CTRUNC, OUT_TRUNC, PASS, PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END,
+    STREAM, Send, UNIX,
 };
 use proto_pipe::{Endpoint, Method};
 use proto_wire::{Reader, Status, Writer};
@@ -974,6 +974,20 @@ fn rights(
                     ids[count] = PASS + k as u32;
                     *kinds = proto_pipe::sock::with_kind(*kinds, count, KIND_DATA);
                 }
+                // A file, a directory or a random device of the RAM file service (a `shm_open`
+                // file among them) goes as a pass of that service, with the number it has in the
+                // session with it.
+                Target::Ram(ram) | Target::Random(ram) => {
+                    let mut c = carried.borrow_mut();
+                    let k = c.out.len();
+                    if k == PASSES_PER_MESSAGE {
+                        return Err(ETOOMANYREFS);
+                    }
+                    let pass = crate::ram_pass::export(ram.fd())?;
+                    c.out.push(pass.erase()).map_err(|_| EIO)?;
+                    ids[count] = PASS + k as u32;
+                    *kinds = proto_pipe::sock::with_kind(*kinds, count, KIND_RAM);
+                }
                 _ => return Err(EOPNOTSUPP),
             }
             count += 1;
@@ -1305,6 +1319,7 @@ fn install(
             let adopted = match (pass, kind) {
                 (Ok(pass), KIND_NET) => crate::net::adopt(pass, kept),
                 (Ok(pass), KIND_DATA) => crate::data::adopt(pass, cloexec, false),
+                (Ok(pass), KIND_RAM) => crate::ram_pass::adopt(pass, cloexec, false),
                 (Ok(pass), _) => {
                     drop(pass);
                     return Err(EBADF);

@@ -74,6 +74,7 @@ pub mod pipes;
 pub mod process;
 #[cfg(feature = "procfs")]
 pub mod procfs;
+pub mod ram_pass;
 pub mod random;
 pub mod relibc;
 pub mod resources;
