@@ -14,7 +14,6 @@ use crate::tests_window::pattern;
 use crate::{BLOCK, Device};
 use proto_data as p;
 use proto_wire::{Status, Writer};
-use std::boxed::Box;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
@@ -408,8 +407,8 @@ fn a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new() {
     let other_new = pattern(4, 6_000);
     let mut new = old.clone();
     new[100..104].copy_from_slice(b"WXYZ");
-    let sequence = |cut: Option<u64>, survive: Survive| -> (Vec<u8>, Vec<u8>, u64) {
-        let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let run = |cut: Option<u64>, survive: Survive| -> (Vec<u8>, Vec<u8>, u64) {
+        let state: &'static mut Storage = crate::tests_storage::take();
         let mut rig = Rig {
             server: crate::server::Server::with_epoch(1),
             fs: Fs::new(MemDevice::new(4_096), state).unwrap(),
@@ -485,6 +484,9 @@ fn a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new() {
         };
         (read(b"/f"), read(b"/g"), written)
     };
+    // The volume of a run ends with it: its `Storage` is used again by the next.
+    let sequence =
+        |cut: Option<u64>, survive: Survive| crate::tests_storage::scope(|| run(cut, survive));
     let (f, g, total) = sequence(None, Survive::All);
     assert!(f == new && g == other_new, "the run without a cut");
     assert!(total > 100, "{total} sectors");
@@ -506,6 +508,7 @@ fn a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new() {
         }
     }
     assert!(olds > 0, "no cut ever left the old file");
+    crate::tests_storage::report("copy");
 }
 
 /// A call that runs while a copy is half done (the tests call it directly, with no `pick` before it:

@@ -145,6 +145,14 @@ jobs:
     env:
       GROUP: ${{ matrix.group }}
     steps:
+      # What the runner has, in the log of every group: the memory and the cores that the tests are
+      # sized for (nightly run 47290201751 lost a runner of this kind to a test that needed more).
+      - name: What the runner has
+        run: |
+          free -g
+          nproc
+          df -h /
+
       # The second at which the job should have ended its work: the limit of the job (90 minutes)
       # less 5 for the logs (xtask, CI_DEADLINE_S).
       - name: Set the deadline of the job

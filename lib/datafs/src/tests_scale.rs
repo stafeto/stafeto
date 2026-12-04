@@ -137,7 +137,7 @@ std::thread_local! {
 }
 
 fn attach(device: MemDevice, win: Win) -> Vol {
-    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let state: &'static mut Storage = crate::tests_storage::take();
     let mut fs = Fs::new(device, state).unwrap();
     // These tests count the reads of littlefs's walks and lookups: the cache of metadata blocks is
     // off (the tests of the cache are in tests.rs and in the walk tests below).
@@ -2545,36 +2545,39 @@ fn same_disk_after_every_cut(
         let sectors = fs.device().written - before;
         for cut in 0..=sectors {
             for i in 0..SURVIVE {
-                let survive = survive_set(cut, i);
-                let mut fs = mounted(device, Win::Whole);
-                fs.device().cut_after(Some(cut));
-                op(&mut fs);
-                let mut dev = fs.into_device();
-                dev.power_cycle(survive);
-                let (with, a) = mount_with_cells(&dev, cells, None);
-                dear_table = dear_table.max(with.reads);
-                if std::env::var("ORPHAN_NO_WALK").is_ok() {
-                    continue;
-                }
-                let (without, b) = mount_with_cells(&dev, 0, None);
-                assert!(a == b, "{name}, cut {cut} {survive:?}: the disks differ");
-                dear_walk = dear_walk.max(without.reads);
-                if repair {
-                    // The sectors the mount writes, then a cut at each of them.
-                    let mut probe = attach(dev.clone(), Win::Whole);
-                    probe.set_orphan_cells(0);
-                    let w = probe.device().written;
-                    probe.mount().unwrap();
-                    let repair_sectors = probe.device().written - w;
-                    for r in 0..repair_sectors {
-                        let (_, a) = mount_with_cells(&dev, cells, Some(r));
-                        let (_, b) = mount_with_cells(&dev, 0, Some(r));
-                        assert!(
-                            a == b,
-                            "{name}, cut {cut} {survive:?}, repair cut {r}: the disks differ"
-                        );
+                // Every volume of a cut ends with it: its `Storage`s are used again.
+                crate::tests_storage::scope(|| {
+                    let survive = survive_set(cut, i);
+                    let mut fs = mounted(device, Win::Whole);
+                    fs.device().cut_after(Some(cut));
+                    op(&mut fs);
+                    let mut dev = fs.into_device();
+                    dev.power_cycle(survive);
+                    let (with, a) = mount_with_cells(&dev, cells, None);
+                    dear_table = dear_table.max(with.reads);
+                    if std::env::var("ORPHAN_NO_WALK").is_ok() {
+                        return;
                     }
-                }
+                    let (without, b) = mount_with_cells(&dev, 0, None);
+                    assert!(a == b, "{name}, cut {cut} {survive:?}: the disks differ");
+                    dear_walk = dear_walk.max(without.reads);
+                    if repair {
+                        // The sectors the mount writes, then a cut at each of them.
+                        let mut probe = attach(dev.clone(), Win::Whole);
+                        probe.set_orphan_cells(0);
+                        let w = probe.device().written;
+                        probe.mount().unwrap();
+                        let repair_sectors = probe.device().written - w;
+                        for r in 0..repair_sectors {
+                            let (_, a) = mount_with_cells(&dev, cells, Some(r));
+                            let (_, b) = mount_with_cells(&dev, 0, Some(r));
+                            assert!(
+                                a == b,
+                                "{name}, cut {cut} {survive:?}, repair cut {r}: the disks differ"
+                            );
+                        }
+                    }
+                });
             }
         }
     }
@@ -2618,7 +2621,7 @@ fn with_wear_levelling_the_table_leaves_the_disk_of_the_walk() {
     let base = small_volume();
     for cycles in [2, 3] {
         for warm in 0..20 {
-            let device = warmed(&base, warm, cycles);
+            let device = crate::tests_storage::scope(|| warmed(&base, warm, cycles));
             BLOCK_CYCLES.with(|c| c.set(cycles));
             same_disk_after_every_cut(&device, &wear_ops()[..1], 4096, false);
         }
@@ -2627,6 +2630,7 @@ fn with_wear_levelling_the_table_leaves_the_disk_of_the_walk() {
     same_disk_after_every_cut(&base, &wear_ops()[..1], 60, false);
     same_disk_after_every_cut(&base, &wear_ops()[..1], 4096, true);
     BLOCK_CYCLES.with(|c| c.set(-1));
+    crate::tests_storage::report("wear levelling");
 }
 
 #[test]

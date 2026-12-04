@@ -14,7 +14,6 @@
 use crate::fs::{Fs, Open, Storage, Whence};
 use crate::mem::MemDevice;
 use crate::{BLOCK_SECTORS, Device};
-use std::boxed::Box;
 use std::vec;
 use std::vec::Vec;
 
@@ -25,7 +24,7 @@ type Vol = Fs<'static, MemDevice>;
 const BLOCK_DATA: u64 = 4096 - 8;
 
 fn attach(device: MemDevice) -> Vol {
-    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let state: &'static mut Storage = crate::tests_storage::take();
     Fs::new(device, state).unwrap()
 }
 
@@ -428,17 +427,20 @@ fn a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_waypos
             crate::mem::Survive::All,
             crate::mem::Survive::Random(cut + 3),
         ] {
-            let mut fs = attach(base.clone());
-            fs.mount().unwrap();
-            fs.device().cut_after(Some(cut));
-            op(&mut fs);
-            let mut dev = fs.into_device();
-            dev.power_cycle(survive);
-            let a = what_a_reader_sees(&dev, 0, 6000);
-            let b = what_a_reader_sees(&dev, 16, 6000);
-            assert!(a == b, "cut {cut} {survive:?}: the reads differ");
+            crate::tests_storage::scope(|| {
+                let mut fs = attach(base.clone());
+                fs.mount().unwrap();
+                fs.device().cut_after(Some(cut));
+                op(&mut fs);
+                let mut dev = fs.into_device();
+                dev.power_cycle(survive);
+                let a = what_a_reader_sees(&dev, 0, 6000);
+                let b = what_a_reader_sees(&dev, 16, 6000);
+                assert!(a == b, "cut {cut} {survive:?}: the reads differ");
+            });
         }
     }
+    crate::tests_storage::report("wayposts");
 }
 
 #[test]
@@ -690,25 +692,28 @@ fn a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_trust_
             crate::mem::Survive::All,
             crate::mem::Survive::Random(cut + 3),
         ] {
-            let mut seen = Vec::new();
-            for on in [0u32, 1] {
-                let mut fs = attach(base.clone());
-                fs.set_trust_prog(on);
-                fs.mount().unwrap();
-                fs.device().cut_after(Some(cut));
-                op(&mut fs);
-                let mut dev = fs.into_device();
-                dev.power_cycle(survive);
-                seen.push((what_a_reader_sees(&dev, 16, 6000), dev));
-            }
-            assert!(
-                seen[0].0 == seen[1].0,
-                "cut {cut} {survive:?}: the reads differ"
-            );
-            assert!(
-                seen[0].1.medium() == seen[1].1.medium(),
-                "cut {cut} {survive:?}: the media differ"
-            );
+            crate::tests_storage::scope(|| {
+                let mut seen = Vec::new();
+                for on in [0u32, 1] {
+                    let mut fs = attach(base.clone());
+                    fs.set_trust_prog(on);
+                    fs.mount().unwrap();
+                    fs.device().cut_after(Some(cut));
+                    op(&mut fs);
+                    let mut dev = fs.into_device();
+                    dev.power_cycle(survive);
+                    seen.push((what_a_reader_sees(&dev, 16, 6000), dev));
+                }
+                assert!(
+                    seen[0].0 == seen[1].0,
+                    "cut {cut} {survive:?}: the reads differ"
+                );
+                assert!(
+                    seen[0].1.medium() == seen[1].1.medium(),
+                    "cut {cut} {survive:?}: the media differ"
+                );
+            });
         }
     }
+    crate::tests_storage::report("trust_prog");
 }

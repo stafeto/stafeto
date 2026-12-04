@@ -3673,11 +3673,13 @@ fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
         .collect()
 }
 
-/// The host tests of `lib/datafs` that each build a volume of gigabytes in memory (the peak
-/// resident sizes measured on a Mac, one test at a time: 9.3, 6.3, 3.9 and 2.2 GB). Run together
-/// with the others on a runner of 16 GB, two of them at once took the machine down (the nightly
-/// run 47279099209), so the runs below put them last and one at a time. The names are the
-/// start of the path of a test inside the crate.
+/// The host tests of `lib/datafs` that cut the power at every sector of a long operation: the
+/// slowest of the crate (6 to 79 s each). They leaked a `Storage` for every volume they attached, a
+/// test of 5,000 to 23,000 attaches, and so held 2 to 10 GB; two at once, or one on a runner of
+/// 16 GB, took the machine down (the nightly runs 47279099209 and 47290201751). The tests now
+/// give the `Storage`s back (`lib/datafs/src/tests_storage.rs`) and none holds more than 0.4 GB;
+/// the runs below still put them last and one at a time, so that their time is not shared with
+/// the others. The names are the start of the path of a test inside the crate.
 const DATAFS_HEAVY_TESTS: [&str; 4] = [
     "tests_scale::with_wear_levelling_the_table_leaves_the_disk_of_the_walk",
     "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_trust_prog",
