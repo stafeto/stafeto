@@ -2524,8 +2524,8 @@ static void *scm_sender(void *arg)
 	return NULL;
 }
 
-/* The buffer of messages with descriptions is full: a send with a socket
- * waits, holding the pass, until the reader takes a message. */
+/* The buffer of messages with descriptions is full (16): the seventeenth, with
+ * a socket, waits, holding the pass, until the reader takes a message. */
 static void scm_wait(void)
 {
 	int port, lis = listener(4, &port);
@@ -2535,8 +2535,9 @@ static void scm_wait(void)
 	REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, u) == 0);
 	int p[2];
 	REQUIRE(pipe(p) == 0);
-	/* Four messages with a description fill what a socket holds. */
-	for (int i = 0; i < 4; i++)
+	/* Sixteen messages with a description fill what a socket holds (the 16 are
+	 * within the 32 descriptions in flight a root may have). */
+	for (int i = 0; i < 16; i++)
 		REQUIRE(send_fds(u[0], &p[0], 1) == 1);
 	REQUIRE(passes_held(u[0]) == 0);
 	wait_sender = u[0];
@@ -2559,7 +2560,7 @@ static void scm_wait(void)
 	}
 	REQUIRE(pthread_join(sender, NULL) == 0);
 	REQUIRE(wait_result == 1);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 15; i++) {
 		REQUIRE(recv_fds(u[1], got, 4, NULL) == 1);
 		REQUIRE(close(got[0]) == 0);
 	}

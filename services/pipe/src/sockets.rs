@@ -88,6 +88,19 @@ impl Cred {
     }
 }
 
+/// The snapshot a call of `socketpair`, `listen` or `connect` takes from what the identity of its
+/// caller came to: the credentials, or `need_id` for a session that has to show its identity
+/// session (the layer then repeats the call with it). Any other failure (the process service is
+/// not up, or there is none in the image, or it does not answer) leaves the snapshot empty and the
+/// call goes through: a socket never fails for the want of a snapshot.
+pub fn snapshot_of(answer: Result<Cred, u32>, need_id: u32) -> Result<Cred, u32> {
+    match answer {
+        Ok(cred) => Ok(cred),
+        Err(code) if code == need_id => Err(code),
+        Err(_) => Ok(Cred::NONE),
+    }
+}
+
 /// The descriptions a message carries and where in the receiver's stream
 /// (the count of bytes before, or of datagrams) they belong.
 #[derive(Clone, Copy)]
@@ -2656,6 +2669,41 @@ mod tests {
         );
         assert_eq!(p.sockets.share(1), 1);
         assert_eq!(p.sockets.share(2), INFLIGHT_PER_ROOT);
+    }
+
+    #[test]
+    fn with_no_process_service_a_pair_a_listen_and_a_connect_go_through_with_an_empty_snapshot() {
+        const NEED_ID: u32 = 2999;
+        const NOT_ALLOWED: u32 = 2013;
+        // The identity could not be learnt: the snapshot is empty, not a refusal.
+        let none = snapshot_of(Err(NOT_ALLOWED), NEED_ID).unwrap();
+        assert_eq!(none, Cred::NONE);
+        assert_eq!(snapshot_of(Err(NEED_ID), NEED_ID), Err(NEED_ID));
+        assert_eq!(
+            snapshot_of(Ok(Cred::of(3, 4, 5)), NEED_ID),
+            Ok(Cred::of(3, 4, 5))
+        );
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        let (a, b) = p.sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, none).unwrap();
+        assert_eq!(p.sock_peercred(&held, sock(a)), Ok(Cred::NONE));
+        let l = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_bind(&held, l, Addr::unix(5, b"/n").unwrap())
+            .unwrap();
+        p.sock_snapshot(&held, l, none).unwrap();
+        p.sock_listen(&held, l, 1).unwrap();
+        let c = make(&mut p, &mut held, UNIX, STREAM);
+        p.sock_snapshot(&held, c, none).unwrap();
+        p.sock_connect(&held, c, Addr::unix(5, b"/n").unwrap(), &mut w)
+            .unwrap();
+        let (s, _) = p
+            .sock_accept(&mut held, l, 1, 1, &mut Wakes::default())
+            .unwrap()
+            .unwrap();
+        for end in [c, sock(s), sock(b)] {
+            assert_eq!(p.sock_peercred(&held, end), Ok(Cred::NONE));
+        }
     }
 
     #[test]
