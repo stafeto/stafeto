@@ -84,6 +84,11 @@ break-layerd-register-late = []
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
 break-layerd-build-stall-unwatched = []
+# `break-layerd-own-check-holds`: the check the service queues itself never gives way to a queued
+# order, and is counted in `Held` only when a session asked for it, so the order waits for it and
+# keeps new jobs out for all of it (`cargo test -p layerd --features break-layerd-own-check-holds`
+# and `cargo xtask layer-posix restartloop`).
+break-layerd-own-check-holds = []
 # `probe-stall-build`: the build stops after 100 steps and asks for no more (`cargo xtask layer-posix
 # building breaks`: the watch of the build must end the instance).
 probe-stall-build = []

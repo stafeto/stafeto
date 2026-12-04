@@ -268,6 +268,12 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
         Some("building") if args.len() == 1 => building(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("restartloop") if args.len() == 2 && args[1] == "five" => {
+            for _ in 0..5 {
+                restartloop(machine)?;
+            }
+            Ok(())
+        }
         Some("restartloop") if args.len() == 2 && args[1] == "breaks" => {
             restartloop_breaks(machine)
         }
@@ -280,7 +286,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1293,31 +1299,53 @@ pub fn loop_bounds(loops: &[LoopLine], restart_ms: u64) -> Result<(), String> {
 /// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
 /// waits for ever when the service ends under it, so the probe does not end in its time.
 pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
-    let probe: &'static [&'static str] =
-        Box::leak(vec!["phase-restartloop", "break-posix-wait-no-recheck"].into_boxed_slice());
-    let (output, seconds) = boot_until(
-        machine,
-        Build {
-            probe,
-            layerd: &["probe-restart"],
-            ..Build::default()
-        },
-        &building_disk()?,
-        Vec::new(),
-        std::time::Duration::from_secs(120),
-        &[],
-        ENDS,
-    )?;
-    let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
-    if passed || !output.timed_out {
-        return Err(format!(
-            "layer-posix restartloop breaks: break-posix-wait-no-recheck did not hold the probe (passed {passed}, timed out {})",
-            output.timed_out
-        ));
+    // The recheck left out: the probe does not end. The own check that never gives way: the ROLLBACK
+    // waits for the check and keeps the jobs out, so a stat of a layer name ends with EIO and the
+    // probe fails with no line of the check giving way.
+    for (probe_break, layerd_break) in [
+        (Some("break-posix-wait-no-recheck"), None),
+        (None, Some("break-layerd-own-check-holds")),
+    ] {
+        let probe: &'static [&'static str] = match probe_break {
+            Some(b) => Box::leak(vec!["phase-restartloop", b].into_boxed_slice()),
+            None => &["phase-restartloop"],
+        };
+        let layerd: &'static [&'static str] = match layerd_break {
+            Some(b) => Box::leak(vec!["probe-restart", b].into_boxed_slice()),
+            None => &["probe-restart"],
+        };
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe,
+                layerd,
+                ..Build::default()
+            },
+            &building_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(120),
+            &[],
+            ENDS,
+        )?;
+        let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
+        let gave_way = output
+            .lines
+            .iter()
+            .any(|l| l.contains("the check of the layers gave way to a rollback"));
+        let name = probe_break.or(layerd_break).unwrap_or("");
+        let caught = if probe_break.is_some() {
+            !passed && output.timed_out
+        } else {
+            !passed && !gave_way
+        };
+        if !caught {
+            return Err(format!(
+                "layer-posix restartloop breaks: {name} did not hold the probe (passed {passed}, gave way {gave_way}, timed out {})",
+                output.timed_out
+            ));
+        }
+        println!("layer-posix restartloop breaks: {name} is caught by the probe (in {seconds} s)");
     }
-    println!(
-        "layer-posix restartloop breaks: break-posix-wait-no-recheck is caught by the probe that does not end (in {seconds} s)"
-    );
     Ok(())
 }
 
@@ -1382,9 +1410,28 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
         .next_back()
         .ok_or("no line of the end of the build of the new instance")?;
     loop_bounds(&loops, ready.saturating_sub(die))?;
+    // The program was quiet for 3 s, so the service's own check was running when the ROLLBACK came:
+    // it gave way, and the ROLLBACK took what it takes with no check (about 0.1 s) and at most the
+    // longest hash of one file of the volume (2 s under QEMU) more.
+    if !output
+        .lines
+        .iter()
+        .any(|l| l.contains("layerd: the check of the layers gave way to a rollback at layer"))
+    {
+        return Err("the check of the layers did not give way to the rollback".to_owned());
+    }
+    let rollback = loops
+        .iter()
+        .find(|l| l.kind == "rollback")
+        .map_or(0, |l| l.reference);
+    if rollback > 3_000 {
+        return Err(format!(
+            "the rollback took {rollback} ms, 3,000 were the most"
+        ));
+    }
     let worst = loops.iter().map(|l| l.longest).max().unwrap_or(0);
     println!(
-        "layer-posix restartloop on {}: no EIO in {} calls across a restart and a rollback of 8,192 names, longest wait {worst} ms, in {seconds} s: ok",
+        "layer-posix restartloop on {}: no EIO in {} calls across a restart and a rollback of 8,192 names (the rollback took {rollback} ms, the check gave way), longest wait {worst} ms, in {seconds} s: ok",
         machine.name,
         loops.iter().map(|l| l.answered).sum::<u64>()
     );

@@ -635,10 +635,32 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let mut count = 0;
         match selector {
             l::Selector::All => {
+                // The check of the service that gave way goes on at the layer it had not finished
+                // (the layers before it were checked); a layer that is gone starts it from the first.
+                let resume = if owner.is_none() {
+                    self.check_resume.take()
+                } else {
+                    self.check_resume = None;
+                    None
+                };
+                let mut started = resume.is_none();
                 for x in self.composition.layers() {
                     if x.state == LayerState::Frozen && x.sealed && count < layers.len() {
-                        layers[count] = x.number;
-                        count += 1;
+                        if Some(x.number) == resume {
+                            started = true;
+                        }
+                        if started {
+                            layers[count] = x.number;
+                            count += 1;
+                        }
+                    }
+                }
+                if count == 0 && resume.is_some() {
+                    for x in self.composition.layers() {
+                        if x.state == LayerState::Frozen && x.sealed && count < layers.len() {
+                            layers[count] = x.number;
+                            count += 1;
+                        }
                     }
                 }
             }
@@ -671,6 +693,41 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         self.hash.check = Some(CheckRun::new(owner, &layers[..count]));
         Ok(())
+    }
+
+    /// Whether a check is in work: a run of a session or of the service, or a job of a check at the
+    /// hasher (a stopped run may leave its job there until the hasher lets it go).
+    pub fn check_in_work(&self) -> bool {
+        self.hash.check.is_some() || self.hash.jobs.holds_kind(Kind::Check)
+    }
+
+    /// The service's own check of all the layers gives way to a queued order of an operator: its job
+    /// at the hasher is marked cancelled (the loop tells the hasher, as it does for the check of a
+    /// session that replaces it), the run ends, and the layer it had not finished is kept for the next
+    /// one. A check a session asked for does not give way. The layer the check stopped at, None when
+    /// there was no check of the service to stop.
+    pub fn check_yield(&mut self) -> Option<u8> {
+        if cfg!(feature = "break-layerd-own-check-holds") {
+            return None;
+        }
+        let run = self.hash.check.as_ref()?;
+        if run.owner.is_some() || run.finished {
+            return None;
+        }
+        let layer = run
+            .layers
+            .get(run.next)
+            .copied()
+            .filter(|_| run.next < run.count);
+        let place = run.place;
+        self.hash.check = None;
+        if let Some(place) = place
+            && let Some(m) = self.hash.jobs.get_mut(place)
+        {
+            m.cancelled = true;
+        }
+        self.check_resume = layer;
+        layer
     }
 
     /// The next layer of the run to queue, when the one before it has ended.

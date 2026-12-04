@@ -543,6 +543,7 @@ fn main(_: u64) -> u64 {
         data_answers: 0,
         queue: layerd::queue::Queue::new(),
         last_check_ns: 0,
+        prev_check_ns: 0,
         ready_ns: 0,
         last_request_ns: 0,
         freeze_cancel: None,
@@ -870,6 +871,9 @@ struct Layerd {
     /// The time of the last check of all the layers the service queued itself, in nanoseconds of
     /// uptime.
     last_check_ns: u64,
+    /// The value `last_check_ns` had before the check that runs now began: a check that gives way to
+    /// an order puts it back, so the next one is due at once and starts at the next quiet moment.
+    prev_check_ns: u64,
     /// When the service was first found ready by `maintenance`, in nanoseconds of uptime.
     ready_ns: u64,
     /// When the last request came, in nanoseconds of uptime (the checks the service queues itself
@@ -2155,6 +2159,11 @@ impl Layerd {
         };
         match self.order_go(w.label, w.key, w.level, &w.order) {
             Go::Busy => {
+                // The service's own check of all the layers gives way to an order of an operator that
+                // nothing else holds back: its job at the hasher is told to stop (the same path a
+                // CHECK of a session takes to replace it), the layer it had not finished is kept and
+                // the next check goes on from it at a quiet moment.
+                self.check_gives_way(&w.order);
                 // Jobs alone are in the way: no new job is taken until they have ended, and the end
                 // of the last one asks for this step again (`notification`).
                 self.holding = self.quiescing();
@@ -2184,12 +2193,45 @@ impl Layerd {
         }
     }
 
+    /// The check of the service gives way to the order at the head of the queue when nothing but it
+    /// (and the jobs, which end by themselves) holds the order back. A check of a session, a seal, the
+    /// reaper and the build of the index do not give way: the order waits for them and keeps no job out.
+    fn check_gives_way(&mut self, order: &layerd::queue::Order) {
+        let h = self.held();
+        if h.layer_op
+            || h.freeze_op
+            || self.check_op.is_some()
+            || h.composition
+            || h.sealing
+            || h.reaping
+            || h.building
+        {
+            return;
+        }
+        let Some(layer) = self.core.check_yield() else {
+            return;
+        };
+        for place in 0..layerd::turns::PLACES {
+            if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
+                hasher::cancel_job(place);
+            }
+        }
+        self.last_check_ns = self.prev_check_ns;
+        let what = match order {
+            layerd::queue::Order::Freeze { .. } => "freeze",
+            layerd::queue::Order::Rollback(_) => "rollback",
+            layerd::queue::Order::Remove(_) => "remove",
+            layerd::queue::Order::Squash(..) => "squash",
+        };
+        rt::println!("layerd: the check of the layers gave way to a {what} at layer {layer:02}");
+    }
+
     /// What holds the order that waits first, as flags.
     fn held(&self) -> layerd::queue::Held {
         layerd::queue::Held {
             layer_op: self.layer_op.is_some(),
             freeze_op: self.freeze_op.is_some(),
-            check_op: self.check_op.is_some(),
+            check_op: layerd::queue::check_held(self.check_op.is_some(), self.core.check_in_work()),
             composition: self.core.hash.committing || !worker::commit_free(),
             sealing: self.core.sealing(),
             reaping: self.core.reaping(),
@@ -3639,6 +3681,7 @@ impl Service<0> for Layerd {
         if layerd::hashing::check_may_go(now, base, self.last_request_ns, QUIET_NS, LATE_NS)
             && self.core.check_begin(&l::Selector::All, None).is_ok()
         {
+            self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
         }
         self.hash_pump();

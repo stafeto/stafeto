@@ -190,6 +190,9 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// the description (from the phase Open to the pass), and so may open it after a FREEZE has
     /// asked WRITERS: a FREEZE, a ROLLBACK, a REMOVE and a SQUASH are BUSY while there is one.
     pub open_writers: u32,
+    /// The layer the service's own check gave way at (a queued order took the hasher): the next check
+    /// of all the layers starts at it (`hashing::check_yield`).
+    pub check_resume: Option<u8>,
     /// The descriptions whose close the loop could not post (the place of the job was busy): the
     /// next answers of the data thread post them again (`drain_closes`). The bound is `JOBS`.
     pending_closes: [u32; crate::orders::JOBS],
@@ -442,6 +445,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             post_place: 0,
             in_job: false,
             open_writers: 0,
+            check_resume: None,
             pending_closes: [0; crate::orders::JOBS],
             pending_count: 0,
             waiting: false,

@@ -3541,6 +3541,7 @@ static int building_first(void) {
 #define LOOP_THREADS 2
 static const char *loop_name[LOOP_THREADS] = {"/bin/layer-posix", "/etc"};
 static volatile int loop_stop;
+static volatile int loop_pause;
 static volatile long loop_ok[LOOP_THREADS];
 static volatile long loop_errors[LOOP_THREADS];
 static volatile long loop_eio[LOOP_THREADS];
@@ -3552,6 +3553,10 @@ static void *loop_stat(void *arg) {
     long at = (long)(intptr_t)arg;
     struct stat st;
     while (!loop_stop) {
+        while (loop_pause) {
+            struct timespec q = {0, 20000000};
+            nanosleep(&q, NULL);
+        }
         long t0 = mono_ms();
         int rc = stat(loop_name[at], &st);
         long t1 = mono_ms();
@@ -3630,6 +3635,14 @@ static int restartloop_first(void) {
     loop_tell("restart", first - die);
     long restart_errors = loop_errors[0] + loop_errors[1];
     long restart_eio = loop_eio[0] + loop_eio[1];
+    /* The program is quiet for 3 s, so that the service starts its own check of all the layers, and
+     * the ROLLBACK comes while the check runs: the check gives way to it (#891). */
+    loop_pause = 1;
+    struct timespec quiet3 = {3, 0};
+    nanosleep(&quiet3, NULL);
+    loop_pause = 0;
+    struct timespec brief = {0, 300000000};
+    nanosleep(&brief, NULL);
     /* The ROLLBACK to the lowest layer: the index is built again. */
     loop_reset();
     long r0 = mono_ms();

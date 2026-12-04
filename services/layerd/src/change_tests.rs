@@ -5132,6 +5132,112 @@ mod hashing_tests {
         assert!(core.composition.layer(1).unwrap().damaged);
     }
 
+    /// The job of the check at the hasher ends cancelled (the loop told the hasher to stop).
+    fn cancelled(core: &mut C<'_>, o: &JobOrder) {
+        core.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Check,
+            layer: o.layer,
+            seq: o.seq,
+            result: JobResult::Cancelled,
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+    }
+
+    #[test]
+    fn the_services_own_check_gives_way_to_a_queued_rollback() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let o = core.check_wanted().unwrap();
+        core.job_started(o.place);
+        // The check is at the hasher: a ROLLBACK is refused BUSY, as it is today.
+        assert!(core.check_in_work());
+        assert_eq!(
+            core.rollback_start(&proto_layer::Selector::Number(0)).err(),
+            Some(proto_layer::BUSY)
+        );
+        // The check gives way: its job is told to stop, the run is gone, the layer is kept.
+        assert_eq!(core.check_yield(), Some(o.layer));
+        assert!(core.hash.jobs.get(o.place).unwrap().cancelled);
+        assert!(core.hash.check.is_none());
+        assert_eq!(core.check_resume, Some(o.layer));
+        // The hasher has the job until the end of its file: the order waits for it, and no more.
+        assert!(core.check_in_work());
+        cancelled(&mut core, &o);
+        assert!(!core.check_in_work());
+        assert!(
+            core.rollback_start(&proto_layer::Selector::Number(0))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_check_that_gave_way_resumes_at_its_layer_and_still_finds_a_changed_byte() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        // The layer 1 is changed under the check.
+        core.volume
+            .nodes
+            .get_mut(b"/.layers/01/fz/a".as_slice())
+            .unwrap()
+            .data[0] ^= 1;
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        // The first layer is checked; the check is at the second when it gives way.
+        let o = core.check_wanted().unwrap();
+        core.job_started(o.place);
+        let e = run_job(&mut core, &o);
+        core.job_ended(&e);
+        let first = events(&mut core);
+        assert!(
+            matches!(first.as_slice(), [Event::Clean(0, _)]),
+            "{first:?}"
+        );
+        let o = core.check_wanted().unwrap();
+        core.job_started(o.place);
+        assert_eq!(core.check_yield(), Some(1));
+        cancelled(&mut core, &o);
+        assert!(core.hash.check.is_none());
+        // The next check of all the layers starts at layer 1 and does not check layer 0 again.
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        assert_eq!(core.check_resume, None);
+        settle_hash(&mut core);
+        let told = events(&mut core);
+        assert_eq!(told, vec![Event::Damaged(1)]);
+        assert!(core.composition.layer(1).unwrap().damaged);
+        assert!(!core.composition.layer(0).unwrap().damaged);
+        // A check after that one starts from the first layer again.
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        assert_eq!(core.hash.check.as_ref().unwrap().checked, 0);
+    }
+
+    #[test]
+    fn a_check_a_session_asked_for_does_not_give_way() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        core.check_begin(&proto_layer::Selector::All, Some(7))
+            .unwrap();
+        let o = core.check_wanted().unwrap();
+        core.job_started(o.place);
+        assert_eq!(core.check_yield(), None);
+        assert!(core.hash.check.is_some());
+        assert!(!core.hash.jobs.get(o.place).unwrap().cancelled);
+        assert_eq!(core.check_resume, None);
+        // The order waits for it (BUSY) and, counted in `Held`, keeps no job out.
+        assert_eq!(
+            core.rollback_start(&proto_layer::Selector::Number(0)).err(),
+            Some(proto_layer::BUSY)
+        );
+        assert!(crate::queue::check_held(true, core.check_in_work()));
+    }
+
     #[test]
     fn a_check_of_all_goes_on_after_a_damaged_layer_and_flags_each() {
         let mut world = World::new();
