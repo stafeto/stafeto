@@ -32,8 +32,13 @@ use posix_abi::constants::{EFAULT, EINVAL};
 use posix_types::Timespec;
 use posix_types::sporadic::SchedParam;
 
-/// The version of the interface of the functions `stafeto_*`; relibc
-/// expects the same.
+/// The version of the interface of the functions `stafeto_*`; relibc expects the same.
+///
+/// The word that relibc checks at start guards the layout of the block of the thread and the
+/// meaning of the `stafeto_*` names that exist (their arguments, their results, what they do).
+/// relibc and the layer always come from one tree and are linked together, so a relibc that
+/// calls a name this layer lacks does not link. The number is raised when the signature or the
+/// meaning of a name changes or the layout of the block changes; adding a name raises nothing.
 pub const PLATFORM_INTERFACE: u64 = 26;
 
 /// The ABI word relibc checks at start: the size of the block in bits 0
