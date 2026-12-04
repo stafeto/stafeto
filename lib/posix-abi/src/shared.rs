@@ -543,6 +543,10 @@ fn read_reply(fd: u32, count: u32, out: &mut Writer) -> Result<(), i32> {
         // A timerfd gives the count of its expirations in 8 bytes, waiting for the first.
         Target::Timerfd(id) => {
             let count = crate::timerfd::read(id, count as usize)?;
+            // The read emptied the count: an edge-triggered record of the descriptor asks for
+            // its next expiry as for a new edge (the layer re-arms them at an EAGAIN, which this
+            // read never meets while the timer runs).
+            crate::epoll::would_block(fd as i32, false);
             Reply::Bytes(&count.to_ne_bytes())
                 .write(out)
                 .map_err(|_| EIO)

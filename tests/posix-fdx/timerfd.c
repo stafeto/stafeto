@@ -234,6 +234,43 @@ static void errors(void) {
     row("timerfd.errors", ok);
 }
 
+/* An edge-triggered record of a periodic timer: each expiry is reported again after a read. */
+static void epollet_periodic(void) {
+    int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK), ep = epoll_create1(0), ok = 0;
+    if (fd >= 0 && ep >= 0) {
+        struct epoll_event ev = {EPOLLIN | EPOLLET, {.fd = fd}}, out[1];
+        ok = epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0 && arm(fd, 0, 5 * MS, 5 * MS) == 0;
+        for (int i = 0; ok && i < 8; i++) {
+            /* A read empties the count in one call, and the next expiry is a new edge. */
+            ok = epoll_wait(ep, out, 1, 5000) == 1 && out[0].data.fd == fd && take(fd) >= 1;
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (ep >= 0) close(ep);
+    row("timerfd.epollet-periodic", ok);
+}
+
+/* Closing a timerfd frees its place: far more than the table of the process holds go through it. */
+static void release_many(void) {
+    int ok = 1, fd;
+    for (int i = 0; ok && i < 200; i++) {
+        fd = timerfd_create(CLOCK_MONOTONIC, i % 2 ? TFD_NONBLOCK : 0);
+        ok = fd >= 0 && arm(fd, 0, 3600 * SEC, 0) == 0;
+        if (ok && i % 3 == 0) {
+            /* A duplicate keeps the place until it closes too. */
+            int d = dup(fd);
+            ok = d >= 0;
+            close(fd);
+            fd = d;
+        }
+        if (fd >= 0) close(fd);
+    }
+    fd = ok ? timerfd_create(CLOCK_MONOTONIC, 0) : -1;
+    ok = fd >= 0;
+    if (fd >= 0) close(fd);
+    row("timerfd.release-many", ok);
+}
+
 static void nonblock_eagain(void) {
     int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK), ok = 0;
     if (fd >= 0) {
@@ -336,59 +373,85 @@ static void restart(void) { row("timerfd.restart", signalled_read(1)); }
 
 struct waiter {
     int fd;
-    int poll_mode;
-    int ready_pipe;
+    int mode; /* 0 read, 1 poll, 2 epoll_wait */
     int done_pipe;
     uint64_t got;
 };
 
+static pthread_mutex_t waiting_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int waiting;
+
 static void *waiter_main(void *arg) {
     struct waiter *w = arg;
-    char b = 'r';
-    /* The timer is set far off; the thread says it goes to wait. */
-    if (write(w->ready_pipe, &b, 1) != 1) return NULL;
-    if (w->poll_mode) {
+    int ep = -1;
+    if (w->mode == 2) {
+        struct epoll_event ev = {EPOLLIN, {.fd = w->fd}};
+        ep = epoll_create1(0);
+        if (ep < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, w->fd, &ev) != 0) return NULL;
+    }
+    /* The flag goes up just before the wait; the timer is set far off. */
+    pthread_mutex_lock(&waiting_lock);
+    waiting = 1;
+    pthread_mutex_unlock(&waiting_lock);
+    if (w->mode == 1) {
         struct pollfd p = {w->fd, POLLIN, 0};
         w->got = poll(&p, 1, -1) == 1 && (p.revents & POLLIN) ? 1 : 0;
+    } else if (w->mode == 2) {
+        struct epoll_event out[1];
+        w->got = epoll_wait(ep, out, 1, -1) == 1 ? 1 : 0;
     } else {
         w->got = take(w->fd);
     }
-    b = 'd';
+    if (ep >= 0) close(ep);
+    char b = 'd';
     if (write(w->done_pipe, &b, 1) != 1) return NULL;
     return NULL;
 }
 
-/* A set by the main thread wakes a thread that waits on the timer: in a read, or in a poll. */
-static int other_thread(int poll_mode) {
-    int fd = timerfd_create(CLOCK_MONOTONIC, 0), ready[2], done[2], ok = 0;
-    if (fd < 0 || pipe(ready) != 0 || pipe(done) != 0) return 0;
-    struct waiter w = {fd, poll_mode, ready[1], done[1], 0};
+/* A set by the main thread wakes a thread that waits on the timer. The timer is armed for 60 s
+ * before the thread starts, so a thread that is not woken sleeps for 60 s, and the wait of the
+ * main thread for the result is bounded by 2 s. The thread says it is about to wait; a pause of
+ * 300 ms gives it time to be in the wait (the row holds if it is not yet: it then finds the new
+ * setting at its first look, and the break shows in the other trials). */
+static int other_thread(int mode) {
+    int fd = timerfd_create(CLOCK_MONOTONIC, 0), done[2], ok = 0;
+    if (fd < 0 || pipe(done) != 0) return 0;
+    struct waiter w = {fd, mode, done[1], 0};
     pthread_t t;
-    if (arm(fd, 0, 3600 * SEC, 0) == 0 && pthread_create(&t, NULL, waiter_main, &w) == 0) {
-        char b;
-        if (read(ready[0], &b, 1) == 1) {
-            /* A pause for the thread to reach its wait: the row holds if it does not (the thread
-             * then finds the new setting at its first look). */
+    pthread_mutex_lock(&waiting_lock);
+    waiting = 0;
+    pthread_mutex_unlock(&waiting_lock);
+    if (arm(fd, 0, 60 * SEC, 0) == 0 && pthread_create(&t, NULL, waiter_main, &w) == 0) {
+        int up = 0;
+        for (int i = 0; i < 10000 && !up; i++) {
+            pthread_mutex_lock(&waiting_lock);
+            up = waiting;
+            pthread_mutex_unlock(&waiting_lock);
+            if (!up) {
+                struct timespec t1 = span(1 * MS);
+                nanosleep(&t1, NULL);
+            }
+        }
+        if (up) {
             struct timespec pause = span(300 * MS);
             nanosleep(&pause, NULL);
-            int64_t t0 = now(CLOCK_MONOTONIC);
-            ok = arm(fd, 0, 100 * MS, 0) == 0 && readable(done[0], 8000);
-            ok = ok && now(CLOCK_MONOTONIC) - t0 < 8 * SEC && w.got == 1;
+            ok = arm(fd, 0, 100 * MS, 0) == 0 && readable(done[0], 2000) && w.got == 1;
         }
         /* A thread that was not woken goes on with one more set. */
         if (!ok) arm(fd, 0, 1 * MS, 0);
         pthread_join(t, NULL);
     }
     close(fd);
-    close(ready[0]);
-    close(ready[1]);
     close(done[0]);
     close(done[1]);
     return ok;
 }
 
 static void settime_other_thread_wakes(void) {
-    row("timerfd.settime-other-thread-wakes", other_thread(0) && other_thread(1));
+    int ok = 1;
+    for (int trial = 0; trial < 3; trial++)
+        for (int mode = 0; mode < 3; mode++) ok = other_thread(mode) && ok;
+    row("timerfd.settime-other-thread-wakes", ok);
 }
 
 /* The child of exec-kept: the descriptors named by argv[3] to argv[6] hold the timers the parent
@@ -558,6 +621,8 @@ void fdx_timerfd(void) {
     errors();
     nonblock_eagain();
     epoll_with_pipe();
+    epollet_periodic();
+    release_many();
     settime_other_thread_wakes();
     eintr();
     restart();

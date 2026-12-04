@@ -52,6 +52,8 @@ timerfd.errors: yes
 timerfd.nonblock-eagain: yes
 timerfd.epoll-with-pipe: yes
 timerfd.settime-other-thread-wakes: yes
+timerfd.epollet-periodic: yes
+timerfd.release-many: yes
 timerfd.eintr: yes
 timerfd.restart: yes
 timerfd.exec-kept: yes

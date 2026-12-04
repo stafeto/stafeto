@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -68,6 +69,13 @@ static int hello(int argc, char **argv) {
     if (errno != 7) bits |= 8;
     if (ran != 3 || order[0] != 1 || order[1] != 2 || order[2] != 3) bits |= 16;
     if (&so_absent != NULL) bits |= 32;
+    /* The places of the timerfds of a program that has no network go back at the close: 200 rounds
+     * go through a table of 32, and one more is made. */
+    for (int i = 0; i < 201 && !(bits & 64); i++) {
+        int fd = timerfd_create(CLOCK_MONOTONIC, 0);
+        if (fd < 0) bits |= 64;
+        else close(fd);
+    }
     printf("so-hello: argc=%d order=%d%d%d bits=%d\n", argc, order[0], order[1], order[2], bits);
     fflush(stdout);
     return bits;
