@@ -10,7 +10,7 @@
 #ifdef FDX_GUEST
 #define FDX_SELF "/bin/posix-fdx"
 #else
-#define FDX_SELF argv[0]
+#define FDX_SELF "/proc/self/exe"
 #endif
 
 int main(int argc, char **argv) {

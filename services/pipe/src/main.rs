@@ -360,13 +360,16 @@ fn generation(index: usize) -> u64 {
 /// Vouch through the notary session: what the process service says of the
 /// client whose identity session `identity` is a copy of (none for a
 /// channel of anyone else).
-fn vouch(notary: &Handle<Channel>, identity: &Handle<Channel>) -> Option<proto_process::WhoReply> {
+fn vouch(
+    notary: &Handle<Channel>,
+    identity: &Handle<Channel>,
+) -> Result<proto_process::WhoReply, Error> {
     let rights = Rights::NOTIFY | Rights::TRANSFER;
-    let copy = sys::handle_duplicate(identity, rights).ok()?;
+    let copy = sys::handle_duplicate(identity, rights)?;
     let request = proto_process::Method::Vouch.header().bytes();
-    let reply = sys::send_handles(notary, &request, [copy.erase()]).ok()?;
+    let reply = sys::send_handles(notary, &request, [copy.erase()]).map_err(|r| r.error)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    proto_process::WhoReply::read(reply.bytes(&mut buffer)).ok()
+    proto_process::WhoReply::read(reply.bytes(&mut buffer)).map_err(|_| Error::BadState)
 }
 
 /// ShareHeld through the notary session: what right the record `index`
@@ -468,16 +471,35 @@ impl PipeService {
         if s.data.identity.is_none() {
             return Err(NEED_ID);
         }
-        if !self.notary_ready() {
+        // Until the root is registered the process service may not be up, and a connection to it
+        // waits in init: no call of a client's request waits for it.
+        if !PROCESS_SERVICE_UP.load(Ordering::Acquire) || !self.notary_ready() {
             return Err(NOT_ALLOWED);
         }
         let notary = self.notary.as_ref().expect("the notary session");
         let identity = s.data.identity.as_ref().expect("the identity session");
+        let mut closed = false;
         let credentials = s
             .data
             .known
-            .credentials(generation, || vouch(notary, identity))
-            .ok_or(NOT_ALLOWED)?;
+            .credentials(generation, || match vouch(notary, identity) {
+                Ok(who) => Some(who),
+                Err(e) => {
+                    closed = e == Error::PeerClosed;
+                    None
+                }
+            });
+        if closed {
+            // The process service went (it restarts): the next call connects again and maps
+            // the page of its generations anew.
+            self.notary = None;
+            if self.generations.take().is_some() {
+                // SAFETY: the page at GENERATIONS_ADDRESS is this service's own mapping, and the
+                // next read of it comes after `notary_ready` has mapped it again.
+                let _ = unsafe { sys::mem_unmap(&self.process, GENERATIONS_ADDRESS, 4096) };
+            }
+        }
+        let credentials = credentials.ok_or(NOT_ALLOWED)?;
         Ok(Who {
             uid: credentials.euid,
             gid: credentials.egid,

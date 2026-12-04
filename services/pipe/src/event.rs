@@ -525,4 +525,42 @@ mod tests {
         assert!(!p.events.e[e2.slot()].live);
         assert_eq!(p.in_flight(), 0);
     }
+
+    #[test]
+    fn a_ninth_waiter_is_told_again_and_a_read_gets_its_value_when_a_place_is_free() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, 0, 0);
+        let queue = queue_number(e.slot());
+        let mut out = [0; 8];
+        // Eight operations stand at the eventfd, as blocking reads do.
+        for k in 0..crate::WAITERS as u64 {
+            assert_eq!(
+                p.event_read(&held, e, &mut out, &mut Wakes::default()),
+                Ok(None)
+            );
+            p.wait(queue, (1, k + 1), |_| true).unwrap();
+        }
+        // The ninth is refused as at the ends of a pipe (the loop answers AGAIN).
+        assert_eq!(
+            p.event_read(&held, e, &mut out, &mut Wakes::default()),
+            Ok(None)
+        );
+        assert_eq!(p.wait(queue, (1, 99), |_| true), Err(AGAIN));
+        // A place goes free (an operation ends); the ninth, started again, stands and a write
+        // wakes it, and its read gets the value.
+        p.unwait(queue, (1, 1));
+        p.wait(queue, (1, 99), |_| true).unwrap();
+        let mut w = Wakes::default();
+        assert_eq!(
+            p.event_write(&held, e, &7u64.to_le_bytes(), &mut w),
+            Ok(Some(8))
+        );
+        assert!(w.iter().any(|x| x == (1, 99)));
+        assert_eq!(
+            p.event_read(&held, e, &mut out, &mut Wakes::default()),
+            Ok(Some(8))
+        );
+        assert_eq!(u64::from_le_bytes(out), 7);
+    }
 }
