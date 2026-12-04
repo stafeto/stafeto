@@ -54,7 +54,6 @@ fn a_service_below_its_budget_works_at_low_or_one() {
         &NETD_STACK0,
         &NETD_STACK1,
         &DATAFS_WORKER,
-        &LAYERD_WORKER,
         &LAYERD_HASHER,
     ] {
         assert_eq!(r.budget().low, 1, "{}", r.name);
@@ -107,7 +106,11 @@ fn the_threads_of_the_layer_service_stand_at_the_floor() {
     // With no budget they stand below the programs, as the worker did.
     assert_eq!(LAYERD_HASHER.other, LAYERD_WORKER.other);
     assert!(LAYERD_HASHER.other < POSIX_PROGRAM.ceiling);
-    // Both budgets are on CPU 1 and fall to level 1 once spent.
+    // The worker falls to 30 once spent (round robin with the busiest program, as the pressed worker
+    // stood), the hasher to 1: its jobs are hours of hashing that must not compete with programs.
+    assert_eq!(LAYERD_WORKER.budget().low, WORKER_LOW);
+    assert_eq!(LAYERD_HASHER.budget().low, 1);
+    // Both budgets are on CPU 1.
     assert_eq!(LAYERD_WORKER.budget().cpu, 1);
     assert_eq!(LAYERD_HASHER.budget().cpu, 1);
     // The worker takes 0.5 ms of each 10 ms: the hasher's 2 ms is four times that.

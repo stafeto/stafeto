@@ -516,9 +516,10 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
     // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest.
     Budget::of("work", levels::LAYERD_HASHER.budget()),
     // The worker thread of the copies up and of the writes of COMPOSITION: 0.5 ms of each 10 ms on
-    // CPU 1 (5 %), and once spent it works at the level 1 until the budget fills. A write of
-    // COMPOSITION holds the lock of the changes for its data calls, so a thread that spends its
-    // budget in the middle of one holds the lock for the rest of the period, 9.5 ms at most.
+    // CPU 1 (5 %), and once spent it works at the level 30 (round robin with the busiest program,
+    // as the pressed worker stood before) until the budget fills. A write of COMPOSITION holds the
+    // lock of the changes for its data calls, so a thread that spends its budget in the middle of
+    // one holds the lock for the rest of the period, 9.5 ms at most.
     Budget::of("copy", levels::LAYERD_WORKER.budget()),
 ];
 
@@ -536,7 +537,7 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// (`rt::lend`, never above the ceiling 34). The worker (`services/layerd/src/worker.rs`) works
 /// under the budget `copy` (0.5 ms of each 10 ms): it moves the bytes of a lower file that is
 /// written for the first time into the layer and writes COMPOSITION (a write holds the lock of the
-/// changes for its calls, so the budget is short and its `low` level is 1, which the lock waits
+/// changes for its calls, so the budget is short and its `low` level is 30, which the lock waits
 /// out in 9.5 ms at most), with sessions of its own with the two file services (a second CONNECT
 /// to each gives a session of its own: init labels each) and a window of 128 KiB. The hasher
 /// (`services/layerd/src/hasher.rs`) works under the budget `work` (2 ms of each 10 ms, as the

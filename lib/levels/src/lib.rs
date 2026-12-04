@@ -140,6 +140,9 @@ const fn budget(cpu: u8, c_us: u64, t_us: u64, low: u8) -> Option<Budget> {
     })
 }
 
+/// The level the worker of the layer service falls to once its budget is spent.
+pub const WORKER_LOW: u8 = 30;
+
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
 const T1: u64 = 1_000;
@@ -407,7 +410,9 @@ pub const LAYERD: Row = row(
     PKG_T,
 );
 /// The thread of the layer service that copies files up and writes COMPOSITION: at the floor of the
-/// services under a budget of 0.5 ms of each 10 ms on CPU 1 (`low` 1), and at the level of the
+/// services under a budget of 0.5 ms of each 10 ms on CPU 1 (`low` 30, the level the pressed worker
+/// stood at before: once the budget is spent it shares the CPU round robin with the busiest
+/// program, never worse off than before), and at the level of the
 /// highest request it serves while work is queued for it (`rt::lend`). With no budget (a table
 /// with no CPU 1) its base is 29, below the programs.
 pub const LAYERD_WORKER: Row = row(
@@ -415,7 +420,7 @@ pub const LAYERD_WORKER: Row = row(
     33,
     34,
     29,
-    budget(1, 500, T10, 1),
+    budget(1, 500, T10, WORKER_LOW),
     How::Lent,
     "services/layerd/src/worker.rs",
 );

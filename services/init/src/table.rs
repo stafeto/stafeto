@@ -5344,7 +5344,7 @@ mod tests {
             .iter()
             .find(|b| b.name == "copy")
             .unwrap();
-        assert_eq!((copy.cpu, copy.share_ppm(), copy.low), (1, 50_000, 1));
+        assert_eq!((copy.cpu, copy.share_ppm(), copy.low), (1, 50_000, 30));
         let on_one: u64 = [net::NETD.budgets, pkg::DATAFS.budgets, pkg::LAYERD.budgets]
             .iter()
             .flat_map(|b| b.iter())
