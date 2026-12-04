@@ -333,6 +333,117 @@ fn mmap0(
     made
 }
 
+/// One piece of a mapping of a memfd: the memory object of a part of the file, the first page of
+/// the mapping it covers and the first page of the object that shows there.
+pub struct PartMap {
+    pub handle: Option<rt::handle::Handle<rt::handle::Memory>>,
+    /// The first page of the piece, counted from the start of the mapping.
+    pub at: usize,
+    pub pages: usize,
+    /// The first page of the object that shows at `at`.
+    pub offset: usize,
+}
+
+/// A mapping of `pages` pages of the pieces `parts` of a memfd, with `prot`, at `addr` when
+/// `fixed` and else anywhere: the address. The pieces are objects of the file that other
+/// processes show too (shared, with no file to write to, so a forked child gets the same pages);
+/// `writable` says the program may give them write access with `mprotect`. The pages at and past
+/// the page `tail` (the file has no page there) are a mapping with no access, which the caller
+/// marks as past the end of the file (`mark_past_end`); `tail` is `pages` when there are none.
+pub fn memory_parts(
+    addr: usize,
+    pages: usize,
+    prot: i32,
+    fixed: bool,
+    writable: bool,
+    tail: usize,
+    parts: &mut [PartMap],
+) -> Result<usize, i32> {
+    crate::allocation::probe_pause();
+    load_limits();
+    let access = access_of(prot)?;
+    // Code in a shared mapping waits for a consumer (spec 2, 3.4).
+    if access == Access::ReadExec {
+        return Err(ENOTSUP);
+    }
+    if pages == 0 || tail > pages {
+        return Err(EINVAL);
+    }
+    crate::resources::future_check((pages * PAGE) as u64)?;
+    if fixed {
+        if !addr.is_multiple_of(PAGE) {
+            return Err(EINVAL);
+        }
+        forget_past_end(addr, addr.saturating_add(pages * PAGE));
+    }
+    // The pieces are made with read access at least; no access is given afterwards.
+    let first = if access == Access::None {
+        Access::Read
+    } else {
+        access
+    };
+    heap(|state| {
+        let covered: usize = parts.iter().map(|p| p.pages).sum();
+        state.within_data(covered + (pages - tail))?;
+        let base = if fixed {
+            let end = addr.checked_add(pages * PAGE).ok_or(ENOMEM)?;
+            if addr < state.space.base() || end > state.space.limit() {
+                return Err(ENOMEM);
+            }
+            release(state, addr, pages)?;
+            addr
+        } else {
+            state.find_unbacked(pages, true).ok_or(ENOMEM)?
+        };
+        let made = (|| {
+            for part in parts.iter_mut() {
+                let Some(handle) = part.handle.take() else {
+                    continue;
+                };
+                let source = Source {
+                    existing: Some(handle),
+                    offset: part.offset,
+                    back: None,
+                    may_write: writable,
+                    dirty: false,
+                    wait_key: 0,
+                };
+                state.make_own(
+                    Some(base + part.at * PAGE),
+                    part.pages,
+                    first,
+                    true,
+                    source,
+                    0,
+                )?;
+            }
+            if tail < pages {
+                // Pages of an object of their own that nothing may touch: they keep the place
+                // of the mapping free of the others.
+                state.make_own(
+                    Some(base + tail * PAGE),
+                    pages - tail,
+                    Access::None,
+                    false,
+                    Source::anonymous(),
+                    0,
+                )?;
+            }
+            if access == Access::None && tail > 0 {
+                state.protect(base, tail, Access::None)?;
+            }
+            Ok(())
+        })();
+        match made {
+            Ok(()) => Ok(base),
+            Err(error) => {
+                let _ = release(state, base, pages);
+                Err(error)
+            }
+        }
+    })
+}
+
 /// The key, the pages, a copy of the object and the pin (place and
 /// generation) of a shared object a forked child joins.
 type Attach = (u64, usize, rt::handle::Handle<rt::handle::Memory>, i32, u64);

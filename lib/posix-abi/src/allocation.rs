@@ -880,7 +880,7 @@ impl State {
 
     /// A run of `pages` unbacked pages of the room, from the bottom or the
     /// top; the room grows (`extend_room`) once when it has none.
-    fn find_unbacked(&mut self, pages: usize, from_top: bool) -> Option<usize> {
+    pub(crate) fn find_unbacked(&mut self, pages: usize, from_top: bool) -> Option<usize> {
         if let Some(at) = self.space.find(pages, Page::Unbacked, from_top) {
             return Some(at);
         }
