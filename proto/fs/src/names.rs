@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn the_constants_have_the_values_the_design_gives() {
-        assert_eq!(crate::VERSION, 23);
+        assert_eq!(crate::VERSION, 24);
         assert_eq!(UPPER_INO_TAG, 1 << 62);
         assert_eq!(LOWER_PER_READDIR, 8);
         assert_eq!(

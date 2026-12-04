@@ -1,0 +1,17 @@
+[package]
+name = "posix-fdx"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The C probe of the file descriptor calls Wayland needs (SO_PEERCRED, descriptors in flight, and the later parts), compared with Linux"
+build = "build.rs"
+
+[[bin]]
+name = "posix-fdx"
+test = false
+bench = false
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }

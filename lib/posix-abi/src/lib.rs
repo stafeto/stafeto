@@ -764,6 +764,34 @@ pub fn pipe2(flags: c_int) -> Result<[c_int; 2], c_int> {
     }
 }
 
+/// eventfd: a new eventfd of the pipe service with the counter `initial` (reads and writes of 8
+/// bytes, EFD_SEMAPHORE as `semaphore`), at the lowest free descriptor, with O_NONBLOCK on the
+/// description and FD_CLOEXEC and FD_CLOFORK as `flags` say; EINVAL for another flag, ENOSYS for a
+/// process without a session with the pipe service, ENFILE and EMFILE past the service's limits or
+/// the table's.
+pub fn eventfd(initial: u32, semaphore: bool, flags: c_int) -> Result<c_int, c_int> {
+    if flags & !(O_NONBLOCK | O_CLOEXEC | O_CLOFORK) != 0 {
+        return Err(EINVAL);
+    }
+    let transport = shared::with_files(|files| {
+        files.pipes().ok_or(ENOSYS)?;
+        Ok(files.transport())
+    })?;
+    let id = transport
+        .event_create(initial, semaphore, flags & O_NONBLOCK != 0)
+        .map_err(error)?;
+    let inserted = shared::growing(|files| {
+        files
+            .insert(posix_fs::Target::Pipe(id), descriptor_flags(flags))
+            .map(|fd| fd as c_int)
+            .map_err(shared::page_error)
+    });
+    if inserted.is_err() {
+        let _ = transport.release(Some(posix_fs::Target::Pipe(id)));
+    }
+    inserted
+}
+
 /// F_GETFL (`set` None) or F_SETFL of `number` when it names a pipe: its
 /// flags, or 0 once set; None for a descriptor of another kind.
 pub fn pipe_status_flags(number: c_int, set: Option<c_int>) -> Result<Option<c_int>, c_int> {
@@ -874,4 +902,60 @@ pub fn fifo_waiting() -> bool {
         }))
     })
     .unwrap_or(false)
+}
+
+/// flock(2) on a file of the RAM file service: `operation` is LOCK_SH (1), LOCK_EX (2) or
+/// LOCK_UN (8), with LOCK_NB (4) to refuse at once (EWOULDBLOCK, equal to EAGAIN). The lock
+/// belongs to the open description and lives in a space that fcntl locks never meet. Files of
+/// other services, terminals, pipes and sockets take no flock: ENOLCK.
+pub fn file_flock(fd: c_int, operation: c_int) -> Result<c_int, c_int> {
+    const LOCK_SH: c_int = 1;
+    const LOCK_EX: c_int = 2;
+    const LOCK_NB: c_int = 4;
+    const LOCK_UN: c_int = 8;
+    // The operation is checked before the descriptor, as Linux does.
+    let kind = match operation & !LOCK_NB {
+        LOCK_SH => proto_fs::LockKind::Read,
+        LOCK_EX => proto_fs::LockKind::Write,
+        LOCK_UN => proto_fs::LockKind::Unlock,
+        _ => return Err(constants::EINVAL),
+    };
+    let fd = u32::try_from(fd).map_err(|_| constants::EBADF)?;
+    let target = shared::with_fd(fd, |files| files.target(fd).map_err(error))?;
+    if !matches!(target, posix_fs::Target::Ram(_)) {
+        return Err(constants::ENOLCK);
+    }
+    let input = lock_fields::Input {
+        command: proto_fs::LockCommand::SetFlock,
+        kind,
+        whence: 0,
+        start: 0,
+        length: 0,
+        pid: 0,
+    };
+    // A request that may wait tries once as a nonblocking one: the lock that is free is taken in
+    // one step of the service, and only a refusal goes to the wait.
+    if operation & LOCK_NB == 0 && kind != proto_fs::LockKind::Unlock {
+        let outcome = lock_call::operation(fd, input);
+        // SAFETY: the command sets and never reads back, so no caller address is written.
+        match unsafe { input.finish(core::ptr::null_mut(), outcome) } {
+            Err(constants::EAGAIN) => {}
+            done => return done,
+        }
+        lock_wait::operation(
+            fd,
+            lock_wait::Input {
+                mode: proto_fs::WaitMode::Flock,
+                kind,
+                whence: 0,
+                start: 0,
+                length: 0,
+                pid: 0,
+            },
+        )?;
+        return Ok(0);
+    }
+    let outcome = lock_call::operation(fd, input);
+    // SAFETY: the command sets and never reads back, so no caller address is written.
+    unsafe { input.finish(core::ptr::null_mut(), outcome) }
 }

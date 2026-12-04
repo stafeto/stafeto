@@ -75,6 +75,7 @@
 use abi::MESSAGE_MAX;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
+pub mod event;
 pub mod ipc;
 pub mod jobs;
 pub mod named;
@@ -97,7 +98,14 @@ pub use named::WatchSet;
 /// Version 4: a word of the kinds of the descriptions of a message (`sock::KIND_NET`,
 /// `sock::KIND_DATA`) in SOCK_SEND, SOCK_SEND_TAKE and in the reply of SOCK_RECV, after the count
 /// of descriptions, so that a pass is of the data file service as well as of the network service.
-pub const VERSION: u16 = 4;
+///
+/// Version 5: SOCK_OPT answers `sock::OPT_PEERCRED`; SOCK_LISTEN, SOCK_CONNECT and SOCK_PAIR may
+/// answer NEED_ID like the calls that take an identity, and the layer then repeats them with the
+/// copy of the session of its identity; `sock::KIND_RAM` is declared; a socket with a full queue of
+/// messages that carry descriptions is not ready for writing; the eventfds of the series 0.8 are
+/// descriptions `event::EVENT_END | slot` made by EVENTFD_CREATE (47), with no second change of the
+/// version in the series.
+pub const VERSION: u16 = 5;
 
 /// The pipes of the service.
 pub const PIPES: usize = 64;
@@ -209,10 +217,12 @@ pub enum Method {
     /// channel or too many, or a channel without the two rights;
     /// ACCESS_DENIED from any session but the root.
     VerifySession = 46,
+    /// EVENTFD_CREATE (`event`): the initial value u32 and the flags u32; the description.
+    EventfdCreate = 47,
 }
 
 impl Method {
-    pub const ALL: [Method; 45] = [
+    pub const ALL: [Method; 46] = [
         Method::Create,
         Method::ReadStart,
         Method::ReadTake,
@@ -258,6 +268,7 @@ impl Method {
         Method::SockConnectTake,
         Method::BrokerJobs,
         Method::VerifySession,
+        Method::EventfdCreate,
     ];
 
     pub const fn number(self) -> u16 {
@@ -275,7 +286,7 @@ impl Method {
 
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
 ];
 
 /// READ_START or READ_TAKE: the key of a take, the end and the count.
@@ -453,7 +464,7 @@ mod tests {
 
     #[test]
     fn method_numbers_are_fixed_and_listed() {
-        for number in 0..=48u16 {
+        for number in 0..=50u16 {
             let method = Method::from_number(number);
             assert_eq!(method.is_some(), METHODS.contains(&number), "{number}");
             if let Some(m) = method {
