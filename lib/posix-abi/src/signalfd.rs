@@ -145,8 +145,9 @@ pub fn signalfd(fd: c_int, set: u64, flags: c_int) -> Result<c_int, i32> {
 fn record(info: &SigInfo, out: &mut [u8]) {
     let (mut code, mut pid, mut uid) = (info.si_code, info.si_pid, info.si_uid);
     if code == posix_types::constants::SI_THREAD {
-        // A thread's signal says SI_USER from this process.
-        code = 0;
+        // A signal one thread sent to another or to itself (`raise`, `pthread_kill`) says SI_TKILL
+        // from this process, as `tgkill` does on Linux.
+        code = proto_process::SI_TKILL;
         pid = crate::process::getpid();
         uid = crate::process::getuid();
     }
