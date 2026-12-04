@@ -497,6 +497,29 @@ impl<H> Waits<H> {
         queue.query(id)
     }
     #[inline(never)]
+    /// The start of a wait for a flock: the owner gives up the lock it held (Linux drops the old
+    /// lock before it waits), so that two sharers that both ask for LOCK_EX do not wait for each
+    /// other for good. Done in the start, a step of its own, so that the query that parks stays
+    /// as short as a query of any other wait.
+    pub fn start_flock(
+        &mut self,
+        locks: &mut SimpleLocks,
+        storage: &mut Storage<'_>,
+        captured: Captured,
+        live: impl FnMut(Owner) -> bool,
+    ) {
+        let request = captured.request;
+        if !matches!(request.owner, Owner::Flock { .. }) || !locks.holds(request.owner) {
+            return;
+        }
+        let drop = Request {
+            command: Command::Set(None),
+            ..request
+        };
+        if locks.set(storage, captured.root, drop, live).is_ok() {
+            self.changed(request.inode);
+        }
+    }
     pub fn query(
         &mut self,
         queue: &mut Queue,

@@ -53,7 +53,8 @@ impl Ram<'_> {
         };
         let (inode, flags) = self.live_description(fds, source)?;
         let open = self.get(fds, source.fd)?;
-        if open.file.kind() != crate::REG {
+        // flock(2) locks a directory too; the record locks are for regular files.
+        if open.file.kind() != crate::REG && !wire.command.flock() {
             return Err(proto_fs::INVALID_ARGUMENT);
         }
         let kind = match wire.kind {
@@ -321,6 +322,16 @@ mod tests {
             );
             ram.close(&mut fds, fd).unwrap();
         }
+        // A flock goes on a directory as well; the record locks stay for regular files.
+        let fd = ram.open(&mut fds, "/tmp", READ_ONLY).unwrap();
+        let request = LockStart {
+            command: LockCommand::SetFlock,
+            pid: 0,
+            ..wire(&ram, &fds, fd)
+        };
+        let captured = ram.capture_lock(&fds, request).unwrap();
+        assert!(matches!(captured.request.owner, Owner::Flock { .. }));
+        ram.close(&mut fds, fd).unwrap();
         let fd = ram.open(&mut fds, "/etc/motd", READ_ONLY).unwrap();
         let request = LockStart {
             command: LockCommand::GetOfd,

@@ -3723,6 +3723,17 @@ impl Fs {
                 },
             )?;
         }
+        if wire.mode == proto_fs::WaitMode::Flock {
+            let page = self.lifetimes.as_ref();
+            let (storage, descriptions) = self.ram.lock_parts();
+            self.waits
+                .start_flock(self.locks, storage, captured, |owner| match owner {
+                    Owner::Process(pid) => page.is_some_and(|page| page.live(pid)),
+                    Owner::Description { slot, generation } | Owner::Flock { slot, generation } => {
+                        descriptions.live(Token { slot, generation })
+                    }
+                });
+        }
         self.wait_jobs.query(id)
     }
 
