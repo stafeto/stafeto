@@ -2,7 +2,8 @@
 
 The games image (`boot-doom.img`) is the shell image with Doomgeneric
 (`/bin/doom`), the Freedoom data (`/games/freedoom1.wad`) and the services
-of the screen and the keys: `virtio-gpu` (a 640 by 400 screen, XRGB8888),
+of the screen and the keys: `virtio-gpu` (the screen of 640 by 400, XRGB8888, that the game asks for;
+on another mode the game says so and ends),
 the composition service `compositor` in front of it (`docs/compositor.md`)
 and `virtio-input` (the keyboard). The game is a program on `libc.so` that
 calls `stafeto_display_open`, `stafeto_display_flush` and

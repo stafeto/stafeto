@@ -2835,6 +2835,57 @@ commands:
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
 
+/// The commands whose guest programs and expectations follow the screen's mode: a run of one of
+/// them may name a mode with `--screen WIDTHxHEIGHT` (or `STAFETO_SCREEN`); the others run the
+/// default mode, 640 by 400, and refuse another.
+/// The other screen the jobs of `ci` run the display probes on: 1024 by 768 points, 768 pages.
+const LARGE_SCREEN: proto_gpu::Mode = proto_gpu::Mode::new(1024, 768);
+
+const SCREEN_AWARE: &[&str] = &[
+    "gpu-probe",
+    "comp-probe",
+    "frame-probe",
+    "display-probe",
+    "deqp",
+];
+
+/// Takes `--screen WIDTHxHEIGHT` out of `args` (the mode of the display of this run, QEMU's
+/// `xres` and `yres` of the device, which the driver reads) and sets `STAFETO_SCREEN` from it;
+/// a mode that the display service does not support, or a command that has not been made to
+/// follow the mode, is refused here and not by a probe that fails halfway.
+fn take_screen_option(args: &mut Vec<String>) -> Result<(), String> {
+    if let Some(at) = args.iter().position(|a| a == "--screen") {
+        let value = args
+            .get(at + 1)
+            .cloned()
+            .ok_or("--screen takes WIDTHxHEIGHT, for example --screen 1024x768")?;
+        args.drain(at..=at + 1);
+        // SAFETY: xtask is single-threaded here, before any command started a thread.
+        unsafe { std::env::set_var(qemu::SCREEN_VARIABLE, value) };
+    }
+    let mode = match std::env::var(qemu::SCREEN_VARIABLE) {
+        Ok(text) => {
+            qemu::parse_screen(&text).map_err(|why| format!("{}: {why}", qemu::SCREEN_VARIABLE))?
+        }
+        Err(_) => return Ok(()),
+    };
+    screen_allowed(args.first().map_or("", String::as_str), mode)
+}
+
+/// Whether `command` may run a screen of `mode`: the default mode for every command, another
+/// for the commands of `SCREEN_AWARE` only.
+fn screen_allowed(command: &str, mode: proto_gpu::Mode) -> Result<(), String> {
+    if mode != proto_gpu::Mode::DEFAULT && !SCREEN_AWARE.contains(&command) {
+        return Err(format!(
+            "{command:?} runs the default screen of {}x{} only; the commands that take --screen are {}",
+            proto_gpu::Mode::DEFAULT.width,
+            proto_gpu::Mode::DEFAULT.height,
+            SCREEN_AWARE.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(error) = workspace_root() {
         eprintln!("xtask: {error}");
@@ -2844,7 +2895,11 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(error) = take_screen_option(&mut args) {
+        eprintln!("xtask: {error}");
+        std::process::exit(1);
+    }
     let result = match args.first().map(String::as_str) {
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
@@ -3223,7 +3278,8 @@ fn main() {
                 gpu_probe::probe(&qemu::HVF_V3)?;
                 gpu_probe::probe(&qemu::HVF_V2)
             }),
-            Some(_) => Err("gpu-probe [--hvf]".to_owned()),
+            Some("refuse") => gpu_probe::refuse(&qemu::VIRT),
+            Some(_) => Err("gpu-probe [--hvf | refuse]".to_owned()),
         },
         Some("net") => net::run(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
@@ -4095,9 +4151,49 @@ fn build_boot_image(
     programs: &'static [ImageProgram],
     profile: Profile,
 ) -> Result<PathBuf, String> {
+    if qemu::needs_large_buffers() {
+        // The image of a screen above 1 MiB has the init with the large buffers of the display
+        // driver, under a name of its own (`large_image`), so that the images of the other
+        // screens of the same process (the jobs of ci run on threads) stay as they are.
+        let (name, programs) = large_image(name, programs);
+        return once(&BOOT_IMAGES, (name, programs, profile), || {
+            write_boot_image(name, programs, profile)
+        });
+    }
     once(&BOOT_IMAGES, (name, programs, profile), || {
         write_boot_image(name, programs, profile)
     })
+}
+
+/// The name and the programs of the image `name` with the init of the feature `screen-large`:
+/// the name has `-large` before `.img` (`rootfs::twin` takes it off to find the files), the
+/// init's features have `screen-large` as well. Made once for a name and kept.
+fn large_image(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> (&'static str, &'static [ImageProgram]) {
+    type Large = (&'static str, &'static [ImageProgram]);
+    static MADE: Mutex<Vec<(&'static str, Large)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, found)) = made.iter().find(|(n, _)| *n == name) {
+        return *found;
+    }
+    let renamed: &'static str = Box::leak(rootfs::large_name(name).into_boxed_str());
+    let list: Vec<ImageProgram> = programs
+        .iter()
+        .map(|&(file, package, stack, features)| {
+            if package == "init" {
+                let mut with = features.to_vec();
+                with.push("screen-large");
+                (file, package, stack, &*Box::leak(with.into_boxed_slice()))
+            } else {
+                (file, package, stack, features)
+            }
+        })
+        .collect();
+    let list: &'static [ImageProgram] = Box::leak(list.into_boxed_slice());
+    made.push((name, (renamed, list)));
+    (renamed, list)
 }
 
 /// The packages that run on relibc, from how they link: those that depend on
@@ -11870,13 +11966,28 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The screen and the keys of libc.so against QEMU's screenshots and
         // the keys of its monitor.
         job("display-probe", || display_probe::probe(&qemu::VIRT)),
+        // The same on a screen of 1024 by 768, the mode the device is given in its properties and
+        // the driver reads (`--screen`).
+        job("display-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || display_probe::probe(&qemu::VIRT))
+        }),
         // The display service on virtio-gpu: the screen against QEMU's
         // screenshot, then its steps under -icount.
         job("gpu-probe", || gpu_probe::probe(&qemu::VIRT)),
+        job("gpu-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || gpu_probe::probe(&qemu::VIRT))
+        }),
+        // A device of 1920 by 1080 (over the bounds), of 800 by 600 and a plain device (over the
+        // buffers of the shipped image): the screen is 640 by 400 and the console says why.
+        job("gpu-probe refuse", || gpu_probe::refuse(&qemu::VIRT)),
         // The composition service on that driver: windows against QEMU's
         // screenshot, the end of a process, a program of the first
         // revision, then the steps of the services under -icount.
         job("comp-probe", || comp_probe::probe(&qemu::VIRT)),
+        // On a screen of 1024 by 768 as well; it moves to the nightly run when #772 brings one.
+        job("comp-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || comp_probe::probe(&qemu::VIRT))
+        }),
         // The same service when the screen opens late, from a request: the
         // frame buffer mapped in portions and the longest step of that work.
         job("comp-late-probe", || comp_probe::late(&qemu::VIRT)),
@@ -11885,6 +11996,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The frame time under the loads: ten phases on one boot under
         // -icount, and the waits of the compositor's steps.
         job("frame-probe", || frame_probe::probe(&[])),
+        // `cargo xtask frame-probe --screen 1024x768` runs it on a larger screen by hand: a timing
+        // probe that failed once under the load of a host stays out of the lists of a request.
         // Focus and composition of two clients: a window with an alpha over
         // another, a click and Super-Tab that switch them, the keys of the
         // window with the focus alone, a tablet's click, the window manager
@@ -18942,5 +19055,80 @@ mod entropy_in_images_tests {
         assert_eq!(without_entropy(&root, without), Ok(Some("relibc-hello")));
         // A program of Rust alone needs none.
         assert_eq!(without_entropy(&root, &with[..1]), Ok(None));
+    }
+
+    #[test]
+    fn another_screen_is_for_the_commands_made_to_follow_it() {
+        use proto_gpu::Mode;
+        // The default mode runs every command; another mode only the commands of
+        // `SCREEN_AWARE`, which a probe that has 640 by 400 in its lines must not be given.
+        for command in [
+            "doom-probe",
+            "desk-probe",
+            "gles-probe",
+            "",
+            "gpu-probe",
+            "comp-probe",
+        ] {
+            assert_eq!(screen_allowed(command, Mode::DEFAULT), Ok(()), "{command}");
+        }
+        for command in SCREEN_AWARE {
+            assert_eq!(
+                screen_allowed(command, Mode::new(1024, 768)),
+                Ok(()),
+                "{command}"
+            );
+        }
+        let refused = screen_allowed("desk-probe", Mode::new(1024, 768)).unwrap_err();
+        assert!(
+            refused.contains("default screen of 640x400 only"),
+            "{refused}"
+        );
+        for command in SCREEN_AWARE {
+            assert!(refused.contains(command), "{refused}");
+        }
+        // `--screen` is taken out of the arguments wherever it stands and its value is checked.
+        let mut args: Vec<String> = ["frame-probe", "--screen"].map(String::from).to_vec();
+        assert!(
+            take_screen_option(&mut args)
+                .unwrap_err()
+                .contains("takes WIDTHxHEIGHT")
+        );
+    }
+
+    #[test]
+    fn the_image_of_a_large_screen_has_the_init_with_the_large_buffers_and_the_files_of_its_image()
+    {
+        const PROGRAMS: &[ImageProgram] = &[
+            ("init", "init", 0, &["table-gpu"]),
+            ("virtio-gpu", "virtio-gpu", 0, &[]),
+        ];
+        let (name, programs) = large_image("boot-gpu.img", PROGRAMS);
+        assert_eq!(name, "boot-gpu-large.img");
+        assert_eq!(programs[0].3, ["table-gpu", "screen-large"]);
+        assert_eq!(programs[1], PROGRAMS[1]);
+        // Once for a name.
+        assert!(std::ptr::eq(
+            large_image("boot-gpu.img", PROGRAMS).1,
+            programs
+        ));
+        // The files and the packages are those of the image it is made from.
+        assert_eq!(rootfs::twin(name), "boot-gpu.img");
+        assert_eq!(rootfs::twin("boot-gpu.img"), "boot-gpu.img");
+        assert_eq!(
+            rootfs::large_name("boot-display.img"),
+            "boot-display-large.img"
+        );
+        // Only a screen above 256 pages asks for it.
+        assert_eq!(qemu::SHIPPED_SCREEN_PAGES, 256);
+        assert!(proto_gpu::Mode::DEFAULT.pages() <= qemu::SHIPPED_SCREEN_PAGES);
+        assert!(qemu::with_screen(
+            proto_gpu::Mode::new(800, 600),
+            qemu::needs_large_buffers
+        ));
+        assert!(!qemu::with_screen(
+            proto_gpu::Mode::new(480, 480),
+            qemu::needs_large_buffers
+        ));
     }
 }

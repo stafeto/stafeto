@@ -54,11 +54,12 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The screen of QEMU's virtio-gpu.
-    pub const VIRTIO: Setup = Setup {
-        width: 640,
-        height: 400,
-    };
+    /// The setup of a screen of `width` by `height` points, the mode the
+    /// display driver reports (the layer below takes it from the service's
+    /// DESCRIBE).
+    pub const fn new(width: u32, height: u32) -> Setup {
+        Setup { width, height }
+    }
 }
 
 /// The `format` of a stream whose format the layer above could not learn (the

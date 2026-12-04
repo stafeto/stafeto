@@ -88,10 +88,13 @@ takes them, so the data volume `datafs` is not needed. The modules GLES2,
 GLES3 and GLES31 read data files (the shader tests of the GLSL conformance, the
 images of the texture tests; 77, 91 and 109 files, 1.1 to 3.7 MB) from
 `/data/<module>`, files of the image that `deqp.rs` takes from the build tree
-(`--deqp-archive-dir=/data`). The screen of the display driver is 640 by 400
-points (a constant of the service), so a window of 480 by 480, which the sync,
-preserving-swap and damage tests open, is larger than the screen and the case is
-`NotSupported` (departures, class `window`). A resource error ends the process
+(`--deqp-archive-dir=/data`). The screen of the display driver is the mode of the
+device, 640 by 400 points unless a run asks for another (`--screen WIDTHxHEIGHT`
+of the commands that take it, `deqp` among them; `docs/compositor.md`, "The
+screen mode"). On the default screen a window of 480 by 480, which the sync,
+preserving-swap and damage tests open, is higher than the screen and the case is
+`NotSupported` (departures, class `window`); on a screen of 1024 by 768 the
+platform makes it (`stafeto_screen_describe` gives the screen's size). A resource error ends the process
 of the framework, and the runner starts it again. Every run of a GLES module asks for pbuffer surfaces of 256 by 256 and the
 configuration `rgba8888d24s8ms0`, as the CI of Mesa does, and the run on Linux
 takes the same arguments (`Module::arguments`).
@@ -248,8 +251,12 @@ stand cover the groups the screen of 640 by 400 keeps out: `fence_sync`,
 `preserve_swap` and `swap_buffers_with_damage` open a window of 480 by 480, and
 `buffer_age` needs `EGL_EXT_buffer_age`, which the platform does not offer.
 Every passing case of `egl.swap` on Linux is in those three groups, so the set
-gives nothing to smoke until the screen is taller (the display service has a
-fixed screen; a step of the window manager can change it).
+gives nothing to smoke on the default screen. The screen is the driver's mode now
+(issue #605): `cargo xtask deqp egl.swap egl.sync --screen 1024x768` runs the three
+groups on a screen that holds the window, and the runner then says which departure
+lines name a case that passes. That run needs the dEQP, Mesa and libc++ builds that
+the CI makes (`tools/build-deqp.py`, `tools/build-mesa.py`, `tools/build-libcxx.py`);
+it has not been made on a screen of another mode yet, so the lines stay.
 
 The baselines in `tests/deqp/baseline` all come from probes of the runners
 (`probe.yml`: runs 45841842144, 45841854088, 45841865612 and 45848607548,

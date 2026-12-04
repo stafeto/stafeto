@@ -233,7 +233,7 @@ fn command(
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     cmd
 }

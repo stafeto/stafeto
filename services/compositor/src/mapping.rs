@@ -9,7 +9,7 @@
 
 use crate::{BUFFERS, MAX_WINDOWS};
 use abi::Error;
-use proto_gpu::{BUFFER_BYTES, SCREEN_BYTES};
+use proto_gpu::BUFFER_BYTES;
 use proto_wire::Status;
 
 /// The pages the service maps or unmaps at most in one call of its step thread (the frame
@@ -18,14 +18,24 @@ use proto_wire::Status;
 pub const CHUNK: usize = 32;
 const PAGE: usize = 4096;
 
+/// The bytes of the pool the service maps and clears for `mode`: its pages whole, so that the
+/// last page of a screen that is no whole number of pages (800 by 600 is 468.75) is mapped and
+/// cleared with the rest.
+pub fn pool_bytes(mode: &proto_gpu::Mode) -> usize {
+    mode.pages() as usize * PAGE
+}
+
+/// The pages the next step of the pool's mapping maps when `done` are mapped: a chunk, the
+/// last one the pages that are left, 0 once the pool is whole.
+pub fn pool_chunk(mode: &proto_gpu::Mode, done: usize) -> usize {
+    CHUNK.min((pool_bytes(mode) / PAGE).saturating_sub(done))
+}
+
 /// The mapping entries the service itself holds: the frame buffer and the pool in pieces of
-/// `CHUNK` pages, the cursor's picture, the segments of the image and its stack, and a margin
+/// `CHUNK` pages (each at most the object of the largest mode, `BUFFER_BYTES`), the cursor's picture, the segments of the image and its stack, and a margin
 /// of 11 (the message buffers of the three threads take at most 3 of it).
-pub const OWN_MAPPINGS: usize = (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK)
-    + (SCREEN_BYTES as usize / PAGE).div_ceil(CHUNK)
-    + 1
-    + (3 + 1)
-    + MARGIN;
+pub const OWN_MAPPINGS: usize =
+    2 * (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK) + 1 + (3 + 1) + MARGIN;
 const MARGIN: usize = 11;
 
 // A window's buffers take one entry each: all the windows with all their buffers and the
@@ -107,11 +117,71 @@ mod tests {
         }
     }
 
+    /// The loop of `map_pool_chunk`: chunks until the pool is whole. Every mode ends, with the
+    /// pages of the screen mapped and no chunk of 0 pages.
+    #[test]
+    fn the_pool_is_mapped_whole_at_every_mode_even_when_the_screen_is_no_whole_page() {
+        use proto_gpu::Mode;
+        for (w, h) in [
+            (800, 600),
+            (640, 400),
+            (480, 480),
+            (1024, 768),
+            (1280, 800),
+            (97, 111),
+            (64, 64),
+        ] {
+            let mode = Mode::new(w, h);
+            let (mut done, mut steps) = (0, 0);
+            while done * PAGE < pool_bytes(&mode) {
+                let pages = pool_chunk(&mode, done);
+                assert!(pages > 0 && pages <= CHUNK, "{w}x{h} at {done}");
+                done += pages;
+                steps += 1;
+                assert!(steps < 100, "{w}x{h} does not end");
+            }
+            assert_eq!(done as u64, mode.pages(), "{w}x{h}");
+            assert!(pool_bytes(&mode) as u64 >= mode.bytes());
+            assert!(pool_bytes(&mode) as u64 - mode.bytes() < PAGE as u64);
+            assert_eq!(pool_chunk(&mode, done), 0);
+        }
+        // 800 by 600 is 1 920 000 bytes: 468.75 pages, mapped as 469.
+        assert_eq!(pool_bytes(&Mode::new(800, 600)), 469 * PAGE);
+        // The clearing of the pool in portions of CLEARED bytes ends at the whole pages too.
+        let len = pool_bytes(&Mode::new(800, 600));
+        let (mut at, mut portions) = (0, 0);
+        while at < len {
+            at += (16 * 1024).min(len - at);
+            portions += 1;
+        }
+        assert_eq!((at, portions), (len, 118));
+    }
+
+    #[test]
+    fn a_buffer_past_the_table_of_entries_is_refused_and_the_budget_has_no_spare() {
+        // 16 windows of 3 buffers and the service's own take the 128 entries: the 49th buffer
+        // would be the 129th, which the kernel refuses with LIMIT_REACHED (the window goes).
+        assert_eq!(MAX_WINDOWS * BUFFERS, 48);
+        assert!(MAX_WINDOWS * BUFFERS + 1 + OWN_MAPPINGS > abi::MAX_MAPPINGS as usize);
+        assert_eq!(attach_status(Error::LimitReached), proto_gpu::LIMIT);
+        // A table that cannot be paid for is NO_MEMORY.
+        assert_eq!(
+            attach_status(Error::NoMemory),
+            Status::Kernel(Error::NoMemory)
+        );
+    }
+
     #[test]
     fn the_budget_holds_the_windows_and_the_service() {
         assert!(MAX_WINDOWS * BUFFERS + OWN_MAPPINGS <= abi::MAX_MAPPINGS as usize);
-        // The frame buffer's 8 and the pool's 8, the cursor, the image, the margin.
-        assert_eq!(OWN_MAPPINGS, 8 + 8 + 1 + 4 + MARGIN);
+        // The frame buffer's 32 and the pool's 32 pieces of the largest mode (1000 pages of
+        // the 1024 of an object; the default mode needs 8 and 8), the cursor, the image, the
+        // margin: the table has no entry left over for a larger object.
+        assert_eq!(OWN_MAPPINGS, 32 + 32 + 1 + 4 + MARGIN);
+        assert_eq!(
+            MAX_WINDOWS * BUFFERS + OWN_MAPPINGS,
+            abi::MAX_MAPPINGS as usize
+        );
     }
 
     #[test]

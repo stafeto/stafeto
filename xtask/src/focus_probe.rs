@@ -770,7 +770,7 @@ fn top_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
             "unix:{},server=on,wait=off",
             scratch.socket().display()
         ));
-        cmd.args(qemu::GPU);
+        cmd.args(qemu::gpu_args());
         let mut run = Run::start(cmd, Input::Null)?;
         let driven = drive_top(&mut run, &scratch);
         let outcome = run.stop();
@@ -790,7 +790,7 @@ fn top_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
     )?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(
         cmd,
@@ -845,7 +845,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().with_file_name("qmp.sock").display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::gpu_trace(&scratch.trace()));
     cmd.args(qemu::TABLET);
     let mut run = Run::start(cmd, Input::Null)?;
@@ -894,7 +894,7 @@ fn wm_probe(machine: &qemu::Machine, counted: bool) -> Result<(), String> {
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     if counted {
         cmd.args(qemu::ICOUNT);
@@ -941,7 +941,7 @@ fn steps(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-focus-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::TABLET);
     cmd.args(qemu::ICOUNT);
     // The first client ends last: it waits for the many windows to go, and
