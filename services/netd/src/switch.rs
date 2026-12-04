@@ -556,7 +556,7 @@ pub struct Switch {
     /// The longest step so far, in ticks of the thread's own time.
     #[cfg(feature = "steps")]
     longest: u64,
-    #[cfg(feature = "steps")]
+    #[cfg(any(feature = "steps", feature = "switch-response"))]
     own: Option<Handle<Thread>>,
     /// The thread's own time at the start of the step.
     step_began: u64,
@@ -769,7 +769,7 @@ impl Switch {
             budget_hit: false,
             #[cfg(feature = "steps")]
             longest: 0,
-            #[cfg(feature = "steps")]
+            #[cfg(any(feature = "steps", feature = "switch-response"))]
             own: None,
             step_began: 0,
             #[cfg(feature = "steps")]
@@ -1131,6 +1131,15 @@ impl Switch {
     /// of a step does not lengthen it).
     #[cfg(feature = "steps")]
     fn ran(&self) -> u64 {
+        self.own
+            .as_ref()
+            .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
+    }
+
+    /// The ticks the thread has run, its own time without the waits, for the record of the
+    /// longest step in it (`netd::response`).
+    #[cfg(feature = "switch-response")]
+    fn own_ticks(&self) -> u64 {
         self.own
             .as_ref()
             .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
@@ -2236,6 +2245,8 @@ impl Stepper for Switch {
     fn step(&mut self, interrupt: bool) -> bool {
         #[cfg(feature = "steps")]
         let began = self.ran();
+        #[cfg(feature = "switch-response")]
+        let own_began = self.own_ticks();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
@@ -2243,6 +2254,7 @@ impl Stepper for Switch {
         {
             let end = now_ns();
             RESPONSE.record(netd::response::STEP, self.step_free_at, end);
+            RESPONSE.own(self.own_ticks().saturating_sub(own_began));
             #[cfg(feature = "switch-stamps")]
             LONG.note(self.step_free_at, end);
             self.step_free_at = end;
@@ -2324,7 +2336,7 @@ extern "C" fn run(_: u64) -> ! {
     // SAFETY: `start` wrote the slot before this thread was made, and this
     // is its only user.
     let switch = unsafe { (*SLOT.0.get()).assume_init_mut() };
-    #[cfg(feature = "steps")]
+    #[cfg(any(feature = "steps", feature = "switch-response"))]
     {
         switch.own = sys::self_thread().ok();
     }

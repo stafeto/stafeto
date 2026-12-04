@@ -159,16 +159,42 @@ impl Snapshot {
     }
 }
 
-/// The records of both kinds of period.
+/// The step limit of the service, in ticks of the counter: the longest step of the switch the
+/// probes of the steps allow, counted in the ticks the thread ran in it (`ring.rs`, term B).
+pub const STEP_LIMIT_TICKS: u64 = 18_369;
+
+/// The records of both kinds of period, and the longest step in the thread's own time.
 pub struct Recorder {
     kinds: [Record; KINDS],
+    own_max: AtomicU64,
+    own_over: AtomicU32,
 }
 
 impl Recorder {
     pub const fn new() -> Recorder {
         Recorder {
             kinds: [Record::new(), Record::new(), Record::new()],
+            own_max: AtomicU64::new(0),
+            own_over: AtomicU32::new(0),
         }
+    }
+
+    /// A step that took `ticks` of the thread's own time (the counter's ticks the thread ran in
+    /// it): the longest, and how many passed `STEP_LIMIT_TICKS`. The switch thread alone writes.
+    pub fn own(&self, ticks: u64) {
+        self.own_max.fetch_max(ticks, Ordering::Relaxed);
+        if ticks > STEP_LIMIT_TICKS {
+            self.own_over.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The longest step in the thread's own time and the steps over the limit since the last
+    /// read, which resets them.
+    pub fn take_own(&self) -> (u64, u32) {
+        (
+            self.own_max.swap(0, Ordering::Relaxed),
+            self.own_over.swap(0, Ordering::Relaxed),
+        )
     }
 
     /// One period of `kind`, released at `release_ns` and ended at `end_ns`. Called by the switch
@@ -309,6 +335,12 @@ pub fn spent_text(spent: u64, snap: &Snapshot, out: &mut impl Write) {
     );
 }
 
+/// The line of the longest step in the thread's own time, after the same prefix: `step own max T
+/// over N` (T in ticks of the counter, N the steps over `STEP_LIMIT_TICKS`).
+pub fn own_text(max_ticks: u64, over: u32, out: &mut impl Write) {
+    let _ = write!(out, "{} own max {max_ticks} over {over}", NAMES[STEP]);
+}
+
 /// The row `row` of the histogram, after the same prefix: `KIND hist FIRST a,b,...` with the
 /// number of the first bucket of the row.
 pub fn row_text(kind: usize, snap: &Snapshot, row: usize, out: &mut impl Write) {
@@ -433,6 +465,20 @@ mod tests {
         assert_eq!((s.grid, s.grid_max_ns), (2, 900_000));
         assert_eq!(r.take(EVENT).grid, 0);
         assert_eq!(r.take(TIMER).grid, 0);
+    }
+
+    #[test]
+    fn the_own_time_of_a_step_is_the_longest_and_the_count_over_the_limit() {
+        let r = Recorder::new();
+        r.own(5_000);
+        r.own(STEP_LIMIT_TICKS);
+        r.own(STEP_LIMIT_TICKS + 1);
+        r.own(9_000);
+        assert_eq!(r.take_own(), (STEP_LIMIT_TICKS + 1, 1));
+        assert_eq!(r.take_own(), (0, 0));
+        let mut line = std::string::String::new();
+        own_text(13_374, 2, &mut line);
+        assert_eq!(line, "step own max 13374 over 2");
     }
 
     #[test]

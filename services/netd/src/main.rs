@@ -2417,6 +2417,12 @@ impl Driver<'_> {
                 netd::response::spent_text(spent, &snap, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
+            if kind == netd::response::STEP {
+                let (max, over) = switch::RESPONSE.take_own();
+                let mut text = Line::new();
+                netd::response::own_text(max, over, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+            }
             for row in 0..BUCKETS / ROW {
                 let mut text = Line::new();
                 row_text(kind, &snap, row, &mut text);

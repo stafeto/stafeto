@@ -217,6 +217,10 @@ pub struct Kind {
     /// (`netd::response::GRID_NS`) and the longest response of them.
     pub grid: u64,
     pub grid_max_us: u64,
+    /// The longest step in the thread's own time, in ticks of the counter, and the steps over the
+    /// step limit (the line `step own max T over N`; the steps' kind only).
+    pub own_max_ticks: u64,
+    pub own_over: u64,
     /// The milliseconds from the end of the longest response to the report.
     pub ago_ms: u64,
     pub hist: [u64; BUCKETS],
@@ -359,7 +363,14 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
         };
         let k = &mut found[at].kinds[kind];
         let body = &text[KINDS[kind].len()..];
-        if let Some(rest) = body.trim_start().strip_prefix("spent ") {
+        if let Some(rest) = body.trim_start().strip_prefix("own max ") {
+            let mut w = rest.split_whitespace();
+            let (Some(m), Some("over"), Some(o)) = (w.next(), w.next(), w.next()) else {
+                return Err(format!("the own time of a step in {line:?}"));
+            };
+            k.own_max_ticks = m.parse().map_err(|_| format!("the own time in {line:?}"))?;
+            k.own_over = o.parse().map_err(|_| format!("the own time in {line:?}"))?;
+        } else if let Some(rest) = body.trim_start().strip_prefix("spent ") {
             // The times the switch's own budget ran out in the phase (a line of its own; the
             // logs made before it existed have none, and count 0).
             let mut w = rest.split_whitespace();
@@ -1050,6 +1061,19 @@ pub fn table(result: &RunResult, label: &str) -> String {
         );
     }
     out += &format!(
+        "  steps, the own time of the longest (ticks of the counter the thread ran; the limit is {}):\n",
+        netd::response::STEP_LIMIT_TICKS
+    );
+    for (phase, report) in &result.phases {
+        let k = &report.kinds[STEP];
+        out += &format!(
+            "  {:<20} {:>7} ticks, {} over the limit\n",
+            phase.name(),
+            k.own_max_ticks,
+            k.own_over
+        );
+    }
+    out += &format!(
         "  histograms, buckets of {BUCKET_US} us from 0 (the last, from {} us, holds all above):\n",
         (BUCKETS as u64 - 1) * BUCKET_US
     );
@@ -1472,6 +1496,9 @@ mod tests {
             ));
             if kind == "timer" {
                 lines.push(format!("{PREFIX}{seq} timer spent 3 grid 2 gridmax 450"));
+            }
+            if kind == "step" {
+                lines.push(format!("{PREFIX}{seq} step own max 13374 over 1"));
             }
             for row in 0..BUCKETS / ROW {
                 let values: Vec<String> = hist[row * ROW..(row + 1) * ROW]
