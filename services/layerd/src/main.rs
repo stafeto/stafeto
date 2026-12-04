@@ -634,10 +634,10 @@ fn main(_: u64) -> u64 {
     STOPPED
 }
 
-/// `slow-build`: each step of the build of the index takes 8 ms more, so the build of the 8,192
+/// `probe-slow-build`: each step of the build of the index takes 8 ms more, so the build of the 8,192
 /// names runs for tens of seconds, for the probe that shows the build holds no window of the clients
-/// and no limit of the start deadline of init (`cargo xtask layer-restart slow-build`).
-#[cfg(feature = "slow-build")]
+/// and no limit of the start deadline of init (`cargo xtask layer-restart probe-slow-build`).
+#[cfg(feature = "probe-slow-build")]
 fn slow_build() {
     let until = rt::time::now() + rt::time::ns_to_ticks(8_000_000);
     while rt::time::now() < until {
@@ -3842,7 +3842,7 @@ impl Service<0> for Layerd {
         self.core.volume.inner.stats.begin_step();
         self.core.volume.level = datathread::build_level();
         let finished = self.core.build_step();
-        #[cfg(feature = "slow-build")]
+        #[cfg(feature = "probe-slow-build")]
         slow_build();
         let build_waits = self.core.take_waiting();
         if !self.ready {

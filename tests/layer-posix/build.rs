@@ -60,6 +60,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_SCRIPT", "script"),
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
         ("CARGO_FEATURE_PHASE_RESTART", "restart"),
+        ("CARGO_FEATURE_PHASE_BUILDING", "building"),
         ("CARGO_FEATURE_PHASE_ROLLBACK", "rollback"),
         ("CARGO_FEATURE_PHASE_ROLLBACKREREAD", "rollbackreread"),
         ("CARGO_FEATURE_PHASE_COPYRACE", "copyrace"),

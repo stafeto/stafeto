@@ -3370,7 +3370,152 @@ static int restart_first(void) {
     return 0;
 }
 
+
+/* ---------------------------------------------------------------- the build of the index (#675)
+ *
+ * The layer service is built with `probe-slow-build`: each step of the build of 8,192 names takes
+ * 8 ms more, about 40 s in all, which is longer than the window of 6.2 s of the clients and than the
+ * start deadline of init (30 s). The programs start when the service says READY, which it does
+ * before the build, and their calls wait for the event READY in the service. The probe runs in the
+ * process init started (a program started from the layered root waits for the build before its
+ * first instruction, and a fork needs the process service's process), with threads. */
+
+#define BUILD_THREADS 12
+
+static long build_wait[BUILD_THREADS];
+static int build_errno[BUILD_THREADS];
+
+static void *build_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    long t0 = mono_ms();
+    int rc = stat("/bin/layer-posix", &st);
+    build_errno[at] = rc == 0 ? 0 : errno;
+    build_wait[at] = mono_ms() - t0;
+    return NULL;
+}
+
+static volatile int building_handled;
+
+static void building_handler(int sig) {
+    (void)sig;
+    building_handled++;
+}
+
+/* A thread blocked on a stat during the build, and a signal sent to it: the result of the call and
+ * the times the handler ran. */
+struct building_signal {
+    int restart;
+    int rc;
+    int err;
+    long took;
+};
+
+static void *building_signal_thread(void *arg) {
+    struct building_signal *b = arg;
+    /* The thread was made with the signal blocked (the main thread blocks it): this one takes it. */
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = building_handler;
+    sa.sa_flags = b->restart ? SA_RESTART : 0;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+    struct stat st;
+    long t0 = mono_ms();
+    b->rc = stat("/bin/layer-posix", &st);
+    b->err = b->rc == 0 ? 0 : errno;
+    b->took = mono_ms() - t0;
+    return NULL;
+}
+
+/* Without SA_RESTART the call ends with EINTR after the handler ran (and asked again it waits on),
+ * with it the call goes on and is answered when the build ends. The thread of the second is not
+ * joined here: it waits with the 24 threads of the other check. */
+static pthread_t building_restarted;
+static struct building_signal building_restarted_result = {1, 0, 0, 0};
+
+static int building_signal_start(struct building_signal *b, pthread_t *t) {
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    /* The main thread does not take the signal: the thread that waits does. */
+    LP_CHECK(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
+    LP_CHECK(pthread_create(t, NULL, building_signal_thread, b) == 0);
+    struct timespec pause = {1, 0};
+    nanosleep(&pause, NULL);
+    LP_CHECK(pthread_kill(*t, SIGUSR1) == 0);
+    return 0;
+}
+
+static int building_interrupted(void) {
+    struct building_signal b = {0, 0, 0, 0};
+    pthread_t t;
+    building_handled = 0;
+    LP_CHECK(building_signal_start(&b, &t) == 0);
+    LP_CHECK(pthread_join(t, NULL) == 0);
+    printf("layer-posix: building signal (no SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
+           b.rc, b.err, b.took, building_handled);
+    LP_CHECK(building_handled == 1);
+    LP_CHECK(b.rc == -1 && b.err == EINTR && b.took < 6000);
+    return 0;
+}
+
+/* Twelve threads of one process (with the thread of the signal, 13 of the 16 path calls a session
+ * of the data file service may have at once when the build ends), and the thread of the signal with
+ * SA_RESTART, wait for the build at once. The service holds four notifications of a session (`PER_OWNER`) and answers STARTING
+ * to the others, who pause and ask again with no window. None ends with EIO, the longest wait is more
+ * than the window of 6.2 s, and the thread that took the signal with SA_RESTART went on and was
+ * answered when the build ended. */
+static int building_waiters(void) {
+    pthread_t id[BUILD_THREADS];
+    building_handled = 0;
+    LP_CHECK(building_signal_start(&building_restarted_result, &building_restarted) == 0);
+    for (long k = 0; k < BUILD_THREADS; k++) {
+        LP_CHECK(pthread_create(&id[k], NULL, build_stat, (void *)(intptr_t)k) == 0);
+    }
+    int failed = 0;
+    long longest = 0;
+    for (long k = 0; k < BUILD_THREADS; k++) {
+        LP_CHECK(pthread_join(id[k], NULL) == 0);
+        if (build_errno[k] != 0) {
+            failed++;
+            printf("layer-posix: building: thread %ld failed with errno %d after %ld ms\n", k,
+                   build_errno[k], build_wait[k]);
+        }
+        if (build_wait[k] > longest) longest = build_wait[k];
+    }
+    LP_CHECK(pthread_join(building_restarted, NULL) == 0);
+    printf("layer-posix: building signal (SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
+           building_restarted_result.rc, building_restarted_result.err, building_restarted_result.took,
+           building_handled);
+    printf("layer-posix: building: %d of %d threads failed, longest wait %ld ms\n", failed,
+           BUILD_THREADS, longest);
+    LP_CHECK(failed == 0);
+    LP_CHECK(longest > 6200);
+    LP_CHECK(building_handled == 1);
+    LP_CHECK(building_restarted_result.rc == 0 && building_restarted_result.took > 6200);
+    return 0;
+}
+
+static int building_first(void) {
+    run_check("a program blocked on the build is interrupted by a signal as the rules say", building_interrupted);
+    run_check("twelve threads wait for the build with no EIO and past the window", building_waiters);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: building checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
+    /* The building probe runs in the process init started: a program started from the layered
+     * root would wait for the build before its first instruction. */
+    if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ);
@@ -3398,6 +3543,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "run") == 0) return first();
     if (argc > 1 && strcmp(argv[1], "script") == 0) return script_first();
     if (argc > 1 && strcmp(argv[1], "restart") == 0) return restart_first();
+    if (argc > 1 && strcmp(argv[1], "building") == 0) return building_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();
