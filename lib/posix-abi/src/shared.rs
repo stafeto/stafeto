@@ -157,7 +157,18 @@ pub fn kept_by_fork_from(
 pub fn pipes_kept_by_fork(
     out: &mut [proto_pipe::Endpoint; proto_pipe::HELD_MAX],
 ) -> Result<usize, i32> {
-    process_state(|files| Ok(files.pipes_kept_by_fork(out)))
+    let mut count = process_state(|files| Ok(files.pipes_kept_by_fork(out)))?;
+    // The child inherits the mappings, and with them the memfds that only they hold.
+    let mut held = [0u32; crate::memfd::MAPS_MAX];
+    let n = crate::allocation::heap(|state| state.memfd.held_only(&mut held));
+    for &id in &held[..n] {
+        let end = proto_pipe::Endpoint::anonymous(id);
+        if count < out.len() && !out[..count].contains(&end) {
+            out[count] = end;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// A portion of the descriptions of sockets of the network service a forked
@@ -476,6 +487,15 @@ fn pipe_reply(transport: Transport, end: u32, count: u32, out: &mut Writer) -> R
     Reply::Bytes(&bytes[..n]).write(out).map_err(|_| EIO)
 }
 
+/// The reply of a read of a memfd: the bytes from the offset of the description, up to one message.
+#[inline(never)]
+fn memfd_reply(transport: Transport, end: u32, count: u32, out: &mut Writer) -> Result<(), i32> {
+    let mut bytes = [0; posix_fs::MAX_READ];
+    let extent = (count as usize).min(bytes.len());
+    let n = crate::memfd::read(transport, end, &mut bytes[..extent], None)?;
+    Reply::Bytes(&bytes[..n]).write(out).map_err(|_| EIO)
+}
+
 /// The reply of a read of the console through the terminal service (5f),
 /// its bytes once they came.
 #[inline(never)]
@@ -519,6 +539,9 @@ fn data_reply(data: posix_fs::DataTarget, count: u32, out: &mut Writer) -> Resul
 /// read files).
 fn read_reply(fd: u32, count: u32, out: &mut Writer) -> Result<(), i32> {
     held(fd, |transport, target| match target {
+        Target::Pipe(end) if proto_pipe::memfd::is_memfd(end) => {
+            memfd_reply(transport, end, count, &mut *out)
+        }
         Target::Pipe(end) => pipe_reply(transport, end, count, &mut *out),
         Target::Fifo(target) => {
             let mut bytes = [0; proto_pipe::MAX_READ];
@@ -737,6 +760,10 @@ fn number_operation(request: Request<'_>) -> Result<u64, i32> {
                     .write(extent)
                     .map(|n| n as u64)
                     .map_err(|status| crate::error(posix_fs::FsError::from(status))),
+                // A memfd takes all the bytes through windows of its parts.
+                Target::Pipe(end) if proto_pipe::memfd::is_memfd(end) => {
+                    crate::memfd::write(transport, end, bytes, None).map(|n| n as u64)
+                }
                 // The write of a pipe waits here, outside the lock.
                 Target::Pipe(end) => crate::pipes::write(transport, end, bytes).map(|n| n as u64),
                 Target::Net(net) => crate::net::write(net.description, bytes).map(|n| n as u64),
@@ -775,6 +802,19 @@ fn number_operation(request: Request<'_>) -> Result<u64, i32> {
                     _ => return Err(EINVAL),
                 };
                 return crate::data::seek(data, offset, whence);
+            }
+            if let Target::Pipe(end) = target
+                && proto_pipe::memfd::is_memfd(end)
+            {
+                let whence = match origin {
+                    posix_fs::SeekFrom::Start => 0,
+                    posix_fs::SeekFrom::Current => 1,
+                    posix_fs::SeekFrom::End => 2,
+                    posix_fs::SeekFrom::Data => 3,
+                    posix_fs::SeekFrom::Hole => 4,
+                };
+                return crate::memfd::seek(transport, end, offset, whence)
+                    .map(|value| value as u64);
             }
             if let Target::Layer(layer) = target {
                 let whence = match origin {

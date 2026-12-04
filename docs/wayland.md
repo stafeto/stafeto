@@ -88,7 +88,7 @@ The names are not added to libc. Where the link needs one, the port gives a loca
 | `signalfd` | `src/event-loop.c:733` (`wl_event_loop_add_signal`); `frontend/main.c` for SIGTERM, SIGUSR2 and SIGCHLD | shim, ENOSYS |
 | `memfd_create` and the seals (`F_ADD_SEALS`, `F_GET_SEALS`, `F_SEAL_*`, `MFD_*`) | `src/wayland-shm.c:379` (under `HAVE_MEMFD_CREATE`); `shared/os-compatibility.c:197`, `:319` | no call is built: `config.h` sets `HAVE_MEMFD_CREATE` only when libc.a defines the function, and the header of the seals must come with it |
 | `flock` | `src/wayland-server.c:1871` (the lock of the socket) | defined, answers ENOSYS: a server cannot start |
-| `mremap` | `src/wayland-shm.c:110` (a pool grows) | defined: resizes and moves a mapping of a memfd while the process holds a descriptor of it (the server of libwayland closes its descriptor of a pool right after `mmap`, so a growth of a pool needs the descriptor kept or the mapping asked again); ENOSYS for other mappings |
+| `mremap` | `src/wayland-shm.c:110` (a pool grows) | defined: resizes and moves a mapping of a memfd, also after the descriptor was closed (the mapping holds the file); ENOSYS for other mappings |
 | `SO_PEERCRED` through `getsockopt` | `src/wayland-os.c:121`, `src/wayland-server.c:602` | the macro and `struct ucred` exist; the service must answer |
 
 The shim headers `<sys/eventfd.h>`, `<sys/timerfd.h>` and `<sys/signalfd.h>` of

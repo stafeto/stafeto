@@ -431,12 +431,6 @@ pub fn read(number: c_int, buffer: &mut [u8]) -> Result<usize, c_int> {
     if fastnet::above_table(number) {
         return fastnet::read_cold(number, buffer);
     }
-    // A memfd is read through a window of its parts, from the offset the service keeps.
-    if let Some(result) = memfd::with_memfd(number, |transport, id| {
-        memfd::read(transport, id, buffer, None)
-    }) {
-        return result;
-    }
     let point = threads::cancel::Point::begin();
     // A large read of a stream socket goes through the shared buffer.
     let result = match net::read_large(number, buffer) {
@@ -455,6 +449,15 @@ pub fn read(number: c_int, buffer: &mut [u8]) -> Result<usize, c_int> {
 fn read_inner(number: c_int, buffer: &mut [u8]) -> Result<usize, c_int> {
     let mut message = [0; MESSAGE_MAX];
     let fd = fd(number)?;
+    // A read of a memfd of more than one message goes through windows of its parts at once (a
+    // smaller one is answered in `shared::read_reply`).
+    if buffer.len() > posix_request::MAX_READ
+        && let Some(result) = memfd::with_memfd(number, |transport, id| {
+            memfd::read(transport, id, buffer, None)
+        })
+    {
+        return result;
+    }
     // A read of a file of more than one message goes through the buffer of the large reads.
     if buffer.len() > posix_request::MAX_READ
         && let Some(result) = read_file_large(fd, buffer)
@@ -641,11 +644,6 @@ pub fn write(number: c_int, bytes: &[u8]) -> Result<usize, c_int> {
     if fastnet::above_table(number) {
         return fastnet::write_cold(number, bytes);
     }
-    if let Some(result) = memfd::with_memfd(number, |transport, id| {
-        memfd::write(transport, id, bytes, None)
-    }) {
-        return result;
-    }
     let point = threads::cancel::Point::begin();
     let result = fd(number)
         .and_then(|fd| shared::number(Request::Write { fd, bytes }))
@@ -734,11 +732,6 @@ pub unsafe fn readv_data(number: c_int, iov: &[data::RawIov]) -> Option<Result<u
 pub fn lseek(number: c_int, offset: i64, origin: c_int) -> Result<i64, c_int> {
     if fastnet::above_table(number) {
         return fastnet::lseek_cold(number);
-    }
-    if let Some(result) = memfd::with_memfd(number, |transport, id| {
-        memfd::seek(transport, id, offset, origin)
-    }) {
-        return result;
     }
     let fd = fd(number)?;
     let origin = match origin {

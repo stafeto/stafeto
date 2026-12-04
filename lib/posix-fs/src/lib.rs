@@ -400,6 +400,26 @@ fn release_epoll(id: u32) {
     }
 }
 
+/// The function that says whether mappings of the process hold the memfd `end` (0 until
+/// `set_memfd_hold`): a close of its last descriptor then keeps it in the service.
+static MEMFD_HOLD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Names the function that takes the hold of the mappings on a memfd whose last descriptor
+/// closes: true when it holds, so that the service gets no close.
+pub fn set_memfd_hold(hold: fn(u32) -> bool) {
+    MEMFD_HOLD.store(hold as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn memfd_held(end: u32) -> bool {
+    let hook = MEMFD_HOLD.load(core::sync::atomic::Ordering::Acquire);
+    if hook == 0 {
+        return false;
+    }
+    // SAFETY: only `set_memfd_hold` stores a value, a `fn(u32) -> bool`.
+    let hook: fn(u32) -> bool = unsafe { core::mem::transmute::<usize, fn(u32) -> bool>(hook) };
+    hook(end)
+}
+
 /// The function that frees a timerfd when the last descriptor of it closes (0 until
 /// `set_timerfd_release`).
 static TIMERFD_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -717,6 +737,11 @@ impl Transport {
                 ram_closed(fd);
                 self.close_file(fd)
             }
+            // A memfd that mappings of the process show stays in the service until the last of
+            // them goes (the layer closes it then, `close_held_memfd`).
+            Some(Target::Pipe(end)) if proto_pipe::memfd::is_memfd(end) && memfd_held(end) => {
+                Ok(())
+            }
             Some(Target::Pipe(end)) => self.close_pipe(end),
             Some(Target::Fifo(pair)) => {
                 match self.pipe_endpoint_call(proto_pipe::Method::Close, pair.endpoint(), None) {
@@ -782,6 +807,12 @@ impl Transport {
             .close_exact(fd.prepared())
             .map(|_| ())
             .map_err(FsError::from)
+    }
+
+    /// The close of the memfd `end` that mappings held after its last descriptor went.
+    #[inline(never)]
+    pub fn close_held_memfd(&self, end: u32) -> Result<(), FsError> {
+        self.close_pipe(end)
     }
 
     #[inline(never)]

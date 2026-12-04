@@ -28,10 +28,24 @@
 #define SEEK_HOLE 4
 #endif
 
+/* The mappings the rows leave: the guest's table of the mappings of memfds has 64 places, and a
+ * mapping holds its file, so each row's are unmapped when it is over. */
+static struct {
+    void *p;
+    size_t len;
+} left[256];
+static int lefts;
+
 /* A shared mapping of `len` bytes of the file, or NULL with errno set. */
 static char *map(int fd, size_t len, int prot) {
     void *p = mmap(NULL, len, prot, MAP_SHARED, fd, 0);
+    if (p != MAP_FAILED && lefts < 256) left[lefts].p = p, left[lefts++].len = len;
     return p == MAP_FAILED ? NULL : p;
+}
+
+static void unmap_all(void) {
+    for (int k = 0; k < lefts; k++) munmap(left[k].p, left[k].len);
+    lefts = 0;
 }
 
 static int exited_ok(pid_t pid) {
@@ -247,6 +261,7 @@ static void seals_keymap(void) {
             void *q = mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, fd, 0);
             ok = ok && r && strcmp(r, "xkb_keymap") == 0 && q != MAP_FAILED &&
                  strcmp(q, "xkb_keymap") == 0;
+            if (q != MAP_FAILED) munmap(q, PAGE);
         }
     }
     if (fd >= 0) close(fd);
@@ -751,33 +766,188 @@ static void mremap_other_enosys(void) {
     row("memfd.mremap-other-enosys", ok);
 }
 
+/* The mapping holds the file: after the last descriptor went, the file grown by another process
+ * is followed by mremap (libwayland's server closes the descriptor of a pool right after mmap). */
+static void mremap_after_close(void) {
+    int fd = memfd_create("held", 0), ok = 0, gate[2], back[2];
+    if (fd >= 0 && ftruncate(fd, PAGE) == 0 && pipe(gate) == 0 && pipe(back) == 0) {
+        char *a = map(fd, PAGE, PROT_READ | PROT_WRITE);
+        pid_t pid = a ? fork() : -1;
+        if (pid == 0) {
+            char c;
+            if (read(gate[0], &c, 1) != 1) _exit(1);
+            if (ftruncate(fd, 3 * PAGE) != 0 || pwrite(fd, "n", 1, 2 * PAGE + 5) != 1) _exit(2);
+            if (write(back[1], "x", 1) != 1) _exit(3);
+            _exit(0);
+        }
+        if (a) a[7] = 'o';
+        close(fd);
+        /* The child grows the file; the parent has no descriptor of it. */
+        char c = 0;
+        ok = pid > 0 && write(gate[1], "g", 1) == 1 && read(back[0], &c, 1) == 1 && exited_ok(pid);
+        char *q = ok ? mremap(a, PAGE, 3 * PAGE, MREMAP_MAYMOVE) : MAP_FAILED;
+        ok = ok && q != MAP_FAILED && q[7] == 'o' && q[2 * PAGE + 5] == 'n' && q[PAGE] == 0;
+        if (q != MAP_FAILED) munmap(q, 3 * PAGE);
+        close(gate[0]), close(gate[1]), close(back[0]), close(back[1]);
+        row("memfd.mremap-after-close", ok);
+        return;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.mremap-after-close", ok);
+}
+
+/* In the guest a memfd closed while a mapping shows it stays until the mapping goes (24 of them
+ * fill the room of a root); Linux counts no such room, and the row is yes there. */
+static void hold_released(void) {
+#ifdef FDX_GUEST
+    char *maps[40];
+    int made = 0, ok = 0;
+    for (; made < 40; made++) {
+        int fd = memfd_create("hold", 0);
+        if (fd < 0) break;
+        maps[made] = ftruncate(fd, PAGE) == 0 ? map(fd, PAGE, PROT_READ) : NULL;
+        close(fd);
+        if (!maps[made]) break;
+    }
+    /* The room of the root is full though no descriptor is open. */
+    int more = memfd_create("more", 0);
+    ok = made > 0 && made < 40 && more == -1 && errno == ENFILE;
+    if (more >= 0) close(more);
+    for (int k = 0; k < made; k++) munmap(maps[k], PAGE);
+    /* The descriptions go with the last mapping: the room is free again (the closes go one
+     * turn of the service after the unmaps). */
+    int again = -1;
+    for (int tries = 0; tries < 2500 && again < 0 && ok; tries++) {
+        again = memfd_create("again", 0);
+        if (again < 0) {
+            struct timespec t = {0, 2 * 1000000L};
+            nanosleep(&t, NULL);
+        }
+    }
+    ok = ok && again >= 0;
+    if (again >= 0) close(again);
+    row("memfd.hold-released", ok);
+#else
+    row("memfd.hold-released", 1);
+#endif
+}
+
+/* A child of fork shows the mappings of its parent, and holds the files that only they hold. */
+static void fork_hold(void) {
+    int fd = memfd_create("fh", 0), ok = 0, gate[2], back[2];
+    if (fd >= 0 && ftruncate(fd, PAGE) == 0 && pipe(gate) == 0 && pipe(back) == 0) {
+        char *a = map(fd, PAGE, PROT_READ | PROT_WRITE);
+        pid_t keeper = a ? fork() : -1;
+        if (keeper == 0) {
+            /* The keeper holds a descriptor, grows the file and waits. */
+            char c;
+            if (ftruncate(fd, 2 * PAGE) != 0 || pwrite(fd, "k", 1, PAGE + 3) != 1) _exit(1);
+            if (write(back[1], "x", 1) != 1 || read(gate[0], &c, 1) != 1) _exit(2);
+            _exit(0);
+        }
+        char c = 0;
+        ok = keeper > 0 && read(back[0], &c, 1) == 1;
+        if (a) a[1] = 'f';
+        close(fd);
+        pid_t pid = ok ? fork() : -1;
+        if (pid == 0) {
+            char *q = mremap(a, PAGE, 2 * PAGE, MREMAP_MAYMOVE);
+            _exit(q != MAP_FAILED && q[1] == 'f' && q[PAGE + 3] == 'k' ? 0 : 1);
+        }
+        ok = ok && exited_ok(pid);
+        if (keeper > 0) {
+            write(gate[1], "g", 1);
+            ok = exited_ok(keeper) && ok;
+        }
+        close(gate[0]), close(gate[1]), close(back[0]), close(back[1]);
+        row("memfd.fork-hold", ok);
+        return;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.fork-hold", ok);
+}
+
+/* The table of the guest has 64 places for the mappings of memfds of a process, and the 65th mmap
+ * is ENOMEM; Linux has no such table. */
+static void map_table_full(void) {
+    int fd = memfd_create("table", 0), ok = 0, made = 0;
+    char *maps[70];
+    if (fd >= 0 && ftruncate(fd, 70 * PAGE) == 0) {
+        for (; made < 70; made++) {
+            void *p = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)made * PAGE);
+            if (p == MAP_FAILED) break;
+            maps[made] = p;
+        }
+        ok = made == 64 && errno == ENOMEM;
+        for (int k = 0; k < made; k++) munmap(maps[k], PAGE);
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.map-table-full", ok);
+}
+
 void fdx_memfd(void) {
     name_too_long();
+    unmap_all();
     size_zero();
+    unmap_all();
     grow_shared();
+    unmap_all();
     scm_map();
+    unmap_all();
     fork_map();
+    unmap_all();
     exec_keeps();
+    unmap_all();
     fstat_row();
+    unmap_all();
     seals_keymap();
+    unmap_all();
     no_sealing_eperm();
+    unmap_all();
     seals_on_no_memfd();
+    unmap_all();
     map_past_end();
+    unmap_all();
     private_copy();
+    unmap_all();
     shrink_no_sigbus();
+    unmap_all();
     seal_write_busy();
+    unmap_all();
     eight_parts();
+    unmap_all();
     many_parts();
+    unmap_all();
     map_tail_grows();
+    unmap_all();
     read_write();
+    unmap_all();
     shared_offset();
+    unmap_all();
     pread_pwrite();
+    unmap_all();
     lseek_end();
+    unmap_all();
     write_grows();
+    unmap_all();
     write_sealed_eperm();
+    unmap_all();
     shrink_grow_zero();
+    unmap_all();
     shrink_under_write_seal();
+    unmap_all();
     mremap_maymove();
+    unmap_all();
     mremap_in_place();
+    unmap_all();
     mremap_other_enosys();
+    unmap_all();
+    mremap_after_close();
+    unmap_all();
+    hold_released();
+    unmap_all();
+    fork_hold();
+    unmap_all();
+    map_table_full();
+    unmap_all();
 }

@@ -259,20 +259,33 @@ pub(crate) enum Place {
     Pin(posix_fs::PinRef),
 }
 
+/// What pread and pwrite run on: a file of the RAM service, or a memfd.
+enum AtTarget {
+    Ram(posix_fs::RamTarget),
+    Memfd(u32),
+}
+
 /// pread and pwrite: at `offset`, the description's own offset as it
 /// was (READ_AT and WRITE_AT of the service), outside the lock.
 fn at_offset(
     place: Place,
     offset: i64,
-    run: impl FnOnce(Transport, posix_fs::RamTarget, u64) -> Result<usize, posix_fs::FsError>,
+    run: impl FnOnce(Transport, AtTarget, u64) -> Result<usize, c_int>,
 ) -> isize {
     let body = |transport, target| {
-        // The console has no offset: ESPIPE.
-        let Target::Ram(fd) = target else {
+        // A memfd has an offset to give: through a window of its parts.
+        let at = if let Target::Pipe(id) = target
+            && posix_abi::memfd::is_memfd(id)
+        {
+            AtTarget::Memfd(id)
+        } else if let Target::Ram(fd) = target {
+            AtTarget::Ram(fd)
+        } else {
+            // The console has no offset: ESPIPE.
             return Err(ESPIPE);
         };
         let offset = u64::try_from(offset).map_err(|_| EINVAL)?;
-        run(transport, fd, offset).map_err(posix_abi::error)
+        run(transport, at, offset)
     };
     let result = match place {
         Place::Fd(fd) => number(fd).and_then(|fd| posix_abi::shared::held(fd, body)),
@@ -302,22 +315,6 @@ pub(crate) fn is_file(fd: c_int) -> bool {
 pub unsafe extern "C" fn stafeto_pread(fd: c_int, buf: *mut u8, len: usize, offset: i64) -> isize {
     if posix_abi::fastnet::is_fast(fd) {
         return -(posix_abi::fastnet::unsupported(fd) as isize);
-    }
-    // A memfd reads from the offset through a window of its parts.
-    if len > 0 {
-        // SAFETY: the caller's promise.
-        let out = unsafe { core::slice::from_raw_parts_mut(buf, len) };
-        if let Some(result) = call(|| {
-            Ok(posix_abi::memfd::with_memfd(fd, |transport, id| {
-                let at = u64::try_from(offset).map_err(|_| EINVAL)?;
-                posix_abi::memfd::read(transport, id, out, Some(at))
-            }))
-        })
-        .ok()
-        .flatten()
-        {
-            return value(result.map(|n| n as i64)) as isize;
-        }
     }
     // SAFETY: the caller's promise.
     unsafe { read_at(Place::Fd(fd), buf, len, offset, true) }
@@ -401,17 +398,25 @@ pub(crate) unsafe fn read_at(
         let at = offset.saturating_add(done as i64);
         let rest = &mut out[done..];
         let got = at_offset(place, at, |files, target, at| {
+            let target = match target {
+                AtTarget::Ram(target) => target,
+                AtTarget::Memfd(id) => return posix_abi::memfd::read(files, id, rest, Some(at)),
+            };
             // A file that cannot change reads from the process's copy of it; the fill of a
             // mapping takes a copy that is there and makes none.
-            if let Some(read) = posix_abi::filecache::pread(&files, target, at, rest, buffered) {
-                return read;
-            }
-            posix_abi::filecache::note_service_read();
-            let fd = target.fd();
-            if buffered && let Some(read) = posix_abi::pread_file_large(&files, fd, at, rest) {
-                return read;
-            }
-            files.read_at(fd, at, rest)
+            let read = (|| {
+                if let Some(read) = posix_abi::filecache::pread(&files, target, at, rest, buffered)
+                {
+                    return read;
+                }
+                posix_abi::filecache::note_service_read();
+                let fd = target.fd();
+                if buffered && let Some(read) = posix_abi::pread_file_large(&files, fd, at, rest) {
+                    return read;
+                }
+                files.read_at(fd, at, rest)
+            })();
+            read.map_err(posix_abi::error)
         });
         if full_portion(got, size) {
             done += got as usize;
@@ -446,22 +451,6 @@ pub unsafe extern "C" fn stafeto_pwrite(
             Ok(count) => count,
             Err(errno) => -(errno as isize),
         };
-    }
-    // A memfd writes at the offset through a window of its parts.
-    if len > 0 {
-        // SAFETY: the caller's promise.
-        let bytes = unsafe { core::slice::from_raw_parts(buf, len) };
-        if let Some(result) = call(|| {
-            Ok(posix_abi::memfd::with_memfd(fd, |transport, id| {
-                let at = u64::try_from(offset).map_err(|_| EINVAL)?;
-                posix_abi::memfd::write(transport, id, bytes, Some(at))
-            }))
-        })
-        .ok()
-        .flatten()
-        {
-            return value(result.map(|n| n as i64)) as isize;
-        }
     }
     // SAFETY: the caller's promise.
     unsafe { write_at(Place::Fd(fd), buf, len, offset) }
@@ -568,8 +557,11 @@ pub(crate) unsafe fn write_at(place: Place, buf: *const u8, len: usize, offset: 
     loop {
         let rest = &bytes[done..];
         let at = offset.saturating_add(done as i64);
-        let got = at_offset(place, at, |files, target, at| {
-            files.write_at(target.fd(), at, rest)
+        let got = at_offset(place, at, |files, target, at| match target {
+            AtTarget::Ram(target) => files
+                .write_at(target.fd(), at, rest)
+                .map_err(posix_abi::error),
+            AtTarget::Memfd(id) => posix_abi::memfd::write(files, id, rest, Some(at)),
         });
         if got == extent as isize && rest.len() > extent {
             done += extent;

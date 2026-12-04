@@ -90,3 +90,7 @@ memfd.mremap-maymove: yes
 memfd.mremap-in-place: yes
 memfd.mremap-other-enosys: no
 memfd.shrink-under-write-seal: yes
+memfd.mremap-after-close: yes
+memfd.hold-released: yes
+memfd.fork-hold: yes
+memfd.map-table-full: no

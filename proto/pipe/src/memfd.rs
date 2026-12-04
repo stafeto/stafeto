@@ -30,8 +30,8 @@
 //!   MAP_WRITE when writable). SEALED when a write mapping is asked for (`MAP_MODE_WRITE`) and
 //!   `SEAL_WRITE` or `SEAL_FUTURE_WRITE` is set; `MAP_MODE_WRITE_IF` gives read-only handles
 //!   then. `MAP_MODE_ZERO` gives write handles whatever the seals say, for a range that lies
-//!   wholly at or past the size of the file (the bytes a shortening cut off): SEALED for any
-//!   other.
+//!   at or past the page that holds the size of the file (the bytes a shortening cut off, whole
+//!   pages): SEALED for any other.
 //! - MEMFD_SEALS: the end, the operation u32 (`SEALS_GET`, `SEALS_ADD`), the seals u32. Reply:
 //!   status, the seals u32. SEALED (EPERM) for an add with `SEAL_SEAL` set, INVALID for a bit that
 //!   is no seal.

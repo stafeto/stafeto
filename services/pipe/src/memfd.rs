@@ -14,11 +14,11 @@ use proto_pipe::Endpoint;
 use proto_pipe::RDWR;
 use proto_pipe::event::EVENTFDS;
 use proto_pipe::memfd::{
-    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS, MEMFD_END, MEMFDS,
-    MEMFDS_PER_ROOT, NAME_KEPT, NO_DATA, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS, PARTS_MAX,
-    PARTS_PER_ROOT, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEAL_EXEC, SEAL_FUTURE_WRITE, SEAL_GROW,
-    SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD, SEALS_ALL, SEALS_GET, SIZE_MAX, STALE,
-    WHENCE_CUR, WHENCE_DATA, WHENCE_END, WHENCE_HOLE, WHENCE_SET,
+    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS,
+    MEMFD_END, MEMFDS, MEMFDS_PER_ROOT, NAME_KEPT, NO_DATA, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS,
+    PARTS_MAX, PARTS_PER_ROOT, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEAL_EXEC, SEAL_FUTURE_WRITE,
+    SEAL_GROW, SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD, SEALS_ALL, SEALS_GET,
+    SIZE_MAX, STALE, WHENCE_CUR, WHENCE_DATA, WHENCE_END, WHENCE_HOLE, WHENCE_SET,
 };
 use proto_wire::watch;
 
@@ -239,9 +239,7 @@ impl Pipes {
         let m = &mut self.memfds.m[slot];
         let current = u64::from(m.size);
         let seals = u32::from(m.seals);
-        if size < current && seals & SEAL_SHRINK != 0
-            || size > current && seals & SEAL_GROW != 0
-        {
+        if size < current && seals & SEAL_SHRINK != 0 || size > current && seals & SEAL_GROW != 0 {
             return Err(SEALED);
         }
         if size > SIZE_MAX {
@@ -436,7 +434,8 @@ impl Pipes {
             MAP_MODE_WRITE_IF => !forbidden,
             // The bytes a shortening cut off are no content of the file: the caller zeroes them
             // whatever the seals say.
-            MAP_MODE_ZERO if offset < u64::from(m.size) => return Err(SEALED),
+            // The grant is of whole pages: the page that holds the new end is in it.
+            MAP_MODE_ZERO if offset < u64::from(m.size) / PAGE * PAGE => return Err(SEALED),
             MAP_MODE_ZERO => true,
             _ => return Err(INVALID),
         };
@@ -1137,23 +1136,35 @@ mod tests {
         // the file does not.
         p.memfd_seals(&held, e, SEALS_ADD, SEAL_FUTURE_WRITE | SEAL_WRITE)
             .unwrap();
-        assert_eq!(p.memfd_truncate(&held, e, 5), Ok((true, 3 * PAGE, PAGE)));
+        assert_eq!(
+            p.memfd_truncate(&held, e, PAGE - 20),
+            Ok((true, 3 * PAGE, PAGE))
+        );
         assert_eq!(
             p.memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE, 0),
             Err(SEALED)
         );
-        assert_eq!(
-            p.memfd_map(&held, e, 4, PAGE, MAP_MODE_ZERO, 0),
-            Err(SEALED)
-        );
-        let cut = p.memfd_map(&held, e, 5, 2 * PAGE, MAP_MODE_ZERO, 0).unwrap();
+        // The grant is of whole pages: the page that holds the new end is in it.
+        let cut = p
+            .memfd_map(&held, e, 0, 2 * PAGE, MAP_MODE_ZERO, 0)
+            .unwrap();
         assert!(cut.writable && cut.count == 1);
         assert_eq!(
             p.memfd_truncate(&held, e, 2 * PAGE),
-            Ok((true, 3 * PAGE, 5))
+            Ok((true, 3 * PAGE, PAGE - 20))
+        );
+        // A file that grew over the range keeps its content from the page of its end on only.
+        assert_eq!(
+            p.memfd_map(&held, e, 0, PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        assert!(
+            p.memfd_map(&held, e, 2 * PAGE, PAGE, MAP_MODE_ZERO, 0)
+                .is_ok()
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rw(
         p: &mut Pipes,
         held: &Held,

@@ -17,8 +17,8 @@ use core::ffi::c_int;
 use posix_fs::{Target, Transport};
 use proto_pipe::memfd::{
     ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS,
-    NAME_KEPT, NO_MORE,
-    NOEXEC_SEAL, PARTS_MAX, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEALS_ADD, SEALS_GET, SIZE_MAX,
+    NAME_KEPT, NO_MORE, NOEXEC_SEAL, PARTS_MAX, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEALS_ADD,
+    SEALS_GET, SIZE_MAX,
 };
 use proto_pipe::{Endpoint, Method};
 use proto_wire::{Reader, Status, Writer};
@@ -136,6 +136,8 @@ pub(crate) fn refusal(status: Status) -> Option<i32> {
         proto_pipe::memfd::NO_DATA => ENXIO,
         proto_pipe::INVALID => EINVAL,
         proto_pipe::BAD_FD => EBADF,
+        proto_pipe::NFILE => ENFILE,
+        proto_pipe::MFILE => EMFILE,
         _ => return None,
     })
 }
@@ -393,9 +395,14 @@ pub fn map(
         (true, false) => MAP_MODE_WRITE_IF,
         (false, _) => MAP_MODE_READ,
     };
+    // The layer remembers which file the pages show (`remap`) and holds the description for the
+    // mapping: a table with no place for it refuses the mapping, before and after the pages are
+    // made (another thread may take the last place between).
+    if !mmap::heap_memfd(|maps| maps.room()) {
+        return Err(ENOMEM);
+    }
     let base = show(transport, id, addr, fixed, false, pages, prot, mode, offset)?;
-    // The layer remembers which file the pages show (`remap`).
-    mmap::heap_memfd(|maps| {
+    let recorded = mmap::heap_memfd(|maps| {
         maps.record(Tag {
             address: base,
             pages,
@@ -404,6 +411,10 @@ pub fn map(
             offset,
         })
     });
+    if !recorded {
+        let _ = mmap::munmap(base, pages * PAGE);
+        return Err(ENOMEM);
+    }
     Ok(base)
 }
 
@@ -504,14 +515,22 @@ fn private_copy(
 }
 
 /// The mappings of memfds a process has made: where each is, which file and which bytes of it it
-/// shows. `mremap` finds the file here (the mapping alone does not name it). An entry goes when
-/// a call releases a page of its range (`munmap`, a mapping over it).
+/// shows. `mremap` finds the file here (the mapping alone does not name it), and the table holds
+/// the descriptions the mappings show: the last close of a descriptor of a memfd that a mapping
+/// shows does not reach the service, and the last mapping that goes closes it then (`hold`,
+/// `take_pending`). A call that releases pages of a mapping (`munmap`, a mapping over it) trims
+/// its entry: the entry goes with its last page.
 pub(crate) struct Maps {
     tags: [Option<Tag>; MAPS_MAX],
+    holds: [Hold; MAPS_MAX],
+    /// The descriptions whose last mapping went after their last descriptor: they are to be
+    /// closed (`release_pending`).
+    pending: [u32; MAPS_MAX],
+    pending_len: usize,
 }
 
-/// The mappings of memfds the table holds (a mapping past them has no `mremap`).
-const MAPS_MAX: usize = 32;
+/// The mappings of memfds the table holds (a mapping past them is refused with ENOMEM).
+pub const MAPS_MAX: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tag {
@@ -524,30 +543,141 @@ pub(crate) struct Tag {
     offset: u64,
 }
 
+/// A description the mappings show: the entries that name it, and whether its last descriptor
+/// went (the mappings are all that holds it in the service then).
+#[derive(Clone, Copy)]
+struct Hold {
+    /// The description (0 for a free place: a memfd's number has bit 28 set).
+    id: u32,
+    maps: u16,
+    closed: bool,
+}
+
+impl Hold {
+    const FREE: Hold = Hold {
+        id: 0,
+        maps: 0,
+        closed: false,
+    };
+}
+
 impl Maps {
     pub(crate) const fn new() -> Maps {
         Maps {
             tags: [None; MAPS_MAX],
+            holds: [Hold::FREE; MAPS_MAX],
+            pending: [0; MAPS_MAX],
+            pending_len: 0,
         }
     }
 
-    /// The entries that meet `[address, address + pages * PAGE)` go.
+    /// Whether the table has a place for one more entry.
+    fn room(&self) -> bool {
+        self.tags.iter().any(|t| t.is_none())
+    }
+
+    /// One more entry names `id`.
+    fn add_map(&mut self, id: u32) {
+        let place = self
+            .holds
+            .iter()
+            .position(|h| h.id == id)
+            .or_else(|| self.holds.iter().position(|h| h.id == 0));
+        if let Some(place) = place {
+            let hold = &mut self.holds[place];
+            hold.id = id;
+            hold.maps += 1;
+        }
+    }
+
+    /// One entry that named `id` went: with the last, a description with no descriptor is
+    /// to be closed.
+    fn drop_map(&mut self, id: u32) {
+        let Some(place) = self.holds.iter().position(|h| h.id == id) else {
+            return;
+        };
+        let hold = &mut self.holds[place];
+        hold.maps = hold.maps.saturating_sub(1);
+        if hold.maps == 0 {
+            if hold.closed && self.pending_len < MAPS_MAX {
+                self.pending[self.pending_len] = id;
+                self.pending_len += 1;
+            }
+            *hold = Hold::FREE;
+        }
+    }
+
+    /// The pages `[address, address + pages * PAGE)` are released: the entries that meet them are
+    /// trimmed or go, the middle of one makes two (the second is lost when no place is free).
     pub(crate) fn forget(&mut self, address: usize, pages: usize) {
         let end = address.saturating_add(pages * PAGE);
-        for tag in self.tags.iter_mut() {
-            if let Some(t) = tag
-                && t.address < end
-                && address < t.address + t.pages * PAGE
-            {
-                *tag = None;
+        for k in 0..MAPS_MAX {
+            let Some(t) = self.tags[k] else { continue };
+            let t_end = t.address + t.pages * PAGE;
+            if !(t.address < end && address < t_end) {
+                continue;
+            }
+            let left = address > t.address;
+            let right = end < t_end;
+            match (left, right) {
+                (false, false) => {
+                    self.tags[k] = None;
+                    self.drop_map(t.id);
+                }
+                (false, true) => {
+                    self.tags[k] = Some(Tag {
+                        address: end,
+                        pages: (t_end - end) / PAGE,
+                        offset: t.offset + (end - t.address) as u64,
+                        ..t
+                    });
+                }
+                (true, false) => {
+                    self.tags[k] = Some(Tag {
+                        pages: (address - t.address) / PAGE,
+                        ..t
+                    });
+                }
+                (true, true) => {
+                    self.tags[k] = Some(Tag {
+                        pages: (address - t.address) / PAGE,
+                        ..t
+                    });
+                    if let Some(free) = self.tags.iter().position(|x| x.is_none()) {
+                        self.tags[free] = Some(Tag {
+                            address: end,
+                            pages: (t_end - end) / PAGE,
+                            offset: t.offset + (end - t.address) as u64,
+                            ..t
+                        });
+                        self.add_map(t.id);
+                    }
+                }
             }
         }
     }
 
-    fn record(&mut self, tag: Tag) {
-        self.forget(tag.address, tag.pages);
-        if let Some(place) = self.tags.iter_mut().find(|t| t.is_none()) {
-            *place = Some(tag);
+    /// A new entry (false when the table is full).
+    fn record(&mut self, tag: Tag) -> bool {
+        let Some(place) = self.tags.iter().position(|t| t.is_none()) else {
+            return false;
+        };
+        self.tags[place] = Some(tag);
+        self.add_map(tag.id);
+        true
+    }
+
+    /// The entry that ends where the range `[address, address + pages * PAGE)` does gets `added`
+    /// pages more (the file's pages after it).
+    fn extend(&mut self, address: usize, pages: usize, added: usize) {
+        let end = address + pages * PAGE;
+        if let Some(t) = self
+            .tags
+            .iter_mut()
+            .flatten()
+            .find(|t| t.address <= address && t.address + t.pages * PAGE == end)
+        {
+            t.pages += added;
         }
     }
 
@@ -558,6 +688,82 @@ impl Maps {
             .flatten()
             .copied()
             .find(|t| t.address <= address && address + pages * PAGE <= t.address + t.pages * PAGE)
+    }
+
+    /// The last descriptor of `id` went: true when the mappings keep it.
+    fn hold(&mut self, id: u32) -> bool {
+        if cfg!(feature = "break-memfd-no-hold") {
+            return false;
+        }
+        match self.holds.iter_mut().find(|h| h.id == id && h.maps > 0) {
+            Some(hold) => {
+                hold.closed = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The descriptions that only the mappings hold, in `out`: the count.
+    pub(crate) fn held_only(&self, out: &mut [u32]) -> usize {
+        let mut n = 0;
+        for h in self.holds.iter().filter(|h| h.closed) {
+            if n < out.len() {
+                out[n] = h.id;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The next description to close, whose last mapping went.
+    fn take_pending(&mut self) -> Option<u32> {
+        if self.pending_len == 0 {
+            return None;
+        }
+        self.pending_len -= 1;
+        Some(self.pending[self.pending_len])
+    }
+}
+
+/// The hook of `posix_fs::set_memfd_hold`: the last descriptor of the memfd `id` went; true when
+/// mappings of the process show it, and the service keeps it.
+pub(crate) fn hold(id: u32) -> bool {
+    mmap::heap_memfd(|maps| maps.hold(id))
+}
+
+/// Closes in the service the descriptions whose last mapping went after their last descriptor
+/// (`munmap`, a mapping over them, `mremap`). Called by the calls that map and unmap, outside the
+/// heap's lock.
+pub fn release_pending() {
+    loop {
+        let Some(id) = mmap::heap_memfd(|maps| maps.take_pending()) else {
+            return;
+        };
+        let transport = crate::shared::with_files(|files| Ok(files.transport()));
+        if let Ok(transport) = transport {
+            let _ = transport.close_held_memfd(id);
+        }
+    }
+}
+
+/// Closes every description that only mappings hold: an `exec` drops the mappings, and the session
+/// goes on to the new image.
+pub fn release_held_for_exec() {
+    let mut ids = [0u32; MAPS_MAX];
+    let count = mmap::heap_memfd(|maps| {
+        let n = maps.held_only(&mut ids);
+        for id in &ids[..n] {
+            for h in maps.holds.iter_mut().filter(|h| h.id == *id) {
+                *h = Hold::FREE;
+            }
+        }
+        n
+    });
+    if let Ok(transport) = crate::shared::with_files(|files| Ok(files.transport())) {
+        for id in &ids[..count] {
+            let _ = transport.close_held_memfd(*id);
+        }
     }
 }
 
@@ -656,10 +862,17 @@ fn through(
 
 /// The bytes `[from, to)` of the file are zero.
 fn zero(transport: Transport, id: u32, from: u64, to: u64) -> Result<(), i32> {
-    through(transport, id, from, to - from, MAP_MODE_ZERO, |pointer, bytes, _| {
-        // SAFETY: `through` mapped `bytes` writable bytes from `pointer` for this call.
-        unsafe { core::ptr::write_bytes(pointer, 0, bytes) }
-    })
+    through(
+        transport,
+        id,
+        from,
+        to - from,
+        MAP_MODE_ZERO,
+        |pointer, bytes, _| {
+            // SAFETY: `through` mapped `bytes` writable bytes from `pointer` for this call.
+            unsafe { core::ptr::write_bytes(pointer, 0, bytes) }
+        },
+    )
 }
 
 /// `read` (`at` None: at the offset of the description, which moves) or `pread` (`at` the
@@ -815,8 +1028,8 @@ pub const MREMAP_DONTUNMAP: c_int = 4;
 /// the pages of the file that follow (at the same place when nothing is mapped after the range,
 /// else, with `MREMAP_MAYMOVE`, at a new place and the old pages unmapped). ENOSYS for any other
 /// mapping and for `MREMAP_FIXED` and `MREMAP_DONTUNMAP`, ENOMEM for a growth that has no room
-/// without `MREMAP_MAYMOVE` and for a growth of a file this process holds no descriptor of (the
-/// parts that follow come from the service, which names the file to its holders).
+/// without `MREMAP_MAYMOVE`. The mappings hold the description in the service, so the growth
+/// works after the last descriptor of the file was closed.
 pub fn remap(old: usize, old_len: usize, new_len: usize, flags: c_int) -> Result<usize, c_int> {
     if flags & !(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 {
         return Err(EINVAL);
@@ -832,30 +1045,19 @@ pub fn remap(old: usize, old_len: usize, new_len: usize, flags: c_int) -> Result
     old.checked_add(old_pages * PAGE).ok_or(EINVAL)?;
     let tag = mmap::heap_memfd(|maps| maps.find(old, old_pages)).ok_or(ENOSYS)?;
     let start = tag.offset + (old - tag.address) as u64;
-    let now = |address, pages, offset| Tag {
-        address,
-        pages,
-        offset,
-        ..tag
-    };
     if new_pages == old_pages {
         return Ok(old);
     }
     if new_pages < old_pages {
+        // The entry of the table is trimmed with the pages.
         mmap::munmap(old + new_pages * PAGE, (old_pages - new_pages) * PAGE)?;
-        mmap::heap_memfd(|maps| maps.record(now(old, new_pages, start)));
         return Ok(old);
     }
     start.checked_add((new_pages * PAGE) as u64).ok_or(ENOMEM)?;
-    // The file is named to its holders: one descriptor of it asks for the parts.
-    let number = crate::shared::with_files(|files| {
-        files
-            .descriptors()
-            .find(|(_, target, _)| *target == Target::Pipe(tag.id))
-            .map(|(number, _, _)| number)
-            .ok_or(ENOMEM)
-    })?;
-    crate::shared::held(number, |transport, _| {
+    // The description is held by the mapping (and by a descriptor, if there is one): the
+    // session asks the service for the parts that follow.
+    let transport = crate::shared::with_files(|files| Ok(files.transport()))?;
+    let grown: Result<usize, c_int> = (|| {
         let prot = mmap::prot_at(old).ok_or(ENOMEM)?;
         if cfg!(feature = "break-memfd-remap-copy") {
             // Anonymous memory with a copy of the pages: nothing of the file follows.
@@ -889,18 +1091,32 @@ pub fn remap(old: usize, old_len: usize, new_len: usize, flags: c_int) -> Result
         );
         match in_place {
             Ok(_) => {
-                mmap::heap_memfd(|maps| maps.record(now(old, new_pages, start)));
+                mmap::heap_memfd(|maps| maps.extend(old, old_pages, added));
                 Ok(old)
             }
             Err(ENOMEM) if flags & MREMAP_MAYMOVE != 0 => {
                 let moved = show(
                     transport, tag.id, 0, false, false, new_pages, prot, tag.mode, start,
                 )?;
+                // The new entry first, so that the description is never without one.
+                let recorded = mmap::heap_memfd(|maps| {
+                    maps.record(Tag {
+                        address: moved,
+                        pages: new_pages,
+                        offset: start,
+                        ..tag
+                    })
+                });
+                if !recorded {
+                    let _ = mmap::munmap(moved, new_pages * PAGE);
+                    return Err(ENOMEM);
+                }
                 mmap::munmap(old, old_pages * PAGE)?;
-                mmap::heap_memfd(|maps| maps.record(now(moved, new_pages, start)));
                 Ok(moved)
             }
             Err(errno) => Err(errno),
         }
-    })
+    })();
+    // A description the service no longer knows to this session is a mapping that has no hold.
+    grown.map_err(|errno| if errno == EBADF { ENOMEM } else { errno })
 }
