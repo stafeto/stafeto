@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The calls of the memfds (proto_pipe::memfd) in the program of the service: the five methods,
+//! and the handles of the parts, which the library of the service (`pipe::memfd`) numbers by slot
+//! and the program keeps.
+
+use super::*;
+use proto_pipe::memfd::{MAP_PARTS, NAME_KEPT, NO_SPACE, PARTS};
+
+impl PipeService {
+    /// MEMFD_CREATE: the flags and the name.
+    pub(super) fn memfd_create(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        let mut body = r.body();
+        let Ok(flags) = body.u32() else {
+            return Answer::Status(Status::BadSize);
+        };
+        let left = body.left();
+        if left > NAME_KEPT || !r.handles.is_empty() {
+            return Answer::Status(Status::BadSize);
+        }
+        let Ok(name) = body.bytes(left) else {
+            return Answer::Status(Status::BadSize);
+        };
+        if body.finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        if s.data.held.count() + self.named.reservations(s.label()) + 1 > HELD_MAX {
+            return status(proto_pipe::MFILE);
+        }
+        match self
+            .pipes
+            .memfd_create(&mut s.data.held, s.data.root, flags, name)
+        {
+            Ok(id) => words(r, &[id]),
+            Err(code) => status(code),
+        }
+    }
+
+    /// MEMFD_TRUNCATE: the end and the size. Reply: whether the size is set, and the capacity.
+    pub(super) fn memfd_truncate(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        let mut body = r.body();
+        let (end, size) = match (Endpoint::parse(&mut body), body.u64()) {
+            (Ok(end), Ok(size)) if body.finish().is_ok() && r.handles.is_empty() => (end, size),
+            _ => return Answer::Status(Status::BadSize),
+        };
+        match self.pipes.memfd_truncate(&s.data.held, end, size) {
+            Ok((done, capacity)) => {
+                let w = r.reply();
+                if w.u32(0).is_err() || w.u32(u32::from(done)).is_err() || w.u64(capacity).is_err()
+                {
+                    return Answer::Status(Status::BadSize);
+                }
+                Answer::Reply(Outgoing::new())
+            }
+            Err(code) => status(code),
+        }
+    }
+
+    /// MEMFD_GROW: a part, which the service keeps.
+    pub(super) fn memfd_grow(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let (end, seen, size) = match (Endpoint::parse(&mut body), body.u64(), body.u64()) {
+            (Ok(end), Ok(seen), Ok(size)) if body.finish().is_ok() => (end, seen, size),
+            _ => return Answer::Status(Status::BadSize),
+        };
+        // One memory object that may be mapped for reading and writing, copied and moved on.
+        let wanted = Rights::MAP_READ
+            .union(Rights::MAP_WRITE)
+            .union(Rights::DUPLICATE)
+            .union(Rights::TRANSFER);
+        if r.handles.len() != 1
+            || !matches!(r.handles.info(0), Some((ObjectKind::Memory, rights)) if rights.contains(wanted))
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        let memory = match r.handles.take::<Memory>(0) {
+            Ok(memory) => memory,
+            Err(e) => return Answer::Status(Status::Kernel(e)),
+        };
+        let Ok(info) = sys::memory_info(&memory) else {
+            return Answer::Status(Status::BadSize);
+        };
+        match self
+            .pipes
+            .memfd_grow(&s.data.held, end, seen, size, info.size)
+        {
+            Ok(slot) => {
+                self.parts[slot] = Some(memory);
+                Answer::Status(Status::Ok)
+            }
+            // The handle closes with `memory`.
+            Err(code) => status(code),
+        }
+    }
+
+    /// MEMFD_MAP: the parts of a range, as handles.
+    pub(super) fn memfd_map(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let parsed = (
+            Endpoint::parse(&mut body),
+            body.u64(),
+            body.u64(),
+            body.u32(),
+            body.u32(),
+        );
+        let (end, offset, length, mode, from) = match parsed {
+            (Ok(end), Ok(offset), Ok(length), Ok(mode), Ok(from))
+                if body.finish().is_ok() && r.handles.is_empty() =>
+            {
+                (end, offset, length, mode, from)
+            }
+            _ => return Answer::Status(Status::BadSize),
+        };
+        let out = match self
+            .pipes
+            .memfd_map(&s.data.held, end, offset, length, mode, from)
+        {
+            Ok(out) => out,
+            Err(code) => return status(code),
+        };
+        let rights = Rights::MAP_READ
+            .union(Rights::DUPLICATE)
+            .union(Rights::TRANSFER);
+        let rights = if out.writable {
+            rights.union(Rights::MAP_WRITE)
+        } else {
+            rights
+        };
+        let mut handles = Outgoing::new();
+        for &(slot, _, _) in &out.parts[..out.count] {
+            let Some(part) = self.parts[usize::from(slot)].as_ref() else {
+                return status(proto_pipe::BAD_FD);
+            };
+            let Ok(copy) = sys::handle_duplicate(part, rights) else {
+                return Answer::Status(Status::Kernel(Error::NoMemory));
+            };
+            if handles.push(copy.erase()).is_err() {
+                return Answer::Status(Status::BadSize);
+            }
+        }
+        let w = r.reply();
+        if w.u32(0).is_err()
+            || w.u64(out.size).is_err()
+            || w.u32(out.count as u32).is_err()
+            || w.u32(out.next).is_err()
+            || w.u32(u32::from(out.writable)).is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        for &(_, start, bytes) in &out.parts[..out.count] {
+            if w.u64(start).is_err() || w.u64(bytes).is_err() {
+                return Answer::Status(Status::BadSize);
+            }
+        }
+        Answer::Reply(handles)
+    }
+
+    /// MEMFD_SEALS: the seals, or with more of them.
+    pub(super) fn memfd_seals(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        let mut body = r.body();
+        let (end, op, seals) = match (Endpoint::parse(&mut body), body.u32(), body.u32()) {
+            (Ok(end), Ok(op), Ok(seals)) if body.finish().is_ok() && r.handles.is_empty() => {
+                (end, op, seals)
+            }
+            _ => return Answer::Status(Status::BadSize),
+        };
+        match self.pipes.memfd_seals(&s.data.held, end, op, seals) {
+            Ok(now) => words(r, &[now]),
+            Err(code) => status(code),
+        }
+    }
+}
+
+const _: () = assert!(MAP_PARTS == 4 && PARTS == 128 && NO_SPACE == 724);

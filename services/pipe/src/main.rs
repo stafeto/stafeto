@@ -37,6 +37,7 @@ use rt::service::{
 };
 use rt::sys;
 
+mod memfd_calls;
 mod named_open;
 use pipe::admissions::Admissions;
 use proto_pipe::Endpoint;
@@ -121,6 +122,9 @@ struct Tables {
     passes: [Option<Handle<Channel>>; PASSES_MAX],
     /// The kind of the service of each pass (`proto_pipe::sock::KIND_NET`, `KIND_DATA`), by slot.
     pass_kinds: [u8; PASSES_MAX],
+    /// The handles of the parts of the memfds, by part slot (the library of the service numbers
+    /// them).
+    parts: [Option<Handle<Memory>>; proto_pipe::memfd::PARTS],
     carried: Carries<OPERATIONS>,
 }
 struct Bss(UnsafeCell<core::mem::MaybeUninit<Tables>>);
@@ -143,6 +147,7 @@ impl Tables {
             rt::bss::fill_none(addr_of_mut!((*tables).sessions));
             rt::bss::fill_none(addr_of_mut!((*tables).births));
             rt::bss::fill_none(addr_of_mut!((*tables).passes));
+            rt::bss::fill_none(addr_of_mut!((*tables).parts));
             addr_of_mut!((*tables).pass_kinds).write([0; PASSES_MAX]);
             Pipes::initialize_at(addr_of_mut!((*tables).pipes));
             LongOps::initialize_at(addr_of_mut!((*tables).ops));
@@ -211,6 +216,7 @@ fn main(_: u64) -> u64 {
         io: &mut tables.io,
         passes: &mut tables.passes,
         pass_kinds: &mut tables.pass_kinds,
+        parts: &mut tables.parts,
         carried: &mut tables.carried,
         pending_carry: None,
         step,
@@ -287,6 +293,7 @@ struct PipeService {
     io: &'static mut [IoCapture; OPERATIONS],
     passes: &'static mut [Option<Handle<Channel>>; PASSES_MAX],
     pass_kinds: &'static mut [u8; PASSES_MAX],
+    parts: &'static mut [Option<Handle<Memory>>; proto_pipe::memfd::PARTS],
     carried: &'static mut Carries<OPERATIONS>,
     /// The slots of the send that is about to wait: `wait` files them under
     /// the operation it makes.
@@ -649,6 +656,10 @@ impl PipeService {
         // (at most one in a step, as the other descriptions go).
         if let Some(slot) = self.pipes.pass_closing() {
             self.passes[slot] = None;
+        }
+        // So is the handle of a part of a memfd that went.
+        if let Some(slot) = self.pipes.part_closing() {
+            self.parts[slot] = None;
         }
         self.tell_files();
         more
@@ -2047,6 +2058,11 @@ const PROBE_METHODS: &[u16] = &[
     45,
     46,
     47,
+    48,
+    49,
+    50,
+    51,
+    52,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -2221,6 +2237,11 @@ impl Service<0> for PipeService {
             }
             Some(Method::BrokerJobs) => self.broker_jobs(r),
             Some(Method::VerifySession) => self.verify_session(r),
+            Some(Method::MemfdCreate) => self.memfd_create(s, r),
+            Some(Method::MemfdGrow) => self.memfd_grow(s, r),
+            Some(Method::MemfdTruncate) => self.memfd_truncate(s, r),
+            Some(Method::MemfdMap) => self.memfd_map(s, r),
+            Some(Method::MemfdSeals) => self.memfd_seals(s, r),
             Some(
                 method @ (Method::PayerWitness
                 | Method::BrokerPrepare

@@ -58,8 +58,9 @@ impl Portion {
     };
 }
 /// The canonical queues a watch names are numbered below this: the ring ends, the sockets and the
-/// eventfds (`event::QUEUE_BASE + EVENTFDS`). `unique_queues` keeps a bit for each.
-pub const QUEUE_LIMIT: usize = crate::event::QUEUE_BASE as usize + proto_pipe::event::EVENTFDS;
+/// eventfds (`event::QUEUE_BASE + EVENTFDS`) and the one queue of the memfds (`memfd::QUEUE`).
+/// `unique_queues` keeps a bit for each.
+pub const QUEUE_LIMIT: usize = crate::memfd::QUEUE as usize + 1;
 const QUEUE_WORDS: usize = QUEUE_LIMIT.div_ceil(128);
 const _: () = assert!(QUEUE_LIMIT <= QUEUE_WORDS * 128 && QUEUE_WORDS * 128 <= 1 << 16);
 
@@ -316,11 +317,11 @@ mod tests {
 
     #[test]
     fn queues_of_the_eventfds_keep_a_bit_of_their_own() {
-        assert_eq!(QUEUE_LIMIT, 321);
+        assert_eq!(QUEUE_LIMIT, 322);
         // 320 and 64 share a bit of a word and no word.
         assert_eq!(
-            unique_queues(&[320, 64, 192, 320, 319, 0, 319]).collect::<Vec<_>>(),
-            [320, 64, 192, 319, 0]
+            unique_queues(&[320, 64, 192, 320, 321, 319, 0, 319, 321]).collect::<Vec<_>>(),
+            [320, 64, 192, 321, 319, 0]
         );
         const { assert!(QUEUE_LIMIT > 255) };
     }
