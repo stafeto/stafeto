@@ -37,6 +37,11 @@ break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
 break-no-txwd = []
 probe = []
+# `switch-response`: the response of the switch thread's period, from its release to the moment it blocks in `receive`, in a histogram
+# that CONFIG makes the service say (response.rs), for the measurement of the levels (`cargo xtask switch-response`). Off in every release image.
+switch-response = []
+# Deliberate break of that measurement: the switch thread is put one level below the stack's (the normal build puts it one above), so that the probe must see a slower switch.
+break-switch-below-stack = []
 # The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.
 probe-dump = []
 batch-16 = []

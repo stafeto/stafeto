@@ -240,6 +240,52 @@ unsafe impl GlobalAlloc for NoHeap {
 }
 
 /// The first 8 bytes of `own` from `at`, little-endian; 0 without them.
+/// A line of text built on the stack (the report of the switch's response is said from the
+/// service's main thread, and the service never allocates).
+#[cfg(feature = "switch-response")]
+struct Line {
+    bytes: [u8; 112],
+    len: usize,
+}
+
+#[cfg(feature = "switch-response")]
+impl Line {
+    fn new() -> Line {
+        Line {
+            bytes: [0; 112],
+            len: 0,
+        }
+    }
+
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+#[cfg(feature = "switch-response")]
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.bytes.len() {
+            return Err(core::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The level of the switch thread, its channel and its timer: one above the stack's, whose level
+/// is `level`. The build `break-switch-below-stack` puts it one below (the deliberate fault the
+/// probe `switch-response` must see).
+fn switch_level(level: u8) -> u8 {
+    if cfg!(feature = "break-switch-below-stack") {
+        level - 1
+    } else {
+        level + 1
+    }
+}
+
 fn word(own: &[u8], at: usize) -> u64 {
     own.get(at..at + 8)
         .and_then(|b| b.try_into().ok())
@@ -343,7 +389,7 @@ fn main(_: u64) -> u64 {
     // interrupts come to it (init binds the first line through it) and the
     // stack's notifications. The stack's copy with NOTIFY is for the
     // stack to wake it.
-    let Ok(switch_channel) = sys::channel_create(level + 1) else {
+    let Ok(switch_channel) = sys::channel_create(switch_level(level)) else {
         return NOT_REGISTERED;
     };
     let Ok(wake_switch) = sys::handle_duplicate(&switch_channel, Rights::NOTIFY) else {
@@ -573,7 +619,7 @@ fn main(_: u64) -> u64 {
         mac,
         flows_key,
         &settings,
-        level + 1,
+        switch_level(level),
         instances,
     ) {
         Ok(made) => made,
@@ -676,7 +722,7 @@ fn main(_: u64) -> u64 {
     let Ok(switch_thread) = switch::start(
         switch,
         &s.process,
-        level + 1,
+        switch_level(level),
         &wake_switch,
         budgets.switch(),
     ) else {
@@ -1322,6 +1368,9 @@ struct Driver<'a> {
     /// is no work of the service).
     #[cfg(feature = "probe")]
     report_due: bool,
+    /// The reports of the response said so far, and the frames the device had dropped at the last.
+    #[cfg(feature = "switch-response")]
+    response_seen: (u32, u64),
     /// When the counters of the queues were last said, and their sum then: a machine that
     /// nobody can log in to (the console of a cloud instance is all there is) shows them
     /// there, once in `queue::QUEUES_EVERY_NS` and only when they changed.
@@ -1425,6 +1474,8 @@ impl<'a> Driver<'a> {
             cleanup_due: false,
             #[cfg(feature = "probe")]
             report_due: false,
+            #[cfg(feature = "switch-response")]
+            response_seen: (0, 0),
             queues_said: (0, 0),
             queues_asked: false,
             armed: None,
@@ -2315,6 +2366,39 @@ impl Driver<'_> {
         self.report_queues();
     }
 
+    /// The report of the response of the switch thread's periods since the last report
+    /// (`netd::response`), said when a request asks for the totals (`GETOPT BUFFERED`, which
+    /// `posix-net stat` makes): for each kind of period a head line and the rows of the histogram,
+    /// each line under 128 bytes. The records are reset by the read, so each report is one
+    /// phase of the probe; `drops` are the frames the device's ring of receiving dropped since
+    /// the last report.
+    #[cfg(feature = "switch-response")]
+    fn report_response(&mut self) {
+        use netd::response::{BUCKETS, KINDS, ROW, head_text, row_text};
+        let (_, dropped, _) = self.inst.device.rx.counters();
+        let (seq, before) = self.response_seen;
+        let seq = seq + 1;
+        self.response_seen = (seq, dropped);
+        let drops = dropped.wrapping_sub(before);
+        for kind in 0..KINDS {
+            let snap = switch::RESPONSE.take(kind);
+            let mut head = Line::new();
+            head_text(
+                kind,
+                &snap,
+                if kind == 0 { drops } else { 0 },
+                now_ns(),
+                &mut head,
+            );
+            rt::println!("netd: switch response seq {seq} {}", head.text());
+            for row in 0..BUCKETS / ROW {
+                let mut text = Line::new();
+                row_text(kind, &snap, row, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+            }
+        }
+    }
+
     /// The counters of the probe's line.
     #[cfg(feature = "probe")]
     fn report_frames(&self) {
@@ -2897,10 +2981,17 @@ impl Service<0> for Driver<'_> {
         // answer went, so that the lines of the console do not count in the step. These builds
         // send the answer at once (`OWES_REPLY`); the others send it with the next receive, after
         // the bell below.
-        #[cfg(any(feature = "profile", feature = "probe", feature = "trace"))]
+        #[cfg(any(
+            feature = "profile",
+            feature = "probe",
+            feature = "trace",
+            feature = "switch-response"
+        ))]
         if core::mem::take(&mut self.inst.net.profile_due) {
             #[cfg(feature = "probe")]
             self.report_frames();
+            #[cfg(feature = "switch-response")]
+            self.report_response();
             #[cfg(feature = "profile")]
             self.profile_snapshot();
             #[cfg(feature = "trace")]
