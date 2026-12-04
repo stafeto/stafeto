@@ -1490,11 +1490,19 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
     // The program was quiet for 3 s, so the service's own check was running when the ROLLBACK came:
     // it gave way, and the ROLLBACK took what it takes with no check (about 0.1 s) and at most the
     // longest hash of one file of the volume (2 s under QEMU) more.
-    if !output
-        .lines
-        .iter()
-        .any(|l| l.contains("layerd: the check of the layers gave way to a rollback at layer"))
-    {
+    // On a fast host the check of the 8,192 names is over within the silence, and the service says
+    // so before the rollback is sent: then there was nothing to give way.
+    let at = |needle: &str| output.lines.iter().position(|l| l.contains(needle));
+    let gave_way = at("layerd: the check of the layers gave way to a rollback at layer").is_some();
+    let sent = at("layer-names: rollback sent at ");
+    let finished_before = sent.is_some_and(|sent| {
+        output.lines[..sent]
+            .iter()
+            .filter(|l| l.contains("layerd: layer ") && l.contains(" checked, "))
+            .count()
+            >= 2
+    });
+    if !gave_way && !finished_before {
         return Err("the check of the layers did not give way to the rollback".to_owned());
     }
     let rollback = loops

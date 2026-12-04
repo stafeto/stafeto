@@ -139,8 +139,19 @@ fn freeze_run(note: &[u8]) -> i32 {
             return 1;
         }
     };
+    finish_freeze(&s, &bytes[..n], frozen)
+}
+
+/// The end of a FREEZE whose reply is `bytes` (the `Frozen` record at the commit): a layer already
+/// sealed is told as it is, and an unsealed one is waited for with SEALED on the session `s`
+/// (#839). Prints `freeze ok frozen=N live=M root=R chain=C`; 0 when it is sealed.
+fn finish_freeze(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    bytes: &[u8],
+    frozen: l::Frozen,
+) -> i32 {
     if frozen.sealed.is_sealed() {
-        return result(&bytes[..n]);
+        return result(bytes);
     }
     let mut ask = Writer::new();
     if l::write_select(
@@ -154,7 +165,7 @@ fn freeze_run(note: &[u8]) -> i32 {
         say(format_args!("freeze FAILED: the request SEALED"));
         return 1;
     }
-    let (sealed, m) = match take_long(&s, ask.as_bytes(), "sealed") {
+    let (sealed, m) = match take_long(s, ask.as_bytes(), "sealed") {
         Ok(done) => done,
         Err(code) => return code,
     };
@@ -441,7 +452,11 @@ pub fn end_four(four: Four) -> i32 {
         say(format_args!("four FAILED: no answer to CANCEL"));
         return 1;
     };
-    if !matches!(long::Reply::read(answer.all()), Ok(long::Reply::Cancelled)) {
+    // The FREEZE answers at its commit (#839) and no longer holds the queue until its seal: when the
+    // copy up ends the orders behind it are decided at once, and the SQUASH of layers that do not
+    // exist was refused NOT_FOUND before this CANCEL came. Cancelled, or decided so.
+    let decided = answer.status() == l::NOT_FOUND;
+    if !decided && !matches!(long::Reply::read(answer.all()), Ok(long::Reply::Cancelled)) {
         say(format_args!(
             "four FAILED: the squash was not cancelled ({})",
             answer.status()
@@ -452,7 +467,10 @@ pub fn end_four(four: Four) -> i32 {
     let rolled = take_key(&b, kb, "rollback");
     let removed = take_key(&c, kc, "remove");
     match (frozen, rolled, removed) {
-        (Ok((bytes, n)), Err(_), Err(_)) => result(&bytes[..n]),
+        (Ok((bytes, n)), Err(_), Err(_)) => match l::Frozen::read(&bytes[..n]) {
+            Ok(frozen) => finish_freeze(&a, &bytes[..n], frozen),
+            Err(_) => result(&bytes[..n]),
+        },
         _ => {
             say(format_args!(
                 "four FAILED: the freeze ends and the two refusals come"

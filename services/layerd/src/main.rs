@@ -526,6 +526,7 @@ fn main(_: u64) -> u64 {
         freeze_op: None,
         finished: Results::new(),
         freeze_frozen: None,
+        seal_later: false,
         seal_waits: layerd::sealwait::SealWaits::new(),
         check_op: None,
         layer_op: None,
@@ -846,6 +847,8 @@ struct Layerd {
     /// The commit of the FREEZE is made (the layers frozen and live) and the reply waits for the
     /// seal of the layer.
     freeze_frozen: Option<(u8, u8)>,
+    /// The step of a commit leaves the order of the seal to the next step (`maintenance`).
+    seal_later: bool,
     /// The keys of SEALED that wait for the seal of a layer (`layerd::sealwait`).
     seal_waits: layerd::sealwait::SealWaits,
     /// The session that has a CHECK under way and its key.
@@ -1761,7 +1764,9 @@ impl Layerd {
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
         }
-        self.hash_pump();
+        if !self.seal_later {
+            self.hash_pump();
+        }
         self.next_commit();
         self.kick_squash();
     }
@@ -1822,9 +1827,10 @@ impl Layerd {
         let result = self.core.freeze_done(&ended);
         drop(ended);
         match result {
-            Ok((frozen, live)) => {
-                rt::println!("layerd: froze layer {frozen:02}, live layer {live:02}")
-            }
+            // The line of the commit is not printed here: a line of the console is a few thousand
+            // ticks, and the step that holds the copy of the composition must stay under the gate (the
+            // line `layer NN sealed` and the reply say it).
+            Ok(_) => {}
             Err(code) => rt::println!("layerd: the freeze failed with the code {code}"),
         }
         if let Some((label, key)) = self.freeze_op {
@@ -1857,7 +1863,12 @@ impl Layerd {
                     Ok(done) if cfg!(feature = "break-layerd-freeze-waits-seal") => {
                         self.freeze_frozen = Some(done)
                     }
-                    Ok(done) => self.freeze_finish(Ok(done)),
+                    Ok(done) => {
+                        self.freeze_finish(Ok(done));
+                        // The seal of the layer is ordered in a later step (`maintenance`): this one
+                        // holds the copy of the composition and the reply.
+                        self.seal_later = true;
+                    }
                     Err(code) => self.freeze_finish(Err(code)),
                 }
             } else {
@@ -1865,7 +1876,9 @@ impl Layerd {
                 self.freeze_op = None;
             }
         }
-        self.hash_pump();
+        if !self.seal_later {
+            self.hash_pump();
+        }
     }
 
     /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
@@ -2551,6 +2564,35 @@ impl Layerd {
         }
     }
 
+    /// The keys of SEALED whose layer is sealed, failed or gone are told (a function of its own: the
+    /// frame of the arrays stays out of the steps that call `hash_tell`).
+    #[inline(never)]
+    fn tell_sealed(&mut self) {
+        let mut told: [Option<SealedTold>; layerd::sealwait::PLACES] =
+            [const { None }; layerd::sealwait::PLACES];
+        let mut n = 0;
+        {
+            let core = &self.core;
+            self.seal_waits.over(
+                |layer| core.seal_state(layer),
+                |label, key, result| {
+                    if n < told.len() {
+                        told[n] = Some((label, key, result));
+                        n += 1;
+                    }
+                },
+            );
+        }
+        for (label, key, result) in told.into_iter().flatten() {
+            let body = result.and_then(|record| {
+                let mut w = proto_wire::Writer::new();
+                record.write(&mut w).map_err(|_| l::INVALID)?;
+                body_of(&w)
+            });
+            self.finish_now(label, key, body);
+        }
+    }
+
     /// The clients that wait for a seal (FREEZE) or a check are told when it is there.
     fn hash_tell(&mut self) {
         if let Some(done) = self.freeze_frozen
@@ -2562,31 +2604,8 @@ impl Layerd {
                 self.freeze_finish(Ok(done));
             }
         }
-        // The keys of SEALED whose layer is sealed, failed or gone are told.
         if !self.seal_waits.is_empty() {
-            let mut told: [Option<SealedTold>; layerd::sealwait::PLACES] =
-                [const { None }; layerd::sealwait::PLACES];
-            let mut n = 0;
-            {
-                let core = &self.core;
-                self.seal_waits.over(
-                    |layer| core.seal_state(layer),
-                    |label, key, result| {
-                        if n < told.len() {
-                            told[n] = Some((label, key, result));
-                            n += 1;
-                        }
-                    },
-                );
-            }
-            for (label, key, result) in told.into_iter().flatten() {
-                let body = result.and_then(|record| {
-                    let mut w = proto_wire::Writer::new();
-                    record.write(&mut w).map_err(|_| l::INVALID)?;
-                    body_of(&w)
-                });
-                self.finish_now(label, key, body);
-            }
+            self.tell_sealed();
         }
         if let Some((label, key)) = self.check_op
             && self
@@ -2777,6 +2796,7 @@ impl Layerd {
     /// SEALED: the wait for the seal of a frozen layer. A sealed layer answers READY with its record
     /// at once; a layer in its seal gets a key (WAIT) that is told when the seal ends (`hash_tell`);
     /// a failed seal answers its code, a removed layer NOT_FOUND and the live layer NOT_FROZEN.
+    #[inline(never)]
     fn sealed(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
         let Some(place) = self.slot_of(label) else {
             return st(l::NOT_ALLOWED);
@@ -3767,6 +3787,11 @@ impl Service<0> for Layerd {
         {
             self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
+        }
+        // The step of a commit of a FREEZE leaves the order of its seal to the next step: it holds the
+        // copy of the composition and the reply of the operation.
+        if core::mem::take(&mut self.seal_later) {
+            return;
         }
         self.hash_pump();
     }
