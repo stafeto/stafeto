@@ -25,6 +25,9 @@ pub const JOBS: usize = 8;
 pub const BUILD: usize = JOBS;
 /// The places in all.
 pub const PLACES: usize = 12;
+/// The places that belong to no job and no build: the closes of descriptions whose owner went
+/// while its order was at the thread (`Core::drain_closes`).
+pub const SPARE: [usize; 3] = [9, 10, 11];
 /// The most bytes of an order or of an answer: a message.
 pub const BYTES: usize = abi::MESSAGE_MAX;
 
@@ -39,6 +42,11 @@ struct Place {
     seq: AtomicU64,
     /// The level of the request the order is for (0 for the service's own work).
     level: AtomicU8,
+    /// The generation of the owner of the place (a job number or the build is reused): raised
+    /// whenever a job or the build takes the place. The order records it, and an answer is the
+    /// owner's only when the two are the same.
+    owner: AtomicU32,
+    order_owner: AtomicU32,
     /// The thread frees the place itself when it has sent the order (a CLOSE).
     no_reply: AtomicU8,
     request: UnsafeCell<[u8; BYTES]>,
@@ -55,6 +63,8 @@ impl Place {
             state: AtomicU8::new(FREE),
             seq: AtomicU64::new(0),
             level: AtomicU8::new(0),
+            owner: AtomicU32::new(1),
+            order_owner: AtomicU32::new(0),
             no_reply: AtomicU8::new(0),
             request: UnsafeCell::new([0; BYTES]),
             request_len: UnsafeCell::new(0),
@@ -140,6 +150,7 @@ impl Orders {
             *p.handle.get() = 0;
         }
         p.level.store(level, Release);
+        p.order_owner.store(p.owner.load(Acquire), Release);
         p.no_reply.store(u8::from(no_reply), Release);
         p.seq.store(
             self.next
@@ -151,11 +162,33 @@ impl Orders {
         Post::Posted
     }
 
-    /// Whether the order in `place` (ended) is the order `request`: the same method and the same
-    /// bytes of the body, all of them.
-    pub fn matches(&self, place: usize, request: &[u8]) -> bool {
+    /// A job or the build takes `place`: what an earlier owner left there (an order at the thread,
+    /// an answer not taken) is no longer the new owner's.
+    pub fn new_owner(&self, place: usize) {
+        self.places[place].owner.fetch_add(1, AcqRel);
+    }
+
+    /// Whether the order of `place` (ended) is the order of an owner that is gone.
+    pub fn orphaned(&self, place: usize) -> bool {
+        let p = &self.places[place];
+        p.state.load(Acquire) == ENDED && p.order_owner.load(Acquire) != p.owner.load(Acquire)
+    }
+
+    /// The bytes of the order in `place` (ended, with a reply): to see what method it was.
+    pub fn request_of(&self, place: usize) -> Option<&[u8]> {
         let p = &self.places[place];
         if p.state.load(Acquire) != ENDED {
+            return None;
+        }
+        // SAFETY: ENDED is the thread's last word on the place; the loop owns it now.
+        unsafe { Some(bytes(&p.request, *p.request_len.get())) }
+    }
+
+    /// Whether the order in `place` (ended) is the order `request` of the present owner: the same
+    /// owner generation, the same method and the same bytes of the body, all of them.
+    pub fn matches(&self, place: usize, request: &[u8]) -> bool {
+        let p = &self.places[place];
+        if p.state.load(Acquire) != ENDED || self.orphaned(place) {
             return false;
         }
         // SAFETY: ENDED is the thread's last word on the place; the loop owns it now.

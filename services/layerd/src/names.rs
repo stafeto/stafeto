@@ -186,6 +186,14 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub posting: bool,
     /// The place of the table of orders the next step of a job posts to (`orders`).
     pub post_place: usize,
+    /// The OPENs for writing of the jobs that have gone as far as asking the data file service for
+    /// the description (from the phase Open to the pass), and so may open it after a FREEZE has
+    /// asked WRITERS: a FREEZE, a ROLLBACK, a REMOVE and a SQUASH are BUSY while there is one.
+    pub open_writers: u32,
+    /// The descriptions whose close the loop could not post (the place of the job was busy): the
+    /// next answers of the data thread post them again (`drain_closes`). The bound is `JOBS`.
+    pending_closes: [u32; crate::orders::JOBS],
+    pending_count: usize,
     /// A step of a job is under way: its STAT is an order. The same call in the step of a request
     /// (the break `break-layerd-stat-in-request`) is the loop's own.
     pub in_job: bool,
@@ -297,6 +305,8 @@ pub struct OpenCont {
     handle: u32,
     /// The flags of the OPEN: the rights asked and the flags of the description.
     flags: u32,
+    /// The OPEN is for writing and counts in `Core::open_writers`.
+    counted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -431,6 +441,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             posting: cfg!(feature = "test-wait"),
             post_place: 0,
             in_job: false,
+            open_writers: 0,
+            pending_closes: [0; crate::orders::JOBS],
+            pending_count: 0,
             waiting: false,
         }
     }
@@ -540,6 +553,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         // A SQUASH moves names between the layers: no layer is frozen over it.
         if self.squash.phase != crate::ops::SqPhase::Idle {
+            return Err(l::BUSY);
+        }
+        // An OPEN for writing that was asked of the data file service may open its description after
+        // the WRITERS of the freeze has counted: it ends first.
+        if self.open_writers > 0 {
             return Err(l::BUSY);
         }
         if self.copies.in_work() > 0 {
@@ -712,6 +730,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.loading = false;
         self.chain_below = None;
         self.clearing = Some(0);
+        // A new build: what the old one left at the thread is not its answer.
+        self.volume.new_owner(BUILD_PLACE);
     }
 
     pub(crate) fn read_file(&mut self, path: &[u8], out: &mut [u8]) -> R<usize> {
@@ -1009,6 +1029,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.index
                     .set_seed(next_seed(self.index.seed(), u64::from(self.reseeds)));
                 self.clearing = Some(0);
+                self.volume.new_owner(BUILD_PLACE);
                 self.build_at = 0;
                 self.layer_decided = false;
                 self.loading = false;
@@ -1033,6 +1054,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                     return true;
                 }
                 self.clearing = Some(0);
+                self.volume.new_owner(BUILD_PLACE);
                 self.build_at = 0;
                 self.layer_decided = false;
                 self.loading = false;
@@ -1484,6 +1506,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 phase: OpenPhase::Stat,
                 handle: 0,
                 flags,
+                counted: false,
             }));
         }
         let path = &vp[..len];
@@ -1560,6 +1583,13 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         self.post_on(place);
         let stepped = self.open_phase(c, &mut cont, w);
         self.post_off();
+        // The OPEN for writing that ends here (its pass is given, or it failed) no longer counts.
+        if cont.counted
+            && !matches!(&stepped, Ok(None))
+            && !matches!(&stepped, Err(e) if crate::volume::is_wait(e))
+        {
+            self.open_writers = self.open_writers.saturating_sub(1);
+        }
         match stepped {
             // The answer of the read this step posted is not there: the step stays in its phase
             // and asks again when the data thread has answered.
@@ -1586,6 +1616,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 self.open_rights(c, path, cont.flags)
                     .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Open;
+                // From here the description may be opened at any time: a FREEZE waits for it.
+                if n::open_writes(cont.flags) {
+                    cont.counted = true;
+                    self.open_writers += 1;
+                }
                 Ok(None)
             }
             OpenPhase::Open => {
@@ -1614,9 +1649,47 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// An OPEN given up between its calls (its client went): the description it holds closes.
     pub fn open_abandon(&mut self, cont: OpenCont) {
-        if cont.phase == OpenPhase::Export {
-            let _ = self.volume.close(cont.handle);
+        if cont.counted {
+            self.open_writers = self.open_writers.saturating_sub(1);
         }
+        if cont.phase == OpenPhase::Export {
+            let place = self.post_place;
+            self.post_on(place);
+            let closed = self.volume.close(cont.handle);
+            self.post_off();
+            // The place of the job is busy (an order of it is at the thread): the close waits in the
+            // list, `JOBS` entries at most, and the answers of the data thread post it.
+            if closed.is_err_and(|e| crate::volume::is_wait(&e))
+                && self.pending_count < self.pending_closes.len()
+            {
+                self.pending_closes[self.pending_count] = cont.handle;
+                self.pending_count += 1;
+            }
+        }
+    }
+
+    /// The closes that wait for a place (`open_abandon`) go out in the spare places. True while
+    /// some are left.
+    pub fn drain_closes(&mut self) -> bool {
+        let mut kept = 0;
+        for i in 0..self.pending_count {
+            let handle = self.pending_closes[i];
+            let spare = crate::orders::SPARE[i % crate::orders::SPARE.len()];
+            self.post_on(spare);
+            let closed = self.volume.close(handle);
+            self.post_off();
+            if closed.is_err_and(|e| crate::volume::is_wait(&e)) {
+                self.pending_closes[kept] = handle;
+                kept += 1;
+            }
+        }
+        self.pending_count = kept;
+        kept != 0
+    }
+
+    /// The closes that wait for a place.
+    pub fn pending_closes(&self) -> usize {
+        self.pending_count
     }
 
     /// STAT of `path` on the volume for a job: an order of the data thread when the service posts.

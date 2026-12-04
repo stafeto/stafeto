@@ -46,6 +46,11 @@ pub trait Volume {
     }
     /// The calls go back to the caller's own thread.
     fn post_end(&mut self) {}
+    /// A job or the build takes the place `owner`: an order of an earlier owner that is still at
+    /// the thread, or whose answer is not taken, is not the new owner's.
+    fn new_owner(&mut self, owner: Owner) {
+        let _ = owner;
+    }
     /// The pass of the description whose handle (as the data thread took it) is `raw`; None for a
     /// volume that gives passes by `export`.
     fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {

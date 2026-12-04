@@ -55,6 +55,9 @@ pub struct FakeVolume {
     /// (`cargo test -p layerd --features test-wait`, `waits_every_call`).
     pub waits_every_call: bool,
     posting: bool,
+    /// The posting-mode CLOSEs that answer `wait()` first (a place of the table of orders that is
+    /// busy), one for each count.
+    pub close_busy: u32,
     waited: Option<std::string::String>,
     /// The waits given, for a test that wants to see the path was taken twice.
     pub waits_given: u32,
@@ -395,6 +398,10 @@ impl Volume for FakeVolume {
     }
 
     fn close(&mut self, handle: u32) -> R<()> {
+        if self.posting && self.close_busy > 0 {
+            self.close_busy -= 1;
+            return Err(crate::volume::wait());
+        }
         self.check("close")?;
         self.writing.remove(&handle);
         self.handles

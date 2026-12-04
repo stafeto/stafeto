@@ -55,6 +55,7 @@ use layerd::index::Index;
 use layerd::names::{Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
 use layerd::scan::Scan;
 use layerd::sessions::{SESSIONS, admit};
+use layerd::volume::Volume as _;
 use proto_fs::names::{self as n, NameMethod};
 use proto_init::ServiceArgs;
 use proto_layer as l;
@@ -1196,6 +1197,8 @@ impl Layerd {
         let Some(pending) = r.defer() else {
             return Answer::Status(Status::BadSize);
         };
+        // The place is the job's from here: an order an earlier job left at the thread is not its own.
+        self.core.volume.new_owner(place);
         self.jobs[place] = Some(Job {
             pending,
             label,
@@ -1240,6 +1243,8 @@ impl Layerd {
         let Some(pending) = r.defer() else {
             return Some(Answer::Status(Status::BadSize));
         };
+        // The place is the job's from here: an order an earlier job left at the thread is not its own.
+        self.core.volume.new_owner(place);
         self.jobs[place] = Some(Job {
             pending,
             label,
@@ -1427,6 +1432,7 @@ impl Layerd {
         } else if let Some(job) = self.jobs[place].take() {
             if gone {
                 if let Stage::Opening(cont) = job.stage {
+                    self.core.post_place = place;
                     self.core.open_abandon(cont);
                 }
             } else {
@@ -3473,7 +3479,7 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        // EXPERIMENT self.lend_sync();
+        self.lend_sync();
         let method = r.method();
         data::kind(layerd::calls::slot_of_method(method));
         data::detail(u32::from(method));
@@ -3618,6 +3624,17 @@ impl Service<0> for Layerd {
             for job in self.jobs.iter_mut().flatten() {
                 job.waits = false;
             }
+            // What nobody will take is dropped (a description a successful OPEN opened is closed),
+            // and the closes that waited for a place go out.
+            let owned: [bool; layerd::orders::PLACES] = core::array::from_fn(|i| {
+                if i < JOBS {
+                    self.jobs[i].is_some()
+                } else {
+                    i == layerd::orders::BUILD && self.core.state == State::Starting
+                }
+            });
+            self.core.volume.sweep(|place| owned[place]);
+            self.core.drain_closes();
             if self.jobs.iter().any(Option::is_some) {
                 let _ = sys::notify(&self.walk_step, 1);
             }

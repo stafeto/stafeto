@@ -95,17 +95,44 @@ impl<'a, V: Volume> Posted<'a, V> {
         Err(wait())
     }
 
-    /// The ended order of `place` is no answer to the step: it goes, and the handle it carried
-    /// is closed.
+    /// The ended order of `place` is no answer to the step: it goes, and what it carried is
+    /// closed: the pass of an EXPORT (adopting it closes it when it drops), and the description a
+    /// successful OPEN opened (a CLOSE goes out as an order with no reply).
     fn drop_answer(&mut self, place: usize) {
-        if let Some((_, handle)) = self.orders.answer(place)
-            && handle != 0
+        let mut close = None;
+        if let (Some((answer, handle)), Some(request)) =
+            (self.orders.answer(place), self.orders.request_of(place))
         {
-            // The pass of a description nobody took: adopting it closes it when it drops.
-            drop(self.inner.adopt_pass(handle));
+            if handle != 0 {
+                drop(self.inner.adopt_pass(handle));
+            } else if request.len() >= 2
+                && u16::from_le_bytes([request[0], request[1]]) == Method::Open as u16
+                && let Ok(mut r) = p::reply(answer)
+                && let Ok(opened) = r.u32()
+            {
+                close = Some(opened);
+            }
         }
         self.orders.free(place);
         self.dropped += 1;
+        if let Some(handle) = close
+            && let Ok((bytes, len)) = request(|w| p::handle_call(Method::Close, handle, w))
+            && self.orders.post(place, 0, true, &bytes[..len]) == Post::Posted
+        {
+            self.posted += 1;
+            (self.kick)();
+        }
+    }
+
+    /// The answers that nobody will take: those of a place whose owner went (`owned` says no), and
+    /// those of an owner that is not the present one. They are dropped, and a description a
+    /// successful OPEN opened is closed. The loop calls it when the data thread has answered.
+    pub fn sweep(&mut self, owned: impl Fn(usize) -> bool) {
+        for place in 0..crate::orders::PLACES {
+            if self.orders.state(place) == ENDED && (self.orders.orphaned(place) || !owned(place)) {
+                self.drop_answer(place);
+            }
+        }
     }
 }
 
@@ -129,6 +156,10 @@ impl<V: Volume> Volume for Posted<'_, V> {
 
     fn post_end(&mut self) {
         self.owner = None;
+    }
+
+    fn new_owner(&mut self, owner: usize) {
+        self.orders.new_owner(owner);
     }
 
     fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
