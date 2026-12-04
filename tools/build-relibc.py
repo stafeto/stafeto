@@ -212,7 +212,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # platform layer; tagged pin-6132c89f.
 # flock calls stafeto_flock of the platform layer, which asks the file service for a lock of
 # the open file description; tagged pin-66e78e58.
-COMMIT = "66e78e58abc08242e3cff0cb568cb8f64ad36232"
+# pthread_create: on stafeto the creator enters the new thread into the table of threads and
+# then starts it, and holds the table from the insertion to the end of the start; this pin has
+# that change with eventfd and flock; tagged pin-711120fe.
+COMMIT = "711120fe51abe25221890dad66708ecffe0ff611"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
