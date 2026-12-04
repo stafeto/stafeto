@@ -48,6 +48,7 @@ The columns:
 | `layerd` | 33 | 34 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `layerd-worker` | 33 | 34 | 29 | 500 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/worker.rs |
 | `layerd-hasher` | 33 | 34 | 29 | 1500 | 10000 | 1 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/hasher.rs |
+| `layerd-data` | 33 | 34 | 29 | 50 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/datathread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |

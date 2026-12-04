@@ -57,6 +57,18 @@ break-layerd-epoch = []
 # and the longest (`layerd: lend cost of ...`): the cost of one change of the level that `rt::lend`
 # makes, own and across CPUs (the threads with a budget stand on CPU 1), for `cargo xtask layer-load`.
 probe-lend = []
+# `test-wait`: the host tests run with the service posting its reads and the fake volume answering
+# `wait()` once to each call of a posting step, so every test goes the way of a thread that has not
+# answered yet and asks again (`cargo test -p layerd --features test-wait`).
+test-wait = []
+# `break-layerd-data-no-check`: a posted read takes the answer of the order the place holds with no check of
+# the method and the bytes, so a step that went another way between its two passes takes another order's
+# answer (`cargo test -p layerd --features break-layerd-data-no-check` fails the tests of `posted`).
+break-layerd-data-no-check = []
+# `break-layerd-data-in-loop`: the data thread does not start and the loop makes the reads of the build
+# and of the open and stat jobs itself, as before slice 3, so the ratchet of `cargo xtask layer-steps`
+# (build steps and open and stat job steps to 0 calls) fails.
+break-layerd-data-in-loop = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

@@ -38,6 +38,7 @@
 #![no_main]
 
 mod data;
+mod datathread;
 mod hasher;
 mod lower;
 mod moves;
@@ -51,9 +52,10 @@ use layerd::changejob::{ChangeJob, ChangeStep, CommitStart};
 use layerd::copy::{self, Waiters};
 use layerd::identity::{Binding, Vouched, vouched_from};
 use layerd::index::Index;
-use layerd::names::{Client, Core, Done, OpenCont, Prewalk, State};
+use layerd::names::{Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
 use layerd::scan::Scan;
 use layerd::sessions::{SESSIONS, admit};
+use layerd::volume::Volume as _;
 use proto_fs::names::{self as n, NameMethod};
 use proto_init::ServiceArgs;
 use proto_layer as l;
@@ -90,6 +92,13 @@ const LABEL_WALK: u64 = 0x6c61_7967_0002;
 const LABEL_COPY: u64 = 0x6c61_7967_0003;
 /// The label of the notification for the start of an order that waits (`order_step`).
 const LABEL_ORDER: u64 = 0x6c61_7967_0004;
+/// The notification of the data thread: an answer to an order is there.
+const LABEL_DATA: u64 = 0x6c61_7967_0005;
+
+/// The volume of the loop: the data file service by its own calls, and by the orders of the data
+/// thread for the reads of the build and of the jobs that open and stat.
+type Vol = layerd::posted::Posted<'static, data::Data>;
+type CoreOf = Core<'static, Vol, lower::Ram>;
 /// The requests whose walk or calls go on in steps at once. A request that finds the table full, or
 /// its session at its share, is answered busy (`layerd::jobs`).
 const JOBS: usize = layerd::jobs::JOBS;
@@ -212,7 +221,7 @@ static WORKERS: Cell<layerd::reaper::Workers> =
     Cell(UnsafeCell::new(layerd::reaper::Workers::new()));
 /// The change jobs, one for each place of the table of jobs and one more: the commit job that
 /// makes a finished copy visible (the place `JOBS`).
-type Change = ChangeJob<data::Data, lower::Ram>;
+type Change = ChangeJob<Vol, lower::Ram>;
 static CHANGES: Cell<[Change; JOBS + 1]> =
     Cell(UnsafeCell::new([const { Change::new() }; JOBS + 1]));
 
@@ -282,6 +291,7 @@ fn main(_: u64) -> u64 {
     let serve = rt::budget::take(&mut s, rt::budget::SERVE);
     let work = rt::budget::take(&mut s, WORK_BUDGET);
     let copy = rt::budget::take(&mut s, worker::BUDGET);
+    let data_budget = rt::budget::take(&mut s, datathread::BUDGET);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(files) = rt::fs::Files::connect(&s.parent) else {
@@ -377,6 +387,31 @@ fn main(_: u64) -> u64 {
             rt::println!("layerd: no thread for the hashing: {why}");
             return NOT_CONNECTED;
         }
+        // The data thread: a fourth session with the data file service and its own notification of
+        // the loop; it starts before the first build.
+        let Ok(thread_data) = rt::service::connect(&s.parent, "datafs") else {
+            rt::println!("layerd: no fourth session with the data file service for the orders");
+            return NOT_CONNECTED;
+        };
+        let Ok(answered) = sys::handle_label(
+            &channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            LABEL_DATA,
+            level,
+        ) else {
+            return NOT_REGISTERED;
+        };
+        if !cfg!(feature = "break-layerd-data-in-loop")
+            && let Err(why) = datathread::start(datathread::Start {
+                process: &s.process,
+                data: thread_data,
+                done: answered,
+                budget: data_budget,
+            })
+        {
+            rt::println!("layerd: no thread for the orders: {why}");
+            return NOT_CONNECTED;
+        }
     }
     PARENT.store(s.parent.raw().0, Release);
     CHANNEL.store(channel.raw().0, Release);
@@ -428,10 +463,17 @@ fn main(_: u64) -> u64 {
         index,
         scan,
         workers,
-        data::Data::of_loop(session),
+        layerd::posted::Posted::new(
+            data::Data::of_loop(session),
+            &datathread::ORDERS,
+            datathread::kick,
+        ),
         lower::Ram::new(files),
         epoch,
     );
+    // The reads of the build and of the open and stat jobs are orders when the thread runs. The
+    // break `break-layerd-data-in-loop` keeps them in the loop.
+    core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
     data::kind(layerd::calls::PREPARE);
     core.prepare();
     #[cfg(feature = "steps")]
@@ -492,6 +534,13 @@ fn main(_: u64) -> u64 {
         worker_held: layerd::lent::Held::new(),
         hasher_lend: rt::lend::Lend::new(hasher::base(), levels::LAYERD.ceiling),
         hasher_held: layerd::lent::Held::new(),
+        data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
+        data_held: layerd::lent::Held::new(),
+        lent_now: ([0; layerd::lent::REASONS], 0, 0),
+        #[cfg(feature = "steps")]
+        data_late: 0,
+        #[cfg(feature = "steps")]
+        data_answers: 0,
         queue: layerd::queue::Queue::new(),
         last_check_ns: 0,
         ready_ns: 0,
@@ -530,7 +579,9 @@ fn main(_: u64) -> u64 {
     };
     // The counts of `rt::lend` assume each thread stands at its base: read it back.
     assert!(
-        worker::verify(&service.worker_lend) && hasher::verify(&service.hasher_lend),
+        worker::verify(&service.worker_lend)
+            && hasher::verify(&service.hasher_lend)
+            && datathread::verify(&service.data_lend),
         "layerd: a thread of the service does not stand at the base its lend assumes"
     );
     // The loop is this thread: it works under its budget from here on, and a budget the kernel
@@ -551,6 +602,9 @@ fn main(_: u64) -> u64 {
         }
         if let Some(thread) = hasher::thread() {
             lend_cost("the hasher", &thread, hasher::base());
+        }
+        if let Some(thread) = datathread::thread() {
+            lend_cost("the data thread", &thread, datathread::base());
         }
     }
     // The first step of the build, or READY at once for a service that has nothing to build.
@@ -631,6 +685,9 @@ struct Job {
     /// The level of the request (`Request::level`), which the job lends the worker while it
     /// waits for it.
     level: u8,
+    /// The step stays in its stage until the data thread has answered the order it posted
+    /// (`Core::take_waiting`); the answer clears it (`LABEL_DATA`).
+    waits: bool,
     who: Vouched,
     kind: JobKind,
     stage: Stage,
@@ -643,6 +700,10 @@ struct Job {
 enum Stage {
     Walking(Prewalk),
     Opening(OpenCont),
+    /// The call of a STAT or an ACCESS of a name of the layer: the walk is done and the path on the
+    /// volume is made, and the step that asks the data file service (an order of the data thread)
+    /// is the next one, asked again while the answer is not there.
+    Statting(StatCont),
     /// The FSTAT of a description of a directory: its one call to the data file service.
     Fstat(u32),
     /// A change of names: its state is `Layerd::changes[place]` (a change job runs in steps, one
@@ -723,7 +784,7 @@ impl Go {
 }
 
 struct Layerd {
-    core: Core<'static, data::Data, lower::Ram>,
+    core: CoreOf,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
     process: core::mem::ManuallyDrop<Handle<Process>>,
     /// The service's own channel, for the labelled copies it gives away.
@@ -768,6 +829,14 @@ struct Layerd {
     worker_held: layerd::lent::Held<{ layerd::lent::REASONS }>,
     hasher_lend: rt::lend::Lend,
     hasher_held: layerd::lent::Held<1>,
+    data_lend: rt::lend::Lend,
+    data_held: layerd::lent::Held<1>,
+    /// The levels the reasons lent at the last look (`lend_sync`).
+    lent_now: ([u8; layerd::lent::REASONS], u8, u8),
+    #[cfg(feature = "steps")]
+    data_late: u64,
+    #[cfg(feature = "steps")]
+    data_answers: u64,
     /// The results of the long operations that ended and wait for their TAKE.
     finished: Results,
     /// The orders that wait for their turn (`layerd::queue`).
@@ -1128,10 +1197,13 @@ impl Layerd {
         let Some(pending) = r.defer() else {
             return Answer::Status(Status::BadSize);
         };
+        // The place is the job's from here: an order an earlier job left at the thread is not its own.
+        self.core.volume.new_owner(place);
         self.jobs[place] = Some(Job {
             pending,
             label,
             level: r.level(),
+            waits: false,
             who,
             kind,
             stage,
@@ -1171,10 +1243,13 @@ impl Layerd {
         let Some(pending) = r.defer() else {
             return Some(Answer::Status(Status::BadSize));
         };
+        // The place is the job's from here: an order an earlier job left at the thread is not its own.
+        self.core.volume.new_owner(place);
         self.jobs[place] = Some(Job {
             pending,
             label,
             level: r.level(),
+            waits: false,
             who,
             kind,
             stage,
@@ -1252,6 +1327,7 @@ impl Layerd {
         if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
             self.squash_turn = false;
             let began = rt::time::now();
+            data::kind(layerd::calls::MOVES);
             data::detail(layerd::calls::D_SQUASH);
             let stepped = self.core.squash_step();
             if cfg!(feature = "steps") {
@@ -1303,6 +1379,7 @@ impl Layerd {
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
+            data::kind(layerd::calls::REAP);
             data::detail(layerd::calls::D_REAP);
             let more = self.core.reap_step();
             #[cfg(feature = "steps")]
@@ -1327,9 +1404,10 @@ impl Layerd {
         };
         self.next_job = (place + 1) % (JOBS + 1);
         if place == JOBS {
+            data::kind(layerd::calls::COMMIT);
             data::detail(layerd::calls::D_COMMIT);
             self.commit_job();
-            if self.has_jobs() || self.core.reaping() {
+            if self.has_unwaiting_jobs() || self.core.reaping() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
             return;
@@ -1347,20 +1425,25 @@ impl Layerd {
                 self.core.change_abandon(&mut self.changes[place]);
                 self.jobs[place] = None;
             } else {
+                data::kind(layerd::calls::CHANGE);
                 data::detail(layerd::calls::D_CHANGE);
                 self.change_job(place);
             }
         } else if let Some(job) = self.jobs[place].take() {
             if gone {
                 if let Stage::Opening(cont) = job.stage {
+                    self.core.post_place = place;
                     self.core.open_abandon(cont);
                 }
             } else {
+                data::kind(layerd::calls::ADVANCE);
                 data::detail(layerd::calls::D_ADVANCE);
+                self.core.in_job = true;
                 self.jobs[place] = self.advance(place, job);
+                self.core.in_job = false;
             }
         }
-        if self.has_jobs() || self.core.reaping() {
+        if self.has_unwaiting_jobs() || self.core.reaping() {
             let _ = sys::notify(&self.walk_step, 1);
         }
     }
@@ -1374,11 +1457,21 @@ impl Layerd {
         if place == JOBS {
             return self.commit && (self.changes[JOBS].holds_lock() || !self.core.change_locked());
         }
-        match self.jobs[place].as_ref().map(|j| &j.stage) {
+        match self.jobs[place].as_ref() {
             None => false,
-            Some(Stage::Changing) => self.changes[place].holds_lock() || !self.core.change_locked(),
+            // A job that waits for the data thread has nothing to do until it answers.
+            Some(job) if job.waits => false,
+            Some(job) if matches!(job.stage, Stage::Changing) => {
+                self.changes[place].holds_lock() || !self.core.change_locked()
+            }
             Some(_) => true,
         }
+    }
+
+    /// A job or the commit job has work that is not the wait for the data thread: the loop asks
+    /// itself for the next step while one has, and the answer of the thread asks for it otherwise.
+    fn has_unwaiting_jobs(&self) -> bool {
+        self.commit || self.jobs.iter().flatten().any(|j| !j.waits)
     }
 
     /// One step of the change job in `place`; the job is answered when its last call is made.
@@ -1500,6 +1593,18 @@ impl Layerd {
         if self.order_waits_for_the_worker() {
             wants.order = self.order_level();
         }
+        wants.data = datathread::ORDERS.highest_level();
+        // Nothing moved since the last look and no change of level waits for the kernel: this is
+        // the case in the step of nearly every request.
+        let now = (wants.worker(), wants.hasher(), wants.data);
+        if now == self.lent_now
+            && self.worker_lend.pending().is_none()
+            && self.hasher_lend.pending().is_none()
+            && self.data_lend.pending().is_none()
+        {
+            return;
+        }
+        self.lent_now = now;
         let worker = &mut self.worker_lend;
         self.worker_held.sync(wants.worker(), |step| match step {
             layerd::lent::Step::Add(level) => drop(worker.add(level)),
@@ -1510,10 +1615,18 @@ impl Layerd {
             layerd::lent::Step::Add(level) => drop(hasher.add(level)),
             layerd::lent::Step::Remove(level) => drop(hasher.remove(level)),
         });
-        let before = self.worker_lend.changes() + self.hasher_lend.changes();
+        let data = &mut self.data_lend;
+        self.data_held.sync([wants.data()], |step| match step {
+            layerd::lent::Step::Add(level) => drop(data.add(level)),
+            layerd::lent::Step::Remove(level) => drop(data.remove(level)),
+        });
+        let before =
+            self.worker_lend.changes() + self.hasher_lend.changes() + self.data_lend.changes();
         worker::lend(&mut self.worker_lend);
         hasher::lend(&mut self.hasher_lend);
-        let changes = self.worker_lend.changes() + self.hasher_lend.changes();
+        datathread::lend(&mut self.data_lend);
+        let changes =
+            self.worker_lend.changes() + self.hasher_lend.changes() + self.data_lend.changes();
         if changes != before && cfg!(feature = "hold-lines") {
             rt::println!(
                 "layerd: lend changed the level {changes} times so far, the worker at {}, the hasher at {}, at {} ms of uptime",
@@ -2127,7 +2240,7 @@ impl Layerd {
             },
             OpKind::Squash => return Go::Refused(l::INVALID),
         };
-        let release = |core: &mut Core<'static, data::Data, lower::Ram>| {
+        let release = |core: &mut CoreOf| {
             if kind == OpKind::Rollback {
                 core.rebuilt();
             }
@@ -2587,6 +2700,7 @@ impl Layerd {
         };
         self.check_op = Some((label, key));
         self.check_level = r.level();
+        self.lend_sync();
         self.hash_pump();
         long_answer(r, proto_wire::long::Reply::Wait(key))
     }
@@ -2758,6 +2872,7 @@ impl Layerd {
             pending,
             label,
             level,
+            waits: _,
             who,
             kind,
             stage,
@@ -2767,6 +2882,13 @@ impl Layerd {
             who: &who,
         };
         let mut w = proto_wire::Writer::new();
+        // The reads of the step are orders of the data thread for the place of the job, for the
+        // level of its request.
+        self.core.post_place = place;
+        self.core.volume.level = level;
+        // The stage the job goes back to when the answer of an order is not there: a walk is
+        // taken again from the state before its last step, as the note of the slice says.
+        let mut retry: Option<Stage> = None;
         let done = match stage {
             Stage::Walking(mut walk) => {
                 let Some(walked) = self.core.prewalk_step(&who, &mut walk) else {
@@ -2774,6 +2896,7 @@ impl Layerd {
                         pending,
                         label,
                         level,
+                        waits: false,
                         who,
                         kind,
                         stage: Stage::Walking(walk),
@@ -2796,6 +2919,7 @@ impl Layerd {
                                     pending,
                                     label,
                                     level,
+                                    waits: false,
                                     who,
                                     kind,
                                     stage: Stage::Changing,
@@ -2812,14 +2936,43 @@ impl Layerd {
                         self.core
                             .open_walked(&c, flags, Some(walked), true, b"", &mut w)
                     }
-                    JobKind::Stat { flags } => self
-                        .core
-                        .stat_walked(&c, flags, Some(walked), b"", &mut w)
-                        .map(|()| Done::Written),
-                    JobKind::Access { bits, flags } => self
-                        .core
-                        .access_walked(&c, (bits, flags), Some(walked), b"", &mut w)
-                        .map(|()| Done::Written),
+                    JobKind::Stat { flags } => {
+                        match self.core.stat_begin(&c, flags, Some(walked), b"", &mut w) {
+                            Ok(Begun::Ask(cont)) => {
+                                return Some(Job {
+                                    pending,
+                                    label,
+                                    level,
+                                    waits: false,
+                                    who,
+                                    kind,
+                                    stage: Stage::Statting(cont),
+                                });
+                            }
+                            Ok(Begun::Answered) => Ok(Done::Written),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    JobKind::Access { bits, flags } => {
+                        match self
+                            .core
+                            .access_begin(&c, (bits, flags), Some(walked), b"", &mut w)
+                        {
+                            Ok(Begun::Ask(cont)) => {
+                                return Some(Job {
+                                    pending,
+                                    label,
+                                    level,
+                                    waits: false,
+                                    who,
+                                    kind,
+                                    stage: Stage::Statting(cont),
+                                });
+                            }
+                            Ok(Begun::Answered) => Ok(Done::Written),
+                            Err(e) => Err(e),
+                        }
+                    }
                     JobKind::Readlink => self
                         .core
                         .readlink_walked(&c, Some(walked), b"", &mut w)
@@ -2828,19 +2981,49 @@ impl Layerd {
                 }
             }
             Stage::Changing => Err(Status::BadSize),
-            Stage::Fstat(handle) => self
-                .core
-                .fstat(label, handle, &mut w)
-                .map(|()| Done::Written),
+            Stage::Statting(cont) => {
+                let stepped = self
+                    .core
+                    .stat_finish(&c, &cont, &mut w)
+                    .map(|()| Done::Written);
+                if stepped.as_ref().is_err_and(layerd::volume::is_wait) {
+                    retry = Some(Stage::Statting(cont));
+                }
+                stepped
+            }
+            Stage::Fstat(handle) => {
+                retry = Some(Stage::Fstat(handle));
+                self.core
+                    .fstat_step(label, handle, &mut w)
+                    .map(|()| Done::Written)
+            }
             Stage::Opening(cont) => self.core.open_continue(&c, cont, &mut w),
         };
+        // The answer of a posted read is not there: the job stays in its stage and its step asks
+        // again when the data thread has answered.
+        if let (Err(e), Some(stage)) = (&done, retry)
+            && layerd::volume::is_wait(e)
+        {
+            let _ = self.core.take_waiting();
+            return Some(Job {
+                pending,
+                label,
+                level,
+                waits: true,
+                who,
+                kind,
+                stage,
+            });
+        }
         let none = rt::handle::Outgoing::new;
         let _ = match done {
             Ok(Done::Continue(cont)) => {
+                let waits = self.core.take_waiting();
                 return Some(Job {
                     pending,
                     label,
                     level,
+                    waits,
                     who,
                     kind,
                     stage: Stage::Opening(cont),
@@ -3115,6 +3298,8 @@ impl Layerd {
                             {
                                 return st(layerd::starting::code(layerd::starting::Cause::Copies));
                             }
+                            // The program waits for the copy: the worker is lent its level.
+                            self.lend_sync();
                         }
                         match n::write_copying(ticket, r.reply()) {
                             Ok(()) => Answer::Reply(rt::handle::Outgoing::new()),
@@ -3297,7 +3482,10 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        self.lend_sync();
+        // The levels the threads are lent change where the state they come from changes (an
+        // order, a job, a waiter, a check: each calls `lend_sync` itself) and in the steps of the
+        // notifications; the look at the reasons is not made in the step of every request, which
+        // costs 1,300 ticks of the 17,500 of its step.
         let method = r.method();
         data::kind(layerd::calls::slot_of_method(method));
         data::detail(u32::from(method));
@@ -3332,7 +3520,10 @@ impl Service<0> for Layerd {
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
         // A change of level the kernel refused is made again in every step while it is pending
         // (`rt::lend`): no add or remove may be left to trigger it.
-        if self.worker_lend.pending().is_some() || self.hasher_lend.pending().is_some() {
+        if self.worker_lend.pending().is_some()
+            || self.hasher_lend.pending().is_some()
+            || self.data_lend.pending().is_some()
+        {
             self.lend_sync();
         }
         if !self.ready || self.tail != TAIL_NONE {
@@ -3370,6 +3561,7 @@ impl Service<0> for Layerd {
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
+        self.lend_sync();
         if self
             .freeze_cancel
             .as_ref()
@@ -3417,6 +3609,48 @@ impl Service<0> for Layerd {
     }
 
     fn notification(&mut self, notice: Notice) {
+        if notice.label == LABEL_DATA {
+            // An answer of the data thread is there: the jobs that waited for it and the build go on.
+            #[cfg(feature = "steps")]
+            rt::service::step_detail(1900);
+            data::kind(layerd::calls::WALK);
+            data::detail(1900);
+            #[cfg(feature = "steps")]
+            {
+                let late = rt::time::now().saturating_sub(datathread::FINISHED_AT.load(Acquire));
+                self.data_late += late;
+                self.data_answers += 1;
+                if self.data_answers.is_multiple_of(256) {
+                    rt::println!(
+                        "layerd: the loop came to {} answers of the data thread, {} ns after each on the mean",
+                        self.data_answers,
+                        rt::time::ticks_to_ns(self.data_late) / self.data_answers
+                    );
+                }
+            }
+            for job in self.jobs.iter_mut().flatten() {
+                job.waits = false;
+            }
+            // What nobody will take is dropped (a description a successful OPEN opened is closed),
+            // and the closes that waited for a place go out.
+            let owned: [bool; layerd::orders::PLACES] = core::array::from_fn(|i| {
+                if i < JOBS {
+                    self.jobs[i].is_some()
+                } else {
+                    i == layerd::orders::BUILD && self.core.state == State::Starting
+                }
+            });
+            self.core.volume.sweep(|place| owned[place]);
+            self.core.drain_closes();
+            if self.jobs.iter().any(Option::is_some) {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
+            if self.core.state == State::Starting {
+                let _ = sys::notify(&self.step, 1);
+            }
+            self.lend_sync();
+            return;
+        }
         if notice.label == LABEL_WALK {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1000);
@@ -3505,7 +3739,7 @@ impl Service<0> for Layerd {
                     "layerd: {} sealed layers built from their manifests",
                     self.core.manifest_layers
                 );
-                let (calls, waited) = self.core.volume.stats.totals();
+                let (calls, waited) = self.core.volume.inner.stats.totals();
                 rt::println!(
                     "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({})",
                     rt::time::ticks_to_ns(waited) / 1_000_000,
@@ -3526,13 +3760,15 @@ impl Service<0> for Layerd {
             _ => {}
         }
         let started = rt::time::now();
-        self.core.volume.stats.begin_step();
+        self.core.volume.inner.stats.begin_step();
+        self.core.volume.level = datathread::build_level();
         let finished = self.core.build_step();
+        let build_waits = self.core.take_waiting();
         if !self.ready {
             let took = rt::time::now().saturating_sub(started);
             if took > self.longest_step {
                 self.longest_step = took;
-                self.longest_method = self.core.volume.stats.step_method();
+                self.longest_method = self.core.volume.inner.stats.step_method();
             }
         }
         if finished && self.ready && self.rebuilding {
@@ -3621,7 +3857,8 @@ impl Service<0> for Layerd {
             }
             // A load with no chunk yet and the raise of the root wait for the worker, which tells
             // the loop (`copies_ended`).
-            if !self.core.build_waits() {
+            // A step that waits for the answer of an order is asked for again by that answer.
+            if !self.core.build_waits() && !build_waits {
                 let _ = sys::notify(&self.step, 1);
             }
         }

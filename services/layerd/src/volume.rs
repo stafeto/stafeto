@@ -11,6 +11,24 @@ use proto_wire::Status;
 
 pub type R<T> = Result<T, Status>;
 
+/// The code of the status a posted call gives while its answer is not there (`posted`): the step
+/// that gets it stays in its stage and asks again when the data thread has answered (#663). No
+/// code of `proto_data` or `proto_fs` is this one.
+pub const WAIT_CODE: u32 = 0xFFFF_0001;
+
+/// The status of a call whose answer is not there yet.
+pub const fn wait() -> Status {
+    Status::Unknown(WAIT_CODE)
+}
+
+/// Whether `status` says the answer is not there yet.
+pub fn is_wait(status: &Status) -> bool {
+    *status == wait()
+}
+
+/// Whose orders the calls of a step are: a place of the table of orders (`orders`).
+pub type Owner = usize;
+
 /// The entry a directory listing visits: the number, the kind of `proto_data` (`KIND_FILE`,
 /// `KIND_DIRECTORY`) and the name.
 pub type Visit<'a> = &'a mut dyn FnMut(u64, u32, &[u8]);
@@ -19,6 +37,26 @@ pub type Visit<'a> = &'a mut dyn FnMut(u64, u32, &[u8]);
 pub trait Volume {
     /// A pass for a description (EXPORT), which a program spends with ADOPT.
     type Pass;
+
+    /// The reads of the calls that follow, until `post_end`, are orders of the data thread for
+    /// `owner`: a read whose answer is not there gives `wait()` and the step asks again, a CLOSE
+    /// goes out as an order with no reply. A volume that makes its calls itself does nothing.
+    fn post_begin(&mut self, owner: Owner) {
+        let _ = owner;
+    }
+    /// The calls go back to the caller's own thread.
+    fn post_end(&mut self) {}
+    /// A job or the build takes the place `owner`: an order of an earlier owner that is still at
+    /// the thread, or whose answer is not taken, is not the new owner's.
+    fn new_owner(&mut self, owner: Owner) {
+        let _ = owner;
+    }
+    /// The pass of the description whose handle (as the data thread took it) is `raw`; None for a
+    /// volume that gives passes by `export`.
+    fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
+        let _ = raw;
+        None
+    }
 
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
     /// OPEN with CREATE and EXCLUSIVE that gives the new file the number `ino` (a native client's

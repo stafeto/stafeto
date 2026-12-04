@@ -439,6 +439,20 @@ pub const LAYERD_HASHER: Row = row(
     How::Lent,
     "services/layerd/src/hasher.rs",
 );
+/// The data thread of the layer service (#663): the loop posts its reads of the data file service
+/// as orders and this thread sends them on its own session. At the floor of the services under a
+/// budget of 50 us of each 10 ms on CPU 1 (`low` 30, the 5,000 ppm the hasher gave), and at the
+/// level of the highest request an order is for (`rt::lend`). With no budget (no CPU 1) its base
+/// is 29 and the build is lent 31.
+pub const LAYERD_DATA: Row = row(
+    "layerd-data",
+    33,
+    34,
+    29,
+    budget(1, 50, T10, WORKER_LOW),
+    How::Lent,
+    "services/layerd/src/datathread.rs",
+);
 /// The thread of the layer service that registers its root.
 pub const LAYERD_REGISTRAR: Row = row(
     "layerd-registrar",
@@ -555,6 +569,7 @@ pub const TABLE: &[Row] = &[
     LAYERD,
     LAYERD_WORKER,
     LAYERD_HASHER,
+    LAYERD_DATA,
     LAYERD_REGISTRAR,
     PKGD,
     PKGD_WORKER,

@@ -479,6 +479,11 @@ impl Volume for Data {
         crate::hasher::load_cancel()
     }
 
+    /// The pass of a description the data thread took from the answer of an EXPORT.
+    fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
+        (raw != 0).then(|| rt::handle::Handle::from_raw(abi::Handle(raw)))
+    }
+
     fn export(&mut self, handle: u32) -> R<Self::Pass> {
         let (mut reply, _) = self.exchange(|w| p::handle_call(Method::Export, handle, w))?;
         reply.handles.take_any(0).map_err(|_| Status::BadSize)

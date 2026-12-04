@@ -79,6 +79,18 @@ fn again(make: fn() -> Option<Handle<Channel>>) -> Option<Handle<Channel>> {
     None
 }
 
+/// OPEN, asked again while the new instance builds its index (STARTING).
+fn open_ready(names: &Handle<Channel>, flags: u32, path: &str) -> Opened {
+    for _ in 0..30_000 {
+        let opened = open(names, flags, path);
+        if !matches!(opened, Opened::Status(code) if code == proto_layer::STARTING) {
+            return opened;
+        }
+        pause_ms(10);
+    }
+    open(names, flags, path)
+}
+
 /// ADOPT of a pass in a session of the data file service: the handle of the description there.
 fn adopt(data: &Handle<Channel>, pass: rt::handle::Handle<rt::handle::Any>) -> Option<u32> {
     let mut w = Writer::new();
@@ -103,7 +115,17 @@ fn read_at(data: &Handle<Channel>, handle: u32, out: &mut [u8; 128]) -> Option<u
 fn read_dir_status(names: &Handle<Channel>, handle: u32) -> Option<u32> {
     let mut w = Writer::new();
     n::write_handle(NameMethod::ReadDir, handle, &mut w).ok()?;
-    call(names, w.as_bytes(), rt::handle::Outgoing::new()).map(|a| a.status())
+    // A new instance answers while it builds its index (STARTING): the answer that counts is the
+    // one after.
+    for _ in 0..30_000 {
+        let status = call(names, w.as_bytes(), rt::handle::Outgoing::new()).map(|a| a.status());
+        if status != Some(proto_layer::STARTING) {
+            return status;
+        }
+        // SAFETY: a plain call of relibc.
+        unsafe { super::usleep(10_000) };
+    }
+    None
 }
 
 pub fn run() -> i32 {
@@ -232,7 +254,7 @@ pub fn run() -> i32 {
     };
     t.ok("both services are back");
     t.check("the same bytes through the new instances", {
-        match open(&names3, proto_fs::READ_ONLY, "/etc/layer-own") {
+        match open_ready(&names3, proto_fs::READ_ONLY, "/etc/layer-own") {
             Opened::Pass(pass) => match adopt(&data3, pass) {
                 Some(handle) => {
                     let mut buf = [0u8; 128];
