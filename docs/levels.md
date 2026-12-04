@@ -4,7 +4,7 @@ A level is the fixed priority of a thread in the kernel's scheduler: a number fr
 
 The table is the table of the crate `lib/levels`. The records of `services/init` (the priority, the ceiling, the budgets), the service loops, the workers and the helper threads take their numbers from that crate, and a host test (`cargo test -p xtask levels_doc`) fails when a row of this page differs from the crate. A second test in the crate holds the order of the levels the tree relies on today (a worker above the programs, the hasher below the worker it calls, a driver above the service it serves).
 
-This page records the levels as they are. It changes none of them.
+This page records the levels as the code writes them. The first change of the new map (#752) is in them: the switch of the network service stands above the services (section "The first change of the map"). Where the page says "today", it means the tree it stands in.
 
 ## The table of today's levels
 
@@ -58,7 +58,7 @@ The columns:
 | `desk` | 22 | 23 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
-The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (36), the process service (52), `pkgd` (32) and `netd` (35 and 36) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The switch of the network service and the registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree.
+The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
 
 ## What is wrong with today's map
 
