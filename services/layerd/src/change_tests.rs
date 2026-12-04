@@ -4757,7 +4757,7 @@ mod hashing_tests {
     use super::*;
     use crate::check;
     use crate::commit;
-    use crate::hashing::{Event, JobEnded, JobOrder, JobResult};
+    use crate::hashing::{Event, JobEnded, JobOrder, JobResult, SealState};
     use crate::manifest::PATH_MAX;
     use crate::seal;
     use crate::testkit::FakeBulk;
@@ -5245,6 +5245,196 @@ mod hashing_tests {
             Some(proto_layer::BUSY)
         );
         assert!(crate::queue::check_held(true, core.check_in_work()));
+    }
+
+    /// A layer frozen and not sealed yet: its number.
+    fn frozen_unsealed(core: &mut C<'_>) -> u8 {
+        let done = freeze_with(core, b"").unwrap();
+        assert!(!core.composition.layer(done.0).unwrap().sealed);
+        done.0
+    }
+
+    fn seal_ends(core: &mut C<'_>, layer: u8) {
+        settle_until(core, |c| {
+            c.composition.layer(layer).is_some_and(|x| x.sealed)
+        });
+    }
+
+    #[test]
+    fn a_freeze_replies_at_the_commit_with_no_seal_yet() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let done = freeze_with(&mut core, b"first").unwrap();
+        // The record the reply carries: the layer, the new live layer, and no seal (root and chain
+        // zero), at a time the seal is queued and not made.
+        let record = core.freeze_record(done);
+        assert_eq!(
+            (record.sealed.number, record.live),
+            (u32::from(done.0), u32::from(done.1))
+        );
+        assert!(!record.sealed.is_sealed());
+        assert_eq!(core.seal_state(done.0), SealState::Wait);
+        // The seal comes later, and the record of SEALED carries the root.
+        seal_ends(&mut core, done.0);
+        assert!(core.freeze_record(done).sealed.is_sealed());
+    }
+
+    #[test]
+    fn a_second_freeze_commits_while_the_first_seal_runs() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let first = frozen_unsealed(&mut core);
+        // The first layer is in its seal (queued): the next freeze does not wait for it.
+        let second = freeze_with(&mut core, b"");
+        assert!(second.is_ok(), "{second:?}");
+        assert_eq!(core.seal_state(first), SealState::Wait);
+        settle_hash(&mut core);
+        assert!(matches!(core.seal_state(first), SealState::Ready(_)));
+        assert!(matches!(
+            core.seal_state(second.unwrap().0),
+            SealState::Ready(_)
+        ));
+    }
+
+    #[test]
+    fn sealed_answers_at_once_for_a_sealed_layer() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        match core.seal_state_of(&proto_layer::Selector::Number(0)) {
+            SealState::Ready(record) => {
+                assert_eq!(record.number, 0);
+                assert!(record.is_sealed());
+            }
+            other => panic!("{other:?}"),
+        }
+        // The live layer is no layer to wait for, and an unknown number is not found.
+        assert_eq!(
+            core.seal_state_of(&proto_layer::Selector::Number(2)),
+            SealState::NotFrozen
+        );
+        assert_eq!(
+            core.seal_state_of(&proto_layer::Selector::Number(40)),
+            SealState::NotFound
+        );
+    }
+
+    #[test]
+    fn sealed_waits_for_the_seal_and_ends_with_its_record() {
+        use crate::sealwait::SealWaits;
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let layer = frozen_unsealed(&mut core);
+        let mut waits = SealWaits::new();
+        assert_eq!(
+            core.seal_state_of(&proto_layer::Selector::Number(u32::from(layer))),
+            SealState::Wait
+        );
+        assert!(waits.add(7, 100, layer));
+        let mut told = Vec::new();
+        waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
+        assert!(told.is_empty(), "told before the seal");
+        seal_ends(&mut core, layer);
+        waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
+        assert_eq!(told.len(), 1);
+        let (label, key, record) = told[0];
+        assert_eq!((label, key), (7, 100));
+        let record = record.unwrap();
+        assert_eq!(record.number, u32::from(layer));
+        assert!(record.is_sealed());
+        assert!(waits.is_empty());
+    }
+
+    #[test]
+    fn sealed_of_a_layer_removed_before_its_seal_is_not_found() {
+        use crate::sealwait::SealWaits;
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let layer = frozen_unsealed(&mut core);
+        let mut waits = SealWaits::new();
+        waits.add(7, 100, layer);
+        core.composition = core.composition.removing(1u128 << layer);
+        let mut told = Vec::new();
+        waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
+        assert_eq!(told, vec![(7, 100, Err(proto_layer::NOT_FOUND))]);
+    }
+
+    #[test]
+    fn a_failed_seal_ends_the_wait_with_its_code() {
+        use crate::sealwait::SealWaits;
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let layer = frozen_unsealed(&mut core);
+        let mut waits = SealWaits::new();
+        waits.add(7, 100, layer);
+        let o = core.seal_wanted().unwrap();
+        core.job_started(o.place);
+        core.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Seal,
+            layer: o.layer,
+            seq: o.seq,
+            result: JobResult::Failed(proto_layer::NO_SPACE),
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+        let mut told = Vec::new();
+        waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
+        assert_eq!(told, vec![(7, 100, Err(proto_layer::NO_SPACE))]);
+    }
+
+    #[test]
+    fn the_seal_waits_of_a_session_that_goes_are_dropped() {
+        use crate::sealwait::{PLACES, SealWaits};
+        let mut waits = SealWaits::new();
+        assert!(waits.add(7, 1, 0));
+        assert!(waits.add(7, 2, 1));
+        assert!(waits.add(8, 3, 0));
+        waits.drop_label(7);
+        assert_eq!(waits.len(), 1);
+        // A key that was cancelled stops waiting, and the table holds PLACES at most.
+        assert!(waits.cancel(8, 3));
+        assert!(!waits.cancel(8, 3));
+        for k in 0..PLACES as u64 {
+            assert!(waits.add(9, k, 0));
+        }
+        assert!(!waits.add(9, 99, 0));
+    }
+
+    #[test]
+    fn a_rollback_to_a_layer_in_its_seal_waits_in_the_queue() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let layer = frozen_unsealed(&mut core);
+        let target = proto_layer::Selector::Number(u32::from(layer));
+        // The order waits (the queue keeps it, no refusal) while the seal is queued or runs.
+        assert!(core.seal_pending_for(&target));
+        assert!(core.seal_pending_in(&target, &target));
+        seal_ends(&mut core, layer);
+        assert!(!core.seal_pending_for(&target));
+        // No seal is coming for a layer whose seal failed: the order is decided (UNSEALED).
+        let mut world = World::new();
+        let mut failed = world.core(volume());
+        ready(&mut failed);
+        let layer = frozen_unsealed(&mut failed);
+        let o = failed.seal_wanted().unwrap();
+        failed.job_started(o.place);
+        failed.job_ended(&JobEnded {
+            place: o.place,
+            kind: Kind::Seal,
+            layer: o.layer,
+            seq: o.seq,
+            result: JobResult::Failed(proto_layer::NO_SPACE),
+            path: [0; PATH_MAX],
+            path_len: 0,
+        });
+        assert!(!failed.seal_pending_for(&proto_layer::Selector::Number(u32::from(layer))));
     }
 
     #[test]

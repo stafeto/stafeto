@@ -142,6 +142,8 @@ pub struct Hashing {
     flags: [Option<(u8, bool)>; RESULTS],
     /// The layers whose seal failed in this instance (a bit for each number).
     no_retry: u128,
+    /// The code of the failed seal of each layer (a number of the layer is the index).
+    seal_codes: [u32; 100],
     /// The list `q<N>` of the SQUASH that ended, taken away by the next removal job.
     pub q_gone: Option<u8>,
     /// The layers whose seal a REMOVE asks to stop (the loop tells the hasher).
@@ -177,6 +179,7 @@ impl Hashing {
             results: [None; RESULTS],
             flags: [None; RESULTS],
             no_retry: 0,
+            seal_codes: [0; 100],
             q_gone: None,
             seal_cancel: 0,
             committing: false,
@@ -222,6 +225,21 @@ impl Hashing {
     pub fn seal_failed(&self, layer: u8) -> bool {
         self.no_retry >> layer & 1 != 0
     }
+}
+
+/// What a wait for the seal of a layer finds (`sealwait`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealState {
+    /// The layer is sealed: its record.
+    Ready(l::Sealed),
+    /// Frozen, and its seal is queued or runs.
+    Wait,
+    /// The seal failed in this instance (or a layer below it will not be sealed): the code.
+    Failed(u32),
+    /// No such layer (removed before its seal).
+    NotFound,
+    /// The live layer.
+    NotFrozen,
 }
 
 /// Whether a check of all the layers that the service queues itself may go now. `base` is when it
@@ -370,6 +388,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             (Kind::Seal, JobResult::Failed(code)) => {
                 self.hash.no_retry |= 1u128 << e.layer;
+                if let Some(slot) = self.hash.seal_codes.get_mut(usize::from(e.layer)) {
+                    *slot = code;
+                }
                 self.hash.event(Event::SealFailed(e.layer, code));
             }
             (Kind::Seal, _) => {
@@ -400,6 +421,83 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let parent = self.composition.layer(p)?;
                 parent.chain.map(|pc| chain(Some(&pc), root))
             }
+        }
+    }
+
+    /// What the seal of the layer `n` is now.
+    pub fn seal_state(&self, n: u8) -> SealState {
+        let Some(x) = self.composition.layer(n) else {
+            return SealState::NotFound;
+        };
+        match x.state {
+            LayerState::Live => return SealState::NotFrozen,
+            LayerState::Removing => return SealState::NotFound,
+            _ => {}
+        }
+        if x.sealed
+            && let Some((root, chain)) = x.root.zip(x.chain)
+        {
+            return SealState::Ready(l::Sealed {
+                number: u32::from(n),
+                root,
+                chain,
+            });
+        }
+        if self.seal_hopeless(n) {
+            let code = self
+                .hash
+                .seal_codes
+                .get(usize::from(n))
+                .copied()
+                .unwrap_or(0);
+            return SealState::Failed(if code == 0 { l::IO } else { code });
+        }
+        SealState::Wait
+    }
+
+    /// `seal_state` of the layer a selector names.
+    pub fn seal_state_of(&self, selector: &l::Selector) -> SealState {
+        match self.layer_named(selector) {
+            Some(n) => self.seal_state(n),
+            None => SealState::NotFound,
+        }
+    }
+
+    /// Whether a frozen layer between the two a SQUASH names is in its seal: the order waits for it.
+    pub fn seal_pending_in(&self, from: &l::Selector, to: &l::Selector) -> bool {
+        if cfg!(feature = "break-layerd-rollback-unsealed") {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.layer_named(from), self.layer_named(to)) else {
+            return false;
+        };
+        let (low, high) = (a.min(b), a.max(b));
+        self.composition.layers().iter().any(|x| {
+            (low..=high).contains(&x.number) && matches!(self.seal_state(x.number), SealState::Wait)
+        })
+    }
+
+    /// Whether the layer a selector names is frozen and in its seal (queued or running): an order that
+    /// names it waits in the queue for the seal, and is refused only when no seal will come.
+    pub fn seal_pending_for(&self, selector: &l::Selector) -> bool {
+        !cfg!(feature = "break-layerd-rollback-unsealed")
+            && matches!(self.seal_state_of(selector), SealState::Wait)
+    }
+
+    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`: the layer's
+    /// root and chain id when it is sealed, zero when it is not (FREEZE answers at the commit).
+    pub fn freeze_record(&self, (frozen, live): (u8, u8)) -> l::Frozen {
+        let layer = self.composition.layer(frozen);
+        let (root, chain) = layer
+            .and_then(|x| x.root.zip(x.chain))
+            .unwrap_or(([0; l::DIGEST_LEN], [0; l::DIGEST_LEN]));
+        l::Frozen {
+            sealed: l::Sealed {
+                number: u32::from(frozen),
+                root,
+                chain,
+            },
+            live: u32::from(live),
         }
     }
 

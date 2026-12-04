@@ -526,6 +526,7 @@ fn main(_: u64) -> u64 {
         freeze_op: None,
         finished: Results::new(),
         freeze_frozen: None,
+        seal_waits: layerd::sealwait::SealWaits::new(),
         check_op: None,
         layer_op: None,
         freeze_level: 0,
@@ -810,6 +811,9 @@ impl Go {
     }
 }
 
+/// A key of SEALED that is told: the session, the key and the result.
+type SealedTold = (u64, u64, Result<l::Sealed, u32>);
+
 struct Layerd {
     core: CoreOf,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
@@ -842,6 +846,8 @@ struct Layerd {
     /// The commit of the FREEZE is made (the layers frozen and live) and the reply waits for the
     /// seal of the layer.
     freeze_frozen: Option<(u8, u8)>,
+    /// The keys of SEALED that wait for the seal of a layer (`layerd::sealwait`).
+    seal_waits: layerd::sealwait::SealWaits,
     /// The session that has a CHECK under way and its key.
     check_op: Option<(u64, u64)>,
     /// The ROLLBACK or REMOVE under way (one at a time).
@@ -970,6 +976,7 @@ const METHODS: &[u16] = &[
     l::Method::Rollback as u16,
     l::Method::Squash as u16,
     l::Method::Check as u16,
+    l::Method::Sealed as u16,
     l::Method::Export as u16,
     l::Method::Remove as u16,
     l::Method::Freeze as u16,
@@ -1845,8 +1852,12 @@ impl Layerd {
                 let _ = pending.answer(w.as_bytes(), rt::handle::Outgoing::new());
             } else if self.slot_of(label).is_some() {
                 match result {
-                    // The reply waits for the seal of the layer (`hash_pump`).
-                    Ok(done) => self.freeze_frozen = Some(done),
+                    // FREEZE answers at the commit, the layer unsealed: the operator waits for the
+                    // seal with SEALED. Before #839 the reply waited for it (`hash_pump`).
+                    Ok(done) if cfg!(feature = "break-layerd-freeze-waits-seal") => {
+                        self.freeze_frozen = Some(done)
+                    }
+                    Ok(done) => self.freeze_finish(Ok(done)),
                     Err(code) => self.freeze_finish(Err(code)),
                 }
             } else {
@@ -1857,21 +1868,9 @@ impl Layerd {
         self.hash_pump();
     }
 
-    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`: the layer's
-    /// root and chain id when it is sealed, zero when it is not.
-    fn freeze_record(&self, (frozen, live): (u8, u8)) -> l::Frozen {
-        let layer = self.core.composition.layer(frozen);
-        let (root, chain) = layer
-            .and_then(|x| x.root.zip(x.chain))
-            .unwrap_or(([0; l::DIGEST_LEN], [0; l::DIGEST_LEN]));
-        l::Frozen {
-            sealed: l::Sealed {
-                number: u32::from(frozen),
-                root,
-                chain,
-            },
-            live: u32::from(live),
-        }
+    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
+    fn freeze_record(&self, done: (u8, u8)) -> l::Frozen {
+        self.core.freeze_record(done)
     }
 
     /// Orders a write of COMPOSITION at the copy thread; the time the lock of the changes is held
@@ -2301,6 +2300,11 @@ impl Layerd {
         {
             return Go::Busy;
         }
+        // The layer the order names is in its seal: the order waits in the queue for it (it is refused
+        // only when no seal will come).
+        if self.core.seal_pending_for(selector) {
+            return Go::Busy;
+        }
         let (write, count) = match kind {
             OpKind::Rollback => match self.core.rollback_start(selector) {
                 Ok(w) => (w, 0),
@@ -2371,6 +2375,9 @@ impl Layerd {
             || self.core.hash.committing
             || !worker::commit_free()
         {
+            return Go::Busy;
+        }
+        if self.core.seal_pending_in(from, to) {
             return Go::Busy;
         }
         if let Err(code) = self.core.squash_start(from, to, Some(label)) {
@@ -2555,6 +2562,32 @@ impl Layerd {
                 self.freeze_finish(Ok(done));
             }
         }
+        // The keys of SEALED whose layer is sealed, failed or gone are told.
+        if !self.seal_waits.is_empty() {
+            let mut told: [Option<SealedTold>; layerd::sealwait::PLACES] =
+                [const { None }; layerd::sealwait::PLACES];
+            let mut n = 0;
+            {
+                let core = &self.core;
+                self.seal_waits.over(
+                    |layer| core.seal_state(layer),
+                    |label, key, result| {
+                        if n < told.len() {
+                            told[n] = Some((label, key, result));
+                            n += 1;
+                        }
+                    },
+                );
+            }
+            for (label, key, result) in told.into_iter().flatten() {
+                let body = result.and_then(|record| {
+                    let mut w = proto_wire::Writer::new();
+                    record.write(&mut w).map_err(|_| l::INVALID)?;
+                    body_of(&w)
+                });
+                self.finish_now(label, key, body);
+            }
+        }
         if let Some((label, key)) = self.check_op
             && self
                 .core
@@ -2675,6 +2708,11 @@ impl Layerd {
             self.lend_sync();
             return long_answer(r, proto_wire::long::Reply::Cancelled);
         }
+        // The key of SEALED stops waiting: the seal goes on.
+        if self.seal_waits.cancel(label, key) {
+            self.order_forget(place, label, key);
+            return long_answer(r, proto_wire::long::Reply::Cancelled);
+        }
         if self.check_op == Some((label, key)) {
             return self.cancel_check(place, label, key, r);
         }
@@ -2734,6 +2772,51 @@ impl Layerd {
         }
         self.freeze_op = None;
         long_answer(r, proto_wire::long::Reply::Cancelled)
+    }
+
+    /// SEALED: the wait for the seal of a frozen layer. A sealed layer answers READY with its record
+    /// at once; a layer in its seal gets a key (WAIT) that is told when the seal ends (`hash_tell`);
+    /// a failed seal answers its code, a removed layer NOT_FOUND and the live layer NOT_FROZEN.
+    fn sealed(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let selector = match l::read_select(r.body(), l::ALLOW_STACK) {
+            Ok(s) => s,
+            Err(e) => return Answer::Status(e),
+        };
+        if let Err(Status::Unknown(code)) = self.core.gate_for_hash() {
+            return st(code);
+        }
+        let layer = match self.core.seal_state_of(&selector) {
+            layerd::hashing::SealState::Ready(record) => {
+                let mut body = proto_wire::Writer::new();
+                if record.write(&mut body).is_err() {
+                    return st(l::INVALID);
+                }
+                return long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()));
+            }
+            layerd::hashing::SealState::Failed(code) => return st(code),
+            layerd::hashing::SealState::NotFound => return st(l::NOT_FOUND),
+            layerd::hashing::SealState::NotFrozen => return st(l::NOT_FROZEN),
+            layerd::hashing::SealState::Wait => match self.core.layer_named(&selector) {
+                Some(n) => n,
+                None => return st(l::NOT_FOUND),
+            },
+        };
+        let Some(rec) = self.sessions[place].as_mut() else {
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            return st(l::BUSY);
+        };
+        if !self.seal_waits.add(label, key, layer) {
+            if let Some(rec) = self.sessions[place].as_mut() {
+                self.ops.finish(&mut rec.long, label, key);
+            }
+            return st(l::BUSY);
+        }
+        long_answer(r, proto_wire::long::Reply::Wait(key))
     }
 
     /// CHECK: the layers to go through, the run in the loop's table, and the key of the long
@@ -3547,6 +3630,7 @@ impl Layerd {
                 Err(e) => Answer::Status(e),
             },
             l::Method::Check => self.check(label, r),
+            l::Method::Sealed => self.sealed(label, r),
             l::Method::Rollback => self.layer_change(OpKind::Rollback, label, r),
             l::Method::Remove => self.layer_change(OpKind::Remove, label, r),
             l::Method::Squash => self.squash(label, r),
@@ -3696,6 +3780,7 @@ impl Service<0> for Layerd {
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
+        self.seal_waits.drop_label(label);
         self.lend_sync();
         if self
             .freeze_cancel

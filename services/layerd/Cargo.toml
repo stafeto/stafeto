@@ -84,6 +84,16 @@ break-layerd-register-late = []
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
 break-layerd-build-stall-unwatched = []
+# `break-layerd-sealed-untold`: the end of a seal does not end the keys of SEALED, so the operator waits
+# for ever (`cargo test -p layerd --features break-layerd-sealed-untold`, `cargo xtask layer-names`
+# freeze).
+break-layerd-sealed-untold = []
+# `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
+# (`cargo xtask layer-load` tells the reply at the commit over its bound).
+break-layerd-freeze-waits-seal = []
+# `break-layerd-rollback-unsealed`: an order that names a layer in its seal is refused UNSEALED at
+# once and does not wait in the queue (`cargo xtask layer-names` queued).
+break-layerd-rollback-unsealed = []
 # `break-layerd-own-check-holds`: the check the service queues itself never gives way to a queued
 # order, and is counted in `Held` only when a session asked for it, so the order waits for it and
 # keeps new jobs out for all of it (`cargo test -p layerd --features break-layerd-own-check-holds`

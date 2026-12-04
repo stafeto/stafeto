@@ -47,6 +47,7 @@ pub mod reaper;
 pub mod remove;
 pub mod scan;
 pub mod seal;
+pub mod sealwait;
 pub mod sessions;
 pub mod squash;
 pub mod starting;
