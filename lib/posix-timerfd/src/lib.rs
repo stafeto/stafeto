@@ -65,10 +65,9 @@ impl State {
         if !self.ready(now) {
             return 0;
         }
-        if self.period == 0 {
-            1
-        } else {
-            1u64.saturating_add((now - self.deadline) / self.period)
+        match (now - self.deadline).checked_div(self.period) {
+            None => 1,
+            Some(periods) => 1u64.saturating_add(periods),
         }
     }
 
