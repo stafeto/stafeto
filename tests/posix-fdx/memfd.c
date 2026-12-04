@@ -481,6 +481,12 @@ static int fill_ok(const unsigned char *b, size_t from, size_t n) {
     return 1;
 }
 
+static int fill_ok_odd(const unsigned char *b, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (b[i] != (unsigned char)(pat(i) | 1)) return 0;
+    return 1;
+}
+
 /* write, then read from the start: a file of more than the window of the guest's copy (256 KiB). */
 static void read_write(void) {
     int fd = memfd_create("rw", 0), ok = 0;
@@ -885,6 +891,116 @@ static void map_table_full(void) {
     row("memfd.map-table-full", ok);
 }
 
+/* A write seal keeps the bytes of a shortened file: those before the new end stay as they were
+ * (the tail of the page of the end is no byte of the file, and reads as zero when the file grows
+ * again). */
+static void shrink_under_write_seal_keeps(void) {
+    int fd = memfd_create("keeps", MFD_ALLOW_SEALING), ok = 0;
+    static unsigned char b[2 * PAGE];
+    if (fd >= 0 && ftruncate(fd, 2 * PAGE) == 0) {
+        for (size_t i = 0; i < sizeof b; i++) b[i] = (unsigned char)(pat(i) | 1);
+        ok = pwrite(fd, b, sizeof b, 0) == (ssize_t)sizeof b && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == 0;
+        ok = ok && ftruncate(fd, 100) == 0;
+        unsigned char c[2 * PAGE];
+        memset(c, 0xee, sizeof c);
+        ok = ok && pread(fd, c, 100, 0) == 100 && fill_ok_odd(c, 100);
+        ok = ok && ftruncate(fd, 2 * PAGE) == 0 && pread(fd, c, sizeof c, 0) == (ssize_t)sizeof c &&
+             fill_ok_odd(c, 100);
+        for (int i = 100; i < 2 * PAGE && ok; i++) ok = c[i] == 0;
+        /* The same through a read-only mapping. */
+        unsigned char *p = ok ? (unsigned char *)map(fd, 2 * PAGE, PROT_READ) : NULL;
+        ok = ok && p != NULL && fill_ok_odd(p, 100) && p[100] == 0 && p[PAGE + 5] == 0;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.shrink-under-write-seal-keeps", ok);
+}
+
+/* The service refuses a write grant for a page that holds a byte of a shortened sealed file
+ * (the grant a hostile holder would ask for); it grants the pages past it. Guest only. */
+#ifdef FDX_GUEST
+extern int stafeto_memfd_zero_probe(int fd, long offset);
+#endif
+static void zero_grant_refused(void) {
+#ifdef FDX_GUEST
+    int fd = memfd_create("grant", MFD_ALLOW_SEALING), ok = 0;
+    if (fd >= 0 && ftruncate(fd, 3 * PAGE) == 0 && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == 0 &&
+        ftruncate(fd, PAGE + 100) == 0) {
+        ok = stafeto_memfd_zero_probe(fd, 0) == 0 && stafeto_memfd_zero_probe(fd, PAGE) == 0 &&
+             stafeto_memfd_zero_probe(fd, 2 * PAGE) == 1;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.zero-grant-refused", ok);
+#else
+    row("memfd.zero-grant-refused", 1);
+#endif
+}
+
+/* The hold belongs to the mapping: a child of fork shows the mapping of its parent and keeps the
+ * file though its descriptor has FD_CLOFORK (the guest's flag; Linux has none). */
+static void clofork_hold(void) {
+    int fd = memfd_create("cf", 0), ok = 0, gate[2], back[2];
+    if (fd >= 0 && ftruncate(fd, PAGE) == 0 && pipe(gate) == 0 && pipe(back) == 0) {
+        char *a = map(fd, PAGE, PROT_READ | PROT_WRITE);
+        pid_t keeper = a ? fork() : -1;
+        if (keeper == 0) {
+            char c;
+            if (ftruncate(fd, 2 * PAGE) != 0 || pwrite(fd, "c", 1, PAGE + 9) != 1) _exit(1);
+            if (write(back[1], "x", 1) != 1 || read(gate[0], &c, 1) != 1) _exit(2);
+            _exit(0);
+        }
+        char c = 0;
+        ok = keeper > 0 && read(back[0], &c, 1) == 1;
+        if (a) a[2] = 'z';
+#ifdef FD_CLOFORK
+        ok = ok && fcntl(fd, F_SETFD, FD_CLOFORK) == 0;
+#endif
+        pid_t pid = ok ? fork() : -1;
+        if (pid == 0) {
+            char *q = mremap(a, PAGE, 2 * PAGE, MREMAP_MAYMOVE);
+            _exit(q != MAP_FAILED && q[2] == 'z' && q[PAGE + 9] == 'c' ? 0 : 1);
+        }
+        ok = ok && exited_ok(pid);
+        if (keeper > 0) {
+            write(gate[1], "g", 1);
+            ok = exited_ok(keeper) && ok;
+        }
+        close(gate[0]), close(gate[1]), close(back[0]), close(back[1]);
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.clofork-hold", ok);
+}
+
+/* Unmapping the middle of a mapping needs a place in the guest's table of 64 for the second half;
+ * with none the call is ENOMEM before it changes anything, and the mapping stays whole and known.
+ * Linux splits it (it has no such table). */
+static void munmap_split_enomem(void) {
+    int fd = memfd_create("split", 0), ok = 0;
+    char *maps[64];
+    int made = 0;
+    if (fd >= 0 && ftruncate(fd, 80 * PAGE) == 0) {
+        char *big = mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (big != MAP_FAILED) {
+            big[PAGE] = 'm';
+            for (; made < 64; made++) {
+                void *p = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)(4 + made) * PAGE);
+                if (p == MAP_FAILED) break;
+                maps[made] = p;
+            }
+            /* The table is full, or Linux has no table and the loop ran to its end. */
+            errno = 0;
+            int cut = munmap(big + PAGE, PAGE);
+            int refused = cut == -1 && errno == ENOMEM;
+            /* Nothing changed: the page is still there and the mapping is still known (mremap
+             * finds it in the table; it is ENOSYS for a mapping the table lost). */
+            ok = refused && big[PAGE] == 'm' && mremap(big, 3 * PAGE, 3 * PAGE, 0) == big;
+            for (int k = 0; k < made; k++) munmap(maps[k], PAGE);
+            munmap(big, 3 * PAGE);
+        }
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.munmap-split-enomem", ok);
+}
+
 void fdx_memfd(void) {
     name_too_long();
     unmap_all();
@@ -949,5 +1065,13 @@ void fdx_memfd(void) {
     fork_hold();
     unmap_all();
     map_table_full();
+    unmap_all();
+    shrink_under_write_seal_keeps();
+    unmap_all();
+    zero_grant_refused();
+    unmap_all();
+    clofork_hold();
+    unmap_all();
+    munmap_split_enomem();
     unmap_all();
 }

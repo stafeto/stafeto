@@ -1034,6 +1034,9 @@ fn child() -> Result<(), &'static str> {
         // The instances of epoll are the parent's, whose set the parent's
         // session holds: the child's calls on them are EBADF.
         crate::epoll::after_fork();
+        // The memfds the inherited mappings show and the child has no descriptor of are held by
+        // the mappings alone.
+        crate::memfd::after_fork();
         // The tickets of the parent's listeners are the child's; those with
         // FD_CLOFORK go.
         crate::fastnet::after_fork();

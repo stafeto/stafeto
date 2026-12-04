@@ -164,6 +164,17 @@ fn round_up(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE) * PAGE
 }
 
+/// The first byte a `MAP_MODE_ZERO` grant may start at for a file of `size` bytes: the first page
+/// with no byte of the file. (`break-memfd-zero-floor` starts the grant at the page that holds
+/// the end.)
+fn zero_floor(size: u64) -> u64 {
+    if cfg!(feature = "break-memfd-zero-floor") {
+        size / PAGE * PAGE
+    } else {
+        round_up(size)
+    }
+}
+
 impl Pipes {
     /// The slot of the memfd `endpoint`, which `held` holds.
     pub(super) fn memfd_slot(&self, held: &Held, endpoint: Endpoint) -> Result<usize, u32> {
@@ -432,10 +443,10 @@ impl Pipes {
             MAP_MODE_WRITE if forbidden => return Err(SEALED),
             MAP_MODE_WRITE => true,
             MAP_MODE_WRITE_IF => !forbidden,
-            // The bytes a shortening cut off are no content of the file: the caller zeroes them
-            // whatever the seals say.
-            // The grant is of whole pages: the page that holds the new end is in it.
-            MAP_MODE_ZERO if offset < u64::from(m.size) / PAGE * PAGE => return Err(SEALED),
+            // The pages a shortening cut off hold no byte of the file: the caller zeroes them
+            // whatever the seals say. The page that holds the new end keeps bytes of the file and
+            // is no part of the grant (the service zeroes its tail itself, in MEMFD_TRUNCATE).
+            MAP_MODE_ZERO if offset < zero_floor(u64::from(m.size)) => return Err(SEALED),
             MAP_MODE_ZERO => true,
             _ => return Err(INVALID),
         };
@@ -463,6 +474,22 @@ impl Pipes {
             start = after;
         }
         Ok(out)
+    }
+
+    /// The part slot that holds byte `byte` of the memfd `endpoint` and the byte's place in the
+    /// part: None past the capacity.
+    pub fn memfd_locate(&self, endpoint: Endpoint, byte: u64) -> Option<(usize, u64)> {
+        let m = self.memfds.m.get(endpoint.slot())?;
+        let mut start = 0u64;
+        for k in 0..usize::from(m.parts) {
+            let part = usize::from(m.slots[k]);
+            let after = start + u64::from(self.memfds.bytes[part]);
+            if byte < after {
+                return Some((part, byte - start));
+            }
+            start = after;
+        }
+        None
     }
 
     /// MEMFD_SEALS: the seals as they are (`SEALS_GET`), or with `seals` added (`SEALS_ADD`).
@@ -1132,8 +1159,8 @@ mod tests {
         );
         // A growth within the parts reports the size it had.
         assert_eq!(p.memfd_truncate(&held, e, PAGE), Ok((true, 3 * PAGE, 10)));
-        // A write seal does not stop a shortening; the cut range maps for zeroing, the rest of
-        // the file does not.
+        // A write seal does not stop a shortening; the pages cut off map for zeroing, the page
+        // that holds the new end and the rest of the file do not.
         p.memfd_seals(&held, e, SEALS_ADD, SEAL_FUTURE_WRITE | SEAL_WRITE)
             .unwrap();
         assert_eq!(
@@ -1144,18 +1171,34 @@ mod tests {
             p.memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE, 0),
             Err(SEALED)
         );
-        // The grant is of whole pages: the page that holds the new end is in it.
+        // The page that holds the new end keeps bytes of the file: no grant starts there, nor
+        // before it (the break `break-memfd-zero-floor` grants it).
+        assert_eq!(
+            p.memfd_map(&held, e, 0, 2 * PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        assert_eq!(
+            p.memfd_map(&held, e, PAGE - 20, PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        // The pages after it hold none, and are granted.
         let cut = p
-            .memfd_map(&held, e, 0, 2 * PAGE, MAP_MODE_ZERO, 0)
+            .memfd_map(&held, e, PAGE, 2 * PAGE, MAP_MODE_ZERO, 0)
             .unwrap();
         assert!(cut.writable && cut.count == 1);
+        // The tail of the page of the end is the service's to zero: where it is.
+        assert_eq!(
+            p.memfd_locate(e, PAGE - 20),
+            Some((cut.parts[0].0 as usize, PAGE - 20))
+        );
+        assert_eq!(p.memfd_locate(e, 3 * PAGE), None);
+        // A file that grew over the range keeps its content: the grant moves with the size.
         assert_eq!(
             p.memfd_truncate(&held, e, 2 * PAGE),
             Ok((true, 3 * PAGE, PAGE - 20))
         );
-        // A file that grew over the range keeps its content from the page of its end on only.
         assert_eq!(
-            p.memfd_map(&held, e, 0, PAGE, MAP_MODE_ZERO, 0),
+            p.memfd_map(&held, e, PAGE, PAGE, MAP_MODE_ZERO, 0),
             Err(SEALED)
         );
         assert!(

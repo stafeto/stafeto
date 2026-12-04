@@ -94,3 +94,7 @@ memfd.mremap-after-close: yes
 memfd.hold-released: yes
 memfd.fork-hold: yes
 memfd.map-table-full: no
+memfd.shrink-under-write-seal-keeps: yes
+memfd.zero-grant-refused: yes
+memfd.clofork-hold: yes
+memfd.munmap-split-enomem: no

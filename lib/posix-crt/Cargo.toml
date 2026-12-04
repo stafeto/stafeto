@@ -33,6 +33,7 @@ break-resend-all = ["layer", "posix-abi/break-resend-all"]
 break-memfd-layer-offset = ["posix-abi/break-memfd-layer-offset"]
 break-memfd-no-zero = ["posix-abi/break-memfd-no-zero"]
 break-memfd-remap-copy = ["posix-abi/break-memfd-remap-copy"]
+memfd-probe = ["posix-platform/memfd-probe"]
 break-memfd-no-hold = ["posix-abi/break-memfd-no-hold"]
 # Part of libc.so, the C library that dynamically linked programs share:
 # `stafeto_start(area, main)` replaces the program's `main` symbol and

@@ -80,7 +80,11 @@ fn whole_pages(len: usize) -> Result<usize, i32> {
 /// the heap lose their access, those of an object of their own are
 /// unmapped. Pages in no mapping are left alone.
 fn release(state: &mut State, address: usize, pages: usize) -> Result<(), i32> {
-    state.memfd.forget(address, pages);
+    // The middle of a mapping of a memfd needs a place in the table for its second half; with
+    // none free nothing is released (as Linux refuses a split past max_map_count).
+    if !state.memfd.can_forget(address, pages) {
+        return Err(ENOMEM);
+    }
     // The buffer of the screen goes with the screen's owner only (spec 3,
     // 7.3), and the shared buffer with the network service with the layer.
     if state.map.meets_special(address, pages) {
@@ -117,6 +121,8 @@ fn release(state: &mut State, address: usize, pages: usize) -> Result<(), i32> {
             }
         }
     }
+    // The entries of the memfd mappings follow the pages.
+    state.memfd.forget(address, pages);
     Ok(())
 }
 

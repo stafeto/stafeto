@@ -158,9 +158,10 @@ pub fn pipes_kept_by_fork(
     out: &mut [proto_pipe::Endpoint; proto_pipe::HELD_MAX],
 ) -> Result<usize, i32> {
     let mut count = process_state(|files| Ok(files.pipes_kept_by_fork(out)))?;
-    // The child inherits the mappings, and with them the memfds that only they hold.
+    // The child inherits the mappings, and with them the memfds they show: the hold belongs to
+    // the mapping, so the child keeps them whatever FD_CLOFORK says of the descriptors.
     let mut held = [0u32; crate::memfd::MAPS_MAX];
-    let n = crate::allocation::heap(|state| state.memfd.held_only(&mut held));
+    let n = crate::allocation::heap(|state| state.memfd.held_ids(&mut held));
     for &id in &held[..n] {
         let end = proto_pipe::Endpoint::anonymous(id);
         if count < out.len() && !out[..count].contains(&end) {

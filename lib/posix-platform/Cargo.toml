@@ -33,3 +33,5 @@ layer = ["data", "posix-abi/layer"]
 # The probes of shared mappings pause the maker of an object
 # (`stafeto_probe_fill_pause`).
 map-probe = []
+# The probe of the grants of the pipe service for a shortened memfd (`stafeto_memfd_zero_probe`).
+memfd-probe = []

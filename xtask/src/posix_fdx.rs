@@ -53,7 +53,7 @@ pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[]);
 
 /// The deliberate breaks of the memfd rows: the feature of the probe's program that does the
 /// wrong thing, the programs it builds, and the rows that must then print another outcome.
-static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 4] = [
+static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 5] = [
     (
         "break-memfd-layer-offset",
         programs(&[], &["break-memfd-layer-offset"]),
@@ -77,6 +77,11 @@ static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 4] = [
             "memfd.hold-released",
             "memfd.fork-hold",
         ],
+    ),
+    (
+        "break-memfd-zero-floor",
+        programs(&["break-memfd-zero-floor"], &[]),
+        &["memfd.zero-grant-refused"],
     ),
 ];
 

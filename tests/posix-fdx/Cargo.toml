@@ -14,7 +14,7 @@ test = false
 bench = false
 
 [dependencies]
-posix-crt = { path = "../../lib/posix-crt" }
+posix-crt = { path = "../../lib/posix-crt", features = ["memfd-probe"] }
 
 # Deliberate breakages of the memfd rows (cargo xtask posix-fdx-breaks).
 [features]

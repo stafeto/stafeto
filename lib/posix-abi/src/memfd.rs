@@ -203,7 +203,7 @@ pub fn create(name: &[u8], flags: c_int) -> Result<c_int, c_int> {
 /// the parts hold is set at once; a larger one first takes a part of the grower's own (a memory
 /// object of the missing pages, which the quota of the caller pays for: ENOSPC when it cannot) and
 /// gives it to the service. A shortening zeroes the bytes that leave the file (also under a write
-/// seal). EPERM when a seal forbids the change (`F_SEAL_SHRINK`, `F_SEAL_GROW`), ENOSPC past
+/// seal: the service zeroes the tail of the page of the end, the layer the pages after it). EPERM when a seal forbids the change (`F_SEAL_SHRINK`, `F_SEAL_GROW`), ENOSPC past
 /// eight parts or 256 MiB.
 pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
     if length > SIZE_MAX {
@@ -224,8 +224,11 @@ pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
             // parts: they are zeroed now, through a map the service gives for the cut range
             // whatever the seals say. A file that grew back over the range meanwhile refuses it
             // (EPERM): its bytes are the file's again.
-            if was > length && !cfg!(feature = "break-memfd-no-zero") {
-                match zero(transport, id, length, was) {
+            // The tail of the page of the new end the service zeroed itself; the pages after it
+            // are the layer's to zero, through a grant that starts at the first of them.
+            let from = length.div_ceil(PAGE as u64) * PAGE as u64;
+            if was > from && !cfg!(feature = "break-memfd-no-zero") {
+                match zero(transport, id, from, was) {
                     Err(EPERM) => {}
                     other => other?,
                 }
@@ -704,6 +707,37 @@ impl Maps {
         }
     }
 
+    /// Every description a mapping shows, in `out`: the count.
+    pub(crate) fn held_ids(&self, out: &mut [u32]) -> usize {
+        let mut n = 0;
+        for h in self.holds.iter().filter(|h| h.maps > 0) {
+            if n < out.len() {
+                out[n] = h.id;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Sets whether only the mappings hold `id`.
+    fn set_closed(&mut self, id: u32, closed: bool) {
+        if let Some(h) = self.holds.iter_mut().find(|h| h.id == id) {
+            h.closed = closed;
+        }
+    }
+
+    /// Whether `forget(address, pages)` can be done whole: the middle of an entry needs a place
+    /// for the second half.
+    pub(crate) fn can_forget(&self, address: usize, pages: usize) -> bool {
+        let end = address.saturating_add(pages * PAGE);
+        let splits = self
+            .tags
+            .iter()
+            .flatten()
+            .any(|t| t.address < address && end < t.address + t.pages * PAGE);
+        !splits || self.room()
+    }
+
     /// The descriptions that only the mappings hold, in `out`: the count.
     pub(crate) fn held_only(&self, out: &mut [u32]) -> usize {
         let mut n = 0;
@@ -723,6 +757,22 @@ impl Maps {
         }
         self.pending_len -= 1;
         Some(self.pending[self.pending_len])
+    }
+}
+
+/// A forked child: its table of descriptors lacks the descriptors with FD_CLOFORK, and the
+/// descriptions it keeps for the mappings it inherited are held by them alone.
+pub(crate) fn after_fork() {
+    let mut ids = [0u32; MAPS_MAX];
+    let count = mmap::heap_memfd(|maps| maps.held_ids(&mut ids));
+    for id in &ids[..count] {
+        let open = crate::shared::with_files(|files| {
+            Ok(files
+                .descriptors()
+                .any(|(_, target, _)| target == Target::Pipe(*id)))
+        })
+        .unwrap_or(false);
+        mmap::heap_memfd(|maps| maps.set_closed(*id, !open));
     }
 }
 
@@ -858,6 +908,17 @@ fn through(
         done += bytes as u64;
     }
     Ok(())
+}
+
+/// Whether the service grants a write map for the page at `offset` of the memfd `id` as the
+/// zeroing of a shortened file (MAP_MODE_ZERO): it must not for a page that holds a byte of the
+/// file (the probe of the hostile path).
+pub fn probe_zero_grant(transport: Transport, id: u32, offset: u64) -> Result<bool, i32> {
+    match fetch(transport, id, offset, PAGE as u64, MAP_MODE_ZERO) {
+        Ok(fetched) => Ok(fetched.writable),
+        Err(EPERM) => Ok(false),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// The bytes `[from, to)` of the file are zero.

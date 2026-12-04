@@ -360,6 +360,28 @@ pub extern "C" fn stafeto_eventfd(initial: u32, flags: c_int) -> c_int {
         as c_int
 }
 
+/// The probe of the hostile path of a shortened memfd (`cargo xtask posix-fdx`, guest only):
+/// whether the service grants a write map of the page at `offset` of the memfd `fd` as the
+/// zeroing of a shortened file. 1 when it does, 0 when it refuses, the negative of an errno
+/// otherwise.
+#[cfg(feature = "memfd-probe")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_memfd_zero_probe(fd: c_int, offset: i64) -> c_int {
+    let Ok(offset) = u64::try_from(offset) else {
+        return -EINVAL;
+    };
+    let result = call(|| {
+        posix_abi::memfd::with_memfd(fd, |transport, id| {
+            posix_abi::memfd::probe_zero_grant(transport, id, offset)
+        })
+        .unwrap_or(Err(EINVAL))
+    });
+    match result {
+        Ok(granted) => c_int::from(granted),
+        Err(errno) => -errno,
+    }
+}
+
 /// memfd_create(2): a new anonymous file of size 0. `name` is a terminated string of at most 249
 /// bytes (EINVAL for a longer one, EFAULT for none), `flags` are MFD_CLOEXEC, MFD_ALLOW_SEALING,
 /// MFD_NOEXEC_SEAL and MFD_EXEC; EINVAL for another bit.
