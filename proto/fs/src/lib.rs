@@ -885,8 +885,8 @@ mod tests {
         assert_eq!(Method::from_number(89), None);
         assert!(is_pass(PASS | 5 << 9 | 7));
         // An issued session or image label never has the mark.
-        assert!(!is_pass(OWN | (1 << 52) - 1 << 9 | 311));
-        assert!(!is_pass(OWN | IMAGE_SESSION | (1 << 52) - 1 << 9 | 311));
+        assert!(!is_pass(OWN | (((1 << 52) - 1) << 9) | 311));
+        assert!(!is_pass(OWN | IMAGE_SESSION | (((1 << 52) - 1) << 9) | 311));
         assert!(!is_pass(1 << 61 | 3) && !is_pass(3));
     }
 
