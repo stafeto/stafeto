@@ -890,6 +890,10 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         ram_row(&output.lines, RAM_RESOLVE_KIND)
     );
     println!(
+        "layer-steps: the longest steps of kind 64 (the notifications) by detail, judged ticks (detail 1000 is the step of the jobs, 2000 the rest; a detail under another's longest step is not told): {:?}",
+        crate::step_line::longest_by_detail(&output.lines, STEP_TAG, 64)
+    );
+    println!(
         "layer-steps on {}: {names} names built in {steps} steps, a file at 247 components, a path of 253, a merged listing of {} names, a lower file of 64 MiB copied up meanwhile (a read of the copy in the RAM file service {read} ticks); steps of the layer service (kind, ticks, detail) {rows:?}, none over 0.9 B ({}) in {seconds} s: ok",
         machine.name,
         crate::data_image::STEPS_LISTED,

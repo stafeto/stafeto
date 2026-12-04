@@ -293,6 +293,26 @@ pub fn longest(lines: &[String], tag: &str) -> Vec<(usize, u64, u64)> {
     out
 }
 
+/// The longest step of kind `kind` of the service `tag` for each detail, by the time judged
+/// against 0.9 B: (detail, judged ticks), by detail. The console tells a step only when it passes
+/// the longest of its kind so far, so a detail whose steps stay under another's is not there.
+pub fn longest_by_detail(lines: &[String], tag: &str, kind: usize) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for step in lines
+        .iter()
+        .filter_map(|l| parse_any(l))
+        .filter(|s| s.tag == tag && s.kind == kind)
+    {
+        match out.iter_mut().find(|(d, _)| *d == step.detail) {
+            Some(old) if old.1 >= step.judged() => {}
+            Some(old) => old.1 = step.judged(),
+            None => out.push((step.detail, step.judged())),
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// The warnings for the steps of the service `tag` whose raw time is above `bound`, once for
 /// each kind: the judged time may pass them, and the raw time is what the reader should see.
 pub fn raw_warnings(lines: &[String], tag: &str, bound: u64) -> Vec<String> {
