@@ -30,6 +30,7 @@ int stafeto_poll_level(uint32_t);
 uint64_t stafeto_poll_leaks(void);
 uint64_t stafeto_poll_queued(void);
 uint64_t stafeto_poll_sleeps(void);
+int stafeto_poll_post(void);
 #define CHECK(c) do { if (!(c)) { printf("posix-poll: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
 #define IN 1u
 #define OUT 4u
@@ -663,7 +664,15 @@ static int first_timed_wait(void) {
     before = stafeto_poll_sleeps();
     CHECK(epoll_wait(ep, &out, 1, 30) == 0);
     uint64_t waited = stafeto_poll_sleeps() - before;
+    /* A notice that is pending before the timed wait is a wake, and the notice of the timer's session
+     * behind it is taken too: one sleep follows, not one more for the notice left. */
+    CHECK(stafeto_poll_post() == 0);
+    before = stafeto_poll_sleeps();
+    CHECK(poll(&item, 1, 30) == 0);
+    uint64_t posted = stafeto_poll_sleeps() - before;
     CHECK(close(ep) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: sleeps of a timed wait with a notice pending first: %d\n", (int)posted);
+    CHECK(posted <= 1);
     printf("posix-poll: sleeps of a timed wait with nothing ready: poll %d, select %d, epoll_wait %d\n", (int)polled,
            (int)selected, (int)waited);
     CHECK(polled == 1 && selected == 1 && waited <= 1);
