@@ -26,7 +26,7 @@ use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
 pub const PARTS: &[&str] = &[
-    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd",
+    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd", "mmap",
 ];
 
 const BEGIN: &str = "posix-fdx: begin";
