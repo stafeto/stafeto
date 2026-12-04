@@ -392,7 +392,7 @@ fn start(
     )?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     let outcome = run_until(cmd, TIMEOUT, Some(ENDED), &kernel.elf)?;
     Ok(outcome.lines)
 }

@@ -232,13 +232,102 @@ pub const NO_NIC: &[&str] = &["-nic", "none"];
 
 /// The Virtio GPU of the display service (services/virtio-gpu), on the
 /// transport init's table names, 23 (`table/gpu.rs`): address 0xa002e00,
-/// INTID 71. Its page 0xa002000 also covers the empty transports 16 to 22, which no other device may take. 640 by 400 is the screen's size;
-/// the device has no other. The images that run the service add these
-/// arguments (the display probes), the other runs have no GPU.
-pub const GPU: &[&str] = &[
-    "-device",
-    "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400",
-];
+/// INTID 71. Its page 0xa002000 also covers the empty transports 16 to 22, which no other device may take. The
+/// screen's mode is the device's `xres` and `yres`, which the driver reads from the device's
+/// display information (`screen`: 640 by 400 unless a run asks for another). The images that
+/// run the service add these arguments (the display probes), the other runs have no GPU.
+pub fn gpu_args() -> Vec<String> {
+    let mode = screen();
+    vec![
+        "-device".to_owned(),
+        format!(
+            "virtio-gpu-device,bus=virtio-mmio-bus.23,xres={},yres={}",
+            mode.width, mode.height
+        ),
+    ]
+}
+
+/// The environment variable that carries the screen's mode of a run, `WIDTHxHEIGHT`
+/// (`--screen` of the commands that take it sets it).
+pub const SCREEN_VARIABLE: &str = "STAFETO_SCREEN";
+
+/// The mode `text` names: `WIDTHxHEIGHT` in points, within the bounds of the display
+/// service (`proto_gpu::Mode::check`), the refusal says which bound.
+pub fn parse_screen(text: &str) -> Result<proto_gpu::Mode, String> {
+    let bad = || format!("the screen {text:?} is no WIDTHxHEIGHT of whole points");
+    let (w, h) = text.split_once('x').ok_or_else(bad)?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(w) || !digits(h) {
+        return Err(bad());
+    }
+    let mode = proto_gpu::Mode::new(w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?);
+    mode.check()
+        .map_err(|why| format!("the screen {text}: {why}"))?;
+    Ok(mode)
+}
+
+/// The pages of each of the display driver's buffers in the images that ship (`table::gpu`,
+/// `SCREEN_PAGES` without the feature `screen-large`).
+pub const SHIPPED_SCREEN_PAGES: u64 = 256;
+
+/// Whether the screen of this run needs the probe table with the large buffers (the feature
+/// `screen-large` of init): its pages are more than the shipped images have.
+pub fn needs_large_buffers() -> bool {
+    screen().pages() > SHIPPED_SCREEN_PAGES
+}
+
+/// A text of a table of expected lines (written for the default mode: `640x400`, `stride
+/// 2560`) as the run's mode says it.
+pub fn at_screen(text: &str) -> String {
+    at_mode(text, &screen())
+}
+
+/// `at_screen` for the mode `mode`.
+pub fn at_mode(text: &str, mode: &proto_gpu::Mode) -> String {
+    let default = proto_gpu::Mode::DEFAULT;
+    if *mode == default {
+        return text.to_owned();
+    }
+    text.replace(
+        &format!("{}x{}", default.width, default.height),
+        &format!("{}x{}", mode.width, mode.height),
+    )
+    .replace(
+        &format!("stride {}", default.stride()),
+        &format!("stride {}", mode.stride()),
+    )
+}
+
+thread_local! {
+    /// The mode a job of `ci` asks for on its own thread (`with_screen`).
+    static SCREEN_OF_JOB: std::cell::Cell<Option<proto_gpu::Mode>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `job` with `mode` as the screen of this thread: the jobs of `ci` run on threads of one
+/// process, so the mode of one job is no variable of the process. The probes read it with
+/// `screen` on the thread of their job.
+pub fn with_screen<T>(mode: proto_gpu::Mode, job: impl FnOnce() -> T) -> T {
+    let before = SCREEN_OF_JOB.with(|cell| cell.replace(Some(mode)));
+    let result = job();
+    SCREEN_OF_JOB.with(|cell| cell.set(before));
+    result
+}
+
+/// The screen's mode of this run: the one the job of the thread asks for (`with_screen`), else
+/// `STAFETO_SCREEN`, else the default mode. A value that `parse_screen` refuses ends the program
+/// (`take_screen_option` says so first).
+pub fn screen() -> proto_gpu::Mode {
+    if let Some(mode) = SCREEN_OF_JOB.with(std::cell::Cell::get) {
+        return mode;
+    }
+    match std::env::var(SCREEN_VARIABLE) {
+        Ok(text) => parse_screen(&text).unwrap_or_else(|why| {
+            eprintln!("xtask: {SCREEN_VARIABLE}: {why}");
+            std::process::exit(1)
+        }),
+        Err(_) => proto_gpu::Mode::DEFAULT,
+    }
+}
 
 /// The trace events of QEMU's virtio-gpu that the display probes read
 /// (hw/display/trace-events): `virtio_gpu_update_cursor` with `"scanout %d,
@@ -2479,7 +2568,13 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
     fn the_gpu_sits_on_the_transport_init_names() {
         // Transport i of `virt` is at 0xa000000 + 0x200 * i, SPI 16 + i
         // (INTID 48 + i): 23 is 0xa002e00 and INTID 71 (its page also covers the empty transports 16 to 22).
-        assert!(GPU.contains(&"virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"));
+        assert_eq!(
+            gpu_args(),
+            [
+                "-device",
+                "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"
+            ]
+        );
         assert_eq!(0x0a00_0000 + 0x200 * 23, 0x0a00_2e00);
         assert_eq!(48 + 23, 71);
         // The entropy device keeps the last transport, on another page.
@@ -3463,5 +3558,98 @@ mod gpu_trace_tests {
         assert!(!args.contains(&"-d".to_owned()));
         let at = args.iter().position(|a| a == "-D").expect("-D");
         assert_eq!(args[at + 1], "/tmp/t.log");
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+    use proto_gpu::Mode;
+
+    #[test]
+    fn a_screen_is_width_x_height_within_the_bounds() {
+        assert_eq!(parse_screen("640x400"), Ok(Mode::DEFAULT));
+        assert_eq!(parse_screen("1024x768"), Ok(Mode::new(1024, 768)));
+        assert_eq!(parse_screen("480x480"), Ok(Mode::new(480, 480)));
+        assert_eq!(parse_screen("1280x800"), Ok(Mode::new(1280, 800)));
+        for bad in [
+            "",
+            "640",
+            "640x",
+            "x400",
+            "640X400",
+            "640x400x2",
+            "-1x400",
+            "6 40x400",
+            "a x b",
+        ] {
+            assert!(
+                parse_screen(bad).unwrap_err().contains("WIDTHxHEIGHT"),
+                "{bad:?}"
+            );
+        }
+        // The bounds of the display service are named.
+        assert!(parse_screen("1920x1080").unwrap_err().contains("over 1280"));
+        assert!(parse_screen("1280x820").unwrap_err().contains("over 4 MiB"));
+        assert!(parse_screen("32x400").unwrap_err().contains("under 64"));
+        assert!(parse_screen("99999999999x400").is_err());
+    }
+
+    #[test]
+    fn the_tables_of_the_default_mode_are_said_in_the_mode_of_the_run() {
+        let line = "compositor: screen ready, 640x400, stride 2560";
+        assert_eq!(at_mode(line, &Mode::DEFAULT), line);
+        assert_eq!(
+            at_mode(line, &Mode::new(1024, 768)),
+            "compositor: screen ready, 1024x768, stride 4096"
+        );
+        assert_eq!(
+            at_mode(
+                "gpu-probe: screen 640x400, stride 2560, a cleared buffer",
+                &Mode::new(480, 480)
+            ),
+            "gpu-probe: screen 480x480, stride 1920, a cleared buffer"
+        );
+        // A line that names neither is left alone.
+        assert_eq!(
+            at_mode("gpu: screen released", &Mode::new(1024, 768)),
+            "gpu: screen released"
+        );
+    }
+
+    #[test]
+    fn a_job_that_asks_for_a_screen_has_it_on_its_thread_alone() {
+        let large = Mode::new(1024, 768);
+        let seen = with_screen(large, || {
+            assert_eq!(
+                gpu_args()[1],
+                "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=1024,yres=768"
+            );
+            assert_eq!(
+                at_screen("screen 640x400, stride 2560"),
+                "screen 1024x768, stride 4096"
+            );
+            // Another thread has the default mode all the while.
+            std::thread::spawn(screen).join().unwrap()
+        });
+        assert_eq!(seen, Mode::DEFAULT);
+        // And the thread has it back when the job ends, nested jobs included.
+        assert_eq!(screen(), Mode::DEFAULT);
+        with_screen(large, || {
+            with_screen(Mode::new(480, 480), || {
+                assert_eq!(screen(), Mode::new(480, 480))
+            });
+            assert_eq!(screen(), large);
+        });
+        assert_eq!(screen(), Mode::DEFAULT);
+    }
+
+    #[test]
+    fn the_gpu_device_carries_the_mode_in_its_properties() {
+        // The default run: the device the images always had.
+        assert_eq!(
+            gpu_args()[1],
+            "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"
+        );
     }
 }

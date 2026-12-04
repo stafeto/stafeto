@@ -94,7 +94,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-posix-display.img", &PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     const ENDS: &str = "init: posix-display ended: ";
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 2, Some(ENDS), &kernel.elf)?;
     if let Some(failed) = output

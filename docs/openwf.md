@@ -78,8 +78,8 @@ that has no mark gets no device from `wfcCreateDevice`. A child made by
   and the class (`WFC_DEVICE_CLASS_FULLY_CAPABLE`); `wfcGetStrings` gives the
   vendor `stafeto`, the renderer `stafeto-compositor`, the version `1.0` and the
   extension `WFC_STAFETO_stream`.
-- **Context.** One on-screen context on the screen number 0, 640 by 400 points
-  on `virtio-gpu`. A second context, from the same device or another, is
+- **Context.** One on-screen context on the screen number 0, of the mode the display
+  driver reports (640 by 400 points by default) on `virtio-gpu`. A second context, from the same device or another, is
   `WFC_ERROR_IN_USE`. The context has a rotation (0, 90, 180, 270), a
   background colour (alpha 255) and the lowest element of the scene. The
   rotation is folded into each element at the commit.

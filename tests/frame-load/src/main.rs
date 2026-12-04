@@ -39,7 +39,7 @@ use proto_comp::{
     Attach, Create, Description, FORMAT_ARGB8888, FORMAT_XRGB8888, INTERVAL, Method, Post, RESET,
     Rect, SetBody, StatsReply,
 };
-use proto_gpu::{HEIGHT, STRIDE, WIDTH};
+use proto_gpu::Mode;
 use proto_init::ServiceArgs;
 use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Memory, Outgoing, Resource};
@@ -61,6 +61,11 @@ const WAKE_LATE_NS: u64 = 100_000_000;
 /// The counters of a phase start this long after its start and are read this
 /// long before its end.
 const SETTLE_NS: u64 = 50_000_000;
+/// The same on a screen of more than the 256 pages the shipped images have: the whole screen of
+/// the scene F is then a frame of several periods, and when its window closes at the boundary
+/// the repaint of the place it leaves (the whole screen, black) can land after 50 ms. The count
+/// of the next phase starts 100 ms in (the 240 periods still give 234 frames).
+const SETTLE_LARGE_NS: u64 = 100_000_000;
 const READ_BEFORE_END_NS: u64 = 5_000_000;
 /// The size of the compositor's log of late frames (compositor::frame::LATE_LOG).
 const LATE_LOG_SIZE: u64 = 4;
@@ -71,8 +76,6 @@ const DONE_AFTER_NS: u64 = 2_000_000_000;
 const SMALL_OBJECTS: usize = 2 * paint::O_WINDOWS;
 const SMALL_STRIDE: u32 = 320 * 4;
 const SMALL_BYTES: usize = (SMALL_STRIDE * 200) as usize;
-/// The bytes of a buffer (the whole screen: both scenes use the same objects).
-const BUFFER_BYTES: u64 = (STRIDE * HEIGHT) as u64;
 
 type Fail = &'static str;
 
@@ -105,6 +108,7 @@ fn main(_: u64) -> u64 {
         waiter,
         bits: Cell::new(0),
         schedule: Schedule::DEFAULT,
+        mode: Cell::new(Mode::DEFAULT),
     };
     let result = match own {
         b"ctl" => env.conduct(),
@@ -130,6 +134,9 @@ struct Env<'a> {
     /// The bits the compositor sent this channel and nobody read yet.
     bits: Cell<u64>,
     schedule: Schedule,
+    /// The screen's mode, as DESCRIBE said it (`describe_when_ready`): the scene F is the
+    /// whole screen and its buffers are the screen's bytes.
+    mode: Cell<Mode>,
 }
 
 fn now() -> u64 {
@@ -184,7 +191,10 @@ impl Env<'_> {
         let end = now() + WAIT_NS;
         loop {
             match Self::describe(display) {
-                Ok(d) => return Ok(d),
+                Ok(d) => {
+                    self.mode.set(Mode::new(d.width, d.height));
+                    return Ok(d);
+                }
                 Err(s) if s == proto_gpu::code(proto_gpu::CLEARING) => {}
                 Err(_) => return Err("DESCRIBE"),
             }
@@ -236,7 +246,12 @@ impl Env<'_> {
             // The window of the scene of the phase is made in its first moments
             // (the one of the phase before goes at the boundary), so the counters
             // start after them and are read before the boundary.
-            self.sleep_until(self.schedule.start_of(phase) + SETTLE_NS);
+            let settle = if self.mode.get().pages() > 256 {
+                SETTLE_LARGE_NS
+            } else {
+                SETTLE_NS
+            };
+            self.sleep_until(self.schedule.start_of(phase) + settle);
             Self::stats(&display, true)?;
             let before = Self::describe(&display).map_err(say("DESCRIBE"))?;
             self.sleep_until(self.schedule.end_of(phase) - READ_BEFORE_END_NS);
@@ -294,7 +309,7 @@ impl Env<'_> {
     // ---- draw ----
 
     fn objects(&self) -> Result<([Handle<Memory>; 2], [usize; 2]), Fail> {
-        let len = BUFFER_BYTES.div_ceil(4096) * 4096;
+        let len = self.mode.get().bytes().div_ceil(4096) * 4096;
         let mut at = [0; 2];
         let mut made = [const { None }; 2];
         for b in 0..2 {
@@ -318,7 +333,14 @@ impl Env<'_> {
         rect: paint::Rect,
         objects: &[Handle<Memory>; 2],
     ) -> Result<Handle<Channel>, Fail> {
-        self.window_over(display, rect, FORMAT_XRGB8888, STRIDE, objects, true)
+        self.window_over(
+            display,
+            rect,
+            FORMAT_XRGB8888,
+            self.mode.get().stride(),
+            objects,
+            true,
+        )
     }
 
     /// A window of `rect` and `format` over `objects` (one buffer each, of
@@ -604,7 +626,8 @@ impl Env<'_> {
                 self.overload(&display, &small, phase)?;
                 continue;
             }
-            let Some(rect) = paint::window_of(scene) else {
+            let mode = self.mode.get();
+            let Some(rect) = paint::window_of(scene, &mode) else {
                 // No window in this scene: the one of the phase before goes.
                 self.retire(&display, &mut open);
                 continue;
@@ -637,7 +660,7 @@ impl Env<'_> {
                     step += 1;
                     continue;
                 };
-                let Some(redraw) = paint::redraw(scene, step) else {
+                let Some(redraw) = paint::redraw(scene, step, &mode) else {
                     break;
                 };
                 // SAFETY: the buffer is mapped for reading and writing, the
@@ -646,14 +669,14 @@ impl Env<'_> {
                 let points = unsafe {
                     core::slice::from_raw_parts_mut(
                         at[buffer as usize] as *mut u32,
-                        (STRIDE / 4 * HEIGHT) as usize,
+                        (mode.stride() / 4 * mode.height) as usize,
                     )
                 };
                 for y in redraw.y..redraw.y + redraw.h {
-                    let from = (y * (STRIDE / 4)) as usize;
+                    let from = (y * (mode.stride() / 4)) as usize;
                     paint::fill(step, y, rect.h, &mut points[from..from + rect.w as usize]);
                 }
-                let Some(damage) = paint::damage(scene, step) else {
+                let Some(damage) = paint::damage(scene, step, &mode) else {
                     break;
                 };
                 free &= !(1 << buffer);
@@ -714,6 +737,10 @@ impl Env<'_> {
                 }
                 self.sleep_until(now() + RETRY_NS);
             };
+            let mut screen_bytes = [0; MESSAGE_MAX];
+            let (_, screen) = proto_gpu::Screen::read(reply.bytes(&mut screen_bytes))
+                .map_err(|_| "OPEN's reply")?;
+            let mode = screen.mode().map_err(|_| "OPEN's screen is no mode")?;
             let (Ok(memory), Ok(owner)) = (
                 reply.handles.take::<Memory>(0),
                 reply.handles.take::<Channel>(1),
@@ -724,7 +751,7 @@ impl Env<'_> {
                 self.process,
                 &memory,
                 0,
-                u64::from(proto_gpu::SCREEN_BYTES),
+                mode.pages() * 4096,
                 MAP_AT,
                 Access::ReadWrite,
             )
@@ -741,18 +768,18 @@ impl Env<'_> {
                 let points = unsafe {
                     core::slice::from_raw_parts_mut(
                         MAP_AT as *mut u32,
-                        (STRIDE / 4 * HEIGHT) as usize,
+                        (mode.stride() / 4 * mode.height) as usize,
                     )
                 };
-                let top = (flushes * 9) % (HEIGHT - STRIPE_ROWS);
+                let top = (flushes * 9) % (mode.height - STRIPE_ROWS);
                 for y in top..top + STRIPE_ROWS {
-                    for x in 0..WIDTH {
-                        points[(y * WIDTH + x) as usize] = 0x00C0_4020 | (flushes & 0x3F) << 8;
+                    for x in 0..mode.width {
+                        points[(y * mode.width + x) as usize] = 0x00C0_4020 | (flushes & 0x3F) << 8;
                     }
                 }
                 let mut w = Writer::new();
-                proto_gpu::Rect::SCREEN
-                    .write(&mut w)
+                mode.rect()
+                    .write(&mode, &mut w)
                     .map_err(say("FLUSH's bytes"))?;
                 sys::send(&owner, w.as_bytes()).map_err(say("FLUSH"))?;
                 flushes += 1;

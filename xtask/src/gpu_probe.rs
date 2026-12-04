@@ -143,7 +143,10 @@ pub fn crc_of(line: &str, prefix: &str) -> Result<u32, String> {
 /// second client's end under the new instance).
 pub fn verdict(lines: &[String]) -> Result<(), String> {
     let lines = &crate::qemu::unglued(lines, RELEASED);
-    let count = |marker: &str| lines.iter().filter(|l| l.as_str() == marker).count();
+    let count = |marker: &str| {
+        let marker = qemu::at_screen(marker);
+        lines.iter().filter(|l| l.as_str() == marker).count()
+    };
     if let Some(failed) = lines.iter().find(|l| l.starts_with("gpu-probe: failed")) {
         return Err(failed.clone());
     }
@@ -187,17 +190,18 @@ pub fn contains_in_order<T: PartialEq>(got: &[T], wanted: &[T]) -> bool {
 /// time the next row came and the moves merged into the update.
 pub fn trace_verdict(events: &[qemu::GpuTrace]) -> Result<(), String> {
     use qemu::GpuTrace::{Cursor, Scanout};
+    let screen = qemu::screen();
     let scanouts: Vec<u32> = events
         .iter()
         .filter_map(|e| match e {
             Scanout {
                 id: 0,
                 res,
-                w: 640,
-                h: 400,
+                w,
+                h,
                 x: 0,
                 y: 0,
-            } => Some(*res),
+            } if (*w, *h) == (screen.width, screen.height) => Some(*res),
             _ => None,
         })
         .collect();
@@ -297,7 +301,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A screenshot of the monitor, 640 by 400, whose CRC is the guest's.
+/// A screenshot of the monitor, of the run's screen (`qemu::screen`), whose CRC is the guest's.
 pub fn compare(
     monitor: &mut Monitor,
     picture: &Path,
@@ -316,10 +320,11 @@ pub fn compare_shot(
 ) -> Result<u32, String> {
     let wanted = crc_of(line, prefix)?;
     let shot = monitor.screendump(picture)?;
-    if (shot.width, shot.height) != (640, 400) {
+    let screen = qemu::screen();
+    if (shot.width, shot.height) != (screen.width as usize, screen.height as usize) {
         return Err(format!(
-            "the screenshot is {}x{}, 640x400 expected",
-            shot.width, shot.height
+            "the screenshot is {}x{}, {}x{} expected",
+            shot.width, shot.height, screen.width, screen.height
         ));
     }
     if shot.crc32() != wanted {
@@ -368,7 +373,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::gpu_trace(&scratch.trace()));
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);
@@ -390,6 +395,105 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// One case of `gpu-probe refuse`: the device (`xres` and `yres`, none for a plain device,
+/// which QEMU sizes 1280 by 800), whether the image is the probe table of a large screen, and
+/// the start of the driver's line.
+pub struct Fallback {
+    pub device: Option<(u32, u32)>,
+    pub large_image: bool,
+    pub said: &'static str,
+}
+
+/// The cases: a mode past the bounds (1920 by 1080) on the large image, a mode within the bounds
+/// and past the 256 pages of each buffer of the shipped image (800 by 600, 469 pages), and a
+/// plain device of QEMU's own default mode (1280 by 800, 1000 pages) on the shipped image, which
+/// is how a user starts it. Each gets the screen of 640 by 400, as the images that ship always
+/// showed, and the console says why.
+pub const FALLBACKS: [Fallback; 3] = [
+    Fallback {
+        device: Some((1920, 1080)),
+        large_image: true,
+        said: "virtio-gpu: the mode 1920x1080 is not supported (the width is over 1280 points;",
+    },
+    Fallback {
+        device: Some((800, 600)),
+        large_image: false,
+        said: "virtio-gpu: the mode 800x600 needs 469 pages and the buffers of this image have 256 pages each: the screen is the default 640x400",
+    },
+    Fallback {
+        device: None,
+        large_image: false,
+        said: "virtio-gpu: the mode 1280x800 needs 1000 pages and the buffers of this image have 256 pages each: the screen is the default 640x400",
+    },
+];
+
+/// The line the probe prints once it has the screen it expects.
+const PROBE_SCREEN: &str = "gpu-probe: screen 640x400, stride 2560, a cleared buffer";
+
+/// Judges the lines of a run with a device whose mode the driver does not take (`said`, the
+/// start of its line): the driver says why on the console and the screen is 640 by 400 (the
+/// driver's line of a screen ready, and the probe's own line of the screen it opened).
+pub fn fallback_verdict(lines: &[String], said: &str) -> Result<(), String> {
+    if !lines.iter().any(|l| l.starts_with(said)) {
+        return Err(format!("no line of the driver starting {said:?}"));
+    }
+    let ready = "virtio-gpu: screen ready, 640x400, stride 2560";
+    if !lines.iter().any(|l| l == ready) {
+        return Err(format!("no line {ready:?}"));
+    }
+    if let Some(open) = lines.iter().find(|l| l.starts_with("gpu-probe: OPEN: ")) {
+        return Err(format!("the probe's OPEN failed: {open:?}"));
+    }
+    if !lines.iter().any(|l| l == PROBE_SCREEN) {
+        return Err(format!("no line {PROBE_SCREEN:?}"));
+    }
+    Ok(())
+}
+
+/// `cargo xtask gpu-probe refuse`: a device whose mode the driver does not take (past the
+/// bounds, past the buffers of the image, or QEMU's own default of a plain device on a shipped
+/// image) gets the screen of 640 by 400, as the images that ship always showed, and the console
+/// says why; the screen is never cut to a part of a mode.
+pub fn refuse(machine: &qemu::Machine) -> Result<(), String> {
+    let kernel = build(Variant::KeepPieces)?;
+    for case in &FALLBACKS {
+        let image = if case.large_image {
+            qemu::with_screen(proto_gpu::Mode::new(1024, 768), || {
+                build_boot_image("boot-gpu.img", &PROGRAMS, BOOT_PROFILE)
+            })?
+        } else {
+            build_boot_image("boot-gpu.img", &PROGRAMS, BOOT_PROFILE)?
+        };
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let device = match case.device {
+            Some((w, h)) => format!("virtio-gpu-device,bus=virtio-mmio-bus.23,xres={w},yres={h}"),
+            None => "virtio-gpu-device,bus=virtio-mmio-bus.23".to_owned(),
+        };
+        cmd.args(["-device".to_owned(), device]);
+        let output = qemu::run_until(
+            cmd,
+            crate::BOOT_TIMEOUT * 2,
+            Some("gpu-probe: pattern crc "),
+        )?;
+        let named = case
+            .device
+            .map_or("a plain device".to_owned(), |(w, h)| format!("{w}x{h}"));
+        fallback_verdict(&output.lines, case.said)
+            .map_err(|e| format!("gpu-probe refuse {named} on {}: {e}", machine.name))?;
+        println!(
+            "gpu-probe refuse on {}: {named} on {} image: the screen is 640x400 and the driver said why: ok",
+            machine.name,
+            if case.large_image {
+                "the large"
+            } else {
+                "the shipped"
+            }
+        );
+    }
+    Ok(())
+}
+
 /// The run under -icount: the clients do not wait for the monitor, and the
 /// service's steps are read from its lines.
 fn steps(machine: &qemu::Machine) -> Result<(), String> {
@@ -397,7 +501,7 @@ fn steps(machine: &qemu::Machine) -> Result<(), String> {
     let image = build_boot_image("boot-gpu-steps.img", &STEPS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(B_ENDS), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED_B)?;
@@ -639,5 +743,38 @@ mod tests {
         let mut missing = lost.clone();
         missing.remove(3);
         assert!(steps_verdict(&missing).unwrap_err().contains("Clone"));
+    }
+
+    #[test]
+    fn a_device_the_driver_does_not_take_gets_640_by_400_and_a_line_that_says_why() {
+        for case in &FALLBACKS {
+            let said = case.said;
+            let good = vec![
+                format!("{said} ..."),
+                "virtio-gpu: screen ready, 640x400, stride 2560".to_owned(),
+                PROBE_SCREEN.to_owned(),
+            ];
+            assert_eq!(fallback_verdict(&good, said), Ok(()));
+            // No reason, no screen of 640 by 400 or a failed OPEN fail.
+            assert!(fallback_verdict(&good[1..], said).is_err());
+            assert!(fallback_verdict(&good[..1], said).is_err());
+            let mut open = good.clone();
+            open.push("gpu-probe: OPEN: Status(Unknown(1004))".to_owned());
+            assert!(
+                fallback_verdict(&open, said)
+                    .unwrap_err()
+                    .contains("OPEN failed")
+            );
+            let mut large = good.clone();
+            large[1] = "virtio-gpu: screen ready, 1280x800, stride 5120".to_owned();
+            assert!(fallback_verdict(&large, said).is_err());
+        }
+        // A plain device is QEMU's own 1280 by 800 on a shipped image.
+        assert!(
+            FALLBACKS
+                .iter()
+                .any(|c| c.device.is_none() && !c.large_image)
+        );
+        assert!(FALLBACKS.iter().any(|c| c.large_image));
     }
 }

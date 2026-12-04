@@ -520,7 +520,7 @@ fn probe_command(
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::TABLET);
     cmd
 }
@@ -761,7 +761,7 @@ pub fn window(args: &[String]) -> Result<(), String> {
         "-mon",
         "chardev=console,mode=readline",
     ]);
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::TABLET);
     println!(
         "lvgl on {}: at the prompt of ash type `lvgl-demo`; the window shows the widgets of the demo (the injector plays the scenario of the probe once when it opens); click the button, the check box, the switch and the slider with the mouse; Ctrl-C in the terminal ends the demo; Ctrl-A X quits QEMU",

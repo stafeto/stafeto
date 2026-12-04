@@ -15,14 +15,16 @@
 /// init gives `Display` sessions are small, and those of CLONE carry bit 63.
 pub const TAG: u64 = 1 << 62;
 
-/// The bytes of the buffer's object, which a return to free clears; the
-/// pool's object has as many.
+/// The most bytes of the buffer's object (the largest mode's), which a return to free clears;
+/// the pool's object has as many. An owner of a driver whose objects are smaller (the images
+/// that ship have 1 MiB) clears what they have (`Owner::with_buffer`).
 pub const BUFFER_BYTES: u32 = proto_gpu::BUFFER_BYTES;
 /// The bytes of the cursor's object, four pages.
 pub const CURSOR_BYTES: u32 = crate::setup::CURSOR_BYTES;
 /// The bytes of one portion of clearing, one step of the service: 16 KiB,
-/// 64 steps for the target, 64 for the pool and one for the cursor's
-/// picture. The step stays under 0.8 of term B (xtask).
+/// 256 steps for the target, 256 for the pool and one for the cursor's
+/// picture (the objects are those of the largest mode whatever the mode is:
+/// an owner may have written all of them). The step stays under 0.8 of term B (xtask).
 pub const PORTION: u32 = 16 * 1024;
 
 /// The objects a return to free clears, in this order.
@@ -40,10 +42,10 @@ impl Object {
     /// The objects in the order of clearing.
     pub const ALL: [Object; 3] = [Object::Target, Object::Pool, Object::Cursor];
 
-    /// The bytes of the object.
-    pub const fn bytes(self) -> u32 {
+    /// The bytes of the object, `buffer` the bytes of the buffer's and the pool's.
+    pub const fn bytes(self, buffer: u32) -> u32 {
         match self {
-            Object::Target | Object::Pool => BUFFER_BYTES,
+            Object::Target | Object::Pool => buffer,
             Object::Cursor => CURSOR_BYTES,
         }
     }
@@ -122,6 +124,8 @@ pub struct Owner {
     given: u64,
     /// The sources the owner took: the pool, the cursor.
     sources: [bool; 2],
+    /// The bytes of the buffer's object and of the pool's: all that a return to free clears.
+    buffer: u32,
 }
 
 impl Default for Owner {
@@ -131,11 +135,19 @@ impl Default for Owner {
 }
 
 impl Owner {
+    /// An owner of a driver whose buffers are the largest mode's, `BUFFER_BYTES`.
     pub const fn new() -> Owner {
+        Owner::with_buffer(BUFFER_BYTES)
+    }
+
+    /// An owner of a driver whose buffer and pool are `buffer` bytes each, a multiple of
+    /// `PORTION`.
+    pub const fn with_buffer(buffer: u32) -> Owner {
         Owner {
             state: State::Free,
             given: 0,
             sources: [false; 2],
+            buffer,
         }
     }
 
@@ -257,7 +269,7 @@ impl Owner {
         let State::Returning(Way::Clear { object, done }) = self.state else {
             return None;
         };
-        let bytes = object.bytes();
+        let bytes = object.bytes(self.buffer);
         let len = PORTION.min(bytes - done);
         let end = done + len;
         let next = if end == bytes {
@@ -299,7 +311,7 @@ mod tests {
         let mut cleared = Vec::new();
         while let Some(p) = o.portion() {
             if p.object != object {
-                assert_eq!(at, object.bytes());
+                assert_eq!(at, object.bytes(BUFFER_BYTES));
                 cleared.push(object);
                 object = p.object;
                 at = 0;
@@ -310,7 +322,7 @@ mod tests {
             portions += 1;
             assert_eq!(p.last, object == Object::Cursor && at == CURSOR_BYTES);
         }
-        assert_eq!(at, object.bytes());
+        assert_eq!(at, object.bytes(BUFFER_BYTES));
         cleared.push(object);
         assert_eq!(cleared, Object::ALL);
         portions
@@ -403,11 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn the_three_objects_are_cleared_in_sixty_four_sixty_four_and_one_portions() {
+    fn the_three_objects_are_cleared_in_256_256_and_one_portions() {
         let mut o = Owner::new();
         let label = o.open().expect("open");
         o.release(label);
-        assert_eq!(finish(&mut o), 64 + 64 + 1);
+        // The objects of the largest mode, 1024 pages, in portions of 16 KiB.
+        assert_eq!(BUFFER_BYTES / PORTION, 256);
+        assert_eq!(finish(&mut o), 256 + 256 + 1);
         assert!(o.is_free());
         assert!(o.portion().is_none());
     }
@@ -484,12 +498,40 @@ mod tests {
         o.scanout_off();
         let mut last = None;
         while let Some(p) = o.portion() {
-            assert!(p.offset + p.len <= p.object.bytes());
+            assert!(p.offset + p.len <= p.object.bytes(BUFFER_BYTES));
             last = Some(p);
         }
         let last = last.expect("portions");
         assert!(last.last);
         assert_eq!(last.object, Object::Cursor);
         assert_eq!(last.offset + last.len, CURSOR_BYTES);
+    }
+
+    #[test]
+    fn an_owner_of_small_buffers_clears_what_they_have() {
+        // The images that ship: 256 pages each, 64 portions of 16 KiB, 64 for the pool and one
+        // for the cursor's picture: a return to free costs 129 steps as it did with the fixed
+        // screen, not the 513 of the objects of the largest mode.
+        let one_megabyte = 1 << 20;
+        let mut o = Owner::with_buffer(one_megabyte);
+        let label = o.open().expect("open");
+        o.release(label);
+        assert!(o.wants_scanout_off());
+        assert!(o.scanout_off());
+        let mut portions = 0;
+        while o.portion().is_some() {
+            portions += 1;
+        }
+        assert_eq!(portions, 64 + 64 + 1);
+        assert!(o.is_free());
+        // The portions end at the object's end, none past it.
+        let mut o = Owner::with_buffer(one_megabyte);
+        let label = o.open().expect("open");
+        o.release(label);
+        o.wants_scanout_off();
+        o.scanout_off();
+        while let Some(p) = o.portion() {
+            assert!(p.offset + p.len <= p.object.bytes(one_megabyte));
+        }
     }
 }

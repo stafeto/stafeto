@@ -50,21 +50,18 @@ impl Frame {
     }
 }
 
-/// The work of a frame that shows `source` when `bound` is what the
+/// The work of a frame that shows `source` on the `screen` (the rectangle
+/// of the whole mode) when `bound` is what the
 /// scanout shows now (0: not known). A new source is transferred whole
 /// before the scanout switches to it, and the whole screen is flushed after
 /// it: the area that changed does not matter, the host's image of the new
 /// source may be stale. The bound source transfers and flushes the changed
 /// `area` alone; with no changed area only the flush goes.
-pub fn frame(bound: u32, source: u32, area: Option<Rect>) -> Frame {
+pub fn frame(bound: u32, source: u32, area: Option<Rect>, screen: Rect) -> Frame {
     if bound != source {
         return Frame {
             source,
-            steps: [
-                Step::Transfer(Rect::SCREEN),
-                Step::Scanout,
-                Step::Flush(Rect::SCREEN),
-            ],
+            steps: [Step::Transfer(screen), Step::Scanout, Step::Flush(screen)],
             len: 3,
         };
     }
@@ -76,7 +73,7 @@ pub fn frame(bound: u32, source: u32, area: Option<Rect>) -> Frame {
         },
         None => Frame {
             source,
-            steps: [Step::Flush(Rect::SCREEN), Step::Scanout, Step::Scanout],
+            steps: [Step::Flush(screen), Step::Scanout, Step::Scanout],
             len: 1,
         },
     }
@@ -335,6 +332,13 @@ impl Cursor {
 mod tests {
     use super::*;
 
+    const SCREEN: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 400,
+    };
+
     const PLACE: (u32, u32) = (100, 50);
 
     fn row(source: u32, place: (u32, u32), changed: bool) -> Row {
@@ -368,15 +372,11 @@ mod tests {
 
     #[test]
     fn a_new_source_is_three_chains_transfer_then_scanout_then_flush() {
-        let f = frame(1, 2, Some(Rect::SCREEN));
+        let f = frame(1, 2, Some(SCREEN), SCREEN);
         assert_eq!(f.source, 2);
         assert_eq!(
             f.steps(),
-            [
-                Step::Transfer(Rect::SCREEN),
-                Step::Scanout,
-                Step::Flush(Rect::SCREEN)
-            ]
+            [Step::Transfer(SCREEN), Step::Scanout, Step::Flush(SCREEN)]
         );
         // The changed area does not matter to a new source.
         let small = Rect {
@@ -385,10 +385,27 @@ mod tests {
             w: 3,
             h: 4,
         };
-        assert_eq!(frame(1, 2, Some(small)).steps(), f.steps());
-        assert_eq!(frame(2, 1, None).steps().len(), 3);
+        assert_eq!(frame(1, 2, Some(small), SCREEN).steps(), f.steps());
+        assert_eq!(frame(2, 1, None, SCREEN).steps().len(), 3);
         // A source that is not known (0) is a new source for any.
-        assert_eq!(frame(0, 1, None).steps().len(), 3);
+        assert_eq!(frame(0, 1, None, SCREEN).steps().len(), 3);
+    }
+
+    #[test]
+    fn a_frame_of_a_larger_screen_names_the_whole_of_it() {
+        let screen = Rect {
+            x: 0,
+            y: 0,
+            w: 1024,
+            h: 768,
+        };
+        let f = frame(1, 2, None, screen);
+        assert_eq!(
+            f.steps(),
+            [Step::Transfer(screen), Step::Scanout, Step::Flush(screen)]
+        );
+        // No changed area on the bound source: the flush of the whole screen alone.
+        assert_eq!(frame(2, 2, None, screen).steps(), [Step::Flush(screen)]);
     }
 
     #[test]
@@ -399,12 +416,12 @@ mod tests {
             w: 30,
             h: 40,
         };
-        let f = frame(2, 2, Some(area));
+        let f = frame(2, 2, Some(area), SCREEN);
         assert_eq!(f.steps(), [Step::Transfer(area), Step::Flush(area)]);
         // No scanout command in a frame of the bound source.
         assert!(!f.steps().contains(&Step::Scanout));
         // No changed area: the flush alone.
-        assert_eq!(frame(1, 1, None).steps(), [Step::Flush(Rect::SCREEN)]);
+        assert_eq!(frame(1, 1, None, SCREEN).steps(), [Step::Flush(SCREEN)]);
     }
 
     #[test]

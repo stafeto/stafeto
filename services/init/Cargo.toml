@@ -94,6 +94,9 @@ table-ramfs = []
 # `2026-11-28-layered-fs-c4-aws-2.md`: the index of 8,192 names in 3 s). Not a default feature,
 # so that the plain images can be built from the same cargo command.
 layered-root = []
+# The display driver's buffers (`fb`, `pool`) are 1 024 pages, the largest mode's (`table::gpu::SCREEN_PAGES`):
+# the probe tables of a screen above 1 MiB (`cargo xtask <probe> --screen WxH`). The images that ship keep 256.
+screen-large = []
 table-layer-probe = []
 table-posix-abi = []
 table-relibc = []
@@ -356,6 +359,7 @@ rt = { path = "../../lib/rt" }
 netd = { path = "../netd" }
 power = { path = "../power" }
 proto-comp = { path = "../../proto/comp" }
+proto-gpu = { path = "../../proto/gpu" }
 pci = { path = "../../lib/pci", features = ["fake"] }
 nvme = { path = "../../lib/nvme" }
 nvme-blk = { path = "../nvme" }

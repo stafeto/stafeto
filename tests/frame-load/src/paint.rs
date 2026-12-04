@@ -10,20 +10,26 @@
 //! few rows in both scenes.
 
 use crate::phases::Scene;
+use proto_gpu::Mode;
 
-/// The window of the scene P (place and size) and of the scene F.
+/// The window of the scene P (place and size) and of the scene F (the whole screen of the
+/// mode, `f_rect`).
 pub const P_RECT: Rect = Rect {
     x: 40,
     y: 40,
     w: 160,
     h: 100,
 };
-pub const F_RECT: Rect = Rect {
-    x: 0,
-    y: 0,
-    w: 640,
-    h: 400,
-};
+
+/// The window of the scene F: the whole screen of `mode`.
+pub const fn f_rect(mode: &Mode) -> Rect {
+    Rect {
+        x: 0,
+        y: 0,
+        w: mode.width,
+        h: mode.height,
+    }
+}
 
 /// The window of the scene O (eight of them in one place) and how many.
 pub const O_RECT: Rect = Rect {
@@ -49,10 +55,10 @@ pub struct Rect {
 
 /// The window of a scene, or none for a scene with no window of the compositor's
 /// second revision (the nothing, and the first revision's).
-pub const fn window_of(scene: Scene) -> Option<Rect> {
+pub const fn window_of(scene: Scene, mode: &Mode) -> Option<Rect> {
     match scene {
         Scene::P => Some(P_RECT),
-        Scene::F => Some(F_RECT),
+        Scene::F => Some(f_rect(mode)),
         Scene::O => Some(O_RECT),
         Scene::None | Scene::D => None,
     }
@@ -110,8 +116,8 @@ fn stripes(window: Rect, step: u64) -> Rect {
 /// The rectangle the client posts in the period `step`: the stripes' in the
 /// scene P, the whole window in the first period and in the scene F (which
 /// declares all of it changed).
-pub fn damage(scene: Scene, step: u64) -> Option<Rect> {
-    let window = window_of(scene)?;
+pub fn damage(scene: Scene, step: u64, mode: &Mode) -> Option<Rect> {
+    let window = window_of(scene, mode)?;
     if step == 0 || matches!(scene, Scene::F | Scene::O) {
         return Some(Rect {
             x: 0,
@@ -127,8 +133,8 @@ pub fn damage(scene: Scene, step: u64) -> Option<Rect> {
 /// `step`: with two buffers that buffer holds the frame of `step - 2`, so it
 /// differs from the frame of `step` where either of the two steps changed
 /// something: the union of the damage of `step - 1` and of `step`.
-pub fn redraw(scene: Scene, step: u64) -> Option<Rect> {
-    let window = window_of(scene)?;
+pub fn redraw(scene: Scene, step: u64, mode: &Mode) -> Option<Rect> {
+    let window = window_of(scene, mode)?;
     let now = stripes(window, step);
     if step < 2 {
         return Some(Rect {
@@ -165,8 +171,8 @@ pub fn fill(step: u64, y: u32, h: u32, row: &mut [u32]) {
 
 /// The points of the window in the period `step`, row by row (for the tests and
 /// for the client's drawing).
-pub fn frame(scene: Scene, step: u64, out: &mut [u32]) {
-    let Some(window) = window_of(scene) else {
+pub fn frame(scene: Scene, step: u64, mode: &Mode, out: &mut [u32]) {
+    let Some(window) = window_of(scene, mode) else {
         return;
     };
     for y in 0..window.h {
@@ -189,6 +195,27 @@ pub const fn post_time(t0: u64, period: u64, interval: u32, k: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default mode, which the tests of the scenes run on (the guest's own scenes follow
+    /// the screen's mode: `the_scene_f_is_the_screen_of_any_mode`).
+    const MODE: Mode = Mode::DEFAULT;
+
+    // The functions of the module on the default screen.
+    fn window_of(scene: Scene) -> Option<Rect> {
+        super::window_of(scene, &MODE)
+    }
+
+    fn damage(scene: Scene, step: u64) -> Option<Rect> {
+        super::damage(scene, step, &MODE)
+    }
+
+    fn redraw(scene: Scene, step: u64) -> Option<Rect> {
+        super::redraw(scene, step, &MODE)
+    }
+
+    fn frame(scene: Scene, step: u64, out: &mut [u32]) {
+        super::frame(scene, step, &MODE, out)
+    }
 
     /// The window's own points: the whole of it.
     const O_RECT_OWN: Rect = Rect {
@@ -313,12 +340,12 @@ mod tests {
                     r.h <= 2 * STRIPE_ROWS + STEP_ROWS,
                     "{scene:?} {step}: {r:?}"
                 );
-                assert!(r.w * r.h <= 640 * 27);
+                assert!(r.w * r.h <= MODE.width * 27);
                 assert_eq!(r.w, window.w);
             }
         }
         // The scene F still declares all of the window.
-        assert_eq!(damage(Scene::F, 9).unwrap(), F_RECT);
+        assert_eq!(damage(Scene::F, 9).unwrap(), f_rect(&MODE));
     }
 
     #[test]
@@ -350,5 +377,26 @@ mod tests {
         assert_eq!(post_time(t0, period, 1, 3), 1048);
         assert_eq!(post_time(t0, period, 2, 3), 1096);
         assert_eq!(post_time(t0, period, 4, 0), 1000);
+    }
+
+    #[test]
+    fn the_scene_f_is_the_screen_of_any_mode() {
+        for (w, h) in [(640, 400), (1024, 768), (480, 480)] {
+            let mode = Mode::new(w, h);
+            let window = super::window_of(Scene::F, &mode).unwrap();
+            assert_eq!((window.x, window.y, window.w, window.h), (0, 0, w, h));
+            // It declares all of the window, and paints a few rows of it.
+            assert_eq!(super::damage(Scene::F, 3, &mode), Some(window));
+            for step in 2..50 {
+                let r = super::redraw(Scene::F, step, &mode).unwrap();
+                assert!(r.h <= 2 * STRIPE_ROWS + STEP_ROWS);
+                assert_eq!(r.w, w);
+                assert!(r.y + r.h <= h);
+            }
+        }
+        // The other scenes do not move with the mode.
+        let big = Mode::new(1024, 768);
+        assert_eq!(super::window_of(Scene::P, &big), Some(P_RECT));
+        assert_eq!(super::window_of(Scene::O, &big), Some(O_RECT));
     }
 }
