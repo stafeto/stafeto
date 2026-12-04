@@ -42,7 +42,7 @@ break-resend-all = ["layer"]
 break-posix-build-window = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix statstorm breaks): a stat, an access or a readlink that the
 # RAM file service refuses for a limit of the path jobs of the session ends with EMFILE, as before #890.
-break-layer-stat-limit = ["layer"]
+break-stat-limit-retry = []
 # Deliberate breakage (cargo xtask layer-posix restartloop breaks): a thread that waits for the notification
 # of the layer service never asks again, so a service that ends while it waits leaves it waiting for ever.
 break-posix-wait-no-recheck = ["layer"]

@@ -1334,10 +1334,10 @@ pub fn statstorm(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// `layer-posix statstorm breaks`: with `break-layer-stat-limit` the storm ends with EMFILE.
+/// `layer-posix statstorm breaks`: with `break-stat-limit-retry` the storm ends with EMFILE.
 pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
     let probe: &'static [&'static str] =
-        Box::leak(vec!["phase-statstorm", "break-layer-stat-limit"].into_boxed_slice());
+        Box::leak(vec!["phase-statstorm", "break-stat-limit-retry"].into_boxed_slice());
     let (output, seconds) = boot_with(
         machine,
         Build {
@@ -1362,11 +1362,11 @@ pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
         .unwrap_or(0);
     if emfile == 0 || output.lines.iter().any(|l| l.contains(PASSED_STATSTORM)) {
         return Err(format!(
-            "layer-posix statstorm breaks: break-layer-stat-limit did not give EMFILE: {said:?}"
+            "layer-posix statstorm breaks: break-stat-limit-retry did not give EMFILE: {said:?}"
         ));
     }
     println!(
-        "layer-posix statstorm breaks: break-layer-stat-limit is caught by {emfile} EMFILE of the storm (in {seconds} s)"
+        "layer-posix statstorm breaks: break-stat-limit-retry is caught by {emfile} EMFILE of the storm (in {seconds} s)"
     );
     Ok(())
 }

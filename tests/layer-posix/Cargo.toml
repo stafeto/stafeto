@@ -32,7 +32,7 @@ phase-restartloop = []
 # Deliberate breakage (cargo xtask layer-posix building breaks): a client holds the window of 6.2 s
 # for the answer BUILDING too, so its call ends with EIO in the middle of a long build.
 break-posix-build-window = ["posix-crt/break-posix-build-window"]
-break-layer-stat-limit = ["posix-crt/break-layer-stat-limit"]
+break-stat-limit-retry = ["posix-crt/break-stat-limit-retry"]
 break-posix-wait-no-recheck = ["posix-crt/break-posix-wait-no-recheck"]
 # The phases of the write probe (`cargo xtask layer-posix write`): the changes of names, and the
 # second boot on the same disk that reads what they left.

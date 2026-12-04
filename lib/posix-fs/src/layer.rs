@@ -157,8 +157,9 @@ pub enum PathCall {
 /// Whether a refusal of the file service for a limit (EMFILE: the session's table of path jobs, 16
 /// at once, is full) is sent again. A stat, an access and a readlink leave no description and hold
 /// no number, so the refusal can only be the moment's limit of the path jobs of the session, which a
-/// program with many threads meets: it is a pause and a new try (`Busy`, inside its window), and EMFILE
-/// only for an open, whose answer it is for POSIX.
+/// program with many threads meets: it is a pause and a new try (`posix_abi::names::ram_limit`, which
+/// every path call of the three to the file service passes, plain or redirected by the layered
+/// root), and EMFILE only for an open, whose answer it is for POSIX.
 pub fn limit_retry(call: PathCall, errno: i32) -> bool {
     errno == errno::EMFILE && !matches!(call, PathCall::Open)
 }

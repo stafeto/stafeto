@@ -275,13 +275,9 @@ fn is_busy(status: u32) -> bool {
 /// The answers BUILDING this process has had from the layer service.
 static BUILDING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The calls sent again for a limit of the data file service (TOO_MANY_OPEN on a stat, an access or a
-/// readlink): the count, for the probe of the storm of stats.
-static LIMIT_RETRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// How many calls this process sent again for a limit of the data file service.
+/// How many calls this process sent again for a limit of the RAM file service (`names::limit_retries`).
 pub fn limit_retries() -> u32 {
-    LIMIT_RETRIES.load(Ordering::Relaxed)
+    crate::names::limit_retries()
 }
 
 /// How many times the layer service answered BUILDING to this process.
@@ -947,27 +943,6 @@ impl From<i32> for Next {
     }
 }
 
-/// A call of a path of the layered root to the RAM file service, sent again while the service refuses
-/// it for a limit of the path jobs of the session (`pure::limit_retry`): pauses that double to 32 ms,
-/// inside the window of 6.2 s of the layered root, then EIO. 24 threads of one process in a storm of
-/// stats meet that limit (16 jobs at once).
-fn ram_path<T>(call: pure::PathCall, mut f: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
-    let mut busy = Busy::new();
-    loop {
-        match f() {
-            Err(errno)
-                if pure::limit_retry(call, errno) && !cfg!(feature = "break-layer-stat-limit") =>
-            {
-                LIMIT_RETRIES.fetch_add(1, Ordering::Relaxed);
-                if !busy.wait()? {
-                    return Err(EIO);
-                }
-            }
-            other => return other,
-        }
-    }
-}
-
 /// The failure of a call to the RAM file service as the next move of the loop.
 fn ram(errno: i32) -> Next {
     if errno == crate::EREDIRECT {
@@ -1106,10 +1081,10 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                     crate::names::AT_SYMLINK_NOFOLLOW
                 };
                 let info = match target {
-                    proto_fs::REDIRECT_RAM => ram_path(pure::PathCall::Stat, || {
+                    proto_fs::REDIRECT_RAM => {
                         crate::names::fstatat_ram(crate::names::AT_FDCWD, path.bytes(), flags)
-                    })
-                    .map_err(ram)?,
+                            .map_err(ram)?
+                    }
                     proto_fs::REDIRECT_DATA => crate::data::stat(&volume_of(&path)?)?,
                     _ => return Err(EIO.into()),
                 };
@@ -1140,18 +1115,16 @@ pub fn access(abs: &Abs, bits: c_int, effective: bool) -> Result<(), i32> {
                 Ok(())
             }
             Answered::Redirect { target, path } => match target {
-                proto_fs::REDIRECT_RAM => ram_path(pure::PathCall::Access, || {
-                    crate::names::faccessat_ram(
-                        crate::names::AT_FDCWD,
-                        path.bytes(),
-                        bits,
-                        if effective {
-                            crate::names::AT_EACCESS
-                        } else {
-                            0
-                        },
-                    )
-                })
+                proto_fs::REDIRECT_RAM => crate::names::faccessat_ram(
+                    crate::names::AT_FDCWD,
+                    path.bytes(),
+                    bits,
+                    if effective {
+                        crate::names::AT_EACCESS
+                    } else {
+                        0
+                    },
+                )
                 .map_err(ram),
                 proto_fs::REDIRECT_DATA => {
                     Ok(crate::data::access(&volume_of(&path)?, bits, effective)?)
@@ -1178,10 +1151,10 @@ pub fn readlink(abs: &Abs, out: &mut [u8]) -> Result<usize, i32> {
                 Ok(length)
             }
             Answered::Redirect { target, path } => match target {
-                proto_fs::REDIRECT_RAM => ram_path(pure::PathCall::Readlink, || {
+                proto_fs::REDIRECT_RAM => {
                     crate::names::readlinkat_ram(crate::names::AT_FDCWD, path.bytes(), out)
-                })
-                .map_err(ram),
+                        .map_err(ram)
+                }
                 proto_fs::REDIRECT_DATA => {
                     Err(crate::data::stat(&volume_of(&path)?).and(Err(EINVAL))?)
                 }

@@ -508,6 +508,28 @@ const POSIX_THREAD_PROGRAMS: [ImageProgram; 9] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
+const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-abi"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &["adoption-refusals"],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-clock-peer", "posix-clock-peer", 32 * 1024, &[]),
+    (
+        "posix-abi-probe",
+        "posix-thread-probe",
+        POSIX_STACK_SIZE,
+        &["break-stat-limit-retry"],
+    ),
+    ("svc", "test-svc", SVC_STACK_SIZE, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -2368,6 +2390,7 @@ commands:
   ramfs     exercise the RAM file service and descriptors in QEMU
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
+  posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
   posix-threads-hvf run the pthread probe on the host's processor (Hypervisor framework)
@@ -3186,6 +3209,7 @@ fn main() {
         Some("posix-cancel-input-vz") => posix_cancel_input_probe(true),
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
+        Some("posix-threads-stat-break") => posix_thread_stat_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -5319,6 +5343,46 @@ fn posix_thread_probe_hvf() -> Result<(), String> {
 fn posix_thread_probe(vz: bool) -> Result<(), String> {
     native_scopes::both_images(vz, stock_thread_probe, native_scope_probe)?;
     println!("Rust POSIX pthread lifecycle and native survivor guest probes passed");
+    Ok(())
+}
+
+/// The probe of the threads built with `break-stat-limit-retry`: the storm of stats on the RAM root
+/// ends with EMFILE, so the probe does not end ok and says it.
+fn posix_thread_stat_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-stat-break.img",
+        &POSIX_THREAD_STAT_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    let output = run_until(
+        cmd,
+        boot_timeout(),
+        Some("init: posix-abi-probe ended"),
+        &kernel.elf,
+    )?;
+    let storm = output
+        .lines
+        .iter()
+        .find(|l| l.contains("posix-thread-probe: stat storm"))
+        .ok_or("no line of the storm of stats")?;
+    let failed = storm
+        .split(" failed")
+        .next()
+        .and_then(|h| h.rsplit(' ').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    if failed == 0
+        || output
+            .lines
+            .iter()
+            .any(|l| l.contains("posix-thread-probe: ok"))
+    {
+        return Err(format!(
+            "posix-threads-stat-break: the break did not fail the storm: {storm}"
+        ));
+    }
+    println!("posix-threads-stat-break: break-stat-limit-retry is caught: {storm}");
     Ok(())
 }
 
@@ -11557,6 +11621,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-abi", posix_abi_boots),
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_probe(false)),
+        job("posix-threads-stat-break", posix_thread_stat_break),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
