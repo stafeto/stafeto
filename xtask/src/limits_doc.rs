@@ -261,6 +261,10 @@ mod tests {
                 ),
                 ("Jobs one session holds", layerd::jobs::PER_SESSION as u64),
                 (
+                    "Programs that wait for the end of the build of the index",
+                    layerd::copy::WAITERS as u64,
+                ),
+                (
                     "Sockets of the network service",
                     netd::places::SOCKETS_MAX as u64,
                 ),

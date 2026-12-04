@@ -15,8 +15,10 @@
 //! * The session comes when it is first needed: TakeRoot asks the process service for the root of
 //!   the service, SESSION with a copy of the process's identity session gives a session that is
 //!   bound to the process. While the service has no root yet (UNREGISTERED) the layer asks again every
-//!   millisecond for five seconds, and while it says STARTING (it builds its index) for 6.2 s
-//!   (`BUSY_WINDOW_NS`, with a pause that doubles from a millisecond to 32 ms), then answers EIO. A root the
+//!   millisecond for five seconds, and while it says STARTING (a full table, a lock, a compaction) for 6.2 s
+//!   (`BUSY_WINDOW_NS`, with a pause that doubles from a millisecond to 32 ms), then answers EIO. While
+//!   it builds its index it says BUILDING and the call waits for the event READY with WAIT, which a
+//!   signal ends and which has no window (`wait_event`). A root the
 //!   table of init does not have (ABSENT: an image with no layer service) is remembered at the
 //!   first path with no wait, and no path of the process goes to the service after it. A service
 //!   with no data volume answers SESSION with NO_STORE and is treated the same way: the paths of

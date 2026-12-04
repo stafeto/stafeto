@@ -12000,6 +12000,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix restart breaks", || {
             layer_posix::restart_breaks(&qemu::VIRT)
         }),
+        // A build of the index of about 40 s (the layer service with `probe-slow-build`): the programs
+        // wait for the event READY with no window, a signal ends the wait, init keeps the service; and
+        // its three breaks.
+        job("layer-posix building", || {
+            layer_posix::building(&qemu::VIRT)
+        }),
+        job("layer-posix building breaks", || {
+            layer_posix::building_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.

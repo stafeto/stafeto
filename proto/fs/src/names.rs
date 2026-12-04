@@ -24,7 +24,7 @@
 //! | ACCESS (82) | a session | `bits` u32, `flags` u32 (`ACCESS_REAL`), the path | none |
 //! | READLINK (83) | a session | the path | the target, to the end of the message |
 //! | CHANGE (84) | a session | the `Change` request (below) | none; COPYING with a ticket |
-//! | WAIT (85) | a session | `ticket` u64, and optionally one handle: a copy of the caller's channel (NOTIFY, labelled with the ticket and bit 62) | none when the copy is over, the failure of the copy, or COPYING and the ticket while it goes on |
+//! | WAIT (85) | a session | `ticket` u64, and optionally one handle: a copy of the caller's channel (NOTIFY, labelled with the ticket and bit 62) | none when the copy is over, the failure of the copy, or COPYING and the ticket while it goes on; for `READY_TICKET`, none when the build of the index is over and BUILDING while it goes on |
 //!
 //! The root channel takes SESSION and VERIFY_SESSION and nothing else, a session never takes them
 //! (the status `INVALID_ARGUMENT`), and the root of the service also takes the SESSION of
@@ -93,7 +93,9 @@
 //! **Statuses.** Besides the codes of this crate (`NO_ENTRY`, `ACCESS_DENIED`, `NOT_DIRECTORY`,
 //! `READ_ONLY_FILESYSTEM`, `BAD_FD`, `INVALID_ARGUMENT`, `NAME_TOO_LONG`, `LOOP`, `NO_SPACE`,
 //! `TOO_MANY_FILES_IN_SYSTEM`), the service answers `COPYING`, `STALE` and, while it builds the
-//! index of its names at the start, the code `STARTING` of proto_layer (1318): ask again.
+//! index of its names (the start, the rebuild after a ROLLBACK), the code `BUILDING` of proto_layer
+//! (1321): WAIT with `READY_TICKET`, then send the request again. The other causes of ask-again
+//! keep the code `STARTING` of proto_layer (1318).
 
 use crate::{MAX_PATH, NodeInfo, Redirect};
 use proto_wire::{Header, Reader, Replay, Status, Writer};
