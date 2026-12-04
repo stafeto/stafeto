@@ -554,6 +554,30 @@ static void drain(int fd)
 	}
 }
 
+/* Reads `want` bytes from a nonblocking descriptor, waiting for data that is
+ * still in flight, and then checks that nothing more is there. Fails when the
+ * bytes do not all come within 20 s. */
+static void drain_bytes(int fd, size_t want)
+{
+	char buf[256];
+	size_t got = 0;
+	long end = now_ms() + 20000;
+	while (got < want) {
+		ssize_t n = read(fd, buf, sizeof buf);
+		if (n < 0) {
+			REQUIRE(errno == EAGAIN);
+			REQUIRE(now_ms() < end);
+			struct pollfd p = { .fd = fd, .events = POLLIN };
+			REQUIRE(poll(&p, 1, 100) >= 0);
+			continue;
+		}
+		REQUIRE(n > 0);
+		got += (size_t)n;
+	}
+	REQUIRE(got == want);
+	drain(fd);
+}
+
 /* Waits for `want` events in all, each token once (a token is below `size`);
  * `seen` counts the tokens. Fails after `ms`. */
 static void collect(int ep, int want, unsigned char *seen, int size, int ms)
@@ -1268,6 +1292,7 @@ static void epoll_et_inout(void)
 	/* Write until EAGAIN; room that came while the buffer filled is reported
 	 * (once) and written again, until a write finds none and all is quiet. */
 	int quiet = 0;
+	size_t sent = 0;
 	for (int round = 0; round < 30 && !quiet; round++) {
 		for (;;) {
 			ssize_t n = send(c, block, sizeof block, 0);
@@ -1275,11 +1300,14 @@ static void epoll_et_inout(void)
 				REQUIRE(errno == EAGAIN);
 				break;
 			}
+			sent += (size_t)n;
 		}
 		quiet = ep_wait(ep, ev, 300) == 0;
 	}
 	REQUIRE(quiet);
-	drain(s);
+	/* Read every byte that was sent: data still in flight must not end the
+	 * drain early and leave a second OUT for the check below. */
+	drain_bytes(s, sent);
 	REQUIRE(ep_wait(ep, ev, 3000) == 1 && ev[0].data.u64 == 2 && (ev[0].events & EPOLLOUT));
 	REQUIRE(ep_wait(ep, ev, 300) == 0);
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(lis) == 0);

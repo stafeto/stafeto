@@ -11996,8 +11996,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The frame time under the loads: ten phases on one boot under
         // -icount, and the waits of the compositor's steps.
         job("frame-probe", || frame_probe::probe(&[])),
-        // `cargo xtask frame-probe --screen 1024x768` runs it on a larger screen by hand: a timing
-        // probe that failed once under the load of a host stays out of the lists of a request.
+        // The same on a screen of 1024 by 768 (`cargo xtask frame-probe --screen 1024x768` by
+        // hand). A timing probe that failed once under the load of a host stays out of the lists of
+        // a request: it runs in the nightly run (stafeto/stafeto#772).
+        job("frame-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || frame_probe::probe(&[]))
+        }),
         // Focus and composition of two clients: a window with an alpha over
         // another, a click and Super-Tab that switch them, the keys of the
         // window with the focus alone, a tablet's click, the window manager

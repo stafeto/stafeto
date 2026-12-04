@@ -10,6 +10,11 @@ of stafeto/packages.
 
   gate            whether an event has anything to do (never fails: no secret,
                   no published series and a pre-release are a clean end)
+  gate-tag        the run started by hand for a release already published
+                  (`workflow_dispatch` with a tag): reads what the event
+                  `release: published` carried from the release itself, refuses
+                  what the event path skips, and ends green when the pages hold
+                  the release already
   previous        where a release carries its packages from: the published index
                   of its series (the copy with the highest serial among the
                   releases `v<series>.<patch>` and `v<series>-pkgs.<k>`), or
@@ -114,6 +119,37 @@ def gate(event: str, prerelease: str, tag: str, assets: list[str], fetch, record
             raise Refusal(f"packages/published-serial.txt records {', '.join(recorded)} and the pages list no series")
         return False, f"no series is published at {PAGES}/series.txt: there is nothing to sign again"
     return True, f"series published: {' '.join(series.split())}"
+
+
+def gate_tag(tag: str, release: dict, fetch, get=None) -> tuple[bool, str]:
+    """The run started by hand for the published release `tag` (the event
+    `release: published` was lost). `release` is the answer of the API for the
+    tag; only the name comes from the person who started the run. Everything
+    the event carried is read from the release: it must exist, be published,
+    and pass `gate` for the event `release` with its own flag and attachments.
+    What the event path skips is refused here, since a person is waiting for
+    the answer. The pages that hold the release already (the file `anchor`
+    names the tag and the serial of its copy) end the run green: nothing is
+    written twice. `fetch(url)` gives the text at an address or None, `get(url)`
+    the bytes of a file of a release."""
+    get = get or download
+    if not (tag.isascii() and (FINAL.fullmatch(tag) or PKGS.fullmatch(tag))):
+        raise Refusal("the tag must be v<major>.<minor>.<patch> or v<major>.<minor>-pkgs.<k>, with no suffix")
+    if not release or release.get("tag_name") != tag:
+        raise Refusal(f"stafeto/stafeto has no published release {tag}")
+    if release.get("draft"):
+        raise Refusal(f"release {tag} is a draft: the owner publishes it first")
+    assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
+    go, reason = gate("release", "true" if release.get("prerelease") else "false", tag, list(assets), None)
+    if not go:
+        raise Refusal(reason)
+    name = f"stafeto-{tag[1:]}-INDEX"
+    serial = serial_in(get(assets[name]).decode())
+    series = parse_tag(tag)[1]
+    anchor = fetch(f"{PAGES}/{series}/{ARCH}/anchor")
+    if anchor is not None and anchor.strip() == f"{tag} {serial}":
+        return False, f"the pages hold the index of {tag} (serial {serial} of its copy) already: nothing to do"
+    return True, f"release {tag} is published and holds a signed index: publishing"
 
 
 def recorded_series(tree: Path) -> tuple[str, ...]:
@@ -588,6 +624,9 @@ def main() -> None:
     g.add_argument("--tag", default="")
     g.add_argument("--assets", default="")
     g.add_argument("--tree", type=Path, default=Path("."))
+    t = steps.add_parser("gate-tag")
+    t.add_argument("--tag", required=True)
+    t.add_argument("--release", type=Path, required=True)
     r = steps.add_parser("previous")
     r.add_argument("--series", required=True)
     r.add_argument("--tree", type=Path, default=Path("."))
@@ -626,6 +665,15 @@ def main() -> None:
         go, reason = gate(args.event, args.prerelease, args.tag, args.assets.split(), fetch_text, recorded_series(args.tree))
         print(f"pages: {reason}", file=sys.stderr)
         print(f"go={'true' if go else 'false'}")
+    elif args.step == "gate-tag":
+        try:
+            release = json.loads(args.release.read_text() or "{}")
+        except (OSError, ValueError):
+            release = {}
+        go, reason = gate_tag(args.tag, release if isinstance(release, dict) else {}, fetch_text)
+        print(f"pages: {reason}", file=sys.stderr)
+        print(f"go={'true' if go else 'false'}")
+        print(f"tag={args.tag}")
     elif args.step == "previous":
         address = previous(args.series, args.tree, fetch_text, json.loads(args.releases.read_text()), args.out)
         print(f"--previous {address}" if address else "")
