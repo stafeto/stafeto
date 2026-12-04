@@ -556,7 +556,7 @@ pub struct Switch {
     /// The longest step so far, in ticks of the thread's own time.
     #[cfg(feature = "steps")]
     longest: u64,
-    #[cfg(feature = "steps")]
+    #[cfg(any(feature = "steps", feature = "switch-response"))]
     own: Option<Handle<Thread>>,
     /// The thread's own time at the start of the step.
     step_began: u64,
@@ -566,6 +566,111 @@ pub struct Switch {
     /// The multiples of 500 frames the probe's line said.
     #[cfg(feature = "probe")]
     said: u64,
+    /// The deadline (nanoseconds on the scale of `clock_now`) the timer was last set for: the
+    /// release of the period it begins (`netd::response`).
+    #[cfg(feature = "switch-response")]
+    timer_at: u64,
+    /// When the thread was free to run its next step: the release of the period for the first
+    /// step of a run, the end of the step before for the others (`netd::response::STEP`).
+    #[cfg(feature = "switch-response")]
+    step_free_at: u64,
+    /// The next step is the first of a run: the notification began it.
+    #[cfg(feature = "switch-budget-state")]
+    run_first: bool,
+}
+
+/// The records of the response of the switch thread's periods, which the service's main thread
+/// reads when CONFIG asks (`netd::response`).
+#[cfg(feature = "switch-response")]
+pub static RESPONSE: netd::response::Recorder = netd::response::Recorder::new();
+
+/// The raw handle of the switch thread's time budget, which the service's main thread reads for
+/// the times the budget ran out (the report's `spent`); 0 for a switch with no budget.
+#[cfg(feature = "switch-response")]
+pub static BUDGET: AtomicU64 = AtomicU64::new(0);
+
+/// The step of the switch that stopped the rings of the kernel's time stamps (the feature
+/// `switch-stamps`): the first one after the probe armed it that lasted longer than `LONG_STEP_NS`.
+/// The switch thread freezes the rings at the end of that step and notes where it lay on the
+/// counter; the service's main thread reads the note and dumps the rings when the probe asks.
+#[cfg(feature = "switch-stamps")]
+pub static LONG: LongStep = LongStep::new();
+
+/// A step longer than this stops the rings once, in nanoseconds: 2 ms, or 500 us with the feature
+/// `switch-stamps-short`.
+#[cfg(all(feature = "switch-stamps", not(feature = "switch-stamps-short")))]
+const LONG_STEP_NS: u64 = 2_000_000;
+#[cfg(feature = "switch-stamps-short")]
+const LONG_STEP_NS: u64 = 500_000;
+
+#[cfg(feature = "switch-stamps")]
+pub struct LongStep {
+    /// The system resource with KSTATS (the raw handle), 0 for none.
+    resource: core::sync::atomic::AtomicU64,
+    armed: core::sync::atomic::AtomicBool,
+    frozen: core::sync::atomic::AtomicBool,
+    /// Where the step lay, in counter ticks: when it was free to run and when it ended.
+    free: core::sync::atomic::AtomicU64,
+    end: core::sync::atomic::AtomicU64,
+}
+
+#[cfg(feature = "switch-stamps")]
+impl LongStep {
+    const fn new() -> LongStep {
+        LongStep {
+            resource: core::sync::atomic::AtomicU64::new(0),
+            armed: core::sync::atomic::AtomicBool::new(false),
+            frozen: core::sync::atomic::AtomicBool::new(false),
+            free: core::sync::atomic::AtomicU64::new(0),
+            end: core::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The raw handle of the system resource the main thread was given.
+    pub fn give(&self, resource: u64) {
+        self.resource.store(resource, Ordering::Relaxed);
+    }
+
+    /// From now on the first long step stops the rings (the probe's first report starts it: the
+    /// boot has steps of its own).
+    pub fn arm(&self) {
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    /// The step the switch thread ended at `end_ns`, free to run since `free_ns` (both on the
+    /// scale of `clock_now`). Called by the switch thread alone at the end of every step.
+    fn note(&self, free_ns: u64, end_ns: u64) {
+        if !self.armed.load(Ordering::Relaxed)
+            || self.frozen.load(Ordering::Relaxed)
+            || end_ns.wrapping_sub(free_ns) < LONG_STEP_NS
+        {
+            return;
+        }
+        let raw = self.resource.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let resource = Handle::<rt::handle::Resource>::borrowed(abi::Handle(raw));
+        let mut records = [[0; 2]; abi::STAMPS_BATCH];
+        if sys::stamps_read(&resource, 0, 0, true, &mut records).is_err() {
+            return;
+        }
+        self.free
+            .store(rt::time::ns_to_ticks(free_ns), Ordering::Relaxed);
+        self.end
+            .store(rt::time::ns_to_ticks(end_ns), Ordering::Relaxed);
+        self.frozen.store(true, Ordering::Release);
+    }
+
+    /// The step that stopped the rings, as (free, end) in counter ticks, once there is one.
+    pub fn step(&self) -> Option<(u64, u64)> {
+        self.frozen.load(Ordering::Acquire).then(|| {
+            (
+                self.free.load(Ordering::Relaxed),
+                self.end.load(Ordering::Relaxed),
+            )
+        })
+    }
 }
 
 /// Adds one to a counter only the switch thread writes (no read-modify-write instruction).
@@ -632,6 +737,12 @@ impl Switch {
             timer,
             _view: view,
             armed: false,
+            #[cfg(feature = "switch-response")]
+            timer_at: 0,
+            #[cfg(feature = "switch-response")]
+            step_free_at: 0,
+            #[cfg(feature = "switch-budget-state")]
+            run_first: false,
             blocked: false,
             last_sweep: 0,
             settle_until: 0,
@@ -663,7 +774,7 @@ impl Switch {
             budget_hit: false,
             #[cfg(feature = "steps")]
             longest: 0,
-            #[cfg(feature = "steps")]
+            #[cfg(any(feature = "steps", feature = "switch-response"))]
             own: None,
             step_began: 0,
             #[cfg(feature = "steps")]
@@ -1025,6 +1136,43 @@ impl Switch {
     /// of a step does not lengthen it).
     #[cfg(feature = "steps")]
     fn ran(&self) -> u64 {
+        self.own
+            .as_ref()
+            .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
+    }
+
+    /// A step that took longer than 2 ms of wall time and than any before in the phase: what the
+    /// kernel says of the thread's budget now (`object_info(BUDGET)`), kept for the report.
+    #[cfg(feature = "switch-budget-state")]
+    fn note_budget_state(&mut self, end: u64, own: u64) {
+        let first = core::mem::take(&mut self.run_first);
+        let wall = end.saturating_sub(self.step_free_at);
+        if wall < 2_000_000 || wall <= RESPONSE.worst_wall_ns(first) {
+            return;
+        }
+        let raw = BUDGET.load(Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let budget = Handle::<Budget>::borrowed(abi::Handle(raw));
+        let Ok(info) = sys::budget_info(&budget) else {
+            return;
+        };
+        RESPONSE.note_worst(netd::response::Worst {
+            wall_ns: wall,
+            own_ticks: own,
+            first,
+            left: info.left,
+            state: info.state,
+            pending: info.pending,
+            overruns: info.overruns,
+        });
+    }
+
+    /// The ticks the thread has run, its own time without the waits, for the record of the
+    /// longest step in it (`netd::response`).
+    #[cfg(feature = "switch-response")]
+    fn own_ticks(&self) -> u64 {
         self.own
             .as_ref()
             .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
@@ -1693,7 +1841,19 @@ impl Switch {
             } else {
                 SWEEP_IDLE_NS
             };
-            self.armed = sys::timer_set(&self.timer, now + after).is_ok();
+            #[allow(unused_mut)]
+            let mut at = now + after;
+            // The measurement build puts the idle sweep on a grid of the clock, which the probe
+            // `switch-probe aligned` aims its clients at (`netd::response::next_grid`).
+            #[cfg(feature = "switch-response")]
+            if after == SWEEP_IDLE_NS {
+                at = netd::response::next_grid(now);
+            }
+            self.armed = sys::timer_set(&self.timer, at).is_ok();
+            #[cfg(feature = "switch-response")]
+            if self.armed {
+                self.timer_at = at;
+            }
         }
     }
 
@@ -2118,9 +2278,23 @@ impl Stepper for Switch {
     fn step(&mut self, interrupt: bool) -> bool {
         #[cfg(feature = "steps")]
         let began = self.ran();
+        #[cfg(feature = "switch-response")]
+        let own_began = self.own_ticks();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
+        #[cfg(feature = "switch-response")]
+        {
+            let end = now_ns();
+            RESPONSE.record(netd::response::STEP, self.step_free_at, end);
+            let own = self.own_ticks().saturating_sub(own_began);
+            RESPONSE.own(own);
+            #[cfg(feature = "switch-budget-state")]
+            self.note_budget_state(end, own);
+            #[cfg(feature = "switch-stamps")]
+            LONG.note(self.step_free_at, end);
+            self.step_free_at = end;
+        }
         #[cfg(feature = "steps")]
         {
             let ticks = self.ran().saturating_sub(began);
@@ -2198,7 +2372,7 @@ extern "C" fn run(_: u64) -> ! {
     // SAFETY: `start` wrote the slot before this thread was made, and this
     // is its only user.
     let switch = unsafe { (*SLOT.0.get()).assume_init_mut() };
-    #[cfg(feature = "steps")]
+    #[cfg(any(feature = "steps", feature = "switch-response"))]
     {
         switch.own = sys::self_thread().ok();
     }
@@ -2208,7 +2382,11 @@ extern "C" fn run(_: u64) -> ! {
     }
     // The line opens once the queues are up.
     virtio_mmio::reopen(&switch.irq);
+    // The period the thread is in (`netd::response`): released by the timer's deadline or by the
+    // moment the thread took an interrupt or a notification.
     loop {
+        #[cfg(feature = "switch-response")]
+        let mark;
         let interrupt = match sys::receive(&switch.channel) {
             Ok(sys::Received::Notification { source, label, .. }) => {
                 // Seen before the rings are looked at: a word pushed after
@@ -2216,6 +2394,19 @@ extern "C" fn run(_: u64) -> ! {
                 INNER.switch_told.seen();
                 if source == abi::Source::Timer {
                     switch.armed = false;
+                }
+                #[cfg(feature = "switch-response")]
+                {
+                    mark = if source == abi::Source::Timer {
+                        netd::response::Mark::timer(switch.timer_at)
+                    } else {
+                        netd::response::Mark::event(now_ns())
+                    };
+                    switch.step_free_at = mark.release();
+                    #[cfg(feature = "switch-budget-state")]
+                    {
+                        switch.run_first = true;
+                    }
                 }
                 if source == abi::Source::Interrupt && switch.msi.is_some() {
                     switch.count_vector(label);
@@ -2243,5 +2434,8 @@ extern "C" fn run(_: u64) -> ! {
                 rt::println!("net: bells tx {} frames {frames}", INNER.bells_tx());
             }
         }
+        // The period is over: one read of the clock, the record, and the thread blocks.
+        #[cfg(feature = "switch-response")]
+        mark.end(&RESPONSE, now_ns());
     }
 }
