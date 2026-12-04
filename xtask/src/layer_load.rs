@@ -25,7 +25,22 @@
 //!   build made N calls ... waited X ms`) is at most twice that of the control and a millisecond;
 //! - the mean time the worker of the data file service takes to wake after a kick of its request
 //!   thread (L, from the lines `datafs: worker wake ...` of the feature `wake-stats`) is at most
-//!   twice that of the control and 2 ms.
+//!   twice that of the control and 2 ms;
+//! - the wait of a program for a copy up of a file of the lower set (C, from the lines `layer-names:
+//!   copy ... sent at` and `ended at`) and the wait of a FREEZE for its commit (F, the same
+//!   freeze the check "freeze" reads) under load are each at most what the budget of the worker
+//!   of the layer service allows: the wait of the control divided by the share of its budget (0.5
+//!   ms of each 10 ms, so 20 times) and one period of the budget (10 ms). The worker stands at the
+//!   floor of the services, above every program, and works at the level of the request it serves
+//!   (`rt::lend`); once its budget of the period is spent it stands at the level 1, so a copy that
+//!   takes the worker longer than the budget goes at the pace of the budget and no slower. A bound
+//!   of twice the control and 10 ms, the first reading of the design, is held by a copy that takes
+//!   the worker less than the budget of one period, which an emulated CPU does not give: the
+//!   control takes 16 to 40 ms of the worker's time, and a loaded run takes 10 times that.
+//!
+//! The probe also tells how many times the layer service changed the level of its worker and of
+//! its hasher in each phase (the lines `layerd: lend changed the level N times so far`, N counted
+//! from the start of the instance): the rate is told, and no bound is set on it.
 //!
 //! `breaks` builds the image with each of the three faults, one boot each, and the probe must fail
 //! on the check the fault is for.
@@ -47,12 +62,20 @@ const STEP_WITHIN: Duration = Duration::from_secs(600);
 const READY_WITHIN: Duration = Duration::from_secs(240);
 /// A freeze under load: the bound of the decision.
 const FREEZE_WITHIN: Duration = Duration::from_secs(120);
+/// A copy up under load: the bound of the decision.
+const COPY_WITHIN: Duration = Duration::from_secs(120);
 
 /// The bound of a freeze under load, in milliseconds of uptime.
 const FREEZE_MAX_MS: u64 = 120_000;
 /// T: the load phase may take this many times the control and this many milliseconds more.
 const T_FACTOR: u64 = 3;
 const T_EXTRA_MS: u64 = 2_000;
+/// C and F: the control divided by the share of the budget of the worker, and one period of it,
+/// in milliseconds, more.
+const WAIT_EXTRA_MS: u64 = levels::LAYERD_WORKER.budget().t_ns / 1_000_000;
+/// The inverse of the share of the budget of the worker of the layer service (`copy`): 20.
+const BUDGET_FACTOR: u64 =
+    levels::LAYERD_WORKER.budget().t_ns / levels::LAYERD_WORKER.budget().c_ns;
 /// W and L: twice the control and this many microseconds more.
 const W_EXTRA_US: u64 = 1_000;
 const L_EXTRA_US: u64 = 2_000;
@@ -68,13 +91,25 @@ const MACHINE: qemu::Machine = qemu::Machine {
     accel: "tcg,thread=multi",
 };
 
-/// The faults, the package and the feature of each and the check it must fail (the start of the
-/// message of that check).
-pub const BREAKS: [(&str, &str, &str); 4] = [
-    ("break-datafs-worker-at-programs", "datafsd", "L: "),
-    ("break-layerd-hasher-below-programs", "layerd", "T: "),
-    ("break-layerd-freeze-unpressed", "layerd", "freeze: "),
-    ("break-layerd-seal-commit-unpressed", "layerd", "seal: "),
+/// The faults, the package and the feature of each and the checks it may fail (the starts of the
+/// messages of those checks; the probe fails on one of them). The worker of the data file service
+/// left at the level of the programs is caught by the check of its own wake (L), or earlier by the
+/// seal of the frozen layer, which waits for that worker through the hasher and the worker of the
+/// layer service; the hasher left at its base below the programs by the check of the build of the
+/// new instance (T) or by the same seal; the worker of the layer service left at 29 with no
+/// `rt::lend` never commits the FREEZE under load.
+pub const BREAKS: [(&str, &str, &[&str]); 3] = [
+    (
+        "break-datafs-worker-at-programs",
+        "datafsd",
+        &["L: ", "seal: "],
+    ),
+    (
+        "break-layerd-hasher-below-programs",
+        "layerd",
+        &["T: ", "seal: "],
+    ),
+    ("break-layerd-lend-off", "layerd", &["freeze: "]),
 ];
 
 /// What one phase of the script did.
@@ -93,12 +128,36 @@ pub struct Phase {
     pub calls: Option<(u64, u64)>,
     /// The wake-ups of the worker the phase counted and their sum in microseconds.
     pub wakes: Option<(u64, u64)>,
+    /// The copy up of a file of the lower set the script waited for: the instants the request was
+    /// sent and the copy was made, in ms of uptime.
+    pub copy: Option<(u64, u64)>,
+    /// The changes of the level of the worker and of the hasher the layer service counted in the
+    /// phase, and the span of the phase in ms (from the first request to the new instance READY).
+    pub level_changes: Option<(u64, u64)>,
 }
 
 impl Phase {
     /// The mean wait for a call, in microseconds.
     pub fn wait_us(&self) -> Option<u64> {
         self.calls.map(|(n, ms)| ms * 1000 / n.max(1))
+    }
+
+    /// How long the program waited for the copy up, in ms.
+    pub fn copy_ms(&self) -> Option<u64> {
+        self.copy.map(|(sent, ended)| ended.saturating_sub(sent))
+    }
+
+    /// How long the FREEZE waited for its commit, in ms.
+    pub fn freeze_ms(&self) -> Option<u64> {
+        self.freezes
+            .first()
+            .map(|(_, sent, committed, _)| committed.saturating_sub(*sent))
+    }
+
+    /// The changes of level in a second of the phase, in hundredths.
+    pub fn level_changes_per_second_x100(&self) -> Option<u64> {
+        self.level_changes
+            .map(|(n, span)| n * 100_000 / span.max(1))
     }
 
     /// The mean wake of the worker, in tenths of a microsecond.
@@ -138,6 +197,12 @@ fn slice<'a>(lines: &'a [String], phase: &str) -> Result<Sliced<'a>, String> {
             .unwrap_or((0, 0))
     };
     Ok((&lines[begin..end], [count(begin), count(end)]))
+}
+
+/// Where the lines of the phase `name` begin.
+fn own_start(lines: &[String], name: &str) -> usize {
+    let marker = format!("layer-load: {name} begin");
+    lines.iter().position(|l| l.contains(&marker)).unwrap_or(0)
 }
 
 /// What the phase did, from the console.
@@ -197,6 +262,40 @@ pub fn phase(lines: &[String], name: &str) -> Result<Phase, String> {
         });
     out.wakes =
         (after.0 > before.0).then(|| (after.0 - before.0, after.1.saturating_sub(before.1)));
+    let copy_series = format!("layer-names: copy /etc/lend-{name} ");
+    let copy_at = |what: &str| {
+        own.iter()
+            .find(|l| l.starts_with(&format!("{copy_series}{what} at ")))
+            .and_then(|l| number_after(l, &format!(" {what} at ")))
+    };
+    out.copy = copy_at("sent").zip(copy_at("ended"));
+    // The changes of level the instance counted: the count is that of the instance, so it starts
+    // again at the new instance (the line `die sent`).
+    let mut seen = 0;
+    for l in lines[..own_start(lines, name)].iter().rev() {
+        if l.starts_with("layer-names: die sent at ") {
+            break;
+        }
+        if l.starts_with("layerd: lend changed the level ")
+            && let Some(n) = number_after(l, "changed the level ")
+        {
+            seen = n;
+            break;
+        }
+    }
+    let mut total = 0;
+    for l in own.iter() {
+        if l.starts_with("layer-names: die sent at ") {
+            seen = 0;
+        } else if l.starts_with("layerd: lend changed the level ")
+            && let Some(n) = number_after(l, "changed the level ")
+        {
+            total += n.saturating_sub(seen);
+            seen = n;
+        }
+    }
+    let first = copy_at("sent").unwrap_or(sent).min(sent);
+    out.level_changes = Some((total, ready.map_or(1, |r| r.saturating_sub(first))));
     Ok(out)
 }
 
@@ -243,6 +342,23 @@ pub fn judge(lines: &[String], quiet: &Phase, load: &Phase) -> Vec<String> {
         ));
     }
     let timing = crate::ci::TIMING_MARK;
+    // C and F: the program that waits for a copy and the FREEZE that waits for its commit wait no
+    // longer than the pace of the budget of the worker gives: the wait on a quiet machine divided
+    // by the share of the budget, and one period.
+    for (letter, what, q, l) in [
+        ("C", "copy up", quiet.copy_ms(), load.copy_ms()),
+        ("F", "FREEZE commit", quiet.freeze_ms(), load.freeze_ms()),
+    ] {
+        match (q, l) {
+            (Some(q), Some(l)) if l > BUDGET_FACTOR * q + WAIT_EXTRA_MS => bad.push(format!(
+                "{letter}: {timing}the {what} took {l} ms under load, {q} ms on a quiet machine (the bound is {BUDGET_FACTOR} times and {WAIT_EXTRA_MS} ms)"
+            )),
+            (Some(_), Some(_)) => {}
+            _ => bad.push(format!(
+                "{letter}: the {what} has no line of its request and its end in a phase"
+            )),
+        }
+    }
     match (quiet.restart_ms, load.restart_ms) {
         (Some(t0), Some(t1)) if t1 > T_FACTOR * t0 + T_EXTRA_MS => bad.push(format!(
             "T: {timing}the new instance was ready {t1} ms after the end of the old one under load, {t0} ms on a quiet machine (the bound is {T_FACTOR} times and {T_EXTRA_MS} ms)"
@@ -399,14 +515,28 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
             )
         })?;
         // The new instance of the layer service answers STARTING until its build ends: the script
-        // asks every second, and a service that never gets there stops the run here.
-        wait(&mut run, "layer-load: load end", READY_WITHIN).map_err(|e| {
+        // asks every second, and a service that never gets there stops the run here. Then a program
+        // writes a file of the lower set for the first time and waits for its copy up under load.
+        wait(&mut run, "layer-names: copy /etc/lend-load sent at ", READY_WITHIN).map_err(|e| {
             format!(
                 "T: {}the new instance of the layer service was not ready within {} s under load: {e}",
                 crate::ci::TIMING_MARK,
                 READY_WITHIN.as_secs()
             )
         })?;
+        run.expect_line(
+            "the copy up of the loaded phase",
+            |l| l.starts_with("layer-names: copy /etc/lend-load ended at "),
+            COPY_WITHIN,
+        )
+        .map_err(|e| {
+            format!(
+                "C: {}the copy up of the loaded phase was not made within {} s: {e}",
+                crate::ci::TIMING_MARK,
+                COPY_WITHIN.as_secs()
+            )
+        })?;
+        wait(&mut run, "layer-load: load end", STEP_WITHIN)?;
         wait(&mut run, "layer-load: done", STEP_WITHIN)
     })();
     let output = run.stop();
@@ -429,8 +559,10 @@ fn numbers(quiet: &Phase, load: &Phase) -> String {
             .collect::<Vec<_>>()
             .join("/")
     };
+    let per_second =
+        |t: Option<u64>| t.map_or("none".to_owned(), |t| format!("{}.{:02}", t / 100, t % 100));
     format!(
-        "T {} ms to {} ms, W {} us to {} us per call, L {} us to {} us, freezes {} ms to {} ms (quiet to load)",
+        "T {} ms to {} ms, W {} us to {} us per call, L {} us to {} us, freezes {} ms to {} ms, copies {} ms to {} ms, level changes {} to {} per second (quiet to load)",
         ms(quiet.restart_ms),
         ms(load.restart_ms),
         us(quiet.wait_us()),
@@ -438,7 +570,11 @@ fn numbers(quiet: &Phase, load: &Phase) -> String {
         tenths(quiet.wake_tenths_us()),
         tenths(load.wake_tenths_us()),
         freezes(quiet),
-        freezes(load)
+        freezes(load),
+        ms(quiet.copy_ms()),
+        ms(load.copy_ms()),
+        per_second(quiet.level_changes_per_second_x100()),
+        per_second(load.level_changes_per_second_x100())
     )
 }
 
@@ -482,10 +618,16 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
                 (bad, numbers, seconds)
             }
             // A freeze that hangs ends the boot at its stage: the error is the check's message.
-            Err(e) if e.starts_with(check) => (vec![e], "the boot stopped".to_owned(), 0),
+            Err(e) if check.iter().any(|c| e.starts_with(c)) => {
+                (vec![e], "the boot stopped".to_owned(), 0)
+            }
             Err(e) => return Err(format!("layer-load breaks: {feature}: {e}")),
         };
-        if !failed.0.iter().any(|b| b.starts_with(check)) {
+        if !failed
+            .0
+            .iter()
+            .any(|b| check.iter().any(|c| b.starts_with(c)))
+        {
             return Err(format!(
                 "layer-load breaks: {feature} did not fail the check {check:?}: {:?} ({})",
                 failed.0, failed.1
@@ -523,6 +665,12 @@ mod tests {
         let mut n = 100;
         for (name, (t, calls, waited, wake)) in [("quiet", quiet), ("load", load)] {
             v.push(format!("layer-load: {name} begin"));
+            v.push(format!(
+                "layer-names: copy /etc/lend-{name} sent at 900 ms of uptime"
+            ));
+            v.push(format!(
+                "layer-names: copy /etc/lend-{name} ended at 905 ms of uptime, 0 STARTING answers"
+            ));
             v.push(format!(
                 "layer-names: freeze {name}-1 sent at 1000 ms of uptime"
             ));
@@ -575,6 +723,81 @@ mod tests {
         let l = phase(&v, "load").unwrap();
         assert_eq!(l.restart_ms, Some(12000));
         assert_eq!(l.wake_tenths_us(), Some(350));
+    }
+
+    #[test]
+    fn the_wait_for_a_copy_and_for_a_freeze_are_read_and_judged() {
+        let v = lines((8000, 1000, 400, 300), (12000, 1000, 600, 350));
+        let q = phase(&v, "quiet").unwrap();
+        let l = phase(&v, "load").unwrap();
+        assert_eq!(
+            (q.copy, q.copy_ms(), q.freeze_ms()),
+            (Some((900, 905)), Some(5), Some(100))
+        );
+        assert_eq!(l.copy_ms(), Some(5));
+        // C: the copy waits for the end of the load (the worker below the programs).
+        let mut slow = v.clone();
+        for line in slow.iter_mut() {
+            if line.starts_with("layer-names: copy /etc/lend-load ended at 905") {
+                *line = "layer-names: copy /etc/lend-load ended at 5900 ms of uptime, 0 STARTING answers".to_owned();
+            }
+        }
+        let l = phase(&slow, "load").unwrap();
+        let bad = judge(&slow, &q, &l);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("C: TIMING: "), "{bad:?}");
+        // F: the freeze commits after 20 times the quiet wait and one period.
+        let mut slow = v.clone();
+        let mut seen = 0;
+        for line in slow.iter_mut() {
+            if line.starts_with("layerd: commit Freeze held the lock") {
+                seen += 1;
+                if seen == 2 {
+                    *line = "layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 5000 ms of uptime".to_owned();
+                }
+            }
+            if line.starts_with("layerd: layer 02 sealed at 1300") && seen == 2 {
+                *line = "layerd: layer 02 sealed at 5100 ms of uptime".to_owned();
+            }
+        }
+        let l = phase(&slow, "load").unwrap();
+        let bad = judge(&slow, &q, &l);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].starts_with("F: TIMING: "), "{bad:?}");
+        // A phase with no line of its copy is a failure and not a pass.
+        let mut none = v.clone();
+        none.retain(|l| !l.contains("lend-load"));
+        let l = phase(&none, "load").unwrap();
+        assert!(
+            judge(&none, &q, &l)
+                .iter()
+                .any(|b| b.starts_with("C: the copy up has no line"))
+        );
+    }
+
+    #[test]
+    fn the_changes_of_level_are_counted_from_the_start_of_each_instance() {
+        let mut v = lines((8000, 1000, 400, 300), (12000, 1000, 600, 350));
+        fn at(v: &[String], text: &str) -> usize {
+            v.iter().position(|l| l.starts_with(text)).unwrap()
+        }
+        // The quiet phase: 3 changes, then the instance ends; the load phase: the new instance
+        // counts 2, then 5.
+        let lend = |n: u64| {
+            format!(
+                "layerd: lend changed the level {n} times so far, the worker at 31, the hasher at 33, at 1200 ms of uptime"
+            )
+        };
+        let quiet_die = at(&v, "layer-names: die sent");
+        v.insert(quiet_die, lend(3));
+        let load_begin = at(&v, "layer-load: load begin");
+        v.insert(load_begin + 1, lend(2));
+        v.insert(load_begin + 2, lend(5));
+        let q = phase(&v, "quiet").unwrap();
+        let l = phase(&v, "load").unwrap();
+        assert_eq!(q.level_changes.map(|c| c.0), Some(3));
+        assert_eq!(l.level_changes.map(|c| c.0), Some(5));
+        assert!(q.level_changes_per_second_x100().is_some());
     }
 
     #[test]

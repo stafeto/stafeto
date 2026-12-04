@@ -427,7 +427,9 @@ impl Table {
 /// program, or one thread after a signal, wait for one copy); a waiter is never replaced, and none is
 /// told before its copy ends, so no notification bounces between threads.
 pub struct Waiters<P, const N: usize> {
-    held: [Option<(u64, u64, P)>; N],
+    /// The session, the ticket, the level of the request of the waiter (`Request::level`, the
+    /// level it lends the worker while it waits) and the notification.
+    held: [Option<(u64, u64, u8, P)>; N],
 }
 
 /// The places of one session.
@@ -456,20 +458,20 @@ impl<P, const N: usize> Waiters<P, N> {
         }
     }
 
-    /// Holds `waiter` of the session `owner` for `ticket`.
-    pub fn add(&mut self, owner: u64, ticket: u64, waiter: P) -> Added<P> {
+    /// Holds `waiter` of the session `owner` for `ticket`; its request has `level`.
+    pub fn add(&mut self, owner: u64, level: u8, ticket: u64, waiter: P) -> Added<P> {
         let mine = self
             .held
             .iter()
             .flatten()
-            .filter(|(o, _, _)| *o == owner)
+            .filter(|(o, _, _, _)| *o == owner)
             .count();
         if mine >= PER_OWNER {
             return Added::Full(waiter);
         }
         match self.held.iter_mut().find(|h| h.is_none()) {
             Some(place) => {
-                *place = Some((owner, ticket, waiter));
+                *place = Some((owner, ticket, level, waiter));
                 Added::New
             }
             None => Added::Full(waiter),
@@ -481,14 +483,14 @@ impl<P, const N: usize> Waiters<P, N> {
         let place = self
             .held
             .iter_mut()
-            .find(|h| h.as_ref().is_some_and(|(_, t, _)| *t == ticket))?;
-        place.take().map(|(_, _, p)| p)
+            .find(|h| h.as_ref().is_some_and(|(_, t, _, _)| *t == ticket))?;
+        place.take().map(|(_, _, _, p)| p)
     }
 
     /// The waiters of the session `owner` go (it ended): they are of no use.
     pub fn drop_owner(&mut self, owner: u64) {
         for place in &mut self.held {
-            if place.as_ref().is_some_and(|(o, _, _)| *o == owner) {
+            if place.as_ref().is_some_and(|(o, _, _, _)| *o == owner) {
                 *place = None;
             }
         }
@@ -500,6 +502,16 @@ impl<P, const N: usize> Waiters<P, N> {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The highest level of the requests of the waiters, 0 with none.
+    pub fn highest_level(&self) -> u8 {
+        self.held
+            .iter()
+            .flatten()
+            .map(|(_, _, level, _)| *level)
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -981,8 +993,8 @@ mod tests {
     fn two_waits_of_one_session_for_one_ticket_are_both_kept_and_told_when_the_copy_ends() {
         let mut w: Waiters<u32, WAITERS> = Waiters::new();
         // Two threads of one session wait for one copy: both are kept, none replaces the other.
-        assert_eq!(w.add(1, 7, 10), Added::New);
-        assert_eq!(w.add(1, 7, 11), Added::New);
+        assert_eq!(w.add(1, 31, 7, 10), Added::New);
+        assert_eq!(w.add(1, 31, 7, 11), Added::New);
         assert_eq!(w.len(), 2);
         // Nothing is told while the copy goes on (the service tells by `take` when it ends).
         assert_eq!(w.len(), 2);
@@ -995,19 +1007,33 @@ mod tests {
         assert!(w.is_empty());
         // A session holds `PER_OWNER` and no more, for one ticket or several; others are not held back.
         for k in 0..PER_OWNER as u32 {
-            assert_eq!(w.add(1, u64::from(k % 2), k), Added::New);
+            assert_eq!(w.add(1, 31, u64::from(k % 2), k), Added::New);
         }
-        assert_eq!(w.add(1, 0, 99), Added::Full(99));
-        assert_eq!(w.add(2, 0, 5), Added::New);
+        assert_eq!(w.add(1, 31, 0, 99), Added::Full(99));
+        assert_eq!(w.add(2, 31, 0, 5), Added::New);
         // Four sessions of four fill the table.
         let mut full: Waiters<u32, WAITERS> = Waiters::new();
         for k in 0..WAITERS as u32 {
-            assert_eq!(full.add(u64::from(k / PER_OWNER as u32), 1, k), Added::New);
+            assert_eq!(
+                full.add(u64::from(k / PER_OWNER as u32), 31, 1, k),
+                Added::New
+            );
         }
-        assert_eq!(full.add(9, 1, 0), Added::Full(0));
+        assert_eq!(full.add(9, 31, 1, 0), Added::Full(0));
         // A session that ended takes its own away.
         w.drop_owner(1);
         assert_eq!(w.len(), 1);
+        // The level the waiters lend is the highest of their requests, and none when none waits.
+        assert_eq!(w.highest_level(), 31);
+        let mut lent: Waiters<u32, WAITERS> = Waiters::new();
+        assert_eq!(lent.highest_level(), 0);
+        assert_eq!(lent.add(1, 20, 1, 0), Added::New);
+        assert_eq!(lent.add(2, 40, 2, 0), Added::New);
+        assert_eq!(lent.highest_level(), 40);
+        lent.take(2);
+        assert_eq!(lent.highest_level(), 20);
+        lent.drop_owner(1);
+        assert_eq!(lent.highest_level(), 0);
     }
 
     #[test]

@@ -44,6 +44,9 @@ impl Order {
 pub struct Waiting {
     pub label: u64,
     pub key: u64,
+    /// The level of the request that asked for the order (`Request::level`): the level the order
+    /// lends the worker and the hasher once it starts (`lent`), and nothing while it waits.
+    pub level: u8,
     pub order: Order,
 }
 
@@ -82,7 +85,7 @@ impl Queue {
     }
 
     /// Puts an order at the end.
-    pub fn push(&mut self, label: u64, key: u64, order: Order) -> Result<(), Refused> {
+    pub fn push(&mut self, label: u64, key: u64, level: u8, order: Order) -> Result<(), Refused> {
         if self.items.iter().flatten().any(|w| w.label == label) {
             return Err(Refused::Session);
         }
@@ -90,7 +93,12 @@ impl Queue {
         if place == QUEUE_MAX {
             return Err(Refused::Full);
         }
-        self.items[place] = Some(Waiting { label, key, order });
+        self.items[place] = Some(Waiting {
+            label,
+            key,
+            level,
+            order,
+        });
         Ok(())
     }
 
@@ -292,7 +300,10 @@ mod tests {
         let mut q = Queue::new();
         assert!(q.is_empty());
         for label in 1..=4 {
-            assert_eq!(q.push(label, label * 10, rollback(label as u32)), Ok(()));
+            assert_eq!(
+                q.push(label, label * 10, 31, rollback(label as u32)),
+                Ok(())
+            );
         }
         assert_eq!(q.len(), QUEUE_MAX);
         for label in 1..=4 {
@@ -304,14 +315,24 @@ mod tests {
     }
 
     #[test]
+    fn an_order_keeps_the_level_of_its_request_until_it_starts() {
+        let mut q = Queue::new();
+        q.push(1, 1, 27, rollback(1)).unwrap();
+        q.push(2, 2, 31, rollback(2)).unwrap();
+        assert_eq!(q.front().map(|w| w.level), Some(27));
+        assert_eq!(q.pop().map(|w| w.level), Some(27));
+        assert_eq!(q.pop().map(|w| w.level), Some(31));
+    }
+
+    #[test]
     fn a_second_order_of_a_session_and_a_full_queue_are_refused() {
         let mut q = Queue::new();
-        assert_eq!(q.push(1, 1, rollback(1)), Ok(()));
-        assert_eq!(q.push(1, 2, Order::freeze(b"x")), Err(Refused::Session));
+        assert_eq!(q.push(1, 1, 31, rollback(1)), Ok(()));
+        assert_eq!(q.push(1, 2, 31, Order::freeze(b"x")), Err(Refused::Session));
         for label in 2..=4 {
-            assert_eq!(q.push(label, 1, rollback(1)), Ok(()));
+            assert_eq!(q.push(label, 1, 31, rollback(1)), Ok(()));
         }
-        assert_eq!(q.push(5, 1, rollback(1)), Err(Refused::Full));
+        assert_eq!(q.push(5, 1, 31, rollback(1)), Err(Refused::Full));
         // The refusals changed nothing.
         assert_eq!(q.len(), QUEUE_MAX);
         assert_eq!(q.front().map(|w| w.label), Some(1));
@@ -321,7 +342,7 @@ mod tests {
     fn a_cancel_takes_one_order_out_and_the_rest_keep_their_turns() {
         let mut q = Queue::new();
         for label in 1..=3 {
-            q.push(label, label, rollback(1)).unwrap();
+            q.push(label, label, 31, rollback(1)).unwrap();
         }
         assert!(!q.cancel(2, 99), "another key");
         assert!(!q.cancel(9, 9), "another session");
@@ -335,13 +356,13 @@ mod tests {
     #[test]
     fn a_session_that_goes_takes_its_order_with_it() {
         let mut q = Queue::new();
-        q.push(1, 1, rollback(1)).unwrap();
-        q.push(2, 2, rollback(2)).unwrap();
+        q.push(1, 1, 31, rollback(1)).unwrap();
+        q.push(2, 2, 31, rollback(2)).unwrap();
         assert!(q.drop_label(1));
         assert!(!q.drop_label(1));
         assert_eq!(q.front().map(|w| w.label), Some(2));
         // The place is free for the session again.
-        assert_eq!(q.push(1, 3, rollback(3)), Ok(()));
+        assert_eq!(q.push(1, 3, 31, rollback(3)), Ok(()));
     }
 
     #[test]
@@ -368,7 +389,7 @@ mod tests {
         // A's order started first and ended: its result is kept for A.
         assert!(done.put(1, 10, body_of(b"froze")));
         // B's order waits behind nothing: the queue is empty of A, so B is first.
-        q.push(2, 20, rollback(7)).unwrap();
+        q.push(2, 20, 31, rollback(7)).unwrap();
         assert_eq!(q.front().map(|w| w.label), Some(2));
         let b = q.pop().unwrap();
         assert!(done.put(b.label, b.key, body_of(b"rolled")));

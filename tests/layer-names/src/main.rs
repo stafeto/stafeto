@@ -30,6 +30,7 @@ use rt::handle::{Any, Channel, Handle};
 use libc_ffi as _;
 use posix_abi as _;
 
+mod copywait;
 mod freeze;
 mod quiesce;
 mod restart;
@@ -351,6 +352,7 @@ fn number(text: &[u8]) -> Option<u32> {
 fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
         b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
+        b"copy" => Some(copywait::copy(arg(argc, argv, 2)?)),
         b"queued" => Some(freeze::queued(arg(argc, argv, 2).unwrap_or(b"queued"))),
         b"quiesce" => Some(match quiesce::run() {
             Ok(()) => {

@@ -3,17 +3,18 @@
 
 //! The worker thread of the layer service (the layered file system, step C4 part A, C5 part C): the
 //! bytes of the copies up and the writes of COMPOSITION. No step of the loop may hold a copy, so a
-//! lower file is copied here, at the level 29 (below the POSIX programs and the worker thread of the
-//! data file service, which share the level 30), raised to 30 by `press` while a program waits for a
-//! copy or for a place in the table of the copies (a level below that of the programs that poll on one
-//! CPU would starve the thread then), with no budget, on the CPUs of the service (`GENERAL_CPUS`),
-//! as the worker thread of the data file service is. A write of COMPOSITION holds the lock of the
-//! changes for its data calls, and a thread that spent a budget and fell to the level 1 in the
-//! middle of one would hold every change of a name and every copy up that a program waits for behind
-//! the programs; the hashing, which is what made the budget necessary, is the hasher's
-//! (`hasher.rs`), so this thread takes none. Both threads stand at 29: the copy thread does no
-//! hashing, but it shares the CPUs of the service with the loop and with the data file service's
-//! worker, and the level lets a program that waits for a copy lend it its own (`press`).
+//! lower file is copied here, on CPU 1 under the budget `copy` of the record (0.5 ms of each 10 ms),
+//! at the floor of the services (33, above the POSIX programs) and at the level of the highest
+//! request it serves while work is queued for it (`rt::lend`, from the loop: the level of the
+//! program that waits for a copy, of the FREEZE, ROLLBACK or REMOVE whose write is ordered, of the
+//! change that waits for the lock). With no budget (a table with no CPU 1, or a budget the kernel
+//! refuses) the thread stands at 29 below the programs on the CPUs of the service, and the level a
+//! waiting program lends is what keeps it from starving behind programs that poll on one CPU. A
+//! write of COMPOSITION holds the lock of the changes for its data calls, and a thread that spent
+//! its budget and fell to the level 1 in the middle of one holds every change of a name and every
+//! copy up that a program waits for for the rest of the period, 9.5 ms at most; the hashing, which
+//! is what made the budget of the hasher long, is the hasher's (`hasher.rs`), so this thread takes
+//! the short budget.
 //!
 //! The thread has sessions of its own: with the data file service (the label `SERVICE`) and with the
 //! RAM file service (the boot profile), and one window of `WINDOW_BYTES`, given to the data file
@@ -36,7 +37,7 @@ use crate::data::Data;
 use crate::moves::Moves;
 use abi::{Access, Rights};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
 use layerd::copy::{Copier, Ended, Order, PLACES};
 use layerd::freeze;
 use layerd::turns::{Turn, copy_turn};
@@ -45,29 +46,31 @@ use rt::fs::Files;
 use rt::handle::{Channel, Process, Thread};
 use rt::{Handle, sys};
 
-/// The level of the thread (see the top of the file).
+/// The base of the thread under its budget (see the top of the file).
 pub const LEVEL: u8 = levels::LAYERD_WORKER.level;
-/// The level of the thread while a program waits for a copy: the thread then shares the level of the
-/// programs, which poll on a CPU that has no other (`press`).
-pub const LEVEL_PRESSED: u8 = levels::LAYERD_WORKER.other;
-/// The thread's handle (0 before it starts), and whether it stands at `LEVEL_PRESSED`.
+/// The base of the thread with no budget: below the programs.
+pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_WORKER.other;
+/// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
+pub const BUDGET: &str = "copy";
+/// The thread's handle (0 before it starts), and the base level it stands at.
 static WORKER_THREAD: AtomicU64 = AtomicU64::new(0);
-static PRESSED: AtomicBool = AtomicBool::new(false);
+static BASE: AtomicU8 = AtomicU8::new(LEVEL_UNBUDGETED);
 
-/// Raises the thread to `LEVEL_PRESSED` while `on` (a program waits for a copy, or the table of the
-/// copies is full and a program is asked again), and lowers it to `LEVEL` when no program waits:
-/// the priority a waiter lends to the thread it waits for. The call is made by the loop and only
-/// on a change. The break `break-layerd-copy-in-loop` has no thread.
-pub fn press(on: bool) {
+/// The base level the thread stands at, which `lend` is made with.
+pub fn base() -> u8 {
+    BASE.load(Acquire)
+}
+
+/// Gives the thread the level `lend` asks for (the highest level of the requests it serves, never
+/// below its base): the call is made by the loop, which owns the counts, and only on a change. The
+/// break `break-layerd-lend-off` lends nothing and leaves the thread at 29, and the break
+/// `break-layerd-copy-in-loop` has no thread.
+pub fn lend(lend: &mut rt::lend::Lend) -> bool {
     let raw = WORKER_THREAD.load(Acquire);
-    if raw == 0 || PRESSED.load(Acquire) == on {
-        return;
+    if raw == 0 || cfg!(feature = "break-layerd-lend-off") {
+        return true;
     }
-    let thread = Handle::<Thread>::borrowed(abi::Handle(raw));
-    let level = if on { LEVEL_PRESSED } else { LEVEL };
-    if sys::thread_set_priority(&thread, level, abi::Policy::RoundRobin).is_ok() {
-        PRESSED.store(on, Release);
-    }
+    lend.apply(&Handle::<Thread>::borrowed(abi::Handle(raw)))
 }
 /// The thread's message buffer: the page after the registrar's.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
@@ -316,7 +319,7 @@ pub struct Start<'a> {
     pub data: Handle<Channel>,
     /// The loop's channel and level: the notification that says a copy ended.
     pub done: Handle<Channel>,
-    /// A budget for the thread: none (the writes of COMPOSITION hold the lock of the changes).
+    /// The budget `copy` of init's table, if the record has one.
     pub budget: Option<Handle<rt::handle::Budget>>,
 }
 
@@ -341,21 +344,11 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
         Err(proto_wire::Status::Unknown(p::NOT_READY)) => return Ok(None),
         Err(_) => return Err("the window was refused"),
     }
-    let jobs = sys::channel_create(LEVEL).map_err(|_| "no channel for the thread")?;
-    let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, LEVEL)
-        .map_err(|_| "no kick for the thread")?;
-    DONE.store(start.done.into_raw().0, Release);
-    // The loop's kick, for the calls that order work from where the handle is not at hand.
-    JOBS.store(jobs.into_raw().0, Release);
     // The Files and the data session are kept for the thread's life.
     FILES.store(start.files.sessions().0.raw().0, Release);
     core::mem::forget(start.files);
     DATA.store(data.session.into_raw().0, Release);
     MEMORY.store(memory.into_raw().0, Release);
-    // The break `break-layerd-copy-in-loop` has no thread: the loop copies in its own steps.
-    if cfg!(feature = "break-layerd-copy-in-loop") {
-        return Ok(Some(kick));
-    }
     // A thread with a budget stands on CPU 1 (the budget's CPU); one with none on the CPUs of the
     // service.
     let on = if start.budget.is_some() { 2 } else { 0 };
@@ -367,7 +360,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
             run,
             STACK.top(),
             0,
-            LEVEL,
+            LEVEL_UNBUDGETED,
             abi::Policy::RoundRobin,
             MSGBUF,
             None,
@@ -379,7 +372,31 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
         Err(_) if on != 0 => (create(0).map_err(|_| "no thread")?, None),
         Err(_) => return Err("no thread"),
     };
-    let _ = rt::budget::bind("layerd", "the worker", budget, &thread);
+    // The budget is bound before the thread begins, and with it the thread goes up to its base:
+    // above the programs only under a budget. The break `break-layerd-lend-off` leaves it at 29.
+    let base = if matches!(
+        rt::budget::bind("layerd", "the worker", budget, &thread),
+        Ok(Some(_))
+    ) && !cfg!(feature = "break-layerd-lend-off")
+        && sys::thread_set_priority(&thread, LEVEL, abi::Policy::RoundRobin).is_ok()
+    {
+        LEVEL
+    } else {
+        LEVEL_UNBUDGETED
+    };
+    rt::println!("layerd: the worker stands at level {base}");
+    BASE.store(base, Release);
+    // The channel and the kick of the thread stand at its base.
+    let jobs = sys::channel_create(base).map_err(|_| "no channel for the thread")?;
+    let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, base)
+        .map_err(|_| "no kick for the thread")?;
+    DONE.store(start.done.into_raw().0, Release);
+    // The loop's kick, for the calls that order work from where the handle is not at hand.
+    JOBS.store(jobs.into_raw().0, Release);
+    // The break `break-layerd-copy-in-loop` has no thread: the loop copies in its own steps.
+    if cfg!(feature = "break-layerd-copy-in-loop") {
+        return Ok(Some(kick));
+    }
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
     WORKER_THREAD.store(thread.raw().0, Release);
     core::mem::forget(thread);
