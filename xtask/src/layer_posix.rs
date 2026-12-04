@@ -267,6 +267,10 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
         Some("building") if args.len() == 1 => building(machine),
+        Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("restartloop") if args.len() == 2 && args[1] == "breaks" => {
+            restartloop_breaks(machine)
+        }
         Some("building") if args.len() == 2 && args[1] == "breaks" => building_breaks(machine),
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
@@ -275,7 +279,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks] | restartloop [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1121,6 +1125,203 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
             checks.len()
         );
     }
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------------- restartloop
+
+const PASSED_RESTARTLOOP: &str = "layer-posix: restartloop checks passed";
+
+/// One line of the loop probe: the kind (`restart` or `rollback`), the name (`lower name` or `layer
+/// name`), the calls answered and failed, the longest wait and the reference time (the time from the
+/// die to the first answer, or the time the rollback took), all in ms.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LoopLine {
+    pub kind: String,
+    pub name: String,
+    pub answered: u64,
+    pub failed: u64,
+    pub longest: u64,
+    pub reference: u64,
+}
+
+fn number_before(text: &str, marker: &str) -> Option<u64> {
+    text.split(marker)
+        .next()?
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The lines `layer-posix: restartloop: <kind> (<name>): N answered, M failed (errno E, K of them EIO), longest wait L
+/// ms, <what> R ms`.
+pub fn read_loop_lines(lines: &[String]) -> Vec<LoopLine> {
+    let mut out = Vec::new();
+    for l in lines {
+        let Some(rest) = l.split("layer-posix: restartloop: ").nth(1) else {
+            continue;
+        };
+        let Some((head, tail)) = rest.split_once("): ") else {
+            continue;
+        };
+        let Some((kind, name)) = head.split_once(" (") else {
+            continue;
+        };
+        if kind != "restart" && kind != "rollback" {
+            continue;
+        }
+        let (Some(answered), Some(failed), Some(longest)) = (
+            number_before(tail, " answered"),
+            number_before(tail, " failed"),
+            tail.split("longest wait ")
+                .nth(1)
+                .and_then(|t| t.split(' ').next())
+                .and_then(|t| t.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        let Some(reference) = tail.rsplit(' ').nth(1).and_then(|t| t.parse::<u64>().ok()) else {
+            continue;
+        };
+        out.push(LoopLine {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            answered,
+            failed,
+            longest,
+            reference,
+        });
+    }
+    out
+}
+
+/// No call failed with EIO, and the longest wait of each loop is at most the time from the end of the
+/// service to the end of the build of the new instance (`restart_ms`) or the time the rollback took,
+/// and 100 ms more (250 ms more for a restart: the recheck of a waiter whose service ended).
+pub fn loop_bounds(loops: &[LoopLine], restart_ms: u64) -> Result<(), String> {
+    for l in loops {
+        // A waiter whose service ended under it asks again every `WAIT_RECHECK_NS` (250 ms), so a call
+        // that spans several instances ends at most that much after the build of the last one.
+        let bound = if l.kind == "restart" {
+            restart_ms + 250
+        } else {
+            l.reference
+        } + 100;
+        if l.failed != 0 {
+            return Err(format!(
+                "{} ({}): {} calls failed",
+                l.kind, l.name, l.failed
+            ));
+        }
+        if l.longest > bound {
+            return Err(format!(
+                "{} ({}): the longest wait {} ms is over {bound} ms",
+                l.kind, l.name, l.longest
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
+/// waits for ever when the service ends under it, so the probe does not end in its time.
+pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let probe: &'static [&'static str] =
+        Box::leak(vec!["phase-restartloop", "break-posix-wait-no-recheck"].into_boxed_slice());
+    let (output, seconds) = boot_until(
+        machine,
+        Build {
+            probe,
+            layerd: &["probe-restart"],
+            ..Build::default()
+        },
+        &building_disk()?,
+        Vec::new(),
+        std::time::Duration::from_secs(120),
+        &[],
+        ENDS,
+    )?;
+    let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
+    if passed || !output.timed_out {
+        return Err(format!(
+            "layer-posix restartloop breaks: break-posix-wait-no-recheck did not hold the probe (passed {passed}, timed out {})",
+            output.timed_out
+        ));
+    }
+    println!(
+        "layer-posix restartloop breaks: break-posix-wait-no-recheck is caught by the probe that does not end (in {seconds} s)"
+    );
+    Ok(())
+}
+
+/// `layer-posix restartloop`: threads of a running program stat in a loop while the layer service
+/// ends and comes back and while a ROLLBACK rebuilds the index of 8,192 names.
+pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-restartloop"],
+            layerd: &["probe-restart"],
+            ..Build::default()
+        },
+        &building_disk()?,
+        Vec::new(),
+        BUILDING_LIMIT,
+    )?;
+    let loops = read_loop_lines(&output.lines);
+    for l in output.lines.iter().filter(|l| {
+        l.contains("layer-posix: restartloop")
+            || l.contains("layerd: index of")
+            || l.contains("init: layerd ended")
+    }) {
+        println!("{l}");
+    }
+    if loops.len() != 4 {
+        return Err(format!(
+            "the probe told {} lines of calls, 4 were due",
+            loops.len()
+        ));
+    }
+    let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
+    if !passed {
+        return Err("layer-posix restartloop: a call failed, see the lines".to_owned());
+    }
+    // The time from the end of the service to the end of the build of the new instance, on the one
+    // clock of the guest: the longest wait of a call may exceed it by 100 ms at most.
+    let die = output
+        .lines
+        .iter()
+        .find_map(|l| {
+            l.split("restartloop: die sent at ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .ok_or("no line of the end of the service")?;
+    let ready = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: index of 8192 names"))
+        .filter_map(|l| {
+            l.split("READY at ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .last()
+        .ok_or("no line of the end of the build of the new instance")?;
+    loop_bounds(&loops, ready.saturating_sub(die))?;
+    let worst = loops.iter().map(|l| l.longest).max().unwrap_or(0);
+    println!(
+        "layer-posix restartloop on {}: no EIO in {} calls across a restart and a rollback of 8,192 names, longest wait {worst} ms, in {seconds} s: ok",
+        machine.name,
+        loops.iter().map(|l| l.answered).sum::<u64>()
+    );
     Ok(())
 }
 
@@ -2894,5 +3095,34 @@ mod tests {
         for (_, _, caught) in BUILDING_BREAKS {
             assert!(!caught.is_empty());
         }
+    }
+
+    #[test]
+    fn the_loop_lines_are_read_and_judged_against_the_time_the_service_took() {
+        let lines = vec![
+            "layer-posix: restartloop: restart (lower name): 532 answered, 0 failed (errno 0, 0 of them EIO), longest wait 2619 ms, die to the first answer 2639 ms".to_owned(),
+            "layer-posix: restartloop: rollback (layer name): 301 answered, 0 failed (errno 0, 0 of them EIO), longest wait 41 ms, the rollback took 105 ms".to_owned(),
+        ];
+        let loops = read_loop_lines(&lines);
+        assert_eq!(loops.len(), 2);
+        assert_eq!(
+            (
+                loops[0].answered,
+                loops[0].failed,
+                loops[0].longest,
+                loops[0].reference
+            ),
+            (532, 0, 2619, 2639)
+        );
+        assert_eq!(loops[1].kind, "rollback");
+        assert_eq!(loop_bounds(&loops, 2625), Ok(()));
+        // A wait over the restart plus 100 ms, a failed call, and a rollback wait over its time.
+        assert!(loop_bounds(&loops, 2200).is_err());
+        let mut failed = read_loop_lines(&lines);
+        failed[0].failed = 1;
+        assert!(loop_bounds(&failed, 2625).is_err());
+        let mut slow = read_loop_lines(&lines);
+        slow[1].longest = 300;
+        assert!(loop_bounds(&slow, 2625).is_err());
     }
 }

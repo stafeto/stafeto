@@ -12009,6 +12009,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix building breaks", || {
             layer_posix::building_breaks(&qemu::VIRT)
         }),
+        // Calls of a running program across a restart of the service and a ROLLBACK, 8,192 names; and
+        // its break.
+        job("layer-posix restartloop", || {
+            layer_posix::restartloop(&qemu::VIRT)
+        }),
+        job("layer-posix restartloop breaks", || {
+            layer_posix::restartloop_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.

@@ -3512,10 +3512,132 @@ static int building_first(void) {
     return 0;
 }
 
+
+/* ---------------------------------------------------------------- calls across a restart and a ROLLBACK (#675)
+ *
+ * Two threads of a running program stat in a loop, one a name of the lower set (answered in the
+ * request) and one a name of the layer (a job), while the layer service ends and comes back (the
+ * name `.die` of `probe-restart`) and while a ROLLBACK rebuilds the index of 8,192 names. A call never
+ * ends with EIO, and the longest wait is told for the console to judge. */
+
+#define LOOP_THREADS 2
+static const char *loop_name[LOOP_THREADS] = {"/bin/layer-posix", "/etc"};
+static volatile int loop_stop;
+static volatile long loop_ok[LOOP_THREADS];
+static volatile long loop_errors[LOOP_THREADS];
+static volatile long loop_eio[LOOP_THREADS];
+static volatile int loop_errno[LOOP_THREADS];
+static volatile long loop_longest[LOOP_THREADS];
+static volatile long loop_first_at[LOOP_THREADS];
+
+static void *loop_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    while (!loop_stop) {
+        long t0 = mono_ms();
+        int rc = stat(loop_name[at], &st);
+        long t1 = mono_ms();
+        if (rc == 0) {
+            if (loop_ok[at] == 0) loop_first_at[at] = t1;
+            loop_ok[at]++;
+        } else {
+            loop_errors[at]++;
+            loop_errno[at] = errno;
+            if (errno == EIO) loop_eio[at]++;
+        }
+        if (t1 - t0 > loop_longest[at]) loop_longest[at] = t1 - t0;
+        struct timespec p = {0, 2000000};
+        nanosleep(&p, NULL);
+    }
+    return NULL;
+}
+
+static void loop_reset(void) {
+    for (int k = 0; k < LOOP_THREADS; k++) {
+        loop_ok[k] = 0;
+        loop_errors[k] = 0;
+        loop_eio[k] = 0;
+        loop_errno[k] = 0;
+        loop_longest[k] = 0;
+    }
+}
+
+static void loop_tell(const char *what, long took) {
+    for (int k = 0; k < LOOP_THREADS; k++) {
+        printf("layer-posix: restartloop: %s (%s): %ld answered, %ld failed (errno %d, %ld of them EIO), longest wait %ld ms, %s %ld ms\n",
+               what, k == 0 ? "lower name" : "layer name", loop_ok[k], loop_errors[k], loop_errno[k], loop_eio[k],
+               loop_longest[k], strcmp(what, "restart") == 0 ? "die to the first answer" : "the rollback took", took);
+    }
+}
+
+static void loop_wait_answered(void) {
+    for (int tries = 0; tries < 6000; tries++) {
+        if (loop_ok[0] > 0 && loop_ok[1] > 0) return;
+        struct timespec p = {0, 10000000};
+        nanosleep(&p, NULL);
+    }
+}
+
+static int restartloop_first(void) {
+    pthread_t id[LOOP_THREADS];
+    loop_stop = 0;
+    loop_reset();
+    for (long k = 0; k < LOOP_THREADS; k++) {
+        LP_CHECK(pthread_create(&id[k], NULL, loop_stat, (void *)(intptr_t)k) == 0);
+    }
+    /* The first answers come when the build of the first instance ends. */
+    loop_wait_answered();
+    struct timespec rest = {2, 0};
+    nanosleep(&rest, NULL);
+    printf("layer-posix: restartloop: the first instance answers, %ld and %ld calls\n", loop_ok[0], loop_ok[1]);
+    /* The restart: the open of `.die` ends the service; the call itself fails. */
+    loop_reset();
+    long die = mono_ms();
+    (void)open("/etc/.die", O_RDONLY);
+    printf("layer-posix: restartloop: die sent at %ld ms\n", die);
+    /* The service that came back is at its build, and the threads wait for it with a notification
+     * the service holds: it ends again (the open of `.die` is sent again to the next instance, so each
+     * of the two calls ends two instances), and the waiting threads must go on with the one after. */
+    struct timespec second = {1, 0};
+    nanosleep(&second, NULL);
+    (void)open("/etc/.die", O_RDONLY);
+    /* Wait for both loops to be answered by the new instance. */
+    for (int tries = 0; tries < 9000; tries++) {
+        if (loop_ok[0] > 0 && loop_ok[1] > 0) break;
+        struct timespec p = {0, 10000000};
+        nanosleep(&p, NULL);
+    }
+    long first = loop_first_at[0] > loop_first_at[1] ? loop_first_at[0] : loop_first_at[1];
+    nanosleep(&rest, NULL);
+    loop_tell("restart", first - die);
+    long restart_errors = loop_errors[0] + loop_errors[1];
+    long restart_eio = loop_eio[0] + loop_eio[1];
+    /* The ROLLBACK to the lowest layer: the index is built again. */
+    loop_reset();
+    long r0 = mono_ms();
+    int code = run_helper("rollback", "0", NULL);
+    long took = mono_ms() - r0;
+    printf("layer-posix: restartloop: rollback helper ended with %d\n", code);
+    nanosleep(&rest, NULL);
+    loop_stop = 1;
+    for (long k = 0; k < LOOP_THREADS; k++) pthread_join(id[k], NULL);
+    loop_tell("rollback", took);
+    long rollback_errors = loop_errors[0] + loop_errors[1];
+    long rollback_eio = loop_eio[0] + loop_eio[1];
+    if (code != 0 || restart_errors != 0 || rollback_errors != 0) {
+        printf("layer-posix: %ld failed calls (%ld EIO) across the restart and %ld (%ld EIO) across the rollback\n",
+               restart_errors, restart_eio, rollback_errors, rollback_eio);
+        return 20;
+    }
+    printf("layer-posix: restartloop checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     /* The building probe runs in the process init started: a program started from the layered
      * root would wait for the build before its first instruction. */
     if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
+    if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ);

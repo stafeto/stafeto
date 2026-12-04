@@ -602,6 +602,10 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     }
 }
 
+/// How long a thread waits for the notification of the service before it asks again: the service
+/// may have ended with the thread's copy of its channel, and no notification would ever come.
+const WAIT_RECHECK_NS: u64 = 250_000_000;
+
 /// WAIT for the copy `ticket` names. The service answers WAIT at once, as the kernel gives no end to
 /// the wait of a thread for the reply of a request a service has taken (a signal would stay pending
 /// until the reply): 0 when the copy is over, the failure of the copy, or COPYING while it goes on.
@@ -715,9 +719,28 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
                 drop(guard);
                 break 'notified;
             }
+            // The service that holds the notification may end while the thread waits (its copy of the
+            // channel goes with it and nothing is ever told): the thread asks again every 250 ms,
+            // and the ask finds the session dead (the request goes on to the next instance) or the
+            // service still at its work.
+            posix_sync::wait_timer(block);
+            let timer = Handle::<rt::handle::Timer>::borrowed(rt::abi::Handle(
+                block.timer.load(Ordering::Relaxed),
+            ));
+            if !cfg!(feature = "break-posix-wait-no-recheck") {
+                let _ = rt::sys::timer_set(
+                    &timer,
+                    crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS),
+                );
+            }
             let got = crate::fast::receive(&channel);
+            let _ = rt::sys::timer_cancel(&timer);
             drop(guard);
             match got {
+                Ok(rt::sys::Received::Notification {
+                    source: rt::abi::Source::Timer,
+                    ..
+                }) => break 'notified,
                 Ok(rt::sys::Received::Notification {
                     source: rt::abi::Source::Session,
                     label,

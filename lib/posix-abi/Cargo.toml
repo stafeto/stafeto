@@ -40,6 +40,9 @@ break-resend-all = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restartloop breaks): a thread that waits for the notification
+# of the layer service never asks again, so a service that ends while it waits leaves it waiting for ever.
+break-posix-wait-no-recheck = ["layer"]
 # Read-only resident named-open witness, absent from shipped builds.
 fifo-probe = []
 # threads::set_level, the levels of rtbench 2's threads (tests/rtbench-posix).
