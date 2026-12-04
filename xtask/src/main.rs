@@ -9771,6 +9771,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         &output,
+        "relibc-threads: 300 threads and 100 timers over a table of 64 places, then a timer and a thread, and the places are back ok",
+    )?;
+    qemu::expect_marker(
+        &output,
         "relibc-threads: with no spinner pthread_create takes at most",
     )?;
     qemu::expect_marker(

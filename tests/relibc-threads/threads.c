@@ -1608,6 +1608,67 @@ static void refused_start(void) {
     printf("relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok\n");
 }
 
+/* Many more threads than the table has places, detached and joined, with
+ * and without timers whose notice is a thread; and a timer that fires every
+ * 200 us, whose notice threads must not pile up (a thread is made for each
+ * expiry, and the timer's helper can make them faster than they run). Then a
+ * timer and a thread are made, and the places are back at their start. */
+static volatile int notices_run;
+static void notice_function(union sigval value) { (void)value; notices_run++; }
+static void *detached_body(void *arg) { return arg; }
+static void many_threads_and_timers(void) {
+    int start = settled_places();
+    pthread_attr_t detached;
+    CHECK(pthread_attr_init(&detached) == 0);
+    CHECK(pthread_attr_setstacksize(&detached, 65536) == 0);
+    CHECK(pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED) == 0);
+    struct sigevent event;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = notice_function;
+    for (int i = 0; i < 300; i++) {
+        pthread_t thread;
+        int status;
+        while ((status = pthread_create(&thread, i % 2 ? &detached : &small, detached_body, NULL)) == EAGAIN)
+            relibc_threads_collect();
+        CHECK(status == 0);
+        if (i % 2 == 0) CHECK(pthread_join(thread, NULL) == 0);
+        if (i % 3 == 0) {
+            timer_t timer;
+            CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+            CHECK(timer_delete(timer) == 0);
+        }
+    }
+    CHECK(pthread_attr_destroy(&detached) == 0);
+    CHECK(settled_places() == start);
+    /* A timer that fires all the time. */
+    timer_t fast;
+    struct itimerspec rapid = {{0, 200000}, {0, 200000}};
+    int peak = 0;
+    notices_run = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &fast) == 0);
+    CHECK(timer_settime(fast, 0, &rapid, NULL) == 0);
+    for (int i = 0; i < 100; i++) {
+        sleep_ms(1);
+        int places = relibc_threads_places();
+        if (places > peak) peak = places;
+    }
+    CHECK(timer_delete(fast) == 0);
+    int ran = notices_run;
+    printf("relibc-threads: a timer of 200 us made %d notices in 100 ms and the table held at most %d places over its %d\n", ran, peak, start);
+    if (peak > start + 1 + 4 + 2) FAIL("the notice threads of one timer piled up to %d places over %d", peak, start);
+    CHECK(ran > 0);
+    CHECK(settled_places() == start);
+    timer_t after;
+    pthread_t thread;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &after) == 0);
+    CHECK(timer_delete(after) == 0);
+    CHECK(pthread_create(&thread, &small, detached_body, NULL) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(settled_places() == start);
+    printf("relibc-threads: 300 threads and 100 timers over a table of 64 places, then a timer and a thread, and the places are back ok\n");
+}
+
 static void creation_has_no_inversion(void) {
     /* The control: the same calls with no spinner give what the host's
      * speed makes of them; each half is held to 3 times the control's
@@ -1633,6 +1694,7 @@ static void creation_has_no_inversion(void) {
         FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, bound_above / 1000);
     printf("relibc-threads: a thread above its creator does not wait for the creator ok\n");
     refused_start();
+    many_threads_and_timers();
 }
 
 int main(void) {
