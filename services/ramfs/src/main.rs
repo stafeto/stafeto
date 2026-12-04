@@ -511,6 +511,7 @@ fn main(_: u64) -> u64 {
         // include an init connection round trip. Standalone profiles omit it.
         pipe_broker: rt::service::connect(&start.parent, "pipe").ok(),
         given: 0,
+        passes: &mut tables.passes,
         level,
         births: &mut tables.births,
         clones: &mut tables.clones,
@@ -805,6 +806,8 @@ struct Fs {
     segment_refusals: u32,
     /// The sessions the service gave itself so far.
     given: u64,
+    /// The unspent passes of SCM_RIGHTS (EXPORT), each holding a reference of a description.
+    passes: &'static mut ramfs::passes::Passes,
     level: u8,
     /// The descriptors of the sessions Clone made that sent nothing yet,
     /// by their labels: the session's first request takes them, and the
@@ -936,6 +939,7 @@ struct IdentityChannel {
 }
 struct Tables {
     places: ramfs::places::Places,
+    passes: ramfs::passes::Passes,
     clones: Clones<CLONES, { ramfs::places::SLOT_BITS }>,
     sessions: [Option<Session<Fds, 0>>; SESSIONS],
     births: [Option<(u64, Fds)>; BIRTHS],
@@ -963,6 +967,7 @@ impl Tables {
         // SAFETY: each field is in bounds and written once.
         unsafe {
             addr_of_mut!((*tables).places).write(ramfs::places::Places::new());
+            addr_of_mut!((*tables).passes).write(ramfs::passes::Passes::new());
             // A new table of clones is all zeros.
             rt::bss::fill_none(addr_of_mut!((*tables).sessions));
             rt::bss::fill_none(addr_of_mut!((*tables).births));
@@ -2286,6 +2291,107 @@ fn value(r: &mut Request<'_>, number: u32) -> Answer {
 }
 
 impl Fs {
+    /// The locks of a description that a pass held are the sweep's to take, and the waiters of
+    /// a lock may go on (as when a session departs).
+    #[inline(never)]
+    fn pass_ended(&mut self) {
+        self.waits.poll();
+        self.waits.wake_all(WAKES, |h| {
+            let _ = sys::notify(h, 1);
+        });
+        self.lock_sweep.restart();
+        self.lock_sweep_pending = self.locks.has_locks();
+    }
+
+    /// EXPORT: the published descriptor `fd` of the session as a pass (`proto_fs::Method::Export`).
+    /// The reply carries the handle of the pass, a copy of the service's channel that holds the
+    /// label of the pass and can only be handed on.
+    #[inline(never)]
+    fn export_pass(
+        &mut self,
+        s: &mut Session<Fds, 0>,
+        r: &mut Request<'_>,
+        mut body: proto_wire::Reader<'_>,
+    ) -> Answer {
+        let Ok(fd) = body.u32() else {
+            return Answer::Status(Status::BadSize);
+        };
+        if body.finish().is_err() || !r.handles.is_empty() {
+            return Answer::Status(Status::BadSize);
+        }
+        let label = match self.ram.export_pass(self.passes, &s.data, fd) {
+            Ok(label) => label,
+            Err(code) => return status(code),
+        };
+        let handle = match sys::handle_label(&self.channel, Rights::TRANSFER, label, self.level) {
+            Ok(handle) => handle,
+            Err(e) => {
+                // The pass never left: its reference goes back at once.
+                self.ram.drop_pass(self.passes, label);
+                return Answer::Status(Status::Kernel(e));
+            }
+        };
+        if r.reply().u32(0).is_err() {
+            self.ram.drop_pass(self.passes, label);
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply([handle.erase()].into())
+    }
+
+    /// ADOPT: the pass the request brought becomes a number of the calling session
+    /// (`proto_fs::Method::Adopt`). A refusal gives the pass back, unspent, with the status as the
+    /// first word of the reply.
+    #[inline(never)]
+    fn adopt_pass(
+        &mut self,
+        s: &mut Session<Fds, 0>,
+        r: &mut Request<'_>,
+        body: proto_wire::Reader<'_>,
+    ) -> Answer {
+        if body.finish().is_err() || r.handles.len() != 1 {
+            return Answer::Status(Status::BadSize);
+        }
+        let Ok(pass) = r.handles.take::<Channel>(0) else {
+            return Answer::Status(Status::Kernel(rt::abi::Error::WrongType));
+        };
+        let refuse = |r: &mut Request<'_>, code: u32, pass: Handle<Channel>| {
+            if r.reply().u32(code).is_err() {
+                return Answer::Status(Status::BadSize);
+            }
+            Answer::Reply([pass.erase()].into())
+        };
+        let Ok(label) = sys::copy_label(&self.channel, &pass) else {
+            return refuse(r, proto_fs::BAD_FD, pass);
+        };
+        if let Err(code) = self.authenticate(&mut s.data, r.label()) {
+            return refuse(r, code, pass);
+        }
+        let held = match self.ram.adopt_pass(self.passes, &mut s.data, label) {
+            Ok(held) => held,
+            Err(code) => return refuse(r, code, pass),
+        };
+        // The pass is spent: its handle closes here, and the CLIENT_GONE of its label finds nothing.
+        drop(pass);
+        let flags = match self.ram.capture_description(&s.data, held.fd) {
+            Ok((_, flags)) => flags,
+            Err(code) => return status(code),
+        };
+        let Ok(packed) = self.ram.marked_open(&s.data, held) else {
+            return status(proto_fs::BAD_FD);
+        };
+        let reply = r.reply();
+        if reply
+            .u32(0)
+            .and_then(|()| reply.u32(packed))
+            .and_then(|()| reply.u64(held.description.generation))
+            .and_then(|()| reply.u32(flags))
+            .is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
     /// The list of a CLONE, CLONE_EXACT or CLONE_MORE: `count` entries of `body`, each a
     /// number (CLONE) or a packed number and description slot with the generation of
     /// the description (the exact forms) that `fds` must hold, into `list`.
@@ -2501,6 +2607,15 @@ impl Service<0> for Fs {
     fn closed(&mut self, label: u64) {
         self.maintenance_burst.restart();
         self.legacy_pending = true;
+        // The last handle of a pass went unspent: its reference goes as a close's does, and the
+        // locks of the description (the sweep) and their waiters hear of it.
+        if proto_fs::is_pass(label) {
+            #[cfg(not(feature = "break-ramfs-pass-leak"))]
+            if self.ram.drop_pass(self.passes, label) {
+                self.pass_ended();
+            }
+            return;
+        }
         #[cfg(feature = "steps")]
         if self.steps_reclaim_owner == Some(label) {
             self.steps_reclaim_owner = None;
@@ -2564,6 +2679,10 @@ impl Service<0> for Fs {
 
     /// Genuine ordinary and image labels each name their exact retained slot.
     fn place(&self, label: u64) -> Option<usize> {
+        // A pass is no session and takes no place of the table.
+        if proto_fs::is_pass(label) {
+            return None;
+        }
         let place = self.places.place(label);
         // The session goes into its place after this call: the bit comes first.
         self.occupied.set(place);
@@ -3385,6 +3504,8 @@ impl Service<0> for Fs {
                     Err(code) => status(code),
                 }
             }
+            Some(Method::Export) => self.export_pass(s, r, body),
+            Some(Method::Adopt) => self.adopt_pass(s, r, body),
             Some(Method::ShareGrant) => {
                 let Ok(fd) = body.u32() else {
                     return Answer::Status(Status::BadSize);

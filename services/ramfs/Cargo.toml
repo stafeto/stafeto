@@ -27,6 +27,9 @@ break-ramfs-guard-early = []
 # Deliberate break (`cargo xtask layer-posix boot breaks`): the links and `..` of a walk end in a
 # redirect for any layered root, GUARD or not, so a machine with no data volume cannot follow a link.
 break-ramfs-bounce-early = []
+# Deliberate break (`cargo xtask posix-fdx-breaks`): an unspent pass is never given up when its last
+# handle goes, so the description it holds (and the flock on it) stays for good.
+break-ramfs-pass-leak = []
 # Read-only retained-session observation for the owner-death regression.
 auth-probe = []
 # A bounded receive pause for genuine queued-request signal cancellation.
