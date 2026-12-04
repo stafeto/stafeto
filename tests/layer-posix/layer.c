@@ -50,6 +50,7 @@
 
 extern char **environ;
 extern int lp_session(void);
+extern unsigned lp_wait_ends(int event, int how);
 extern int stafeto_probe_loader_start(unsigned mode);
 extern unsigned stafeto_probe_loader_listen(void);
 extern unsigned stafeto_probe_loader_stop(void);
@@ -1930,6 +1931,16 @@ static int copy_first(void) {
     run_check("a signal during the wait of a copy goes on with SA_RESTART", signal_with_restart);
     run_check("the numbers of the copies are kept", the_numbers_are_kept);
     run_check("a lower file and a lower link are renamed after their copy with a mark on the old name", lower_names_are_renamed);
+    /* The recheck of the waiters hides a lost notification: every wait for a copy that the service
+     * held ended by its notification. */
+    {
+        unsigned notified = lp_wait_ends(0, 0), timed = lp_wait_ends(0, 1);
+        printf("layer-posix: held waits for a copy ended by the notification %u, by the timer %u\n", notified, timed);
+        if (timed != 0) {
+            printf("layer-posix: a wait for a copy ended by the timer FAILED\n");
+            failures++;
+        }
+    }
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -3498,6 +3509,13 @@ static int building_waiters(void) {
     LP_CHECK(longest > 6200);
     LP_CHECK(building_handled == 1);
     LP_CHECK(building_restarted_result.rc == 0 && building_restarted_result.took > 6200);
+    /* The recheck of 250 ms hides a lost notification (the waiter finds the end of the build by
+     * itself), so the count says how the held waits ended: each by the notification of the service. */
+    unsigned notified = lp_wait_ends(1, 0), timed = lp_wait_ends(1, 1);
+    printf("layer-posix: building: held waits for READY ended by the notification %u, by the timer %u\n",
+           notified, timed);
+    LP_CHECK(notified >= 2);
+    LP_CHECK(timed == 0);
     return 0;
 }
 

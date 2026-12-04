@@ -5280,6 +5280,22 @@ mod tests {
     /// `posix` (a record that connects to it is one, and gets no notary session). No other
     /// service of any table gets the mark.
     #[test]
+    fn the_layer_service_is_marked_broken_after_three_exits_of_a_stalled_build() {
+        // The code 8 is `layerd::buildwatch::STALL_EXIT_CODE` (a test of xtask keeps the two equal).
+        assert_eq!(pkg::LAYERD.broken_after, Some((8, 3)));
+        // No other record names an exit code but the data file service's stuck exit.
+        let named: Vec<&str> = table()
+            .iter()
+            .filter(|r| r.broken_after.is_some())
+            .map(|r| r.name)
+            .collect();
+        assert!(
+            named.iter().all(|n| *n == "layerd" || *n == "datafs"),
+            "{named:?}"
+        );
+    }
+
+    #[test]
     fn the_data_file_service_is_a_plain_voucher() {
         assert!(VOUCHERS.contains(&DATA_SERVICE));
         assert_eq!(

@@ -15,6 +15,12 @@ pub const PAUSE_MAX_NS: u64 = 5_000_000_000;
 /// longer starts the count in a row again.
 pub const WINDOW_NS: u64 = 60_000_000_000;
 pub const BREAK_AFTER: usize = 5;
+/// An instance that lived this long (10 minutes) ran healthy: its end starts the count of exits with the code of a
+/// `broken_after` rule again. It is longer than `WINDOW_NS`, since an instance that ends with the
+/// rule's code after more than a minute is no healthy one when the cause is in its work (the build
+/// of the layer service that stalls ends the instance after 60 s without progress, so each instance
+/// of a persistent stall lives a little over `WINDOW_NS`).
+pub const HEALTHY_NS: u64 = 600_000_000_000;
 
 /// What init does after a failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,10 +89,10 @@ impl Failures {
         ended_with: Option<u64>,
         broken_after: Option<(u64, u32)>,
     ) -> Verdict {
-        // An instance that lived WINDOW_NS or longer ran healthy (the same span that starts the
-        // pause again and drops old failures from the count of BREAK_AFTER): a stall after it is
-        // the first of a new streak, so two stalls weeks apart never mark the record broken.
-        if lived >= WINDOW_NS {
+        // An instance that lived HEALTHY_NS or longer ran healthy: a stall after it is the first of
+        // a new streak, so two stalls weeks apart never mark the record broken. (The pause starts
+        // again and the old failures leave the count of BREAK_AFTER after WINDOW_NS.)
+        if lived >= HEALTHY_NS {
             self.same_code = 0;
         }
         let streak = match (broken_after, ended_with) {
@@ -265,6 +271,37 @@ mod tests {
             g.failed_with(2 * WINDOW_NS, WINDOW_NS - 1, Some(STUCK), rule),
             Verdict::Broken
         );
+    }
+
+    #[test]
+    fn three_build_stalls_that_each_lived_a_little_over_a_minute_break_the_record() {
+        // The layer service ends with the code 8 after 60 s of a build with no progress: each
+        // instance of a persistent cause lives more than WINDOW_NS, so the general rule (five in
+        // 60 s) never fires, and the count of the code must not start again for such a life.
+        let rule = Some((8, 3));
+        let mut f = Failures::new();
+        assert!(matches!(
+            f.failed_with(66 * S, 66 * S, Some(8), rule),
+            Verdict::Restart { .. }
+        ));
+        assert!(matches!(
+            f.failed_with(133 * S, 66 * S, Some(8), rule),
+            Verdict::Restart { .. }
+        ));
+        assert_eq!(f.same_code(), 2);
+        assert_eq!(
+            f.failed_with(200 * S, 66 * S, Some(8), rule),
+            Verdict::Broken
+        );
+        // A life of ten minutes or more is healthy: the stall after it is the first of a new streak.
+        let mut g = Failures::new();
+        g.failed_with(66 * S, 66 * S, Some(8), rule);
+        g.failed_with(133 * S, 66 * S, Some(8), rule);
+        assert!(matches!(
+            g.failed_with(900 * S, HEALTHY_NS, Some(8), rule),
+            Verdict::Restart { .. }
+        ));
+        assert_eq!(g.same_code(), 1);
     }
 
     #[test]

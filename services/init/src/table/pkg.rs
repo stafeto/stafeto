@@ -613,7 +613,11 @@ pub const LAYERD: Record = Record {
     waits: &[],
     budgets: LAYERD_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
-    broken_after: None,
+    // Three exits with the code 8 in a row (the build of the index made no progress for 60 s and the
+    // service ended itself, `layerd::buildwatch::STALL_EXIT_CODE`) mark it broken: READY goes to init
+    // before the build, so init's watch does not see a stalled build, and each instance lives more
+    // than the 60 s of the general rule, so a persistent cause would restart it for ever.
+    broken_after: Some((8, 3)),
     calls_at: 0,
 };
 
@@ -1188,14 +1192,18 @@ mod tests {
         assert_eq!(BLK_DATADISK.name, "datadisk");
         assert_eq!(DATAFS.connects, &["datadisk"]);
         // The stuck exit (services/datafs `STUCK`, 6) twice in a row marks the service broken, and
-        // no other record has such a rule: a restart of the stuck volume would only repeat it.
+        // no other record has such a rule but the layer service's (the exit 8 of a stalled build,
+        // three in a row): a restart of the stuck volume would only repeat it.
         assert_eq!(DATAFS.broken_after, Some((6, 2)));
         for table in [
             crate::table::aws::TABLE,
             crate::table::aws::QEMU_TABLE,
             DATA_PROBE_TABLE,
         ] {
-            for record in table.iter().filter(|r| r.name != "datafs") {
+            for record in table
+                .iter()
+                .filter(|r| r.name != "datafs" && r.name != "layerd")
+            {
                 assert_eq!(record.broken_after, None, "{}", record.name);
             }
         }
@@ -1250,7 +1258,7 @@ mod tests {
         assert_eq!(LAYERD_BUDGETS[0].low, super::super::ramfs::SERVICE_LOW);
         const { assert!(LAYERD.free < LAYERD.priority) };
         assert!(matches!(LAYERD.restart, Restart::Always));
-        assert_eq!(LAYERD.broken_after, None);
+        assert_eq!(LAYERD.broken_after, Some((8, 3)));
         // 192 identity copies, a pass or a Vouch copy in flight and about 24 of its own.
         const { assert!(LAYERD.handle_limit >= 192 + 1 + 24) };
         let at = |name: &str| {

@@ -12011,6 +12011,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // Calls of a running program across a restart of the service and a ROLLBACK, 8,192 names; and
         // its break.
+        // A build that stalls: the watch ends the instance three times (exit code 8) and init marks the
+        // service broken; and the break that leaves the build unwatched.
+        job("layer-posix building stall", || {
+            layer_posix::stall_breaks(&qemu::VIRT)
+        }),
         job("layer-posix restartloop", || {
             layer_posix::restartloop(&qemu::VIRT)
         }),

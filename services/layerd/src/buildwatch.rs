@@ -13,6 +13,10 @@
 /// (no CPU 1, 8,192 names in 53 s in all) is a few seconds (3.6 s at most in the probes, the first step waiting for the data file service).
 pub const STALL_NS: u64 = 60_000_000_000;
 
+/// The exit code of the instance that ends itself on a stalled build: init's table marks the service
+/// broken after three of them in a row (`broken_after` of its record).
+pub const STALL_EXIT_CODE: u64 = 8;
+
 /// The time the last step made progress, while the index is built.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BuildWatch {

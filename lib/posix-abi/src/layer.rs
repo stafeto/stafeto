@@ -602,6 +602,22 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     }
 }
 
+/// How the waits that were held by the service ended, by the kind of wait (0 a copy, 1 the event
+/// READY) and by the last wake before the answer: 0 the notification of the service, 1 the timer of
+/// the recheck. A lost notification is hidden by the recheck (the waiter finds the end by itself), so
+/// the probes read these counts: every wait that the service held ends by its notification.
+static WAIT_ENDS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(0) }; 2] }; 2];
+
+/// The waits of the kind `event` (false a copy, true READY) that the service held and that ended by
+/// its notification, and those that ended by the timer of the recheck.
+pub fn wait_ends(event: bool) -> (u32, u32) {
+    let kind = &WAIT_ENDS[usize::from(event)];
+    (
+        kind[0].load(Ordering::Relaxed),
+        kind[1].load(Ordering::Relaxed),
+    )
+}
+
 /// How long a thread waits for the notification of the service before it asks again: the service
 /// may have ended with the thread's copy of its channel, and no notification would ever come.
 const WAIT_RECHECK_NS: u64 = 250_000_000;
@@ -637,6 +653,8 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
     let mut pause_ns = 1_000_000i64;
     // The service holds a notification of this thread for the ticket.
     let mut armed = false;
+    // The last wake of a held wait: the notification (0) or the timer of the recheck (1).
+    let mut last_wake: Option<usize> = None;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
         let session = ensure()?;
@@ -689,7 +707,12 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             pure::waited(status, crate::data::busy_code())
         };
         match plan {
-            pure::Waited::Over => return Ok(()),
+            pure::Waited::Over => {
+                if let Some(how) = last_wake {
+                    WAIT_ENDS[usize::from(event)][how].fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(());
+            }
             pure::Waited::Going => armed = true,
             pure::Waited::Bind if !bound => {
                 bound = true;
@@ -740,7 +763,10 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
                 Ok(rt::sys::Received::Notification {
                     source: rt::abi::Source::Timer,
                     ..
-                }) => break 'notified,
+                }) => {
+                    last_wake = Some(1);
+                    break 'notified;
+                }
                 Ok(rt::sys::Received::Notification {
                     source: rt::abi::Source::Session,
                     label,
@@ -749,6 +775,7 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
                 }) if pure::waits_for(label, ticket) && bits & 1 != 0 => {
                     // The service told once and dropped its copy: the next WAIT brings a new one.
                     armed = false;
+                    last_wake = Some(0);
                     break 'notified;
                 }
                 Ok(rt::sys::Received::Notification {

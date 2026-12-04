@@ -949,7 +949,7 @@ const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
 const WORK_BUDGET: &str = "work";
 const GUARD_REFUSED: u64 = 7;
 /// The exit code of an instance whose build made no progress for `layerd::buildwatch::STALL_NS`.
-const BUILD_STALLED: u64 = 8;
+const BUILD_STALLED: u64 = layerd::buildwatch::STALL_EXIT_CODE;
 
 const TAIL_NONE: u8 = 0;
 const TAIL_GUARD: u8 = 1;

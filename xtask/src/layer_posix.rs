@@ -272,6 +272,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
             restartloop_breaks(machine)
         }
         Some("building") if args.len() == 2 && args[1] == "breaks" => building_breaks(machine),
+        Some("building") if args.len() == 2 && args[1] == "stall" => stall_breaks(machine),
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
@@ -279,7 +280,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks] | restartloop [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1133,11 +1134,19 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
 /// `break-layerd-build-stall-unwatched` it does not, so the run times out with no such line.
 pub fn stall_breaks(machine: &qemu::Machine) -> Result<(), String> {
     const SAID: &str = "layerd: the build of the index made no progress for 60 s";
+    const BROKEN: &str = "init: layerd ended: exit code 8 3 times in a row, marked broken";
     for unwatched in [false, true] {
         let layerd: &'static [&'static str] = if unwatched {
             &["probe-stall-build", "break-layerd-build-stall-unwatched"]
         } else {
             &["probe-stall-build"]
+        };
+        // With the watch the run goes on until init marks the service broken (three exits with the
+        // code 8, about 66 s each); without it the first instance never ends and the run times out.
+        let (stop, limit) = if unwatched {
+            (SAID, 150)
+        } else {
+            ("marked broken", 330)
         };
         let (output, seconds) = boot_until(
             machine,
@@ -1148,23 +1157,37 @@ pub fn stall_breaks(machine: &qemu::Machine) -> Result<(), String> {
             },
             &building_disk()?,
             Vec::new(),
-            std::time::Duration::from_secs(150),
+            std::time::Duration::from_secs(limit),
             &[],
-            SAID,
+            stop,
         )?;
-        let said = output.lines.iter().any(|l| l.contains(SAID));
-        if said == unwatched {
-            return Err(format!(
-                "layer-posix building breaks: a stalled build with unwatched {unwatched}: the line {SAID:?} came {said}"
-            ));
-        }
+        let said = output.lines.iter().filter(|l| l.contains(SAID)).count();
+        let broken = output.lines.iter().any(|l| {
+            l.contains("init: layerd") && l.contains("exit code 8 3 times in a row, marked broken")
+        });
+        let restarted = output
+            .lines
+            .iter()
+            .filter(|l| l.contains("init: layerd ended: exit code 8; restarts in"))
+            .count();
         if unwatched {
+            if said != 0 {
+                return Err(format!(
+                    "layer-posix building breaks: break-layerd-build-stall-unwatched did not hold: the watch said {said} times"
+                ));
+            }
             println!(
                 "layer-posix building breaks: break-layerd-build-stall-unwatched is caught: a stalled build is not ended after {seconds} s"
             );
         } else {
+            if said != 3 || !broken || restarted != 2 {
+                return Err(format!(
+                    "layer-posix building breaks: a stalled build: the watch said {said} times (3 due), {restarted} restarts (2 due), broken mark {broken} ({BROKEN:?} due)"
+                ));
+            }
+            // No instance after the mark: nothing more of the service is said.
             println!(
-                "layer-posix building breaks: a stalled build is ended by its watch after 60 s of no progress (in {seconds} s)"
+                "layer-posix building breaks: a stalled build is ended by its watch three times (exit code 8) and init marks the service broken and stops restarting it (in {seconds} s)"
             );
         }
     }
@@ -1524,7 +1547,18 @@ pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
         let found = match caught {
             // No program is told that the build is over (the waiters find it out by their recheck,
             // 250 ms later at most, so the probe still ends): the service's line is missing.
-            "told" => read_building(&output.lines).is_err_and(|e| e.contains("told 0")),
+            // The check of the probe fails on the count of the waits that ended by the timer (the
+            // main sign), and the line of the service that says how many it told is missing (the
+            // second).
+            "told" => {
+                !passed
+                    && mine.iter().any(|l| {
+                        l.starts_with(
+                        "twelve threads wait for the build with no EIO and past the window FAILED",
+                    )
+                    })
+                    && read_building(&output.lines).is_err_and(|e| e.contains("told 0"))
+            }
             "not ready after 30 s" => output
                 .lines
                 .iter()
@@ -1543,7 +1577,7 @@ pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
         }
         println!("layer-posix building breaks: {feature} is caught by {caught:?} (in {seconds} s)");
     }
-    stall_breaks(machine)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------- copy
@@ -3169,5 +3203,13 @@ mod tests {
         let mut slow = read_loop_lines(&lines);
         slow[1].longest = 300;
         assert!(loop_bounds(&slow, 2625).is_err());
+    }
+
+    #[test]
+    fn the_exit_code_of_a_stalled_build_is_the_one_init_breaks_the_service_on() {
+        assert_eq!(
+            init::table::pkg::LAYERD.broken_after,
+            Some((layerd::buildwatch::STALL_EXIT_CODE, 3))
+        );
     }
 }
