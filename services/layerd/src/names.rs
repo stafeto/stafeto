@@ -1588,7 +1588,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             && !matches!(&stepped, Ok(None))
             && !matches!(&stepped, Err(e) if crate::volume::is_wait(e))
         {
-            self.open_writers = self.open_writers.saturating_sub(1);
+            debug_assert!(
+                self.open_writers > 0,
+                "a release of an open for writing that was not counted"
+            );
+            self.open_writers -= 1;
         }
         match stepped {
             // The answer of the read this step posted is not there: the step stays in its phase
@@ -1650,7 +1654,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// An OPEN given up between its calls (its client went): the description it holds closes.
     pub fn open_abandon(&mut self, cont: OpenCont) {
         if cont.counted {
-            self.open_writers = self.open_writers.saturating_sub(1);
+            debug_assert!(
+                self.open_writers > 0,
+                "a release of an open for writing that was not counted"
+            );
+            self.open_writers -= 1;
         }
         if cont.phase == OpenPhase::Export {
             let place = self.post_place;

@@ -67,6 +67,50 @@ const COPY_WITHIN: Duration = Duration::from_secs(120);
 
 /// The bound of a freeze under load, in milliseconds of uptime.
 const FREEZE_MAX_MS: u64 = 120_000;
+/// The seal of the frozen layer under load may take this many times the seal of the quiet phase and
+/// `SEAL_MARGIN_MS` more. The quiet seal already runs under the budget of the hasher
+/// (`levels::LAYERD_HASHER`, 15 % of CPU 1: the budget caps the hasher in the quiet phase as well),
+/// so the quiet time contains the share and dividing it by the share again would count the share
+/// twice (47 s of quiet seal would give 315 s). Measured on this Mac: 47.3 and 48.5 s quiet, 20.0 s
+/// and 20.0 s under load (the quiet seal is of the layer of the first freeze, the loaded one of the
+/// next and smaller). A runner that executes TCG two to three times slower moves both times
+/// together, so the bound follows it.
+const SEAL_FACTOR: u64 = 2;
+/// The margin over the factor, for the variation of a run.
+const SEAL_MARGIN_MS: u64 = 30_000;
+/// The hard ceiling of the seal: a seal that never ends stops the run here, in bounded time. The job
+/// of ci has 60 minutes (`timeout-minutes`); the probe weighs 300 s in `ci.rs` and a run that hits
+/// the ceiling fails at 600 s of waiting after the commit.
+const SEAL_CEILING: Duration = Duration::from_secs(600);
+
+/// The share of CPU 1 the budget of the hasher gives, in parts per million (from the table of levels).
+pub fn hasher_share_ppm() -> u64 {
+    let b = levels::LAYERD_HASHER.budget();
+    b.c_ns * 1_000_000 / b.t_ns
+}
+
+/// The bound of the seal of the frozen layer under load, in ms: `SEAL_FACTOR` times the time of the
+/// seal in the quiet phase plus the margin, and never over the hard ceiling. A quiet phase with no
+/// seal gives the ceiling.
+pub fn seal_bound_ms(quiet_seal_ms: Option<u64>) -> u64 {
+    let ceiling = SEAL_CEILING.as_millis() as u64;
+    match quiet_seal_ms {
+        Some(q) => (q.saturating_mul(SEAL_FACTOR) + SEAL_MARGIN_MS).min(ceiling),
+        None => ceiling,
+    }
+}
+
+/// The time of the seal of the frozen layer in a phase: from the first request of its freeze to the
+/// line of the seal, in ms.
+pub fn seal_ms(phase: &Phase) -> Option<u64> {
+    let (_, sent, _, _) = phase.freezes.first()?;
+    Some(phase.sealed_ms?.saturating_sub(*sent))
+}
+
+/// The bound of the seal for a run, with the quiet time it comes from and the share.
+pub fn seal_bound_of(quiet: &Phase) -> (Option<u64>, u64) {
+    (seal_ms(quiet), seal_bound_ms(seal_ms(quiet)))
+}
 /// T: the load phase may take this many times the control and this many milliseconds more.
 const T_FACTOR: u64 = 3;
 const T_EXTRA_MS: u64 = 2_000;
@@ -319,12 +363,14 @@ pub fn judge(lines: &[String], quiet: &Phase, load: &Phase) -> Vec<String> {
     }
     // The seal of the layer ends with a write of COMPOSITION of the worker thread, which stands
     // below the programs unless the service raises it for the write.
+    let (quiet_seal, seal_max) = seal_bound_of(quiet);
     for (name, sent, _, _) in &load.freezes {
         match load.sealed_ms {
-            Some(sealed) if sealed.saturating_sub(*sent) <= FREEZE_MAX_MS => {}
+            Some(sealed) if sealed.saturating_sub(*sent) <= seal_max => {}
             Some(sealed) => bad.push(format!(
-                "seal: the layer of {name} was sealed {} ms after the request under load, {FREEZE_MAX_MS} ms are the bound",
-                sealed.saturating_sub(*sent)
+                "seal: the layer of {name} was sealed {} ms after the request under load, {seal_max} ms are the bound (the quiet seal took {} ms)",
+                sealed.saturating_sub(*sent),
+                quiet_seal.unwrap_or(0)
             )),
             None => bad.push(format!(
                 "seal: the layer of {name} was not sealed in the loaded phase"
@@ -510,12 +556,12 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
         run.expect_line(
             "the seal of the frozen layer",
             |l| l.starts_with("layerd: layer ") && l.contains(" sealed at "),
-            FREEZE_WITHIN,
+            SEAL_CEILING,
         )
         .map_err(|e| {
             format!(
                 "seal: the layer of load-1 was not sealed within {} s of its commit: {e}",
-                FREEZE_WITHIN.as_secs()
+                SEAL_CEILING.as_secs()
             )
         })?;
         // The new instance of the layer service answers STARTING until its build ends: the script
@@ -565,8 +611,16 @@ fn numbers(quiet: &Phase, load: &Phase) -> String {
     };
     let per_second =
         |t: Option<u64>| t.map_or("none".to_owned(), |t| format!("{}.{:02}", t / 100, t % 100));
+    let (_, bound) = seal_bound_of(quiet);
     format!(
-        "T {} ms to {} ms, W {} us to {} us per call, L {} us to {} us, freezes {} ms to {} ms, copies {} ms to {} ms, level changes {} to {} per second (quiet to load)",
+        "seal {} ms quiet, {} ms under load, bound {} ms ({} times the quiet seal plus {} ms, ceiling {} ms, the hasher has {} ppm of CPU 1), T {} ms to {} ms, W {} us to {} us per call, L {} us to {} us, freezes {} ms to {} ms, copies {} ms to {} ms, level changes {} to {} per second (quiet to load)",
+        ms(seal_ms(quiet)),
+        ms(seal_ms(load)),
+        bound,
+        SEAL_FACTOR,
+        SEAL_MARGIN_MS,
+        SEAL_CEILING.as_millis(),
+        hasher_share_ppm(),
         ms(quiet.restart_ms),
         ms(load.restart_ms),
         us(quiet.wait_us()),
@@ -693,7 +747,7 @@ mod tests {
             .find(|b| b.0 == "break-layerd-hasher-below-programs")
             .unwrap()
             .2;
-        let seal = "seal: the layer of load-1 was not sealed within 120 s of its commit: timed out";
+        let seal = "seal: the layer of load-1 was not sealed within 600 s of its commit: timed out";
         assert!(caught_by(hasher, seal));
         assert!(caught_by(
             hasher,
@@ -987,5 +1041,61 @@ mod tests {
             script.contains("layer-names freeze \"$1\"")
                 && script.contains("phase quiet foreground")
         );
+    }
+
+    #[test]
+    fn the_bound_of_the_seal_follows_the_quiet_seal_the_margin_and_the_ceiling() {
+        assert_eq!(
+            seal_bound_ms(Some(3_000)),
+            3_000 * SEAL_FACTOR + SEAL_MARGIN_MS
+        );
+        // A slow runner moves both times: the bound grows with the quiet seal.
+        assert!(seal_bound_ms(Some(9_000)) > seal_bound_ms(Some(3_000)));
+        // The measured run: 47 s quiet gives 124 s, over the 20 s measured under load.
+        assert_eq!(seal_bound_ms(Some(47_300)), 124_600);
+        // The ceiling holds for a long quiet seal and for no quiet seal.
+        let ceiling = SEAL_CEILING.as_millis() as u64;
+        assert_eq!(seal_bound_ms(Some(1_000_000)), ceiling);
+        assert_eq!(seal_bound_ms(None), ceiling);
+        assert_eq!(seal_bound_of(&Phase::default()).1, ceiling);
+        // The share of the table is printed with the numbers.
+        assert_eq!(hasher_share_ppm(), 150_000);
+    }
+
+    #[test]
+    fn a_seal_over_the_bound_of_its_run_fails_and_one_under_it_passes() {
+        let v = lines((8000, 1000, 400, 300), (12000, 1000, 600, 350));
+        let q = phase(&v, "quiet").unwrap();
+        // The quiet seal is 300 ms (sent 1000, sealed 1300): the bound is twice that plus the margin.
+        assert_eq!(seal_ms(&q), Some(300));
+        let bound = seal_bound_of(&q).1;
+        assert_eq!(bound, 300 * SEAL_FACTOR + SEAL_MARGIN_MS);
+        let mut late = v.clone();
+        let mut seen = 0;
+        for line in late.iter_mut() {
+            if line.starts_with("layerd: layer 02 sealed at 1300") {
+                seen += 1;
+                if seen == 2 {
+                    *line = format!(
+                        "layerd: layer 02 sealed at {} ms of uptime",
+                        1000 + bound + 1
+                    );
+                }
+            }
+        }
+        let l = phase(&late, "load").unwrap();
+        assert!(judge(&late, &q, &l).iter().any(|b| b.starts_with("seal: ")));
+        let mut fine = v.clone();
+        seen = 0;
+        for line in fine.iter_mut() {
+            if line.starts_with("layerd: layer 02 sealed at 1300") {
+                seen += 1;
+                if seen == 2 {
+                    *line = format!("layerd: layer 02 sealed at {} ms of uptime", 1000 + bound);
+                }
+            }
+        }
+        let l = phase(&fine, "load").unwrap();
+        assert!(!judge(&fine, &q, &l).iter().any(|b| b.starts_with("seal: ")));
     }
 }
