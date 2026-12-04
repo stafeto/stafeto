@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -377,6 +378,45 @@ done:
     for (int i = 0; i < 64; i++) if (fds[i] >= 0) close(fds[i]);
     expect("owners: unlink fixture", unlink(path), 0);
 }
+/* The same at the longest list for flock: 64 descriptions hold LOCK_SH on one inode, one record
+ * each. A LOCK_EX that is refused reads the whole list; a blocking LOCK_EX parks, and the park
+ * drops the shared lock of its description (a signal ends the wait); the closes take the records
+ * one description at a time. */
+extern void core_flock_arm(void);
+extern void core_flock_disarm(void);
+static int *core_flock_fds;
+/* The thread is about to sleep for the lock: the other 63 descriptions let go, so that the next
+ * query of the wait grants it. */
+void core_flock_sleeping(void) {
+    for (int i = 1; i < 64; i++) flock(core_flock_fds[i], LOCK_UN);
+}
+static void core_flock(void) {
+    const char *path = "/tmp/full-inode-flock";
+    int fds[64];
+    for (int i = 0; i < 64; i++) fds[i] = -1;
+    for (int i = 0; i < 64; i++) {
+        fds[i] = lifecycle_open(path);
+        if (fds[i] < 0) goto done;
+    }
+    for (int i = 0; i < 64; i++)
+        expect("flock: one shared record for each description", flock(fds[i], LOCK_SH), 0);
+    errno = 0;
+    expect("flock: a refused exclusive request reads the list", flock(fds[0], LOCK_EX | LOCK_NB), -1);
+    expect("flock: the refusal is EWOULDBLOCK", errno, EWOULDBLOCK);
+    core_flock_fds = fds;
+    core_flock_arm();
+    expect("flock: a blocking exclusive request waits for the others and gets the lock",
+           flock(fds[0], LOCK_EX), 0);
+    core_flock_disarm();
+    int extra = lifecycle_open(path);
+    errno = 0;
+    expect("flock: the exclusive lock holds", extra >= 0 && flock(extra, LOCK_SH | LOCK_NB) == -1, 1);
+    expect("flock: and refuses with EWOULDBLOCK", errno, EWOULDBLOCK);
+    if (extra >= 0) close(extra);
+done:
+    for (int i = 0; i < 64; i++) if (fds[i] >= 0) close(fds[i]);
+    expect("flock: unlink fixture", unlink(path), 0);
+}
 static void public_lock_core(void) {
     const char *path = "/tmp/full-inode-lock-core";
     int fd = lifecycle_open(path);
@@ -436,6 +476,7 @@ static void public_lock_core(void) {
     expect("core final descriptor close", close(fd), 0);
     expect("core unlink fixture", unlink(path), 0);
     core_lock_owners();
+    core_flock();
     if (!failures) puts("posix-procs: full inode lock core ok");
 }
 

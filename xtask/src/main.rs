@@ -7151,7 +7151,7 @@ fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<
         let steps = longest_steps(&outcome.lines, "2");
         step_line::within_b(&outcome.lines, "2", step_line::Kinds::All)?;
         println!("RAM full inode lock dispatches (B {RAM_STEP_MAX}): {steps:?}");
-        return check_lock_steps("full inode lock", &steps, &[50, 49]);
+        return check_lock_steps("full inode lock", &steps, &[50, 49, 55]);
     }
     if probe == LifetimeProbe::Rules {
         qemu::expect_marker(&outcome, "posix-procs: lock lifecycle rules ok")?;
