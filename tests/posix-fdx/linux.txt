@@ -120,3 +120,14 @@ signalfd.timer-signal: yes
 signalfd.timer-overrun: yes
 signalfd.read-eintr: yes
 signalfd.smp-once: yes
+scm.ram-file: yes
+scm.ram-dir: yes
+scm.shm-open-map: yes
+scm.ram-closed-in-flight: yes
+scm.ram-receiver-gone: yes
+scm.mixed-kinds: yes
+scm.too-many-passes: no
+scm.tty-eopnotsupp: no
+scm.fifo-eopnotsupp: no
+scm.epoll-eopnotsupp: no
+scm.socket-cycle: no

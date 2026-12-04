@@ -37,6 +37,7 @@ int main(int argc, char **argv) {
     fdx_self = FDX_SELF;
     fdx_peercred();
     fdx_queue();
+    fdx_scm();
     fdx_eventfd();
     fdx_flock();
     fdx_timerfd();

@@ -35,12 +35,15 @@ const END: &str = "posix-fdx: end";
 const fn programs(
     steps: &'static [&'static str],
     probe: &'static [&'static str],
+    ramfs: &'static [&'static str],
 ) -> [ImageProgram; 11] {
+    let mut file_service = crate::POSIX_PROCS_PROGRAMS[1];
+    file_service.3 = ramfs;
     [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-fdx"]),
         ("uart", "uart", crate::UART_STACK_SIZE, &[]),
         ("tty", "tty", crate::TTY_STACK_SIZE, &["quiet-steps"]),
-        crate::POSIX_PROCS_PROGRAMS[1],
+        file_service,
         ("pipe", "pipe", PIPE_STACK_SIZE, steps),
         crate::POSIX_PROCS_PROGRAMS[3],
         crate::POSIX_PROCS_PROGRAMS[4],
@@ -50,31 +53,31 @@ const fn programs(
         crate::POSIX_PROCS_PROGRAMS[9],
     ]
 }
-pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[]);
-pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[]);
+pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[], &[]);
+pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[], &["steps"]);
 
 /// The deliberate breaks of the layer and the services the probe must see: the feature that does
 /// the wrong thing (of the probe's program, or of the pipe service), the programs it builds, and
 /// the rows that must then print another outcome than the reference.
-pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 8] = [
+pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
     (
         "break-memfd-layer-offset",
-        programs(&[], &["break-memfd-layer-offset"]),
+        programs(&[], &["break-memfd-layer-offset"], &[]),
         &["memfd.shared-offset"],
     ),
     (
         "break-memfd-no-zero",
-        programs(&[], &["break-memfd-no-zero"]),
+        programs(&[], &["break-memfd-no-zero"], &[]),
         &["memfd.shrink-grow-zero"],
     ),
     (
         "break-memfd-remap-copy",
-        programs(&[], &["break-memfd-remap-copy"]),
+        programs(&[], &["break-memfd-remap-copy"], &[]),
         &["memfd.mremap-maymove", "memfd.mremap-in-place"],
     ),
     (
         "break-memfd-no-hold",
-        programs(&[], &["break-memfd-no-hold"]),
+        programs(&[], &["break-memfd-no-hold"], &[]),
         &[
             "memfd.mremap-after-close",
             "memfd.hold-released",
@@ -83,22 +86,27 @@ pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 8] = [
     ),
     (
         "break-memfd-zero-floor",
-        programs(&["break-memfd-zero-floor"], &[]),
+        programs(&["break-memfd-zero-floor"], &[], &[]),
         &["memfd.zero-grant-refused"],
     ),
     (
         "break-signalfd-router",
-        programs(&[], &["break-signalfd-router"]),
+        programs(&[], &["break-signalfd-router"], &[]),
         &["signalfd.epoll-ready"],
     ),
     (
         "break-signalfd-publish-late",
-        programs(&[], &["break-signalfd-publish-late"]),
+        programs(&[], &["break-signalfd-publish-late"], &[]),
         &["signalfd.poll-ready"],
     ),
     (
+        "break-ramfs-pass-leak",
+        programs(&[], &[], &["break-ramfs-pass-leak"]),
+        &["scm.ram-receiver-gone"],
+    ),
+    (
         "break-signalfd-foreign-read",
-        programs(&[], &["break-signalfd-foreign-read"]),
+        programs(&[], &["break-signalfd-foreign-read"], &[]),
         &["signalfd.thread-directed-other-not-seen"],
     ),
 ];
@@ -480,6 +488,25 @@ pub fn steps() -> Result<(), String> {
             }
         }
     }
+    // The file service of RAM (tag 2 in this image): its steps are told as the pipe service's
+    // are. The methods EXPORT (87) and ADOPT (88) must stay under term B; the rest is told for
+    // the comparison with the steps before the passes.
+    let mut ram_worst = (0, 0);
+    for (kind, ticks, detail) in &longest_steps(&lines, "2") {
+        println!("RAM service method {kind}: {ticks} ticks, detail {detail}, B {TERM_B}");
+        if *kind != 64 && *ticks > ram_worst.1 {
+            ram_worst = (*kind, *ticks);
+        }
+        if matches!(*kind, 87 | 88) && *ticks > TERM_B {
+            return Err(format!(
+                "the RAM service: a step of the passes past term B: {kind} {ticks}"
+            ));
+        }
+    }
+    println!(
+        "posix-fdx-steps: the worst RAM step {} (method {}), the worst pipe step {worst} of B {TERM_B}",
+        ram_worst.1, ram_worst.0
+    );
     println!("posix-fdx-steps: the worst step {worst} of B {TERM_B}");
     Ok(())
 }

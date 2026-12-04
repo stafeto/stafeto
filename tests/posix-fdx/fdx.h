@@ -21,6 +21,7 @@ static inline void row(const char *name, int ok) {
 /* The parts, one file each. */
 void fdx_peercred(void);
 void fdx_queue(void);
+void fdx_scm(void);
 void fdx_eventfd(void);
 void fdx_flock(void);
 void fdx_timerfd(void);

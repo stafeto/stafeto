@@ -19,3 +19,8 @@ memfd.map-table-full | yes | no | the guest keeps a table of 64 places for the m
 memfd.munmap-split-enomem | yes | no | unmapping the middle of a mapping of a memfd splits its entry of the guest's table of 64 places in two; with the table full the call is ENOMEM before it changes anything; Linux splits the mapping (its limit is max_map_count)
 signalfd.scm-eopnotsupp | yes | no | a signalfd lives in the library of the process and no service holds it, so SCM_RIGHTS answers EOPNOTSUPP in the guest; Linux passes it
 signalfd.timer-overrun | no | yes | the record of a read gives 0 in ssi_overrun and in ssi_tid for a timer signal: the overrun count lives in the process service (timer_getoverrun asks it) and the signal on the page carries no timer number; Linux fills both
+scm.too-many-passes | yes | no | the guest takes four descriptions of the file service of RAM in a message and answers ETOOMANYREFS to the fifth (a pass is a handle, and a message carries four); Linux takes up to 253 descriptors
+scm.tty-eopnotsupp | yes | no | a terminal stays with the terminal service and its library state: SCM_RIGHTS answers EOPNOTSUPP in the guest; Linux passes it
+scm.fifo-eopnotsupp | yes | no | a FIFO is a pair of the file service of RAM and the pipe service: SCM_RIGHTS answers EOPNOTSUPP in the guest; Linux passes it
+scm.epoll-eopnotsupp | yes | no | an epoll set lives in the library of the process: SCM_RIGHTS answers EOPNOTSUPP in the guest; Linux passes it
+scm.socket-cycle | yes | no | a socket sent over its own peer would hold a message that carries it; the guest has no collector of such garbage and refuses the send with ETOOMANYREFS; Linux takes it and collects the cycle when the sockets close
