@@ -14,6 +14,9 @@ pub enum LockCommand {
     SetPid = 2,
     GetOfd = 3,
     SetOfd = 4,
+    /// The whole-file lock of flock(2): the open description owns it, in a space of its own
+    /// that F_SETLK and F_OFD_SETLK never meet. Region fields stay zero.
+    SetFlock = 5,
 }
 impl LockCommand {
     fn read(value: u32) -> Result<Self, Status> {
@@ -22,11 +25,19 @@ impl LockCommand {
             2 => Ok(Self::SetPid),
             3 => Ok(Self::GetOfd),
             4 => Ok(Self::SetOfd),
+            5 => Ok(Self::SetFlock),
             _ => Err(Status::from_code(INVALID_ARGUMENT)),
         }
     }
     pub fn ofd(self) -> bool {
         matches!(self, Self::GetOfd | Self::SetOfd)
+    }
+    pub fn flock(self) -> bool {
+        matches!(self, Self::SetFlock)
+    }
+    /// The owner is the open description, whatever the space of the lock.
+    pub fn described(self) -> bool {
+        self.ofd() || self.flock()
     }
     pub fn get(self) -> bool {
         matches!(self, Self::GetPid | Self::GetOfd)
@@ -65,7 +76,8 @@ impl LockStart {
     pub fn validate(self) -> Result<(), Status> {
         self.description.validate()?;
         if self.whence > 2
-            || self.command.ofd() && self.pid != 0
+            || self.command.described() && self.pid != 0
+            || self.command.flock() && (self.whence != 0 || self.start != 0 || self.length != 0)
             || self.command == LockCommand::GetPid && self.kind == LockKind::Unlock
         {
             return Err(Status::from_code(INVALID_ARGUMENT));
@@ -193,10 +205,14 @@ mod tests {
             LockCommand::SetPid,
             LockCommand::GetOfd,
             LockCommand::SetOfd,
+            LockCommand::SetFlock,
         ] {
             let request = LockStart {
                 command,
-                pid: if command.ofd() { 0 } else { -1 },
+                pid: if command.described() { 0 } else { -1 },
+                whence: if command.flock() { 0 } else { 2 },
+                start: if command.flock() { 0 } else { i64::MIN },
+                length: if command.flock() { 0 } else { -19 },
                 ..request()
             };
             let mut out = Writer::new();
@@ -238,6 +254,11 @@ mod tests {
             },
             LockStart {
                 command: LockCommand::SetOfd,
+                ..request()
+            },
+            LockStart {
+                command: LockCommand::SetFlock,
+                pid: 0,
                 ..request()
             },
             LockStart {

@@ -10,7 +10,7 @@ struct Registration {
     label: u64,
     key: u64,
     set: WatchSet,
-    queues: [u8; MAX],
+    queues: [u16; MAX],
     retired: bool,
     cleaned: u8,
     /// How many of the record's unique queues are subscribed so far.
@@ -57,14 +57,21 @@ impl Portion {
         ready: false,
     };
 }
+/// The canonical queues a watch names are numbered below this: the ring ends, the sockets and the
+/// eventfds (`event::QUEUE_BASE + EVENTFDS`). `unique_queues` keeps a bit for each.
+pub const QUEUE_LIMIT: usize = crate::event::QUEUE_BASE as usize + proto_pipe::event::EVENTFDS;
+const QUEUE_WORDS: usize = QUEUE_LIMIT.div_ceil(128);
+const _: () = assert!(QUEUE_LIMIT <= QUEUE_WORDS * 128 && QUEUE_WORDS * 128 <= 1 << 16);
+
 /// Each readiness operation subscribes once to an underlying queue: a ring
-/// end (0 to 127) or a socket (128 to 255).
-pub fn unique_queues(queues: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    let mut seen = [0u128; 2];
+/// end (0 to 127), a socket (128 to 167) or an eventfd (`event::QUEUE_BASE` and up).
+pub fn unique_queues(queues: &[u16]) -> impl Iterator<Item = u32> + '_ {
+    let mut seen = [0u128; QUEUE_WORDS];
     queues
         .iter()
         .copied()
         .filter(move |&queue| {
+            debug_assert!(usize::from(queue) < QUEUE_LIMIT);
             let bit = 1u128 << (queue % 128);
             let word = &mut seen[usize::from(queue / 128)];
             let fresh = *word & bit == 0;
@@ -112,7 +119,7 @@ impl<const N: usize> Pool<N> {
         label: u64,
         key: u64,
         set: &WatchSet,
-        queues: &[u8; MAX],
+        queues: &[u16; MAX],
     ) -> Option<usize> {
         let (at, free) = self
             .list
@@ -261,10 +268,10 @@ impl<const N: usize> Pool<N> {
             .map_or(0, |r| usize::from(r.registered))
     }
     /// The queues of the record at `at`.
-    pub fn queues_at(&self, at: usize) -> Option<&[u8; MAX]> {
+    pub fn queues_at(&self, at: usize) -> Option<&[u16; MAX]> {
         self.list[at].as_ref().map(|r| &r.queues)
     }
-    pub fn queues(&self, label: u64, key: u64) -> Option<&[u8; MAX]> {
+    pub fn queues(&self, label: u64, key: u64) -> Option<&[u16; MAX]> {
         self.list
             .iter()
             .flatten()
@@ -306,6 +313,17 @@ impl<const N: usize> Pool<N> {
 mod tests {
     use super::*;
     use proto_pipe::Endpoint;
+
+    #[test]
+    fn queues_of_the_eventfds_keep_a_bit_of_their_own() {
+        assert_eq!(QUEUE_LIMIT, 321);
+        // 320 and 64 share a bit of a word and no word.
+        assert_eq!(
+            unique_queues(&[320, 64, 192, 320, 319, 0, 319]).collect::<Vec<_>>(),
+            [320, 64, 192, 319, 0]
+        );
+        const { assert!(QUEUE_LIMIT > 255) };
+    }
 
     #[test]
     fn canonical_queues_preserve_first_occurrence_and_last_end() {

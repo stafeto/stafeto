@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -53,6 +54,7 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     S(struct winsize)
     S(struct pollfd)
     S(struct epoll_event)
+    S(eventfd_t)
     S(struct sockaddr)
     S(struct sockaddr_in)
     S(struct sockaddr_in6)
@@ -108,7 +110,7 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     C(ENOSTR) C(ENOSYS) C(ENOTBLK) C(ENOTCONN) C(ENOTDIR) C(ENOTEMPTY) C(ENOTNAM)
     C(ENOTRECOVERABLE) C(ENOTSOCK) C(ENOTSUP) C(ENOTTY) C(ENOTUNIQ) C(ENXIO) C(EOF) C(EOPNOTSUPP)
     C(EOVERFLOW) C(EOWNERDEAD) C(EPERM) C(EPFNOSUPPORT) C(EPIPE) C(EPOLLERR) C(EPOLLET)
-    C(EPOLLEXCLUSIVE) C(EPOLLHUP) C(EPOLLIN) C(EPOLLMSG) C(EPOLLNVAL) C(EPOLLONESHOT) C(EPOLLOUT)
+    C(EFD_CLOEXEC) C(EFD_NONBLOCK) C(EFD_SEMAPHORE) C(EPOLLEXCLUSIVE) C(EPOLLHUP) C(EPOLLIN) C(EPOLLMSG) C(EPOLLNVAL) C(EPOLLONESHOT) C(EPOLLOUT)
     C(EPOLLPRI) C(EPOLLRDBAND) C(EPOLLRDHUP) C(EPOLLRDNORM) C(EPOLLWAKEUP) C(EPOLLWRBAND)
     C(EPOLLWRNORM) C(EPOLL_CLOEXEC) C(EPOLL_CTL_ADD) C(EPOLL_CTL_DEL) C(EPOLL_CTL_MOD) C(EPROTO)
     C(EPROTONOSUPPORT) C(EPROTOTYPE) C(ERANGE) C(EREMCHG) C(EREMOTE) C(EREMOTEIO) C(ERESTART)

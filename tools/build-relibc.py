@@ -208,7 +208,11 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # EWOULDBLOCK is EAGAIN (11) as on Linux (it was 41, a number the platform
 # layer never returns), slot 41 of the message table reads as an unknown error;
 # tagged pin-d30e1e51.
-COMMIT = "d30e1e51042eb490347e04837825598b6dd42e6f"
+# <sys/eventfd.h>: eventfd, eventfd_read and eventfd_write, which call stafeto_eventfd of the
+# platform layer; tagged pin-6132c89f.
+# flock calls stafeto_flock of the platform layer, which asks the file service for a lock of
+# the open file description; tagged pin-66e78e58.
+COMMIT = "66e78e58abc08242e3cff0cb568cb8f64ad36232"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

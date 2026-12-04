@@ -111,12 +111,44 @@ impl Range {
 }
 
 /// The process PID already includes the process service's record generation.
-/// An OFD names one exact lifetime in the shared-description table. The two
-/// kinds remain independent even when the process opened that description.
+/// An OFD names one exact lifetime in the shared-description table, and so does a flock. The
+/// three kinds remain independent even when the process opened that description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Process(u32),
-    Description { slot: u16, generation: u64 },
+    Description {
+        slot: u16,
+        generation: u64,
+    },
+    /// The lock of flock(2): the same open description, in a space of its own.
+    Flock {
+        slot: u16,
+        generation: u64,
+    },
+}
+
+impl Owner {
+    /// Whether the locks of the two owners meet: flock(2) has a space of its own, and F_SETLK
+    /// with F_OFD_SETLK share the other one.
+    #[inline(always)]
+    pub const fn meets(self, other: Self) -> bool {
+        matches!(self, Self::Flock { .. }) == matches!(other, Self::Flock { .. })
+    }
+
+    /// The owners that close with the open description: its OFD locks and its flock.
+    #[inline(always)]
+    pub const fn closes_with(self, description: Self) -> bool {
+        match (self, description) {
+            (
+                Self::Description { slot, generation } | Self::Flock { slot, generation },
+                Self::Description {
+                    slot: held,
+                    generation: given,
+                },
+            ) => slot == held && generation == given,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +171,7 @@ impl Lock {
     #[inline(always)]
     pub fn conflicts(self, request: Self) -> bool {
         self.owner != request.owner
+            && self.owner.meets(request.owner)
             && self.range.overlaps(request.range)
             && (matches!(self.kind, Kind::Write) || matches!(request.kind, Kind::Write))
     }

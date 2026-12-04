@@ -77,6 +77,11 @@
 //! and STALE and the answer of OPEN that carries a pass of a description. A client of 22 gets
 //! BAD_VERSION from a service of 23, as the series is one break.
 //!
+//! Version 24 (series 0.8) adds the lock command SetFlock (5) and the wait mode Flock (3): the
+//! whole-file lock of flock(2). The open description owns it, in a space of its own that the
+//! locks of F_SETLK and F_OFD_SETLK never meet; its region fields are zero. A client of 23 gets
+//! BAD_VERSION from a service of 24, as the series is one break.
+//!
 //! OPEN: flags u32, proof u64. Reply: status, fd u32, optional RANDOM_DEVICE u32.
 //! LOOKUP/INFO_PATH: proof u64. Reply: status then metadata/NodeInfo.
 //! READ_DIR: index u32, proof u64. Reply: status, kind u32, name bytes.
@@ -162,7 +167,7 @@ use proto_wire::{HEADER_LEN, Header, Status};
 pub const RAM_TIME_LEGACY: &[u8] = b"time-legacy";
 /// Explicit startup mode requiring the shared Clock realtime page.
 pub const RAM_TIME_CLOCKED: &[u8] = b"time-clocked";
-pub const VERSION: u16 = 23;
+pub const VERSION: u16 = 24;
 /// Original descriptor custody keys and sixteen independent Control keys.
 pub const JOB_KEY_PLACES: usize = 48;
 pub const MAX_PATH: usize = 511;

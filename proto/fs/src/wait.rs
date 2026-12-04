@@ -34,15 +34,25 @@ impl WaitKey {
 pub enum WaitMode {
     Pid = 1,
     Ofd = 2,
+    /// The lock of flock(2): whole file, owned by the open description in the space of its own.
+    Flock = 3,
 }
 impl WaitMode {
     pub const fn ofd(self) -> bool {
         matches!(self, Self::Ofd)
     }
+    pub const fn flock(self) -> bool {
+        matches!(self, Self::Flock)
+    }
+    /// The owner is the open description.
+    pub const fn described(self) -> bool {
+        matches!(self, Self::Ofd | Self::Flock)
+    }
     fn read(value: u32) -> Result<Self, Status> {
         match value {
             1 => Ok(Self::Pid),
             2 => Ok(Self::Ofd),
+            3 => Ok(Self::Flock),
             _ => Err(Status::from_code(INVALID_ARGUMENT)),
         }
     }
@@ -85,7 +95,11 @@ impl WaitStart {
     pub fn validate(self) -> Result<(), Status> {
         self.key.validate().map_err(Status::from_code)?;
         self.description.validate()?;
-        if self.kind == LockKind::Unlock || self.whence > 2 || self.mode.ofd() && self.pid != 0 {
+        if self.kind == LockKind::Unlock
+            || self.whence > 2
+            || self.mode.described() && self.pid != 0
+            || self.mode.flock() && (self.whence != 0 || self.start != 0 || self.length != 0)
+        {
             return Err(Status::from_code(INVALID_ARGUMENT));
         }
         Ok(())
@@ -286,12 +300,15 @@ mod tests {
         expected.extend((-19i64).to_le_bytes());
         expected.extend(i32::MIN.to_le_bytes());
         assert_eq!(bytes, expected);
-        for mode in [WaitMode::Pid, WaitMode::Ofd] {
+        for mode in [WaitMode::Pid, WaitMode::Ofd, WaitMode::Flock] {
             for kind in [LockKind::Read, LockKind::Write] {
                 let request = WaitStart {
                     mode,
                     kind,
-                    pid: if mode.ofd() { 0 } else { i32::MIN },
+                    pid: if mode.described() { 0 } else { i32::MIN },
+                    whence: if mode.flock() { 0 } else { 2 },
+                    start: if mode.flock() { 0 } else { i64::MIN },
+                    length: if mode.flock() { 0 } else { -19 },
                     ..request()
                 };
                 let bytes = body(request);
@@ -443,7 +460,7 @@ mod tests {
     }
     #[test]
     fn wait_method_numbers_and_version_are_exact() {
-        assert_eq!(crate::VERSION, 23);
+        assert_eq!(crate::VERSION, 24);
         for (number, method) in [
             (54, Method::WaitStart),
             (55, Method::WaitQuery),
