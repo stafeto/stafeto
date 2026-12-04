@@ -27,10 +27,22 @@ struct Wake {
     missed: u64,
 }
 
+/// The cost of one `thread_set_priority` as the benchmark timed it: the median, the 99th
+/// percentile and the longest call, in nanoseconds.
+#[derive(Clone, Copy, Default)]
+struct Priority {
+    p50_ns: u64,
+    p99_ns: u64,
+    max_ns: u64,
+}
+
 #[derive(Clone, Copy, Default)]
 struct ResultRow {
     rates: [u64; 6],
     wakes: [Wake; 2],
+    /// The change of level of the benchmark's own thread, and of a thread on another CPU (None on
+    /// a machine with one CPU).
+    priority: [Option<Priority>; 2],
 }
 
 fn number(line: &str, key: &str) -> Result<u64, String> {
@@ -79,6 +91,25 @@ fn parse(lines: &[String]) -> Result<ResultRow, String> {
             missed: number(line, "missed=")?,
         };
     }
+    for (index, name) in ["priority_self", "priority_other"].iter().enumerate() {
+        let prefix = format!("RTBENCH {name} ");
+        // The rows of the cost of a change of level are optional: a machine with one CPU has no
+        // second one.
+        let Some(line) = lines.iter().find(|line| line.starts_with(&prefix)) else {
+            continue;
+        };
+        if line.ends_with(" unavailable") {
+            continue;
+        }
+        if number(line, "n=")? != 1000 {
+            return Err(format!("short priority run: {line}"));
+        }
+        result.priority[index] = Some(Priority {
+            p50_ns: number(line, "p50ns=")?,
+            p99_ns: number(line, "p99ns=")?,
+            max_ns: number(line, "maxns=")?,
+        });
+    }
     Ok(result)
 }
 
@@ -119,9 +150,74 @@ fn report(machine: &str, rows: &[ResultRow]) {
             maximum
         );
     }
+    for (index, name) in ["priority own", "priority other"].iter().enumerate() {
+        let mut p50: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.priority[index].map(|p| p.p50_ns))
+            .collect();
+        let mut p99: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.priority[index].map(|p| p.p99_ns))
+            .collect();
+        if p50.is_empty() {
+            continue;
+        }
+        println!(
+            "  {name:12} p50={} ns, p99={} ns (one thread_set_priority)",
+            median(&mut p50),
+            median(&mut p99)
+        );
+    }
+}
+
+/// The lines of the cost of a change of level of a run.
+fn priority_lines(machine: &str, row: &ResultRow) {
+    for (index, name) in ["own thread", "thread on another CPU"].iter().enumerate() {
+        match row.priority[index] {
+            Some(p) => println!(
+                "  {machine}: thread_set_priority of the {name}: p50 {} ns, p99 {} ns, longest {} ns",
+                p.p50_ns, p.p99_ns, p.max_ns
+            ),
+            None => println!("  {machine}: thread_set_priority of the {name}: no such CPU"),
+        }
+    }
+}
+
+/// `cargo xtask rtbench priority`: the cost of one change of level (the call `rt::lend` makes), on
+/// the machines: TCG with instruction counting on one CPU (the number of instructions of the call,
+/// 16 ns each), and TCG with a thread for each of two CPUs and HVF on two CPUs. The benchmark runs
+/// as init, which starts no other CPU, so the row of a thread on another CPU says there is none;
+/// the call across CPUs is timed by the layer service itself (`probe-lend`, the line of
+/// `cargo xtask layer-load`), whose worker and hasher stand on CPU 1.
+fn priority() -> Result<(), String> {
+    let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
+    let normal = build(Variant::Normal)?;
+    let mttcg = qemu::Machine {
+        name: "TCG two CPUs",
+        accel: "tcg,thread=multi",
+        ..qemu::VIRT_V3
+    };
+    let mut runs: Vec<(&str, &qemu::Machine, &[&str])> = vec![
+        ("TCG -icount, one CPU", &qemu::VIRT_V3, qemu::ICOUNT),
+        ("TCG MTTCG, two CPUs", &mttcg, &["-smp", "2"]),
+    ];
+    if hvf_host().is_ok() {
+        runs.push(("HVF, two CPUs", &qemu::HVF_V3, &["-smp", "2"]));
+    }
+    for (name, machine, extra) in runs {
+        let mut cmd = qemu::command(machine, &normal.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        cmd.args(extra);
+        let row = measure(cmd, name)?;
+        priority_lines(name, &row);
+    }
+    Ok(())
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args == ["priority"] {
+        return priority();
+    }
     let repeats = match args {
         [] => 3,
         [flag, count] if flag == "--repeats" => count
@@ -129,7 +225,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .ok()
             .filter(|&count| (1..=20).contains(&count))
             .ok_or("rtbench --repeats expects 1..=20")?,
-        _ => return Err("usage: cargo xtask rtbench [--repeats N]".into()),
+        _ => return Err("usage: cargo xtask rtbench [--repeats N | priority]".into()),
     };
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
     let normal = build(Variant::Normal)?;

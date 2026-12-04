@@ -3,12 +3,14 @@
 
 //! The hasher thread of the layer service (the layered file system, step C5 part C): the hash jobs,
 //! the load of a sealed layer from its MANIFEST at the start, the merge of a SQUASH and the
-//! removal of layers. The thread works at the level 32 under the budget `work` (2 ms of each 10 ms
-//! on CPU 1, above the POSIX programs and below the worker thread of the data file service, which
-//! it calls), so that a seal or a check (hours of hashing in units of 2.2 M ticks) never holds the
-//! CPU against the data file service the loop waits for in the calls it makes, and a program that
-//! spins never holds the thread back; once the budget is spent it works at the level 1 with the
-//! rest. A thread with no budget stands at the level 29, below the programs.
+//! removal of layers. The thread stands at the floor of the services (33) under the budget `work`
+//! (2 ms of each 10 ms on CPU 1, above the POSIX programs, at the level of the worker thread of the
+//! data file service, which it calls), so that a seal or a check (hours of hashing in units of 2.2
+//! M ticks) never holds the CPU against the data file service the loop waits for in the calls it
+//! makes, and a program that spins never holds the thread back; once the budget is spent it works
+//! at the level 1 with the rest. While a long operation of a client runs (a seal after a FREEZE, a
+//! check, a SQUASH, a REMOVE) the loop lends it the level of the request of that client
+//! (`rt::lend`, `lent`). A thread with no budget stands at the level 29, below the programs.
 //!
 //! The copies up and the writes of COMPOSITION are the other thread's (`worker.rs`), which has no
 //! budget: a write of COMPOSITION holds the lock of the changes for its data calls, and a thread
@@ -37,19 +39,49 @@ use proto_data as p;
 use rt::handle::{Channel, Process};
 use rt::{Handle, sys};
 
-/// The level of the thread without a budget: one below the POSIX programs, whose own level is 30.
+/// The base of the thread under its budget: the floor of the services, with the worker thread of
+/// the data file service it calls (`datafs::worker::LEVEL_BUDGETED`, in another program). The
+/// budget (2 ms of each 10 ms on CPU 1) limits what it takes from the programs; a hasher below
+/// them would wait for the whole time they spin, and the clients of the layer service would be
+/// answered STARTING for as long.
 pub const LEVEL: u8 = levels::LAYERD_HASHER.level;
-/// The level of the thread with its budget bound: above the ceiling of the POSIX programs (31, the
-/// `SERVICE_FREE` of the table of init), below the worker thread of the data file service (33),
-/// which it calls. The budget (2 ms of each 10 ms on CPU 1) limits what it takes from the programs;
-/// a hasher below them would wait for the whole time they spin, and the clients of the layer
-/// service would be answered STARTING for as long.
-pub const LEVEL_BUDGETED: u8 = levels::LAYERD_HASHER.other;
-/// The level of the worker thread of the data file service under its budget
-/// (`datafs::worker::LEVEL_BUDGETED`, in another program): the hasher stands below it.
-const DATAFS_WORKER_BUDGETED: u8 = levels::DATAFS_WORKER.other;
-// The ceiling of the POSIX programs is 31 (`SERVICE_FREE` of the table of init).
-const _: () = assert!(LEVEL_BUDGETED > 31 && LEVEL_BUDGETED < DATAFS_WORKER_BUDGETED);
+/// The base of the thread with no budget: below the programs, whose ceiling is 31 (the
+/// `SERVICE_FREE` of the table of init).
+pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_HASHER.other;
+const _: () = assert!(LEVEL > 31 && LEVEL_UNBUDGETED < 31);
+/// The thread's handle (0 before it starts), and the base level it stands at.
+static HASHER_THREAD: AtomicU64 = AtomicU64::new(0);
+static BASE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(LEVEL_UNBUDGETED);
+
+/// The base level the thread stands at, which `lend` is made with.
+pub fn base() -> u8 {
+    BASE.load(Acquire)
+}
+
+/// Whether the thread stands at the base `lend` assumes (read back from the kernel); true when
+/// there is no thread.
+pub fn verify(lend: &rt::lend::Lend) -> bool {
+    let raw = HASHER_THREAD.load(Acquire);
+    raw == 0 || lend.verify(&Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw)))
+}
+
+/// The thread, for the probe of the cost of a change of level.
+#[cfg(feature = "probe-lend")]
+pub fn thread() -> Option<core::mem::ManuallyDrop<Handle<rt::handle::Thread>>> {
+    let raw = HASHER_THREAD.load(Acquire);
+    (raw != 0).then(|| Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw)))
+}
+
+/// Gives the thread the level `lend` asks for (the call is made by the loop, which owns the
+/// counts, and only on a change). The break `break-layerd-hasher-below-programs` leaves the thread
+/// at its base below the programs.
+pub fn lend(lend: &mut rt::lend::Lend) -> bool {
+    let raw = HASHER_THREAD.load(Acquire);
+    if raw == 0 || cfg!(feature = "break-layerd-hasher-below-programs") {
+        return true;
+    }
+    lend.apply(&Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw)))
+}
 /// The thread's message buffer: the page after the one of the copy thread.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 /// Where the window is mapped (the copy thread's is at 0x58_4000_0000).
@@ -397,7 +429,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
             run,
             STACK.top(),
             0,
-            LEVEL,
+            LEVEL_UNBUDGETED,
             abi::Policy::RoundRobin,
             MSGBUF,
             None,
@@ -417,19 +449,21 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
         rt::budget::bind("layerd", "the hasher", budget, &thread),
         Ok(Some(_))
     ) && !cfg!(feature = "break-layerd-hasher-below-programs")
-        && sys::thread_set_priority(&thread, LEVEL_BUDGETED, abi::Policy::RoundRobin).is_ok()
+        && sys::thread_set_priority(&thread, LEVEL, abi::Policy::RoundRobin).is_ok()
     {
-        LEVEL_BUDGETED
-    } else {
         LEVEL
+    } else {
+        LEVEL_UNBUDGETED
     };
     rt::println!("layerd: the hasher stands at level {level}");
+    BASE.store(level, Release);
     // The channel and the kick of the thread stand at its level.
     let jobs = sys::channel_create(level).map_err(|_| "no channel for the thread")?;
     let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, level)
         .map_err(|_| "no kick for the thread")?;
     JOBS.store(jobs.into_raw().0, Release);
     sys::thread_start(&thread).map_err(|_| "the thread did not start")?;
+    HASHER_THREAD.store(thread.raw().0, Release);
     core::mem::forget(thread);
     KICK.store(kick.raw().0, Release);
     core::mem::forget(kick);

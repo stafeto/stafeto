@@ -10,7 +10,7 @@
 //! `println!`), the counter and the time scale of the system without a
 //! call (`time`), waits with a bound (`wait`), the start protocol on both
 //! sides (`startup`), the loop of a service with its sessions and its
-//! heartbeat (`service`), the loader of programs of the boot image, which
+//! heartbeat (`service`), the level lent to a thread that works for requests (`lend`), the loader of programs of the boot image, which
 //! starts them with their start data (`loader`), stacks for threads in
 //! static memory, and the panic handler.
 //!
@@ -27,6 +27,7 @@ pub mod console;
 pub mod dma;
 pub mod fs;
 pub mod handle;
+pub mod lend;
 pub mod loader;
 pub mod mapper;
 pub mod mmio;

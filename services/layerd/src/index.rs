@@ -2250,6 +2250,26 @@ mod tests {
         }
     }
 
+    /// What `cargo xtask layer-load` met (stafeto#752): the first copy up after READY, into `/etc` of
+    /// the scale volume, which holds 1,024 files, answered NO_SPACE. The index of the layer service
+    /// has room for the name (the arena, the table and the count of names are far from full), so
+    /// the refusal comes from the data file service, whose directory holds `DIR_ENTRIES_MAX` (1,024)
+    /// entries at most (`proto_data`): the volume of the probe leaves no room in `/etc`.
+    #[test]
+    fn the_index_has_room_for_a_copy_into_the_full_etc_of_the_scale_volume() {
+        let mut ix = index();
+        ix.reseed(0x55);
+        let placed = crate::testkit::scale_set(&mut ix, 0).unwrap();
+        let etc = placed
+            .iter()
+            .find(|(parent, name, _)| *parent == 0 && name == b"etc")
+            .map(|(_, _, id)| *id)
+            .unwrap();
+        let in_etc = placed.iter().filter(|(parent, ..)| *parent == etc).count();
+        assert_eq!(in_etc, proto_data::DIR_ENTRIES_MAX);
+        assert_eq!(ix.room(etc, b"lend-quiet"), Room::Yes);
+    }
+
     /// The seeds the ordinary test runs (the sweep that follows runs 100,000).
     const SEEDS: usize = 2000;
 

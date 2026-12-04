@@ -164,6 +164,25 @@ pub fn layer_load_files() -> Vec<RootFile> {
             ROOT,
             Source::Bytes("layer-load-rc", include_bytes!("../../tools/rc/layer-load")),
         ),
+        // The files of the lower set the phases write for the first time (a copy up each).
+        of(
+            "/etc/lend-quiet",
+            0o644,
+            ROOT,
+            Source::Bytes(
+                "lend-quiet",
+                b"a file of the lower set, copied up in the quiet phase\n",
+            ),
+        ),
+        of(
+            "/etc/lend-load",
+            0o644,
+            ROOT,
+            Source::Bytes(
+                "lend-load",
+                b"a file of the lower set, copied up in the loaded phase\n",
+            ),
+        ),
     ]
 }
 
