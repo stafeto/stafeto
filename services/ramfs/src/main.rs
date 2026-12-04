@@ -3806,7 +3806,8 @@ impl Fs {
                         source_live,
                         |owner| match owner {
                             Owner::Process(pid) => page.is_some_and(|page| page.live(pid)),
-                            Owner::Description { slot, generation } => {
+                            Owner::Description { slot, generation }
+                            | Owner::Flock { slot, generation } => {
                                 descriptions.live(Token { slot, generation })
                             }
                         },
@@ -4379,7 +4380,8 @@ impl Fs {
                         SWEEP_EMPTY_RUN,
                         |owner| match owner {
                             Owner::Process(pid) => page.is_some_and(|page| page.live(pid)),
-                            Owner::Description { slot, generation } => {
+                            Owner::Description { slot, generation }
+                            | Owner::Flock { slot, generation } => {
                                 descriptions.live(Token { slot, generation })
                             }
                         },
@@ -4415,7 +4417,7 @@ impl Fs {
                 },
                 |owner| match owner {
                     Owner::Process(pid) => page.is_some_and(|page| page.live(pid)),
-                    Owner::Description { slot, generation } => {
+                    Owner::Description { slot, generation } | Owner::Flock { slot, generation } => {
                         descriptions.live(Token { slot, generation })
                     }
                 },
@@ -5573,7 +5575,7 @@ impl Fs {
     ) -> Result<proto_fs::LockReply, u32> {
         wire.validate().map_err(|error| error.code())?;
         self.authenticate(fds, owner)?;
-        if !wire.command.ofd() && !self.register_lifetimes() {
+        if !wire.command.described() && !self.register_lifetimes() {
             return Err(proto_fs::NO_LOCKS);
         }
         let captured = self.ram.capture_lock(fds, wire)?;
@@ -5581,7 +5583,7 @@ impl Fs {
         let (storage, descriptions) = self.ram.lock_parts();
         let live = |owner| match owner {
             Owner::Process(pid) => page.is_some_and(|page| page.live(pid)),
-            Owner::Description { slot, generation } => {
+            Owner::Description { slot, generation } | Owner::Flock { slot, generation } => {
                 descriptions.live(Token { slot, generation })
             }
         };

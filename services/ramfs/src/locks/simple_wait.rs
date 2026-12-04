@@ -433,7 +433,7 @@ impl<H> Waits<H> {
     #[inline(always)]
     fn incompatible(a: &Request, b: &Request) -> bool {
         matches!((a.command, b.command), (Command::Set(Some(ak)), Command::Set(Some(bk)))
-            if a.owner != b.owner && (ak == Kind::Write || bk == Kind::Write) && a.range.overlaps(b.range))
+            if a.owner != b.owner && a.owner.meets(b.owner) && (ak == Kind::Write || bk == Kind::Write) && a.range.overlaps(b.range))
     }
     /// Writer FIFO: a requester that holds no lock on any inode yields to the
     /// first older incompatible waiter. A holder yields to nobody. A holder

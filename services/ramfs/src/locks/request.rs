@@ -27,10 +27,10 @@ impl Ram<'_> {
             fds,
             LockStart {
                 description: wire.description,
-                command: if wire.mode.ofd() {
-                    proto_fs::LockCommand::SetOfd
-                } else {
-                    proto_fs::LockCommand::SetPid
+                command: match wire.mode {
+                    proto_fs::WaitMode::Pid => proto_fs::LockCommand::SetPid,
+                    proto_fs::WaitMode::Ofd => proto_fs::LockCommand::SetOfd,
+                    proto_fs::WaitMode::Flock => proto_fs::LockCommand::SetFlock,
                 },
                 kind: wire.kind,
                 whence: wire.whence,
@@ -61,13 +61,20 @@ impl Ram<'_> {
             LockKind::Write => Some(Kind::Write),
             LockKind::Unlock => None,
         };
+        // flock(2) needs no open mode: a shared or exclusive lock goes on any descriptor.
         if !wire.command.get()
+            && !wire.command.flock()
             && (kind == Some(Kind::Read) && flags & 3 == proto_fs::WRITE_ONLY
                 || kind == Some(Kind::Write) && flags & 3 == proto_fs::READ_ONLY)
         {
             return Err(proto_fs::BAD_FD);
         }
-        let owner = if wire.command.ofd() {
+        let owner = if wire.command.flock() {
+            Owner::Flock {
+                slot: source.description.slot,
+                generation: source.description.generation,
+            }
+        } else if wire.command.ofd() {
             Owner::Description {
                 slot: source.description.slot,
                 generation: source.description.generation,
@@ -122,7 +129,7 @@ pub fn reply(result: Result<Response, Error>) -> LockReply {
                         };
                     }
                 },
-                Owner::Description { .. } => -1,
+                Owner::Description { .. } | Owner::Flock { .. } => -1,
             };
             (
                 0,
@@ -204,6 +211,7 @@ mod tests {
                 LockCommand::SetOfd,
                 LockCommand::GetPid,
                 LockCommand::GetOfd,
+                LockCommand::SetFlock,
             ] {
                 for kind in [LockKind::Read, LockKind::Write, LockKind::Unlock] {
                     let request = LockStart {
@@ -215,6 +223,7 @@ mod tests {
                     let expected = if command == LockCommand::GetPid && kind == LockKind::Unlock {
                         Err(proto_fs::INVALID_ARGUMENT)
                     } else if !command.get()
+                        && !command.flock()
                         && (kind == LockKind::Read && mode == WRITE_ONLY
                             || kind == LockKind::Write && mode == READ_ONLY)
                     {
@@ -231,6 +240,49 @@ mod tests {
             }
             ram.close(&mut fds, fd).unwrap();
         }
+    }
+    #[test]
+    fn flock_owns_by_the_description_in_a_space_of_its_own() {
+        let mut ram = Ram::default();
+        let mut fds = Fds {
+            binding: crate::authority::Binding::Active(who(257)),
+            ..Fds::default()
+        };
+        let fd = ram.open(&mut fds, "/tmp/probe", READ_ONLY).unwrap();
+        let original = wire(&ram, &fds, fd);
+        let of = |command| {
+            let wire = LockStart {
+                command,
+                pid: 0,
+                ..original
+            };
+            ram.capture_lock(&fds, wire).unwrap().request.owner
+        };
+        let flock = of(LockCommand::SetFlock);
+        let ofd = of(LockCommand::SetOfd);
+        assert!(matches!(flock, Owner::Flock { .. }));
+        assert!(matches!(ofd, Owner::Description { .. }));
+        assert!(!flock.meets(ofd) && !flock.meets(Owner::Process(257)));
+        assert!(ofd.meets(Owner::Process(257)) && flock.meets(flock));
+        assert!(ofd.closes_with(ofd) && flock.closes_with(ofd) && !ofd.closes_with(flock));
+        // A flock of a read-only descriptor is no BAD_FD, and a wait asks the same.
+        let request = proto_fs::WaitStart {
+            key: proto_fs::WaitKey {
+                slot: 0,
+                generation: 1,
+            },
+            description: original.description,
+            mode: proto_fs::WaitMode::Flock,
+            kind: LockKind::Write,
+            whence: 0,
+            start: 0,
+            length: 0,
+            pid: 0,
+        };
+        assert_eq!(
+            ram.capture_wait(&fds, request).unwrap().request.owner,
+            flock
+        );
     }
     #[test]
     fn exact_true_fd_and_regular_file_are_required() {
