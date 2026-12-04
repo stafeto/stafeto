@@ -806,6 +806,9 @@ fn peercred(fd: i32, out: &mut [u8]) -> Result<usize, i32> {
 /// getsockopt: the int of the option into `out`; its true length, 4.
 pub fn getsockopt(fd: i32, level: i32, name: i32, out: &mut [u8]) -> Result<usize, i32> {
     if level == SOL_SOCKET && name == SO_PEERCRED {
+        #[cfg(feature = "break-wl-no-peercred")]
+        return Err(ENOPROTOOPT);
+        #[cfg(not(feature = "break-wl-no-peercred"))]
         return peercred(fd, out);
     }
     if crate::fastnet::is_fast(fd) {
@@ -928,7 +931,9 @@ fn rights(
 ) -> Result<usize, i32> {
     let mut at = 0;
     let mut count = 0;
-    while control.len() - at >= CMSG_HEADER {
+    // `at` passes the end after the last message when the buffer is no multiple of 8 (a buffer
+    // of CMSG_LEN for one descriptor is 20 bytes): the rest is then none.
+    while control.len().saturating_sub(at) >= CMSG_HEADER {
         let len = usize::from_ne_bytes(control[at..at + 8].try_into().unwrap());
         let level = i32::from_ne_bytes(control[at + 8..at + 12].try_into().unwrap());
         let ty = i32::from_ne_bytes(control[at + 12..at + 16].try_into().unwrap());
