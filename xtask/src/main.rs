@@ -3630,7 +3630,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-const DATAFS_BREAKS: [&str; 22] = [
+pub(crate) const DATAFS_BREAKS: [&str; 22] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -3673,28 +3673,68 @@ fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
         .collect()
 }
 
-fn datafs_breaks(named: &[String]) -> Result<(), String> {
-    let chosen = datafs_breaks_chosen(named)?;
-    let mut ok = cargo();
-    ok.args(["test", "--package", "datafs", "--lib"]);
-    run_cmd(&mut ok)?;
-    for feature in chosen {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "datafs",
-            "--lib",
-            "--features",
-            feature,
-        ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                println!("datafs-breaks: {feature} is caught by the host tests of datafs");
+/// The host tests of `lib/datafs` that each build a volume of gigabytes in memory (the peak
+/// resident sizes measured on a Mac, one test at a time: 9.3, 6.3, 3.9 and 2.2 GB). Run together
+/// with the others on a runner of 16 GB, two of them at once took the machine down (the nightly
+/// run 47279099209), so the runs below put them last and one at a time. The names are the
+/// start of the path of a test inside the crate.
+const DATAFS_HEAVY_TESTS: [&str; 4] = [
+    "tests_scale::with_wear_levelling_the_table_leaves_the_disk_of_the_walk",
+    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_trust_prog",
+    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_wayposts",
+    "tests_tail::a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new",
+];
+
+/// The threads of the tests that are not heavy: the cores of a runner.
+const DATAFS_TEST_THREADS: &str = "4";
+
+/// The two runs of the host tests of `lib/datafs` with the features `features`: every test but the
+/// heavy ones with `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
+fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
+    let mut base: Vec<String> = ["test", "--package", "datafs", "--lib"]
+        .map(String::from)
+        .to_vec();
+    for feature in features {
+        base.extend(["--features".to_owned(), (*feature).to_owned()]);
+    }
+    base.push("--".to_owned());
+    let mut rest = base.clone();
+    rest.extend(["--test-threads".to_owned(), DATAFS_TEST_THREADS.to_owned()]);
+    for heavy in DATAFS_HEAVY_TESTS {
+        rest.extend(["--skip".to_owned(), heavy.to_owned()]);
+    }
+    let mut heavy_runs = base;
+    heavy_runs.extend(["--test-threads".to_owned(), "1".to_owned()]);
+    heavy_runs.extend(DATAFS_HEAVY_TESTS.map(String::from));
+    [rest, heavy_runs]
+}
+
+/// Whether the host tests of `lib/datafs` with `features` pass: the first run that fails ends it.
+fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
+    for words in datafs_test_runs(features) {
+        let mut run = cargo();
+        run.args(&words);
+        if features.is_empty() {
+            run_cmd(&mut run)?;
+        } else {
+            match run.output() {
+                Ok(o) if !o.status.success() => return Ok(false),
+                Ok(_) => {}
+                Err(e) => return Err(e.to_string()),
             }
-            Ok(_) => return Err(format!("{feature} passed the host tests of datafs")),
-            Err(e) => return Err(e.to_string()),
         }
+    }
+    Ok(true)
+}
+
+pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
+    let chosen = datafs_breaks_chosen(named)?;
+    datafs_tests_pass(&[])?;
+    for feature in chosen {
+        if datafs_tests_pass(&[feature])? {
+            return Err(format!("{feature} passed the host tests of datafs"));
+        }
+        println!("datafs-breaks: {feature} is caught by the host tests of datafs");
     }
     Ok(())
 }
@@ -16056,6 +16096,30 @@ mod tests {
             56 * 365 * 86_400 + 14 * 86_400
         );
     }
+    #[test]
+    fn the_heavy_tests_of_datafs_run_alone_and_the_others_skip_them() {
+        let [rest, heavy] = datafs_test_runs(&["break-datafs-sync"]);
+        assert!(
+            rest.windows(2)
+                .any(|w| w == ["--features", "break-datafs-sync"])
+        );
+        assert!(heavy.windows(2).any(|w| w == ["--test-threads", "1"]));
+        for name in DATAFS_HEAVY_TESTS {
+            assert!(rest.windows(2).any(|w| w[0] == "--skip" && w[1] == name));
+            assert!(heavy.iter().any(|a| a == name));
+            assert!(!rest.iter().any(|a| a == name) || rest.contains(&"--skip".to_owned()));
+        }
+        assert!(!heavy.iter().any(|a| a == "--skip"));
+        // Each name is a test of the crate: the module's file has the function.
+        for name in DATAFS_HEAVY_TESTS {
+            let (module, test) = name.split_once("::").unwrap();
+            let text =
+                std::fs::read_to_string(root().join("lib/datafs/src").join(format!("{module}.rs")))
+                    .unwrap();
+            assert!(text.contains(&format!("fn {test}(")), "{name}");
+        }
+    }
+
     #[test]
     fn datafs_breaks_runs_every_break_or_the_ones_named() {
         assert_eq!(

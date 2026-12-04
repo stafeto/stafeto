@@ -30,6 +30,8 @@ on:
           - all
           - nightly-boots
           - nightly-breaks
+          - nightly-datafs-1
+          - nightly-datafs-2
           - nightly-stress
       report:
         description: "Open or close the issue of the night after the run"
@@ -139,7 +141,7 @@ jobs:
         # of the input, so that no free text reaches this expression). `nightly-stress` joins the
         # list here when `NIGHTLY_STRESS` in xtask/src/ci.rs holds a case; a test holds the two
         # together. It can always be chosen by name.
-        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks"]' || format('["{0}"]', inputs.group)) }}
+        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks","nightly-datafs-1","nightly-datafs-2"]' || format('["{0}"]', inputs.group)) }}
     env:
       GROUP: ${{ matrix.group }}
     steps:
