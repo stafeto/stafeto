@@ -862,7 +862,10 @@ static void fork_hold(void) {
         }
         ok = ok && exited_ok(pid);
         if (keeper > 0) {
-            write(gate[1], "g", 1);
+            if (write(gate[1], "g", 1) != 1) {
+                ok = 0;
+                kill(keeper, SIGKILL);
+            }
             ok = exited_ok(keeper) && ok;
         }
         close(gate[0]), close(gate[1]), close(back[0]), close(back[1]);
@@ -961,7 +964,10 @@ static void clofork_hold(void) {
         }
         ok = ok && exited_ok(pid);
         if (keeper > 0) {
-            write(gate[1], "g", 1);
+            if (write(gate[1], "g", 1) != 1) {
+                ok = 0;
+                kill(keeper, SIGKILL);
+            }
             ok = exited_ok(keeper) && ok;
         }
         close(gate[0]), close(gate[1]), close(back[0]), close(back[1]);
