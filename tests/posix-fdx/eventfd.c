@@ -191,6 +191,30 @@ static void epollet_waker(void) {
     row("eventfd.epollet-waker", ok);
 }
 
+/* An edge-triggered watch of a pipe and of a unix socket is as it was: one edge for the data that
+ * came, none until the data was read to EAGAIN and more came (the counts of the eventfds ride only
+ * in the items of eventfds). */
+static void epollet_pipe_socket(void) {
+    int pp[2], sv[2], ep = epoll_create1(0), ok = 0;
+    if (ep >= 0 && pipe2(pp, O_NONBLOCK) == 0 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sv) == 0) {
+        struct epoll_event ev = {EPOLLIN | EPOLLET, {.fd = pp[0]}}, out[4];
+        ok = epoll_ctl(ep, EPOLL_CTL_ADD, pp[0], &ev) == 0;
+        ev.data.fd = sv[0];
+        ok = ok && epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &ev) == 0 && epoll_wait(ep, out, 4, 0) == 0;
+        for (int round = 0; ok && round < 2; round++) {
+            char b[8];
+            ok = write(pp[1], "p", 1) == 1 && write(sv[1], "s", 1) == 1;
+            ok = ok && epoll_wait(ep, out, 4, 1000) == 2;
+            ok = ok && read(pp[0], b, sizeof b) == 1 && read(sv[0], b, sizeof b) == 1;
+            ok = ok && read(pp[0], b, sizeof b) == -1 && errno == EAGAIN && read(sv[0], b, sizeof b) == -1 &&
+                 errno == EAGAIN && epoll_wait(ep, out, 4, 0) == 0;
+        }
+        close(pp[0]), close(pp[1]), close(sv[0]), close(sv[1]);
+    }
+    if (ep >= 0) close(ep);
+    row("eventfd.epollet-pipe-socket", ok);
+}
+
 static void fork_shared(void) {
     int fd = eventfd(0, 0), ok = 0;
     pid_t pid = fd < 0 ? -1 : fork();
@@ -322,6 +346,7 @@ void fdx_eventfd(void) {
     epoll_level();
     epollet_rewrite();
     epollet_waker();
+    epollet_pipe_socket();
     fork_shared();
     scm_shared();
     exec_kept();

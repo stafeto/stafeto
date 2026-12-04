@@ -121,3 +121,4 @@ signalfd.timer-overrun: yes
 signalfd.read-eintr: yes
 signalfd.smp-once: yes
 eventfd.epollet-waker: yes
+eventfd.epollet-pipe-socket: yes

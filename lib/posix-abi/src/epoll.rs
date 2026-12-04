@@ -75,7 +75,7 @@ const DISABLED: u8 = 8;
 /// A record the service has not answered for yet.
 const PENDING_ADD: u8 = 16;
 /// A record of an eventfd: by edge it is told of every write, which the pipe service counts
-/// (`watch::SEQ`), and keeps the count it saw last in the bits 16 to 23 of `aux`.
+/// (`watch::SEQ`, 32 bits), and keeps the count it saw last in `aux` and `seen_high`.
 const EVENT: u8 = 32;
 
 /// A record: 32 bytes.
@@ -89,11 +89,26 @@ struct Entry {
     /// for the records by edge).
     aux: u32,
     flags: u8,
+    /// The high half of the write count of an eventfd seen last (`count_seen`).
+    seen_high: u16,
     data: u64,
     /// The generation of the descriptor number when the record was made.
     fd_generation: u64,
 }
 const _: () = assert!(core::mem::size_of::<Entry>() == 32);
+
+impl Entry {
+    /// The write count of an eventfd the record saw last: its low half in the bits 16 to 31 of
+    /// `aux` (the low bits hold the events reported), its high half in `seen_high`.
+    fn count_seen(&self) -> u32 {
+        (self.aux >> 16) | u32::from(self.seen_high) << 16
+    }
+
+    fn set_count_seen(&mut self, count: u32) {
+        self.aux = (self.aux & 0xffff) | (count & 0xffff) << 16;
+        self.seen_high = (count >> 16) as u16;
+    }
+}
 const _: () = assert!(PAGE_ENTRIES * 32 == 4096);
 
 struct Instance {
@@ -718,6 +733,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
             events: event.events,
             aux,
             flags,
+            seen_high: 0,
             data: event.data,
             fd_generation: generation,
         };
@@ -791,6 +807,7 @@ fn modify(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) ->
         e.flags &= !DISABLED;
         if e.flags & NET == 0 {
             e.aux = 0;
+            e.seen_high = 0;
         }
         let label = label_of(idx, e.egen);
         Ok((label, inst.set))
@@ -904,10 +921,10 @@ fn pwait_inner(
 /// descriptors, as the entries of a poll.
 struct Gathered {
     items: [posix_types::PollFd; NON_NET_MAX],
-    /// What each entry asks of the service beyond its `events` (the write sequence of an eventfd).
-    extra: [u32; NON_NET_MAX],
-    /// The write sequence each entry came back with.
-    seq: [u8; NON_NET_MAX],
+    /// What each entry asks of the service beyond its `events` (the write count of an eventfd).
+    extra: [wait::Counted; NON_NET_MAX],
+    /// The write count each entry came back with.
+    seq: [u32; NON_NET_MAX],
     index: [u16; NON_NET_MAX],
     egen: [u16; NON_NET_MAX],
     len: usize,
@@ -919,7 +936,7 @@ fn gather(id: u32) -> Result<Gathered, i32> {
     with_instance(id, |inst| {
         let mut g = Gathered {
             items: [posix_types::PollFd::default(); NON_NET_MAX],
-            extra: [0; NON_NET_MAX],
+            extra: [wait::Counted { flags: 0, since: 0 }; NON_NET_MAX],
             seq: [0; NON_NET_MAX],
             index: [0; NON_NET_MAX],
             egen: [0; NON_NET_MAX],
@@ -952,12 +969,17 @@ fn gather(id: u32) -> Result<Gathered, i32> {
                     // (the write that changes it is the edge, the counter that stays not 0 is
                     // none).
                     asked |= e.events & proto_wire::watch::READ;
-                    g.extra[g.len] = proto_wire::watch::SEQ
-                        | if e.aux & proto_wire::watch::READ != 0 {
-                            proto_wire::watch::SINCE | (e.aux & proto_wire::watch::SEQ_MASK)
-                        } else {
-                            0
-                        };
+                    g.extra[g.len] = if e.aux & proto_wire::watch::READ != 0 {
+                        wait::Counted {
+                            flags: proto_wire::watch::SEQ | proto_wire::watch::SINCE,
+                            since: e.count_seen(),
+                        }
+                    } else {
+                        wait::Counted {
+                            flags: proto_wire::watch::SEQ,
+                            since: 0,
+                        }
+                    };
                 }
                 g.items[g.len] = posix_types::PollFd {
                     fd: i32::from(e.fd),
@@ -1520,8 +1542,7 @@ fn deliver_others(id: u32, g: &Gathered, out: &mut [EpollEvent]) -> Result<usize
                 // since the last report (or the first report) is an edge, though the events were
                 // reported before and the counter never went to 0.
                 e.aux &= !proto_wire::watch::READ;
-                e.aux = (e.aux & !proto_wire::watch::SEQ_MASK)
-                    | u32::from(g.seq[k]) << proto_wire::watch::SEQ_SHIFT;
+                e.set_count_seen(g.seq[k]);
             }
             if edge {
                 deliver &= !e.aux;

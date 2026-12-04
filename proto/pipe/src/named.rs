@@ -273,6 +273,9 @@ pub struct WatchSet {
     pub len: usize,
     pub items: [proto_wire::watch::Item; proto_wire::watch::MAX],
     pub generations: [u64; proto_wire::watch::MAX],
+    /// The write count of an eventfd the layer saw last, for an item with `watch::SINCE` (a word
+    /// that follows the events of the item on the wire).
+    pub since: [u32; proto_wire::watch::MAX],
 }
 impl Default for WatchSet {
     fn default() -> Self {
@@ -295,6 +298,7 @@ impl WatchSet {
                 events: 0,
             }; proto_wire::watch::MAX],
             generations: [0; proto_wire::watch::MAX],
+            since: [0; proto_wire::watch::MAX],
         }
     }
     pub fn endpoint(&self, i: usize) -> Endpoint {
@@ -330,10 +334,17 @@ impl WatchSet {
             };
             let events = le32(rest, at).ok_or(Status::BadSize)?;
             at += 4;
+            let bits =
+                proto_wire::watch::EVENTS | proto_wire::watch::SEQ | proto_wire::watch::SINCE;
             if !(Endpoint { id, generation }).valid()
-                || events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS) != 0
+                || events & !bits != 0
+                || events & proto_wire::watch::SINCE != 0 && events & proto_wire::watch::SEQ == 0
             {
                 return Err(Status::BadSize);
+            }
+            if events & proto_wire::watch::SINCE != 0 {
+                set.since[i] = le32(rest, at).ok_or(Status::BadSize)?;
+                at += 4;
             }
             set.items[i] = proto_wire::watch::Item {
                 description: id,
@@ -353,12 +364,18 @@ impl WatchSet {
         w.u32(self.len as u32)?;
         for i in 0..self.len {
             self.endpoint(i).write(w)?;
-            if self.items[i].events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS)
-                != 0
+            let events = self.items[i].events;
+            let bits =
+                proto_wire::watch::EVENTS | proto_wire::watch::SEQ | proto_wire::watch::SINCE;
+            if events & !bits != 0
+                || events & proto_wire::watch::SINCE != 0 && events & proto_wire::watch::SEQ == 0
             {
                 return Err(Status::BadSize);
             }
-            w.u32(self.items[i].events)?;
+            w.u32(events)?;
+            if events & proto_wire::watch::SINCE != 0 {
+                w.u32(self.since[i])?;
+            }
         }
         Ok(())
     }
@@ -367,14 +384,41 @@ impl WatchSet {
             .filter(move |&i| !(0..i).any(|j| self.endpoint(j) == self.endpoint(i)))
             .map(|i| self.endpoint(i))
     }
-    pub fn ready(&self, mut readiness: impl FnMut(Endpoint) -> u32) -> proto_wire::watch::Ready {
+    pub fn ready(&self, readiness: impl FnMut(Endpoint) -> u32) -> proto_wire::watch::Ready {
+        self.ready_counted(readiness, |_| None)
+    }
+    /// The readiness of every element, with the write count of the eventfds: `counts` gives the
+    /// count of an endpoint that is an eventfd. An element with `SEQ` gets it in `seq` when it has
+    /// an event to give; with `SINCE` the read events count only when the count is not the one
+    /// the request holds.
+    pub fn ready_counted(
+        &self,
+        mut readiness: impl FnMut(Endpoint) -> u32,
+        mut counts: impl FnMut(Endpoint) -> Option<u32>,
+    ) -> proto_wire::watch::Ready {
+        use proto_wire::watch::{ALWAYS, READ, SEQ, SINCE, WIRE_EVENTS};
         let mut ready = proto_wire::watch::Ready {
             len: self.len,
             events: [0; proto_wire::watch::MAX],
+            seq: [0; proto_wire::watch::MAX],
         };
         for i in 0..self.len {
-            ready.events[i] =
-                proto_wire::watch::answer(readiness(self.endpoint(i)), self.items[i].events);
+            let asked = self.items[i].events;
+            let mut events = readiness(self.endpoint(i)) & ((asked & WIRE_EVENTS) | ALWAYS);
+            let count = if asked & (SEQ | SINCE) != 0 {
+                counts(self.endpoint(i))
+            } else {
+                None
+            };
+            if let Some(now) = count {
+                if asked & SINCE != 0 && now == self.since[i] {
+                    events &= !READ;
+                }
+                if events != 0 {
+                    ready.seq[i] = now;
+                }
+            }
+            ready.events[i] = events;
         }
         ready
     }
@@ -394,7 +438,7 @@ mod tests {
         for i in 0..set.len {
             let endpoint = Endpoint::parse(&mut body)?;
             let events = body.u32()?;
-            if events & !(proto_wire::watch::EVENTS | proto_wire::watch::SEQ_BITS) != 0 {
+            if events & !proto_wire::watch::EVENTS != 0 {
                 return Err(Status::BadSize);
             }
             set.items[i] = proto_wire::watch::Item {
@@ -577,5 +621,29 @@ mod tests {
                 proto_wire::watch::IN
             ]
         );
+    }
+
+    #[test]
+    fn an_item_since_carries_the_count_the_layer_saw() {
+        use proto_wire::watch::{IN, SEQ, SINCE};
+        let mut set = WatchSet::new();
+        set.len = 2;
+        set.items[0] = proto_wire::watch::Item {
+            description: crate::event::EVENT_END | 3,
+            events: IN | SEQ | SINCE,
+        };
+        set.since[0] = 0xdead_beef;
+        set.items[1] = proto_wire::watch::Item {
+            description: 5,
+            events: IN,
+        };
+        let mut w = Writer::new();
+        set.write(&mut w).unwrap();
+        assert_eq!(WatchSet::parse(Reader::new(w.as_bytes())), Ok(set));
+        // SINCE without SEQ, and the bits of no meaning, are refused.
+        set.items[0].events = IN | SINCE;
+        assert_eq!(set.write(&mut Writer::new()), Err(Status::BadSize));
+        set.items[0].events = IN | 0x400;
+        assert_eq!(set.write(&mut Writer::new()), Err(Status::BadSize));
     }
 }

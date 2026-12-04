@@ -30,34 +30,15 @@ pub const ALWAYS: u32 = ERR | HUP | NVAL;
 pub const RDHUP: u32 = 0x2000;
 /// The bits an item and a readiness may carry.
 pub const WIRE_EVENTS: u32 = EVENTS | RDHUP;
-/// Item bit (eventfd only): the readiness carries the write sequence of the eventfd in bits 16 to
-/// 23 (`SEQ_MASK`), when it has an event to give.
+/// Item bit of the pipe service (eventfd only): the readiness of the element carries the write
+/// count of the eventfd, in the `seq` array of the reply, when it has an event to give. The other
+/// services refuse an item that has it (`Set::parse`: BAD_SIZE).
 pub const SEQ: u32 = 0x4000;
-/// Item bit (eventfd only, with `SEQ`): the events `READ` count only when the write sequence of
-/// the eventfd differs from the one in bits 16 to 23 of the item, which the layer saw last. A
-/// write changes the sequence, so an edge-triggered watch is told of each write, whatever the
-/// counter held.
+/// Item bit of the pipe service (eventfd only): the read events count only when the write count of
+/// the eventfd differs from the count that follows the item in the request, the one the layer saw
+/// last. Every write changes the count, so an edge-triggered watch is told of each write whatever
+/// the counter held. The bit goes with `SEQ`.
 pub const SINCE: u32 = 0x8000;
-pub const SEQ_SHIFT: u32 = 16;
-/// The bits of the write sequence in a readiness and in an item.
-pub const SEQ_MASK: u32 = 0xff << SEQ_SHIFT;
-/// The bits of the write sequence an item may carry.
-pub const SEQ_BITS: u32 = SEQ | SINCE | SEQ_MASK;
-/// The bits an item may carry.
-pub const ITEM_BITS: u32 = WIRE_EVENTS | SEQ_BITS;
-
-/// The events of the element asked for as `asked` out of the readiness `word` of its queue (an
-/// eventfd's word carries its write sequence in `SEQ_MASK`).
-pub const fn answer(word: u32, asked: u32) -> u32 {
-    let mut out = word & ((asked & WIRE_EVENTS) | ALWAYS);
-    if asked & SINCE != 0 && (word & SEQ_MASK) == (asked & SEQ_MASK) {
-        out &= !READ;
-    }
-    if asked & (SEQ | SINCE) != 0 && out != 0 {
-        out |= word & SEQ_MASK;
-    }
-    out
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Item {
@@ -99,7 +80,7 @@ impl Set {
                 description: body.u32()?,
                 events: body.u32()?,
             };
-            if item.events & !ITEM_BITS != 0 {
+            if item.events & !WIRE_EVENTS != 0 {
                 return Err(Status::BadSize);
             }
         }
@@ -113,7 +94,7 @@ impl Set {
         }
         w.u32(self.len as u32)?;
         for item in &self.items[..self.len] {
-            if item.events & !ITEM_BITS != 0 {
+            if item.events & !WIRE_EVENTS != 0 {
                 return Err(Status::BadSize);
             }
             w.u32(item.description)?;
@@ -165,9 +146,10 @@ impl Set {
         let mut ready = Ready {
             len: self.len,
             events: [0; MAX],
+            seq: [0; MAX],
         };
         for (out, item) in ready.events[..self.len].iter_mut().zip(&self.items) {
-            *out = answer(readiness(item.description), item.events);
+            *out = readiness(item.description) & (item.events | ALWAYS);
         }
         ready
     }
@@ -187,6 +169,9 @@ pub fn key(mut body: Reader<'_>) -> Result<u64, Status> {
 pub struct Ready {
     pub len: usize,
     pub events: [u32; MAX],
+    /// The write count of the eventfd of each element that asked for it (`SEQ`), 0 for the others.
+    /// The reply carries the array after the events when any is not 0.
+    pub seq: [u32; MAX],
 }
 
 impl Ready {
@@ -201,6 +186,11 @@ impl Ready {
         for &event in &self.events[..self.len] {
             w.u32(event)?;
         }
+        if self.seq[..self.len].iter().any(|&count| count != 0) {
+            for &count in &self.seq[..self.len] {
+                w.u32(count)?;
+            }
+        }
         Ok(())
     }
     pub fn parse(mut body: Reader<'_>) -> Result<Self, Status> {
@@ -211,11 +201,18 @@ impl Ready {
         let mut ready = Self {
             len,
             events: [0; MAX],
+            seq: [0; MAX],
         };
         for event in &mut ready.events[..len] {
             *event = body.u32()?;
-            if *event & !(WIRE_EVENTS | SEQ_MASK) != 0 {
+            if *event & !WIRE_EVENTS != 0 {
                 return Err(Status::BadSize);
+            }
+        }
+        // The counts of the eventfds come after the events when there are any.
+        if body.left() != 0 {
+            for count in &mut ready.seq[..len] {
+                *count = body.u32()?;
             }
         }
         body.finish()?;
@@ -402,37 +399,35 @@ mod tests {
         let mut w = Writer::new();
         set.write(&mut w).unwrap();
         assert_eq!(Set::parse(Reader::new(w.as_bytes())), Ok(set));
-        set.items[0].events = 0x400;
+        set.items[0].events = 0x4000;
         assert_eq!(set.write(&mut Writer::new()), Err(Status::BadSize));
         assert_eq!(key(Reader::new(&0u64.to_le_bytes())), Err(Status::BadSize));
-        // The write sequence of an eventfd goes in an item and comes back in a readiness.
-        set.items[0].events = IN | SEQ | SINCE | 7 << SEQ_SHIFT;
-        let mut w = Writer::new();
-        set.write(&mut w).unwrap();
-        assert_eq!(Set::parse(Reader::new(w.as_bytes())), Ok(set));
     }
 
     #[test]
-    fn a_since_item_hears_of_a_write_the_counter_hid() {
-        let word = |seq: u32| READ | WRITE | seq << SEQ_SHIFT;
-        // An item with no sequence takes the events as before, and the sequence stays out.
-        assert_eq!(answer(word(3), IN), IN);
-        assert_eq!(answer(word(3), OUT), OUT);
-        // SEQ brings the sequence with an event.
-        assert_eq!(answer(word(3), IN | SEQ), IN | 3 << SEQ_SHIFT);
-        assert_eq!(answer(READ, OUT | SEQ), 0);
-        // SINCE: the same sequence is no event, another is, whatever the counter held.
-        assert_eq!(answer(word(3), IN | SEQ | SINCE | 3 << SEQ_SHIFT), 0);
-        assert_eq!(
-            answer(word(4), IN | SEQ | SINCE | 3 << SEQ_SHIFT),
-            IN | 4 << SEQ_SHIFT
-        );
-        // An eventfd that holds nothing has no event to give, whatever its sequence.
-        assert_eq!(answer(WRITE | 9 << SEQ_SHIFT, IN | SEQ | SINCE), 0);
-        // The events that are always told come through.
-        assert_eq!(
-            answer(HUP | 3 << SEQ_SHIFT, IN | SEQ | SINCE | 3 << SEQ_SHIFT),
-            HUP | 3 << SEQ_SHIFT
-        );
+    fn the_counts_of_the_eventfds_follow_the_events_of_a_reply() {
+        let mut ready = Ready {
+            len: 3,
+            events: [0; MAX],
+            seq: [0; MAX],
+        };
+        ready.events[..3].copy_from_slice(&[IN, 0, OUT]);
+        // No count: the reply is the old one, and the services that know none read it as before.
+        let mut w = Writer::new();
+        ready.write(&mut w).unwrap();
+        assert_eq!(w.as_bytes().len(), 4 * 4);
+        assert_eq!(Ready::parse(Reader::new(w.as_bytes())), Ok(ready));
+        // A count after the events, a whole word, past the range of a byte.
+        ready.seq[0] = 0x0123_4567;
+        let mut w = Writer::new();
+        ready.write(&mut w).unwrap();
+        assert_eq!(w.as_bytes().len(), 7 * 4);
+        assert_eq!(Ready::parse(Reader::new(w.as_bytes())), Ok(ready));
+        // Half an array is refused.
+        assert!(Ready::parse(Reader::new(&w.as_bytes()[..6 * 4])).is_err());
+        // The services of the terminal and the network refuse an item that asks for a count.
+        let mut set = set();
+        set.items[0].events = IN | SEQ | SINCE;
+        assert_eq!(set.write(&mut Writer::new()), Err(Status::BadSize));
     }
 }

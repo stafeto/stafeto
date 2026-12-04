@@ -1864,6 +1864,7 @@ impl Net {
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
+            seq: [0; watch::MAX],
         };
         for (i, item) in set.items[..set.len].iter().enumerate() {
             let Some(place) = self.find(&s.data.held, item.description) else {

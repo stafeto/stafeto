@@ -981,6 +981,7 @@ impl PipeService {
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
+            seq: [0; watch::MAX],
         };
         for (i, queue) in queues.iter_mut().enumerate().take(set.len) {
             let endpoint = set.endpoint(i);
@@ -989,7 +990,19 @@ impl PipeService {
                 Err(code) => return status(code),
             };
             *queue = canonical as u16;
-            ready.events[i] = watch::answer(events, set.items[i].events);
+            let asked = set.items[i].events;
+            ready.events[i] = events & (asked & watch::WIRE_EVENTS | watch::ALWAYS);
+            // An eventfd by edge: the count of its writes (`watch::SEQ`, `watch::SINCE`).
+            if asked & (watch::SEQ | watch::SINCE) != 0
+                && let Some(now) = self.pipes.queue_count(canonical)
+            {
+                if asked & watch::SINCE != 0 && now == set.since[i] {
+                    ready.events[i] &= !watch::READ;
+                }
+                if ready.events[i] != 0 {
+                    ready.seq[i] = now;
+                }
+            }
         }
         rt::service::step_detail(set.len as u64);
         if ready.any() {
@@ -1117,7 +1130,15 @@ impl PipeService {
             }
         }
         rt::service::step_detail(set.len as u64);
-        let ready = set.ready(|endpoint| self.pipes.readiness_endpoint(&s.data.held, endpoint));
+        let ready = set.ready_counted(
+            |endpoint| self.pipes.readiness_endpoint(&s.data.held, endpoint),
+            |endpoint| {
+                self.pipes
+                    .watch_endpoint(&s.data.held, endpoint)
+                    .ok()
+                    .and_then(|(queue, _)| self.pipes.queue_count(queue))
+            },
+        );
         if cancel {
             let at = self.watches.place(label, key).unwrap();
             let queues = *self.watches.queues_at(at).unwrap();

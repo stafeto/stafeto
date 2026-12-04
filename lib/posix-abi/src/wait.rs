@@ -22,6 +22,14 @@ pub const MAX: usize = POLL_INLINE;
 const LIMIT: usize = MAX;
 const _: () = assert!(LIMIT >= watch::MAX && LIMIT <= 256);
 
+/// What an entry of an eventfd by edge asks of the pipe service beyond its events: the bits
+/// `watch::SEQ` and `watch::SINCE`, and with `SINCE` the write count the layer saw last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub flags: u32,
+    pub since: u32,
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// How many waits were built (`Watching::build`), for the probes: the loop of
 /// `epoll_pwait` builds one for a call and again when its records change.
@@ -169,6 +177,8 @@ struct Subscription {
     label: u64,
     set: proto_pipe::WatchSet,
     original: [u8; watch::MAX],
+    /// The write counts of the last reply (`watch::SEQ`).
+    counts: [u32; watch::MAX],
     /// The service of this watch went away (its channel is closed or its handle is stale):
     /// the descriptors of the watch report POLLERR from now on and nothing is left to cancel.
     gone: bool,
@@ -183,6 +193,7 @@ impl Subscription {
         label: 0,
         set: proto_pipe::WatchSet::new(),
         original: [0; watch::MAX],
+        counts: [0; watch::MAX],
         gone: false,
     };
     /// The service is gone: its descriptors say POLLERR, no key is held.
@@ -214,10 +225,11 @@ impl Subscription {
         };
         self.set.len += 1;
     }
-    fn merge(&self, incoming: watch::Ready, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
+    fn merge(&mut self, incoming: watch::Ready, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
         if incoming.len != self.set.len {
             return Err(EIO);
         }
+        self.counts = incoming.seq;
         for (event, index) in incoming.events[..incoming.len].iter().zip(&self.original) {
             ready[usize::from(*index)] |= event;
         }
@@ -742,8 +754,8 @@ fn run(
 #[allow(clippy::too_many_arguments)]
 fn run_waking(
     items: &mut [PollFd],
-    extra: &[u32],
-    seq: Option<&mut [u8]>,
+    extra: &[Counted],
+    seq: Option<&mut [u32]>,
     until: Option<u64>,
     handled: u64,
     selecting: bool,
@@ -858,7 +870,7 @@ impl Watching {
     pub(crate) fn build(
         &mut self,
         items: &[PollFd],
-        extra: &[u32],
+        extra: &[Counted],
         selecting: bool,
         net: Option<&mut NetWait>,
     ) -> Result<(), i32> {
@@ -929,8 +941,12 @@ impl Watching {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
                     subscriptions[at].owner = transport.pipes().map_err(crate::error)?.raw().0;
                     // The write sequence of an eventfd by edge rides with the events.
-                    let more = extra.get(index).copied().unwrap_or(0);
-                    subscriptions[at].add(*end, requested | more, index);
+                    let more = extra.get(index).copied().unwrap_or_default();
+                    subscriptions[at].add(*end, requested | more.flags, index);
+                    if more.flags & watch::SINCE != 0 {
+                        let last = subscriptions[at].set.len - 1;
+                        subscriptions[at].set.since[last] = more.since;
+                    }
                 }
                 Some(Target::Fifo(target)) => {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
@@ -1294,10 +1310,17 @@ impl Watching {
         cleanup_error.map_or(Ok(()), Err)
     }
 
-    /// The write sequence each entry of an eventfd came back with (`watch::SEQ`), into `out`.
-    pub(crate) fn sequences(&self, out: &mut [u8]) {
-        for (seq, word) in out.iter_mut().zip(&self.ready) {
-            *seq = (*word >> watch::SEQ_SHIFT) as u8;
+    /// The write count each entry of an eventfd came back with (`watch::SEQ`), into `out`.
+    pub(crate) fn sequences(&self, out: &mut [u32]) {
+        for subscription in &self.subscriptions[..2] {
+            for (count, index) in subscription.counts[..subscription.set.len]
+                .iter()
+                .zip(&subscription.original)
+            {
+                if let Some(seq) = out.get_mut(usize::from(*index)) {
+                    *seq = *count;
+                }
+            }
         }
     }
 
@@ -1375,8 +1398,8 @@ pub fn poll(items: &mut [PollFd], duration: Option<u64>, mask: Option<u64>) -> R
 /// service's set with them (`epoll::pwait`): `run` with the set's wait.
 pub(crate) fn run_net(
     items: &mut [PollFd],
-    extra: &[u32],
-    seq: &mut [u8],
+    extra: &[Counted],
+    seq: &mut [u32],
     net: Option<&mut NetWait>,
     until: Option<u64>,
     handled: u64,
