@@ -806,9 +806,9 @@ fn peercred(fd: i32, out: &mut [u8]) -> Result<usize, i32> {
 /// getsockopt: the int of the option into `out`; its true length, 4.
 pub fn getsockopt(fd: i32, level: i32, name: i32, out: &mut [u8]) -> Result<usize, i32> {
     if level == SOL_SOCKET && name == SO_PEERCRED {
-        #[cfg(feature = "break-wl-no-peercred")]
-        return Err(ENOPROTOOPT);
-        #[cfg(not(feature = "break-wl-no-peercred"))]
+        if cfg!(feature = "break-wl-no-peercred") {
+            return Err(ENOPROTOOPT);
+        }
         return peercred(fd, out);
     }
     if crate::fastnet::is_fast(fd) {
