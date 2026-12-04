@@ -572,7 +572,7 @@ impl SimpleLocks {
         // The owner of the record seen last: equal neighbours cost one decode and one
         // liveness question. No stored key equals the first value.
         let mut key = (u64::MAX, u64::MAX);
-        let (mut alive, mut own, mut meets) = (false, false, false);
+        let (mut alive, mut own) = (false, false);
         // The leading work entries that are the old records at their old places.
         let mut intact = 0usize;
         let mut id = head.first;
@@ -589,7 +589,6 @@ impl SimpleLocks {
                 let owner = Self::owner_of(&words);
                 alive = live(owner);
                 own = owner == request.owner;
-                meets = owner.meets(request.owner);
             }
             let original = index as u8;
             if !alive {
@@ -620,9 +619,9 @@ impl SimpleLocks {
             let overlaps = first <= to && from <= last;
             if !own {
                 if overlaps
-                    && meets
                     && let Some(kind) = kind
                     && (kind_of == Kind::Write || kind == Kind::Write)
+                    && Self::meets(&words, request.owner)
                 {
                     return Err(Error::Conflict(Lock {
                         owner: Self::owner_of(&words),
@@ -862,10 +861,14 @@ impl SimpleLocks {
             return Ok(false);
         }
         // A final close of the description ends its flock with its OFD locks.
+        let flock = match second {
+            Some(Owner::Description { slot, generation }) => {
+                Some(Owner::Flock { slot, generation })
+            }
+            _ => None,
+        };
         self.remove(storage, inode, |owner| {
-            Some(owner) == first
-                || Some(owner) == second
-                || second.is_some_and(|description| owner.closes_with(description))
+            Some(owner) == first || Some(owner) == second || Some(owner) == flock
         })
     }
     fn remove(
@@ -1260,6 +1263,11 @@ impl SimpleLocks {
     #[inline(always)]
     fn words(&self, storage: &Storage<'_>, id: u32) -> [u64; 5] {
         storage.lock_page_words(self.page(id), id as usize % SLOTS * BYTES)
+    }
+    /// Whether the stored record is in the space of `owner`, read from the tag of the record.
+    #[inline(always)]
+    fn meets(words: &[u64; 5], owner: Owner) -> bool {
+        ((words[3] >> 32) & 255 == 3) == matches!(owner, Owner::Flock { .. })
     }
     #[inline(always)]
     fn owner_of(words: &[u64; 5]) -> Owner {
