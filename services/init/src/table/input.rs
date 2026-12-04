@@ -96,6 +96,7 @@ pub const INPUT: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The display service as the images that take keys have it: its session
@@ -136,6 +137,7 @@ const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// A program the table gives no connection to the input service (role

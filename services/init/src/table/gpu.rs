@@ -139,6 +139,7 @@ pub const GPU: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The first probe, the owner (role `o`): opens the screen, draws and
@@ -171,6 +172,7 @@ const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The second probe (role `s`): takes the screen once the first ended,

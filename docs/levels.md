@@ -19,12 +19,12 @@ The columns:
 |---|---|---|---|---|---|---|---|---|---|
 | `idle` | 0 | 0 | - | - | - | - | - | fixed | kernel/src/idle.rs |
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
-| `init-worker` | 1 | 62 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
+| `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
 | `uart` | 60 | 60 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
 | `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
-| `posix-rejoiner` | 36 | 36 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
+| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
 | `tty` | 50 | 50 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs` | 48 | 48 | - | 250 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs-mapper` | 1 | 31 | - | - | - | - | - | raised to the client's level | lib/rt/src/mapper.rs |
@@ -34,14 +34,14 @@ The columns:
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `nvme` | 39 | 39 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
-| `rng` | 37 | 37 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
-| `netd-switch` | 36 | 36 | - | 400 | 1000 | 1 | 0 | base plus one | services/init/src/table/net.rs |
-| `netd-stack0` | 35 | 36 | - | 200 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `netd-stack1` | 35 | 36 | - | 200 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
-| `netd-switch-frame` | 36 | 36 | - | 150 | 1000 | 1 | 0 | base plus one | services/init/src/table/frame.rs |
-| `netd-stack0-frame` | 35 | 36 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
-| `netd-stack1-frame` | 35 | 36 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
-| `entropy` | 36 | 36 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `netd-switch` | 58 | 58 | - | 400 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-stack0` | 48 | 58 | - | 200 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-stack1` | 48 | 58 | - | 200 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
+| `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
+| `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
+| `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 30 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
 | `datakey` | 30 | 30 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |

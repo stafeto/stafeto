@@ -129,10 +129,12 @@ fn a_driver_stands_above_the_service_it_serves() {
 
 #[test]
 fn a_service_stands_no_lower_than_the_ceiling_of_its_clients() {
-    // The network service (ceiling 36) reads its configuration from the RAM file service and a
-    // key from the entropy service, so both stand at or above 36.
-    assert!(RAMFS.level >= NETD_SWITCH.ceiling);
-    assert!(ENTROPY.level >= NETD_SWITCH.ceiling);
+    // The network service calls the RAM file service (its address settings) and the entropy
+    // service (a key, at its start and at each start again) from threads at the level of its stack,
+    // 48: the record's `calls_at`, which the services stand at or above. The switch at 58 calls
+    // no service.
+    assert!(RAMFS.level >= NETD_STACK0.level);
+    assert!(ENTROPY.level >= NETD_STACK0.level);
     // The clock is a client of nothing but is the file service's server: no lower than it.
     assert!(CLOCK.level >= RAMFS.level);
     // The terminal stands above the file and pipe services, the process service above the
@@ -144,18 +146,42 @@ fn a_service_stands_no_lower_than_the_ceiling_of_its_clients() {
 }
 
 #[test]
-fn the_switch_stands_one_above_the_stack() {
-    // The switch of the network service stands at its base plus one, above the stack threads
-    // whose frames it carries, in both images.
-    assert_eq!(NETD_SWITCH.level, NETD_STACK0.level + 1);
-    assert_eq!(NETD_STACK0.level, NETD_STACK1.level);
+fn the_switch_stands_above_every_service_but_init_and_the_console() {
+    // The switch of the network service (period 1 ms) stands above every row with no deadline of
+    // its own, in both images: only `init` (63) and the console driver (60) stand above it.
+    for r in TABLE {
+        let own = matches!(
+            r.name,
+            "netd-switch" | "netd-switch-frame" | "netd-stack0" | "netd-stack1"
+        ) || r.name.starts_with("netd-stack");
+        if own || matches!(r.name, "init" | "uart") {
+            continue;
+        }
+        assert!(
+            r.ceiling < NETD_SWITCH.level,
+            "{}: ceiling {} is not below the switch's {}",
+            r.name,
+            r.ceiling,
+            NETD_SWITCH.level
+        );
+    }
+    assert!(UART.level > NETD_SWITCH.level && INIT.level > UART.level);
     assert_eq!(NETD_SWITCH_FRAME.level, NETD_SWITCH.level);
+    // The stack stands above the services whose workers it waits for, and at the level of the
+    // services it calls; its record's ceiling is the switch's level.
+    assert!(NETD_STACK0.level > DATAFS.level);
+    assert!(NETD_STACK0.level > LAYERD.level);
+    assert!(NETD_STACK0.level > NVME.level);
+    assert!(NETD_STACK0.level > BLK.level);
+    assert_eq!(NETD_STACK0.level, NETD_STACK1.level);
     assert_eq!(NETD_STACK0_FRAME.level, NETD_STACK0.level);
-    assert_eq!(NETD_STACK1_FRAME.level, NETD_STACK1.level);
-    // The ceiling of the service's record is the switch's level.
+    assert_eq!(NETD_STACK1_FRAME.level, NETD_STACK0.level);
     assert_eq!(NETD_STACK0.ceiling, NETD_SWITCH.level);
-    // The rejoiner of the process service stands at the entropy service's level, and the
-    // process service's loop stands above it.
+    assert!(NETD_SWITCH.level > NETD_STACK0.level);
+    // The entropy service stands at the stack's level (a call at start-up counts), its driver one
+    // above, and the process service's rejoiner follows the entropy service.
+    assert_eq!(ENTROPY.level, NETD_STACK0.level);
+    assert_eq!(RNG.level, ENTROPY.level + 1);
     assert_eq!(POSIX_REJOINER.level, ENTROPY.level);
     assert!(POSIX.level > POSIX_REJOINER.level);
 }
@@ -163,10 +189,11 @@ fn the_switch_stands_one_above_the_stack() {
 #[test]
 fn the_workers_of_init_stand_below_init() {
     assert!(INIT.level > INIT_WORKER.ceiling);
-    assert_eq!(WORKER_MAX, 62);
-    // Init's worker works one above its service's ceiling, so a ceiling of a record is at
-    // most one level under the cap.
-    assert_eq!(INIT.level - WORKER_MAX, 1);
+    // Init's worker works one above its service's ceiling and at most one under the switch of the
+    // network service, which no job of init holds back: a record with a higher ceiling (the
+    // network service's 58, the console's 60) is served at the cap.
+    assert_eq!(WORKER_MAX, NETD_SWITCH.level - 1);
+    assert_eq!(WORKER_MAX, 57);
 }
 
 #[test]

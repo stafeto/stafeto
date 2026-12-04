@@ -293,6 +293,37 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_of_the_network_service_takes_its_level_from_the_crate() {
+        // The level of the switch thread, its channel and its timer (the stack's level plus one
+        // before the map of #752) is `levels::NETD_SWITCH.level` in every place of the service.
+        let mut wrong = Vec::new();
+        for file in [
+            "services/netd/src/main.rs",
+            "services/netd/src/ena_service.rs",
+            "services/netd/src/ena_switch.rs",
+            "services/netd/src/switch.rs",
+            "services/netd/src/instance.rs",
+        ] {
+            for (i, line) in text_of(file).lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains("level + 1") || code.contains("level+1") {
+                    wrong.push(format!(
+                        "{file}:{}: `{}` computes a level from another; the switch's level is `switch_level(level)`, which takes it from lib/levels",
+                        i + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+        let main = text_of("services/netd/src/main.rs");
+        assert!(
+            main.contains("levels::NETD_SWITCH.level"),
+            "services/netd/src/main.rs: `switch_level` does not take the level from lib/levels"
+        );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
     fn no_literal_level_constant_of_a_worker() {
         // The constants of the services' own threads: each line of the constant must take
         // its number from lib/levels.

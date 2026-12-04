@@ -30,6 +30,8 @@ steps-grid = ["steps", "rt/beat-grid"]
 break-bar-size = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
+# Rule 6.6 compares a service with the ceiling of its clients and ignores their `calls_at` (`cargo xtask budget-breaks`).
+break-calls-at-ignored = []
 # Init passes no `free` level to process_create (`cargo xtask budget-breaks`).
 break-record-free = []
 # Overruns of the time budgets (`cargo xtask budget-breaks`): init takes no notice of them, or
