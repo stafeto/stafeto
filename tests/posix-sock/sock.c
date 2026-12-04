@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -502,8 +503,9 @@ static int scm_rights(void) {
     m.msg_controllen = 0;
     iov.iov_base = &got;
     CHECK(recvmsg(sv[1], &m, 0) == 1 && (m.msg_flags & MSG_CTRUNC));
-    /* What cannot travel is refused: a file, a description not held. */
-    int file = open("/bin/posix-sock", O_RDONLY);
+    /* What cannot travel is refused: an epoll set (a file of the RAM file service goes as a pass,
+     * `posix-fdx` has the rows), a description not held. */
+    int file = epoll_create1(0);
     CHECK(file >= 0);
     memset(&u, 0, sizeof u);
     m.msg_control = u.b;
