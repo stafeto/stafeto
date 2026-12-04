@@ -52,6 +52,11 @@ break-layerd-epoch = []
 # leaves the hasher at its base below the programs although its budget is bound, and lends it nothing,
 # and `break-layerd-lend-off` leaves the worker thread at 29 and lends it nothing (`rt::lend`), so it
 # waits behind the programs that spin while a FREEZE, a ROLLBACK or a REMOVE waits for it.
+# `probe-lend`: before the loop serves, the loop times 1,000 calls of `thread_set_priority` on its own
+# thread, on the worker thread and on the hasher thread and tells the median, the 99th percentile
+# and the longest (`layerd: lend cost of ...`): the cost of one change of the level that `rt::lend`
+# makes, own and across CPUs (the threads with a budget stand on CPU 1), for `cargo xtask layer-load`.
+probe-lend = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

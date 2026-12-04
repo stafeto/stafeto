@@ -538,6 +538,16 @@ fn main(_: u64) -> u64 {
         }
         Ok(_) => {}
     }
+    #[cfg(feature = "probe-lend")]
+    {
+        lend_cost("the loop", &s.thread, level);
+        if let Some(thread) = worker::thread() {
+            lend_cost("the worker", &thread, worker::base());
+        }
+        if let Some(thread) = hasher::thread() {
+            lend_cost("the hasher", &thread, hasher::base());
+        }
+    }
     // The first step of the build, or READY at once for a service that has nothing to build.
     let _ = sys::notify(&service.step, 1);
     let config = Config {
@@ -550,6 +560,45 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Layerd, TABLE, 0>(&channel, &mut service, config);
     STOPPED
+}
+
+/// The cost of one change of the level of `thread` (the call `rt::lend` makes): 1,000 calls that
+/// alternate between `base` + 1 and `base`, timed with the counter, told as the median, the 99th
+/// percentile and the longest call.
+#[cfg(feature = "probe-lend")]
+fn lend_cost(what: &str, thread: &Handle<rt::handle::Thread>, base: u8) {
+    const BUCKET_NS: u64 = 100;
+    const BUCKETS: usize = 1024;
+    let mut histogram = [0u16; BUCKETS];
+    let mut longest = 0u64;
+    for round in 0..1000u32 {
+        let level = if round % 2 == 0 { base + 1 } else { base };
+        let begin = rt::time::now();
+        let done = sys::thread_set_priority(thread, level, abi::Policy::RoundRobin);
+        let took = rt::time::ticks_to_ns(rt::time::now().saturating_sub(begin));
+        if done.is_err() {
+            rt::println!("layerd: lend cost of {what}: the call was refused");
+            return;
+        }
+        longest = longest.max(took);
+        histogram[((took / BUCKET_NS) as usize).min(BUCKETS - 1)] += 1;
+    }
+    let at = |rank: u32| {
+        let mut total = 0u32;
+        for (bucket, count) in histogram.iter().enumerate() {
+            total += u32::from(*count);
+            if total >= rank {
+                return bucket as u64 * BUCKET_NS;
+            }
+        }
+        0
+    };
+    rt::println!(
+        "layerd: lend cost of {what}: 1000 calls of thread_set_priority, p50 {} ns, p99 {} ns, longest {} ns",
+        at(500),
+        at(990),
+        longest
+    );
 }
 
 /// What the service keeps for the session of one client: whom it is bound to and the copy of the

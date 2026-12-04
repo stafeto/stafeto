@@ -409,6 +409,10 @@ pub fn programs(fault: Option<(&'static str, &'static str)>) -> Vec<ImageProgram
     for p in programs.iter_mut() {
         let mut features: Vec<&'static str> = p.3.to_vec();
         // The measurement image has `wake-stats` already.
+        if p.1 == "layerd" {
+            // The cost of one change of the level, which the run tells (`probe-lend`).
+            features.push("probe-lend");
+        }
         if let Some((package, feature)) = fault
             && p.1 == package
         {
@@ -578,6 +582,28 @@ fn numbers(quiet: &Phase, load: &Phase) -> String {
     )
 }
 
+/// The cost of one change of the level of each thread, from the lines `layerd: lend cost of ...`
+/// of the first instance (`probe-lend`): the median and the 99th percentile in nanoseconds.
+pub fn lend_cost(lines: &[String]) -> String {
+    let mut told = Vec::new();
+    for what in ["the loop", "the worker", "the hasher"] {
+        let prefix = format!("layerd: lend cost of {what}: ");
+        if let Some(l) = lines.iter().find(|l| l.starts_with(&prefix))
+            && let (Some(p50), Some(p99)) = (number_after(l, " p50 "), number_after(l, " p99 "))
+        {
+            told.push(format!(
+                "{} {p50}/{p99} ns",
+                what.trim_start_matches("the ")
+            ));
+        }
+    }
+    if told.is_empty() {
+        "no line of the cost of a change of level".to_owned()
+    } else {
+        format!("one change of level (p50/p99): {}", told.join(", "))
+    }
+}
+
 /// One boot and its judgement: the problems found, with the numbers.
 fn run(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, String, u64), String> {
     let (lines, seconds) = boot(fault)?;
@@ -585,7 +611,7 @@ fn run(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, Stri
     let load = phase(&lines, "load")?;
     Ok((
         judge(&lines, &quiet, &load),
-        numbers(&quiet, &load),
+        format!("{}, {}", numbers(&quiet, &load), lend_cost(&lines)),
         seconds,
     ))
 }
@@ -801,6 +827,20 @@ mod tests {
     }
 
     #[test]
+    fn the_cost_of_a_change_of_level_is_read_from_its_lines() {
+        let v = [
+            "layerd: lend cost of the loop: 1000 calls of thread_set_priority, p50 2100 ns, p99 4000 ns, longest 9000 ns",
+            "layerd: lend cost of the worker: 1000 calls of thread_set_priority, p50 6300 ns, p99 20100 ns, longest 99000 ns",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            lend_cost(&v),
+            "one change of level (p50/p99): loop 2100/4000 ns, worker 6300/20100 ns"
+        );
+        assert!(lend_cost(&[]).starts_with("no line"));
+    }
+
+    #[test]
     fn a_run_in_which_the_load_costs_little_passes() {
         assert_eq!(
             judged((8000, 1000, 400, 300), (12000, 1000, 600, 350)),
@@ -887,7 +927,7 @@ mod tests {
         let datafs = sound.iter().find(|p| p.1 == "datafsd").unwrap();
         assert_eq!(datafs.3, ["wake-stats"]);
         let layerd = sound.iter().find(|p| p.1 == "layerd").unwrap();
-        assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
+        assert_eq!(layerd.3, ["probe-restart", "hold-lines", "probe-lend"]);
         assert!(sound.iter().all(|p| p.0 != "layer-time"));
         assert!(sound.iter().any(|p| p.0 == "layer-names"));
         for (feature, package, _) in BREAKS {

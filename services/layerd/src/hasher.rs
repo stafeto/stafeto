@@ -58,6 +58,13 @@ pub fn base() -> u8 {
     BASE.load(Acquire)
 }
 
+/// The thread, for the probe of the cost of a change of level.
+#[cfg(feature = "probe-lend")]
+pub fn thread() -> Option<core::mem::ManuallyDrop<Handle<rt::handle::Thread>>> {
+    let raw = HASHER_THREAD.load(Acquire);
+    (raw != 0).then(|| Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw)))
+}
+
 /// Gives the thread the level `lend` asks for (the call is made by the loop, which owns the
 /// counts, and only on a change). The break `break-layerd-hasher-below-programs` leaves the thread
 /// at its base below the programs.
