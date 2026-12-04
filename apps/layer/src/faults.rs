@@ -41,6 +41,7 @@ pub fn code_name(code: u32) -> &'static str {
         l::STARTING => "STARTING",
         l::NO_BUFFER => "NO_BUFFER",
         l::WRITERS => "WRITERS",
+        l::BUILDING => "STARTING",
         _ => "UNKNOWN",
     }
 }

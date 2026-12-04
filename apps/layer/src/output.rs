@@ -236,6 +236,27 @@ pub fn froze_line(frozen: &l::Frozen) -> String {
     )
 }
 
+/// The line of a snapshot at the commit: the layer is frozen and its seal is still to come.
+pub fn commit_line(frozen: &l::Frozen) -> String {
+    format!(
+        "froze layer {:02}, live layer {:02}",
+        frozen.sealed.number, frozen.live
+    )
+}
+
+/// The line when the seal of a layer is there.
+pub fn sealed_line(sealed: &l::Sealed) -> String {
+    format!(
+        "layer {:02} sealed, root {}, chain {}",
+        sealed.number,
+        hex(&sealed.root),
+        hex(&sealed.chain)
+    )
+}
+
+/// What the command says when it leaves the seal to go on in the service.
+pub const BACKGROUND: &str = "sealing goes on in the background; layer status shows it";
+
 /// The lines of a snapshot as FREEZE answers it: sealed, or (after a CANCEL that came after the
 /// commit) not sealed yet, the seal going on in the service.
 pub fn freeze_lines(frozen: &l::Frozen) -> Vec<String> {
@@ -491,6 +512,19 @@ mod tests {
                 "froze layer 01, not sealed yet, live layer 02",
                 "sealing goes on in the background"
             ]
+        );
+        assert_eq!(commit_line(&open), "froze layer 01, live layer 02");
+        assert_eq!(
+            sealed_line(&sealed),
+            format!(
+                "layer 01 sealed, root {}, chain {}",
+                "01".repeat(32),
+                "02".repeat(32)
+            )
+        );
+        assert_eq!(
+            BACKGROUND,
+            "sealing goes on in the background; layer status shows it"
         );
         assert_eq!(
             rollback_lines(0, 4),
