@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -145,7 +146,8 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     C(STAFETO_FAST_EXIT_ON_LOSS) C(STAFETO_FAST_GONE) C(STAFETO_FAST_INTERRUPT)
     C(STAFETO_FAST_MMIO) C(STAFETO_FAST_ONCE) C(STAFETO_FAST_PCI) C(STAFETO_FAST_RING)
     C(STAFETO_FAST_TABLE_VERSION) C(STAFETO_FORMAT_XRGB8888) C(S_IFBLK) C(S_IFCHR) C(S_IFDIR)
-    C(S_IFIFO) C(S_IFLNK) C(S_IFMT) C(S_IFREG) C(S_IFSOCK) C(WNOHANG) C(_SC_2_CHAR_TERM)
+    C(S_IFIFO) C(S_IFLNK) C(S_IFMT) C(S_IFREG) C(S_IFSOCK) C(TFD_CLOEXEC) C(TFD_NONBLOCK)
+    C(TFD_TIMER_ABSTIME) C(TFD_TIMER_CANCEL_ON_SET) C(WNOHANG) C(_SC_2_CHAR_TERM)
     C(_SC_2_C_BIND) C(_SC_2_C_DEV) C(_SC_2_FORT_DEV) C(_SC_2_FORT_RUN) C(_SC_2_LOCALEDEF)
     C(_SC_2_PBS) C(_SC_2_PBS_ACCOUNTING) C(_SC_2_PBS_CHECKPOINT) C(_SC_2_PBS_LOCATE)
     C(_SC_2_PBS_MESSAGE) C(_SC_2_PBS_TRACK) C(_SC_2_SW_DEV) C(_SC_2_UPE) C(_SC_2_VERSION)
