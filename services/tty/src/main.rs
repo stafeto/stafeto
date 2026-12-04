@@ -2079,7 +2079,6 @@ impl Tty {
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
-            seq: [0; watch::MAX],
         };
         let mut distinct = [(0u32, 0u32); watch::MAX];
         let mut distinct_len = 0;

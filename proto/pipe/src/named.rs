@@ -273,9 +273,6 @@ pub struct WatchSet {
     pub len: usize,
     pub items: [proto_wire::watch::Item; proto_wire::watch::MAX],
     pub generations: [u64; proto_wire::watch::MAX],
-    /// The write count of an eventfd the layer saw last, for an item with `watch::SINCE` (a word
-    /// that follows the events of the item on the wire).
-    pub since: [u32; proto_wire::watch::MAX],
 }
 impl Default for WatchSet {
     fn default() -> Self {
@@ -298,14 +295,27 @@ impl WatchSet {
                 events: 0,
             }; proto_wire::watch::MAX],
             generations: [0; proto_wire::watch::MAX],
-            since: [0; proto_wire::watch::MAX],
         }
     }
     pub fn endpoint(&self, i: usize) -> Endpoint {
         Endpoint {
             id: self.items[i].description,
-            generation: self.generations[i],
+            // The word of an item with SINCE holds a count, no generation.
+            generation: if self.items[i].events & proto_wire::watch::SINCE != 0 {
+                0
+            } else {
+                self.generations[i]
+            },
         }
+    }
+    /// The write count of an eventfd the layer saw last, for an item with `watch::SINCE` (a word
+    /// that follows the events of the item on the wire; it lives in the generation word of the
+    /// item, which an eventfd, no named end, does not use).
+    pub fn since(&self, i: usize) -> u32 {
+        self.generations[i] as u32
+    }
+    pub fn set_since(&mut self, i: usize, count: u32) {
+        self.generations[i] = u64::from(count);
     }
     /// The set of a WatchStart body: the count, then for each element its
     /// endpoint (the id, and the generation of a named one) and its events.
@@ -342,15 +352,19 @@ impl WatchSet {
             {
                 return Err(Status::BadSize);
             }
-            if events & proto_wire::watch::SINCE != 0 {
-                set.since[i] = le32(rest, at).ok_or(Status::BadSize)?;
-                at += 4;
-            }
             set.items[i] = proto_wire::watch::Item {
                 description: id,
                 events,
             };
             set.generations[i] = generation;
+            if events & proto_wire::watch::SINCE != 0 {
+                // An eventfd is no named end, so its generation word is free for the count.
+                if id & NAMED_END != 0 {
+                    return Err(Status::BadSize);
+                }
+                set.set_since(i, le32(rest, at).ok_or(Status::BadSize)?);
+                at += 4;
+            }
         }
         if at != rest.len() {
             return Err(Status::BadSize);
@@ -374,7 +388,7 @@ impl WatchSet {
             }
             w.u32(events)?;
             if events & proto_wire::watch::SINCE != 0 {
-                w.u32(self.since[i])?;
+                w.u32(self.since(i))?;
             }
         }
         Ok(())
@@ -384,38 +398,54 @@ impl WatchSet {
             .filter(move |&i| !(0..i).any(|j| self.endpoint(j) == self.endpoint(i)))
             .map(|i| self.endpoint(i))
     }
-    pub fn ready(&self, readiness: impl FnMut(Endpoint) -> u32) -> proto_wire::watch::Ready {
-        self.ready_counted(readiness, |_| None)
+    /// Whether an item asks for the write count of an eventfd (`watch::SEQ`): the reply to the set
+    /// carries the counts, and only then.
+    pub fn wants_seq(&self) -> bool {
+        self.items[..self.len]
+            .iter()
+            .any(|item| item.events & proto_wire::watch::SEQ != 0)
     }
-    /// The readiness of every element, with the write count of the eventfds: `counts` gives the
-    /// count of an endpoint that is an eventfd. An element with `SEQ` gets it in `seq` when it has
-    /// an event to give; with `SINCE` the read events count only when the count is not the one
-    /// the request holds.
+    pub fn ready(&self, mut readiness: impl FnMut(Endpoint) -> u32) -> proto_wire::watch::Ready {
+        let mut ready = proto_wire::watch::Ready {
+            len: self.len,
+            events: [0; proto_wire::watch::MAX],
+        };
+        for i in 0..self.len {
+            ready.events[i] =
+                readiness(self.endpoint(i)) & (self.items[i].events | proto_wire::watch::ALWAYS);
+        }
+        ready
+    }
+    /// The readiness of every element of a set that `wants_seq`, with the write count of the
+    /// eventfds: `count_of` gives the count of an endpoint that is an eventfd. An element with `SEQ`
+    /// gets it in `counts` when it has an event to give; with `SINCE` the read events count only
+    /// when the count is not the one the request holds.
     pub fn ready_counted(
         &self,
         mut readiness: impl FnMut(Endpoint) -> u32,
-        mut counts: impl FnMut(Endpoint) -> Option<u32>,
+        mut count_of: impl FnMut(Endpoint) -> Option<u32>,
+        counts: &mut [u32; proto_wire::watch::MAX],
     ) -> proto_wire::watch::Ready {
         use proto_wire::watch::{ALWAYS, READ, SEQ, SINCE, WIRE_EVENTS};
         let mut ready = proto_wire::watch::Ready {
             len: self.len,
             events: [0; proto_wire::watch::MAX],
-            seq: [0; proto_wire::watch::MAX],
         };
+        *counts = [0; proto_wire::watch::MAX];
         for i in 0..self.len {
             let asked = self.items[i].events;
             let mut events = readiness(self.endpoint(i)) & ((asked & WIRE_EVENTS) | ALWAYS);
             let count = if asked & (SEQ | SINCE) != 0 {
-                counts(self.endpoint(i))
+                count_of(self.endpoint(i))
             } else {
                 None
             };
             if let Some(now) = count {
-                if asked & SINCE != 0 && now == self.since[i] {
+                if asked & SINCE != 0 && now == self.since(i) {
                     events &= !READ;
                 }
                 if events != 0 {
-                    ready.seq[i] = now;
+                    counts[i] = now;
                 }
             }
             ready.events[i] = events;
@@ -632,7 +662,7 @@ mod tests {
             description: crate::event::EVENT_END | 3,
             events: IN | SEQ | SINCE,
         };
-        set.since[0] = 0xdead_beef;
+        set.set_since(0, 0xdead_beef);
         set.items[1] = proto_wire::watch::Item {
             description: 5,
             events: IN,

@@ -444,17 +444,21 @@ mod tests {
             description: e.id,
             events: watch::IN | watch::SEQ | watch::SINCE,
         };
-        set.since[0] = 2;
+        set.set_since(0, 2);
+        assert!(set.wants_seq());
         let ready = |p: &Pipes, set: &proto_pipe::WatchSet| {
-            set.ready_counted(
+            let mut counts = [0; watch::MAX];
+            let ready = set.ready_counted(
                 |endpoint| p.readiness_endpoint(&held, endpoint),
                 |endpoint| p.queue_count(event_queue(endpoint)),
-            )
+                &mut counts,
+            );
+            (ready, counts)
         };
-        assert_eq!(ready(&p, &set).events[0], 0);
+        assert_eq!(ready(&p, &set).0.events[0], 0);
         put(&mut p, &held, e, 1).unwrap();
-        let answer = ready(&p, &set);
-        assert_eq!((answer.events[0], answer.seq[0]), (watch::IN, 3));
+        let (answer, counts) = ready(&p, &set);
+        assert_eq!((answer.events[0], counts[0]), (watch::IN, 3));
         // A read and a write of 0 leave it alone.
         assert_eq!(take(&mut p, &held, e), Ok(Some(3)));
         put(&mut p, &held, e, 0).unwrap();
@@ -466,8 +470,11 @@ mod tests {
         assert_eq!(count(&p), Some(259));
         // Without SINCE the events come as before and no count is asked.
         set.items[0].events = watch::IN;
-        let plain = ready(&p, &set);
-        assert_eq!((plain.events[0], plain.seq[0]), (watch::IN, 0));
+        assert!(!set.wants_seq());
+        assert_eq!(
+            set.ready(|e| p.readiness_endpoint(&held, e)).events[0],
+            watch::IN
+        );
         // Items of a pipe end or a socket have no count: SINCE changes nothing there.
         assert_eq!(p.queue_count(0), None);
     }

@@ -146,7 +146,6 @@ impl Set {
         let mut ready = Ready {
             len: self.len,
             events: [0; MAX],
-            seq: [0; MAX],
         };
         for (out, item) in ready.events[..self.len].iter_mut().zip(&self.items) {
             *out = readiness(item.description) & (item.events | ALWAYS);
@@ -169,9 +168,6 @@ pub fn key(mut body: Reader<'_>) -> Result<u64, Status> {
 pub struct Ready {
     pub len: usize,
     pub events: [u32; MAX],
-    /// The write count of the eventfd of each element that asked for it (`SEQ`), 0 for the others.
-    /// The reply carries the array after the events when any is not 0.
-    pub seq: [u32; MAX],
 }
 
 impl Ready {
@@ -186,14 +182,29 @@ impl Ready {
         for &event in &self.events[..self.len] {
             w.u32(event)?;
         }
-        if self.seq[..self.len].iter().any(|&count| count != 0) {
-            for &count in &self.seq[..self.len] {
+        Ok(())
+    }
+    pub fn parse(body: Reader<'_>) -> Result<Self, Status> {
+        Self::parse_counted(body, None)
+    }
+
+    /// The reply of a Watch whose set has an item with `SEQ`: the counts of the eventfds follow the
+    /// events (when any is not 0) and come out in `counts`, 0 for the elements that have none.
+    pub fn write_counted(&self, counts: &[u32; MAX], w: &mut Writer) -> Result<(), Status> {
+        self.write(w)?;
+        if counts[..self.len].iter().any(|&count| count != 0) {
+            for &count in &counts[..self.len] {
                 w.u32(count)?;
             }
         }
         Ok(())
     }
-    pub fn parse(mut body: Reader<'_>) -> Result<Self, Status> {
+
+    /// `parse` of the reply to a set that asked for counts (`write_counted`).
+    pub fn parse_counted(
+        mut body: Reader<'_>,
+        counts: Option<&mut [u32; MAX]>,
+    ) -> Result<Self, Status> {
         let len = body.u32()? as usize;
         if len > MAX {
             return Err(Status::BadSize);
@@ -201,7 +212,6 @@ impl Ready {
         let mut ready = Self {
             len,
             events: [0; MAX],
-            seq: [0; MAX],
         };
         for event in &mut ready.events[..len] {
             *event = body.u32()?;
@@ -209,10 +219,12 @@ impl Ready {
                 return Err(Status::BadSize);
             }
         }
-        // The counts of the eventfds come after the events when there are any.
-        if body.left() != 0 {
-            for count in &mut ready.seq[..len] {
-                *count = body.u32()?;
+        if let Some(counts) = counts {
+            *counts = [0; MAX];
+            if body.left() != 0 {
+                for count in &mut counts[..len] {
+                    *count = body.u32()?;
+                }
             }
         }
         body.finish()?;
@@ -409,22 +421,35 @@ mod tests {
         let mut ready = Ready {
             len: 3,
             events: [0; MAX],
-            seq: [0; MAX],
         };
         ready.events[..3].copy_from_slice(&[IN, 0, OUT]);
+        let mut counts = [0u32; MAX];
         // No count: the reply is the old one, and the services that know none read it as before.
         let mut w = Writer::new();
-        ready.write(&mut w).unwrap();
+        ready.write_counted(&counts, &mut w).unwrap();
         assert_eq!(w.as_bytes().len(), 4 * 4);
         assert_eq!(Ready::parse(Reader::new(w.as_bytes())), Ok(ready));
+        let mut back = [9u32; MAX];
+        assert_eq!(
+            Ready::parse_counted(Reader::new(w.as_bytes()), Some(&mut back)),
+            Ok(ready)
+        );
+        assert_eq!(back, [0; MAX]);
         // A count after the events, a whole word, past the range of a byte.
-        ready.seq[0] = 0x0123_4567;
+        counts[0] = 0x0123_4567;
         let mut w = Writer::new();
-        ready.write(&mut w).unwrap();
+        ready.write_counted(&counts, &mut w).unwrap();
         assert_eq!(w.as_bytes().len(), 7 * 4);
-        assert_eq!(Ready::parse(Reader::new(w.as_bytes())), Ok(ready));
-        // Half an array is refused.
-        assert!(Ready::parse(Reader::new(&w.as_bytes()[..6 * 4])).is_err());
+        assert_eq!(
+            Ready::parse_counted(Reader::new(w.as_bytes()), Some(&mut back)),
+            Ok(ready)
+        );
+        assert_eq!(back, counts);
+        // A reader that asked for none, and half an array, are refused.
+        assert!(Ready::parse(Reader::new(w.as_bytes())).is_err());
+        assert!(
+            Ready::parse_counted(Reader::new(&w.as_bytes()[..6 * 4]), Some(&mut back)).is_err()
+        );
         // The services of the terminal and the network refuse an item that asks for a count.
         let mut set = set();
         set.items[0].events = IN | SEQ | SINCE;

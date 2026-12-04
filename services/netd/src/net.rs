@@ -2564,7 +2564,6 @@ impl Net {
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
-            seq: [0; watch::MAX],
         };
         for (out, item) in ready.events[..set.len].iter_mut().zip(&set.items) {
             let ev = match self.places.find(item.description) {

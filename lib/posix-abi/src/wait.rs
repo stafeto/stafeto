@@ -177,7 +177,10 @@ struct Subscription {
     label: u64,
     set: proto_pipe::WatchSet,
     original: [u8; watch::MAX],
-    /// The write counts of the last reply (`watch::SEQ`).
+    /// The set has an item that asks for the write count of an eventfd (`watch::SEQ`): the replies
+    /// carry the counts, which `call` keeps in `counts`.
+    wants_seq: bool,
+    /// The write counts of the last reply.
     counts: [u32; watch::MAX],
     /// The service of this watch went away (its channel is closed or its handle is stale):
     /// the descriptors of the watch report POLLERR from now on and nothing is left to cancel.
@@ -193,6 +196,7 @@ impl Subscription {
         label: 0,
         set: proto_pipe::WatchSet::new(),
         original: [0; watch::MAX],
+        wants_seq: false,
         counts: [0; watch::MAX],
         gone: false,
     };
@@ -229,14 +233,13 @@ impl Subscription {
         if incoming.len != self.set.len {
             return Err(EIO);
         }
-        self.counts = incoming.seq;
         for (event, index) in incoming.events[..incoming.len].iter().zip(&self.original) {
             ready[usize::from(*index)] |= event;
         }
         Ok(())
     }
     #[inline(never)]
-    fn call(&self, request: &[u8], notify: Option<Handle<Channel>>) -> Result<Reply, i32> {
+    fn call(&mut self, request: &[u8], notify: Option<Handle<Channel>>) -> Result<Reply, i32> {
         let owner = Handle::<Channel>::borrowed(rt::abi::Handle(self.owner));
         let result = match notify {
             Some(notify) => sys::send_handles(&owner, request, [notify.erase()])
@@ -248,9 +251,12 @@ impl Subscription {
         match long::Reply::read(result.bytes(&mut buffer)) {
             Ok(long::Reply::Wait(key)) => Ok(Reply::Wait(key)),
             Ok(long::Reply::Armed) => Ok(Reply::Armed),
-            Ok(long::Reply::Ready(bytes)) => watch::Ready::parse(Reader::new(bytes))
-                .map(Reply::Ready)
-                .map_err(|_| EIO),
+            Ok(long::Reply::Ready(bytes)) => {
+                let counts = self.wants_seq.then_some(&mut self.counts);
+                watch::Ready::parse_counted(Reader::new(bytes), counts)
+                    .map(Reply::Ready)
+                    .map_err(|_| EIO)
+            }
             Err(Status::Kernel(Error::LimitReached)) => Err(EAGAIN),
             Err(Status::Kernel(error)) => Err(kernel_error(error)),
             Err(Status::Unknown(code)) if code == proto_pipe::AGAIN => Err(EAGAIN),
@@ -394,8 +400,6 @@ impl Drop for Subscription {
         }
     }
 }
-// A reply is a value of a frame (no allocation): the readiness carries the counts of the eventfds.
-#[allow(clippy::large_enum_variant)]
 enum Reply {
     Wait(u64),
     Armed,
@@ -945,9 +949,10 @@ impl Watching {
                     // The write sequence of an eventfd by edge rides with the events.
                     let more = extra.get(index).copied().unwrap_or_default();
                     subscriptions[at].add(*end, requested | more.flags, index);
+                    subscriptions[at].wants_seq |= more.flags & watch::SEQ != 0;
                     if more.flags & watch::SINCE != 0 {
                         let last = subscriptions[at].set.len - 1;
-                        subscriptions[at].set.since[last] = more.since;
+                        subscriptions[at].set.set_since(last, more.since);
                     }
                 }
                 Some(Target::Fifo(target)) => {

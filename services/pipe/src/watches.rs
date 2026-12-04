@@ -187,7 +187,7 @@ impl<const N: usize> Pool<N> {
                 pipes.item_ready(
                     u32::from(r.queues[i]),
                     r.set.items[i].events,
-                    r.set.since[i],
+                    r.set.since(i),
                 ) != 0
             });
         Ok(Portion {
