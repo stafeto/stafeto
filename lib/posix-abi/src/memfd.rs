@@ -17,8 +17,8 @@ use proto_pipe::memfd::{
 };
 use proto_pipe::{Endpoint, Method};
 use proto_wire::{Reader, Status, Writer};
-use rt::abi::{MESSAGE_MAX, Rights};
-use rt::handle::{Handle, Incoming, Memory, Outgoing};
+use rt::abi::MESSAGE_MAX;
+use rt::handle::{Incoming, Memory, Outgoing};
 
 const PAGE: usize = 4096;
 
@@ -62,20 +62,18 @@ impl Answer {
     }
 }
 
-/// One request to the pipe service. The handle of a grow goes as a copy, so that a send that an
-/// interrupt took (the service never saw it) can go again.
+/// One request to the pipe service. A grow (`part` the bytes of the part) sends the memory
+/// object itself, the one handle there is: the service checks that it holds the only reference,
+/// so the caller keeps no way to write the part later. A send that an interrupt took (the
+/// service never saw it) took the handle too, and the part is made again.
 #[inline(never)]
-fn rpc(transport: Transport, request: &[u8], part: Option<&Handle<Memory>>) -> Result<Answer, i32> {
+fn rpc(transport: Transport, request: &[u8], part: Option<u64>) -> Result<Answer, i32> {
     let pipes = transport.pipes().map_err(crate::error)?;
     let reply = loop {
         let mut handles = Outgoing::new();
-        if let Some(part) = part {
-            let copy = rt::sys::handle_duplicate(
-                part,
-                Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER,
-            )
-            .map_err(|_| ENOMEM)?;
-            let _ = handles.push(copy.erase());
+        if let Some(bytes) = part {
+            let object = rt::sys::mem_create(bytes).map_err(|_| ENOSPC)?;
+            let _ = handles.push(object.erase());
         }
         match rt::sys::send_handles(&pipes, request, handles) {
             Err(refused) if refused.error == rt::abi::Error::Interrupted => continue,
@@ -188,12 +186,11 @@ pub fn truncate(transport: Transport, id: u32, length: u64) -> Result<(), i32> {
             return Ok(());
         }
         let missing = length.div_ceil(PAGE as u64) * PAGE as u64 - capacity;
-        let part = rt::sys::mem_create(missing).map_err(|_| ENOSPC)?;
         let mut w = Writer::new();
         head(Method::MemfdGrow, id, &mut w)?;
         w.u64(capacity).map_err(|_| EIO)?;
         w.u64(length).map_err(|_| EIO)?;
-        match rpc(transport, w.as_bytes(), Some(&part)) {
+        match rpc(transport, w.as_bytes(), Some(missing)) {
             Err(STALE) => continue,
             other => return other.map(drop),
         }

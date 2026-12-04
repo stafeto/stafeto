@@ -56,3 +56,5 @@ memfd.shrink-no-sigbus: no
 memfd.seal-write-busy: yes
 memfd.eight-parts: yes
 memfd.many-parts: yes
+memfd.root-part-limit: no
+memfd.map-tail-grows: yes

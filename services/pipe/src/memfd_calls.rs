@@ -6,6 +6,7 @@
 //! and the program keeps.
 
 use super::*;
+use pipe::memfd::Part;
 use proto_pipe::memfd::{MAP_PARTS, NAME_KEPT, NO_SPACE, PARTS};
 
 impl PipeService {
@@ -89,10 +90,18 @@ impl PipeService {
         let Ok(info) = sys::memory_info(&memory) else {
             return Answer::Status(Status::BadSize);
         };
-        match self
-            .pipes
-            .memfd_grow(&s.data.held, end, seen, size, info.size)
-        {
+        match self.pipes.memfd_grow(
+            &s.data.held,
+            end,
+            s.data.root,
+            seen,
+            size,
+            Part {
+                bytes: info.size,
+                refs: info.refs,
+                mappings: info.mappings,
+            },
+        ) {
             Ok(slot) => {
                 self.parts[slot] = Some(memory);
                 Answer::Status(Status::Ok)

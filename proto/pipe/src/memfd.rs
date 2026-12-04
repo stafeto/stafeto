@@ -16,9 +16,11 @@
 //!   `SIZE_MAX`.
 //! - MEMFD_GROW: the end, the capacity the caller saw u64, the new size u64, and one handle: the
 //!   part, a memory object with MAP_READ, MAP_WRITE, DUPLICATE and TRANSFER whose first byte is
-//!   byte `capacity` of the file. Reply: status. STALE when the capacity changed meanwhile (the
-//!   caller asks again), NO_SPACE past `PARTS_MAX` parts of the file, `SIZE_MAX` or the parts of
-//!   the service.
+//!   byte `capacity` of the file. The service holds the one reference to the part and nothing maps
+//!   it (INVALID otherwise: a grower that kept a copy of the handle could write the part after a
+//!   seal). Reply: status. STALE when the capacity changed meanwhile (the caller asks again),
+//!   NO_SPACE past `PARTS_MAX` parts of the file, `SIZE_MAX`, `PARTS_PER_ROOT` parts of the
+//!   growing root or the parts of the service.
 //! - MEMFD_MAP: the end, the offset u64, the length u64, the mode u32 (`MAP_MODE_READ`,
 //!   `MAP_MODE_WRITE`, `MAP_MODE_WRITE_IF`), the first part u32. Reply: status, the size u64, the
 //!   count u32 (at most `MAP_PARTS`), the next part u32 (`NO_MORE` when the range is given
@@ -42,6 +44,9 @@ pub const MEMFDS_PER_ROOT: usize = 24;
 pub const PARTS: usize = 128;
 /// The parts of one memfd at most.
 pub const PARTS_MAX: usize = 8;
+/// The parts that the grows of one root made hold at most, from the grow to the close of the
+/// handle of the part: the other roots keep room in the table of parts.
+pub const PARTS_PER_ROOT: usize = 64;
 /// The greatest size a memfd has: 256 MiB.
 pub const SIZE_MAX: u64 = 256 << 20;
 /// The bytes of a name the service keeps.

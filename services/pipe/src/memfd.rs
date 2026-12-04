@@ -15,9 +15,9 @@ use proto_pipe::RDWR;
 use proto_pipe::event::EVENTFDS;
 use proto_pipe::memfd::{
     ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_PARTS, MEMFD_END, MEMFDS,
-    MEMFDS_PER_ROOT, NAME_KEPT, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS, PARTS_MAX, SEAL_EXEC,
-    SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD, SEALS_ALL,
-    SEALS_GET, SIZE_MAX, STALE,
+    MEMFDS_PER_ROOT, NAME_KEPT, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS, PARTS_MAX, PARTS_PER_ROOT,
+    SEAL_EXEC, SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD,
+    SEALS_ALL, SEALS_GET, SIZE_MAX, STALE,
 };
 use proto_wire::watch;
 
@@ -66,6 +66,11 @@ pub struct Memfds {
     /// in use until it did).
     used: u128,
     closing: u128,
+    /// The root whose grow made each part, and the group of the parts that the last close of a
+    /// memfd freed together (the handles of a group close in one step).
+    part_root: [u64; PARTS],
+    part_group: [u32; PARTS],
+    group: u32,
     pub(super) dropping: [u16; MEMFDS],
     pub(super) dirty: u64,
     /// The one list every watch of a memfd waits at when it asks for nothing a memfd gives (it is
@@ -75,6 +80,15 @@ pub struct Memfds {
 
 /// The number of the queue of the watches of the memfds, after those of the eventfds.
 pub const QUEUE: u32 = EVENT_QUEUE_BASE + EVENTFDS as u32;
+
+/// The part a grow brings, as the kernel says of its object: the bytes, the references that keep it
+/// and its mappings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub bytes: u64,
+    pub refs: u64,
+    pub mappings: u64,
+}
 
 /// What MEMFD_MAP answers: the size, and up to MAP_PARTS parts as (slot, start, bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +108,9 @@ impl Memfds {
             bytes: [0; PARTS],
             used: 0,
             closing: 0,
+            part_root: [0; PARTS],
+            part_group: [0; PARTS],
+            group: 0,
             dropping: [0; MEMFDS],
             dirty: 0,
             sink: End::NONE,
@@ -229,10 +246,17 @@ impl Pipes {
         &mut self,
         held: &Held,
         endpoint: Endpoint,
+        root: u64,
         seen: u64,
         size: u64,
-        part_bytes: u64,
+        part: Part,
     ) -> Result<usize, u32> {
+        let part_bytes = part.bytes;
+        // The service holds the one reference and nothing maps the object: a grower that kept a
+        // copy of the handle (or a mapping) could write the part after a seal.
+        if part.refs != 1 || part.mappings != 0 {
+            return Err(INVALID);
+        }
         let slot = self.memfd_slot(held, endpoint)?;
         let m = &self.memfds.m[slot];
         if u32::from(m.seals) & SEAL_GROW != 0 {
@@ -253,11 +277,19 @@ impl Pipes {
             return Err(NO_SPACE);
         }
         let free = !self.memfds.used & (u128::MAX >> (128 - PARTS));
-        if free == 0 {
+        let mut mine = 0;
+        let mut used = self.memfds.used;
+        while used != 0 {
+            let k = used.trailing_zeros() as usize;
+            used &= used - 1;
+            mine += usize::from(self.memfds.part_root[k] == root);
+        }
+        if free == 0 || mine >= PARTS_PER_ROOT {
             return Err(NO_SPACE);
         }
         let part = free.trailing_zeros() as usize;
         self.memfds.used |= 1 << part;
+        self.memfds.part_root[part] = root;
         self.memfds.bytes[part] = part_bytes as u32;
         let m = &mut self.memfds.m[slot];
         m.slots[usize::from(m.parts)] = part as u8;
@@ -393,8 +425,10 @@ impl Pipes {
         debug_assert!(m.refs >= count, "the references of a memfd");
         m.refs = m.refs.saturating_sub(count);
         if m.refs == 0 && m.live {
+            self.memfds.group = self.memfds.group.wrapping_add(1);
             for &part in &m.slots[..usize::from(m.parts)] {
                 self.memfds.closing |= 1 << part;
+                self.memfds.part_group[usize::from(part)] = self.memfds.group;
             }
             *m = Memfd::FREE;
         }
@@ -412,15 +446,30 @@ impl Pipes {
         watch::READ | watch::WRITE
     }
 
-    /// A part slot whose handle is to be closed, if one waits: it is free after the call (the
-    /// caller closes the handle).
-    pub fn part_closing(&mut self) -> Option<usize> {
+    /// The part slots of one memfd whose handles are to be closed, if some wait, as a mask (at
+    /// most PARTS_MAX of them): they are free after the call (the caller closes the handles).
+    pub fn part_closing(&mut self) -> Option<u128> {
         if self.memfds.closing == 0 {
             return None;
         }
-        let slot = self.memfds.closing.trailing_zeros() as usize;
-        self.part_free(slot);
-        Some(slot)
+        let first = self.memfds.closing.trailing_zeros() as usize;
+        let group = self.memfds.part_group[first];
+        let mut mask = 0;
+        let mut left = self.memfds.closing;
+        while left != 0 {
+            let k = left.trailing_zeros() as usize;
+            left &= left - 1;
+            if self.memfds.part_group[k] == group {
+                mask |= 1u128 << k;
+            }
+        }
+        let mut each = mask;
+        while each != 0 {
+            let k = each.trailing_zeros() as usize;
+            each &= each - 1;
+            self.part_free(k);
+        }
+        Some(mask)
     }
 
     /// The handle of the part slot `slot` is out of the service's hands (closed, or the grow that
@@ -446,11 +495,20 @@ mod tests {
         Endpoint::anonymous(p.memfd_create(held, 1, flags, b"test").unwrap())
     }
 
+    /// A part the kernel says nothing else holds.
+    fn part(bytes: u64) -> Part {
+        Part {
+            bytes,
+            refs: 1,
+            mappings: 0,
+        }
+    }
+
     /// Grows the file to `size` by one part of whole pages.
     fn grow(p: &mut Pipes, held: &Held, e: Endpoint, size: u64) -> Result<usize, u32> {
         let (done, capacity) = p.memfd_truncate(held, e, size)?;
         assert!(!done);
-        p.memfd_grow(held, e, capacity, size, round_up(size) - capacity)
+        p.memfd_grow(held, e, 1, capacity, size, part(round_up(size) - capacity))
     }
 
     #[test]
@@ -488,7 +546,7 @@ mod tests {
         let (done, capacity) = p.memfd_truncate(&held, e, 9 * PAGE).unwrap();
         assert!(!done);
         assert_eq!(
-            p.memfd_grow(&held, e, capacity, 9 * PAGE, PAGE),
+            p.memfd_grow(&held, e, 1, capacity, 9 * PAGE, part(PAGE)),
             Err(NO_SPACE)
         );
         // A size within the capacity needs no part, and a size past the greatest is no space.
@@ -505,19 +563,31 @@ mod tests {
         grow(&mut p, &held, e, 5000).unwrap();
         assert_eq!(p.memfds.m[e.slot()].capacity, 8192);
         // The capacity moved since the caller looked.
-        assert_eq!(p.memfd_grow(&held, e, 0, 20000, 16384), Err(STALE));
+        assert_eq!(p.memfd_grow(&held, e, 1, 0, 20000, part(16384)), Err(STALE));
         // A part too short for the size, one that is no whole pages, one of no bytes.
-        assert_eq!(p.memfd_grow(&held, e, 8192, 20000, 4096), Err(INVALID));
-        assert_eq!(p.memfd_grow(&held, e, 8192, 20000, 12001), Err(INVALID));
-        assert_eq!(p.memfd_grow(&held, e, 8192, 20000, 0), Err(INVALID));
+        assert_eq!(
+            p.memfd_grow(&held, e, 1, 8192, 20000, part(4096)),
+            Err(INVALID)
+        );
+        assert_eq!(
+            p.memfd_grow(&held, e, 1, 8192, 20000, part(12001)),
+            Err(INVALID)
+        );
+        assert_eq!(
+            p.memfd_grow(&held, e, 1, 8192, 20000, part(0)),
+            Err(INVALID)
+        );
         // A size the capacity holds.
-        assert_eq!(p.memfd_grow(&held, e, 8192, 8000, 4096), Err(INVALID));
+        assert_eq!(
+            p.memfd_grow(&held, e, 1, 8192, 8000, part(4096)),
+            Err(INVALID)
+        );
         // The file may not pass its greatest size.
         assert_eq!(
-            p.memfd_grow(&held, e, 8192, SIZE_MAX, SIZE_MAX),
+            p.memfd_grow(&held, e, 1, 8192, SIZE_MAX, part(SIZE_MAX)),
             Err(NO_SPACE)
         );
-        assert!(p.memfd_grow(&held, e, 8192, 20000, 12288).is_ok());
+        assert!(p.memfd_grow(&held, e, 1, 8192, 20000, part(12288)).is_ok());
     }
 
     #[test]
@@ -592,7 +662,7 @@ mod tests {
         p.memfd_seals(&held, e, SEALS_ADD, SEAL_GROW).unwrap();
         assert_eq!(p.memfd_truncate(&held, e, 9 * PAGE), Err(SEALED));
         assert_eq!(
-            p.memfd_grow(&held, e, 3 * PAGE, 9 * PAGE, 6 * PAGE),
+            p.memfd_grow(&held, e, 1, 3 * PAGE, 9 * PAGE, part(6 * PAGE)),
             Err(SEALED)
         );
         // Write: a write map is refused, a read map is not.
@@ -650,13 +720,130 @@ mod tests {
         p.close_endpoint(&mut other, e, &mut Wakes::default())
             .unwrap();
         assert!(!p.memfds.m[e.slot()].live);
-        // The parts are in use until their handles are closed, one in each step.
+        // The parts are in use until their handles are closed, both in one step.
         assert_eq!(p.memfds.parts_used(), 2);
-        assert!(p.part_closing().is_some());
-        assert!(p.part_closing().is_some());
+        assert_eq!(p.part_closing().map(u128::count_ones), Some(2));
         assert!(p.part_closing().is_none());
         assert_eq!(p.memfds.parts_used(), 0);
         assert_eq!(p.memfd_stat(&held, e), Err(BAD_FD));
+    }
+
+    /// The memfd of the root `root` grown to `parts` parts, one page each.
+    fn grown(p: &mut Pipes, held: &mut Held, root: u64, parts: u64) -> Endpoint {
+        let e = Endpoint::anonymous(p.memfd_create(held, root, 0, b"").unwrap());
+        for k in 1..=parts {
+            let (_, capacity) = p.memfd_truncate(held, e, k * PAGE).unwrap();
+            p.memfd_grow(held, e, root, capacity, k * PAGE, part(PAGE))
+                .unwrap();
+        }
+        e
+    }
+
+    #[test]
+    fn a_root_stops_at_its_share_of_the_parts_and_the_others_still_grow() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut files = Vec::new();
+        for _ in 0..PARTS_PER_ROOT / PARTS_MAX {
+            files.push(grown(&mut p, &mut held, 5, PARTS_MAX as u64));
+        }
+        // The root has 64 parts: no more, though the service has 64 places left.
+        let more = Endpoint::anonymous(p.memfd_create(&mut held, 5, 0, b"").unwrap());
+        let (_, capacity) = p.memfd_truncate(&held, more, PAGE).unwrap();
+        assert_eq!(
+            p.memfd_grow(&held, more, 5, capacity, PAGE, part(PAGE)),
+            Err(NO_SPACE)
+        );
+        // Another root grows at the same time.
+        let mut other = Held::default();
+        let e = grown(&mut p, &mut other, 6, PARTS_MAX as u64);
+        assert!(p.memfds.m[e.slot()].live);
+        // The count comes back when the handles of a memfd's parts are closed, not before.
+        p.close_endpoint(&mut held, files.pop().unwrap(), &mut Wakes::default())
+            .unwrap();
+        assert_eq!(
+            p.memfd_grow(&held, more, 5, capacity, PAGE, part(PAGE)),
+            Err(NO_SPACE)
+        );
+        assert_eq!(
+            p.part_closing().map(u128::count_ones),
+            Some(PARTS_MAX as u32)
+        );
+        assert!(
+            p.memfd_grow(&held, more, 5, capacity, PAGE, part(PAGE))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_parts_of_the_service_are_all_in_use_for_two_roots_and_a_third_is_refused() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        for root in [1, 2] {
+            for _ in 0..PARTS_PER_ROOT / PARTS_MAX {
+                grown(&mut p, &mut held, root, PARTS_MAX as u64);
+            }
+            held = Held::default();
+        }
+        assert_eq!(p.memfds.parts_used(), PARTS);
+        let e = Endpoint::anonymous(p.memfd_create(&mut held, 3, 0, b"").unwrap());
+        let (_, capacity) = p.memfd_truncate(&held, e, PAGE).unwrap();
+        assert_eq!(
+            p.memfd_grow(&held, e, 3, capacity, PAGE, part(PAGE)),
+            Err(NO_SPACE)
+        );
+    }
+
+    #[test]
+    fn a_grow_whose_part_has_another_reference_or_a_mapping_is_refused() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, 0);
+        let (_, capacity) = p.memfd_truncate(&held, e, PAGE).unwrap();
+        for held_part in [
+            Part {
+                refs: 2,
+                ..part(PAGE)
+            },
+            Part {
+                mappings: 1,
+                ..part(PAGE)
+            },
+            Part {
+                refs: 0,
+                ..part(PAGE)
+            },
+        ] {
+            assert_eq!(
+                p.memfd_grow(&held, e, 1, capacity, PAGE, held_part),
+                Err(INVALID)
+            );
+        }
+        assert_eq!(p.memfds.parts_used(), 0);
+        assert!(
+            p.memfd_grow(&held, e, 1, capacity, PAGE, part(PAGE))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_handles_of_a_file_of_eight_parts_close_in_one_step() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let a = grown(&mut p, &mut held, 1, PARTS_MAX as u64);
+        let b = grown(&mut p, &mut held, 1, 3);
+        p.close_endpoint(&mut held, a, &mut Wakes::default())
+            .unwrap();
+        p.close_endpoint(&mut held, b, &mut Wakes::default())
+            .unwrap();
+        // One memfd's parts per step, the group of the first to go first.
+        assert_eq!(
+            p.part_closing().map(u128::count_ones),
+            Some(PARTS_MAX as u32)
+        );
+        assert_eq!(p.part_closing().map(u128::count_ones), Some(3));
+        assert!(p.part_closing().is_none());
+        assert_eq!(p.memfds.parts_used(), 0);
     }
 
     #[test]

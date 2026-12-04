@@ -658,8 +658,11 @@ impl PipeService {
             self.passes[slot] = None;
         }
         // So is the handle of a part of a memfd that went.
-        if let Some(slot) = self.pipes.part_closing() {
-            self.parts[slot] = None;
+        if let Some(mut mask) = self.pipes.part_closing() {
+            while mask != 0 {
+                self.parts[mask.trailing_zeros() as usize] = None;
+                mask &= mask - 1;
+            }
         }
         self.tell_files();
         more

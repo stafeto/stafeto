@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PAGE 4096
@@ -209,12 +210,12 @@ static void exec_keeps(void) {
     row("memfd.exec-keeps", ok);
 }
 
-/* The mode allows reading and writing, the file is a regular one, and the size is the grown one. */
+/* The file is a regular one of mode 0777 (as Linux gives it), and the size is the grown one. */
 static void fstat_row(void) {
     int fd = memfd_create("stat", 0), ok = 0;
     struct stat st;
     if (fd >= 0 && ftruncate(fd, 5000) == 0 && fstat(fd, &st) == 0)
-        ok = S_ISREG(st.st_mode) && (st.st_mode & 0600) == 0600 && st.st_size == 5000;
+        ok = S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0777 && st.st_size == 5000;
     if (fd >= 0) close(fd);
     row("memfd.fstat", ok);
 }
@@ -375,19 +376,30 @@ static void eight_parts(void) {
     row("memfd.eight-parts", ok);
 }
 
-/* Twelve files of eight parts each (96 of the 128 parts of the guest's service; the parts of the
- * files closed before wait a little for their handles to be closed), made, written, mapped and
- * closed again. */
+/* Grows the file to `size`, again for a while where the guest answers ENOSPC: the parts of the
+ * files closed before are given back one file in a step of the service, a little later. */
+static int grow_waiting(int fd, off_t size) {
+    for (int tries = 0; tries < 2500; tries++) {
+        if (ftruncate(fd, size) == 0) return 1;
+        if (errno != ENOSPC) return 0;
+        struct timespec t = {0, 2 * 1000000L};
+        nanosleep(&t, NULL);
+    }
+    return 0;
+}
+
+/* Eight files of eight parts each: the 64 parts one root (the program and its children) may have
+ * in the guest, made, written, mapped and closed again. */
 static void many_parts(void) {
-    int fds[12], made = 0, ok = 1;
-    for (int i = 0; i < 12; i++) {
+    int fds[8], made = 0, ok = 1;
+    for (int i = 0; i < 8; i++) {
         fds[i] = memfd_create("many", 0);
         if (fds[i] < 0) {
             ok = 0;
             break;
         }
         made++;
-        for (int k = 1; k <= 8 && ok; k++) ok = ftruncate(fds[i], k * PAGE) == 0;
+        for (int k = 1; k <= 8 && ok; k++) ok = grow_waiting(fds[i], k * PAGE);
     }
     for (int i = 0; i < made && ok; i++) {
         char *p = map(fds[i], 8 * PAGE, PROT_READ | PROT_WRITE);
@@ -399,8 +411,34 @@ static void many_parts(void) {
         ok = p[7 * PAGE + 1] == (char)i;
         munmap(p, 8 * PAGE);
     }
-    for (int i = 0; i < made; i++) close(fds[i]);
     row("memfd.many-parts", ok);
+    /* The root has its 64 parts: one more is ENOSPC in the guest, where Linux has no such limit. */
+    int more = memfd_create("more", 0), full = 0;
+    if (more >= 0) {
+        full = ftruncate(more, PAGE) == -1 && errno == ENOSPC;
+        close(more);
+    }
+    row("memfd.root-part-limit", full);
+    for (int i = 0; i < made; i++) close(fds[i]);
+}
+
+/* A mapping longer than the file keeps its pages past the end without access when the file grows
+ * later (the guest), where Linux lets the program reach them. */
+static void map_tail_grows(void) {
+    int fd = memfd_create("tail", 0), ok = 0;
+    if (fd >= 0 && ftruncate(fd, PAGE) == 0) {
+        char *p = map(fd, 2 * PAGE, PROT_READ | PROT_WRITE);
+        if (p && ftruncate(fd, 2 * PAGE) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                p[PAGE] = 't';
+                _exit(p[PAGE] == 't' ? 0 : 1);
+            }
+            ok = exited_ok(pid);
+        }
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.map-tail-grows", ok);
 }
 
 void fdx_memfd(void) {
@@ -420,4 +458,5 @@ void fdx_memfd(void) {
     seal_write_busy();
     eight_parts();
     many_parts();
+    map_tail_grows();
 }
