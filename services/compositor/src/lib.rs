@@ -62,7 +62,7 @@ use proto_comp::{
     KEY, MAX_ELEMENTS, MAX_RECTS, MOVE, RESIZED, RING, Rect, STATES, SceneCommit, TEXT_MAX, TITLE,
     union,
 };
-use proto_gpu::{HEIGHT, LayerRow, STRIDE, WIDTH};
+use proto_gpu::{LayerRow, Mode};
 
 /// The windows at once, and the windows of one context.
 pub const MAX_WINDOWS: usize = 16;
@@ -877,6 +877,8 @@ pub struct Delivered {
 /// The windows, the damage to be shown, the frame's state, the focus and
 /// the pointer.
 pub struct Scene {
+    /// The screen's mode: the driver's, from OPEN (`set_mode`).
+    mode: Mode,
     windows: [Option<Window>; MAX_WINDOWS],
     tops: [Top; MAX_WINDOWS],
     rings: [Ring; MAX_WINDOWS],
@@ -1025,14 +1027,6 @@ impl Default for Scene {
     }
 }
 
-/// The whole screen.
-pub const SCREEN: Rect = Rect {
-    x: 0,
-    y: 0,
-    w: WIDTH,
-    h: HEIGHT,
-};
-
 pub use proto_comp::cursor::{CURSOR, CURSOR_H, CURSOR_W};
 
 /// What the device's cursor pipeline shows now, as the last LAYERS row the
@@ -1069,8 +1063,11 @@ pub fn pointer_picture() -> &'static [u8] {
 }
 
 impl Scene {
+    /// A scene of the default mode (`Mode::DEFAULT`): the service sets the
+    /// driver's with `set_mode` before the first window.
     pub const fn new() -> Scene {
         Scene {
+            mode: Mode::DEFAULT,
             windows: [None; MAX_WINDOWS],
             tops: [Top::NEW; MAX_WINDOWS],
             rings: [Ring::new(); MAX_WINDOWS],
@@ -1116,6 +1113,28 @@ impl Scene {
             pending_since: None,
             waited: 0,
         }
+    }
+
+    /// The screen's mode.
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The rectangle of the whole screen.
+    pub const fn screen(&self) -> Rect {
+        self.mode.rect()
+    }
+
+    /// Takes the driver's mode for the screen: the service does it once, when
+    /// the screen is open and no window exists. False (and the mode stays) when
+    /// a window is there already, or the mode is outside the bounds
+    /// (`Mode::check`).
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
+        if mode.check().is_err() || self.windows.iter().any(Option::is_some) {
+            return false;
+        }
+        self.mode = mode;
+        true
     }
 
     /// The period the service is in, for the commits that follow: a scene that waits
@@ -1274,7 +1293,7 @@ impl Scene {
         if was != self.cursor.is_some()
             && let Some(p) = self.pointer
         {
-            self.add_damage(Scene::cursor_rect(p));
+            self.add_damage(self.cursor_rect(p));
         }
     }
 
@@ -1363,7 +1382,7 @@ impl Scene {
         taken: u16,
         manager: bool,
     ) -> Result<usize, Refusal> {
-        if !rect.within(WIDTH, HEIGHT) {
+        if !rect.within(self.mode.width, self.mode.height) {
             return Err(Refusal::Invalid);
         }
         let mine = self
@@ -1398,7 +1417,7 @@ impl Scene {
             format: Format::Xrgb,
             legacy,
             seq: self.seq,
-            stride: if legacy { STRIDE } else { 0 },
+            stride: if legacy { self.mode.stride() } else { 0 },
             attached: u8::from(legacy),
             bufs: [Buf::Free; BUFFERS],
             posted: None,
@@ -1558,7 +1577,7 @@ impl Scene {
         // may come before or after the window's buffer is taken.
         for def in [self.working(), self.pending_def()].into_iter().flatten() {
             for r in rects {
-                if let Some(d) = elements::window_damage_by(def, w.id, *r, prepared) {
+                if let Some(d) = elements::window_damage_by(def, w.id, *r, prepared, &self.mode) {
                     sum = Some(union(sum, d));
                 }
             }
@@ -1696,9 +1715,13 @@ impl Scene {
                         i64::from(e.dx) + i64::from(local.x),
                         i64::from(e.dy) + i64::from(local.y),
                     );
-                    if let Some(r) =
-                        elements::clip(x0, y0, x0 + i64::from(local.w), y0 + i64::from(local.h))
-                    {
+                    if let Some(r) = elements::clip(
+                        x0,
+                        y0,
+                        x0 + i64::from(local.w),
+                        y0 + i64::from(local.h),
+                        &self.mode,
+                    ) {
                         sum = Some(union(sum, r));
                     }
                 }
@@ -2227,14 +2250,14 @@ impl Scene {
     }
 
     /// The rectangle of the pointer's picture at `at`, on the screen.
-    fn cursor_rect(at: (i32, i32)) -> Rect {
-        let x = at.0.clamp(0, WIDTH as i32 - 1) as u32;
-        let y = at.1.clamp(0, HEIGHT as i32 - 1) as u32;
+    fn cursor_rect(&self, at: (i32, i32)) -> Rect {
+        let x = at.0.clamp(0, self.mode.width as i32 - 1) as u32;
+        let y = at.1.clamp(0, self.mode.height as i32 - 1) as u32;
         Rect {
             x,
             y,
-            w: CURSOR_W.min(WIDTH - x),
-            h: CURSOR_H.min(HEIGHT - y),
+            w: CURSOR_W.min(self.mode.width - x),
+            h: CURSOR_H.min(self.mode.height - y),
         }
     }
 
@@ -2242,7 +2265,10 @@ impl Scene {
     /// there, and the window a held button names or the one under the
     /// pointer gets a MOVE with its own coordinates.
     pub fn pointer_to(&mut self, x: i32, y: i32) {
-        let at = (x.clamp(0, WIDTH as i32 - 1), y.clamp(0, HEIGHT as i32 - 1));
+        let at = (
+            x.clamp(0, self.mode.width as i32 - 1),
+            y.clamp(0, self.mode.height as i32 - 1),
+        );
         if self.pointer == Some(at) {
             return;
         }
@@ -2250,9 +2276,9 @@ impl Scene {
         // On the device's cursor pipeline the move is the device's: the
         // frame holds no picture, so nothing is damaged.
         if self.cursor.is_none() {
-            self.add_damage(Scene::cursor_rect(at));
+            self.add_damage(self.cursor_rect(at));
             if let Some(old) = before {
-                self.add_damage(Scene::cursor_rect(old));
+                self.add_damage(self.cursor_rect(old));
             }
         }
         // Under a scene the place of a window on the screen is the element's,
@@ -2411,7 +2437,7 @@ impl Scene {
         let (w, h) = self.reach(i);
         let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
         let r = Rect { x, y, w, h };
-        r.within(WIDTH, HEIGHT).then_some(r)
+        r.within(self.mode.width, self.mode.height).then_some(r)
     }
 
     /// Window `i` moves to (`x`, `y`): all of it stays on the screen. A
@@ -2536,7 +2562,7 @@ impl Scene {
             || w > cap.0
             || h > cap.1
             || (serial != 0 && serial != self.tops[i].serial)
-            || !place.within(WIDTH, HEIGHT)
+            || !place.within(self.mode.width, self.mode.height)
         {
             return Err(Refusal::Invalid);
         }
@@ -2624,7 +2650,11 @@ impl Scene {
         if win.legacy || win.format == Format::A8 {
             return Err(Refusal::NotAllowed);
         }
-        if states & !STATES != 0 || w > WIDTH || h > HEIGHT || (w == 0) != (h == 0) {
+        if states & !STATES != 0
+            || w > self.mode.width
+            || h > self.mode.height
+            || (w == 0) != (h == 0)
+        {
             return Err(Refusal::Invalid);
         }
         // The serial is a positive i32 (the event's `value`): it wraps to 1, and
@@ -2724,7 +2754,7 @@ impl Scene {
             self.slot_pending = None;
             self.slot_working = None;
             self.stage = Stage::NEW;
-            self.add_damage(SCREEN);
+            self.add_damage(self.screen());
             self.sweep();
         }
         // The start the windows this taking leaves are due at, whether or not
@@ -2759,8 +2789,8 @@ impl Scene {
         // The rectangles cut to the screen; what lies outside it is nothing.
         let mut clipped = DamageList::new();
         for r in list.rects() {
-            let x1 = (r.x + r.w).min(WIDTH);
-            let y1 = (r.y + r.h).min(HEIGHT);
+            let x1 = (r.x + r.w).min(self.mode.width);
+            let y1 = (r.y + r.h).min(self.mode.height);
             if r.x < x1 && r.y < y1 {
                 clipped.add(Rect {
                     x: r.x,
@@ -2871,8 +2901,8 @@ impl Scene {
                 self.set_focus(i);
             }
             if let Some(r) = outside {
-                let x1 = (r.x + r.w).min(WIDTH);
-                let y1 = (r.y + r.h).min(HEIGHT);
+                let x1 = (r.x + r.w).min(self.mode.width);
+                let y1 = (r.y + r.h).min(self.mode.height);
                 if r.x < x1 && r.y < y1 {
                     clipped.add(Rect {
                         x: r.x,
@@ -2892,17 +2922,17 @@ impl Scene {
                 FrameKind::Bypass
             }
             Plan::Compose if self.primary == Primary::Pool => {
-                area = SCREEN;
+                area = self.screen();
                 FrameKind::Rebind
             }
             Plan::Compose => {
                 if self.stale {
-                    area = SCREEN;
+                    area = self.screen();
                 }
                 FrameKind::Compose
             }
         };
-        self.whole = area == SCREEN;
+        self.whole = area == self.screen();
         // Only a frame that composes the damage walks its rectangles; the others
         // have the one the frame is over.
         self.frame_damage = DamageList::new();
@@ -2957,8 +2987,8 @@ impl Scene {
                 Some((e, w, place))
                     if w.legacy
                         && w.format == Format::Xrgb
-                        && w.rect == SCREEN
-                        && fills_the_screen(e) =>
+                        && w.rect == self.screen()
+                        && fills_the_screen(e, &self.mode) =>
                 {
                     Plan::Bypass(place)
                 }
@@ -2969,7 +2999,7 @@ impl Scene {
             return Plan::Compose;
         };
         match self.windows[top] {
-            Some(w) if w.legacy && w.format == Format::Xrgb && w.rect == SCREEN => {
+            Some(w) if w.legacy && w.format == Format::Xrgb && w.rect == self.screen() => {
                 Plan::Bypass(top)
             }
             _ => Plan::Compose,
@@ -3108,7 +3138,7 @@ impl Scene {
             });
         if self
             .drawn_pointer()
-            .is_some_and(|p| touches(Scene::cursor_rect(p)))
+            .is_some_and(|p| touches(self.cursor_rect(p)))
         {
             charge(OVER);
         }
@@ -3163,7 +3193,7 @@ impl Scene {
             let Some(prepared) = self.drawn(k, e) else {
                 continue;
             };
-            let Some(r) = elements::target_bounds(e) else {
+            let Some(r) = elements::target_bounds(e, &self.mode) else {
                 continue;
             };
             if !touches(r) {
@@ -3218,7 +3248,7 @@ impl Scene {
                 c.calls -= b.call;
             }
         }
-        let cursor = self.drawn_pointer().map(Scene::cursor_rect);
+        let cursor = self.drawn_pointer().map(|p| self.cursor_rect(p));
         if let Some(c) = cursor.filter(|&c| touches(c)) {
             // Under a scene the picture's path may miss the cache too.
             plan.pointer = plan.groups as u8;
@@ -3312,7 +3342,7 @@ impl Scene {
         }
         if let Some(c) = self
             .drawn_pointer()
-            .map(Scene::cursor_rect)
+            .map(|p| self.cursor_rect(p))
             .filter(|&c| touches(c))
         {
             plan.pointer = plan.groups as u8;
@@ -3563,17 +3593,17 @@ pub const fn manage_allowed(holder: Holder, scene_committed: bool, caller_scene:
 /// for one, on the whole screen: no turn, no reflection, no mask, no
 /// transparency, the source rectangle the whole window (the rule of the direct
 /// frame under a scene).
-fn fills_the_screen(e: &Element) -> bool {
+fn fills_the_screen(e: &Element, mode: &Mode) -> bool {
     e.orient == 0
         && e.transparency == 0
         && e.sx == 0
         && e.sy == 0
-        && i64::from(e.sw) == i64::from(WIDTH) << 16
-        && i64::from(e.sh) == i64::from(HEIGHT) << 16
+        && i64::from(e.sw) == i64::from(mode.width) << 16
+        && i64::from(e.sh) == i64::from(mode.height) << 16
         && e.dx == 0
         && e.dy == 0
-        && i64::from(e.dw) == i64::from(WIDTH)
-        && i64::from(e.dh) == i64::from(HEIGHT)
+        && i64::from(e.dw) == i64::from(mode.width)
+        && i64::from(e.dh) == i64::from(mode.height)
 }
 
 // ---------------------------------------------------------- the scene session
@@ -3623,7 +3653,7 @@ impl Scene {
         self.reserve_images(k, level)?;
         let def = &self.defs[k];
         let active = def.active;
-        let damage = elements::scene_damage(self.pending_def().or(self.working()), def);
+        let damage = elements::scene_damage(self.pending_def().or(self.working()), def, &self.mode);
         // A scene that waits for its images keeps its damage aside until it is taken,
         // and the wait is timed from the first commit that waits.
         let waits = self.waits_map(k);
@@ -3767,7 +3797,7 @@ impl Scene {
             self.defs[k].clear();
             self.maps[k] = prep::NO_MAP;
             self.slot_pending = Some(k as u8);
-            self.stage.held = Some(SCREEN);
+            self.stage.held = Some(self.screen());
             self.sweep();
         }
         self.stage.compose_due = true;
@@ -3790,7 +3820,7 @@ impl Scene {
             self.slot_pending = None;
             self.slot_working = None;
             self.stage = Stage::NEW;
-            self.add_damage(SCREEN);
+            self.add_damage(self.screen());
             self.sweep();
         }
     }
@@ -3911,7 +3941,7 @@ impl Scene {
     /// target rectangle cut to the screen, which the image has as well.
     pub fn element_place_at(&self, k: usize, e: &Element) -> Option<Rect> {
         self.drawn(k, e)?;
-        elements::target_bounds(e)
+        elements::target_bounds(e, &self.mode)
     }
 
     /// Whether the image slot `slot` holds is of ARGB8888 (and not XRGB8888).
@@ -3929,7 +3959,7 @@ impl Scene {
         if w.current.is_none() || !elements::source_fits(e, w.rect.w, w.rect.h) {
             return None;
         }
-        elements::target_bounds(e)
+        elements::target_bounds(e, &self.mode)
     }
 }
 
@@ -3989,10 +4019,12 @@ pub fn band_size_of(calls: u32, c: &GroupCost) -> (u32, u32) {
 /// The bands a frame of one copy over the whole screen takes by the prices of
 /// `PRICES` (a window of XRGB8888 that covers the screen, nothing above it): the
 /// figure the probes print, and the one that must stay at 45 or fewer for the
-/// frame to fit a period of 60 Hz under -icount without load.
-pub fn full_screen_bands() -> u32 {
+/// frame to fit a period of 60 Hz under -icount without load (at the
+/// default mode; a larger screen has more, `docs/compositor.md`).
+pub fn full_screen_bands(mode: &Mode) -> u32 {
     let mut s = Scene::new();
-    let screen = Rect::SCREEN;
+    s.set_mode(*mode);
+    let screen = mode.rect();
     let Ok(a) = s.create(1, 1, screen, true, 0) else {
         return u32::MAX;
     };
@@ -4003,7 +4035,7 @@ pub fn full_screen_bands() -> u32 {
         return u32::MAX;
     };
     s.end(true);
-    HEIGHT.div_ceil(s.tile(d).1)
+    mode.height.div_ceil(s.tile(d).1)
 }
 
 /// Where the pixels of a window's buffer are.
@@ -4030,7 +4062,7 @@ pub const fn prep_image(slot: u8, image: u8) -> usize {
 
 /// The pixel operations of a band. The program's is pixman's.
 pub trait Raster {
-    /// The rectangle of the screen's bytes `fb` (XRGB8888, STRIDE bytes a
+    /// The rectangle of the screen's bytes `fb` (XRGB8888, the mode's stride bytes a
     /// line) becomes the colour `rgb` (0x00RRGGBB).
     fn fill(&mut self, fb: &mut [u8], rect: Rect, rgb: u32);
 
@@ -4619,7 +4651,7 @@ fn compose_with(
         }
     }
     if let Some(p) = scene.drawn_pointer().filter(|_| pointer_now) {
-        let c = Scene::cursor_rect(p);
+        let c = scene.cursor_rect(p);
         let (cx0, cx1) = (x0.max(c.x), x1.min(c.x + c.w));
         let (cy0, cy1) = (y0.max(c.y), y1.min(c.y + c.h));
         if cx0 < cx1 && cy0 < cy1 {
@@ -4683,8 +4715,22 @@ fn compose_with(
     }
 }
 
+/// The default mode and its numbers, which the tests of the service's arithmetic use (the
+/// service itself takes the mode from the driver).
+#[cfg(test)]
+pub(crate) mod default_screen {
+    use proto_gpu::Mode;
+
+    pub const MODE: Mode = Mode::DEFAULT;
+    pub const WIDTH: u32 = MODE.width;
+    pub const HEIGHT: u32 = MODE.height;
+    pub const STRIDE: u32 = MODE.stride();
+    pub const SCREEN: crate::Rect = MODE.rect();
+}
+
 #[cfg(test)]
 mod tests {
+    use super::default_screen::{HEIGHT, MODE, SCREEN, STRIDE, WIDTH};
     use super::*;
 
     fn rect(x: u32, y: u32, w: u32, h: u32) -> Rect {
@@ -5403,6 +5449,105 @@ mod tests {
         assert_eq!(s.pointer(), Some((WIDTH as i32 - 1, HEIGHT as i32 - 1)));
         let d = s.begin().unwrap();
         assert_eq!((d.x + d.w, d.y + d.h), (WIDTH, HEIGHT));
+    }
+
+    /// A scene of the mode the driver reported.
+    fn scene_of(width: u32, height: u32) -> Scene {
+        let mut s = Scene::new();
+        assert!(s.set_mode(Mode::new(width, height)));
+        s
+    }
+
+    #[test]
+    fn the_scene_takes_the_mode_of_the_driver_once_and_before_any_window() {
+        let mut s = Scene::new();
+        assert_eq!(s.mode(), Mode::DEFAULT);
+        assert_eq!(s.screen(), SCREEN);
+        // A mode outside the bounds is refused and the old one stays.
+        for bad in [
+            Mode::new(1920, 1080),
+            Mode::new(32, 400),
+            Mode::new(1280, 820),
+        ] {
+            assert!(!s.set_mode(bad), "{bad:?}");
+            assert_eq!(s.mode(), Mode::DEFAULT);
+        }
+        assert!(s.set_mode(Mode::new(1024, 768)));
+        assert_eq!(s.screen(), rect(0, 0, 1024, 768));
+        // With a window the mode does not change.
+        let i = s.create(1, 1, rect(0, 0, 10, 10), false, 0).unwrap();
+        assert!(!s.set_mode(Mode::DEFAULT));
+        assert_eq!(s.mode(), Mode::new(1024, 768));
+        s.destroy(i);
+    }
+
+    #[test]
+    fn windows_fit_the_screen_of_the_mode_and_the_window_of_the_first_revision_is_all_of_it() {
+        for (w, h) in [(1024, 768), (480, 480), (1280, 800), (640, 400)] {
+            let mut s = scene_of(w, h);
+            let screen = s.screen();
+            // The window of the first revision is the whole screen, XRGB8888 with the stride
+            // of the mode.
+            let i = s.create(1, 1, screen, true, 0).unwrap();
+            assert_eq!(s.window(i).unwrap().stride, w * 4, "{w}x{h}");
+            s.destroy(i);
+            // A window a point past an edge is refused, one at the edge is not.
+            assert_eq!(
+                s.create(2, 2, rect(w - 9, 0, 10, 10), false, 0).err(),
+                Some(Refusal::Invalid)
+            );
+            assert_eq!(
+                s.create(2, 2, rect(0, h - 9, 10, 10), false, 0).err(),
+                Some(Refusal::Invalid)
+            );
+            assert!(
+                s.create(2, 2, rect(w - 10, h - 10, 10, 10), false, 0)
+                    .is_ok()
+            );
+        }
+        // A window that fits a larger screen is refused on the default one.
+        let mut s = Scene::new();
+        assert_eq!(
+            s.create(1, 1, rect(600, 0, 200, 100), false, 0).err(),
+            Some(Refusal::Invalid)
+        );
+        let mut big = scene_of(1024, 768);
+        assert!(big.create(1, 1, rect(600, 0, 200, 100), false, 0).is_ok());
+    }
+
+    #[test]
+    fn the_pointer_is_clamped_to_the_screen_of_the_mode() {
+        let mut s = scene_of(1024, 768);
+        s.pointer_to(5000, 5000);
+        assert_eq!(s.pointer(), Some((1023, 767)));
+        let d = s.begin().unwrap();
+        assert_eq!((d.x + d.w, d.y + d.h), (1024, 768));
+        s.end(true);
+        s.pointer_to(-4, 700);
+        assert_eq!(s.pointer(), Some((0, 700)));
+        // The picture at a place that fits the larger screen only.
+        s.pointer_to(900, 600);
+        assert_eq!(s.pointer(), Some((900, 600)));
+        let mut small = Scene::new();
+        small.pointer_to(900, 600);
+        assert_eq!(small.pointer(), Some((639, 399)));
+    }
+
+    #[test]
+    fn a_frame_of_the_whole_screen_has_the_bands_of_its_mode() {
+        // The bands a copy of the whole screen takes: the default screen's 37, a larger screen's
+        // more, in proportion to its points (the bound of 45 bands is the default mode's).
+        let default = full_screen_bands(&Mode::DEFAULT);
+        let large = full_screen_bands(&Mode::new(1024, 768));
+        let small = full_screen_bands(&Mode::new(480, 480));
+        assert_eq!(default, 37);
+        assert!(large > 45 && large > 2 * default, "{large}");
+        assert!(small <= 45, "{small}");
+        // A band is never wider than the screen.
+        for mode in [Mode::DEFAULT, Mode::new(1024, 768), Mode::new(1280, 800)] {
+            let (w, rows) = band_size(300, 24, 38, mode.width);
+            assert!(w <= mode.width && rows >= 1, "{mode:?}");
+        }
     }
 
     #[test]
@@ -6584,7 +6729,7 @@ mod tests {
         assert!(worst <= BAND_TICKS, "{worst}");
         // The bands of the whole screen, by the prices: loud when it passes 45.
         assert!(bands <= 45, "{bands} bands: the full phase is no promise");
-        assert_eq!(bands, full_screen_bands());
+        assert_eq!(bands, full_screen_bands(&crate::default_screen::MODE));
         // With the fixed term of a band and the term of the layer a copy over the
         // whole width is 11 lines (12 cost 14 796 by the prices): 37 bands.
         assert_eq!(bands, 37);
@@ -6689,7 +6834,7 @@ mod tests {
         };
         let (rows, n) = bands(640);
         assert_eq!((rows, n), (11, 37));
-        assert_eq!(n, full_screen_bands());
+        assert_eq!(n, full_screen_bands(&crate::default_screen::MODE));
         // One column short: the black is charged.
         let (rows, n) = bands(639);
         assert_eq!((rows, n), (8, 50));
@@ -6830,7 +6975,7 @@ mod tests {
             s.pointer_to(x, y);
             let row = s.cursor_row().unwrap();
             let layers = proto_gpu::Layers::new(&[row]).unwrap();
-            assert_eq!(layers.check_virtio(), Ok(()), "{x} {y}");
+            assert_eq!(layers.check_virtio(&MODE), Ok(()), "{x} {y}");
             s.cursor_shown(&row);
         }
     }

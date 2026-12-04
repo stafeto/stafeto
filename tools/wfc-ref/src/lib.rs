@@ -220,7 +220,7 @@ impl Service for Keep {
 pub fn scene(which: usize) -> SceneCommit {
     let (bg, specs) = SCENES[which];
     let mut svc = Keep::default();
-    let mut w = Wfc::create_device(0, &[], Setup::VIRTIO).expect("device");
+    let mut w = Wfc::create_device(0, &[], Setup::new(640, 400)).expect("device");
     let dev = w.device();
     let ctx = w.create_on_screen_context(dev, 0, &[], &mut svc);
     assert!(ctx != 0);
@@ -317,7 +317,7 @@ const GLES_BG: i32 = 0x2030_40FFu32 as i32;
 /// cube's window is turned by 90 degrees and scaled by one half, at (100, 160).
 pub fn gles_scene(turned: bool) -> SceneCommit {
     let mut svc = Keep::default();
-    let mut w = Wfc::create_device(0, &[], Setup::VIRTIO).expect("device");
+    let mut w = Wfc::create_device(0, &[], Setup::new(640, 400)).expect("device");
     let dev = w.device();
     let ctx = w.create_on_screen_context(dev, 0, &[], &mut svc);
     assert!(ctx != 0);

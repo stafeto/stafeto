@@ -27,7 +27,9 @@ mod scenario;
 
 use abi::MESSAGE_MAX;
 use proto_comp::{Description, Event, Method};
-use proto_gpu::{HEIGHT, WIDTH};
+/// The default mode: the demo scene of the window is made for the default screen.
+const WIDTH: u32 = proto_gpu::Mode::DEFAULT.width;
+const HEIGHT: u32 = proto_gpu::Mode::DEFAULT.height;
 use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Handle, Resource};
 use rt::wait::{Waited, Waiter};

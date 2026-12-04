@@ -1580,7 +1580,7 @@ mod tests {
         // the prices (37 with the terms of a band and of a layer, pinned here on
         // purpose; the rest follows from the code), one band fewer, and the limit
         // of 45 that the probe holds.
-        let full = u64::from(crate::full_screen_bands());
+        let full = u64::from(crate::full_screen_bands(&crate::default_screen::MODE));
         assert_eq!(full, 37);
         assert_eq!(own(full, false, false), 760_249);
         assert_eq!(

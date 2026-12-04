@@ -271,6 +271,7 @@ fn make(display: &Handle<Channel>) -> Result<u32, i32> {
     };
     let mut buffer = [0; MESSAGE_MAX];
     let (_, screen) = Screen::read(reply.bytes(&mut buffer)).map_err(|_| EIO)?;
+    let mode = screen.mode().map_err(|_| EIO)?;
     let memory = reply.handles.take::<Memory>(0).map_err(|_| EIO)?;
     let session = reply.handles.take::<Channel>(1).map_err(|_| EIO)?;
     // The focus session, if the driver had one, is of no use here.
@@ -323,7 +324,7 @@ fn make(display: &Handle<Channel>) -> Result<u32, i32> {
         height: screen.height,
         refresh_hz: REFRESH_HZ,
         pipelines,
-        sources: SourceInfo::VIRTIO,
+        sources: SourceInfo::virtio(&mode),
     };
     let _guard = LIB_LOCK.lock();
     // SAFETY: the lock gives this borrow alone.

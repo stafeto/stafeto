@@ -16,10 +16,10 @@
 //! writes.
 //!
 //! The service holds four DMA objects: `dma` (16 pages, uncached: the two
-//! queues, then the commands and their answers), `fb` (a megabyte of
-//! cached memory: the screen's buffer, which the owner of the screen
-//! maps), `pool` (another megabyte of cached memory: a buffer the owner may
-//! have shown directly, the device's resource 2) and `cursor` (4 pages,
+//! queues, then the commands and their answers), `fb` (`SCREEN_PAGES`, 256
+//! pages, 1024 with the feature `screen-large`, of cached memory: the screen's buffer, which the owner of the
+//! screen maps), `pool` (`SCREEN_PAGES` more of cached memory: a buffer the
+//! owner may have shown directly, the device's resource 2) and `cursor` (4 pages,
 //! uncached: the cursor's picture of 64 by 64 points, resource 3), the
 //! last three with DUPLICATE so that the owner gets a copy with MAP_READ and
 //! MAP_WRITE only. Their physical addresses come first in the own
@@ -44,6 +44,20 @@ pub const LINE: u32 = 48 + 23;
 /// `Status` of a virtio-mmio transport (Virtio 1.2, 4.2.2).
 const MMIO_STATUS: u64 = 0x70;
 
+/// The pages of the screen's buffer and of the pool, a property of the image's table: 256
+/// (1 MiB, which holds every mode of at most 1 048 576 bytes: 640 by 400 and 480 by 480 among
+/// them) in the images that ship, and 1 024 (`proto_gpu::BUFFER_BYTES`, 4 MiB, the largest
+/// contiguous object of the kernel: 1280 by 800 and the other modes within the bounds) in the
+/// probe tables of a larger screen (the feature `screen-large`, which `cargo xtask <probe>
+/// --screen WxH` gives the init of the probe's image). The driver reads the mode from the device
+/// and uses the first `Mode::pages` of the objects; it refuses a mode that does not fit them,
+/// with NO_DEVICE and a line on the console. An object is a power of two of pages.
+pub const SCREEN_PAGES: u64 = if cfg!(feature = "screen-large") {
+    1024
+} else {
+    256
+};
+
 /// The objects of an instance: the queues and the commands, the buffer of
 /// the screen, the pool and the cursor's picture.
 pub const DMA: &[Dma] = &[
@@ -55,13 +69,13 @@ pub const DMA: &[Dma] = &[
     },
     Dma {
         name: "fb",
-        size: 256 * PAGE,
+        size: SCREEN_PAGES * PAGE,
         uncached: false,
         duplicate: true,
     },
     Dma {
         name: "pool",
-        size: 256 * PAGE,
+        size: SCREEN_PAGES * PAGE,
         uncached: false,
         duplicate: true,
     },
@@ -171,3 +185,33 @@ const PROBE_B: Record = Record {
 
 /// The probe's image on QEMU.
 pub const TABLE: &[Record] = &[GPU, PROBE, PROBE_B];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_buffer_and_the_pool_are_the_pages_of_the_image() {
+        let pages = if cfg!(feature = "screen-large") {
+            1024
+        } else {
+            256
+        };
+        assert_eq!(SCREEN_PAGES, pages);
+        let sizes: Vec<(&str, u64)> = DMA.iter().map(|d| (d.name, d.size / PAGE)).collect();
+        assert_eq!(
+            sizes,
+            [("dma", 16), ("fb", pages), ("pool", pages), ("cursor", 4)]
+        );
+        // Each is a contiguous object of the kernel: a power of two, at most 1024 pages.
+        assert!(SCREEN_PAGES.is_power_of_two());
+        const { assert!(SCREEN_PAGES <= abi::MAX_CONTIGUOUS_PAGES) };
+        assert!(SCREEN_PAGES * PAGE <= u64::from(proto_gpu::BUFFER_BYTES));
+        // The default mode fits the small objects, which the images that ship have.
+        assert!(proto_gpu::Mode::DEFAULT.pages() <= 256);
+        assert!(proto_gpu::Mode::new(480, 480).pages() <= 256);
+        // The largest mode needs the large ones.
+        assert!(proto_gpu::Mode::new(1280, 800).pages() <= 1024);
+        assert!(proto_gpu::Mode::new(1024, 768).pages() > 256);
+    }
+}

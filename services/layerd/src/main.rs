@@ -403,6 +403,7 @@ fn main(_: u64) -> u64 {
     {
         rt::service::report_steps(18);
         rt::service::table_steps_from(16);
+        rt::service::step_after(data::tell_calls);
     }
     // SAFETY: the statics are used by this thread alone from here on.
     let (index, scan, workers, changes) = unsafe {
@@ -426,11 +427,14 @@ fn main(_: u64) -> u64 {
         index,
         scan,
         workers,
-        data::Data::new(session),
+        data::Data::of_loop(session),
         lower::Ram::new(files),
         epoch,
     );
+    data::kind(layerd::calls::PREPARE);
     core.prepare();
+    #[cfg(feature = "steps")]
+    data::tell_calls();
     if core.cleared != 0 {
         rt::println!(
             "layerd: work/ held {} names an earlier instance left, removed",
@@ -575,6 +579,8 @@ struct Job {
 enum Stage {
     Walking(Prewalk),
     Opening(OpenCont),
+    /// The FSTAT of a description of a directory: its one call to the data file service.
+    Fstat(u32),
     /// A change of names: its state is `Layerd::changes[place]` (a change job runs in steps, one
     /// call to a service in each, and never in the step of its request).
     Changing,
@@ -585,6 +591,7 @@ enum JobKind {
     Stat { flags: u32 },
     Access { bits: u32, flags: u32 },
     Readlink,
+    Fstat,
     Change,
 }
 
@@ -1167,6 +1174,7 @@ impl Layerd {
         if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
             self.squash_turn = false;
             let began = rt::time::now();
+            data::detail(layerd::calls::D_SQUASH);
             let stepped = self.core.squash_step();
             if cfg!(feature = "steps") {
                 let took = rt::time::now().saturating_sub(began);
@@ -1217,6 +1225,7 @@ impl Layerd {
         // The jobs and the reaper take turns: a step is one or the other.
         if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
+            data::detail(layerd::calls::D_REAP);
             let more = self.core.reap_step();
             #[cfg(feature = "steps")]
             rt::service::step_detail(1300 + u64::from(self.core.index.last_work));
@@ -1240,6 +1249,7 @@ impl Layerd {
         };
         self.next_job = (place + 1) % (JOBS + 1);
         if place == JOBS {
+            data::detail(layerd::calls::D_COMMIT);
             self.commit_job();
             if self.has_jobs() || self.core.reaping() {
                 let _ = sys::notify(&self.walk_step, 1);
@@ -1259,6 +1269,7 @@ impl Layerd {
                 self.core.change_abandon(&mut self.changes[place]);
                 self.jobs[place] = None;
             } else {
+                data::detail(layerd::calls::D_CHANGE);
                 self.change_job(place);
             }
         } else if let Some(job) = self.jobs[place].take() {
@@ -1267,6 +1278,7 @@ impl Layerd {
                     self.core.open_abandon(cont);
                 }
             } else {
+                data::detail(layerd::calls::D_ADVANCE);
                 self.jobs[place] = self.advance(place, job);
             }
         }
@@ -2645,10 +2657,14 @@ impl Layerd {
                         .core
                         .readlink_walked(&c, Some(walked), b"", &mut w)
                         .map(|()| Done::Written),
-                    JobKind::Change => Err(Status::BadSize),
+                    JobKind::Fstat | JobKind::Change => Err(Status::BadSize),
                 }
             }
             Stage::Changing => Err(Status::BadSize),
+            Stage::Fstat(handle) => self
+                .core
+                .fstat(label, handle, &mut w)
+                .map(|()| Done::Written),
             Stage::Opening(cont) => self.core.open_continue(&c, cont, &mut w),
         };
         let none = rt::handle::Outgoing::new;
@@ -2667,6 +2683,26 @@ impl Layerd {
             Err(status) => pending.answer(&proto_wire::reply(status), none()),
         };
         None
+    }
+
+    /// Whether a STAT or an ACCESS of a short path ends in a call to the data file service, so that
+    /// it waits as a job and the call is made in the step of the job: the step of the request
+    /// makes no call to the data file service. False when the service does not walk yet (the
+    /// request then gives its own refusal) and with the break `break-layerd-stat-in-request`,
+    /// which keeps the call in the step of the request.
+    fn short_asks_data(
+        &self,
+        who: &Vouched,
+        label: u64,
+        path: &[u8],
+        real: bool,
+        follow: bool,
+    ) -> bool {
+        if cfg!(feature = "break-layerd-stat-in-request") || !self.core.walkable() {
+            return false;
+        }
+        let c = Client { owner: label, who };
+        self.core.asks_data(&c, path, real, follow)
     }
 
     /// The look at the binding of a session before a request: the generation of the process's
@@ -2772,13 +2808,14 @@ impl Layerd {
                 let Ok((flags, path)) = n::read_stat(body) else {
                     return bad;
                 };
-                if Prewalk::long(path)
+                let follow = flags & n::STAT_NO_FOLLOW == 0;
+                if (Prewalk::long(path) || self.short_asks_data(&who, label, path, false, follow))
                     && let Some(deferred) = self.defer_walk(
                         r,
                         who,
                         label,
                         JobKind::Stat { flags },
-                        Stage::Walking(Prewalk::new(path, false, flags & n::STAT_NO_FOLLOW == 0)),
+                        Stage::Walking(Prewalk::new(path, false, follow)),
                     )
                 {
                     return deferred;
@@ -2797,17 +2834,14 @@ impl Layerd {
                 let Ok((bits, flags, path)) = n::read_access(body) else {
                     return bad;
                 };
-                if Prewalk::long(path)
+                let real = flags & proto_data::ACCESS_REAL != 0;
+                if (Prewalk::long(path) || self.short_asks_data(&who, label, path, real, true))
                     && let Some(deferred) = self.defer_walk(
                         r,
                         who,
                         label,
                         JobKind::Access { bits, flags },
-                        Stage::Walking(Prewalk::new(
-                            path,
-                            flags & proto_data::ACCESS_REAL != 0,
-                            true,
-                        )),
+                        Stage::Walking(Prewalk::new(path, real, true)),
                     )
                 {
                     return deferred;
@@ -2923,6 +2957,18 @@ impl Layerd {
                 let Ok(handle) = n::read_handle(body) else {
                     return bad;
                 };
+                // The call to the data file service is made in the step of a job (the step of the
+                // request makes none); a session with no binding, a description that is gone and a
+                // bad handle are answered here.
+                if let Some(who) = who
+                    && !cfg!(feature = "break-layerd-stat-in-request")
+                    && self.core.walkable()
+                    && self.core.fstat_asks_data(label, handle)
+                    && let Some(deferred) =
+                        self.defer_walk(r, who, label, JobKind::Fstat, Stage::Fstat(handle))
+                {
+                    return deferred;
+                }
                 reply_of(self.core.fstat(label, handle, r.reply()))
             }
             NameMethod::ReadDir => {
@@ -3083,6 +3129,8 @@ impl Service<0> for Layerd {
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
         self.press();
         let method = r.method();
+        data::kind(layerd::calls::slot_of_method(method));
+        data::detail(u32::from(method));
         // The method is the detail of the longest step of its kind (the line of the steps).
         #[cfg(feature = "steps")]
         rt::service::step_detail(u64::from(method));
@@ -3143,6 +3191,7 @@ impl Service<0> for Layerd {
     fn closed(&mut self, label: u64) {
         #[cfg(feature = "steps")]
         serve_line();
+        data::kind(layerd::calls::GONE);
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
@@ -3196,6 +3245,7 @@ impl Service<0> for Layerd {
         if notice.label == LABEL_WALK {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1000);
+            data::kind(layerd::calls::WALK);
             self.walk_job();
             // The last job that ended lets the order that held new jobs start.
             if self.holding && !self.has_jobs() {
@@ -3209,17 +3259,20 @@ impl Service<0> for Layerd {
             rt::service::step_own();
             #[cfg(feature = "steps")]
             rt::service::step_detail(1200);
+            data::kind(layerd::calls::ORDER);
             self.order_step();
             return;
         }
         if notice.label == LABEL_COPY {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1100);
+            data::kind(layerd::calls::COPY);
             self.copies_ended();
             return;
         }
         #[cfg(feature = "steps")]
         rt::service::step_detail(2000);
+        data::kind(layerd::calls::LOOP);
         if notice.label != LABEL_STEP {
             return;
         }

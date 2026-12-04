@@ -10,7 +10,7 @@
 //! the two commands of the cursor queue (Virtio 1.3, 5.7.6.10), whose chain
 //! the device returns with no answer at all.
 
-use proto_gpu::Rect;
+use proto_gpu::{Mode, Rect};
 
 /// The bytes of the header of a command and of an answer without data.
 pub const HEADER: usize = 24;
@@ -121,10 +121,10 @@ pub fn set_scanout(out: &mut [u8], r: &Rect, scanout: u32, resource: u32) -> usi
 /// `resource` from the guest's memory. `offset` is where in the resource's
 /// backing the rectangle's first point lies, `y * stride + x * 4`, from
 /// which the host reads each line `stride` bytes after the last.
-pub fn transfer_to_host_2d(out: &mut [u8], r: &Rect, resource: u32) -> usize {
+pub fn transfer_to_host_2d(out: &mut [u8], r: &Rect, mode: &Mode, resource: u32) -> usize {
     header(out, TRANSFER_TO_HOST_2D, COMMAND_MAX);
     rect(out, 24, r);
-    put(out, 40, r.offset(), 8);
+    put(out, 40, r.offset(mode), 8);
     put(out, 48, u64::from(resource), 4);
     COMMAND_MAX
 }
@@ -246,6 +246,8 @@ pub fn first_mode(answer: &[u8]) -> Option<(u32, u32, bool)> {
 mod tests {
     use super::*;
 
+    const SCREEN: Rect = Mode::DEFAULT.rect();
+
     fn word(b: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"))
     }
@@ -339,7 +341,7 @@ mod tests {
         transfer_fenced(&mut b, &inner, 256, 3, 1);
         assert_eq!(quad(&b, 40), 3 * 256 + 8);
         // The plain transfer has no fence.
-        transfer_to_host_2d(&mut b, &Rect::SCREEN, RESOURCE);
+        transfer_to_host_2d(&mut b, &SCREEN, &Mode::DEFAULT, RESOURCE);
         assert_eq!(word(&b, 4), 0);
         assert_eq!(quad(&b, 8), 0);
     }
@@ -380,14 +382,14 @@ mod tests {
     #[test]
     fn scanout_names_the_rectangle_the_scanout_and_the_resource() {
         let mut b = [0xFF; COMMAND_MAX];
-        assert_eq!(set_scanout(&mut b, &Rect::SCREEN, SCANOUT, RESOURCE), 48);
+        assert_eq!(set_scanout(&mut b, &SCREEN, SCANOUT, RESOURCE), 48);
         assert_eq!(word(&b, 0), 0x0103);
         assert_eq!(
             [word(&b, 24), word(&b, 28), word(&b, 32), word(&b, 36)],
             [0, 0, 640, 400]
         );
         assert_eq!([word(&b, 40), word(&b, 44)], [0, 1]);
-        set_scanout(&mut b, &Rect::SCREEN, SCANOUT, NO_RESOURCE);
+        set_scanout(&mut b, &SCREEN, SCANOUT, NO_RESOURCE);
         assert_eq!(word(&b, 44), 0, "resource 0 takes the scanout off");
     }
 
@@ -395,7 +397,7 @@ mod tests {
     fn transfer_offsets_are_y_stride_plus_x_4() {
         let mut b = [0xFF; COMMAND_MAX];
         let corners_and_middle = [
-            (Rect::SCREEN, 0),
+            (SCREEN, 0),
             (
                 Rect {
                     x: 639,
@@ -443,7 +445,10 @@ mod tests {
             ),
         ];
         for (r, offset) in corners_and_middle {
-            assert_eq!(transfer_to_host_2d(&mut b, &r, RESOURCE), 56);
+            assert_eq!(
+                transfer_to_host_2d(&mut b, &r, &Mode::DEFAULT, RESOURCE),
+                56
+            );
             assert_eq!(word(&b, 0), 0x0105);
             assert_eq!(
                 [word(&b, 24), word(&b, 28), word(&b, 32), word(&b, 36)],
@@ -476,8 +481,8 @@ mod tests {
     #[test]
     fn a_command_clears_what_an_earlier_one_left() {
         let mut b = [0xFF; COMMAND_MAX];
-        transfer_to_host_2d(&mut b, &Rect::SCREEN, RESOURCE);
-        resource_flush(&mut b, &Rect::SCREEN, RESOURCE);
+        transfer_to_host_2d(&mut b, &SCREEN, &Mode::DEFAULT, RESOURCE);
+        resource_flush(&mut b, &SCREEN, RESOURCE);
         // The padding of FLUSH, which TRANSFER wrote an offset into; the
         // device reads 48 bytes of it and no more.
         assert!(b[44..48].iter().all(|&x| x == 0));
@@ -509,5 +514,24 @@ mod tests {
         assert_eq!(first_mode(&a[..40]), None);
         a[..4].copy_from_slice(&OK_NODATA.to_le_bytes());
         assert_eq!(first_mode(&a), None);
+    }
+
+    #[test]
+    fn the_transfer_offset_follows_the_stride_of_the_mode() {
+        let mut b = [0; COMMAND_MAX];
+        let mode = Mode::new(1024, 768);
+        let r = Rect {
+            x: 10,
+            y: 20,
+            w: 30,
+            h: 40,
+        };
+        transfer_to_host_2d(&mut b, &r, &mode, 2);
+        assert_eq!(quad(&b, 40), 20 * 4096 + 40);
+        assert_eq!(word(&b, 48), 2);
+        // The whole 1024 by 768 screen is the last line's end.
+        transfer_to_host_2d(&mut b, &mode.rect(), &mode, 1);
+        assert_eq!([word(&b, 32), word(&b, 36)], [1024, 768]);
+        assert_eq!(quad(&b, 40), 0);
     }
 }

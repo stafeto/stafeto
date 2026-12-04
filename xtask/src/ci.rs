@@ -342,6 +342,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("image-gates", 20),
     ("ramfs-cleanup", 29),
     ("posix-poll", 42),
+    ("posix-fdx", 15),
+    ("posix-fdx-steps", 11),
     ("posix-sock", 32),
     ("posix-sock-steps", 31),
     ("posix-ipc", 45),
@@ -573,6 +575,16 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("power button", 9),
     ("init end off", 9),
     ("power button GICv3", 7),
+    // The screens of 1024 by 768 and the refused devices (the weights main gave them).
+    ("gpu-probe 1024x768", 8),
+    ("gpu-probe refuse", 20),
+    ("display-probe 1024x768", 25),
+    // Without the copy and the seal the boot is that of `layer-steps nocopy`.
+    ("layer-steps break stat-in-request", 170),
+    // Runs in the nightly run (NIGHTLY_BOOTS_WHEN_PRESENT, stafeto/stafeto#772).
+    ("comp-probe 1024x768", 75),
+    // The probe on the larger screen: no measured median, the weight of the small screen.
+    ("frame-probe 1024x768", 73),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
 
@@ -679,8 +691,9 @@ const TIMING: &[&str] = &[
     // time ratios of the disk of the data service.
     "fast-switch-share",
     "data-fast",
-    // Late frames and the longest composition against a bound in microseconds.
+    // Late frames and the longest composition against a bound in microseconds, on both screens.
     "frame-probe",
+    "frame-probe 1024x768",
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
@@ -852,6 +865,7 @@ const SLOWEST: &[(&str, u32)] = &[
     ("fast-switch-share", 15),
     ("data-fast", 84),
     ("frame-probe", 91),
+    ("frame-probe 1024x768", 146),
     ("nvme-persist steps", 62),
     ("smp 4 window", 348),
 ];
@@ -2059,13 +2073,29 @@ mod tests {
     #[test]
     fn a_nightly_probe_that_arrives_goes_to_the_night() {
         let mut names = all_boot_names();
+        names.retain(|n| !NIGHTLY_BOOTS_WHEN_PRESENT.contains(&n.as_str()));
         let without = split(&names).nightly.len();
-        names.push("comp-probe 1024x768".to_owned());
-        names.push("frame-probe 1024x768".to_owned());
+        for late in NIGHTLY_BOOTS_WHEN_PRESENT {
+            names.push(late.to_owned());
+        }
         let with = split(&names);
-        assert_eq!(with.nightly.len(), without + 2);
+        assert_eq!(
+            with.nightly.len(),
+            without + NIGHTLY_BOOTS_WHEN_PRESENT.len()
+        );
         assert!(with.nightly.iter().any(|n| n == "comp-probe 1024x768"));
-        assert!(!with.guests.iter().flatten().any(|n| n.contains("1024x768")));
+        for late in NIGHTLY_BOOTS_WHEN_PRESENT {
+            assert!(!with.guests.iter().flatten().any(|n| n == late), "{late}");
+        }
+        // The tree has both, and a request keeps the other screen-mode probes.
+        let tree = split(&all_boot_names());
+        for kept in [
+            "gpu-probe 1024x768",
+            "gpu-probe refuse",
+            "display-probe 1024x768",
+        ] {
+            assert!(tree.guests.iter().flatten().any(|n| n == kept), "{kept}");
+        }
     }
 
     /// The nightly workflow runs every group of the nightly run, and every group has a step; the
@@ -2336,6 +2366,7 @@ mod tests {
                 "fast-switch-share",
                 "data-fast",
                 "frame-probe",
+                "frame-probe 1024x768",
                 "nvme-persist steps",
                 "smp 4 window",
             ]

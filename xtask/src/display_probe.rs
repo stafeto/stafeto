@@ -102,7 +102,10 @@ const CHECKS: [&str; 15] = [
 /// screen went back at least three times (the exec, the end of the second
 /// role, the close of the third).
 pub fn verdict(lines: &[String]) -> Result<(), String> {
-    let count = |marker: &str| lines.iter().filter(|l| l.as_str() == marker).count();
+    let count = |marker: &str| {
+        let marker = qemu::at_screen(marker);
+        lines.iter().filter(|l| l.as_str() == marker).count()
+    };
     if let Some(failed) = lines.iter().find(|l| {
         l.starts_with("display-probe: check failed") || l.starts_with("display-probe: failed")
     }) {
@@ -147,11 +150,8 @@ fn drive(run: &mut Run, scratch: &Scratch) -> Result<(), String> {
         WITHIN,
     )?;
     // The service the probe ended starts again, ready for the next OPEN.
-    run.expect_line(
-        "the display service again",
-        |l| l == gpu_probe::READY,
-        WITHIN,
-    )?;
+    let ready = qemu::at_screen(gpu_probe::READY);
+    run.expect_line("the display service again", |l| l == ready, WITHIN)?;
     Ok(())
 }
 
@@ -167,7 +167,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "unix:{},server=on,wait=off",
         scratch.socket().display()
     ));
-    cmd.args(qemu::GPU);
+    cmd.args(qemu::gpu_args());
     cmd.args(qemu::KEYBOARD);
     let mut run = Run::start(cmd, Input::Null)?;
     let driven = drive(&mut run, &scratch);

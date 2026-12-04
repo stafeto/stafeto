@@ -131,7 +131,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 13] = [
+pub const WRITE_CHECKS: [&str; 14] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -145,6 +145,7 @@ pub const WRITE_CHECKS: [&str; 13] = [
     "a sticky directory is kept",
     "a program of the lower set is not written",
     "changes against descriptions",
+    "the mode of a directory of the layer by its description",
 ];
 
 /// The checks of the second boot of the write probe, on the disk the first one left.

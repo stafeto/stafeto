@@ -7,6 +7,9 @@
 use super::*;
 use proto_gpu::{PIPELINE_PRIMARY, SOURCE_CURSOR, SOURCE_POOL, SOURCE_TARGET};
 
+/// The default mode, which most of the tests run on.
+const MODE: Mode = Mode::DEFAULT;
+
 struct Rig {
     wfd: Wfd,
     dev: u32,
@@ -16,7 +19,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let mut wfd = Wfd::new(Setup::VIRTIO);
+    let mut wfd = Wfd::new(Setup::virtio(&MODE));
     let dev = wfd.device();
     let port = wfd.create_port(dev, PORT, &[]);
     let primary = wfd.create_pipeline(dev, 1, &[]);
@@ -203,7 +206,7 @@ fn s4_1_one_port_is_enumerated_and_a_filter_leaves_none() {
 
 #[test]
 fn s4_2_a_port_is_made_once_and_remade_after_it_is_destroyed() {
-    let mut wfd = Wfd::new(Setup::VIRTIO);
+    let mut wfd = Wfd::new(Setup::virtio(&MODE));
     let dev = wfd.device();
     assert_eq!(wfd.create_port(dev, 9, &[]), 0);
     assert_eq!(wfd.get_error(dev), ERROR_ILLEGAL_ARGUMENT);
@@ -519,7 +522,7 @@ fn s5_2_the_pipelines_are_those_of_the_service_in_its_order() {
 
 #[test]
 fn s5_3_a_pipeline_is_made_once_and_then_it_is_in_use() {
-    let mut wfd = Wfd::new(Setup::VIRTIO);
+    let mut wfd = Wfd::new(Setup::virtio(&MODE));
     let dev = wfd.device();
     assert_eq!(wfd.create_pipeline(dev, 7, &[]), 0);
     assert_eq!(wfd.get_error(dev), ERROR_ILLEGAL_ARGUMENT);
@@ -869,7 +872,7 @@ fn s5_5_1_a_source_is_made_from_a_stream_that_suits_the_pipeline() {
 
 #[test]
 fn s5_5_1_a_stream_the_layer_below_has_not_made_is_not_a_stream() {
-    let mut wfd = Wfd::new(Setup::VIRTIO);
+    let mut wfd = Wfd::new(Setup::virtio(&MODE));
     let dev = wfd.device();
     let p = wfd.create_pipeline(dev, 1, &[]);
     assert_eq!(wfd.create_source_from_stream(dev, p, SOURCE_POOL, &[]), 0);
@@ -987,9 +990,9 @@ fn s3_4_binding_the_pool_gives_a_primary_row_for_the_whole_screen() {
     assert!(c.frame);
     let row = row_of(&c, PIPELINE_PRIMARY);
     assert_eq!(row.source, SOURCE_POOL);
-    assert_eq!(row.area(), Some(Rect::SCREEN));
+    assert_eq!(row.area(), Some(MODE.rect()));
     assert_eq!(c.layers.as_ref().unwrap().rows().len(), 1);
-    assert_eq!(c.layers.as_ref().unwrap().check_virtio(), Ok(()));
+    assert_eq!(c.layers.as_ref().unwrap().check_virtio(&MODE), Ok(()));
 }
 
 #[test]
@@ -1013,7 +1016,7 @@ fn s3_4_binding_the_source_that_is_bound_shows_it_again() {
     r.bind(r.primary, pool);
     let c = r.commit().expect("commit");
     let row = row_of(&c, PIPELINE_PRIMARY);
-    assert_eq!((row.source, row.area()), (SOURCE_POOL, Some(Rect::SCREEN)));
+    assert_eq!((row.source, row.area()), (SOURCE_POOL, Some(MODE.rect())));
 }
 
 #[test]
@@ -1153,7 +1156,7 @@ fn s5_7_1_the_cursor_row_carries_the_place_of_the_hot_spot() {
             h: 64
         })
     );
-    assert_eq!(c.layers.as_ref().unwrap().check_virtio(), Ok(()));
+    assert_eq!(c.layers.as_ref().unwrap().check_virtio(&MODE), Ok(()));
 }
 
 #[test]
@@ -1288,7 +1291,7 @@ fn s3_4_one_request_holds_the_rows_of_both_pipelines() {
     let c = r.commit().expect("commit");
     let rows = c.layers.as_ref().unwrap().rows();
     assert_eq!(rows.len(), 2);
-    assert_eq!(c.layers.as_ref().unwrap().check_virtio(), Ok(()));
+    assert_eq!(c.layers.as_ref().unwrap().check_virtio(&MODE), Ok(()));
     assert!(c.frame);
 }
 
@@ -1588,4 +1591,27 @@ fn a_changed_hot_spot_alone_is_a_row_without_a_picture() {
     let row = row_of(&c, 2);
     assert_eq!((row.x, row.y, row.hot_x, row.hot_y), (13, 24, 3, 4));
     assert_eq!(row.area(), None);
+}
+
+#[test]
+fn s4_4_the_mode_of_the_port_is_the_screen_the_driver_reported() {
+    for (w, h) in [(1024u32, 768u32), (480, 480), (1280, 800)] {
+        let mode = Mode::new(w, h);
+        let mut wfd = Wfd::new(Setup::virtio(&mode));
+        let dev = wfd.device();
+        let port = wfd.create_port(dev, PORT, &[]);
+        let mut modes = [0u32; 2];
+        assert_eq!(wfd.get_port_modes(dev, port, Some(&mut modes)), 1);
+        let at = |wfd: &mut Wfd, a| wfd.get_port_mode_attrib(dev, port, modes[0], a);
+        assert_eq!(at(&mut wfd, PORT_MODE_WIDTH), w as i32, "{w}x{h}");
+        assert_eq!(at(&mut wfd, PORT_MODE_HEIGHT), h as i32, "{w}x{h}");
+        // The primary pipeline's source is the screen's size: a source of the default mode
+        // is not (the tables of the driver are the mode's).
+        let sources = SourceInfo::virtio(&mode);
+        assert_eq!((sources[0].width, sources[0].height), (w, h));
+        assert_eq!(
+            (sources[1].width, sources[1].height, sources[1].stride),
+            (w, h, w * 4)
+        );
+    }
 }

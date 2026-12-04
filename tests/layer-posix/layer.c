@@ -1289,6 +1289,28 @@ static int the_lower_set_is_not_written(void) {
     return 0;
 }
 
+static int closed_directory_body(void) {
+    /* The mode set through the description of a directory of the layer is what the walk checks. */
+    if (!FAILS(open("/world/w-fch/f", O_RDONLY), EACCES)) return 2;
+    return 0;
+}
+
+static int mode_by_description_of_a_directory_of_the_layer(void) {
+    struct stat st;
+    LP_CHECK(mkdir("/world/w-fch", 0755) == 0);
+    int fd = open("/world/w-fch/f", O_CREAT | O_WRONLY, 0644);
+    LP_CHECK(fd >= 0 && close(fd) == 0);
+    int dir = open("/world/w-fch", O_RDONLY | O_DIRECTORY);
+    LP_CHECK(dir >= 0 && fchmod(dir, 0700) == 0);
+    LP_CHECK(stat("/world/w-fch", &st) == 0 && (st.st_mode & 07777) == 0700);
+    LP_CHECK(fstat(dir, &st) == 0 && (st.st_mode & 07777) == 0700);
+    LP_CHECK(as_user(closed_directory_body) == 0);
+    LP_CHECK(fchmod(dir, 0755) == 0 && open("/world/w-fch/f", O_RDONLY) >= 0);
+    close(dir);
+    LP_CHECK(unlink("/world/w-fch/f") == 0 && rmdir("/world/w-fch") == 0);
+    return 0;
+}
+
 static int changes_against_descriptions(void) {
     struct stat st;
     char buf[16];
@@ -1503,6 +1525,7 @@ static int write_first(void) {
     run_check("a sticky directory is kept", a_sticky_directory_is_kept);
     run_check("a program of the lower set is not written", the_lower_set_is_not_written);
     run_check("changes against descriptions", changes_against_descriptions);
+    run_check("the mode of a directory of the layer by its description", mode_by_description_of_a_directory_of_the_layer);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
