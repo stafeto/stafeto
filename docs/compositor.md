@@ -92,7 +92,7 @@ and the header version 1 of both.
   `libc.so` speaks them (`stafeto_display_open` and `stafeto_display_flush`).
   OPEN makes a window of the whole screen over the driver's pool, the one
   buffer of the window of the first revision (a source of the driver,
-  `SOURCE_KIND_POOL`: the mode's pages (250 at 640 by 400) of the 1 024 of its object, XRGB8888,
+  `SOURCE_KIND_POOL`: the mode's pages (250 at 640 by 400) of its object (256 pages, 1 024 in a probe table of a large screen), XRGB8888,
   asked for when the screen is opened and mapped by the steps of the work, a
   chunk of 32 pages each, so OPEN says CLEARING until that is done); FLUSH
   posts a rectangle of it and its reply comes once the frame that shows it is on
@@ -439,15 +439,21 @@ from the device's properties `xres` and `yres` (`cargo xtask` gives them to the 
 that is off or has no points) leaves the default, `proto_gpu::Mode::DEFAULT`, 640 by 400, and the
 console says so. The mode is within the bounds of `Mode::check` or the driver gives no screen:
 
-- no side under 64 points (`MIN_SIDE`), the width at most 1 280 (`MAX_WIDTH`), the height at most
-  1 280 (`MAX_HEIGHT`), and the screen's bytes at most 4 MiB (`BUFFER_BYTES`, 1 024 pages), so
-  1280 by 800 (1 000 pages), 1024 by 1024 and 800 by 1280 are the largest modes;
+- each side at least 64 points (`MIN_SIDE`) and at most 1 280 (`MAX_WIDTH`, `MAX_HEIGHT`), and
+  the screen's bytes at most 4 MiB (`BUFFER_BYTES`, 1 024 pages): the rule is "within 4 MiB, each
+  side at most 1 280", so 1280 by 800 (1 000 pages), 1024 by 1024 and 800 by 1280 are modes, and
+  1920 by 1080 and 1280 by 820 are not;
+- the mode also has to fit the buffers the image's table gave the driver (below): the driver
+  compares the mode's pages with the size of its objects (`memory_info`) and refuses a larger
+  one in the same way;
 - over the bounds the driver prints one line, `virtio-gpu: the mode 1920x1080 is not supported
-  (the width is over 1280 points): no screen; the modes are 64 to 1280 wide, 64 to 1280 high,
-  at most 4194304 bytes (set the device's xres and yres)`, makes no resource, and OPEN says
-  NO_DEVICE; the screen is never cut to a part of the mode (`cargo xtask gpu-probe refuse` boots a
-  device of 1920 by 1080 and holds all three). QEMU's own default for `xres` and `yres` is 1280
-  by 800, which is within the bounds.
+  (the width is over 1280 points): no screen; the modes have each side from 64 to 1280 points
+  and the screen within 4194304 bytes (set the device's xres and yres)`, makes no resource, and
+  OPEN says NO_DEVICE; the screen is never cut to a part of the mode (`cargo xtask gpu-probe
+  refuse` boots a device of 1920 by 1080 and holds all three). Over the buffers of the image the
+  line says `the mode 1024x768 needs 768 pages and the buffers of this image have 256 pages
+  each: no screen`. QEMU's own default for `xres` and `yres` is 1280 by 800, which is within the
+  bounds and needs the large buffers.
 
 What follows the mode.
 
@@ -457,7 +463,7 @@ What follows the mode.
 | PIPELINES, SOURCE | the primary pipeline's `max_w` and `max_h` and the sizes of sources 1 and 2 are the mode's (`Pipelines::virtio`, `SourceInfo::virtio`); the cursor is 64 by 64 whatever the mode is |
 | FLUSH, COMMIT, LAYERS | rectangles are checked against the mode (`Rect::check`), and a LAYERS row of a cursor against the primary pipeline's size |
 | the device's resources 1 and 2 | created with the mode's size, the backing is the mode's bytes of the object |
-| the compositor's frame buffer and pool | the mode's pages are mapped (the objects are 1 024 pages whatever the mode is); the buffer is cleared as far as the mode goes at the pool's OPEN, and the driver clears whole objects when the screen goes back |
+| the compositor's frame buffer and pool | the mode's pages are mapped, the last one whole (800 by 600 is 468.75 pages, mapped and cleared as 469); the pool is cleared as far as the mapping goes at its OPEN, and the driver clears the whole objects when the screen goes back |
 | `Scene` | the mode is taken once when the screen opens (`Scene::set_mode`), before the first window; windows, the pointer's clamp, damage, the cursor's picture at an edge and the direct frame's test follow it |
 | DESCRIBE | the same width and height; `lib/wfc` takes the size from it, `lib/wfd` from OPEN (`Setup::virtio`) |
 | `stafeto_screen_describe`, the window library, `desk` | the size from DESCRIBE; a resizable window's capacity is the screen's lines |
@@ -469,52 +475,57 @@ read them (Doom checks and says `640x400 XRGB8888 expected`; the demos of the Op
 libraries and the probes that carry reference pictures of 640 by 400 run on the default mode and
 their commands refuse another, `cargo xtask` says which take `--screen`).
 
-What a mode costs. The driver's objects are the largest mode's whatever mode the device has: `fb`
-and `pool` of 1 024 pages each, `cursor` 4 and `dma` 16, 2 068 pages, which is 8 MiB of DMA where the fixed
-screen had 532 pages. That is the price of one image for every mode up to 1280 by 800 with no
-rebuild; the reserve of init (`INIT_RESERVE_PAGES`) grew from 16 384 to 16 896 pages for the
-restart of the driver (`cargo xtask init-reserve`: the restarts of all records need 14 458 pages
-and a failed stop of the driver leaks 2 068 more, 16 526 in all). The pages a mode uses of them:
+What a mode costs. The size of the driver's `fb` and `pool` is a property of the image's table
+(`table::gpu::SCREEN_PAGES`). The images that ship keep 256 pages each (1 MiB, 532 pages of DMA with
+the queues and the cursor, as before the mode came from the driver): they hold every mode up to
+1 048 576 bytes, 640 by 400 and 480 by 480 among them, and the reserve of init
+(`INIT_RESERVE_PAGES`, 16 384) is as it was (`cargo xtask init-reserve`: the restarts of all
+records need 12 923 pages and a failed stop of the driver leaks 532 more (13 455 in all)). A probe table of a
+screen above 1 MiB (`cargo xtask <probe> --screen 1024x768`) has the feature `screen-large` of
+init, which gives the driver 1 024 pages each (2 068 pages of DMA); probe tables carry no reserve of
+their own, since the reserve is the base and full image's. Allocating after the mode is read was
+rejected: it would need a new request of the driver to init, and the reserve would have to cover
+the largest restart anyway. A return to free clears the objects' real size (129 steps at 256 pages,
+513 at 1 024). The pages a mode uses:
 
-| Mode | Bytes | Pages of the screen (the pool's the same) | A resizable window with 3 buffers | Bands of a frame of one copy over the whole screen |
-|---|---|---|---|---|
-| 480 by 480 | 921 600 | 225 | 675 | under 45 |
-| 640 by 400 | 1 024 000 | 250 | 750 | 37 |
-| 800 by 600 | 1 920 000 | 469 | 1 407 | |
-| 1024 by 768 | 3 145 728 | 768 | 2 304 | 110 |
-| 1280 by 800 | 4 096 000 | 1 000 | 3 000 | |
+| Mode | Bytes | Pages of the screen (the pool's the same) | Buffers needed | A resizable window with 3 buffers | Bands of a frame of one copy over the whole screen |
+|---|---|---|---|---|---|
+| 480 by 480 | 921 600 | 225 | 256 | 675 | under 45 |
+| 640 by 400 | 1 024 000 | 250 | 256 | 750 | 37 |
+| 800 by 600 | 1 920 000 | 469 (468.75, the last page whole) | 1 024 | 1 407 | |
+| 1024 by 768 | 3 145 728 | 768 | 1 024 | 2 304 | 110 |
+| 1280 by 800 | 4 096 000 | 1 000 | 1 024 | 3 000 | |
 
 The compositor holds the mapping entries of the screen and the pool in pieces of 32 pages
 (`CHUNK`): 8 and 8 at the default mode, 24 and 24 at 1024 by 768, 32 and 32 at the largest, which
 with the 48 buffers of the windows and the service's own leaves no entry of the table's 128
 (`mapping::OWN_MAPPINGS`, held by a constant assertion).
 
-The frame bounds on a larger screen. The bound of the whole screen is 45 bands a frame
-(`FULL_BANDS_MAX` of `xtask/src/frame_probe.rs`), the number a period of 60 Hz under -icount holds.
-Under -icount, `cargo xtask frame-probe` and `cargo xtask frame-probe --screen 1024x768`
-(2 December 2026, one CPU):
+The frame bound on a larger screen. 0.8.0 claims the frame bound at 640 by 400, and in general for
+damage of at most 45 bands (`FULL_BANDS_MAX` of `xtask/src/frame_probe.rs`, the number a period of
+60 Hz under -icount holds): damage by bands is the normal path, and the whole screen is its worst
+case. Larger modes are supported, and the frames of their whole screen are not bounded to a
+period: a known limit, which the render thread of #770 is to remove. What is judged on a larger
+screen: the phase `full` and the phase `full-loaded` take at least `240 / (ceil(bands / 45) + 1)`
+frames (a frame in at most that many periods: 60 for the 109 bands of 1024 by 768), and every band
+step stays under its gate in every phase; the other phases keep their bounds. Under -icount,
+`cargo xtask frame-probe` and `cargo xtask frame-probe --screen 1024x768` (4 December 2026, one
+CPU):
 
 | | 640 by 400 | 1024 by 768 |
 |---|---|---|
 | bands of the whole screen a frame | 37 | 109 |
-| frames in the 240 periods of `full` | 235 | 77 |
+| frames in the 240 periods of `full` | 235 | 77 (floor 60) |
 | compose, longest | 12.8 ms (bound 12.95 ms) | 39.4 ms |
 | frame, longest | 14.0 ms | 39.7 ms |
-| `full-loaded` frames, longest compose | 225 of 240, 17.1 ms (bound 32.0 ms) | 77, 41.1 ms |
+| `full-loaded` frames, longest compose | 225 of 240, 17.1 ms (bound 32.0 ms) | 77 (floor 60), 41.1 ms |
 | longest band step (gate 16 328) | 14 169 ticks | 14 169 ticks |
 | longest step of the compositor (gate 18 369) | 14 169 | 14 169 |
 | longest step of the driver | 5 020 | 5 422 |
-| `direct` phase, `idle`, `cpu`, `files`, `net` | pass | pass, with the bounds of the scene P |
-| `overload` | passes | passes |
 
-At 1024 by 768 the whole screen does not fit a period (109 bands against a cap of 47 a period, so
-each frame is three periods, 19 frames a second): the phases `full` and `full-loaded` are
-load phases, which the probe reports and does not judge against the 45-band bounds, and the
-gates of the steps and of every other phase stand as they were. What a screen of that size would
-need to hold 60 frames a second is the design of the render thread with a budget (the cap in
-bands is a count of model ticks and does not follow a faster processor), or a frame that
-composes only what changed, which a window manager's screen does; a frame of the whole screen with
-no window covering it is the worst case, as it was at 640 by 400 (50 bands and 2 periods).
+At 1024 by 768 a frame of the whole screen is three periods (109 bands against a cap of 47 a
+period, 19 frames a second). The probe runs it by hand: it is a timing probe, and the lists of a
+request hold `gpu-probe`, `gpu-probe refuse`, `display-probe` and `comp-probe` on that screen.
 
 ## Limits of the service
 

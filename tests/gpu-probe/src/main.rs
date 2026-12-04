@@ -37,11 +37,11 @@
 #![no_main]
 
 use abi::{Access, Error, MESSAGE_MAX, Rights};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use proto_gpu::{
-    BUFFER_BYTES, BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, INVALID, LIMIT, LayerRow, Layers,
-    Method, Mode, NO_INPUT, NOT_ALLOWED, PIPELINE_CURSOR, PIPELINE_PRIMARY, Pipelines, REVOKED,
-    Rect, SOURCE_CURSOR, SOURCE_KIND_CURSOR, SOURCE_KIND_POOL, SOURCE_POOL, SOURCE_TARGET, Screen,
+    BUSY, CLEARING, FRAME_FAILED, FRAME_SHOWN, INVALID, LIMIT, LayerRow, Layers, Method, Mode,
+    NO_INPUT, NOT_ALLOWED, PIPELINE_CURSOR, PIPELINE_PRIMARY, Pipelines, REVOKED, Rect,
+    SOURCE_CURSOR, SOURCE_KIND_CURSOR, SOURCE_KIND_POOL, SOURCE_POOL, SOURCE_TARGET, Screen,
     SourceInfo, code,
 };
 use proto_init::ServiceArgs;
@@ -57,6 +57,15 @@ rt::entry!(main);
 /// asked the device for.
 static MODE_WIDTH: AtomicU32 = AtomicU32::new(Mode::DEFAULT.width);
 static MODE_HEIGHT: AtomicU32 = AtomicU32::new(Mode::DEFAULT.height);
+
+/// The bytes of the screen's buffer object as OPEN gave it (`open` stores it): what the image's
+/// table gave the driver, 1 MiB in the images that ship and 4 MiB in the probe table of a
+/// screen above 1 MiB; the pool's object has as many.
+static BUFFER_SIZE: AtomicU64 = AtomicU64::new(0);
+
+fn buffer_size() -> u64 {
+    BUFFER_SIZE.load(Ordering::Relaxed)
+}
 
 fn mode() -> Mode {
     Mode::new(
@@ -207,6 +216,12 @@ fn open(session: &Handle<Channel>) -> Result<Opened, Fail> {
     if !reply.handles.is_empty() && reply.handles.len() != 2 {
         return Err(Fail::Bad("OPEN's handle count"));
     }
+    BUFFER_SIZE.store(
+        sys::memory_info(&buffer)
+            .map_err(|_| Fail::Bad("OPEN's buffer"))?
+            .size,
+        Ordering::Relaxed,
+    );
     Ok(Opened {
         screen,
         status,
@@ -365,7 +380,7 @@ impl Probe<'_> {
             self.process,
             &opened.buffer,
             0,
-            u64::from(BUFFER_BYTES),
+            buffer_size(),
             at,
             Access::ReadWrite,
         )
@@ -536,11 +551,7 @@ impl Probe<'_> {
         // picture of the cursor; both are zero, and the owner may write
         // them; only the pool has a DUPLICATE to copy it with.
         for (n, (kind, info, bytes)) in [
-            (
-                SOURCE_KIND_POOL,
-                SourceInfo::pool(&mode()),
-                u64::from(BUFFER_BYTES),
-            ),
+            (SOURCE_KIND_POOL, SourceInfo::pool(&mode()), buffer_size()),
             (SOURCE_KIND_CURSOR, SourceInfo::CURSOR, 4 * 4096),
         ]
         .into_iter()
@@ -822,7 +833,7 @@ impl Probe<'_> {
             sys::mem_unmap(
                 self.process,
                 FB_AT + (self.maps - 1) * FB_STEP,
-                u64::from(BUFFER_BYTES),
+                buffer_size(),
             )
         }
         .map_err(|_| "unmap the former buffer")?;

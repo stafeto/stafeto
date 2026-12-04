@@ -61,6 +61,11 @@ const WAKE_LATE_NS: u64 = 100_000_000;
 /// The counters of a phase start this long after its start and are read this
 /// long before its end.
 const SETTLE_NS: u64 = 50_000_000;
+/// The same on a screen of more than the 256 pages the shipped images have: the whole screen of
+/// the scene F is then a frame of several periods, and when its window closes at the boundary
+/// the repaint of the place it leaves (the whole screen, black) can land after 50 ms. The count
+/// of the next phase starts 100 ms in (the 240 periods still give 234 frames).
+const SETTLE_LARGE_NS: u64 = 100_000_000;
 const READ_BEFORE_END_NS: u64 = 5_000_000;
 /// The size of the compositor's log of late frames (compositor::frame::LATE_LOG).
 const LATE_LOG_SIZE: u64 = 4;
@@ -241,7 +246,12 @@ impl Env<'_> {
             // The window of the scene of the phase is made in its first moments
             // (the one of the phase before goes at the boundary), so the counters
             // start after them and are read before the boundary.
-            self.sleep_until(self.schedule.start_of(phase) + SETTLE_NS);
+            let settle = if self.mode.get().pages() > 256 {
+                SETTLE_LARGE_NS
+            } else {
+                SETTLE_NS
+            };
+            self.sleep_until(self.schedule.start_of(phase) + settle);
             Self::stats(&display, true)?;
             let before = Self::describe(&display).map_err(say("DESCRIBE"))?;
             self.sleep_until(self.schedule.end_of(phase) - READ_BEFORE_END_NS);
@@ -741,7 +751,7 @@ impl Env<'_> {
                 self.process,
                 &memory,
                 0,
-                mode.bytes(),
+                mode.pages() * 4096,
                 MAP_AT,
                 Access::ReadWrite,
             )

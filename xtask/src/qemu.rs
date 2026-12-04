@@ -266,6 +266,16 @@ pub fn parse_screen(text: &str) -> Result<proto_gpu::Mode, String> {
     Ok(mode)
 }
 
+/// The pages of each of the display driver's buffers in the images that ship (`table::gpu`,
+/// `SCREEN_PAGES` without the feature `screen-large`).
+pub const SHIPPED_SCREEN_PAGES: u64 = 256;
+
+/// Whether the screen of this run needs the probe table with the large buffers (the feature
+/// `screen-large` of init): its pages are more than the shipped images have.
+pub fn needs_large_buffers() -> bool {
+    screen().pages() > SHIPPED_SCREEN_PAGES
+}
+
 /// A text of a table of expected lines (written for the default mode: `640x400`, `stride
 /// 2560`) as the run's mode says it.
 pub fn at_screen(text: &str) -> String {

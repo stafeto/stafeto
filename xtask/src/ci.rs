@@ -427,7 +427,6 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("comp-late-probe", 25),
     ("comp-probe breaks", 75),
     ("frame-probe", 73),
-    ("frame-probe 1024x768", 73),
     ("layer-probe", 55),
     ("entropy seed", 50),
     ("comp-probe", 75),
@@ -546,7 +545,6 @@ const TIMING: &[&str] = &[
     "data-fast",
     // Late frames and the longest composition against a bound in microseconds.
     "frame-probe",
-    "frame-probe 1024x768",
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
@@ -1788,7 +1786,6 @@ mod tests {
                 "fast-switch-share",
                 "data-fast",
                 "frame-probe",
-                "frame-probe 1024x768",
                 "nvme-persist steps",
                 "smp 4 window",
             ]

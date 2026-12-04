@@ -1270,7 +1270,7 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            mode().bytes(),
+            mode().pages() * 4096,
             at,
             Access::ReadWrite,
         )
@@ -1588,7 +1588,7 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            mode().bytes(),
+            mode().pages() * 4096,
             at,
             Access::ReadWrite,
         )
@@ -1739,7 +1739,7 @@ impl Probe<'_> {
         points[(width() * height()) as usize - 1] = 0x00BE_EF00;
         rt::println!("comp-probe: the pool is cleared and written again through the kept mapping");
         // SAFETY: the probe uses `points` no more.
-        unsafe { sys::mem_unmap(self.process, at, mode().bytes()) }.map_err(say("unmap"))?;
+        unsafe { sys::mem_unmap(self.process, at, mode().pages() * 4096) }.map_err(say("unmap"))?;
         if call(&display, &open).map(|(s, _)| s) != Ok(proto_gpu::code(proto_gpu::BUSY)) {
             return Err("OPEN with a handle kept and no mapping was not BUSY");
         }
@@ -1766,7 +1766,7 @@ impl Probe<'_> {
             self.process,
             &again,
             0,
-            mode().bytes(),
+            mode().pages() * 4096,
             at2,
             Access::ReadWrite,
         )

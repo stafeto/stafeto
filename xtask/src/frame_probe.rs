@@ -147,6 +147,26 @@ fn hog_share(lines: &[String], phase: Phase, service_ppm: u64) -> Result<(u64, u
     Ok((share, floor))
 }
 
+/// The periods a frame of the whole screen of `per` bands takes at most when the period holds
+/// `FULL_BANDS_MAX` bands: the bands over the bound rounded up, and one (the frame starts in the
+/// period after the post). 109 bands are 3 and 1, four periods.
+fn floor_periods(per: u64) -> u64 {
+    per.div_ceil(FULL_BANDS_MAX) + 1
+}
+
+/// The frames of the 240 periods of a phase of the whole screen of `per` bands that the bound
+/// asks for: a frame in `floor_periods` periods at most. 60 for 109 bands (the run measured 77).
+fn whole_screen_floor(per: u64) -> u64 {
+    PERIODS / floor_periods(per)
+}
+
+/// The longest a frame of the whole screen of `bands` bands may take, in microseconds: the
+/// periods of `floor_periods` (the bound of the phase `full` on a larger screen). At the bands of
+/// the default screen it is the 3 periods of 37 bands.
+fn full_screen_limit_us(bands: u64) -> u64 {
+    floor_periods(bands.max(1)) * PERIOD_US
+}
+
 /// A tick count in microseconds.
 const fn us(ticks: u64) -> u64 {
     ticks * TICK_NS / 1_000
@@ -838,6 +858,8 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
     frame_image::loads_verdict(lines)?;
     let mut said = Vec::new();
     let mut full_judged_as_load = false;
+    // The bands of a frame of the whole screen, as the phase `full` measured them.
+    let mut whole_screen_bands = 0;
     for phase in ORDER {
         let name = phase.name();
         let p = read_phase(lines, phase)?;
@@ -864,6 +886,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
             Phase::Idle | Phase::Cpu | Phase::Files | Phase::Net | Phase::Full => {
                 let (window, row) = if phase == Phase::Full {
                     let per = p.bands.div_ceil(p.frames.max(1));
+                    whole_screen_bands = per;
                     (window_of(lines, phase), Row::F(per.min(FULL_BANDS_MAX + 1)))
                 } else {
                     (window_of(lines, phase), Row::P)
@@ -886,11 +909,26 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 if let Row::F(bands) = row
                     && bands > FULL_BANDS_MAX
                 {
-                    // The whole screen does not fit a period: a load phase.
+                    // The whole screen does not fit a period (a mode larger than the default):
+                    // the bound is a frame in at most `ceil(bands / 45) + 1` periods, so at
+                    // least `whole_screen_floor` of the 240 (`docs/compositor.md`, "The screen
+                    // mode"). The band step stays under its gate in every phase.
                     full_judged_as_load = true;
+                    let per = p.bands.div_ceil(p.frames.max(1));
+                    let floor = whole_screen_floor(per);
+                    if timed && p.frames < floor {
+                        return fail(format!(
+                            "{TIMING_MARK}{} frames of 240 periods of {per} bands a frame, {floor} at least (a frame in {} periods at most)",
+                            p.frames,
+                            floor_periods(per)
+                        ));
+                    }
                     said.push(format!(
-                        "frame-probe: full: {} frames of {} bands a frame (more than {FULL_BANDS_MAX}): judged as a load phase, late {} skipped {}",
-                        p.frames, bands, p.late, p.skipped
+                        "frame-probe: full: {} frames of {per} bands a frame (more than {FULL_BANDS_MAX}), {floor} at least (a frame in at most {} periods), late {} skipped {}",
+                        p.frames,
+                        floor_periods(per),
+                        p.late,
+                        p.skipped
                     ));
                     continue;
                 }
@@ -952,9 +990,16 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 let per = p.bands.div_ceil(p.frames.max(1));
                 if full_judged_as_load {
                     // The whole screen of this mode does not fit a period even alone (the
-                    // phase `full` said so): under all the loads the numbers are the report.
+                    // phase `full` said so): under all the loads the same floor of frames holds.
+                    let floor = whole_screen_floor(per);
+                    if timed && p.frames < floor {
+                        return fail(format!(
+                            "{TIMING_MARK}{} frames of 240 periods under all the loads of {per} bands a frame, {floor} at least",
+                            p.frames
+                        ));
+                    }
                     said.push(format!(
-                        "frame-probe: full-loaded: a load phase, the whole screen is {per} bands a frame (more than {FULL_BANDS_MAX} of a period): frames {}, late {}, skipped {}, compose max {} ms",
+                        "frame-probe: full-loaded: the whole screen is {per} bands a frame (more than {FULL_BANDS_MAX} of a period), {floor} frames at least: frames {}, late {}, skipped {}, compose max {} ms",
                         p.frames,
                         p.late,
                         p.skipped,
@@ -1016,7 +1061,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     // Skips are printed only: with the client unable to post while
                     // its frame is in work almost no change waits at a period start.
                     //
-                    // The count runs from SETTLE_NS after the start of the phase to
+                    // The count runs from SETTLE_NS (SETTLE_LARGE_NS on a larger screen) after the start of the phase to
                     // READ_BEFORE_END_NS before its end, and the client keeps its windows to
                     // the end. The service counts a frame in `frames` when it is shown, in
                     // `releases` when it is taken, and in `late` only when it was taken in
@@ -1075,13 +1120,38 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 if !(FRAMES_MIN..=FRAMES_MAX).contains(&p.frames) && timed {
                     return fail(format!("{} frames of 240 periods", p.frames));
                 }
-                if p.frames == 0 || p.direct != p.frames {
+                // One frame may be the repaint of the place the window of the phase before left (the
+                // scene F closes at the boundary and the whole screen goes black, a frame of 48
+                // bands at 1024 by 768): the window of the first revision is opened by steps of
+                // the service (the pool cleared and mapped), and on a larger screen the frame
+                // that repaints the vacated place can fall after the counters' start, 50 ms into
+                // the phase. It is one frame, composed, late and skipped; every other frame is
+                // direct.
+                if p.frames == 0 || p.direct + 1 < p.frames {
                     return fail(format!("{} frames of which {} direct", p.frames, p.direct));
                 }
+                let repaint = p.direct + 1 == p.frames;
                 let bound = bound_ticks(Row::D)
                     .ok_or_else(|| "direct: the bound does not settle".to_owned())?;
                 let mut late_said = format!("late {}", p.late);
-                if timed {
+                if repaint {
+                    let limit = full_screen_limit_us(whole_screen_bands);
+                    if timed && (p.compose_max_us > limit || p.late > 1 || p.skipped > 1) {
+                        return fail(format!(
+                            "{TIMING_MARK}one frame not direct: late {} skipped {} compose max {} us, a frame of the whole screen takes {limit} us at most{}",
+                            p.late,
+                            p.skipped,
+                            p.compose_max_us,
+                            host_facts(lines, phase)
+                        ));
+                    }
+                    late_said = format!(
+                        "late {}, one frame is the repaint of the place of the window before (compose max {} ms of the {} ms a frame of the whole screen may take)",
+                        p.late,
+                        ms(p.compose_max_us),
+                        ms(limit)
+                    );
+                } else if timed {
                     // The window of the first revision has no record of its own.
                     if host_late(lines, phase, &p, (p.frames, 0, 0), bound)
                         .map_err(|e| format!("{name}: {e}"))?
@@ -2598,7 +2668,74 @@ mod tests {
             .replace("late 0", "late 5")
             .replace("skipped 0", "skipped 7");
         let said = verdict(&lines, true).unwrap();
-        assert!(said.iter().any(|l| l.contains("judged as a load phase")));
+        assert!(
+            said.iter()
+                .any(|l| l.contains("58 bands a frame (more than 45)"))
+        );
+    }
+
+    /// A whole screen of more bands than the period holds has a floor of frames: 109 bands are
+    /// a frame in four periods at most, 60 of the 240.
+    #[test]
+    fn a_whole_screen_over_the_bound_takes_at_least_its_floor_of_frames() {
+        let mut lines = good();
+        replace_line(
+            &mut lines,
+            "frame-load: bands full ",
+            "frame-load: bands full 8360",
+        );
+        let full = |lines: &mut [String], frames: u32| {
+            let l = lines
+                .iter_mut()
+                .find(|l| l.starts_with("frame-load: phase full "))
+                .unwrap();
+            *l = format!(
+                "frame-load: phase full frames {frames} late {frames} skipped 0 failed 0 capped 154 wakeups 231 take-max-us 4256 compose-max-us 39363 device-max-us 724 frame-max-us 39663 band-max-us 673 releases {frames} direct 0"
+            );
+        };
+        full(&mut lines, 77);
+        let said = verdict(&lines, true).unwrap();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("109 bands a frame (more than 45), 60 at least"))
+        );
+        // 59 frames of 109 bands.
+        replace_line(
+            &mut lines,
+            "frame-load: bands full ",
+            "frame-load: bands full 6431",
+        );
+        full(&mut lines, 59);
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(e.contains("TIMING: ") && e.contains("60 at least"), "{e}");
+    }
+
+    /// One frame of the phase `direct` may be the repaint of the place the window before left;
+    /// two may not.
+    #[test]
+    fn one_frame_of_the_direct_phase_may_be_the_repaint_of_a_vacated_place() {
+        let mut lines = good();
+        change(
+            &mut lines,
+            "releases 240 direct 240",
+            "releases 240 direct 239",
+        );
+        let said = verdict(&lines, true).unwrap();
+        assert!(
+            said.iter()
+                .any(|l| l.contains("the repaint of the place of the window before"))
+        );
+        let mut lines = good();
+        change(
+            &mut lines,
+            "releases 240 direct 240",
+            "releases 240 direct 238",
+        );
+        assert!(
+            verdict(&lines, true)
+                .unwrap_err()
+                .starts_with("direct: 240 frames of which 238")
+        );
     }
 
     #[test]
@@ -2748,5 +2885,17 @@ mod tests {
             lines.retain(|l| !l.starts_with(&format!("service step: {tag} kind {kind} ")));
             assert!(steps_verdict(&lines).unwrap_err().contains("no step"));
         }
+    }
+
+    #[test]
+    fn the_whole_screen_over_the_bound_has_a_floor_of_frames_by_the_bands() {
+        // 109 bands of 1024 by 768: ceil(109 / 45) = 3, and one: 4 periods a frame, 60 of 240.
+        assert_eq!(floor_periods(109), 4);
+        assert_eq!(whole_screen_floor(109), 60);
+        // A screen just over the bound: 46 bands are 2 and 1, 3 periods, 80 frames.
+        assert_eq!(whole_screen_floor(46), 80);
+        // The run that measured 77 frames passes, one of 59 does not.
+        assert!(77 >= whole_screen_floor(109));
+        assert!(59 < whole_screen_floor(109));
     }
 }

@@ -4645,7 +4645,7 @@ mod tests {
         assert_eq!(posix.quota, base::POOL_MIN_PAGES * PAGE);
         let commands = posix.quota - ramfs::POSIX_ABI_TABLE[1].quota - ramfs::BUSYBOX_DIALOG_POOL;
         assert!(commands >= (30_440 + 4_096) * PAGE);
-        assert_eq!(base::INIT_RESERVE_PAGES, 16_896);
+        assert_eq!(base::INIT_RESERVE_PAGES, 16_384);
         // The service of the network is the one of the network image, and the
         // disk and package services close the table: 15 of 16 records.
         assert_eq!(base::BASE_TABLE[12].name, net::NETD.name);

@@ -193,8 +193,16 @@ fn main(_: u64) -> u64 {
     };
     let rw = Access::ReadWrite;
     let page = PAGE as u64;
-    let fb_len = u64::from(proto_gpu::BUFFER_BYTES);
-    if dma_pa == 0
+    // The buffers are what the image's table gave (`table::gpu::SCREEN_PAGES`): the pool as large
+    // as the screen's buffer, a multiple of a portion of clearing, at most the largest mode's. The
+    // driver maps and clears that much and refuses a mode that needs more.
+    let fb_len = sys::memory_info(&fb).map_or(0, |info| info.size);
+    let sound = fb_len != 0
+        && sys::memory_info(&pool).is_ok_and(|info| info.size == fb_len)
+        && fb_len <= u64::from(proto_gpu::BUFFER_BYTES)
+        && fb_len.is_multiple_of(u64::from(owner::PORTION));
+    if !sound
+        || dma_pa == 0
         || pas.contains(&0)
         || sys::mem_map(&s.process, &dma, 0, PAGES as u64 * page, DMA_AT, rw).is_err()
         || sys::mem_map(&s.process, &fb, 0, fb_len, FB_AT, rw).is_err()
@@ -264,7 +272,8 @@ fn main(_: u64) -> u64 {
         notify,
         level,
         pas,
-        owner: Owner::new(),
+        owner: Owner::with_buffer(fb_len as u32),
+        buffer_bytes: fb_len,
         clones: Clones::new(),
         setup: Setup::Info,
         mode: Mode::DEFAULT,
@@ -388,6 +397,8 @@ struct Driver {
     /// client.
     clones: Clones<CLONES>,
     setup: Setup,
+    /// The bytes of each of the buffers `fb` and `pool`: the largest screen this image holds.
+    buffer_bytes: u64,
     /// The mode of the screen: the default until the device's display
     /// information is in (`setup::choose`), and from then on the mode
     /// every reply, rectangle and resource has.
@@ -877,7 +888,7 @@ impl Driver {
                 // The info gives the mode. A device that tells none keeps the
                 // default; a mode over the bounds gets no screen, and the
                 // reason goes to the console (OPEN's status is then NO_DEVICE).
-                match choose(info) {
+                match choose(info, self.buffer_bytes) {
                     Chosen::Reported(mode) => {
                         self.mode = mode;
                         self.setup = self.setup.after(false);
@@ -893,13 +904,25 @@ impl Driver {
                     Chosen::Refused(mode, why) => {
                         rt::println!(
                             "virtio-gpu: the mode {}x{} is not supported ({why}): no screen; \
-                             the modes are 64 to {} wide, 64 to {} high, at most {} bytes (set \
-                             the device's xres and yres)",
+                             the modes have each side from 64 to {} points and the screen within \
+                             {} bytes (set the device's xres and yres)",
                             mode.width,
                             mode.height,
                             proto_gpu::MAX_WIDTH,
-                            proto_gpu::MAX_HEIGHT,
                             proto_gpu::BUFFER_BYTES
+                        );
+                        self.setup = Setup::Failed;
+                    }
+                    Chosen::TooBig(mode, capacity) => {
+                        rt::println!(
+                            "virtio-gpu: the mode {}x{} needs {} pages and the buffers of this \
+                             image have {} pages each: no screen (the table of the image gives \
+                             the display service the buffers; a probe takes a larger screen with \
+                             --screen)",
+                            mode.width,
+                            mode.height,
+                            mode.pages(),
+                            capacity / PAGE as u64
                         );
                         self.setup = Setup::Failed;
                     }

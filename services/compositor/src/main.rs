@@ -829,9 +829,10 @@ impl Compositor {
         self.scene.mode().pages() as usize
     }
 
-    /// The bytes of the pool the service maps: the mode's screen.
+    /// The bytes of the pool the service maps and clears: the mode's screen
+    /// in whole pages (`mode_pages_bytes` of the tests).
     fn pool_len(&self) -> usize {
-        self.scene.mode().bytes() as usize
+        mapping::pool_bytes(&self.scene.mode())
     }
 
     /// Opens the screen of the driver, once: OPEN of the session init gave
@@ -1160,7 +1161,7 @@ impl Compositor {
         let object = reply.handles.take::<Memory>(0).map_err(|_| "no object")?;
         if source.id != SOURCE_POOL
             || !source.suits(&primary)
-            || u64::from(source.stride) * u64::from(source.height) != self.pool_len() as u64
+            || u64::from(source.stride) * u64::from(source.height) != self.scene.mode().bytes()
         {
             self.pool = PoolState::None;
             return Err("the pool source does not suit");
@@ -1179,8 +1180,10 @@ impl Compositor {
         let PoolState::Mapping { handle, done } = &mut self.pool else {
             return;
         };
-        let pool_len = self.scene.mode().bytes() as usize;
-        let pages = CHUNK.min(pool_len / PAGE - *done);
+        // The pages of the screen, the last one whole (a mode of 800 by 600 is 468.75 pages):
+        // the mapping and the loop count whole pages, or the last chunk would map none.
+        let pool_len = mapping::pool_bytes(&self.scene.mode());
+        let pages = mapping::pool_chunk(&self.scene.mode(), *done);
         let mapped = sys::mem_map(
             &self.process,
             handle,

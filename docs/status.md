@@ -328,7 +328,7 @@ them until then (`docs/release.md`, "Support of series").
 
 **Graphics.** The composition service (`services/compositor`) draws up to
 sixteen windows with damage lists and a frame clock on the screen the display
-driver reports (640 by 400 by default, up to 1280 by 800; [compositor.md](compositor.md)); the window
+driver reports (640 by 400 by default, within 4 MiB and each side at most 1280; [compositor.md](compositor.md)); the window
 manager `desk` frames them ([desk.md](desk.md)); C programs draw with EGL 1.5
 and OpenGL ES 2.0, 3.0 and 3.1 on Mesa 26.3.1 with the softpipe driver
 ([egl.md](egl.md)) or show scenes with OpenWF Composition and Display

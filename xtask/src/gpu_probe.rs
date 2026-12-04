@@ -395,19 +395,25 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// The mode `gpu-probe refuse` asks the device for: past the width and the bytes the display
-/// service supports.
-pub const REFUSED_MODE: (u32, u32) = (1920, 1080);
+/// The modes `gpu-probe refuse` asks the device for, and the line of the driver that each gets:
+/// 1920 by 1080 is past the bounds of the display service, and 800 by 600 (469 pages) is within
+/// them and past the 256 pages of each buffer of the image that ships.
+pub const REFUSED_MODES: [((u32, u32), &str); 2] = [
+    (
+        (1920, 1080),
+        "virtio-gpu: the mode 1920x1080 is not supported (the width is over 1280 points): no screen;",
+    ),
+    (
+        (800, 600),
+        "virtio-gpu: the mode 800x600 needs 469 pages and the buffers of this image have 256 pages each: no screen",
+    ),
+];
 
-/// Judges the lines of the run with a device whose mode is over the bounds: the driver says
-/// why on the console, gives no screen (no line of a screen ready), and the probe's OPEN is
-/// refused with NO_DEVICE (1004).
-pub fn refusal_verdict(lines: &[String]) -> Result<(), String> {
-    let (w, h) = REFUSED_MODE;
-    let said = format!(
-        "virtio-gpu: the mode {w}x{h} is not supported (the width is over 1280 points): no screen;"
-    );
-    if !lines.iter().any(|l| l.starts_with(&said)) {
+/// Judges the lines of a run with a device whose mode the driver refuses (`said`, the start of
+/// its line): the driver says why on the console, gives no screen (no line of a screen ready),
+/// and the probe's OPEN is refused with NO_DEVICE (1004).
+pub fn refusal_verdict(lines: &[String], said: &str) -> Result<(), String> {
+    if !lines.iter().any(|l| l.starts_with(said)) {
         return Err(format!("no line of the driver starting {said:?}"));
     }
     if let Some(ready) = lines.iter().find(|l| l.contains("screen ready")) {
@@ -423,27 +429,27 @@ pub fn refusal_verdict(lines: &[String]) -> Result<(), String> {
 }
 
 /// `cargo xtask gpu-probe refuse`: a device with a mode the service does not support (1920 by
-/// 1080) gets no screen, a clear line on the console says why, and OPEN says NO_DEVICE; the
-/// buffer is never clipped to a part of the mode.
+/// 1080) and one that the buffers of the image do not hold (800 by 600 on the image that ships)
+/// get no screen, a clear line on the console says why, and OPEN says NO_DEVICE; the buffer is
+/// never clipped to a part of the mode.
 pub fn refuse(machine: &qemu::Machine) -> Result<(), String> {
     let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image("boot-gpu.img", &PROGRAMS, BOOT_PROFILE)?;
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    cmd.args([
-        "-device".to_owned(),
-        format!(
-            "virtio-gpu-device,bus=virtio-mmio-bus.23,xres={},yres={}",
-            REFUSED_MODE.0, REFUSED_MODE.1
-        ),
-    ]);
-    let output = qemu::run_until(cmd, crate::BOOT_TIMEOUT * 2, Some("gpu-probe: OPEN: "))?;
-    refusal_verdict(&output.lines)
-        .map_err(|e| format!("gpu-probe refuse on {}: {e}", machine.name))?;
-    println!(
-        "gpu-probe refuse on {}: a device of {}x{} got no screen, the driver said why, OPEN was NO_DEVICE: ok",
-        machine.name, REFUSED_MODE.0, REFUSED_MODE.1
-    );
+    for ((w, h), said) in REFUSED_MODES {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        cmd.args([
+            "-device".to_owned(),
+            format!("virtio-gpu-device,bus=virtio-mmio-bus.23,xres={w},yres={h}"),
+        ]);
+        let output = qemu::run_until(cmd, crate::BOOT_TIMEOUT * 2, Some("gpu-probe: OPEN: "))?;
+        refusal_verdict(&output.lines, said)
+            .map_err(|e| format!("gpu-probe refuse {w}x{h} on {}: {e}", machine.name))?;
+        println!(
+            "gpu-probe refuse on {}: a device of {w}x{h} got no screen, the driver said why, OPEN was NO_DEVICE: ok",
+            machine.name
+        );
+    }
     Ok(())
 }
 
@@ -699,24 +705,23 @@ mod tests {
     }
 
     #[test]
-    fn a_device_over_the_bounds_gets_no_screen_and_says_why() {
-        let said = "virtio-gpu: the mode 1920x1080 is not supported (the width is over 1280 points): no screen; the modes are 64 to 1280 wide, 64 to 1280 high, at most 4194304 bytes (set the device's xres and yres)";
-        let open = "gpu-probe: OPEN: Status(Unknown(1004))";
-        let good = vec![said.to_owned(), open.to_owned()];
-        assert_eq!(refusal_verdict(&good), Ok(()));
-        // No reason on the console, a screen ready, or an OPEN that was not NO_DEVICE fail.
-        assert!(refusal_verdict(&good[1..]).is_err());
-        let mut ready = good.clone();
-        ready.push("virtio-gpu: screen ready, 640x400, stride 2560".to_owned());
-        assert!(
-            refusal_verdict(&ready)
-                .unwrap_err()
-                .contains("screen is ready")
-        );
-        let busy = vec![
-            said.to_owned(),
-            "gpu-probe: OPEN: Status(Unknown(1001))".to_owned(),
-        ];
-        assert!(refusal_verdict(&busy).is_err());
+    fn a_device_over_the_bounds_or_the_buffers_gets_no_screen_and_says_why() {
+        for ((w, h), said) in REFUSED_MODES {
+            let line = format!("{said} the modes have each side from 64 to 1280 points ({w}x{h})");
+            let open = "gpu-probe: OPEN: Status(Unknown(1004))";
+            let good = vec![line.clone(), open.to_owned()];
+            assert_eq!(refusal_verdict(&good, said), Ok(()));
+            // No reason on the console, a screen ready, or an OPEN that was not NO_DEVICE fail.
+            assert!(refusal_verdict(&good[1..], said).is_err());
+            let mut ready = good.clone();
+            ready.push("virtio-gpu: screen ready, 640x400, stride 2560".to_owned());
+            assert!(
+                refusal_verdict(&ready, said)
+                    .unwrap_err()
+                    .contains("screen is ready")
+            );
+            let busy = vec![line, "gpu-probe: OPEN: Status(Unknown(1001))".to_owned()];
+            assert!(refusal_verdict(&busy, said).is_err());
+        }
     }
 }

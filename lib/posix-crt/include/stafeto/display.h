@@ -8,7 +8,7 @@
  * keyboard. One process owns the screen at a time.
  *
  * The screen is the display driver's mode, `width` by `height` points (640 by
- * 400 unless the device says another, at most 1280 by 800), XRGB8888 (a point
+ * 400 unless the device says another, within 4 MiB and each side at most 1280), XRGB8888 (a point
  * is the 32-bit word 0x00RRGGBB, stored low byte first), `stride` bytes a
  * line: a program reads the size from the description and writes none. The buffer is
  * not copied by fork (a child reads and writes nothing there), and it goes

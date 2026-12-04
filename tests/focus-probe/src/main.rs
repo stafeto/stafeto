@@ -1332,7 +1332,7 @@ impl Probe<'_> {
             self.process,
             &memory,
             0,
-            MODE.bytes(),
+            MODE.pages() * 4096,
             at,
             Access::ReadWrite,
         )

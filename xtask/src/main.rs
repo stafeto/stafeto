@@ -4148,9 +4148,49 @@ fn build_boot_image(
     programs: &'static [ImageProgram],
     profile: Profile,
 ) -> Result<PathBuf, String> {
+    if qemu::needs_large_buffers() {
+        // The image of a screen above 1 MiB has the init with the large buffers of the display
+        // driver, under a name of its own (`large_image`), so that the images of the other
+        // screens of the same process (the jobs of ci run on threads) stay as they are.
+        let (name, programs) = large_image(name, programs);
+        return once(&BOOT_IMAGES, (name, programs, profile), || {
+            write_boot_image(name, programs, profile)
+        });
+    }
     once(&BOOT_IMAGES, (name, programs, profile), || {
         write_boot_image(name, programs, profile)
     })
+}
+
+/// The name and the programs of the image `name` with the init of the feature `screen-large`:
+/// the name has `-large` before `.img` (`rootfs::twin` takes it off to find the files), the
+/// init's features have `screen-large` as well. Made once for a name and kept.
+fn large_image(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> (&'static str, &'static [ImageProgram]) {
+    type Large = (&'static str, &'static [ImageProgram]);
+    static MADE: Mutex<Vec<(&'static str, Large)>> = Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, found)) = made.iter().find(|(n, _)| *n == name) {
+        return *found;
+    }
+    let renamed: &'static str = Box::leak(rootfs::large_name(name).into_boxed_str());
+    let list: Vec<ImageProgram> = programs
+        .iter()
+        .map(|&(file, package, stack, features)| {
+            if package == "init" {
+                let mut with = features.to_vec();
+                with.push("screen-large");
+                (file, package, stack, &*Box::leak(with.into_boxed_slice()))
+            } else {
+                (file, package, stack, features)
+            }
+        })
+        .collect();
+    let list: &'static [ImageProgram] = Box::leak(list.into_boxed_slice());
+    made.push((name, (renamed, list)));
+    (renamed, list)
 }
 
 /// The packages that run on relibc, from how they link: those that depend on
@@ -11941,6 +11981,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // screenshot, the end of a process, a program of the first
         // revision, then the steps of the services under -icount.
         job("comp-probe", || comp_probe::probe(&qemu::VIRT)),
+        // On a screen of 1024 by 768 as well; it moves to the nightly run when #772 brings one.
         job("comp-probe 1024x768", || {
             qemu::with_screen(LARGE_SCREEN, || comp_probe::probe(&qemu::VIRT))
         }),
@@ -11952,11 +11993,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The frame time under the loads: ten phases on one boot under
         // -icount, and the waits of the compositor's steps.
         job("frame-probe", || frame_probe::probe(&[])),
-        // The same on a screen of 1024 by 768: the whole screen is 110 bands a frame, over
-        // the 45 a period holds, so its phases report and the others keep their gates.
-        job("frame-probe 1024x768", || {
-            qemu::with_screen(LARGE_SCREEN, || frame_probe::probe(&[]))
-        }),
+        // `cargo xtask frame-probe --screen 1024x768` runs it on a larger screen by hand: a timing
+        // probe that failed once under the load of a host stays out of the lists of a request.
         // Focus and composition of two clients: a window with an alpha over
         // another, a click and Super-Tab that switch them, the keys of the
         // window with the focus alone, a tablet's click, the window manager
@@ -19047,5 +19085,41 @@ mod entropy_in_images_tests {
                 .unwrap_err()
                 .contains("takes WIDTHxHEIGHT")
         );
+    }
+
+    #[test]
+    fn the_image_of_a_large_screen_has_the_init_with_the_large_buffers_and_the_files_of_its_image()
+    {
+        const PROGRAMS: &[ImageProgram] = &[
+            ("init", "init", 0, &["table-gpu"]),
+            ("virtio-gpu", "virtio-gpu", 0, &[]),
+        ];
+        let (name, programs) = large_image("boot-gpu.img", PROGRAMS);
+        assert_eq!(name, "boot-gpu-large.img");
+        assert_eq!(programs[0].3, ["table-gpu", "screen-large"]);
+        assert_eq!(programs[1], PROGRAMS[1]);
+        // Once for a name.
+        assert!(std::ptr::eq(
+            large_image("boot-gpu.img", PROGRAMS).1,
+            programs
+        ));
+        // The files and the packages are those of the image it is made from.
+        assert_eq!(rootfs::twin(name), "boot-gpu.img");
+        assert_eq!(rootfs::twin("boot-gpu.img"), "boot-gpu.img");
+        assert_eq!(
+            rootfs::large_name("boot-display.img"),
+            "boot-display-large.img"
+        );
+        // Only a screen above 256 pages asks for it.
+        assert_eq!(qemu::SHIPPED_SCREEN_PAGES, 256);
+        assert!(proto_gpu::Mode::DEFAULT.pages() <= qemu::SHIPPED_SCREEN_PAGES);
+        assert!(qemu::with_screen(
+            proto_gpu::Mode::new(800, 600),
+            qemu::needs_large_buffers
+        ));
+        assert!(!qemu::with_screen(
+            proto_gpu::Mode::new(480, 480),
+            qemu::needs_large_buffers
+        ));
     }
 }
