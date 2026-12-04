@@ -38,6 +38,8 @@ pub mod lookup;
 pub mod manifest;
 pub mod names;
 pub mod ops;
+pub mod orders;
+pub mod posted;
 pub mod queue;
 pub mod reaper;
 pub mod remove;

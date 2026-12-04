@@ -1203,8 +1203,11 @@ fn a_long_path_walked_in_steps_comes_to_the_answer_of_the_walk_in_one_piece() {
             // The calls to the volume go on one at a time: three of them for a file.
             let mut calls = 0;
             while let Ok(Done::Continue(cont)) = b {
-                calls += 1;
                 b = core.open_continue(&c, cont, &mut stepped);
+                // A step that got `wait()` stays in its phase and is no call made.
+                if !core.take_waiting() {
+                    calls += 1;
+                }
             }
             assert!(calls == 0 || calls == 3, "{path}: {calls} calls");
             assert_eq!(a.as_ref().err(), b.as_ref().err(), "{path} as {uid}");
@@ -1227,7 +1230,17 @@ fn a_long_path_walked_in_steps_comes_to_the_answer_of_the_walk_in_one_piece() {
                 }
             };
             let a = core.stat(&c, 0, path.as_bytes(), &mut once);
-            let b = core.stat_walked(&c, 0, Some(walked), b"", &mut stepped);
+            let mut b = core.stat_walked(&c, 0, Some(walked), b"", &mut stepped);
+            // A step that gets `wait()` walks the path again in its next pass.
+            while b.as_ref().is_err_and(crate::volume::is_wait) {
+                let mut pw = crate::names::Prewalk::new(path.as_bytes(), false, true);
+                let walked = loop {
+                    if let Some(done) = core.prewalk_step(&who, &mut pw) {
+                        break done;
+                    }
+                };
+                b = core.stat_walked(&c, 0, Some(walked), b"", &mut stepped);
+            }
             assert_eq!(a, b, "{path} as {uid}");
             assert_eq!(once.as_bytes(), stepped.as_bytes());
         }
@@ -1603,7 +1616,20 @@ fn a_stat_or_an_access_of_a_short_path_asks_the_data_service_only_for_a_name_of_
             }
         };
         let mut j = Writer::new();
-        let _ = core.stat_walked(&c, 0, Some(walked), b"", &mut j);
+        let mut walked = Some(walked);
+        loop {
+            let done = core.stat_walked(&c, 0, walked.take(), b"", &mut j);
+            if !done.as_ref().is_err_and(crate::volume::is_wait) {
+                break;
+            }
+            // The next pass walks the path again.
+            let mut pw = crate::names::Prewalk::new(path.as_bytes(), false, true);
+            walked = loop {
+                if let Some(done) = core.prewalk_step(&v, &mut pw) {
+                    break Some(done);
+                }
+            };
+        }
         assert_eq!(j.as_bytes(), w.as_bytes(), "{path}");
         assert_eq!(
             core.volume.calls.len() - before,
@@ -1631,4 +1657,97 @@ fn an_fstat_of_a_directory_description_asks_the_data_service_in_the_step_of_a_jo
     core.fstat(owner, handle, &mut w).unwrap();
     assert_eq!(core.volume.calls.len() - before, 1);
     assert!(!w.as_bytes().is_empty());
+}
+
+/// The tests of the reads the loop posts to the data thread (#663, slice 3): a volume that answers
+/// `wait()` once to each call of a posting step, with the world as the first pass left it and as
+/// another session's step changes it between the two passes.
+mod posted_reads {
+    use super::*;
+
+    fn waiting_volume() -> FakeVolume {
+        let mut v = volume();
+        v.waits_every_call = true;
+        v
+    }
+
+    #[test]
+    fn the_build_waits_for_every_read_and_comes_to_the_same_index() {
+        let mut plain_world = World::new();
+        let mut plain = plain_world.core(volume());
+        plain.posting = false;
+        ready(&mut plain);
+        let expect = (plain.index.counts(), plain.build_steps());
+        let mut world = World::new();
+        let mut core = world.core(waiting_volume());
+        core.posting = true;
+        core.prepare();
+        let (mut waits, mut steps) = (0, 0);
+        while !core.build_step() {
+            if core.take_waiting() {
+                waits += 1;
+            }
+            steps += 1;
+            assert!(steps < 5000);
+        }
+        assert_eq!(core.state, State::Ready);
+        assert_eq!(core.index.counts(), expect.0);
+        // Each read of the build waited once: the directories, their markers and their batches.
+        assert!(waits > 10, "{waits} waits");
+        assert_eq!(core.volume.waits_given, waits);
+        assert!(core.build_steps() > expect.1);
+    }
+
+    #[test]
+    fn an_open_stays_in_its_phase_while_the_answer_is_not_there() {
+        let mut world = World::new();
+        let mut core = world.core(waiting_volume());
+        core.posting = true;
+        core.prepare();
+        while !core.build_step() {}
+        assert_eq!(core.guard_lower(), Ok(true));
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let walked = core.walk(&c, b"/etc/own.conf", false, true);
+        let mut w = Writer::new();
+        let mut done = core.open_walked(&c, f::READ_ONLY, Some(walked), true, b"", &mut w);
+        let mut phases = Vec::new();
+        while let Ok(Done::Continue(cont)) = done {
+            done = core.open_continue(&c, cont, &mut w);
+            phases.push(core.take_waiting());
+        }
+        assert!(matches!(done, Ok(Done::Pass(_))));
+        // STAT, OPEN, EXPORT, each asked twice: the first asking waits.
+        assert_eq!(phases.len(), 6);
+        assert!(phases.chunks(2).all(|p| p[0] && !p[1]));
+    }
+
+    #[test]
+    fn a_name_that_goes_between_the_two_passes_is_answered_as_the_second_pass_finds_it() {
+        let mut world = World::new();
+        let mut core = world.core(waiting_volume());
+        core.posting = true;
+        core.prepare();
+        while !core.build_step() {}
+        assert_eq!(core.guard_lower(), Ok(true));
+        // Another session's step: the file of the layer is removed from the volume between the
+        // first pass of the STAT and the second.
+        core.volume.between = Some(Box::new(|v: &mut FakeVolume| {
+            v.nodes.remove(&b"/.layers/00/etc/own.conf"[..]);
+        }));
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let walked = core.walk(&c, b"/etc/own.conf", false, true);
+        let mut w = Writer::new();
+        let first = core.stat_walked(&c, 0, Some(walked), b"", &mut w);
+        assert!(
+            first.as_ref().is_err_and(crate::volume::is_wait),
+            "{first:?} {:?}",
+            core.volume.calls
+        );
+        // The next pass walks the path again and finds what the volume holds now.
+        let walked = core.walk(&c, b"/etc/own.conf", false, true);
+        let second = core.stat_walked(&c, 0, Some(walked), b"", &mut w);
+        assert_eq!(second, Err(st(proto_fs::NO_ENTRY)));
+    }
 }

@@ -379,6 +379,9 @@ impl Scan {
                     self.batch_len = len;
                     self.batch_last = !more;
                 }
+                // The answer of a posted read is not there: the step asks again, with the listing
+                // as it was.
+                Err(e) if crate::volume::is_wait(&e) => return Err(Failure::Volume(e)),
                 Err(e) => {
                     let _ = volume.close(handle);
                     self.open = None;
