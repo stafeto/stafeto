@@ -186,6 +186,9 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub posting: bool,
     /// The place of the table of orders the next step of a job posts to (`orders`).
     pub post_place: usize,
+    /// A step of a job is under way: its STAT is an order. The same call in the step of a request
+    /// (the break `break-layerd-stat-in-request`) is the loop's own.
+    pub in_job: bool,
     /// The last step got `wait()`: it stays in its stage and the loop does not ask for another
     /// until the thread has answered (`take_waiting`).
     waiting: bool,
@@ -427,6 +430,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             chain_below: None,
             posting: cfg!(feature = "test-wait"),
             post_place: 0,
+            in_job: false,
             waiting: false,
         }
     }
@@ -1618,10 +1622,15 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// STAT of `path` on the volume for a job: an order of the data thread when the service posts.
     /// The status is the step's own `wait()` while the answer is not there (the step asks again).
     fn stat_posted(&mut self, path: &[u8]) -> R<proto_data::Stat> {
+        let posts = self.in_job || cfg!(feature = "test-wait");
         let place = self.post_place;
-        self.post_on(place);
+        if posts {
+            self.post_on(place);
+        }
         let stat = self.volume.stat(path);
-        self.post_off();
+        if posts {
+            self.post_off();
+        }
         stat.map_err(from_volume).map_err(|e| self.moving(e))
     }
 

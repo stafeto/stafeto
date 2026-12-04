@@ -1706,6 +1706,7 @@ mod posted_reads {
         core.prepare();
         while !core.build_step() {}
         assert_eq!(core.guard_lower(), Ok(true));
+        core.in_job = true;
         let v = who(0);
         let c = Client { owner: 40, who: &v };
         let walked = core.walk(&c, b"/etc/own.conf", false, true);
@@ -1730,6 +1731,7 @@ mod posted_reads {
         core.prepare();
         while !core.build_step() {}
         assert_eq!(core.guard_lower(), Ok(true));
+        core.in_job = true;
         // Another session's step: the file of the layer is removed from the volume between the
         // first pass of the STAT and the second.
         core.volume.between = Some(Box::new(|v: &mut FakeVolume| {
@@ -1759,6 +1761,7 @@ mod posted_reads {
         core.prepare();
         while !core.build_step() {}
         assert_eq!(core.guard_lower(), Ok(true));
+        core.in_job = true;
         let v = who(0);
         let c = Client { owner: 40, who: &v };
         let walked = core.walk(&c, b"/etc/own.conf", false, true);

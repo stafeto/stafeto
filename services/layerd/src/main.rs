@@ -1432,7 +1432,9 @@ impl Layerd {
             } else {
                 data::kind(layerd::calls::ADVANCE);
                 data::detail(layerd::calls::D_ADVANCE);
+                self.core.in_job = true;
                 self.jobs[place] = self.advance(place, job);
+                self.core.in_job = false;
             }
         }
         if self.has_unwaiting_jobs() || self.core.reaping() {
