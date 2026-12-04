@@ -105,7 +105,7 @@ pub use named::WatchSet;
 /// copy of the session of its identity; `sock::KIND_RAM` is declared; a socket with a full queue of
 /// messages that carry descriptions is not ready for writing; the eventfds of the series 0.8 are
 /// descriptions `event::EVENT_END | slot` made by EVENTFD_CREATE (47), and the memfds descriptions
-/// `memfd::MEMFD_END | slot` made by MEMFD_CREATE (48) with their calls (49 to 52), with no second
+/// `memfd::MEMFD_END | slot` made by MEMFD_CREATE (48) with their calls (49 to 53), with no second
 /// change of the version in the series.
 pub const VERSION: u16 = 5;
 
@@ -231,10 +231,13 @@ pub enum Method {
     MemfdMap = 51,
     /// MEMFD_SEALS (`memfd`): the end, the operation and the seals.
     MemfdSeals = 52,
+    /// MEMFD_RW (`memfd`): the end, the operation, the length, the position and the mode; the
+    /// place, the count, the size and the capacity.
+    MemfdRw = 53,
 }
 
 impl Method {
-    pub const ALL: [Method; 51] = [
+    pub const ALL: [Method; 52] = [
         Method::Create,
         Method::ReadStart,
         Method::ReadTake,
@@ -286,6 +289,7 @@ impl Method {
         Method::MemfdTruncate,
         Method::MemfdMap,
         Method::MemfdSeals,
+        Method::MemfdRw,
     ];
 
     pub const fn number(self) -> u16 {
@@ -304,7 +308,7 @@ impl Method {
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-    52,
+    52, 53,
 ];
 
 /// READ_START or READ_TAKE: the key of a take, the end and the count.

@@ -80,6 +80,11 @@ fn whole_pages(len: usize) -> Result<usize, i32> {
 /// the heap lose their access, those of an object of their own are
 /// unmapped. Pages in no mapping are left alone.
 fn release(state: &mut State, address: usize, pages: usize) -> Result<(), i32> {
+    // The middle of a mapping of a memfd needs a place in the table for its second half; with
+    // none free nothing is released (as Linux refuses a split past max_map_count).
+    if !state.memfd.can_forget(address, pages) {
+        return Err(ENOMEM);
+    }
     // The buffer of the screen goes with the screen's owner only (spec 3,
     // 7.3), and the shared buffer with the network service with the layer.
     if state.map.meets_special(address, pages) {
@@ -116,6 +121,8 @@ fn release(state: &mut State, address: usize, pages: usize) -> Result<(), i32> {
             }
         }
     }
+    // The entries of the memfd mappings follow the pages.
+    state.memfd.forget(address, pages);
     Ok(())
 }
 
@@ -350,11 +357,15 @@ pub struct PartMap {
 /// `writable` says the program may give them write access with `mprotect`. The pages at and past
 /// the page `tail` (the file has no page there) are a mapping with no access, which the caller
 /// marks as past the end of the file (`mark_past_end`); `tail` is `pages` when there are none.
+/// `free` (with `fixed`) asks for a range nothing maps: ENOMEM otherwise, and nothing is taken
+/// from another mapping.
+#[allow(clippy::too_many_arguments)]
 pub fn memory_parts(
     addr: usize,
     pages: usize,
     prot: i32,
     fixed: bool,
+    free: bool,
     writable: bool,
     tail: usize,
     parts: &mut [PartMap],
@@ -389,6 +400,20 @@ pub fn memory_parts(
             let end = addr.checked_add(pages * PAGE).ok_or(ENOMEM)?;
             if addr < state.space.base() || end > state.space.limit() {
                 return Err(ENOMEM);
+            }
+            if free {
+                let mut clear = true;
+                runs(state, addr, pages, |page, _, _| {
+                    clear &= page == Page::Unbacked
+                });
+                let covered: usize = {
+                    let mut seen = 0;
+                    runs(state, addr, pages, |_, _, count| seen += count);
+                    seen
+                };
+                if !clear || covered != pages {
+                    return Err(ENOMEM);
+                }
             }
             release(state, addr, pages)?;
             addr
@@ -820,4 +845,23 @@ pub fn is_past_end(address: usize, write: bool) -> bool {
             && address < high
             && prot & wanted != 0
     })
+}
+
+/// The access of the first page of `[address, address + pages)` as a `prot`, when it is in the
+/// map: what `mremap` gives the pages it adds.
+pub(crate) fn prot_at(address: usize) -> Option<i32> {
+    heap(|state| {
+        let piece = state.map.piece(state.map.find(address)?);
+        Some(match piece.access() {
+            Access::None => PROT_NONE,
+            Access::Read => PROT_READ,
+            Access::ReadWrite => PROT_READ | PROT_WRITE,
+            Access::ReadExec => PROT_READ | PROT_EXEC,
+        })
+    })
+}
+
+/// `f` on the table of the mappings of memfds, under the heap's lock.
+pub(crate) fn heap_memfd<R>(f: impl FnOnce(&mut crate::memfd::Maps) -> R) -> R {
+    heap(|state| f(&mut state.memfd))
 }

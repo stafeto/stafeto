@@ -2066,6 +2066,7 @@ const PROBE_METHODS: &[u16] = &[
     50,
     51,
     52,
+    53,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -2245,6 +2246,7 @@ impl Service<0> for PipeService {
             Some(Method::MemfdTruncate) => self.memfd_truncate(s, r),
             Some(Method::MemfdMap) => self.memfd_map(s, r),
             Some(Method::MemfdSeals) => self.memfd_seals(s, r),
+            Some(Method::MemfdRw) => self.memfd_rw(s, r),
             Some(
                 method @ (Method::PayerWitness
                 | Method::BrokerPrepare

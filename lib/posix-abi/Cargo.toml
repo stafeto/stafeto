@@ -23,6 +23,18 @@ data = ["dep:proto-data"]
 # passes and the redirects to `/data`. libc.so does not have it until the shell image takes it; a
 # static program has it when it asks.
 layer = ["data"]
+# Deliberate breakages of the memfd calls (cargo xtask posix-fdx-breaks): the offset of a read, a
+# write or a seek is the process's own, and not the open file description's, which the pipe service
+# keeps (the child of a fork reads the bytes its parent read).
+break-memfd-layer-offset = []
+# A shortened file keeps the bytes that left it, so they show again when it grows.
+break-memfd-no-zero = []
+# mremap of a mapping of a memfd makes anonymous memory with a copy of the old pages: the pages it
+# adds are zeros that no other mapping or read of the file shares.
+break-memfd-remap-copy = []
+# A memfd that a mapping shows is closed with its last descriptor: mremap after the close and the
+# room of a root see no hold.
+break-memfd-no-hold = []
 # Deliberate breakage (cargo xtask layer-posix breaks): no path is routed to the layer service.
 break-layer-route = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix breaks): a fork or a spawn gives the child no session

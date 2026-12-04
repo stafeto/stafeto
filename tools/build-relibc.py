@@ -222,7 +222,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # layer.
 # memfd_create with MFD_* in <sys/mman.h> and the seals of fcntl (F_ADD_SEALS, F_GET_SEALS,
 # F_SEAL_*); the chain is tagged pin-2ebb81e3.
-COMMIT = "2ebb81e306bf4b7038fda7663e7ef133cc37cd63"
+# mremap goes to the layer (stafeto_mremap), which resizes and moves the mappings of a memfd;
+# tagged pin-2fa62f04.
+COMMIT = "2fa62f04b71958eda8a0bbd44da157082e040c98"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

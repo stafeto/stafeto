@@ -32,8 +32,13 @@ use posix_abi::constants::{EFAULT, EINVAL};
 use posix_types::Timespec;
 use posix_types::sporadic::SchedParam;
 
-/// The version of the interface of the functions `stafeto_*`; relibc
-/// expects the same.
+/// The version of the interface of the functions `stafeto_*`; relibc expects the same.
+///
+/// The word that relibc checks at start guards the layout of the block of the thread and the
+/// meaning of the `stafeto_*` names that exist (their arguments, their results, what they do).
+/// relibc and the layer always come from one tree and are linked together, so a relibc that
+/// calls a name this layer lacks does not link. The number is raised when the signature or the
+/// meaning of a name changes or the layout of the block changes; adding a name raises nothing.
 pub const PLATFORM_INTERFACE: u64 = 26;
 
 /// The ABI word relibc checks at start: the size of the block in bits 0
@@ -353,6 +358,28 @@ pub extern "C" fn stafeto_eventfd(initial: u32, flags: c_int) -> c_int {
     }
     value(call(|| posix_abi::eventfd(initial, flags & EFD_SEMAPHORE != 0, ours)).map(i64::from))
         as c_int
+}
+
+/// The probe of the hostile path of a shortened memfd (`cargo xtask posix-fdx`, guest only):
+/// whether the service grants a write map of the page at `offset` of the memfd `fd` as the
+/// zeroing of a shortened file. 1 when it does, 0 when it refuses, the negative of an errno
+/// otherwise.
+#[cfg(feature = "memfd-probe")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_memfd_zero_probe(fd: c_int, offset: i64) -> c_int {
+    let Ok(offset) = u64::try_from(offset) else {
+        return -EINVAL;
+    };
+    let result = call(|| {
+        posix_abi::memfd::with_memfd(fd, |transport, id| {
+            posix_abi::memfd::probe_zero_grant(transport, id, offset)
+        })
+        .unwrap_or(Err(EINVAL))
+    });
+    match result {
+        Ok(granted) => c_int::from(granted),
+        Err(errno) => -errno,
+    }
 }
 
 /// memfd_create(2): a new anonymous file of size 0. `name` is a terminated string of at most 249

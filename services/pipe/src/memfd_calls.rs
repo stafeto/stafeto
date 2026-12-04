@@ -8,6 +8,14 @@
 use super::*;
 use pipe::memfd::Part;
 use proto_pipe::memfd::{MAP_PARTS, NAME_KEPT, NO_SPACE, PARTS};
+use rt::abi::Access;
+
+/// The bytes of a page.
+const PAGE: u64 = 4096;
+
+/// Where the service maps one page of a part to zero the tail of a shortened file: an address of
+/// its own, past that of the page of the generations.
+const ZERO_ADDRESS: usize = 0x0F10_0000;
 
 impl PipeService {
     /// MEMFD_CREATE: the flags and the name.
@@ -42,7 +50,8 @@ impl PipeService {
         }
     }
 
-    /// MEMFD_TRUNCATE: the end and the size. Reply: whether the size is set, and the capacity.
+    /// MEMFD_TRUNCATE: the end and the size. Reply: whether the size is set, the capacity and the
+    /// size the file had.
     pub(super) fn memfd_truncate(
         &mut self,
         s: &mut Session<Client, 0>,
@@ -54,15 +63,55 @@ impl PipeService {
             _ => return Answer::Status(Status::BadSize),
         };
         match self.pipes.memfd_truncate(&s.data.held, end, size) {
-            Ok((done, capacity)) => {
+            Ok((done, capacity, was)) => {
+                // The bytes of the page that holds the new end, from the end on, are no bytes of
+                // the file now and a seal may keep the holders from writing them: the service
+                // zeroes them itself.
+                if done && was > size && !size.is_multiple_of(PAGE) {
+                    self.zero_tail(end, size);
+                }
                 let w = r.reply();
-                if w.u32(0).is_err() || w.u32(u32::from(done)).is_err() || w.u64(capacity).is_err()
+                if w.u32(0).is_err()
+                    || w.u32(u32::from(done)).is_err()
+                    || w.u64(capacity).is_err()
+                    || w.u64(was).is_err()
                 {
                     return Answer::Status(Status::BadSize);
                 }
                 Answer::Reply(Outgoing::new())
             }
             Err(code) => status(code),
+        }
+    }
+
+    /// Zeroes `[size, round_up(size))` of the memfd `end` (at most 4,095 bytes): the page that
+    /// holds `size` is mapped read-write at `ZERO_ADDRESS` for the time it takes, which spends no
+    /// place of the table of mappings for good.
+    fn zero_tail(&self, end: Endpoint, size: u64) {
+        let Some((slot, at)) = self.pipes.memfd_locate(end, size) else {
+            return;
+        };
+        let Some(part) = self.parts[slot].as_ref() else {
+            return;
+        };
+        let from = (at % PAGE) as usize;
+        if sys::mem_map(
+            &self.process,
+            part,
+            at - at % PAGE,
+            PAGE,
+            ZERO_ADDRESS,
+            Access::ReadWrite,
+        )
+        .is_err()
+        {
+            return;
+        }
+        // SAFETY: the page is this service's own mapping at ZERO_ADDRESS, mapped read-write
+        // just now, and `from` is below its length.
+        unsafe {
+            core::ptr::write_bytes((ZERO_ADDRESS + from) as *mut u8, 0, PAGE as usize - from);
+            let _ = sys::mem_unmap(&self.process, ZERO_ADDRESS, PAGE);
         }
     }
 
@@ -171,6 +220,45 @@ impl PipeService {
             }
         }
         Answer::Reply(handles)
+    }
+
+    /// MEMFD_RW: the arithmetic of a read, a write or a seek (the bytes move in the caller).
+    pub(super) fn memfd_rw(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let parsed = (
+            Endpoint::parse(&mut body),
+            body.u32(),
+            body.u64(),
+            body.u64(),
+            body.u32(),
+        );
+        let (end, operation, length, position, mode) = match parsed {
+            (Ok(end), Ok(operation), Ok(length), Ok(position), Ok(mode))
+                if body.finish().is_ok() && r.handles.is_empty() =>
+            {
+                (end, operation, length, position as i64, mode)
+            }
+            _ => return Answer::Status(Status::BadSize),
+        };
+        match self
+            .pipes
+            .memfd_rw(&s.data.held, end, operation, length, position, mode)
+        {
+            Ok(out) => {
+                let w = r.reply();
+                if w.u32(0).is_err()
+                    || w.u64(out.place).is_err()
+                    || w.u64(out.count).is_err()
+                    || w.u64(out.size).is_err()
+                    || w.u64(out.capacity).is_err()
+                    || w.u32(u32::from(out.done)).is_err()
+                {
+                    return Answer::Status(Status::BadSize);
+                }
+                Answer::Reply(Outgoing::new())
+            }
+            Err(code) => status(code),
+        }
     }
 
     /// MEMFD_SEALS: the seals, or with more of them.
