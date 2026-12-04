@@ -268,6 +268,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
         Some("building") if args.len() == 1 => building(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("statstorm") if args.len() == 1 => statstorm(machine),
+        Some("statstorm") if args.len() == 2 && args[1] == "breaks" => statstorm_breaks(machine),
         Some("restartloop") if args.len() == 2 && args[1] == "five" => {
             for _ in 0..5 {
                 restartloop(machine)?;
@@ -286,7 +288,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1295,6 +1297,81 @@ pub fn loop_bounds(loops: &[LoopLine], restart_ms: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `layer-posix statstorm`: 24 threads of one process stat names of the layered root at once, and no
+/// call ends with EMFILE or EIO.
+pub fn statstorm(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-statstorm"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output
+        .lines
+        .iter()
+        .filter(|l| l.contains("statstorm:") || l.contains("TRACE"))
+    {
+        println!("{l}");
+    }
+    let said = output
+        .lines
+        .iter()
+        .find(|l| l.contains("layer-posix: statstorm: "))
+        .ok_or("the probe told no line of the storm")?
+        .clone();
+    if !output.lines.iter().any(|l| l.contains(PASSED_STATSTORM)) {
+        return Err(format!("layer-posix statstorm: {said}"));
+    }
+    println!(
+        "layer-posix statstorm on {}: {said} (in {seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix statstorm breaks`: with `break-layer-stat-limit` the storm ends with EMFILE.
+pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let probe: &'static [&'static str] =
+        Box::leak(vec!["phase-statstorm", "break-layer-stat-limit"].into_boxed_slice());
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe,
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    let said = output
+        .lines
+        .iter()
+        .find(|l| l.contains("layer-posix: statstorm: "))
+        .cloned()
+        .unwrap_or_default();
+    let emfile = said
+        .split(" EMFILE")
+        .next()
+        .and_then(|h| h.rsplit(' ').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    if emfile == 0 || output.lines.iter().any(|l| l.contains(PASSED_STATSTORM)) {
+        return Err(format!(
+            "layer-posix statstorm breaks: break-layer-stat-limit did not give EMFILE: {said:?}"
+        ));
+    }
+    println!(
+        "layer-posix statstorm breaks: break-layer-stat-limit is caught by {emfile} EMFILE of the storm (in {seconds} s)"
+    );
+    Ok(())
+}
+
+const PASSED_STATSTORM: &str = "layer-posix: statstorm checks passed";
 
 /// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
 /// waits for ever when the service ends under it, so the probe does not end in its time.

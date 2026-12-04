@@ -12016,6 +12016,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix building stall", || {
             layer_posix::stall_breaks(&qemu::VIRT)
         }),
+        // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
+        // path jobs of a session is retried); and its break.
+        job("layer-posix statstorm", || {
+            layer_posix::statstorm(&qemu::VIRT)
+        }),
+        job("layer-posix statstorm breaks", || {
+            layer_posix::statstorm_breaks(&qemu::VIRT)
+        }),
         job("layer-posix restartloop", || {
             layer_posix::restartloop(&qemu::VIRT)
         }),

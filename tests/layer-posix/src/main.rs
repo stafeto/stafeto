@@ -19,6 +19,13 @@ pub extern "C" fn lp_wait_ends(event: i32, how: i32) -> u32 {
     if how == 0 { notified } else { timed }
 }
 
+/// The calls the layer client sent again for a limit of the data file service (a stat, an access or a
+/// readlink that got TOO_MANY_OPEN).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_retries() -> u32 {
+    posix_abi::layer::limit_retries()
+}
+
 /// 1 when the process has a session with the layer service (one taken, or one that came in the
 /// slot), 0 when it has none yet.
 #[unsafe(no_mangle)]

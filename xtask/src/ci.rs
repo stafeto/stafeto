@@ -517,6 +517,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix building", 60),
     ("layer-posix building breaks", 300),
     ("layer-posix building stall", 330),
+    ("layer-posix statstorm", 20),
+    ("layer-posix statstorm breaks", 20),
     ("layer-posix restartloop", 40),
     ("layer-posix restartloop breaks", 200),
     ("layer-posix copy", 79),

@@ -51,6 +51,7 @@
 extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
+extern unsigned lp_retries(void);
 extern int stafeto_probe_loader_start(unsigned mode);
 extern unsigned stafeto_probe_loader_listen(void);
 extern unsigned stafeto_probe_loader_stop(void);
@@ -3664,10 +3665,85 @@ static int restartloop_first(void) {
     return 0;
 }
 
+
+/* ---------------------------------------------------------------- a storm of stats (#890)
+ *
+ * 24 threads of one process stat names of the layered root, 200 calls each, at once. A stat never
+ * ends with EMFILE (the limit of path calls of a session of the data file service is a limit to
+ * retry) and none with EIO. */
+
+#define STORM_THREADS 24
+#define STORM_CALLS 200
+static volatile int storm_go;
+static long storm_calls;
+static int storm_layer_names;
+static long storm_emfile[STORM_THREADS], storm_eio[STORM_THREADS], storm_other[STORM_THREADS];
+static long storm_longest[STORM_THREADS];
+
+static void *storm_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    /* Half of the threads stat a name of the lower set, half a name of the layer (a job). */
+    const char *name = storm_layer_names && at % 2 != 0 ? "/etc" : "/bin/layer-posix";
+    while (!storm_go) {}
+    for (int k = 0; k < storm_calls; k++) {
+        long t0 = mono_ms();
+        if (stat(name, &st) != 0) {
+            if (errno == EMFILE) storm_emfile[at]++;
+            else if (errno == EIO) storm_eio[at]++;
+            else storm_other[at]++;
+        }
+        long took = mono_ms() - t0;
+        if (took > storm_longest[at]) storm_longest[at] = took;
+    }
+    return NULL;
+}
+
+static int statstorm_round(long calls, long *emfile, long *eio, long *other, long *longest) {
+    pthread_t id[STORM_THREADS];
+    storm_calls = calls;
+    storm_go = 0;
+    for (long k = 0; k < STORM_THREADS; k++) {
+        storm_emfile[k] = storm_eio[k] = storm_other[k] = storm_longest[k] = 0;
+        LP_CHECK(pthread_create(&id[k], NULL, storm_stat, (void *)(intptr_t)k) == 0);
+    }
+    struct timespec p = {0, 200000000};
+    nanosleep(&p, NULL);
+    storm_go = 1;
+    for (long k = 0; k < STORM_THREADS; k++) {
+        LP_CHECK(pthread_join(id[k], NULL) == 0);
+        *emfile += storm_emfile[k];
+        *eio += storm_eio[k];
+        *other += storm_other[k];
+        if (storm_longest[k] > *longest) *longest = storm_longest[k];
+    }
+    return 0;
+}
+
+/* Rounds of fresh threads released together (the first call of each thread meets the others at once),
+ * and one round of long loops. */
+static int statstorm_first(void) {
+    long emfile = 0, eio = 0, other = 0, longest = 0, calls = 0;
+    for (int round = 0; round < 6; round++) {
+        storm_layer_names = round >= 3;
+        LP_CHECK(statstorm_round(1, &emfile, &eio, &other, &longest) == 0);
+        calls += STORM_THREADS;
+    }
+    storm_layer_names = 1;
+    LP_CHECK(statstorm_round(STORM_CALLS, &emfile, &eio, &other, &longest) == 0);
+    calls += (long)STORM_THREADS * STORM_CALLS;
+    printf("layer-posix: statstorm: %ld calls, %ld EMFILE, %ld EIO, %ld other failures, longest %ld ms, %u retries of the client\n",
+           calls, emfile, eio, other, longest, lp_retries());
+    if (emfile != 0 || eio != 0 || other != 0) return 20;
+    printf("layer-posix: statstorm checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     /* The building probe runs in the process init started: a program started from the layered
      * root would wait for the build before its first instruction. */
     if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
+    if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
     if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;

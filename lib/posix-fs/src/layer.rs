@@ -144,6 +144,25 @@ pub fn copying_ticket(reply: &[u8]) -> Option<Result<u64, i32>> {
     n::read_copying(reply).map(|ticket| ticket.map_err(|_| errno::EIO))
 }
 
+/// The calls of a path of the layered root that a redirect sends to the RAM file service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathCall {
+    Stat,
+    Access,
+    Readlink,
+    /// An open of a file: it holds a description, so a limit of its number is its answer.
+    Open,
+}
+
+/// Whether a refusal of the file service for a limit (EMFILE: the session's table of path jobs, 16
+/// at once, is full) is sent again. A stat, an access and a readlink leave no description and hold
+/// no number, so the refusal can only be the moment's limit of the path jobs of the session, which a
+/// program with many threads meets: it is a pause and a new try (`Busy`, inside its window), and EMFILE
+/// only for an open, whose answer it is for POSIX.
+pub fn limit_retry(call: PathCall, errno: i32) -> bool {
+    errno == errno::EMFILE && !matches!(call, PathCall::Open)
+}
+
 /// What a status that says "ask again" asks of the caller of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Again {
@@ -921,5 +940,16 @@ mod tests {
         assert_eq!(n::READY_TICKET & 0xff, 255);
         assert!(waits_for(wait_label(n::READY_TICKET), n::READY_TICKET));
         assert!(!waits_for(wait_label(n::READY_TICKET), 1 << 8));
+    }
+
+    #[test]
+    fn a_limit_of_the_path_jobs_is_retried_for_a_stat_and_is_emfile_for_an_open() {
+        for call in [PathCall::Stat, PathCall::Access, PathCall::Readlink] {
+            assert!(limit_retry(call, errno::EMFILE), "{call:?}");
+            // Any other refusal is the call's own answer.
+            assert!(!limit_retry(call, errno::ENOENT));
+            assert!(!limit_retry(call, errno::EIO));
+        }
+        assert!(!limit_retry(PathCall::Open, errno::EMFILE));
     }
 }
