@@ -937,7 +937,9 @@ fn rights(
         let len = usize::from_ne_bytes(control[at..at + 8].try_into().unwrap());
         let level = i32::from_ne_bytes(control[at + 8..at + 12].try_into().unwrap());
         let ty = i32::from_ne_bytes(control[at + 12..at + 16].try_into().unwrap());
-        if len < CMSG_HEADER || at + len > control.len() {
+        // `len` is the sender's: tested against what is left of the buffer, since a sum with
+        // it would wrap for a length near the top of `usize`.
+        if len < CMSG_HEADER || len > control.len() - at {
             return Err(EINVAL);
         }
         if level != SOL_SOCKET || ty != SCM_RIGHTS {
