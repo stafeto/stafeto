@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -1229,6 +1230,8 @@ static int refused_forms(void) {
     lock.l_whence = SEEK_SET;
     errno = 0;
     DATA_CHECK(fcntl(fd, F_SETLK, &lock) == -1 && errno == ENOLCK);
+    errno = 0;
+    DATA_CHECK(flock(fd, LOCK_EX | LOCK_NB) == -1 && errno == ENOLCK);
     DATA_CHECK(close(fd) == 0);
     errno = 0;
     char *argv[] = {"w-links", NULL};

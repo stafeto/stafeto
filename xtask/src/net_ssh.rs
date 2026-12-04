@@ -518,6 +518,32 @@ fn preauth(run: &mut qemu::Run, client: &Client, key: &Path, http: u16) -> Resul
     Ok(())
 }
 
+/// How long the children of the server may take to end after the clients of their sessions went.
+const SESSIONS_END_WITHIN: Duration = Duration::from_secs(20);
+
+/// The lines of the processes named dropbear that the guest's `/proc` shows.
+const DROPBEAR_PROCESSES: &str = "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case \"$c\" in dropbear*) echo \"cmd ${p#/proc/}: $c\";; esac; done";
+
+/// Waits until the guest shows one process named dropbear, the server's own: the children of
+/// the sessions have ended and been waited for, so the memory they held is free. Gives the time
+/// it took; an error where more than `SESSIONS_END_WITHIN` did not suffice.
+fn sessions_ended(run: &mut qemu::Run) -> Result<Duration, String> {
+    let began = Instant::now();
+    loop {
+        let found = guest(run, DROPBEAR_PROCESSES, "alone")?;
+        let left = found.iter().filter(|l| l.starts_with("cmd ")).count();
+        if left == 1 {
+            return Ok(began.elapsed());
+        }
+        if began.elapsed() > SESSIONS_END_WITHIN {
+            return Err(format!(
+                "{left} processes named dropbear were left {} s after the clients of the sessions went",
+                SESSIONS_END_WITHIN.as_secs()
+            ));
+        }
+    }
+}
+
 /// Step 6: sessions with a terminal until one gets none.
 fn terminals(client: &Client, key: &Path) -> Result<usize, String> {
     use std::io::{BufRead, BufReader};
@@ -845,6 +871,15 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         terminal_sessions = terminals(&client, &good)?;
         println!(
             "net-ssh: {terminal_sessions} sessions at once got a terminal of the {PAIRS} pairs"
+        );
+        // The clients are gone; the server's children end when the end of the connections
+        // reaches them (tens of milliseconds on a quiet host), and only then are their memory
+        // and their terminals free. A new session is the probe's question once the server alone
+        // is left, which it waits for as long as SESSIONS_END_WITHIN allows.
+        let ended = sessions_ended(&mut run)?;
+        println!(
+            "net-ssh: the {terminal_sessions} sessions had ended, the server alone left, {} ms after their clients went",
+            ended.as_millis()
         );
         if terminal_sessions < PAIRS - 1 {
             return Err(format!(

@@ -30,7 +30,7 @@
 //! - SOCK_RECV, SOCK_RECV_TAKE: the socket, flags u32, the most bytes u32,
 //!   the most descriptions u32. READY with the flags of the message u32
 //!   (OUT_TRUNC, OUT_CTRUNC), the count of descriptions u32, the word of their
-//!   kinds (`KIND_NONE`, `KIND_NET`, `KIND_DATA`, 4 bits each) and each
+//!   kinds (`KIND_NONE`, `KIND_NET`, `KIND_DATA`, `KIND_RAM`, 4 bits each) and each
 //!   description u32, the sender's address, then the bytes.
 //!
 //! An address is kind u32 (NONE, INET, UNIX), port u32, the file node u64,
@@ -66,6 +66,10 @@ pub const PASSES_PER_MESSAGE: usize = 4;
 pub const KIND_NONE: u32 = 0;
 pub const KIND_NET: u32 = 1;
 pub const KIND_DATA: u32 = 2;
+/// A description of the RAM file service (a pass of it, `PASS + k`). Declared in version 5 so the
+/// word of kinds needs no second change; the layer does not send one before the service that
+/// issues those passes exists.
+pub const KIND_RAM: u32 = 3;
 
 /// The kind of description `i` in `kinds`.
 pub const fn kind_of(kinds: u32, i: usize) -> u32 {
@@ -87,7 +91,7 @@ pub fn kinds_fit(fds: &[u32], kinds: u32) -> bool {
     fds.iter().enumerate().all(|(i, &fd)| {
         let kind = kind_of(kinds, i);
         if fd >= PASS {
-            kind == KIND_NET || kind == KIND_DATA
+            kind == KIND_NET || kind == KIND_DATA || kind == KIND_RAM
         } else {
             kind == KIND_NONE
         }
@@ -142,6 +146,10 @@ pub const OPT_BROADCAST: u32 = 9;
 pub const OPT_ATMARK: u32 = 10;
 /// The handles of passes the service holds (read only, any socket).
 pub const OPT_PASSES: u32 = 11;
+/// The credentials of the peer, as they were when the socket connected, listened or was made by
+/// `socketpair` (SO_PEERCRED). Reply: the pid, the uid and the gid, three u32 words. A socket
+/// with no snapshot answers pid 0, uid and gid `u32::MAX`.
+pub const OPT_PEERCRED: u32 = 12;
 
 /// EADDRINUSE.
 pub const IN_USE: u32 = 708;
@@ -543,9 +551,12 @@ mod tests {
         // A pass with no kind, a kind of a service that has none, a kind on a description of the
         // service, and a kind past the list are all refused.
         assert!(!kinds_fit(&fds, 0x010));
-        assert!(!kinds_fit(&fds, with_kind(kinds, 1, 3)));
+        assert!(!kinds_fit(&fds, with_kind(kinds, 1, 4)));
         assert!(!kinds_fit(&fds, with_kind(kinds, 0, KIND_NET)));
         assert!(!kinds_fit(&fds, with_kind(kinds, 3, KIND_NET)));
+        // KIND_RAM is declared: a pass of it fits.
+        assert!(kinds_fit(&[PASS], KIND_RAM));
+        assert!(!kinds_fit(&[SOCK_END | 1], KIND_RAM));
         assert!(kinds_fit(&[], 0));
         assert!(!kinds_fit(&[1; FDS_MAX + 1], 0));
     }

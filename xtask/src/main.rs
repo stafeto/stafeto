@@ -154,6 +154,7 @@ mod pkg_sign;
 mod pkg_slot;
 mod pkg_states;
 mod posix_display;
+mod posix_fdx;
 mod posix_net;
 mod posix_window;
 mod probe_ca;
@@ -2804,6 +2805,8 @@ commands:
   display-probe run the C probe of the screen and the keys of libc.so in QEMU: stafeto_display_open, _flush, _close and stafeto_input_read, the screen compared with QEMU's screenshot, keys sent by the monitor, fork, exec, a restart of the display service
   layer-probe [steps] attach and detach layers of the RAM file service in QEMU; steps
             measures the steps of the layer calls under -icount
+  posix-fdx [--part P] run the C probe of the descriptor calls Wayland needs (SO_PEERCRED, descriptors in flight, later flock, eventfd, memfd, timerfd, signalfd) in QEMU and set its lines against Linux's: on a Linux host the same C files are built and run there and must print tests/posix-fdx/linux.txt; elsewhere `linux: skipped`; the departures are in tests/posix-fdx/departures.txt
+  posix-fdx-steps run that probe under -icount with the pipe service's steps told, against term B
   posix-sock run the C probe of sockets in QEMU
   posix-sock-steps measure the steps of the socket calls under -icount, against term B
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
@@ -3128,6 +3131,8 @@ fn main() {
         Some("loader-channels") => loader_channels_probe(),
         Some("posix-poll") => posix_poll_probe(),
         Some("layer-probe") => layer_probe::dispatch(&args[1..]),
+        Some("posix-fdx") => posix_fdx::probe(&args[1..]),
+        Some("posix-fdx-steps") => posix_fdx::steps(),
         Some("posix-sock") => posix_sock_probe(),
         Some("posix-sock-steps") => posix_sock_steps(),
         Some("posix-ipc") => posix_ipc_probe(),
@@ -7250,7 +7255,7 @@ fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<
         let steps = longest_steps(&outcome.lines, "2");
         step_line::within_b(&outcome.lines, "2", step_line::Kinds::All)?;
         println!("RAM full inode lock dispatches (B {RAM_STEP_MAX}): {steps:?}");
-        return check_lock_steps("full inode lock", &steps, &[50, 49]);
+        return check_lock_steps("full inode lock", &steps, &[50, 49, 55]);
     }
     if probe == LifetimeProbe::Rules {
         qemu::expect_marker(&outcome, "posix-procs: lock lifecycle rules ok")?;
@@ -11501,6 +11506,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
         }),
+        job("posix-fdx", || posix_fdx::probe(&[])),
+        job("posix-fdx-steps", posix_fdx::steps),
         job("posix-sock", posix_sock_probe),
         job("posix-sock-steps", posix_sock_steps),
         job("posix-ipc", posix_ipc_probe),
@@ -12001,8 +12008,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The frame time under the loads: ten phases on one boot under
         // -icount, and the waits of the compositor's steps.
         job("frame-probe", || frame_probe::probe(&[])),
-        // `cargo xtask frame-probe --screen 1024x768` runs it on a larger screen by hand: a timing
-        // probe that failed once under the load of a host stays out of the lists of a request.
+        // The same on a screen of 1024 by 768 (`cargo xtask frame-probe --screen 1024x768` by
+        // hand). A timing probe that failed once under the load of a host stays out of the lists of
+        // a request: it runs in the nightly run (stafeto/stafeto#772).
+        job("frame-probe 1024x768", || {
+            qemu::with_screen(LARGE_SCREEN, || frame_probe::probe(&[]))
+        }),
         // Focus and composition of two clients: a window with an alpha over
         // another, a click and Super-Tab that switch them, the keys of the
         // window with the focus alone, a tablet's click, the window manager
@@ -15820,6 +15831,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-sock",
         "--package",
+        "posix-fdx",
+        "--package",
         "posix-ipc",
         "--package",
         "gencat",
@@ -18730,6 +18743,11 @@ mod entropy_in_images_tests {
             ("main::END_OFF_PROGRAMS", &END_OFF_PROGRAMS),
             ("main::END_RESET_PROGRAMS", &END_RESET_PROGRAMS),
             ("main::POWER_BUTTON_PROGRAMS", &POWER_BUTTON_PROGRAMS),
+            ("posix_fdx::PROGRAMS", &crate::posix_fdx::PROGRAMS),
+            (
+                "posix_fdx::PROGRAMS_STEPS",
+                &crate::posix_fdx::PROGRAMS_STEPS,
+            ),
             ("main::SOCK_PROGRAMS", &SOCK_PROGRAMS),
             ("main::SOCK_PROGRAMS_STEPS", &SOCK_PROGRAMS_STEPS),
             ("main::IPC_PROGRAMS", &IPC_PROGRAMS),

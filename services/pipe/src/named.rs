@@ -252,6 +252,9 @@ impl Pipes {
         if endpoint.is_sock() {
             return self.sock_close(held, endpoint, wakes);
         }
+        if endpoint.is_event() {
+            return self.event_close(held, endpoint, wakes);
+        }
         if !endpoint.is_named() {
             return self.close(held, endpoint.id, wakes);
         }
@@ -276,6 +279,8 @@ impl Pipes {
         for &endpoint in endpoints {
             if endpoint.is_sock() {
                 self.desc_slot(held, endpoint)?;
+            } else if endpoint.is_event() {
+                self.event_slot(held, endpoint)?;
             } else {
                 self.resolve_endpoint(held, endpoint, None)?;
             }
@@ -285,7 +290,9 @@ impl Pipes {
             return Err(MFILE);
         }
         for id in out.descriptions() {
-            if id & NAMED_END == 0 && id & SOCK_END != 0 {
+            if id & EVENT_END != 0 {
+                self.events.e[(id & !EVENT_END) as usize].refs += 1;
+            } else if id & NAMED_END == 0 && id & SOCK_END != 0 {
                 self.sockets.s[(id & !SOCK_END) as usize].refs += 1;
             } else if id & NAMED_END != 0 {
                 let slot = (id & !NAMED_END) as usize;
@@ -312,6 +319,9 @@ impl Pipes {
         if endpoint.is_sock() {
             return self.sock_read(held, endpoint, out, wakes);
         }
+        if endpoint.is_event() {
+            return self.event_read(held, endpoint, out, wakes);
+        }
         let (index, end, nonblock) = self.resolve_endpoint(held, endpoint, Some(false))?;
         self.read_at(index, end, nonblock, out, wakes)
     }
@@ -325,12 +335,18 @@ impl Pipes {
         if endpoint.is_sock() {
             return self.sock_write(held, endpoint, bytes, wakes);
         }
+        if endpoint.is_event() {
+            return self.event_write(held, endpoint, bytes, wakes);
+        }
         let (index, end, nonblock) = self.resolve_endpoint(held, endpoint, Some(true))?;
         self.write_at(index, end, nonblock, bytes, wakes)
     }
     pub fn flags_endpoint(&self, held: &Held, endpoint: Endpoint) -> Result<u32, u32> {
         if endpoint.is_sock() {
             return self.sock_flags(held, endpoint);
+        }
+        if endpoint.is_event() {
+            return self.event_flags(held, endpoint);
         }
         if !endpoint.is_named() {
             return self.flags(held, endpoint.id);
@@ -347,6 +363,9 @@ impl Pipes {
         if endpoint.is_sock() {
             return self.sock_set_flags(held, endpoint, flags);
         }
+        if endpoint.is_event() {
+            return self.event_set_flags(held, endpoint, flags);
+        }
         if !endpoint.is_named() {
             return self.set_flags(held, endpoint.id, flags);
         }
@@ -362,12 +381,18 @@ impl Pipes {
         if endpoint.is_sock() {
             return self.sock_stat(held, endpoint);
         }
+        if endpoint.is_event() {
+            return self.event_stat(held, endpoint);
+        }
         let (index, _, _) = self.resolve_endpoint(held, endpoint, None)?;
         Ok((index as u32, u32::from(self.pipes[index].len)))
     }
     pub fn queue_end(&self, endpoint: Endpoint) -> Result<u32, u32> {
         if endpoint.is_sock() {
             return Ok(DESCRIPTIONS as u32 + endpoint.slot() as u32);
+        }
+        if endpoint.is_event() {
+            return Ok(crate::event::queue_number(endpoint.slot()));
         }
         if !endpoint.is_named() {
             return Ok(endpoint.id);
@@ -385,6 +410,10 @@ impl Pipes {
         if endpoint.is_sock() {
             let slot = self.desc_slot(held, endpoint)?;
             return Ok((DESCRIPTIONS as u32 + slot as u32, self.sock_readiness(slot)));
+        }
+        if endpoint.is_event() {
+            let slot = self.event_slot(held, endpoint)?;
+            return Ok((crate::event::queue_number(slot), self.event_readiness(slot)));
         }
         if !endpoint.is_named() {
             if endpoint.generation != 0 {
@@ -692,7 +721,7 @@ mod tests {
                 events: proto_wire::watch::IN,
             };
             set.generations[i] = endpoint.generation;
-            *queue = p.queue_end(endpoint).unwrap() as u8;
+            *queue = p.queue_end(endpoint).unwrap() as u16;
         }
         let writer = p.reserve_named(key(), 1, 1, WRITE_END | NONBLOCK).unwrap();
         p.attach_named(writer, &mut wakes).unwrap();

@@ -1,0 +1,266 @@
+name: nightly
+
+# The long cases that left the ci of a request (docs/debugging.md, "The nightly run"): the 14 variants of
+# `nvme-persist` that no request runs, the screens of 1024 by 768 once their probes are in the
+# tree, the deliberate breaks that no request runs, and the slot of the fuzz targets and the storage
+# stress runs. The groups are listed by `cargo xtask ci --list-nightly-groups` and run by
+# `cargo xtask ci --group NAME`, as the groups of ci are, from the same build artifact scheme:
+# `build` builds once and hands the tree over, each group fetches it.
+#
+# A failed night opens an issue "nightly: failed on DATE" (or comments on the open one), labelled
+# `area:ci` and `P1`; the next green night comments on it and closes it. The job that reports holds
+# `issues: write` and no other permission, and no secret. A run started by hand reports only when
+# its input `report` is true, so that a trial on a branch leaves the issues alone.
+on:
+  schedule:
+    # 03:17 UTC. Of the last 100 runs of ci (29 November to 4 December) 7 started between 01:00 and
+    # 06:59 UTC and 5 more at 00:xx; the working hours of the contributors start at 07:00, so a night
+    # that starts at 03:17 and takes about an hour is over before the first request of the day, and
+    # the runners and the limit of concurrent jobs are free for it. The minute 17 keeps clear of the
+    # top of the hour, when GitHub delays the scheduled runs most.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      group:
+        description: "The group to run, or all of them"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - nightly-boots
+          - nightly-breaks
+          - nightly-stress
+      report:
+        description: "Open or close the issue of the night after the run"
+        required: false
+        default: false
+        type: boolean
+
+# A night that is still running when the next one starts finishes first.
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # Every test boots QEMU under TCG on the runner's cores.
+  CI_JOBS: "2"
+  LLVM_VERSION: "23"
+  QEMU_VERSION: "11.1.2"
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/setup
+        with:
+          build-qemu: "true"
+
+      # The cache of main (the push to main saves it, ci.yml): this run only restores it.
+      - name: Restore caches
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
+          restore-keys: |
+            ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
+            ci3-${{ runner.arch }}-
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: cargo xtask ci --group build
+        run: cargo xtask ci --group build --jobs "$CI_JOBS"
+
+      # The same pack as ci.yml makes: the groups unpack it in place.
+      - name: Pack the build for the groups
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-build-tree"
+          members=()
+          for tree in "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.rustup/toolchains" "$GITHUB_WORKSPACE/target"; do
+            if [ -e "$tree" ]; then
+              du -sh "$tree"
+              members+=("${tree#/}")
+            fi
+          done
+          tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" -C / "${members[@]}"
+          ls -l "$RUNNER_TEMP/ci-build-tree"
+
+      - name: Hand the build to the groups
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-build-tree
+          path: ${{ runner.temp }}/ci-build-tree/build.tar.zst
+          compression-level: 0
+          retention-days: 2
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p ci-logs
+          find target -type f \( -name '*.log' -o -name '*.out' -o -name '*.serial' -o -name 'config.log' \) -size -50M -print0 \
+            | xargs -0 -r -I{} cp --parents {} ci-logs/ || true
+          df -h > ci-logs/df.txt; free -m > ci-logs/free.txt; nproc > ci-logs/nproc.txt
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-logs-build
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  group:
+    name: ${{ matrix.group }}
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # The groups of a night and of a run by hand with `all`; the one chosen otherwise (a choice
+        # of the input, so that no free text reaches this expression). `nightly-stress` joins the
+        # list here when `NIGHTLY_STRESS` in xtask/src/ci.rs holds a case; a test holds the two
+        # together. It can always be chosen by name.
+        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks"]' || format('["{0}"]', inputs.group)) }}
+    env:
+      GROUP: ${{ matrix.group }}
+    steps:
+      # The second at which the job should have ended its work: the limit of the job (90 minutes)
+      # less 5 for the logs (xtask, CI_DEADLINE_S).
+      - name: Set the deadline of the job
+        run: echo "CI_DEADLINE_S=$(( $(date +%s) + 5100 ))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # A QEMU the cache has lost is built here, so a miss fails nothing.
+      - uses: ./.github/actions/setup
+        with:
+          build-qemu: "true"
+
+      - uses: ./.github/actions/fetch-build
+
+      - name: cargo xtask ci --group of the matrix
+        run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p ci-logs
+          find target -type f \( -name '*.log' -o -name '*.out' -o -name '*.serial' -o -name 'config.log' \) -size -50M -print0 \
+            | xargs -0 -r -I{} cp --parents {} ci-logs/ || true
+          df -h > ci-logs/df.txt; free -m > ci-logs/free.txt; nproc > ci-logs/nproc.txt
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-logs-${{ matrix.group }}
+          path: ci-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The report of the night. `issues: write` opens, comments on and closes the issues, and
+  # `actions: read` lets it list the failed jobs of the run; nothing else is granted, and the job
+  # checks nothing out and reads no secret.
+  report:
+    name: report
+    if: always() && (github.event_name == 'schedule' || inputs.report == true)
+    needs: [build, group]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      COMMIT: ${{ github.sha }}
+      REF: ${{ github.ref_name }}
+      EVENT: ${{ github.event_name }}
+      GROUP_INPUT: ${{ inputs.group }}
+      BUILD_RESULT: ${{ needs.build.result }}
+      GROUP_RESULT: ${{ needs.group.result }}
+    steps:
+      - name: Open, update or close the issue of the night
+        run: |
+          set -eu
+          prefix="nightly: failed on"
+          day="$(date -u +%F)"
+          echo "event: $EVENT, build: $BUILD_RESULT, groups: $GROUP_RESULT"
+
+          # A night, and a run by hand of all the groups, speak for the whole nightly run; a run of
+          # one group does not, and a green one leaves the issues open.
+          whole=no
+          if [ "$EVENT" = schedule ] || [ "$GROUP_INPUT" = all ]; then whole=yes; fi
+
+          # What a night reports: on the schedule anything but success (a failure, a group
+          # cancelled by its timeout of 90 minutes, a skipped group after a failed build). A night
+          # cancelled by hand from the page of the run is rare and gets a report too, which is
+          # acceptable. A run by hand reports a failure only.
+          red=no
+          if [ "$EVENT" = schedule ]; then
+            if [ "$BUILD_RESULT" != success ] || [ "$GROUP_RESULT" != success ]; then red=yes; fi
+          elif [ "$BUILD_RESULT" = failure ] || [ "$GROUP_RESULT" = failure ]; then
+            red=yes
+          fi
+
+          # The open issues of earlier nights, oldest first: a search by title with the label, so
+          # that the length of a listing cannot hide one.
+          open="$(gh issue list --state open --label area:ci --limit 100 \
+            --search 'in:title "nightly: failed on"' --json number,title \
+            --jq "[.[] | select(.title | startswith(\"$prefix\"))] | sort_by(.number) | .[].number")"
+
+          if [ "$red" = yes ]; then
+            # The failed jobs with their links; without the list the run link stands alone.
+            query='.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .name != "report") | "- [\(.name)](\(.html_url)): \(.conclusion // "running")"'
+            failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq "$query" 2>/dev/null || true)"
+            if [ -z "$failed" ]; then
+              failed="- build: $BUILD_RESULT, groups: $GROUP_RESULT (the list of jobs could not be read: see the run)"
+            fi
+            {
+              printf 'The nightly run of %s failed on %s at %s.\n\n' "$day" "$REF" "$COMMIT"
+              printf 'Run: %s\n\n' "$RUN_URL"
+              printf 'Failed jobs:\n\n%s\n\n' "$failed"
+              printf 'The logs of a failed job are the artifact `nightly-logs-NAME` of the run. A case runs by hand with `cargo xtask ci --group NAME` or `gh workflow run nightly.yml -f group=NAME` (docs/debugging.md). The next green night comments here and closes this issue when nobody is assigned to it.\n'
+            } > body.md
+            number="$(printf '%s\n' "$open" | sed -n 1p)"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body-file body.md
+              echo "commented on #$number"
+            else
+              gh issue create --title "$prefix $day" --label area:ci --label P1 --body-file body.md
+            fi
+          elif [ "$BUILD_RESULT" = success ] && [ "$GROUP_RESULT" = success ] && [ "$whole" = yes ]; then
+            for number in $open; do
+              assigned="$(gh issue view "$number" --json assignees --jq '.assignees | length')"
+              if [ "$assigned" = 0 ]; then
+                gh issue close "$number" --comment "The nightly run of $day is green: $RUN_URL"
+                echo "closed #$number"
+              else
+                gh issue comment "$number" --body "The nightly run of $day is green: $RUN_URL. Someone is assigned to this issue, so it stays open."
+                echo "commented on #$number: assigned, left open"
+              fi
+            done
+          else
+            echo "nothing to report: a run of one group, or a cancelled or skipped run by hand, leaves the issues as they are"
+          fi

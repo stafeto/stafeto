@@ -750,5 +750,86 @@ class Gate(unittest.TestCase):
         self.assertTrue(pages.gate("release", "false", "v0.3.0", assets, None)[0])
 
 
+class GateTag(unittest.TestCase):
+    """A run started by hand for a release that is published already."""
+
+    def release(self, tag="v0.7.0", **fields):
+        names = (f"stafeto-{tag[1:]}-INDEX", f"stafeto-{tag[1:]}-INDEX.sig", "SHA256SUMS")
+        found = {"tag_name": tag, "draft": False, "prerelease": False,
+                 "assets": [{"name": n, "browser_download_url": f"{pages.RELEASES}/{tag}/{n}"} for n in names]}
+        found.update(fields)
+        return found
+
+    def copy(self, url):
+        return b"series 0.7\nserial 9\n\nname a\n"
+
+    def run_it(self, tag, release, anchor=None):
+        return pages.gate_tag(tag, release, lambda url: anchor, self.copy)
+
+    def test_a_published_release_goes(self):
+        go, reason = self.run_it("v0.7.0", self.release())
+        self.assertTrue(go, reason)
+        go, reason = self.run_it("v0.7-pkgs.2", self.release("v0.7-pkgs.2"))
+        self.assertTrue(go, reason)
+
+    def test_the_address_of_the_anchor_is_that_of_the_series(self):
+        asked = []
+        pages.gate_tag("v0.7.0", self.release(), lambda url: asked.append(url), self.copy)
+        self.assertEqual(asked, [f"{pages.PAGES}/0.7/aarch64/anchor"])
+
+    def test_what_the_event_path_skips_is_refused(self):
+        for release in (self.release(draft=True), self.release(prerelease=True), {}, self.release("v0.7.1"),
+                        self.release(assets=[{"name": "SHA256SUMS", "browser_download_url": "x"}])):
+            with self.assertRaises(SystemExit, msg=str(release)):
+                self.run_it("v0.7.0", release)
+
+    def test_a_tag_of_another_shape_is_refused_before_anything_is_read(self):
+        def never(url):
+            raise AssertionError(url)
+        for tag in ("v0.7.0-pre.1", "v0.7", "0.7.0", "v0.7.0 ", "v0.7.0\n", "v0.7-pkgs.0", "v0.7.0;id", "", "main",
+                    "v\u0667.0.0", "../v0.7.0", "v0.7.0-rc1"):
+            with self.assertRaises(SystemExit, msg=repr(tag)):
+                pages.gate_tag(tag, self.release(), never, never)
+
+    def test_the_messages_say_why(self):
+        for tag, release, word in (("v0.7.0", self.release(draft=True), "draft"),
+                                   ("v0.7.0", self.release(prerelease=True), "pre-release"),
+                                   ("v0.7.0", {}, "no published release"),
+                                   ("v0.7.0-pre.1", self.release(), "no suffix")):
+            with self.assertRaises(SystemExit) as stopped:
+                self.run_it(tag, release)
+            self.assertIn(word, str(stopped.exception))
+
+    def test_a_series_that_the_pages_hold_is_a_green_no_op(self):
+        go, reason = self.run_it("v0.7.0", self.release(), "v0.7.0 9\n")
+        self.assertFalse(go)
+        self.assertIn("already", reason)
+
+    def test_another_anchor_or_another_serial_is_not_the_release(self):
+        for anchor in ("v0.7.0 8\n", "v0.7.1 9\n", "v0.7-pkgs.1 9\n", ""):
+            self.assertTrue(self.run_it("v0.7.0", self.release(), anchor)[0], anchor)
+
+    def test_an_old_tag_goes_on_to_the_checks_of_the_event_path_and_is_refused_there(self):
+        # The gate cannot judge the age of the tag (it holds no list of releases); `check_copy`,
+        # which the publishing job runs for a release and for this run alike, does.
+        listing = [self.release("v0.7.0"), self.release("v0.7.1")]
+        copies = {c["index"]: b"series 0.7\nserial 9\n\nname a\n" for c in pages.copies_of(listing)}
+        self.assertTrue(self.run_it("v0.7.0", listing[0], "v0.7.1 9\n")[0])
+        with self.assertRaises(SystemExit) as stopped:
+            pages.check_copy("v0.7.0", copies[listing[0]["assets"][0]["browser_download_url"]].decode(),
+                             listing, lambda url: copies[url])
+        self.assertIn("is not the newest", str(stopped.exception))
+
+    def test_the_step_prints_the_outputs_the_job_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "release.json"
+            path.write_text("{}")
+            done = subprocess.run([sys.executable, "-I", str(Path(pages.__file__)), "gate-tag", "--tag", "v0.7.0",
+                                   "--release", str(path)], capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("no published release", done.stderr + done.stdout)
+            self.assertEqual(done.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

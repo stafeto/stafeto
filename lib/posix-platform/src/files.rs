@@ -617,6 +617,13 @@ const O_RDONLY: c_int = 0;
 const O_WRONLY: c_int = 1;
 const O_RDWR: c_int = 2;
 
+/// flock(2): `operation` is LOCK_SH (1), LOCK_EX (2) or LOCK_UN (8), with LOCK_NB (4). The lock
+/// belongs to the open description of a file of the RAM file service; ENOLCK elsewhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_flock(fd: c_int, operation: c_int) -> c_int {
+    value(call(|| posix_abi::file_flock(fd, operation)).map(i64::from)) as c_int
+}
+
 /// fcntl: F_DUPFD, F_DUPFD_CLOEXEC and F_DUPFD_CLOFORK (the lowest free
 /// number from the argument), F_GETFD and F_SETFD (close-on-exec and
 /// close-on-fork), F_GETFL (the access
