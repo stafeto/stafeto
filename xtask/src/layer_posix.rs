@@ -1313,7 +1313,7 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
                 .parse::<u64>()
                 .ok()
         })
-        .last()
+        .next_back()
         .ok_or("no line of the end of the build of the new instance")?;
     loop_bounds(&loops, ready.saturating_sub(die))?;
     let worst = loops.iter().map(|l| l.longest).max().unwrap_or(0);
