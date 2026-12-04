@@ -680,6 +680,38 @@ pub fn breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {feature} fails the host tests of init");
     }
+    // The consumers' share of the switch (#877): with `break-consumer-share-over-budget` it is
+    // 800 us at any budget, more than the 400 us the kernel gives the thread, and the host test
+    // that ties it to the budget names the break.
+    {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(crate::root())
+                .args([
+                    "test",
+                    "-p",
+                    "netd",
+                    "--lib",
+                    "--features",
+                    "break-consumer-share-over-budget",
+                ])
+                .output()
+                .map_err(|e| format!("cargo test: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if out.status.success()
+            || !text
+                .lines()
+                .any(|l| l == "test ring::tests::the_share_follows_the_switch_budget ... FAILED")
+        {
+            return Err(
+                "the host test the_share_follows_the_switch_budget did not fail with break-consumer-share-over-budget"
+                    .to_owned(),
+            );
+        }
+        println!(
+            "budget-breaks: break-consumer-share-over-budget fails the host test of the share"
+        );
+    }
     // init's journal of the overruns, and the three services with their request threads
     // unbound and init with no `free` level.
     crate::budget_journal::breaks()?;

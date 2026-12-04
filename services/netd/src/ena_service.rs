@@ -845,7 +845,9 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // port bytes are the stack's to read (`turn_wanted`).
     let routed = switch_tables.map(|tables| {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
-        netd::routed::Routed::new(tables, rt::time::now, crate::now_ns)
+        let mut routed = netd::routed::Routed::new(tables, rt::time::now, crate::now_ns);
+        routed.set_share(budgets.consumer_share_ns());
+        routed
     });
     let Some(switch) = EnaSwitch::new(
         wire,

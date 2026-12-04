@@ -786,6 +786,11 @@ impl Switch {
         switch
     }
 
+    /// The consumers' share of each period (`levels::consumer_share_ns`).
+    pub fn set_share(&mut self, share: u64) {
+        self.period = Period::with_share(share);
+    }
+
     /// The device raises MSI-X, a vector a queue (msix.rs): `irq` is the
     /// vector of receiving and `irq_tx` that of sending. A notification of
     /// either asks for a whole step, which polls both queues; the ISR is not

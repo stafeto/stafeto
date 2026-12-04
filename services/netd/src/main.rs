@@ -655,6 +655,7 @@ fn main(_: u64) -> u64 {
         (switch_tables, sweep_timer.0, sweep_timer.1),
         instances,
     );
+    switch.set_share(budgets.consumer_share_ns());
     if let Some(irq_tx) = irq_tx {
         switch.vectors(irq_tx);
         rt::println!(

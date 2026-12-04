@@ -1553,7 +1553,7 @@ fn frames(
 /// `saturate`: three consumers keep their TX rings full of entries the switch refuses, so that
 /// every step of the switch finds more to do. The switch is a level above the stack, the services
 /// and the programs on its CPU; its kernel time budget and the budget of its consumers' entries
-/// (`CONSUMER_BUDGET_NS`) leave them the rest of CPU 0.
+/// (the consumers' share, `levels::consumer_share_ns`) leave them the rest of CPU 0.
 ///
 /// Checked: at least `SATURATE_SAMPLES` samples of the longest wait of a request of the service
 /// (`switch-probe ask`, in the guest's time) spread over a flood of `SATURATE_LONG`, each within

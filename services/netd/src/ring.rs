@@ -515,17 +515,32 @@ pub const SWITCH_STEP_BOUND_NS: u64 = 770_000;
 /// stack and the entropy service alive (stafeto-design#653, #655). The service has no pause or
 /// clock of its own for this.
 ///
-/// The budget of the consumers (`Period`): the thread spends at most `CONSUMER_BUDGET_NS` of
-/// each `CONSUMER_PERIOD_NS` on the entries of the consumers' TX rings (the time it measures
-/// around each entry, all consumers together); the rest waits for the end of the period. The
-/// wire's frames are not under it and stay at the high level. The kernel does not know the
-/// consumers, so this budget stays: it keeps the entries of a flood of consumers from using the
-/// whole time of the switch before the wire's frames. A smaller budget costs answers: 500 us took
-/// 10 % of the 10 KiB load with three workers on VZ, whose consumers need about 600 us of each
-/// millisecond. A count of entries would not do: a refused entry costs about 0.1 us and a frame
-/// sent about 1.5 us.
+/// The share of the consumers (`Period`): the thread spends at most its share of each
+/// `CONSUMER_PERIOD_NS` on the entries of the consumers' TX rings (the time it measures around
+/// each entry, all consumers together); the rest waits for the end of the period. The wire's
+/// frames are not under it and stay at the high level. The kernel does not know the consumers,
+/// so the share stays in the switch. It is set below the kernel budget of the thread
+/// (`levels::consumer_share_ns`: the budget less 150 us for the wire, 250 us of 400 us), so that
+/// a flood of the consumers ends the period's entries before the kernel's budget is gone and the
+/// wire's frames of the same millisecond still find the thread at its own level. The time is
+/// counted by the wall around each entry: with only `init`, the console driver and the
+/// interrupts above the switch it is never less than the thread's own time. A count of entries
+/// would not do: a refused entry costs about 0.1 us and a frame sent about 1.5 us.
 pub const CONSUMER_PERIOD_NS: u64 = 1_000_000;
-pub const CONSUMER_BUDGET_NS: u64 = 800_000;
+/// The share of a thread with no kernel budget (and of the tests): the 800 us the switch had
+/// before the share followed its budget.
+pub const CONSUMER_SHARE_DEFAULT_NS: u64 = 800_000;
+
+/// The share of the consumers for a switch thread whose kernel budget is `budget_c_ns`
+/// (`levels::consumer_share_ns`). The deliberate break `break-consumer-share-over-budget` gives
+/// the old 800 us at any budget, which is more than the budget of the thread.
+pub fn consumer_share(budget_c_ns: Option<u64>) -> u64 {
+    if cfg!(feature = "break-consumer-share-over-budget") {
+        CONSUMER_SHARE_DEFAULT_NS
+    } else {
+        levels::consumer_share_ns(budget_c_ns)
+    }
+}
 
 /// The time spent on the consumers' entries in the present period of `CONSUMER_PERIOD_NS`. The
 /// consumers share it as the steps take their entries, one from each in turn, so a consumer with
@@ -534,11 +549,26 @@ pub const CONSUMER_BUDGET_NS: u64 = 800_000;
 pub struct Period {
     began: u64,
     spent: u64,
+    share: u64,
 }
 
 impl Period {
     pub const fn new() -> Period {
-        Period { began: 0, spent: 0 }
+        Period::with_share(CONSUMER_SHARE_DEFAULT_NS)
+    }
+
+    /// A period whose consumers may spend `share` ns of it.
+    pub const fn with_share(share: u64) -> Period {
+        Period {
+            began: 0,
+            spent: 0,
+            share,
+        }
+    }
+
+    /// The share of the consumers in each period.
+    pub const fn share(&self) -> u64 {
+        self.share
     }
 
     /// A new period begins when the present one has lasted its time. The periods lie on a
@@ -561,7 +591,7 @@ impl Period {
 
     /// Whether the consumers have time left in this period.
     pub fn left(&self) -> bool {
-        self.spent < CONSUMER_BUDGET_NS
+        self.spent < self.share
     }
 
     /// `ns` went on an entry of a consumer.
@@ -1791,7 +1821,7 @@ mod tests {
             p.spend(1_000);
             entries += 1;
         }
-        assert_eq!(entries, CONSUMER_BUDGET_NS / 1_000);
+        assert_eq!(entries, CONSUMER_SHARE_DEFAULT_NS / 1_000);
         assert!(!p.left(), "the budget is spent");
         assert_eq!(
             p.remaining(5_000_000 + 400_000),
@@ -1803,7 +1833,7 @@ mod tests {
         assert!(p.left());
         // A late step does not move the grid: a step at 7.9 ms of the third period after the
         // first finds a period that began on the grid, 100 us from its end.
-        p.spend(CONSUMER_BUDGET_NS);
+        p.spend(CONSUMER_SHARE_DEFAULT_NS);
         p.refresh(5_000_000 + 2 * CONSUMER_PERIOD_NS + 900_000);
         assert!(p.left(), "a new period");
         assert_eq!(
@@ -1811,6 +1841,27 @@ mod tests {
             100_000
         );
         // The consumers together hold 80 % of the switch's period at most.
-        const { assert!(CONSUMER_BUDGET_NS * 10 <= CONSUMER_PERIOD_NS * 8) };
+        const { assert!(CONSUMER_SHARE_DEFAULT_NS * 10 <= CONSUMER_PERIOD_NS * 8) };
+    }
+
+    #[test]
+    fn a_period_stops_the_consumers_at_its_share() {
+        let mut p = Period::with_share(250_000);
+        p.refresh(7_000_000);
+        for _ in 0..24 {
+            p.spend(10_000);
+        }
+        assert!(p.left(), "240 us of 250 us");
+        p.spend(10_000);
+        assert!(!p.left(), "250 us of 250 us");
+        p.refresh(7_000_000 + CONSUMER_PERIOD_NS);
+        assert!(p.left(), "the next grid gives the share back");
+    }
+
+    #[test]
+    fn the_share_follows_the_switch_budget() {
+        assert_eq!(consumer_share(Some(400_000)), 250_000);
+        assert_eq!(consumer_share(Some(150_000)), 37_500);
+        assert_eq!(consumer_share(None), CONSUMER_SHARE_DEFAULT_NS);
     }
 }

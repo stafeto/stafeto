@@ -94,6 +94,11 @@ fn attached(t: &Tables<'_>) -> usize {
 }
 
 impl Routed {
+    /// The consumers' share of each period (`levels::consumer_share_ns`).
+    pub fn set_share(&mut self, share: u64) {
+        self.period = Period::with_share(share);
+    }
+
     pub fn new(tables: Tables<'static>, ticks: fn() -> u64, nanos: fn() -> u64) -> Routed {
         Routed {
             tables,
