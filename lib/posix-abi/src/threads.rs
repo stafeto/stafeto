@@ -137,6 +137,7 @@ pub unsafe fn after_fork(own: Handle<Thread>) -> Result<(), i32> {
             | flag::ENTRY_DEFERRED
             | flag::SIGNALS_READY
             | flag::NO_RESTART
+            | flag::TIMERFD_WAIT
             | flag::WAITING),
         Ordering::SeqCst,
     );

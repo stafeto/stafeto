@@ -158,7 +158,7 @@ pub(crate) fn refusal(status: Status) -> Option<i32> {
         proto_pipe::sock::TOO_MANY_REFS => ETOOMANYREFS,
         proto_pipe::sock::CONNECT_WAIT => CONNECT_WAITS,
         proto_pipe::ipc::NEED_ID => crate::ipc::NEED_ID,
-        _ => return None,
+        _ => return crate::memfd::refusal(status),
     })
 }
 

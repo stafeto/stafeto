@@ -29,8 +29,10 @@ pub const SERVICE_LOW: u8 = 32;
 pub const SERVICE_PERIOD_NS: u64 = 5 * MS;
 /// The highest level of the POSIX programs (their ceiling).
 pub const POSIX_CEILING: u8 = 31;
-/// The highest level of the worker thread of init, under init's own.
-pub const WORKER_MAX: u8 = 62;
+/// The highest level of the worker thread of init: one under the switch of the network service,
+/// which no job of init may hold back. A job for a record with a higher ceiling (the network
+/// service's 58, the console's 60) is done at this level.
+pub const WORKER_MAX: u8 = 57;
 /// The level of the worker thread of init with no job.
 pub const WORKER_IDLE: u8 = 1;
 /// How far below its level the process service works for the walks of the terminal.
@@ -50,8 +52,6 @@ pub struct Budget {
 pub enum How {
     /// Set when the thread is created; it never moves.
     Fixed,
-    /// The service's base level plus one (the switch of the network service).
-    BasePlusOne,
     /// Stands at its base `level` under its budget and works at the level of the highest request
     /// it serves (`rt::lend`), cut at its ceiling; `other` is the base of a thread whose budget
     /// is refused or has no CPU.
@@ -75,7 +75,6 @@ impl How {
     pub const fn label(self) -> &'static str {
         match self {
             How::Fixed => "fixed",
-            How::BasePlusOne => "base plus one",
             How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
             How::WithBudget => "the other level once the budget is bound",
@@ -297,31 +296,34 @@ pub const NVME: Row = row(
     How::Fixed,
     PKG_T,
 );
-/// The random-number driver (QEMU).
+/// The random-number driver (QEMU): one above the entropy service, its client.
 pub const RNG: Row = row(
     "rng",
-    37,
-    37,
+    ENTROPY.level + 1,
+    ENTROPY.level + 1,
     0,
     None,
     How::Fixed,
     "services/init/src/table/entropy.rs",
 );
-/// The switch thread of the network service (with the virtio-net and ENA drivers).
+/// The switch thread of the network service (with the virtio-net and ENA drivers): above every
+/// service without a deadline of its own, below `init` and the console driver. Its period is 1 ms.
 pub const NETD_SWITCH: Row = row(
     "netd-switch",
-    36,
-    36,
+    58,
+    58,
     0,
     budget(0, 400, T1, 1),
-    How::BasePlusOne,
+    How::Fixed,
     NET_T,
 );
-/// The stack thread of the network service on CPU 0.
+/// The stack thread of the network service on CPU 0, and the first thread of the service: at the
+/// level of the services it calls (the RAM file service at its start-up and for its address
+/// settings, the entropy service at its start-up).
 pub const NETD_STACK0: Row = row(
     "netd-stack0",
-    35,
-    36,
+    48,
+    NETD_SWITCH.level,
     0,
     budget(0, 200, T1, 1),
     How::Fixed,
@@ -330,8 +332,8 @@ pub const NETD_STACK0: Row = row(
 /// The stack thread of the network service on CPU 1.
 pub const NETD_STACK1: Row = row(
     "netd-stack1",
-    35,
-    36,
+    NETD_STACK0.level,
+    NETD_SWITCH.level,
     0,
     budget(1, 200, T1, 1),
     How::Fixed,
@@ -340,18 +342,18 @@ pub const NETD_STACK1: Row = row(
 /// The switch thread in the image of the frame probe (smaller budgets).
 pub const NETD_SWITCH_FRAME: Row = row(
     "netd-switch-frame",
-    36,
-    36,
+    NETD_SWITCH.level,
+    NETD_SWITCH.level,
     0,
     budget(0, 150, T1, 1),
-    How::BasePlusOne,
+    How::Fixed,
     "services/init/src/table/frame.rs",
 );
 /// The stack thread on CPU 0 in the image of the frame probe.
 pub const NETD_STACK0_FRAME: Row = row(
     "netd-stack0-frame",
-    35,
-    36,
+    NETD_STACK0.level,
+    NETD_SWITCH.level,
     0,
     budget(0, 75, T1, 1),
     How::Fixed,
@@ -360,18 +362,19 @@ pub const NETD_STACK0_FRAME: Row = row(
 /// The stack thread on CPU 1 in the image of the frame probe.
 pub const NETD_STACK1_FRAME: Row = row(
     "netd-stack1-frame",
-    35,
-    36,
+    NETD_STACK0.level,
+    NETD_SWITCH.level,
     0,
     budget(1, 75, T1, 1),
     How::Fixed,
     "services/init/src/table/frame.rs",
 );
-/// The entropy service.
+/// The entropy service: at the level of the network service's first thread, which calls it when
+/// the service starts (and starts again when it fails).
 pub const ENTROPY: Row = row(
     "entropy",
-    36,
-    36,
+    48,
+    48,
     0,
     None,
     How::Fixed,

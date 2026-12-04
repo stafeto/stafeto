@@ -664,6 +664,10 @@ pub extern "C" fn stafeto_fcntl(fd: c_int, command: c_int, argument: u64) -> c_i
             Err(errno) => return -errno,
         }
     }
+    // The seals of a memfd (the pipe service keeps them).
+    if command == posix_abi::memfd::F_ADD_SEALS || command == posix_abi::memfd::F_GET_SEALS {
+        return call(|| posix_abi::memfd::seals(fd, command, argument)).unwrap_or_else(|e| -e);
+    }
     // The owner of a socket's signals, kept and never signalled
     // (posix_abi::owners).
     if command == F_SETOWN || command == F_GETOWN {
@@ -1348,12 +1352,17 @@ pub unsafe extern "C" fn stafeto_clock_settime(
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_ftruncate(fd: c_int, length: i64) -> c_int {
     let result = call(|| {
-        posix_abi::shared::held(number(fd)?, |_, target| {
+        posix_abi::shared::held(number(fd)?, |transport, target| {
             let length = u64::try_from(length).map_err(|_| EINVAL)?;
             if let Target::Data(data) = target {
                 // The service says EBADF for a description opened without write: EINVAL here too.
                 return posix_abi::data::truncate(data.handle, length)
                     .map_err(|errno| if errno == EBADF { EINVAL } else { errno });
+            }
+            if let Target::Pipe(id) = target
+                && posix_abi::memfd::is_memfd(id)
+            {
+                return posix_abi::memfd::truncate(transport, id, length);
             }
             let Target::Ram(target) = target else {
                 return Err(EINVAL);

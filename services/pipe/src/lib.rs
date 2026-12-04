@@ -18,12 +18,14 @@ pub mod admissions;
 pub mod carry;
 pub mod event;
 pub mod ipc;
+pub mod memfd;
 pub mod named;
 pub mod sockets;
 pub mod verify;
 pub mod watches;
 pub use named::NamedInode;
 use proto_pipe::event::{EVENT_END, EVENTFDS};
+use proto_pipe::memfd::{MEMFD_END, MEMFDS};
 use proto_pipe::sock::{PASS, SOCK_END, SOCKETS};
 use proto_pipe::{Endpoint, NAMED_END, NAMED_MAX};
 
@@ -45,6 +47,7 @@ pub struct Held {
     named: u128,
     socks: u64,
     events: u128,
+    memfds: u64,
 }
 
 impl Held {
@@ -62,6 +65,9 @@ impl Held {
         } else if description & EVENT_END != 0 {
             let slot = (description & !EVENT_END) as usize;
             slot < EVENTFDS && self.events & 1 << slot != 0
+        } else if description & MEMFD_END != 0 {
+            let slot = (description & !MEMFD_END) as usize;
+            slot < MEMFDS && self.memfds & 1 << slot != 0
         } else {
             (description as usize) < DESCRIPTIONS && self.bits & 1 << description != 0
         }
@@ -71,7 +77,8 @@ impl Held {
         (self.bits.count_ones()
             + self.named.count_ones()
             + self.socks.count_ones()
-            + self.events.count_ones()) as usize
+            + self.events.count_ones()
+            + self.memfds.count_ones()) as usize
     }
 
     /// The exact subset of live descriptions this session already holds.
@@ -109,6 +116,7 @@ impl Held {
         });
         let mut socks = self.socks;
         let mut events = self.events;
+        let mut memfds = self.memfds;
         anonymous
             .chain(named)
             .chain(core::iter::from_fn(move || {
@@ -127,6 +135,14 @@ impl Held {
                 events &= events - 1;
                 Some(EVENT_END | slot)
             }))
+            .chain(core::iter::from_fn(move || {
+                if memfds == 0 {
+                    return None;
+                }
+                let slot = memfds.trailing_zeros();
+                memfds &= memfds - 1;
+                Some(MEMFD_END | slot)
+            }))
     }
 
     fn add(&mut self, description: usize) {
@@ -136,6 +152,8 @@ impl Held {
             self.socks |= 1 << (description & !(SOCK_END as usize));
         } else if description & EVENT_END as usize != 0 {
             self.events |= 1 << (description & !(EVENT_END as usize));
+        } else if description & MEMFD_END as usize != 0 {
+            self.memfds |= 1 << (description & !(MEMFD_END as usize));
         } else {
             self.bits |= 1 << description;
         }
@@ -148,6 +166,8 @@ impl Held {
             self.socks &= !(1 << (description & !(SOCK_END as usize)));
         } else if description & EVENT_END as usize != 0 {
             self.events &= !(1 << (description & !(EVENT_END as usize)));
+        } else if description & MEMFD_END as usize != 0 {
+            self.memfds &= !(1 << (description & !(MEMFD_END as usize)));
         } else {
             self.bits &= !(1 << description);
         }
@@ -312,6 +332,7 @@ pub struct Pipes {
     named_dirty: u128,
     sockets: sockets::Sockets,
     events: event::Events,
+    memfds: memfd::Memfds,
     ipc: ipc::Ipc,
 }
 
@@ -377,6 +398,7 @@ impl Pipes {
             named_dirty: 0,
             sockets: sockets::Sockets::new(),
             events: event::Events::new(),
+            memfds: memfd::Memfds::new(),
             ipc: ipc::Ipc::new(),
         }
     }
@@ -532,6 +554,8 @@ impl Pipes {
     fn queue_of(&mut self, queue: u32) -> Result<&mut End, u32> {
         if (queue as usize) < DESCRIPTIONS + SOCKETS {
             self.sockets.queue(queue)
+        } else if queue == memfd::QUEUE {
+            Ok(self.memfds.queue())
         } else if queue >= event::QUEUE_BASE {
             self.events.queue(queue)
         } else {
@@ -615,6 +639,8 @@ impl Pipes {
             && queue < event::QUEUE_BASE as usize + EVENTFDS
         {
             self.event_readiness(queue - event::QUEUE_BASE as usize)
+        } else if queue == memfd::QUEUE as usize {
+            self.memfd_readiness()
         } else {
             watch::NVAL
         }
@@ -767,6 +793,14 @@ impl Pipes {
         held.bits = 0;
         held.named = 0;
         held.socks = 0;
+        let mut memfds = held.memfds;
+        while memfds != 0 {
+            let slot = memfds.trailing_zeros() as usize;
+            memfds &= memfds - 1;
+            self.memfds.dropping[slot] += 1;
+            self.memfds.dirty |= 1 << slot;
+        }
+        held.memfds = 0;
         held.events = 0;
         self.work_due()
     }
@@ -785,6 +819,8 @@ impl Pipes {
             self.sock_step(wakes);
         } else if self.events.due() {
             self.event_step(wakes);
+        } else if self.memfds.dirty != 0 {
+            self.memfd_step();
         } else {
             self.ipc_step(wakes);
         }
@@ -844,6 +880,7 @@ impl Pipes {
             || self.named_dirty != 0
             || self.sockets.due()
             || self.events.due()
+            || self.memfds.due()
             || self.ipc.due()
     }
 

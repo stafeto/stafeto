@@ -111,6 +111,7 @@ posix-clock = { path = "../posix-clock" }
 posix-sync = { path = "../posix-sync" }
 posix-thread = { path = "../posix-thread" }
 posix-time = { path = "../posix-time" }
+posix-timerfd = { path = "../posix-timerfd" }
 proto-clock = { path = "../../proto/clock" }
 posix-signals = { path = "../posix-signals" }
 process-client = { path = "../process-client" }

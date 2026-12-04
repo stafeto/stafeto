@@ -57,6 +57,7 @@ pub(super) const fn echo(
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     }
 }
 

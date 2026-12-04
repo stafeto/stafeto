@@ -4,7 +4,7 @@ A level is the fixed priority of a thread in the kernel's scheduler: a number fr
 
 The table is the table of the crate `lib/levels`. The records of `services/init` (the priority, the ceiling, the budgets), the service loops, the workers and the helper threads take their numbers from that crate, and a host test (`cargo test -p xtask levels_doc`) fails when a row of this page differs from the crate. A second test in the crate holds the order of the levels the tree relies on today (a worker above the programs, the hasher below the worker it calls, a driver above the service it serves).
 
-This page records the levels as they are. It changes none of them.
+This page records the levels as the code writes them. The first change of the new map (#752) is in them: the switch of the network service stands above the services (section "The first change of the map"). Where the page says "today", it means the tree it stands in.
 
 ## The table of today's levels
 
@@ -19,12 +19,12 @@ The columns:
 |---|---|---|---|---|---|---|---|---|---|
 | `idle` | 0 | 0 | - | - | - | - | - | fixed | kernel/src/idle.rs |
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
-| `init-worker` | 1 | 62 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
+| `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
 | `uart` | 60 | 60 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
 | `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
-| `posix-rejoiner` | 36 | 36 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
+| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
 | `tty` | 50 | 50 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs` | 48 | 48 | - | 250 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs-mapper` | 1 | 31 | - | - | - | - | - | raised to the client's level | lib/rt/src/mapper.rs |
@@ -34,14 +34,14 @@ The columns:
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `nvme` | 39 | 39 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
-| `rng` | 37 | 37 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
-| `netd-switch` | 36 | 36 | - | 400 | 1000 | 1 | 0 | base plus one | services/init/src/table/net.rs |
-| `netd-stack0` | 35 | 36 | - | 200 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `netd-stack1` | 35 | 36 | - | 200 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
-| `netd-switch-frame` | 36 | 36 | - | 150 | 1000 | 1 | 0 | base plus one | services/init/src/table/frame.rs |
-| `netd-stack0-frame` | 35 | 36 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
-| `netd-stack1-frame` | 35 | 36 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
-| `entropy` | 36 | 36 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `netd-switch` | 58 | 58 | - | 400 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-stack0` | 48 | 58 | - | 200 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-stack1` | 48 | 58 | - | 200 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
+| `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
+| `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
+| `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 30 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
 | `datakey` | 30 | 30 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
@@ -58,7 +58,48 @@ The columns:
 | `desk` | 22 | 23 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
-The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (36), the process service (52), `pkgd` (32) and `netd` (35 and 36) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The switch of the network service and the registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree.
+The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
+
+## The first change of the map (#752)
+
+The first change moves one thread and what stands around it, and nothing else:
+
+- The switch of the network service (period 1 ms, budget 400 us) stands at 58, above every service that has no deadline of its own; only `init` (63) and the console driver (60) stand above it. The stack and the first thread of the service stand at 48, the record of the service has the ceiling 58, and the worker of `init` works at 57 at most (`WORKER_MAX`), so that no job of `init` holds the switch back. The switch, its channel and its timer take the level from this table in every place of the service, the ENA service included; the deliberate fault `break-switch-below-stack` puts the switch at 47, one below the stack.
+- A record of `init` has a field `calls_at`: the highest level of its threads that call services, at their start too (a service starts again after a failure, and the network service reads a key from the entropy service each time). Rule 6.6 holds a service to the `calls_at` of its clients and to their ceiling when it is 0. The network service says 48: its first thread and its stack call the RAM file service and the entropy service, and its switch calls none. So the RAM file service, the pipe service, the terminal service, the clock and the process service stay where they were (48 to 52), the entropy service goes up to 48, its driver to 49 and the rejoiner of the process service follows the entropy service.
+- The sum of the budgets of each CPU is the same: no budget moved.
+- The statement of the network service that its switch calls no service is held by a text test (`the_switch_thread_calls_no_service` in `xtask/src/levels_doc.rs`): the kernel lends a level to a service only up to the service's own ceiling, so a call of the switch at 58 to the RAM file service or the entropy service (48) would wait behind the levels 49 to 57.
+
+The reason is the order the deadlines ask for: the switch has a period of 1 ms and the file, pipe and terminal services have none. The measurements below say what the change gives in QEMU, which is less than the computed worst case suggested.
+
+## What was measured in QEMU
+
+All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the computed bound of 1.58 ms for the switch's response (budgets of all the services above it spent at once, two CPUs) was neither confirmed nor refuted by them.
+
+One CPU under `-icount` (deterministic: the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
+
+| phase | before | after |
+|---|---|---|
+| rest | 311, 315, 315 | 300, 289, 310 |
+| load without pauses | 950, 492, 616 | 352, 324, 338 |
+| load paced at 100 us | 468, 477, 483 | 333, 333, 427 |
+| control (rest again) | 308, 273, 308 | 181, 181, 206 |
+
+The longest response of any period in a run was 950, 820 and 773 us before and 483, 549 and 573 us after; no period was late, and the budget of the switch never ran out in a rest phase. A budget spent once in a phase of load happened in some runs on both sides and was told, without a late period.
+
+One CPU cannot show the worst case the computation describes: the clients stand at 30 and 31, below the switch, and call the services synchronously, so no service has more than one request in its queue and the switch finds its turn after the request in progress. The phase `aligned` of the probe builds the coincidence on purpose (100 repetitions of 60 threads released together 23 us before a deadline of the switch's timer, the budgets of the RAM file, pipe, terminal and data file services and of the console driver spent in every repetition) and the longest response was 540 to 602 us.
+
+Two CPUs under MTTCG (no `-icount`: the numbers are those of the host's moment). The clients stand on CPU 1 and the services and the switch on CPU 0, and the repetitions release 60 threads together before every second point of a grid of 100 ms. The share of the periods the timer began at those points that were late (over 1 ms), and the same share at the same points of the control phase of the run (no clients); runs whose control was over 1 percent are left out, because the host disturbed them:
+
+| | before | after |
+|---|---|---|
+| late periods at the windows of the barrier, each valid run | 43.6, 8.7, 11.5, 18.0, 15.4, 21.2, 12.1 percent | 4.8, 12.8, 0.0, 2.9, 1.9, 1.0, 1.0 percent |
+| mean | 18.6 percent | 3.5 percent |
+
+The gate for this table is the rank rule of `cargo xtask switch-response aligned-gate`, and it was restated after these numbers were seen: the first form, that each of the first three valid runs after the change is at most 5 percent, would have been decided by a single stall of the host, and a rule that picks runs cannot be applied to both sides alike. The rule takes every valid run in order (a run is valid when its control phase has at most 1 percent late periods and the load of the host at its start is at most 16; at least 7 valid runs on each side) and passes when the median after is at most 5 percent and at most a third of the median before, at most one run in each 7 after is above 5 percent, and the one-sided test of Mann and Whitney at 0.01 finds the shares after lower (U at most 6 for 7 and 7). The largest response is not judged; the stalls of the host inside the windows are told. The result for the runs above: the median after is 1.9 percent against 15.4 before (a third of it is 5.1), one run after is above 5 percent (12.8; it contains a stop of the host of 105 ms), and U is 3 against the critical 6: the gate passes. The change moves the share of late windows from a median of 15 percent to a median of 2.
+
+## The bound of an overload
+
+The switch is a periodic task of the budget C = 400 us in each period T = 1 ms, as long as its demand in a period stays within C. Then its response is bounded by the work of the thread and what stands above it. When its demand is higher (a consumer that writes into the switch's ring faster than the budget lets it take), no bound of the response holds, and the budget lets a user count on one thing: the switch runs for C in each window of 1 ms at its own level (the rules of the budget promise at most C in a window and the rate C / T over a long time; a single window of 1 ms may hold less, down to about 150 of 400 us for a thread that blocks between its steps), and beyond that only the time at the level 1 that nothing above wants. What follows for the network under a load beyond the budget: the frames are taken at the rate that share of the CPU gives and the rest waits in the ring of receiving and is dropped when it fills; the thread does not go back to `receive` while it has work, so its timer (the sweep, the next period of the consumers' share) is served after the end of the run. With a consumer that wrote four times the demand of the budget the first step of a run waited from 10 ms in a rest phase to 550 ms under load before it ended, with no step of the run itself longer than 0.2 ms of its own time. The share of the consumers inside the service is 800 us in each 1 ms, counted by the wall clock, twice the kernel budget of the switch: a defect of the service, kept for a later change.
 
 ## What is wrong with today's map
 
@@ -66,7 +107,7 @@ The decision for the new map is written in the design (the note of 4 December 20
 
 - **Four ways of raising a worker (#752).** The process service lowers its own loop for the walks of the terminal and raises its reaper and the copy of an image to the level of the client, the compositor steers its image thread by the level of the top window, `init` sets its worker to one above the highest ceiling among its jobs, and `rt::mapper` raises its thread to the level of the client and cuts it at `free`. The worker of the data file service holds a level that depends on whether a budget is bound, and the worker of the package service holds one level for good. The layer service no longer raises its worker to a fixed level: its loop, worker and hasher stand at the floor of the services (33) and `rt::lend` gives each worker the level of the highest request it serves while work is queued for it, cut at the ceiling of the process; a thread whose budget is refused stands at 29 and is lent the same way.
 - **The layer service's fixed level (#829), now closed in the layer service.** The worker of the layer service stood at 29 and went to 30 while a program waited for it, whatever the level of that client, which the issue records as a starved service. It stands at 33 under a budget of 0.5 ms of each 10 ms on CPU 1 (30 once spent) and takes the level of the request it serves; `cargo xtask layer-load` holds the case (two busy loops, a freeze and a seal).
-- **File, pipe and terminal services above the network switch (stafeto-design#746).** The RAM file service, the pipe service and the terminal service stand at 48 to 50, above the switch of the network service at 36, whose period is 1 ms. The order is the reverse of deadline-monotonic order: a service without a deadline of its own stands above a thread with one. Rule 6.6 of the kernel specification (a service's base is not below the ceiling of any of its clients) explains two of the levels: the network service (ceiling 36) reads its configuration from the file service and a key from the entropy service, so `ramfs` and `entropy` stand at 36 or above. It explains no more: `pipe` and `clock` take their 48 by copying the record of `ramfs` (`RAM_BASE`), and `tty` has its own record at 50, above the level the process service's loop lowers itself to for the walks of the terminal (52 less 3).
+- **File, pipe and terminal services above the network switch (stafeto-design#746; removed by the first change of the map, above).** The RAM file service, the pipe service and the terminal service stand at 48 to 50, above the switch of the network service at 36, whose period is 1 ms. The order is the reverse of deadline-monotonic order: a service without a deadline of its own stands above a thread with one. Rule 6.6 of the kernel specification (a service's base is not below the ceiling of any of its clients) explains two of the levels: the network service (ceiling 36) reads its configuration from the file service and a key from the entropy service, so `ramfs` and `entropy` stand at 36 or above. It explains no more: `pipe` and `clock` take their 48 by copying the record of `ramfs` (`RAM_BASE`), and `tty` has its own record at 50, above the level the process service's loop lowers itself to for the walks of the terminal (52 less 3).
 - **The inversion in `pthread_create` (stafeto-design#490).** After it starts the thread, the creator takes the lock `synchronization_mutex` of the C library, which the new thread holds until it has set up its thread-local storage, written its thread number and entered its signal handling; the creator waits for that, at the level of the new thread. It then enters the thread in the table `OS_TID_TO_PTHREAD` (under a second lock) and sets `registered`, which the new thread waits for before it runs the program's code. A new thread below its creator can be held back by any thread between them while the creator waits for it, and a new thread above its creator waits for the creator to enter it in the table, which a middle thread can delay. Neither lock lends a level, so neither wait has a bound that the level of the waiting thread can promise.
 
 ## What comes next

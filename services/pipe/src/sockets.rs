@@ -1033,6 +1033,8 @@ impl Pipes {
             // The pass has its slot: one holder.
         } else if id & EVENT_END != 0 {
             self.events.e[(id & !EVENT_END) as usize].refs += 1;
+        } else if proto_pipe::memfd::is_memfd(id) {
+            self.memfds.m[(id & !proto_pipe::memfd::MEMFD_END) as usize].refs += 1;
         } else if id & SOCK_END != 0 {
             self.sockets.s[(id & !SOCK_END) as usize].refs += 1;
         } else {
@@ -1048,6 +1050,8 @@ impl Pipes {
             self.sockets.pass_closing |= 1 << (id - PASS);
         } else if id & EVENT_END != 0 {
             self.event_unref((id & !EVENT_END) as usize, 1, &mut mine);
+        } else if proto_pipe::memfd::is_memfd(id) {
+            self.memfd_unref((id & !proto_pipe::memfd::MEMFD_END) as usize, 1);
         } else if id & SOCK_END != 0 {
             self.sock_unref((id & !SOCK_END) as usize, 1, &mut mine);
         } else {

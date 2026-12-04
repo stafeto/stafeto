@@ -78,6 +78,7 @@ use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 pub mod event;
 pub mod ipc;
 pub mod jobs;
+pub mod memfd;
 pub mod named;
 pub mod sock;
 pub use named::{
@@ -103,8 +104,9 @@ pub use named::WatchSet;
 /// answer NEED_ID like the calls that take an identity, and the layer then repeats them with the
 /// copy of the session of its identity; `sock::KIND_RAM` is declared; a socket with a full queue of
 /// messages that carry descriptions is not ready for writing; the eventfds of the series 0.8 are
-/// descriptions `event::EVENT_END | slot` made by EVENTFD_CREATE (47), with no second change of the
-/// version in the series.
+/// descriptions `event::EVENT_END | slot` made by EVENTFD_CREATE (47), and the memfds descriptions
+/// `memfd::MEMFD_END | slot` made by MEMFD_CREATE (48) with their calls (49 to 52), with no second
+/// change of the version in the series.
 pub const VERSION: u16 = 5;
 
 /// The pipes of the service.
@@ -219,10 +221,20 @@ pub enum Method {
     VerifySession = 46,
     /// EVENTFD_CREATE (`event`): the initial value u32 and the flags u32; the description.
     EventfdCreate = 47,
+    /// MEMFD_CREATE (`memfd`): the flags u32 and the name; the description.
+    MemfdCreate = 48,
+    /// MEMFD_GROW (`memfd`): the end, the capacity seen, the new size, one handle (the new part).
+    MemfdGrow = 49,
+    /// MEMFD_TRUNCATE (`memfd`): the end and the new size.
+    MemfdTruncate = 50,
+    /// MEMFD_MAP (`memfd`): the end, the range, the write flag and the first part; the parts.
+    MemfdMap = 51,
+    /// MEMFD_SEALS (`memfd`): the end, the operation and the seals.
+    MemfdSeals = 52,
 }
 
 impl Method {
-    pub const ALL: [Method; 46] = [
+    pub const ALL: [Method; 51] = [
         Method::Create,
         Method::ReadStart,
         Method::ReadTake,
@@ -269,6 +281,11 @@ impl Method {
         Method::BrokerJobs,
         Method::VerifySession,
         Method::EventfdCreate,
+        Method::MemfdCreate,
+        Method::MemfdGrow,
+        Method::MemfdTruncate,
+        Method::MemfdMap,
+        Method::MemfdSeals,
     ];
 
     pub const fn number(self) -> u16 {
@@ -286,7 +303,8 @@ impl Method {
 
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52,
 ];
 
 /// READ_START or READ_TAKE: the key of a take, the end and the count.

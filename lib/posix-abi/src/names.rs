@@ -687,6 +687,8 @@ fn metadata_target(dirfd: c_int, path: &[u8], at_flags: c_int) -> Result<(Placed
                 generation: target.generation(),
             };
         }
+        // The mode and the owner of a memfd are fixed (a departure from Linux, which changes them).
+        Target::Pipe(id) if crate::memfd::is_memfd(id) => return Err(EPERM),
         Target::Pipe(_) => return Err(EINVAL),
         Target::Net(_) => return Err(ENOTDIR),
         _ => return Err(EROFS),

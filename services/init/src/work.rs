@@ -218,6 +218,7 @@ mod tests {
             budgets: &[],
             free: 0,
             broken_after: None,
+            calls_at: 0,
         }
     }
 
@@ -317,14 +318,23 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_stays_below_63() {
-        let top = record(61, 61);
-        let q = Queue::new();
-        assert_eq!(worker_level(Some(Job::new(Work::Kill, 0, &top)), &q), 62);
+    fn the_worker_stays_at_or_below_57() {
+        // One above the ceiling of its job, and no higher than the cap under the switch of the
+        // network service (58): a record with a ceiling of 56 or more is served at 57.
+        assert_eq!(WORKER_MAX, 57);
+        for (ceiling, level) in [(40, 41), (55, 56), (56, 57), (57, 57), (58, 57), (60, 57)] {
+            let top = record(ceiling, ceiling);
+            assert_eq!(
+                worker_level(Some(Job::new(Work::Kill, 0, &top)), &Queue::new()),
+                level,
+                "ceiling {ceiling}"
+            );
+        }
+        let top = record(60, 60);
         let mut q = Queue::new();
         q.push(Job::new(Work::Load, 1, &record(40, 40))).unwrap();
-        assert_eq!(worker_level(Some(Job::new(Work::Load, 0, &top)), &q), 62);
-        // A ceiling past the table's keeps the worker at 62 too.
+        assert_eq!(worker_level(Some(Job::new(Work::Load, 0, &top)), &q), 57);
+        // A ceiling past the table's keeps the worker at the cap too.
         for ceiling in [62, 63, u8::MAX] {
             let job = Job::new(Work::Kill, 0, &record(ceiling, ceiling));
             assert_eq!(worker_level(Some(job), &Queue::new()), WORKER_MAX);
@@ -332,6 +342,21 @@ mod tests {
             q.push(job).unwrap();
             assert_eq!(worker_level(None, &q), WORKER_MAX);
         }
+    }
+
+    /// The job for the network service (ceiling 58) and for the console (60) is done at the cap
+    /// under the switch, and a job below the cap by its ceiling.
+    #[test]
+    fn the_job_of_the_network_service_and_of_the_console_goes_at_the_cap() {
+        let net = Job::new(
+            Work::Kill,
+            0,
+            &record(levels::NETD_STACK0.level, levels::NETD_SWITCH.level),
+        );
+        let console = Job::new(Work::Kill, 1, &record(60, 60));
+        assert_eq!(worker_level(Some(net), &Queue::new()), WORKER_MAX);
+        assert_eq!(worker_level(Some(console), &Queue::new()), WORKER_MAX);
+        const { assert!(WORKER_MAX < levels::NETD_SWITCH.level) };
     }
 
     #[test]

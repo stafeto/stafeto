@@ -157,6 +157,7 @@ pub const BLK: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The bytes of the store of an image with no disk: 256 MiB, the object of the memory disk.
@@ -421,6 +422,7 @@ pub const BLK_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The image of the disk probe: the PL011's driver, the disk service and
@@ -499,6 +501,7 @@ pub const DATAFS: Record = Record {
     budgets: DATAFS_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: Some((6, 2)),
+    calls_at: 0,
 };
 
 /// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
@@ -606,6 +609,7 @@ pub const LAYERD: Record = Record {
     budgets: LAYERD_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The data file service in the tables that have the clock service: it also connects to `clock`, whose
@@ -653,6 +657,7 @@ pub const DATA_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The image of the data probe: the PL011's driver, the disk service, the data file service and the
@@ -700,6 +705,7 @@ pub const DATAKEY: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The probe of the host key service (tests/datakey-probe): the boot script of Dropbear without the
@@ -774,6 +780,7 @@ pub const PKGD: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The probe of the package service (tests/store-probe): the first POSIX process, root,

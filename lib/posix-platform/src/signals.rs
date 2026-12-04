@@ -462,6 +462,59 @@ pub unsafe extern "C" fn stafeto_timer_settime(
     }
 }
 
+/// timerfd_create(2): the clock is CLOCK_REALTIME (0), CLOCK_MONOTONIC (1) or CLOCK_BOOTTIME (7),
+/// the flags TFD_CLOEXEC (O_CLOEXEC) and TFD_NONBLOCK (O_NONBLOCK), the values of Linux that the
+/// layer's constants share. The descriptor, or the negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_timerfd_create(clock: c_int, flags: c_int) -> c_int {
+    value(call(|| posix_abi::timerfd::create(clock, flags)).map(i64::from)) as c_int
+}
+
+/// timerfd_gettime(2).
+///
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_timerfd_gettime(fd: c_int, out: *mut LinuxItimerspec) -> c_int {
+    match call(|| posix_abi::timerfd::gettime(fd)) {
+        Ok(setting) => {
+            // SAFETY: the caller's promise.
+            unsafe { out.write(linux_spec(setting)) };
+            0
+        }
+        Err(errno) => -errno,
+    }
+}
+
+/// timerfd_settime(2): `flags` are TFD_TIMER_ABSTIME (1) and TFD_TIMER_CANCEL_ON_SET (2, EINVAL
+/// here).
+///
+/// # Safety
+/// `new` is readable, `old` null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_timerfd_settime(
+    fd: c_int,
+    flags: c_int,
+    new: *const LinuxItimerspec,
+    old: *mut LinuxItimerspec,
+) -> c_int {
+    if new.is_null() {
+        return -posix_abi::constants::EFAULT;
+    }
+    // SAFETY: the caller's promise.
+    let new = spec(unsafe { &*new });
+    match call(|| posix_abi::timerfd::settime(fd, flags, new)) {
+        Ok(before) => {
+            if !old.is_null() {
+                // SAFETY: the caller's promise.
+                unsafe { old.write(linux_spec(before)) };
+            }
+            0
+        }
+        Err(errno) => -errno,
+    }
+}
+
 /// The alarm of the process (ITIMER_REAL): arms it `value_ns` nanoseconds
 /// from now and then every `interval_ns` when `set` (a value 0 disarms it),
 /// reads it otherwise; the setting before goes to `out`, the time left and

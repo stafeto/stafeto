@@ -119,6 +119,7 @@ const LOAD: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// The conductor: the input session of the compositor (the record's name is in

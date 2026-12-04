@@ -69,8 +69,12 @@ pub mod flag {
     pub const RAISED_SHIFT: u32 = 10;
     pub const RAISED_ONE: u32 = 1 << RAISED_SHIFT;
     pub const RAISED_MASK: u32 = 0x3f << RAISED_SHIFT;
+    /// The thread waits with a timerfd of its own process in the set of a poll, a select or an
+    /// epoll wait, or reads one: a `timerfd_settime` of another thread tells its channel to look
+    /// again (`posix_abi::timerfd`). Bit 17 is free for the next kind of local entry of a wait.
+    pub const TIMERFD_WAIT: u32 = 1 << 16;
     /// The depth of the critical sections: a section adds DEPTH_ONE.
-    pub const DEPTH_SHIFT: u32 = 16;
+    pub const DEPTH_SHIFT: u32 = 18;
     pub const DEPTH_ONE: u32 = 1 << DEPTH_SHIFT;
 }
 

@@ -42,6 +42,13 @@ impl Endpoint {
             generation: 0,
         }
     }
+    /// A memfd of the service: `MEMFD_END | slot`, no generation.
+    pub const fn memfd(slot: u32) -> Self {
+        Self {
+            id: crate::memfd::MEMFD_END | slot,
+            generation: 0,
+        }
+    }
     pub const fn is_named(self) -> bool {
         self.id & NAMED_END != 0
     }
@@ -51,11 +58,26 @@ impl Endpoint {
     pub const fn is_event(self) -> bool {
         self.id & crate::event::EVENT_END != 0 && self.id & (NAMED_END | crate::sock::SOCK_END) == 0
     }
+    /// A memfd: the number is below `sock::PASS` (a pass has bits 28 to 31 set) and has bit 28
+    /// alone of the kinds.
+    pub const fn is_memfd(self) -> bool {
+        crate::memfd::is_memfd(self.id)
+    }
     pub const fn slot(self) -> usize {
-        (self.id & !(NAMED_END | crate::sock::SOCK_END | crate::event::EVENT_END)) as usize
+        (self.id
+            & !(NAMED_END
+                | crate::sock::SOCK_END
+                | crate::event::EVENT_END
+                | crate::memfd::MEMFD_END)) as usize
     }
     const fn valid(self) -> bool {
-        const KINDS: u32 = NAMED_END | crate::sock::SOCK_END | crate::event::EVENT_END;
+        const KINDS: u32 =
+            NAMED_END | crate::sock::SOCK_END | crate::event::EVENT_END | crate::memfd::MEMFD_END;
+        if self.id & crate::memfd::MEMFD_END != 0 {
+            return self.id & !crate::memfd::MEMFD_END & KINDS == 0
+                && self.generation == 0
+                && self.slot() < crate::memfd::MEMFDS;
+        }
         self.slot() < NAMED_MAX
             && self.is_named() == (self.generation != 0)
             && (self.id & crate::sock::SOCK_END == 0
