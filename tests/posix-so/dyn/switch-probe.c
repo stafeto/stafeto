@@ -53,7 +53,8 @@
  *   switch-probe reporter        make the network service say its totals (the option the
  *                                `posix-net stat` asks for) each time the program gets SIGUSR1,
  *                                and say `reported`; on SIGUSR2 sleep 20 s of the clock and say
- *                                `quiet done` (a phase with no program in it). The report of the
+ *                                `quiet done` (a phase with no program in it; its first second ends
+ *                                with a report of the service that the probe leaves out). The report of the
  *                                measurement of the switch's response, asked for without the
  *                                start of a program (an exec reads
  *                                its file through the RAM file service, which is the load the
@@ -828,8 +829,18 @@ static void reporter(void)
 			fflush(stdout);
 		}
 		if (quiet_wanted) {
+			unsigned value = 0;
+			socklen_t len = sizeof value;
+
 			quiet_wanted = 0;
-			for (unsigned i = 0; i < 20; i++)
+			/* The first second of the phase holds the start of the command that began it
+			 * (the shell, the signal, the first wake-ups of this program), whatever the
+			 * services above the switch do for them: a report, which the probe leaves
+			 * out, ends it, and the rest of the 20 s is the phase. */
+			pause_ms(1000);
+			if (getsockopt(fd, SOL_SOCKET, SO_STAFETO_BUFFERED, &value, &len) != 0)
+				fail("getsockopt");
+			for (unsigned i = 1; i < 20; i++)
 				pause_ms(1000);
 			printf("switch-probe: quiet done\n");
 			fflush(stdout);
