@@ -246,12 +246,24 @@ pub fn run() -> i32 {
         return 1;
     };
     t.ok("sessions");
-    let status = call(
-        &control,
-        &l::Method::Status.header().bytes(),
-        rt::handle::Outgoing::new(),
-    )
-    .map(|a| l::Stat::read(a.all()));
+    // The service answers while it builds the index (the build does not hold its loop), and STATUS
+    // says so with the flag STARTING and the counts so far: the counts are judged once it is gone.
+    let mut status = None;
+    for _ in 0..36_000 {
+        status = call(
+            &control,
+            &l::Method::Status.header().bytes(),
+            rt::handle::Outgoing::new(),
+        )
+        .map(|a| l::Stat::read(a.all()));
+        match &status {
+            Some(Ok(s)) if s.flags & l::STATUS_STARTING != 0 => {
+                // SAFETY: a plain call of relibc.
+                unsafe { usleep(10_000) };
+            }
+            _ => break,
+        }
+    }
     t.check(
         "status counts the names of the layer",
         match status {

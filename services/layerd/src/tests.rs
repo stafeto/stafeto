@@ -1750,4 +1750,41 @@ mod posted_reads {
         let second = core.stat_walked(&c, 0, Some(walked), b"", &mut w);
         assert_eq!(second, Err(st(proto_fs::NO_ENTRY)));
     }
+
+    #[test]
+    fn a_stat_is_walked_in_one_step_and_asked_in_the_next_and_the_ask_is_repeated_on_wait() {
+        let mut world = World::new();
+        let mut core = world.core(waiting_volume());
+        core.posting = true;
+        core.prepare();
+        while !core.build_step() {}
+        assert_eq!(core.guard_lower(), Ok(true));
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let walked = core.walk(&c, b"/etc/own.conf", false, true);
+        let mut w = Writer::new();
+        let calls = core.volume.calls.len();
+        let Ok(crate::names::Begun::Ask(cont)) = core.stat_begin(&c, 0, Some(walked), b"", &mut w)
+        else {
+            panic!("a name of the layer asks the data file service");
+        };
+        // The step that ends the walk makes no call to the volume.
+        assert_eq!(core.volume.calls.len(), calls);
+        // The ask waits once and is asked again with the same state.
+        let first = core.stat_finish(&c, &cont, &mut w);
+        assert!(first.as_ref().is_err_and(crate::volume::is_wait));
+        assert_eq!(core.stat_finish(&c, &cont, &mut w), Ok(()));
+        assert_eq!(core.volume.calls.len(), calls + 1);
+        // A name that is gone between the passes is answered as the second pass finds the volume.
+        core.volume.between = Some(Box::new(|v: &mut FakeVolume| {
+            v.nodes.remove(&b"/.layers/00/etc/own.conf"[..]);
+        }));
+        let mut w = Writer::new();
+        let first = core.stat_finish(&c, &cont, &mut w);
+        assert!(first.as_ref().is_err_and(crate::volume::is_wait));
+        assert_eq!(
+            core.stat_finish(&c, &cont, &mut w),
+            Err(st(proto_fs::NO_ENTRY))
+        );
+    }
 }

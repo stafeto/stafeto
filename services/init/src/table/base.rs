@@ -53,12 +53,6 @@ pub const PKGD_READY_MS: u32 = 30_000;
 /// so 3 times it is 9.2 s and the value is the floor of 30 s.
 pub const LAYERD_READY_MS: u32 = 30_000;
 
-/// The wait of the probes of the layered root on QEMU for the layer service, whose tables have one
-/// CPU: the data thread has no budget there (the budget is on CPU 1), stands at 29 and is lent 31,
-/// and the build of 8,192 names takes 54 s under `-icount` (5 s when the loop made the calls), so
-/// the wait of a probe is 2 minutes, the longest `WAIT_MAX_MS` allows.
-pub const LAYERD_READY_ONE_CPU_MS: u32 = 60_000;
-
 /// The launcher of the games table with the network service too, under the
 /// larger of the two quotas of a command.
 pub const LAUNCHER: Record = Record {

@@ -15,7 +15,9 @@
 //! owns a place when it is free or ended, the thread owns it when it is taken.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
+use core::sync::atomic::{
+    AtomicU8, AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Release,
+};
 
 /// The places for the jobs of the table of jobs.
 pub const JOBS: usize = 8;
@@ -86,6 +88,9 @@ unsafe fn bytes_mut(cell: &UnsafeCell<[u8; BYTES]>, len: usize) -> &mut [u8] {
 pub struct Orders {
     places: [Place; PLACES],
     next: AtomicU64,
+    /// The places that are not free: the loop asks it in every step (`highest_level`), and the
+    /// look at the places is made only when it is not 0.
+    used: AtomicU32,
 }
 
 // SAFETY: a place's cells are written by the side that owns its state (the loop when it is free or
@@ -112,6 +117,7 @@ impl Orders {
         Orders {
             places: [const { Place::new() }; PLACES],
             next: AtomicU64::new(1),
+            used: AtomicU32::new(0),
         }
     }
 
@@ -140,6 +146,7 @@ impl Orders {
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             Release,
         );
+        self.used.fetch_add(1, AcqRel);
         p.state.store(POSTED, Release);
         Post::Posted
     }
@@ -171,12 +178,16 @@ impl Orders {
         if p.state.load(Acquire) == ENDED {
             p.level.store(0, Release);
             p.state.store(FREE, Release);
+            self.used.fetch_sub(1, AcqRel);
         }
     }
 
     /// The highest level of the orders at the thread or waiting for the loop's take: what the
     /// orders lend the data thread (`lent`). 0 when none has a level.
     pub fn highest_level(&self) -> u8 {
+        if self.used.load(Acquire) == 0 {
+            return 0;
+        }
         self.places
             .iter()
             .filter(|p| p.state.load(Acquire) != FREE)
@@ -224,6 +235,7 @@ impl Orders {
         if p.no_reply.load(Acquire) != 0 {
             p.level.store(0, Release);
             p.state.store(FREE, Release);
+            self.used.fetch_sub(1, AcqRel);
             return;
         }
         // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
