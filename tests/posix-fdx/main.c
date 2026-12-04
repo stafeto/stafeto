@@ -16,6 +16,7 @@
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "exec-eventfd") == 0) return fdx_eventfd_exec_child(argv);
     if (argc == 6 && strcmp(argv[1], "exec-timerfd") == 0) return fdx_timerfd_exec_child(argv);
+    if (argc == 5 && strcmp(argv[1], "exec-memfd") == 0) return fdx_memfd_exec_child(argv);
 #ifdef FDX_GUEST
     /* A program the image starts has no region map, which fork needs: a file-loaded image has
      * one, so the probe starts itself once from its file. */
@@ -38,6 +39,7 @@ int main(int argc, char **argv) {
     fdx_eventfd();
     fdx_flock();
     fdx_timerfd();
+    fdx_memfd();
     printf("posix-fdx: end\n");
     printf("posix-fdx: ok\n");
     fflush(stdout);

@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd"];
+pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd", "memfd"];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
@@ -135,6 +135,27 @@ fn map(rows: &[(String, String)], part: Option<&str>) -> Result<BTreeMap<String,
         }
     }
     Ok(out)
+}
+
+/// The rows on which the reference and the real lines of Linux differ, one a line: the name, what
+/// linux.txt says and what Linux printed. A log shows the end of a long message only, so the
+/// message holds the differences alone.
+fn differing(want: &BTreeMap<String, String>, got: &BTreeMap<String, String>) -> String {
+    let mut text = String::new();
+    for name in want
+        .keys()
+        .chain(got.keys().filter(|n| !want.contains_key(*n)))
+    {
+        let (reference, real) = (want.get(name), got.get(name));
+        if reference != real {
+            text += &format!(
+                "{name}: linux.txt says {}, Linux printed {}\n",
+                reference.map_or("nothing", String::as_str),
+                real.map_or("nothing", String::as_str)
+            );
+        }
+    }
+    text
 }
 
 /// The guest's rows against the rows of Linux, up to the departures: every row is on both sides,
@@ -264,12 +285,9 @@ fn judge(lines: &[String], part: Option<&str>) -> Result<(), String> {
         Some(real) => {
             let (want, got) = (map(&reference, part)?, map(&real, part)?);
             if want != got {
-                let mut text = String::new();
-                for (name, outcome) in &got {
-                    text += &format!("{name}: {outcome}\n");
-                }
                 return Err(format!(
-                    "tests/posix-fdx/linux.txt is not what Linux prints; Linux printed:\n{text}replace the rows of linux.txt with these"
+                    "tests/posix-fdx/linux.txt is not what Linux prints; the rows that differ (correct them in linux.txt):\n{}",
+                    differing(&want, &got)
                 ));
             }
             println!(
@@ -439,5 +457,28 @@ mod tests {
             let linux = reference.iter().find(|(n, _)| *n == name);
             assert_eq!(linux.map(|l| &l.1), Some(&d.linux), "{name}");
         }
+    }
+
+    #[test]
+    fn the_difference_from_linux_names_only_the_rows_that_differ() {
+        let row = |n: &str, o: &str| (n.to_owned(), o.to_owned());
+        let want: BTreeMap<String, String> = [
+            row("a.same", "yes"),
+            row("b.other", "yes"),
+            row("c.gone", "no"),
+        ]
+        .into();
+        let got: BTreeMap<String, String> = [
+            row("a.same", "yes"),
+            row("b.other", "no"),
+            row("d.new", "yes"),
+        ]
+        .into();
+        assert_eq!(
+            differing(&want, &got),
+            "b.other: linux.txt says yes, Linux printed no\n\
+             c.gone: linux.txt says no, Linux printed nothing\n\
+             d.new: linux.txt says nothing, Linux printed yes\n"
+        );
     }
 }

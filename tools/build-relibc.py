@@ -219,8 +219,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # lives is counted into the overrun of the next notice, and the count of live notices is
 # lowered by a key destructor (a return, pthread_exit, a cancellation); tagged pin-ecaa31c1.
 # <sys/timerfd.h>: timerfd_create, timerfd_settime and timerfd_gettime, which call the platform
-# layer; on top of the timer fix as 74551154.
-COMMIT = "7455115451d807f5137b4d607e49b170439ae8fc"
+# layer.
+# memfd_create with MFD_* in <sys/mman.h> and the seals of fcntl (F_ADD_SEALS, F_GET_SEALS,
+# F_SEAL_*); the chain is tagged pin-2ebb81e3.
+COMMIT = "2ebb81e306bf4b7038fda7663e7ef133cc37cd63"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

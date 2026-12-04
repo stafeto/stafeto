@@ -61,6 +61,7 @@ pub mod layer;
 pub mod layer;
 pub mod lock_fields;
 pub mod long;
+pub mod memfd;
 pub mod metadata;
 pub mod mmap;
 pub mod names;

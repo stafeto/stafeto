@@ -665,8 +665,9 @@ pub const RELIBC_TABLE: &[Record] = &[
 /// segments, a stack of 32 KiB, the 64 rings of 4 KiB and the tables of
 /// its 320 sessions, 256 births and 128 long operations in `.bss`; a
 /// handle for each long operation that waits and for each pass of a socket
-/// of the network service that a message holds (32 at most). 224 covers those
-/// two; the identity session each caller of the IPC calls leaves (up to 320),
+/// of the network service that a message holds (32 at most), and for each part of a memfd (128
+/// at most: the grower makes the memory object, the service holds the handle). 352 covers
+/// those three; the identity session each caller of the IPC calls leaves (up to 320),
 /// the tickets of named objects and the file service's notification take the
 /// rest of the table, whose end the kernel answers with LIMIT_REACHED to the
 /// sender (a pass then does not arrive).
@@ -674,7 +675,7 @@ pub const PIPE: Record = Record {
     name: "pipe",
     program: "pipe",
     quota: 160 * PAGE,
-    handle_limit: 224,
+    handle_limit: 352,
     restart: Restart::Never,
     budgets: PIPE_BUDGETS,
     free: SERVICE_FREE,

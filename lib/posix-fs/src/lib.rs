@@ -1039,6 +1039,23 @@ impl Transport {
                 .descriptor_information(fd.fd())
                 .map_err(FsError::from),
             Target::Tty(id) => self.terminal_information(id, None),
+            Target::Pipe(end) if proto_pipe::memfd::is_memfd(end) => {
+                // A memfd is a regular file of no directory: its mode is open to all, it has no
+                // link, and its size is what the service keeps.
+                let [slot, size] = self.pipe_call(proto_pipe::Method::Stat, end, None)?;
+                Ok(NodeInfo {
+                    kind: 2,
+                    permissions: 0o777,
+                    device: 3,
+                    special_device: 0,
+                    inode: u64::from(slot) + 1,
+                    links: 0,
+                    size: u64::from(size),
+                    block_size: 4096,
+                    blocks: u64::from(size).div_ceil(4096) * 8,
+                    ..CONSOLE_INFO
+                })
+            }
             Target::Pipe(end) => {
                 let [pipe, _] = self.pipe_call(proto_pipe::Method::Stat, end, None)?;
                 Ok(NodeInfo {
