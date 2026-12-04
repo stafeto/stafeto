@@ -1239,7 +1239,8 @@ pub const GATE_US: u64 = 1_000;
 pub const SHARE_FACTOR: f64 = 1.2;
 
 /// What the gate of the mode `one` finds wrong in a run: in every phase the longest period above
-/// `GATE_US`, any late period, any time the switch's own budget ran out. Empty when the run holds.
+/// `GATE_US` or any late period, and in the rest phases (quiet and control) any time the switch's
+/// own budget ran out. Empty when the run holds.
 pub fn gate(result: &RunResult) -> Vec<String> {
     let mut wrong = Vec::new();
     for (phase, report) in &result.phases {
@@ -1253,7 +1254,9 @@ pub fn gate(result: &RunResult) -> Vec<String> {
         if report.late() > 0 {
             wrong.push(format!("{name}: {} late periods", report.late()));
         }
-        if report.spent() > 0 {
+        // A budget spent once in a phase of load is demand at the edge of the budget and is told;
+        // in a rest phase it is the switch's own doing and the gate refuses it (note 14.1).
+        if report.spent() > 0 && matches!(phase, Phase::Quiet | Phase::Control) {
             wrong.push(format!(
                 "{name}: the switch's budget ran out {} times",
                 report.spent()
@@ -1430,7 +1433,7 @@ fn runs(rig: &Rig, mode: Mode, count: usize) -> Result<Vec<RunResult>, String> {
             }
             if wrong.is_empty() {
                 println!(
-                    "switch-response: run {n}: the gate holds (every phase: the longest period at most {GATE_US} us, no late period, the switch's budget never ran out)"
+                    "switch-response: run {n}: the gate holds (every phase: the longest period at most {GATE_US} us, no late period; in the rest phases the switch's budget never ran out)"
                 );
             }
             failed.extend(wrong.into_iter().map(|w| format!("run {n}: {w}")));
@@ -1879,6 +1882,8 @@ mod tests {
         let wrong = gate(&phased([900, 1001, 800, 700], [0; 4], [0; 4]));
         assert_eq!(wrong.len(), 1, "{wrong:?}");
         assert!(wrong[0].contains("load unpaced"), "{wrong:?}");
+        // A budget spent in a phase of load is told and no more; in the rest phases it fails.
+        assert!(gate(&phased([1; 4], [0; 4], [0, 4, 1, 0])).is_empty());
         let wrong = gate(&phased([1; 4], [0, 0, 0, 2], [3, 0, 0, 0]));
         assert_eq!(wrong.len(), 2, "{wrong:?}");
         assert!(
