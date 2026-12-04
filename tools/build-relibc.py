@@ -210,7 +210,15 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-d30e1e51.
 # <sys/eventfd.h>: eventfd, eventfd_read and eventfd_write, which call stafeto_eventfd of the
 # platform layer; tagged pin-6132c89f.
-COMMIT = "6132c89fc8b9e1308259ba97584468ad91290c55"
+# flock calls stafeto_flock of the platform layer, which asks the file service for a lock of
+# the open file description; tagged pin-66e78e58.
+# pthread_create: on stafeto the creator enters the new thread into the table of threads and
+# then starts it, and holds the table from the insertion to the end of the start; this pin has
+# that change with eventfd and flock; tagged pin-711120fe.
+# A SIGEV_THREAD timer runs one notice thread at a time: an expiry that comes while a notice
+# lives is counted into the overrun of the next notice, and the count of live notices is
+# lowered by a key destructor (a return, pthread_exit, a cancellation); tagged pin-ecaa31c1.
+COMMIT = "ecaa31c16266195f273c668d00ae0b66b08d76a1"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
@@ -233,6 +241,15 @@ ROOT = Path(__file__).resolve().parents[1]
 OWN_HEADERS = ROOT / "lib" / "posix-crt" / "include"
 WORK = ROOT / "target" / "relibc"
 SOURCE = WORK / "source"
+# A local clone of the fork for work on the fork before its pin moves
+# (STAFETO_RELIBC_LOCAL=<path>): the build takes the clone's HEAD, which must
+# be committed, and fetches nothing. The release and ci builds never have it:
+# the script ends when CI, GITHUB_ACTIONS or STAFETO_RELEASE is set.
+LOCAL = os.environ.get("STAFETO_RELIBC_LOCAL")
+if LOCAL:
+    if any(os.environ.get(name) for name in ("CI", "GITHUB_ACTIONS", "STAFETO_RELEASE")):
+        sys.exit("build-relibc: STAFETO_RELIBC_LOCAL is for local work and is refused in ci and releases")
+    SOURCE = Path(LOCAL).resolve()
 BUILD = WORK / "build"
 SYSROOT = WORK / "sysroot"
 STAMP = WORK / "stamp"
@@ -272,7 +289,15 @@ def llvm(name: str) -> Path:
 
 
 def fetch(env: dict) -> None:
-    """The fork at COMMIT in SOURCE, fetched alone (no history)."""
+    """The fork at COMMIT in SOURCE, fetched alone (no history). With
+    STAFETO_RELIBC_LOCAL the clone is used as it is: committed, no change
+    of the tracked files."""
+    if LOCAL:
+        changed = output("git", "status", "--porcelain", "--untracked-files=no", cwd=SOURCE, env=env)
+        if changed:
+            raise SystemExit(f"{SOURCE} has local changes:\n{changed}")
+        print(f"build-relibc: LOCAL clone {SOURCE} at {local_head(env)}", file=sys.stderr)
+        return
     if not (SOURCE / ".git").exists():
         SOURCE.mkdir(parents=True, exist_ok=True)
         run("git", "init", "-q", cwd=SOURCE, env=env)
@@ -288,6 +313,10 @@ def fetch(env: dict) -> None:
     changed = output("git", "status", "--porcelain", "--untracked-files=no", cwd=SOURCE, env=env)
     if changed:
         raise SystemExit(f"{SOURCE} has local changes:\n{changed}")
+
+
+def local_head(env: dict) -> str:
+    return output("git", "rev-parse", "HEAD", cwd=SOURCE, env=env)
 
 
 def toolchain(env: dict) -> None:
@@ -337,7 +366,8 @@ def config(env: dict) -> str:
     """What the stamp holds: a change of any of it builds relibc again."""
     rustflags, cflags = remap(env)
     clang = output(llvm("clang"), "--version", env=env).splitlines()[0]
-    return (f"{COMMIT} {TOOLCHAIN} {TARGET} {rustflags} {cflags} build-std={BUILD_STD}"
+    source = f"local:{local_head(env)}" if LOCAL else COMMIT
+    return (f"{source} {TOOLCHAIN} {TARGET} {rustflags} {cflags} build-std={BUILD_STD}"
             f" features={FEATURES} math={MATH_BUILD} cbindgen {CBINDGEN}"
             f" headers={HEADER_POLICY} own={own_headers_digest()} {clang}\n")
 

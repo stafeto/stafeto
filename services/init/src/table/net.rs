@@ -143,7 +143,8 @@ pub const NETD: Record = Record {
     restart: Restart::Always,
     console: true,
     log: false,
-    trace: false,
+    // The images of the time stamps give the service a resource with KSTATS (`bench-stamps`).
+    trace: cfg!(feature = "bench-stamps"),
     windows: &[Window {
         name: "mmio",
         base: TRANSPORT & !(PAGE - 1),

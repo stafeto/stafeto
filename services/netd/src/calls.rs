@@ -521,7 +521,12 @@ impl Net {
                     return word(r, self.counters.calls as u32);
                 }
                 if name == opt::BUFFERS || name == opt::BUFFERED {
-                    #[cfg(any(feature = "profile", feature = "probe", feature = "trace"))]
+                    #[cfg(any(
+                        feature = "profile",
+                        feature = "probe",
+                        feature = "trace",
+                        feature = "switch-response"
+                    ))]
                     if name == opt::BUFFERED {
                         self.profile_due = true;
                     }

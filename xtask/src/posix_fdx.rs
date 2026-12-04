@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd"];
+pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock"];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";

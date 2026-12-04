@@ -158,6 +158,7 @@ pub fn build_command(args: &[String]) -> Result<(), String> {
                 update.notes().display()
             ));
         }
+        crate::local_relibc::refuse()?;
         official_roots_only()?;
         crate::pkg::export_commit()?;
         // A frozen series that the version names, whatever suffix the version has.
@@ -167,6 +168,7 @@ pub fn build_command(args: &[String]) -> Result<(), String> {
     if tag.is_some() || trial {
         return Err("--tag and --trial belong to --packages-only".into());
     }
+    crate::local_relibc::refuse()?;
     official_roots_only()?;
     // Before the ABI check: it builds libc.so, once for the whole run, and
     // that build must see the commit.
@@ -464,6 +466,7 @@ pub fn pack(out: &Path) -> Result<(), String> {
 /// `target/dist`, signed with the development key. The second half of a
 /// release is the same commands the signing job runs.
 pub fn dist() -> Result<(), String> {
+    crate::local_relibc::refuse()?;
     build(None)?;
     let dir = directory();
     let packages = dir.join("pkg");

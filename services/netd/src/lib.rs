@@ -36,6 +36,7 @@ pub mod profile;
 pub mod published;
 pub mod queue;
 pub mod resolv;
+pub mod response;
 pub mod reuse;
 pub mod ring;
 pub mod routed;

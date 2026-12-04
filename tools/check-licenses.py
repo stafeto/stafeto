@@ -38,6 +38,8 @@ def build_relibc():
 
 
 BUILD = build_relibc()
+# The fork's source: target/relibc/source, or the local clone of STAFETO_RELIBC_LOCAL.
+RELIBC = BUILD.SOURCE
 TOOLCHAIN = BUILD.TOOLCHAIN
 
 GPL = "GPL-3.0-or-later"
@@ -427,7 +429,7 @@ def relibc() -> None:
         fail(f"no relibc at {RELIBC}; run cargo xtask relibc first")
     # The fork as build-relibc.py pins it, with no change in the tree.
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=RELIBC, text=True).strip()
-    if head != BUILD.COMMIT:
+    if head != BUILD.COMMIT and not BUILD.LOCAL:
         fail(f"{RELIBC} is at {head}, build-relibc.py pins {BUILD.COMMIT}")
     changed = subprocess.check_output(["git", "status", "--porcelain"], cwd=RELIBC, text=True)
     if changed.strip():

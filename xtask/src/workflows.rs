@@ -571,3 +571,23 @@ fn the_check_with_both_roots_is_in_the_dry_run_alone() {
         }
     }
 }
+
+#[test]
+fn the_tag_typed_for_a_run_by_hand_reaches_a_script_through_the_environment_alone() {
+    // The input is text of a person: it is read into a variable, checked for its shape and
+    // never written into a script.
+    let text = code(&workflow("publish-packages.yml"));
+    let mut uses = 0;
+    for line in text.lines().filter(|l| l.contains("inputs.tag")) {
+        let line = line.trim();
+        assert!(
+            line.starts_with("TAG: ${{ inputs.tag }}") || line.starts_with("if: "),
+            "the input is used outside an environment or a condition: {line}"
+        );
+        uses += 1;
+    }
+    assert!(uses >= 2);
+    assert!(text.contains("tools/pages.py gate-tag --tag \"$TAG\""));
+    // The publishing job takes the tag from the gate, whether an event or a run by hand gave it.
+    assert!(!text.contains("github.event_name == 'release'"));
+}

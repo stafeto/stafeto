@@ -26,3 +26,17 @@ eventfd.exec-kept: yes
 eventfd.blocking-wakes: yes
 eventfd.fstat: yes
 eventfd.epollet-rewrite: yes
+flock.ex-nb-other-open: yes
+flock.dup-shares: yes
+flock.fork-shares: yes
+flock.unlock-by-duplicate: yes
+flock.last-close-releases: yes
+flock.open-independent: yes
+flock.vs-fcntl-independent: yes
+flock.eintr: yes
+flock.wait-then-get: yes
+flock.upgrade-two-sharers: yes
+flock.upgrade-nb-drops: yes
+flock.directory: yes
+flock.errors: yes
+flock.pipe: yes

@@ -152,6 +152,18 @@ pub fn layer_names_file() -> RootFile {
     file("/bin/layer-names", 0o755, ROOT, "layer-names")
 }
 
+/// The program of the measurement of the switch's response: the consumers that keep the switch
+/// busy and the loads of files, pipes and the terminal (`cargo xtask switch-response`).
+pub fn switch_probe_file() -> RootFile {
+    file("/bin/switch-probe", 0o755, ROOT, "switch-probe")
+}
+
+/// The program that makes the network service say its totals (`posix-net stat`), which the images of
+/// the try-out do not hold: the measurement of the switch's response asks for its report with it.
+pub fn posix_net_file() -> RootFile {
+    file("/bin/posix-net", 0o755, ROOT, "posix-net")
+}
+
 /// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
 /// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
 /// script of the phases, which takes the file of the script of the measurement.
@@ -369,7 +381,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 82] = [
+const SYSTEM_PATHS: [&str; 85] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -398,6 +410,9 @@ const SYSTEM_PATHS: [&str; 82] = [
     "/var",
     "/var/log",
     "/var/run",
+    "/var/lock",
+    "/run",
+    "/run/utmpx",
     "/var/mail",
     "/var/spool",
     "/var/spool/at",
@@ -787,7 +802,6 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
         },
         dir("/var"),
         dir("/var/log"),
-        dir("/var/run"),
         dir("/var/mail"),
         dir("/var/spool"),
         dir("/var/spool/at"),
@@ -798,13 +812,35 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
             ROOT,
             Source::Bytes("mtab", b"ramfs / ramfs rw 0 0\n"),
         ),
-        of(
-            "/var/run/utmpx",
-            0o644,
-            ROOT,
-            Source::Bytes("utmpx", &UTMPX),
-        ),
     ]);
+    if crate::layered_root() {
+        // On the layered root /run and /tmp pass through to the RAM file service, which has the
+        // locks; what the upper layer holds under /var lives in the data service, which has none.
+        // So /var/run and /var/lock lead into /run, where lock files and pid files can be locked.
+        let link = |path: &'static str| RootFile {
+            path,
+            mode: bootimg::rootfs::SYMLINK_MODE,
+            uid: ROOT.0,
+            gid: ROOT.1,
+            source: Some(Source::Link("/run")),
+        };
+        files.extend([
+            dir("/run"),
+            of("/run/utmpx", 0o644, ROOT, Source::Bytes("utmpx", &UTMPX)),
+            link("/var/lock"),
+            link("/var/run"),
+        ]);
+    } else {
+        files.extend([
+            dir("/var/run"),
+            of(
+                "/var/run/utmpx",
+                0o644,
+                ROOT,
+                Source::Bytes("utmpx", &UTMPX),
+            ),
+        ]);
+    }
     files.extend(package_files(&crate::packages::of_image(image)?)?);
     if is_aws_image(image) {
         files.retain(|f| !AWS_WITHOUT.contains(&f.path));
@@ -847,13 +883,14 @@ pub fn is_aws_image(name: &str) -> bool {
 
 /// The image whose tree and packages `name` has: the images of the probe `layer-cli` are the image of
 /// the try-out on QEMU with files of their own (`layer_cli::extra_files`), so that the probe and
-/// `net-try` write no file together.
+/// `net-try` write no file together; the images of `switch-response` are the same image with the
+/// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`).
 pub fn twin(name: &str) -> &str {
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
     }
-    if crate::layer_cli::is_image(name) {
+    if crate::layer_cli::is_image(name) || crate::switch_response::is_image(name) {
         crate::net_try::IMAGE
     } else {
         name
@@ -897,6 +934,7 @@ fn owns(package: &crate::packages::Package, path: &str) -> bool {
 /// the bytes the list gives them when those differ from the package's own;
 /// all others are the system's.
 pub fn layered(name: &str) -> Result<Layered, String> {
+    let image = name;
     let name = twin(name);
     let packages: Vec<crate::packages::Package> = crate::packages::of_image(name)?
         .into_iter()
@@ -916,7 +954,14 @@ pub fn layered(name: &str) -> Result<Layered, String> {
         })
         .collect();
     let mut system = Vec::new();
-    for f in files_of(name) {
+    // The images of `switch-response` have the packages of their twin and files of their own (the
+    // servers of the try-out off); the other twins take the list of the image they stand for.
+    let list = if crate::switch_response::is_image(image) {
+        image
+    } else {
+        name
+    };
+    for f in files_of(list) {
         let Some(at) = packages.iter().position(|p| owns(p, f.path)) else {
             system.push(f);
             continue;
@@ -1116,8 +1161,19 @@ pub fn check_owners(
         }
     }
     // A link names a file of its own directory that the image has and that
-    // is no link itself.
+    // is no link itself; a link to an absolute path names a directory the image has.
     for f in files {
+        if let Some(Source::Link(target)) = f.source
+            && target.starts_with('/')
+        {
+            if !files.iter().any(|g| g.path == target && g.source.is_none()) {
+                wrong.push(format!(
+                    "{} links to {target}, which is no directory of the image",
+                    f.path
+                ));
+            }
+            continue;
+        }
         if let Some(Source::Link(target)) = f.source {
             let at = f.path.rfind('/').unwrap_or(0);
             let whole = format!("{}/{target}", &f.path[..at]);
@@ -2369,6 +2425,13 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
         if let Some(at) = files.iter().position(|f| f.path == "/bin/layer-posix-suid") {
             files.insert(at, link("/bin/layer-posix-ln", "layer-posix"));
         }
+        // The links of the shell images into /run (a pass-through name): a lock file below them
+        // reaches the RAM file service, which has the locks.
+        files.extend([
+            dir("/var"),
+            link("/var/lock", "/run"),
+            link("/var/run", "/run"),
+        ]);
     }
     files
 }
@@ -2527,13 +2590,30 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 if name == "boot-aws-qemu.img" {
                     // The probe of the command `layer` has no login: its image must not fix the key of a run
                     // of `net-try` that builds its own image in the same process.
-                    let script = if crate::layer_cli::is_image(image) {
+                    let script = if crate::layer_cli::is_image(image)
+                        || crate::switch_response::is_image(image)
+                    {
                         crate::net_try::placeholder_key_script()
                     } else {
                         crate::net_try::key_script()
                     };
                     for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/ec2-key") {
                         f.source = Some(Source::Bytes("ec2-key-probe", script));
+                    }
+                    // The measurement of the switch's response starts none of the servers of the
+                    // try-out: its load is the programs the probe starts by hand.
+                    if crate::switch_response::is_image(image) {
+                        for f in files.iter_mut().filter(|f| {
+                            matches!(
+                                f.path,
+                                "/etc/rc.d/dropbear"
+                                    | "/etc/rc.d/landing"
+                                    | "/etc/rc.d/web"
+                                    | "/etc/rc.d/fast"
+                            )
+                        }) {
+                            f.source = Some(Source::Bytes("rc-off", b"# off in this image\n"));
+                        }
                     }
                 }
             }

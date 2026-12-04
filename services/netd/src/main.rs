@@ -58,7 +58,7 @@ mod ena_switch;
 mod fast;
 mod files;
 mod instance;
-#[cfg(feature = "trace")]
+#[cfg(any(feature = "trace", feature = "switch-stamps"))]
 mod kdump;
 mod msix;
 mod net;
@@ -240,6 +240,52 @@ unsafe impl GlobalAlloc for NoHeap {
 }
 
 /// The first 8 bytes of `own` from `at`, little-endian; 0 without them.
+/// A line of text built on the stack (the report of the switch's response is said from the
+/// service's main thread, and the service never allocates).
+#[cfg(feature = "switch-response")]
+struct Line {
+    bytes: [u8; 112],
+    len: usize,
+}
+
+#[cfg(feature = "switch-response")]
+impl Line {
+    fn new() -> Line {
+        Line {
+            bytes: [0; 112],
+            len: 0,
+        }
+    }
+
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+#[cfg(feature = "switch-response")]
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.bytes.len() {
+            return Err(core::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The level of the switch thread, its channel and its timer: one above the stack's, whose level
+/// is `level`. The build `break-switch-below-stack` puts it one below (the deliberate fault the
+/// probe `switch-response` must see).
+fn switch_level(level: u8) -> u8 {
+    if cfg!(feature = "break-switch-below-stack") {
+        level - 1
+    } else {
+        level + 1
+    }
+}
+
 fn word(own: &[u8], at: usize) -> u64 {
     own.get(at..at + 8)
         .and_then(|b| b.try_into().ok())
@@ -281,8 +327,17 @@ fn main(_: u64) -> u64 {
     // The time budgets of the switch and the stack instances (init's table); each thread is
     // bound to its own before it starts.
     let budgets = budgets::Budgets::take(&mut s);
-    #[cfg(feature = "trace")]
+    #[cfg(feature = "switch-response")]
+    if let Some(budget) = budgets.switch() {
+        switch::BUDGET.store(budget.raw().0, core::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(any(feature = "trace", feature = "switch-stamps"))]
     let kernel_stamps = s.take::<Resource>("trace").ok();
+    // The switch thread freezes the rings itself at a long step: it needs the handle's value.
+    #[cfg(feature = "switch-stamps")]
+    if let Some(resource) = kernel_stamps.as_ref() {
+        switch::LONG.give(resource.raw().0);
+    }
     let (Ok(dma_object), Ok(net_object)) = (s.take::<Memory>("dma"), s.take::<Memory>("net"))
     else {
         return NO_START_DATA;
@@ -343,7 +398,7 @@ fn main(_: u64) -> u64 {
     // interrupts come to it (init binds the first line through it) and the
     // stack's notifications. The stack's copy with NOTIFY is for the
     // stack to wake it.
-    let Ok(switch_channel) = sys::channel_create(level + 1) else {
+    let Ok(switch_channel) = sys::channel_create(switch_level(level)) else {
         return NOT_REGISTERED;
     };
     let Ok(wake_switch) = sys::handle_duplicate(&switch_channel, Rights::NOTIFY) else {
@@ -573,7 +628,7 @@ fn main(_: u64) -> u64 {
         mac,
         flows_key,
         &settings,
-        level + 1,
+        switch_level(level),
         instances,
     ) {
         Ok(made) => made,
@@ -676,7 +731,7 @@ fn main(_: u64) -> u64 {
     let Ok(switch_thread) = switch::start(
         switch,
         &s.process,
-        level + 1,
+        switch_level(level),
         &wake_switch,
         budgets.switch(),
     ) else {
@@ -691,7 +746,7 @@ fn main(_: u64) -> u64 {
         mac,
         netd::books::AddressSync::new(),
         consumers::Side::new(settings.consumers(), gate, consumers::GATE_PRIORITY),
-        #[cfg(feature = "trace")]
+        #[cfg(any(feature = "trace", feature = "switch-stamps"))]
         kdump::KernelDump::new(kernel_stamps),
     );
     driver0.cpus = cpus;
@@ -748,7 +803,7 @@ fn main(_: u64) -> u64 {
             mac,
             netd::books::AddressSync::new(),
             consumers::Side::new(0, None, consumers::GATE_PRIORITY),
-            #[cfg(feature = "trace")]
+            #[cfg(any(feature = "trace", feature = "switch-stamps"))]
             kdump::KernelDump::new(None),
         );
         driver.cpus = cpus;
@@ -1282,7 +1337,7 @@ struct Driver<'a> {
     /// that is homed there (HOME_MAKE).
     homes: [Option<Handle<Channel>>; MAX_INSTANCES],
     /// The dump of the time stamps of the kernel (kdump.rs).
-    #[cfg(feature = "trace")]
+    #[cfg(any(feature = "trace", feature = "switch-stamps"))]
     kernel_stamps: kdump::KernelDump,
     /// The address the switch was last told (a renewal of the lease that changes nothing is
     /// not told: consumers end their processes on a new address).
@@ -1322,6 +1377,12 @@ struct Driver<'a> {
     /// is no work of the service).
     #[cfg(feature = "probe")]
     report_due: bool,
+    /// The reports of the response said so far, and the frames the device had dropped at the last.
+    #[cfg(feature = "switch-response")]
+    response_seen: (u32, u64, u64),
+    /// The dump of the window of the long step has begun (the line that says the step was said).
+    #[cfg(feature = "switch-stamps")]
+    stamps_said: bool,
     /// When the counters of the queues were last said, and their sum then: a machine that
     /// nobody can log in to (the console of a cloud instance is all there is) shows them
     /// there, once in `queue::QUEUES_EVERY_NS` and only when they changed.
@@ -1396,7 +1457,7 @@ impl<'a> Driver<'a> {
         mac: [u8; 6],
         switch_ip: netd::books::AddressSync,
         side: consumers::Side,
-        #[cfg(feature = "trace")] kernel_stamps: kdump::KernelDump,
+        #[cfg(any(feature = "trace", feature = "switch-stamps"))] kernel_stamps: kdump::KernelDump,
     ) -> Driver<'a> {
         Driver {
             index,
@@ -1405,7 +1466,7 @@ impl<'a> Driver<'a> {
             routed: false,
             address_seen: 0,
             homes: [const { None }; MAX_INSTANCES],
-            #[cfg(feature = "trace")]
+            #[cfg(any(feature = "trace", feature = "switch-stamps"))]
             kernel_stamps,
             switch_ip,
             inst,
@@ -1425,6 +1486,10 @@ impl<'a> Driver<'a> {
             cleanup_due: false,
             #[cfg(feature = "probe")]
             report_due: false,
+            #[cfg(feature = "switch-response")]
+            response_seen: (0, 0, 0),
+            #[cfg(feature = "switch-stamps")]
+            stamps_said: false,
             queues_said: (0, 0),
             queues_asked: false,
             armed: None,
@@ -2315,6 +2380,108 @@ impl Driver<'_> {
         self.report_queues();
     }
 
+    /// The report of the response of the switch thread's periods since the last report
+    /// (`netd::response`), said when a request asks for the totals (`GETOPT BUFFERED`, which
+    /// `posix-net stat` makes): for each kind of period a head line and the rows of the histogram,
+    /// each line under 128 bytes. The records are reset by the read, so each report is one
+    /// phase of the probe; `drops` are the frames the device's ring of receiving dropped since
+    /// the last report.
+    #[cfg(feature = "switch-response")]
+    fn report_response(&mut self) {
+        use netd::response::{BUCKETS, KINDS, ROW, head_text, row_text};
+        // Blind from here to 100 ms after the last line: the lines are output of the main thread
+        // through the console driver, which stands above the switch.
+        switch::RESPONSE.blind_until(u64::MAX);
+        let (_, dropped, _) = self.inst.device.rx.counters();
+        let (seq, before, ran_out) = self.response_seen;
+        let seq = seq + 1;
+        // The times the switch's budget ran out since the last report: the kernel counts them.
+        let overruns = match switch::BUDGET.load(core::sync::atomic::Ordering::Relaxed) {
+            0 => ran_out,
+            raw => rt::sys::budget_info(&Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw)))
+                .map_or(ran_out, |info| info.overruns),
+        };
+        self.response_seen = (seq, dropped, overruns);
+        let drops = dropped.wrapping_sub(before);
+        let spent = overruns.wrapping_sub(ran_out);
+        for kind in 0..KINDS {
+            let snap = switch::RESPONSE.take(kind);
+            let mut head = Line::new();
+            head_text(
+                kind,
+                &snap,
+                if kind == 0 { drops } else { 0 },
+                now_ns(),
+                &mut head,
+            );
+            rt::println!("netd: switch response seq {seq} {}", head.text());
+            if kind == netd::response::TIMER {
+                let mut text = Line::new();
+                netd::response::spent_text(spent, &snap, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+            }
+            if kind == netd::response::STEP {
+                let (max, over) = switch::RESPONSE.take_own();
+                let mut text = Line::new();
+                netd::response::own_text(max, over, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+            }
+            #[cfg(feature = "switch-budget-state")]
+            if kind == netd::response::STEP {
+                for worst in switch::RESPONSE.take_worst() {
+                    let mut text = Line::new();
+                    netd::response::worst_text(&worst, &mut text);
+                    rt::println!("netd: switch response seq {seq} {}", text.text());
+                }
+            }
+            for row in 0..BUCKETS / ROW {
+                let mut text = Line::new();
+                row_text(kind, &snap, row, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+            }
+        }
+        // The report is output of the main thread through the console driver, which stands above
+        // the switch: the periods that end in the next 100 ms are the report's doing.
+        switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
+    }
+
+    /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the
+    /// first report after the switch froze the rings says where the step lay on the counter
+    /// (`netd: switch stamps seq N long free F end E hz H step S`), each report gives up to 800
+    /// lines of CPU 0's ring from two milliseconds before the step to one after it, and `more` or
+    /// `done` says whether the next report has more. `none` says no step froze the rings. The
+    /// second report (the end of the quiet phase) arms the freeze: the boot and the quiet phase
+    /// have steps of their own.
+    #[cfg(feature = "switch-stamps")]
+    fn report_stamps(&mut self) {
+        let seq = self.response_seen.0;
+        let Some((free, end)) = switch::LONG.step() else {
+            // The second report ends the quiet phase: the freeze waits for the phases of load.
+            if seq >= 2 {
+                switch::LONG.arm();
+            }
+            rt::println!("netd: switch stamps seq {seq} none");
+            return;
+        };
+        let hz = rt::time::frequency();
+        let (from, to) = (
+            free.saturating_sub(2 * hz / 1000),
+            end.saturating_add(hz / 1000),
+        );
+        if !self.stamps_said {
+            self.stamps_said = true;
+            let step_us = end.wrapping_sub(free) * 1_000_000 / hz.max(1);
+            rt::println!(
+                "netd: switch stamps seq {seq} long free {free} end {end} hz {hz} step {step_us}"
+            );
+        }
+        let done = stamps_window(&mut self.kernel_stamps, from, to);
+        rt::println!(
+            "netd: switch stamps seq {seq} {}",
+            if done { "done" } else { "more" }
+        );
+    }
+
     /// The counters of the probe's line.
     #[cfg(feature = "probe")]
     fn report_frames(&self) {
@@ -2897,10 +3064,19 @@ impl Service<0> for Driver<'_> {
         // answer went, so that the lines of the console do not count in the step. These builds
         // send the answer at once (`OWES_REPLY`); the others send it with the next receive, after
         // the bell below.
-        #[cfg(any(feature = "profile", feature = "probe", feature = "trace"))]
+        #[cfg(any(
+            feature = "profile",
+            feature = "probe",
+            feature = "trace",
+            feature = "switch-response"
+        ))]
         if core::mem::take(&mut self.inst.net.profile_due) {
             #[cfg(feature = "probe")]
             self.report_frames();
+            #[cfg(feature = "switch-response")]
+            self.report_response();
+            #[cfg(feature = "switch-stamps")]
+            self.report_stamps();
             #[cfg(feature = "profile")]
             self.profile_snapshot();
             #[cfg(feature = "trace")]
@@ -2994,6 +3170,37 @@ fn crash(r: &Request<'_>) -> Answer {
         )
     };
     Answer::Status(Status::Kernel(abi::Error::BadState))
+}
+
+/// A part of the window of the kernel's ring on CPU 0 to the console, as `trace_dump` writes its
+/// parts: lines packed into records of 64 bytes, a wait of 52 ms after every 40 records so that
+/// the console's service, which takes 64 records every 50 ms, loses none. At most 800 lines, which
+/// stay under the silence init allows. True when the window is given.
+#[cfg(feature = "switch-stamps")]
+fn stamps_window(kernel: &mut kdump::KernelDump, from: u64, to: u64) -> bool {
+    let (mut buf, mut len, mut records) = ([0u8; 64], 0, 0u32);
+    let mut write = |bytes: &[u8]| {
+        let _ = rt::console::write(bytes);
+        records += 1;
+        if records.is_multiple_of(40) {
+            let began = rt::time::now();
+            while rt::time::now().wrapping_sub(began) < 52 * rt::time::frequency() / 1000 {
+                let _ = rt::sys::yield_now();
+            }
+        }
+    };
+    let mut emit = |line: &str| {
+        if len + line.len() + 1 > buf.len() {
+            write(&buf[..len]);
+            len = 0;
+        }
+        buf[len..len + line.len()].copy_from_slice(line.as_bytes());
+        buf[len + line.len()] = b'\n';
+        len += line.len() + 1;
+    };
+    let done = kernel.window(from, to, 800, &mut emit);
+    write(&buf[..len]);
+    done
 }
 
 /// A part of the ring of time stamps to the console (each `posix-net stat` gives the next part,

@@ -628,6 +628,15 @@ pub fn probe() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a finding or an error of the run is one of the checks the fault is for. A seal of the
+/// frozen layer that does not end within its bound while the load runs (`seal: `) is the effect of
+/// a hasher below the programs and of a worker of the data file service at their level; the
+/// unbroken probe fails on the same line. A boot that stops, a build that fails and every wait for
+/// another marker end with a message that starts with none of these words.
+fn caught_by(check: &[&str], message: &str) -> bool {
+    check.iter().any(|c| message.starts_with(c))
+}
+
 /// Each fault (or the one named), one boot each: the probe must fail on its check.
 pub fn breaks(only: Option<&str>) -> Result<(), String> {
     for (feature, package, check) in BREAKS {
@@ -644,16 +653,10 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
                 (bad, numbers, seconds)
             }
             // A freeze that hangs ends the boot at its stage: the error is the check's message.
-            Err(e) if check.iter().any(|c| e.starts_with(c)) => {
-                (vec![e], "the boot stopped".to_owned(), 0)
-            }
+            Err(e) if caught_by(check, &e) => (vec![e], "the boot stopped".to_owned(), 0),
             Err(e) => return Err(format!("layer-load breaks: {feature}: {e}")),
         };
-        if !failed
-            .0
-            .iter()
-            .any(|b| check.iter().any(|c| b.starts_with(c)))
-        {
+        if !failed.0.iter().any(|b| caught_by(check, b)) {
             return Err(format!(
                 "layer-load breaks: {feature} did not fail the check {check:?}: {:?} ({})",
                 failed.0, failed.1
@@ -682,6 +685,37 @@ pub fn command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seal_that_never_ends_catches_the_hasher_fault_and_an_unrelated_error_catches_none() {
+        let hasher = BREAKS
+            .iter()
+            .find(|b| b.0 == "break-layerd-hasher-below-programs")
+            .unwrap()
+            .2;
+        let seal = "seal: the layer of load-1 was not sealed within 120 s of its commit: timed out";
+        assert!(caught_by(hasher, seal));
+        assert!(caught_by(
+            hasher,
+            "T: TIMING: the new instance was ready late"
+        ));
+        for e in [
+            "layer-load: quiet begin: timed out waiting for the line",
+            "freeze: the freeze load-1 was not committed within 120 s: timed out",
+            "C: TIMING: the copy up of the loaded phase was not made within 120 s",
+            "the output ended before layer-load: quiet begin",
+            "build failed: the seal is not here",
+        ] {
+            assert!(!caught_by(hasher, e), "{e}");
+        }
+        // The fault of the worker of the layer service is caught by its freeze alone.
+        let lend = BREAKS
+            .iter()
+            .find(|b| b.0 == "break-layerd-lend-off")
+            .unwrap()
+            .2;
+        assert!(!caught_by(lend, seal));
+    }
 
     fn lines(quiet: (u64, u64, u64, u64), load: (u64, u64, u64, u64)) -> Vec<String> {
         // (restart ms, calls, waited ms, wake mean x10)

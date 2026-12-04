@@ -7,6 +7,12 @@ name: publish-packages
 # the weekly signature; a push to `main` that changes the list of revocations
 # writes the new list to every series.
 #
+# When the event of a publication was lost (the run did not start), the same
+# workflow started by hand with the input `tag` publishes the packages of that
+# published release: the job `gate` reads the release through the API, takes
+# from it what the event would have carried, and every later step is the one of
+# the event (docs/release.md, "If the run does not start").
+#
 # Until the owner has made the environment `packages` and its secrets and has
 # published a series, every run ends green without doing anything: the job
 # `gate` (no environment, no secret) decides from public facts. Once it says go,
@@ -23,6 +29,12 @@ on:
       - keys/revoked
       - keys/revoked.sig
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Publish the packages of this published release when its event was lost (v<major>.<minor>.<patch> or v<major>.<minor>-pkgs.<k>); empty signs the series again
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -38,7 +50,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      go: ${{ steps.gate.outputs.go }}
+      go: ${{ steps.gate.outputs.go || steps.bytag.outputs.go }}
+      # The release of a publication, from the event or from the release read by its tag; empty for the weekly job.
+      tag: ${{ github.event.release.tag_name || steps.bytag.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -46,12 +60,34 @@ jobs:
 
       - name: Is there anything to do
         id: gate
+        if: github.event_name != 'workflow_dispatch' || inputs.tag == ''
         env:
           EVENT: ${{ github.event_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
           TAG: ${{ github.event.release.tag_name }}
           ASSETS: ${{ join(github.event.release.assets.*.name, ' ') }}
         run: python3 tools/pages.py gate --event "$EVENT" --prerelease "$PRERELEASE" --tag "$TAG" --assets "$ASSETS" --tree . >> "$GITHUB_OUTPUT"
+
+      # What the event carried is read from the release itself: the input gives the name and nothing more.
+      - name: A published release by its tag
+        id: bytag
+        if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -e
+          shape='^v[0-9]+\.[0-9]+(\.[0-9]+|-pkgs\.[1-9][0-9]*)$'
+          if ! [[ "$TAG" =~ $shape ]]; then
+            echo "::error::the input tag must be v<major>.<minor>.<patch> or v<major>.<minor>-pkgs.<k>, with no suffix"
+            exit 1
+          fi
+          # A draft has no tag to be found by: the API answers 404 and the step refuses.
+          if ! gh api "repos/stafeto/stafeto/releases/tags/$TAG" > release.json 2> release.err; then
+            cat release.err
+            echo "{}" > release.json
+          fi
+          python3 tools/pages.py gate-tag --tag "$TAG" --release release.json >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish
@@ -104,10 +140,10 @@ jobs:
       # release is checked against it and published, the addresses are tried,
       # and the index is signed again into the pages.
       - name: The signed copy of the index
-        if: steps.secrets.outputs.ok == 'true' && github.event_name == 'release'
+        if: steps.secrets.outputs.ok == 'true' && needs.gate.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           set -e
           version=${TAG#v}
@@ -124,10 +160,10 @@ jobs:
             --key "$KEY" --cert "$CERT" --strict
 
       - name: The attachments of the storage release
-        if: steps.secrets.outputs.ok == 'true' && github.event_name == 'release'
+        if: steps.secrets.outputs.ok == 'true' && needs.gate.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           set -e
           storage="${TAG}-aarch64"
@@ -142,7 +178,7 @@ jobs:
           python3 tools/pages.py verify-storage --index copy/INDEX --storage "$storage" --dir storage
 
       - name: Publish the storage release and try its addresses
-        if: steps.secrets.outputs.ok == 'true' && github.event_name == 'release'
+        if: steps.secrets.outputs.ok == 'true' && needs.gate.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: |
@@ -151,11 +187,11 @@ jobs:
           python3 tools/pages.py check-addresses --index copy/INDEX
 
       - name: The index into the pages
-        if: steps.secrets.outputs.ok == 'true' && github.event_name == 'release'
+        if: steps.secrets.outputs.ok == 'true' && needs.gate.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           RELEASES_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           set -e
           # The tag must be the newest of its series, with a serial above the copies of the others.
@@ -169,7 +205,7 @@ jobs:
       # The records of every series are those of the signed copy in its newest release;
       # the pages hold what is delivered and are written by whoever holds the token.
       - name: Every series signed again
-        if: steps.secrets.outputs.ok == 'true' && github.event_name != 'release'
+        if: steps.secrets.outputs.ok == 'true' && needs.gate.outputs.tag == ''
         env:
           GH_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
           RELEASES_TOKEN: ${{ github.token }}

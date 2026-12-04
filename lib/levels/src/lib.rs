@@ -432,7 +432,7 @@ pub const LAYERD_HASHER: Row = row(
     33,
     34,
     29,
-    budget(1, 1_950, T10, 1),
+    budget(1, 1_500, T10, 1),
     How::Lent,
     "services/layerd/src/hasher.rs",
 );

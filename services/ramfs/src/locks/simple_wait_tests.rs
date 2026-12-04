@@ -817,3 +817,79 @@ fn a_departure_tells_a_few_waiters_in_the_notice_and_leaves_the_rest_to_the_swee
     assert_eq!(told, 2);
     assert_eq!(f.waits.wake_all(0, |_| panic!("no notice allowed")), 0);
 }
+
+#[test]
+fn two_sharers_that_both_ask_for_exclusive_flock_do_not_wait_for_each_other() {
+    let mut f = Fixture::new();
+    let inode = f.captured.request.inode;
+    let owners = [
+        Owner::Flock {
+            slot: 5,
+            generation: 1,
+        },
+        Owner::Flock {
+            slot: 6,
+            generation: 1,
+        },
+    ];
+    let whole = |owner, kind| Request {
+        inode,
+        owner,
+        root: 0,
+        range: Range::relative(0, 0, 0).unwrap(),
+        command: Command::Set(kind),
+    };
+    for owner in owners {
+        f.locks
+            .set(
+                &mut f.ram.storage,
+                storage::BOOT_ROOT,
+                whole(owner, Some(Kind::Read)),
+                |_| true,
+            )
+            .unwrap();
+    }
+    let mut ids = [None, None];
+    for (place, owner) in owners.into_iter().enumerate() {
+        let mut captured = f.captured;
+        captured.request = whole(owner, Some(Kind::Write));
+        let wire = WaitStart {
+            mode: WaitMode::Flock,
+            pid: 0,
+            start: 0,
+            length: 0,
+            ..f.wire
+        };
+        let id = f
+            .queue
+            .admit(place, 41 + place as u64, wire, captured, &mut f.ram.storage)
+            .unwrap();
+        f.waits.register(&mut f.queue, id).unwrap();
+        ids[place] = Some(id);
+        if place == 0 {
+            // The start of the first gives up its shared lock.
+            f.waits
+                .start_flock(&mut f.locks, &mut f.ram.storage, captured, |_| true);
+        }
+    }
+    let [a, b] = ids.map(Option::unwrap);
+    // The first waits without its shared lock, so the second one is granted.
+    assert_ne!(f.query(a).phase, WaitPhase::Complete);
+    assert!(!f.locks.holds(owners[0]));
+    let second = f.query(b);
+    assert_eq!((second.phase, second.result), (WaitPhase::Complete, 0));
+    // The first waits for the unlock of the second and then holds the lock.
+    assert_ne!(f.query(a).phase, WaitPhase::Complete);
+    f.locks
+        .set(
+            &mut f.ram.storage,
+            storage::BOOT_ROOT,
+            whole(owners[1], None),
+            |_| true,
+        )
+        .unwrap();
+    f.waits.changed(inode);
+    let first = f.query(a);
+    assert_eq!((first.phase, first.result), (WaitPhase::Complete, 0));
+    assert!(f.locks.holds(owners[0]));
+}

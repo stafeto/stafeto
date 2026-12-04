@@ -37,6 +37,21 @@ break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
 break-no-txwd = []
 probe = []
+# `switch-response`: the response of the switch thread's period, from its release to the moment it blocks in `receive`, in a histogram
+# that CONFIG makes the service say (response.rs), for the measurement of the levels (`cargo xtask switch-response`). Off in every release image.
+switch-response = []
+# `switch-stamps`: with `switch-response`, the first step of the switch thread longer than 2 ms stops the rings of the kernel's time stamps
+# (the kernel feature `stamps`, init's `bench-stamps` gives the resource) and the report dumps the window of that step from CPU 0 (kdump.rs),
+# for the measurement that names what holds the CPU in a long step (`cargo xtask switch-response stamps`). Off in every release image.
+switch-stamps = ["switch-response"]
+# `switch-budget-state`: with `switch-response`, the step of the switch thread that took longest in wall time in a phase is reported with its own
+# time and what the kernel says of the thread's budget at its end (`object_info(BUDGET)`), to tell a wait at the low level from a wait for work.
+switch-budget-state = ["switch-response"]
+# `switch-stamps-short`: the same with the step that stops the rings of 500 us (the calibrated probe has no step of 2 ms), to name what
+# holds the CPU in the longest steps of a run that has no long ones.
+switch-stamps-short = ["switch-stamps"]
+# Deliberate break of that measurement: the switch thread is put one level below the stack's (the normal build puts it one above), so that the probe must see a slower switch.
+break-switch-below-stack = []
 # The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.
 probe-dump = []
 batch-16 = []

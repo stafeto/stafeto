@@ -1404,6 +1404,162 @@ mod tests {
         assert_eq!(s.capacity(95), 40);
     }
 
+    /// A thread that always has work, alone above the background (the CPU below it is busy and
+    /// runs nothing at the level `low`), on one CPU with the switch's own numbers: C = 400 us,
+    /// T = 1000 us, 1 tick a microsecond. It runs to the end of its budget and the timer that
+    /// ends it comes 2 to 5 ticks late; with `bursts` it also blocks for 1 to 20 ticks after a
+    /// burst of 50 to 250 (steps of the switch with a gap in `receive`). Returns the stints at
+    /// its own level and, at each end of a stint, how far ahead of it the head of the queue
+    /// stood.
+    fn overloaded(periods: u64, bursts: bool, seed: u64) -> (Vec<(u64, u64)>, u64) {
+        const C: u64 = 400;
+        const T: u64 = 1000;
+        let mut rng = Rng(seed | 1);
+        let mut s = Server::new(C, T, 1, 0);
+        let mut now = 0u64;
+        let mut stints: Vec<(u64, u64)> = Vec::new();
+        let mut farthest = 0u64;
+        let mut heap: Option<u64> = None;
+        s.unblock(now);
+        while (stints.len() as u64) < periods * 2 && now < periods * T * 3 {
+            if s.background() {
+                // Ready and kept off the CPU: the replenishment event is the head's time.
+                if let Some(change) = s.event_change() {
+                    heap = change;
+                }
+                let at = heap.expect("a thread in the background has an event");
+                now = now.max(at);
+                heap = None;
+                s.replenish(now);
+                if let Some(change) = s.event_change() {
+                    heap = change;
+                }
+                continue;
+            }
+            s.run(now);
+            let began = now;
+            let burst = if bursts {
+                50 + rng.below(201)
+            } else {
+                u64::MAX / 4
+            };
+            let cap = s.capacity(now);
+            if burst >= cap {
+                // To the end of the budget, and the timer that ends it is late.
+                now = s.exhaust_at() + 2 + rng.below(4);
+                s.stop(now, false, false);
+            } else {
+                now += burst;
+                s.stop(now, true, false);
+                stints.push((began, now));
+                now += 1 + rng.below(20);
+                s.unblock(now);
+                farthest = farthest.max(s.queue()[0].time.saturating_sub(now));
+                continue;
+            }
+            stints.push((began, now));
+            farthest = farthest.max(s.queue()[0].time.saturating_sub(now));
+        }
+        (stints, farthest)
+    }
+
+    /// The least time the stints give in a window of `window` ticks that starts between `from`
+    /// and `to`. The time at its own level before `x` is a line that bends at the ends of the
+    /// stints, so the least of a window lies where one of its edges is at an end.
+    fn least_in_windows(stints: &[(u64, u64)], from: u64, to: u64, window: u64) -> u64 {
+        let mut before = Vec::with_capacity(stints.len() + 1);
+        let mut total = 0;
+        before.push(0);
+        for &(a, b) in stints {
+            total += b - a;
+            before.push(total);
+        }
+        // The time at its own level before `x`.
+        let upto = |x: u64| -> u64 {
+            let at = stints.partition_point(|&(_, b)| b <= x);
+            let partial = stints
+                .get(at)
+                .map_or(0, |&(a, b)| x.min(b).saturating_sub(a));
+            before[at] + partial
+        };
+        let mut least = u64::MAX;
+        for &(a, b) in stints {
+            for edge in [a, b, a.saturating_sub(window), b.saturating_sub(window)] {
+                if edge >= from && edge + window <= to {
+                    least = least.min(upto(edge + window) - upto(edge));
+                }
+            }
+        }
+        least
+    }
+
+    /// A thread whose demand passes its budget, that never blocks (the kernel's own rules, on the
+    /// numbers of the switch, #877): in every window of one period it runs at its own level for the
+    /// budget less the overrun that moved the head, and the head of the queue never stands more
+    /// than one period ahead of the end of a stint.
+    #[test]
+    fn a_thread_that_always_wants_more_than_its_budget_gets_it_in_every_window_of_a_period() {
+        for seed in 1..6u64 {
+            let (stints, farthest) = overloaded(10_000, false, seed);
+            assert!(stints.len() >= 10_000, "{} stints", stints.len());
+            let end = stints.last().map(|s| s.1).unwrap();
+            let one = least_in_windows(&stints, 1000, end - 1000, 1000);
+            assert!(
+                one >= 400 - 40,
+                "seed {seed}: the least in a window of 1 ms is {one} of 400"
+            );
+            assert!(
+                farthest <= 1000,
+                "seed {seed}: the head stood {farthest} ahead"
+            );
+        }
+    }
+
+    /// The same thread when it blocks for a few ticks after each burst of a step (the switch with
+    /// its steps and a gap in `receive`): the chunks come back one period after each activation,
+    /// so a window of one period can hold much less than the budget (the least seen is about 150
+    /// of 400 ticks, 455 of 800 in two periods, 1 560 of 2 000 in five, 3 440 of 4 000 in ten):
+    /// the rules promise at most C in a window of T and the rate C / T over a long time, and the
+    /// shortfall of a window stays about one and a half budgets. The head never stands more than
+    /// one period ahead.
+    #[test]
+    fn a_thread_that_blocks_between_steps_keeps_its_rate_and_its_head_close() {
+        for seed in 1..6u64 {
+            let (stints, farthest) = overloaded(10_000, true, seed);
+            assert!(stints.len() >= 10_000, "{} stints", stints.len());
+            let end = stints.last().map(|s| s.1).unwrap();
+            for (periods, least) in [(2u64, 400u64), (5, 1_400), (10, 3_200)] {
+                let got = least_in_windows(&stints, 1000, end - periods * 1000, periods * 1000);
+                assert!(
+                    got >= least,
+                    "seed {seed}: the least in a window of {periods} ms is {got}, wanted {least}"
+                );
+            }
+            assert!(
+                farthest <= 1000,
+                "seed {seed}: the head stood {farthest} ahead"
+            );
+        }
+    }
+
+    /// The least a thread that blocks between steps gets in windows of 1, 2, 5 and 10 periods,
+    /// printed for the report (`cargo test -p kcore least_of_a_thread -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn least_of_a_thread_that_blocks_between_steps() {
+        for seed in 1..6u64 {
+            let (stints, farthest) = overloaded(10_000, true, seed);
+            let end = stints.last().map(|s| s.1).unwrap();
+            let least: Vec<u64> = [1, 2, 5, 10]
+                .iter()
+                .map(|&n| least_in_windows(&stints, 1000, end - n * 1000, n * 1000))
+                .collect();
+            println!(
+                "seed {seed}: least of 1, 2, 5, 10 periods {least:?}, head ahead at most {farthest}"
+            );
+        }
+    }
+
     #[test]
     fn a_budget_that_never_comes_back_is_caught() {
         // The same run as the first one: a replenishment that is never

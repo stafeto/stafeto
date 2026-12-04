@@ -468,12 +468,16 @@ impl PipeService {
             s.data.identity = Some(channel);
             s.data.known = Known::new();
         }
+        // Until the root is registered the process service may not be up (in an image without
+        // one it never is), and a connection to it waits in init: no call of a client's request
+        // waits for it, and a client that has no identity session to show is not asked for one.
+        if !PROCESS_SERVICE_UP.load(Ordering::Acquire) {
+            return Err(NOT_ALLOWED);
+        }
         if s.data.identity.is_none() {
             return Err(NEED_ID);
         }
-        // Until the root is registered the process service may not be up, and a connection to it
-        // waits in init: no call of a client's request waits for it.
-        if !PROCESS_SERVICE_UP.load(Ordering::Acquire) || !self.notary_ready() {
+        if !self.notary_ready() {
             return Err(NOT_ALLOWED);
         }
         let notary = self.notary.as_ref().expect("the notary session");
@@ -1346,10 +1350,12 @@ impl PipeService {
                 },
                 _ => return Answer::Status(Status::BadSize),
             };
-            match self.who(s, offered) {
-                Ok(who) => Cred::of(who.pid, who.uid, who.gid),
-                Err(NEED_ID) => return status(NEED_ID),
-                Err(_) => Cred::NONE,
+            let who = self
+                .who(s, offered)
+                .map(|who| Cred::of(who.pid, who.uid, who.gid));
+            match pipe::sockets::snapshot_of(who, NEED_ID) {
+                Ok(cred) => cred,
+                Err(code) => return status(code),
             }
         } else if !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);

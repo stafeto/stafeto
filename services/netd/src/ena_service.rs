@@ -868,7 +868,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         mac,
         netd::books::AddressSync::new(),
         crate::consumers::Side::new(settings.consumers(), gate, crate::consumers::GATE_PRIORITY),
-        #[cfg(feature = "trace")]
+        #[cfg(any(feature = "trace", feature = "switch-stamps"))]
         crate::kdump::KernelDump::new(None),
     );
     driver0.cpus = cpus;

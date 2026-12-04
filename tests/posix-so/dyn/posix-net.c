@@ -554,6 +554,30 @@ static void drain(int fd)
 	}
 }
 
+/* Reads `want` bytes from a nonblocking descriptor, waiting for data that is
+ * still in flight, and then checks that nothing more is there. Fails when the
+ * bytes do not all come within 20 s. */
+static void drain_bytes(int fd, size_t want)
+{
+	char buf[256];
+	size_t got = 0;
+	long end = now_ms() + 20000;
+	while (got < want) {
+		ssize_t n = read(fd, buf, sizeof buf);
+		if (n < 0) {
+			REQUIRE(errno == EAGAIN);
+			REQUIRE(now_ms() < end);
+			struct pollfd p = { .fd = fd, .events = POLLIN };
+			REQUIRE(poll(&p, 1, 100) >= 0);
+			continue;
+		}
+		REQUIRE(n > 0);
+		got += (size_t)n;
+	}
+	REQUIRE(got == want);
+	drain(fd);
+}
+
 /* Waits for `want` events in all, each token once (a token is below `size`);
  * `seen` counts the tokens. Fails after `ms`. */
 static void collect(int ep, int want, unsigned char *seen, int size, int ms)
@@ -1268,6 +1292,7 @@ static void epoll_et_inout(void)
 	/* Write until EAGAIN; room that came while the buffer filled is reported
 	 * (once) and written again, until a write finds none and all is quiet. */
 	int quiet = 0;
+	size_t sent = 0;
 	for (int round = 0; round < 30 && !quiet; round++) {
 		for (;;) {
 			ssize_t n = send(c, block, sizeof block, 0);
@@ -1275,11 +1300,14 @@ static void epoll_et_inout(void)
 				REQUIRE(errno == EAGAIN);
 				break;
 			}
+			sent += (size_t)n;
 		}
 		quiet = ep_wait(ep, ev, 300) == 0;
 	}
 	REQUIRE(quiet);
-	drain(s);
+	/* Read every byte that was sent: data still in flight must not end the
+	 * drain early and leave a second OUT for the check below. */
+	drain_bytes(s, sent);
 	REQUIRE(ep_wait(ep, ev, 3000) == 1 && ev[0].data.u64 == 2 && (ev[0].events & EPOLLOUT));
 	REQUIRE(ep_wait(ep, ev, 300) == 0);
 	REQUIRE(close(c) == 0 && close(s) == 0 && close(lis) == 0);
@@ -2524,8 +2552,8 @@ static void *scm_sender(void *arg)
 	return NULL;
 }
 
-/* The buffer of messages with descriptions is full: a send with a socket
- * waits, holding the pass, until the reader takes a message. */
+/* The buffer of messages with descriptions is full (16): the seventeenth, with
+ * a socket, waits, holding the pass, until the reader takes a message. */
 static void scm_wait(void)
 {
 	int port, lis = listener(4, &port);
@@ -2535,8 +2563,9 @@ static void scm_wait(void)
 	REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, u) == 0);
 	int p[2];
 	REQUIRE(pipe(p) == 0);
-	/* Four messages with a description fill what a socket holds. */
-	for (int i = 0; i < 4; i++)
+	/* Sixteen messages with a description fill what a socket holds (the 16 are
+	 * within the 32 descriptions in flight a root may have). */
+	for (int i = 0; i < 16; i++)
 		REQUIRE(send_fds(u[0], &p[0], 1) == 1);
 	REQUIRE(passes_held(u[0]) == 0);
 	wait_sender = u[0];
@@ -2559,7 +2588,7 @@ static void scm_wait(void)
 	}
 	REQUIRE(pthread_join(sender, NULL) == 0);
 	REQUIRE(wait_result == 1);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 15; i++) {
 		REQUIRE(recv_fds(u[1], got, 4, NULL) == 1);
 		REQUIRE(close(got[0]) == 0);
 	}
@@ -2675,7 +2704,8 @@ static void scm_retry(void)
 	pair(lis, port, &c, &s);
 	int u[2], p[2];
 	REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, u) == 0 && pipe(p) == 0);
-	for (int i = 0; i < 4; i++)
+	/* Sixteen messages fill the queue of a socket. */
+	for (int i = 0; i < 16; i++)
 		REQUIRE(send_fds(u[0], &p[0], 1) == 1);
 	struct sigaction sa;
 	memset(&sa, 0, sizeof sa);
@@ -2691,7 +2721,7 @@ static void scm_retry(void)
 	REQUIRE(recv_fds(u[1], got, 4, NULL) == 1);
 	REQUIRE(close(got[0]) == 0);
 	REQUIRE(send_fds(u[0], &s, 1) == 1);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 15; i++) {
 		REQUIRE(recv_fds(u[1], got, 4, NULL) == 1);
 		REQUIRE(close(got[0]) == 0);
 	}
@@ -2778,7 +2808,8 @@ static void scm_depart(void)
 	REQUIRE(kid >= 0);
 	if (kid == 0) {
 		close(gate[1]);
-		for (int i = 0; i < 4; i++)
+		/* Sixteen messages fill the queue of a socket. */
+		for (int i = 0; i < 16; i++)
 			if (send_fds(u[0], &p[0], 1) != 1)
 				_exit(70);
 		depart_u = u[0];
