@@ -170,7 +170,7 @@ def run_all(log: Path, commands: list, jobs: int | None = None) -> None:
         return args, result.returncode, result.stdout
 
     failed = []
-    with ThreadPoolExecutor(max_workers=jobs or os.cpu_count() or 4) as pool:
+    with ThreadPoolExecutor(max_workers=jobs or int(os.environ.get("STAFETO_BUILD_JOBS", "0")) or os.cpu_count() or 4) as pool:
         with log.open("a") as out:
             for args, code, text in pool.map(one, commands):
                 out.write("$ " + " ".join(map(str, args)) + "\n" + text)
