@@ -61,6 +61,8 @@ Publishing the release of `stafeto/stafeto` is the approval that starts
    bytes and `cargo xtask repo --check --official --remote` passes over the
    network. A release with a suffix, a pre-release and a release with no
    signed index are skipped with a line in the log.
+   When no run appears after the publication (the event was lost), start it by
+   hand: see "If the run does not start after a publication" below.
 
 `cargo xtask dist` runs the same code on a developer machine with the
 development key and writes the files to `target/dist/`.
@@ -390,6 +392,40 @@ series of `series.txt` has no release that carries an index, or when the pages
 cannot be read. The weekly job takes a series out of `series.txt` when the rule
 ("Support of series") ends its support: its index runs out 30 days after its last signature. A push to `main` that changes `keys/revoked` runs
 the job at once, so the new list reaches every series.
+
+### If the run does not start after a publication
+
+A release is immutable, so it cannot be unpublished and published again to
+fire the event. Start the workflow by hand for the tag, from `main`:
+
+    gh workflow run publish-packages.yml --repo stafeto/stafeto --ref main -f tag=v<version>
+
+The tag is `v<major>.<minor>.<patch>` or `v<major>.<minor>-pkgs.<k>`, with no
+suffix; any other text stops the run. The job `gate` reads the release through
+the API (`releases/tags/<tag>`) and takes from it what the event would have
+carried: the release exists and is published (a draft is refused), it is no
+pre-release, and its attachments hold `stafeto-<version>-INDEX` and `.sig`
+(a release with none is refused). A release with a suffix is refused too. Then
+the job `publish` does what it does for the event, with the same checks: the
+signed copy of the index against the roots, the copy is the newest of its kind
+in its series with a serial above the copies of the others (an older tag is
+refused), every attachment of the draft storage release against the index, the
+storage release published, every address tried, the index into the pages, and
+the wait for the pages and `cargo xtask repo --check --official --remote`.
+
+The run uses the tools, the roots, the certificate and the list of revocations
+of `main`, as the weekly run does. The tagged commit is never checked out: a copy
+signed in good time by a key revoked since is accepted, a stale list of
+revocations is never written to the pages, and the certificate that signs is the
+newest one. The version of the tree plays no part: the tag names the release.
+The environment `packages` admits `main`, so a run from `main` gets the secrets.
+
+Repeating the command is safe. When the file `<series>/aarch64/anchor` of the
+pages already names the tag and the serial of its copy, the run ends green with
+the line "the pages hold the index of <tag> ... already: nothing to do" and
+writes nothing. A run that stopped half way (for example after the storage
+release was published) is repeated the same way: publishing the storage release
+again changes nothing.
 
 GitHub switches off a schedule after 60 days without activity in a public
 repository. A frozen schedule shows as an index that expires and a `pkg` that
