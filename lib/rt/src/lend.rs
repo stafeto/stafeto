@@ -165,6 +165,19 @@ impl Lend {
         self.target != before
     }
 
+    /// The kernel refused the change to `level` with `error`. Only the check of the ceilings
+    /// (`under_ceilings`, ACCESS_DENIED) says the ceiling is too high, and it lowers the ceiling
+    /// (`refused`); any other refusal (BAD_STATE of the scheduler, a thread that ended, a handle
+    /// that went) says nothing of the ceiling and leaves the change pending for the next try.
+    /// True when the ceiling was lowered.
+    pub fn refusal(&mut self, level: u8, error: abi::Error) -> bool {
+        if error != abi::Error::AccessDenied {
+            return false;
+        }
+        self.refused(level);
+        true
+    }
+
     /// Makes the pending change on `thread` (a policy of round robin, as the threads of the
     /// services have). True when the kernel took it, or nothing was pending. A refusal leaves the
     /// change pending (with the ceiling lowered, `refused`): call again in the next step.
@@ -172,8 +185,12 @@ impl Lend {
         let Some(level) = self.pending() else {
             return true;
         };
-        if sys::thread_set_priority(thread, level, abi::Policy::RoundRobin).is_err() {
-            self.refused(level);
+        if let Err(error) = sys::thread_set_priority(thread, level, abi::Policy::RoundRobin) {
+            if !self.refusal(level, error) {
+                crate::println!(
+                    "lend: thread_set_priority to the level {level} failed with {error:?}, kept pending"
+                );
+            }
             return false;
         }
         self.applied = level;
@@ -332,6 +349,30 @@ mod tests {
         assert!(!l.refused(29));
         // The work ends: back to the base, whatever the ceiling.
         assert_eq!(l.remove(40), Some(29));
+    }
+
+    #[test]
+    fn only_the_check_of_the_ceilings_lowers_the_ceiling() {
+        // Each error the kernel knows: ACCESS_DENIED is the check of the ceilings and lowers it,
+        // the others leave the ceiling and the change as they were.
+        for error in abi::Error::KNOWN {
+            let mut l = Lend::new(29, 50);
+            assert_eq!(l.add(40), Some(40));
+            let lowered = l.refusal(40, error);
+            if error == abi::Error::AccessDenied {
+                assert!(lowered, "{error:?}");
+                assert_eq!(l.level(), 39, "{error:?}");
+            } else {
+                assert!(!lowered, "{error:?}");
+                assert_eq!(l.level(), 40, "{error:?}");
+                assert_eq!(l.pending(), Some(40), "{error:?}");
+            }
+        }
+        // An error the abi does not know is no check of the ceilings either.
+        let mut l = Lend::new(29, 50);
+        l.add(40);
+        assert!(!l.refusal(40, abi::Error::Unknown(99)));
+        assert_eq!(l.level(), 40);
     }
 
     #[test]
