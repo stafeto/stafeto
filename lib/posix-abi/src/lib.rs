@@ -61,6 +61,7 @@ pub mod layer;
 pub mod layer;
 pub mod lock_fields;
 pub mod long;
+pub mod memfd;
 pub mod metadata;
 pub mod mmap;
 pub mod names;
@@ -85,6 +86,7 @@ pub mod sockets;
 pub mod synchronization;
 pub mod terminal;
 pub mod threads;
+pub mod timerfd;
 pub mod timers;
 pub mod tls;
 pub mod tracing;
@@ -826,6 +828,7 @@ pub fn pipe_status_flags(number: c_int, set: Option<c_int>) -> Result<Option<c_i
             Ok(Some((flags & 3) as c_int | append))
         }
         posix_fs::Target::Net(net) => net::status_flags(net.description, set).map(Some),
+        posix_fs::Target::Timerfd(id) => timerfd::status_flags(id, set).map(Some),
         // A file or directory of /proc, and a directory of the layer service, is read only.
         posix_fs::Target::Proc(_) | posix_fs::Target::Layer(_) => Ok(Some(0)),
         _ => Ok(None),

@@ -4,7 +4,7 @@
 //! The switch thread: the first device's queues, its line and its
 //! doorbells, apart from the stack. The service runs this thread and one thread of
 //! `rt::service`'s loop for each stack instance (`instance.rs`; the first thread only
-//! waits). This one runs one level above the instances on the CPU of the line's interrupts
+//! waits). This one runs above the instances and the services on the CPU of the line's interrupts
 //! and owns the transport, the two queues and the binding of the line; an instance (smoltcp,
 //! the sockets, DHCP, ARP) is an internal consumer of the switch, numbered in its tables
 //! (`netd::switchlogic::tables::Internal`), and sees the device as a lane of five rings of

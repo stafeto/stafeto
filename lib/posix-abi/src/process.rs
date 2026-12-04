@@ -1174,6 +1174,15 @@ impl Shadow {
                     // An epoll descriptor never reaches the new image: its set
                     // goes with ABANDON, and its number is free there.
                     posix_fs::Target::Epoll(_) => continue,
+                    // The new image makes the timerfd again from its clock, deadline and period.
+                    posix_fs::Target::Timerfd(id) => match crate::timerfd::carried(id) {
+                        Some((word, deadline, period)) => Names::Timerfd {
+                            word,
+                            deadline,
+                            period,
+                        },
+                        None => continue,
+                    },
                     #[cfg(feature = "procfs")]
                     posix_fs::Target::Proc(id) => match crate::procfs::carried(id) {
                         Some((node, pid, offset)) => Names::Proc { node, pid, offset },

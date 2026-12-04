@@ -773,6 +773,49 @@ pub(crate) struct Watching {
     ready: [u32; LIMIT],
     len: usize,
     id: u64,
+    /// The entries whose readiness the layer computes itself (`local`): bit `i` is entry `i`.
+    /// 0 for a wait with none, which then pays one test of this word at each look.
+    locals: u64,
+    /// The flags of the thread's block to hold while the wait looks at the local entries
+    /// (`posix_thread::flag`), so that a change of one of them by another thread tells the
+    /// thread's channel to look again.
+    local_flags: u32,
+}
+
+const _: () = assert!(LIMIT <= u64::BITS as usize);
+
+/// A look at an entry of the layer's own: ready now, or the time to wake at when it is not.
+#[derive(Clone, Copy)]
+struct Local {
+    ready: bool,
+    deadline: Option<u64>,
+}
+
+/// The kind of local entry a target is: the thread's flag to hold while the wait stands on it,
+/// or None for a target the services (or nothing) answer for. The next kind of local entry adds
+/// its target here and in `local`.
+fn local_flag(target: &Target) -> Option<u32> {
+    match target {
+        Target::Timerfd(_) => Some(posix_thread::flag::TIMERFD_WAIT),
+        _ => None,
+    }
+}
+
+/// The look at a local entry at the time `at`.
+fn local(target: &Target, at: u64) -> Local {
+    match target {
+        Target::Timerfd(id) => {
+            let look = crate::timerfd::look(*id, at);
+            Local {
+                ready: look.ready,
+                deadline: look.deadline,
+            }
+        }
+        _ => Local {
+            ready: false,
+            deadline: None,
+        },
+    }
 }
 
 impl Watching {
@@ -786,6 +829,8 @@ impl Watching {
         ready: [0; LIMIT],
         len: 0,
         id: 0,
+        locals: 0,
+        local_flags: 0,
     };
 
     /// The subscriptions and the pins for `items`, in place; `net` gets its
@@ -806,6 +851,8 @@ impl Watching {
             })
             .map_err(|_| EAGAIN)?;
         let mut ready = [0; LIMIT];
+        self.locals = 0;
+        self.local_flags = 0;
         self.pins.fill(items, &mut ready)?;
         let pins = &self.pins;
         let transport = pins.transport.ok_or(EIO)?;
@@ -892,6 +939,14 @@ impl Watching {
                 // Linux, which reports POLLIN when records are ready (nesting is not
                 // supported).
                 Some(Target::Epoll(_)) => ready[index] = watch::ERR,
+                // The entries the layer answers for: a timerfd is readable (POLLIN alone, as in
+                // Linux) when its deadline passed, and its deadline is a time to wake at.
+                Some(target) if local_flag(target).is_some() => {
+                    if requested & watch::IN != 0 {
+                        self.locals |= 1 << index;
+                        self.local_flags |= local_flag(target).unwrap_or(0);
+                    }
+                }
                 Some(_) => ready[index] = requested & (watch::READ | watch::WRITE),
                 None => {}
             }
@@ -902,6 +957,27 @@ impl Watching {
         self.id = id;
         self.timer = None;
         Ok(())
+    }
+
+    /// Looks at the local entries at `at`: those that are ready join `ready`, and the earliest
+    /// deadline of the rest comes back, the time the sleep of the turn must not pass.
+    fn look_locals(&mut self, at: u64) -> Option<u64> {
+        let mut next: Option<u64> = None;
+        let mut bits = self.locals;
+        while bits != 0 {
+            let index = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let Some(target) = self.pins.targets[index] else {
+                continue;
+            };
+            let found = local(&target, at);
+            if found.ready {
+                self.ready[index] |= watch::IN;
+            } else if let Some(deadline) = found.deadline {
+                next = Some(next.map_or(deadline, |n| n.min(deadline)));
+            }
+        }
+        next
     }
 
     /// One turn: waits until a descriptor is ready, `until` comes, `wake`
@@ -985,6 +1061,15 @@ impl Watching {
                 if block.handled.load(Ordering::SeqCst) != handled || threads::cancel::requested() {
                     return Err(EINTR);
                 }
+                // The entries of the layer's own: the thread's flag first, then the look (a
+                // change of another thread after the look sees the flag and tells the channel,
+                // which the sleep below takes at once); the flag again at each round, since a
+                // handler that waited itself on a local entry has cleared it.
+                let mut local_next = None;
+                if self.locals != 0 {
+                    block.flags.fetch_or(self.local_flags, Ordering::SeqCst);
+                    local_next = self.look_locals(now());
+                }
                 // The deadline passed with a wait of the service parked and nothing ready: the
                 // records are looked at once more, as the ready list of Linux is after the
                 // timeout.
@@ -1060,7 +1145,11 @@ impl Watching {
                     drop(guard);
                     return Ok(());
                 }
-                if let Some(until) = until {
+                let sleep_until = match (until, local_next) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(until) = sleep_until {
                     if self.timer.is_none() {
                         let labelled =
                             sys::handle_label(&channel, Rights::RECEIVE, TAG | id << 4 | 2, level)
@@ -1085,6 +1174,9 @@ impl Watching {
                 }
             }
         })();
+        if self.locals != 0 {
+            block.flags.fetch_and(!self.local_flags, Ordering::SeqCst);
+        }
         if let Some(timer) = self.timer.as_ref() {
             let _ = sys::timer_cancel(timer);
         }

@@ -321,6 +321,16 @@ fn file_mapping(
     if len == 0 {
         return Err(EINVAL);
     }
+    // A memfd shows the parts the pipe service keeps for it.
+    if let Some(id) = call(|| posix_abi::memfd::of(fd)).ok().flatten() {
+        let transport = call(|| {
+            posix_abi::shared::with_files(|files| {
+                files.pipes().ok_or(posix_abi::constants::ENOSYS)?;
+                Ok(files.transport())
+            })
+        })?;
+        return posix_abi::memfd::map(transport, id, addr, len, prot, flags, offset);
+    }
     let (_, key) = file_info(fd)?;
     // A shared mapping of a file of the data volume is ENODEV (the pages of the layer are filled
     // by reads and written back through the RAM file service's pin alone); a private one reads

@@ -255,6 +255,9 @@ impl Pipes {
         if endpoint.is_event() {
             return self.event_close(held, endpoint, wakes);
         }
+        if endpoint.is_memfd() {
+            return self.memfd_close(held, endpoint);
+        }
         if !endpoint.is_named() {
             return self.close(held, endpoint.id, wakes);
         }
@@ -281,6 +284,8 @@ impl Pipes {
                 self.desc_slot(held, endpoint)?;
             } else if endpoint.is_event() {
                 self.event_slot(held, endpoint)?;
+            } else if endpoint.is_memfd() {
+                self.memfd_slot(held, endpoint)?;
             } else {
                 self.resolve_endpoint(held, endpoint, None)?;
             }
@@ -292,6 +297,8 @@ impl Pipes {
         for id in out.descriptions() {
             if id & EVENT_END != 0 {
                 self.events.e[(id & !EVENT_END) as usize].refs += 1;
+            } else if proto_pipe::memfd::is_memfd(id) {
+                self.memfds.m[(id & !proto_pipe::memfd::MEMFD_END) as usize].refs += 1;
             } else if id & NAMED_END == 0 && id & SOCK_END != 0 {
                 self.sockets.s[(id & !SOCK_END) as usize].refs += 1;
             } else if id & NAMED_END != 0 {
@@ -322,6 +329,11 @@ impl Pipes {
         if endpoint.is_event() {
             return self.event_read(held, endpoint, out, wakes);
         }
+        if endpoint.is_memfd() {
+            // Reads and writes of a memfd are the next part of the series.
+            self.memfd_slot(held, endpoint)?;
+            return Err(INVALID);
+        }
         let (index, end, nonblock) = self.resolve_endpoint(held, endpoint, Some(false))?;
         self.read_at(index, end, nonblock, out, wakes)
     }
@@ -338,6 +350,10 @@ impl Pipes {
         if endpoint.is_event() {
             return self.event_write(held, endpoint, bytes, wakes);
         }
+        if endpoint.is_memfd() {
+            self.memfd_slot(held, endpoint)?;
+            return Err(INVALID);
+        }
         let (index, end, nonblock) = self.resolve_endpoint(held, endpoint, Some(true))?;
         self.write_at(index, end, nonblock, bytes, wakes)
     }
@@ -347,6 +363,9 @@ impl Pipes {
         }
         if endpoint.is_event() {
             return self.event_flags(held, endpoint);
+        }
+        if endpoint.is_memfd() {
+            return self.memfd_flags(held, endpoint);
         }
         if !endpoint.is_named() {
             return self.flags(held, endpoint.id);
@@ -366,6 +385,9 @@ impl Pipes {
         if endpoint.is_event() {
             return self.event_set_flags(held, endpoint, flags);
         }
+        if endpoint.is_memfd() {
+            return self.memfd_set_flags(held, endpoint, flags);
+        }
         if !endpoint.is_named() {
             return self.set_flags(held, endpoint.id, flags);
         }
@@ -384,6 +406,9 @@ impl Pipes {
         if endpoint.is_event() {
             return self.event_stat(held, endpoint);
         }
+        if endpoint.is_memfd() {
+            return self.memfd_stat(held, endpoint);
+        }
         let (index, _, _) = self.resolve_endpoint(held, endpoint, None)?;
         Ok((index as u32, u32::from(self.pipes[index].len)))
     }
@@ -393,6 +418,9 @@ impl Pipes {
         }
         if endpoint.is_event() {
             return Ok(crate::event::queue_number(endpoint.slot()));
+        }
+        if endpoint.is_memfd() {
+            return Ok(crate::memfd::QUEUE);
         }
         if !endpoint.is_named() {
             return Ok(endpoint.id);
@@ -414,6 +442,11 @@ impl Pipes {
         if endpoint.is_event() {
             let slot = self.event_slot(held, endpoint)?;
             return Ok((crate::event::queue_number(slot), self.event_readiness(slot)));
+        }
+        // A memfd is always ready: the queue is the one nothing wakes.
+        if endpoint.is_memfd() {
+            self.memfd_slot(held, endpoint)?;
+            return Ok((crate::memfd::QUEUE, self.memfd_readiness()));
         }
         if !endpoint.is_named() {
             if endpoint.generation != 0 {

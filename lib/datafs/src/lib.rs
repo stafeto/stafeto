@@ -46,6 +46,8 @@ mod tests_pred;
 #[cfg(test)]
 mod tests_scale;
 #[cfg(test)]
+mod tests_storage;
+#[cfg(test)]
 mod tests_tail;
 #[cfg(test)]
 mod tests_walk;

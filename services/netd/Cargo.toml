@@ -105,6 +105,7 @@ virtio-pci = { path = "../../lib/virtio-pci" }
 ena = { path = "../../lib/ena" }
 pci = { path = "../../lib/pci" }
 trace = { path = "../../lib/trace", optional = true }
+levels = { path = "../../lib/levels" }
 
 # The numbers of the neighbours on VZ's bus that the BARs of `pci` go past.
 [dev-dependencies]

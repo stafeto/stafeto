@@ -18,7 +18,7 @@
 //! go.
 //!
 //! The service has three threads (`switch.rs`, `instance.rs`). The first one builds the
-//! service and then waits. The switch thread, one level above the stack on the CPU of the
+//! service and then waits. The switch thread, above the stack and the services on the CPU of the
 //! line, owns the device's transport, queues, doorbells and binding; the thread of the stack
 //! instance, described below, is its internal consumer, and they pass the numbers of the
 //! device's buffers in rings, with no copy. The text below tells the steps of the stack as they were
@@ -275,14 +275,15 @@ impl core::fmt::Write for Line {
     }
 }
 
-/// The level of the switch thread, its channel and its timer: one above the stack's, whose level
-/// is `level`. The build `break-switch-below-stack` puts it one below (the deliberate fault the
-/// probe `switch-response` must see).
-fn switch_level(level: u8) -> u8 {
+/// The level of the switch thread, its channel and its timer: the one `lib/levels` gives it, above
+/// every service that has no deadline of its own. The build `break-switch-below-stack` puts it one
+/// below the stack's, whose level is `level` (the deliberate fault the probe `switch-response`
+/// must see).
+pub(crate) fn switch_level(level: u8) -> u8 {
     if cfg!(feature = "break-switch-below-stack") {
         level - 1
     } else {
-        level + 1
+        levels::NETD_SWITCH.level
     }
 }
 
@@ -394,7 +395,7 @@ fn main(_: u64) -> u64 {
     let Ok(timer) = sys::timer_create(&view, level) else {
         return NOT_REGISTERED;
     };
-    // The switch thread's channel, one level above the stack's: the line's
+    // The switch thread's channel, at the switch's level (above the stack's): the line's
     // interrupts come to it (init binds the first line through it) and the
     // stack's notifications. The stack's copy with NOTIFY is for the
     // stack to wake it.

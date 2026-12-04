@@ -355,6 +355,32 @@ pub extern "C" fn stafeto_eventfd(initial: u32, flags: c_int) -> c_int {
         as c_int
 }
 
+/// memfd_create(2): a new anonymous file of size 0. `name` is a terminated string of at most 249
+/// bytes (EINVAL for a longer one, EFAULT for none), `flags` are MFD_CLOEXEC, MFD_ALLOW_SEALING,
+/// MFD_NOEXEC_SEAL and MFD_EXEC; EINVAL for another bit.
+///
+/// # Safety
+/// `name` is null or a readable string that ends before the page it lies in does, or within
+/// the 250 bytes read here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_memfd_create(name: *const c_char, flags: c_int) -> c_int {
+    if name.is_null() {
+        return -EFAULT;
+    }
+    let max = posix_abi::memfd::NAME_MAX;
+    let mut len = 0;
+    // SAFETY: the caller's promise; no byte past the terminator is read.
+    while len <= max && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    if len > max {
+        return -EINVAL;
+    }
+    // SAFETY: `len` bytes were read just now.
+    let name = unsafe { core::slice::from_raw_parts(name.cast::<u8>(), len) };
+    value(call(|| posix_abi::memfd::create(name, flags)).map(i64::from)) as c_int
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_close(fd: c_int) -> c_int {
     value(call(|| posix_abi::close(fd)).map(|()| 0)) as c_int

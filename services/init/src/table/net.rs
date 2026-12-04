@@ -124,8 +124,8 @@ pub const NETD: Record = Record {
         deadline_ns: 1000 * MS,
     }),
     priority: levels::NETD_STACK0.level,
-    // One above the priority: the switch thread of the service (netd/src/switch.rs)
-    // runs at 36, above the stack.
+    // The switch thread of the service (netd/src/switch.rs) runs at the ceiling, above the stack
+    // and the services (`levels::NETD_SWITCH`).
     ceiling: levels::NETD_SWITCH.level,
     // What the kernel charges to this quota is the translation tables of the
     // service's mappings (segments, stack, DMA objects, windows, the clients'
@@ -181,6 +181,9 @@ pub const NETD: Record = Record {
     budgets: NETD_BUDGETS,
     free: 0,
     broken_after: None,
+    // The first thread and the stack call the RAM file service and the entropy service; the
+    // switch calls none.
+    calls_at: levels::NETD_STACK0.level,
 };
 
 /// The PCI devices of the network on VZ's bus 0 (services/netd/src/pci.rs).
@@ -644,6 +647,7 @@ pub const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 // NET_TABLE copies the records of the shell's table by number: a table that

@@ -67,7 +67,7 @@
 use core::ops::Range;
 use proto_wire::{Header, Reader, Status};
 
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 /// The region of the loader: 16 MiB under the top of a process's lower
 /// half (spec 2, 3.2), which no program's segment may take.
@@ -196,7 +196,25 @@ pub enum Names {
         handle: u32,
         directory: bool,
     },
+    /// A timerfd of the layer (`posix_abi::timerfd`), which no service holds: the new image makes
+    /// it again. `word` is the clock in its low byte (`TIMERFD_REALTIME`, `TIMERFD_MONOTONIC`)
+    /// with `TIMERFD_NONBLOCK` and `TIMERFD_ARMED`; `deadline` is the next expiration in
+    /// nanoseconds of the monotonic counter, which goes on across the exec, and `period` the
+    /// interval (0 for none). A timer that is not armed carries 0 and 0. The count of expirations
+    /// is not carried: it is the number of deadlines the counter has passed.
+    Timerfd {
+        word: u32,
+        deadline: u64,
+        period: u64,
+    },
 }
+
+/// The bits of the word of `Names::Timerfd`: the clock of the timer in the low byte.
+pub const TIMERFD_REALTIME: u32 = 0;
+pub const TIMERFD_MONOTONIC: u32 = 1;
+pub const TIMERFD_CLOCK_MASK: u32 = 0xff;
+pub const TIMERFD_NONBLOCK: u32 = 1 << 8;
+pub const TIMERFD_ARMED: u32 = 1 << 9;
 
 /// A descriptor the child starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +248,11 @@ impl Descriptor {
             Names::Proc { node, pid, offset } => {
                 (9, node, u64::from(pid) | u64::from(offset) << 32, 0)
             }
+            Names::Timerfd {
+                word,
+                deadline,
+                period,
+            } => (13, word, deadline, period),
         };
         let mut out = [0; DESCRIPTOR];
         out[..4].copy_from_slice(&self.fd.to_le_bytes());
@@ -254,6 +277,7 @@ impl Descriptor {
         }
         if word(1) != 8
             && word(1) != 9
+            && word(1) != 13
             && !(matches!(word(1), 10..=12) && ram_generation <= 1)
             && (ram_generation != 0 || pipe_generation != 0)
         {
@@ -300,6 +324,20 @@ impl Descriptor {
                 pid: ram_generation as u32,
                 offset: (ram_generation >> 32) as u32,
             },
+            (13, word)
+                if matches!(
+                    word & TIMERFD_CLOCK_MASK,
+                    TIMERFD_REALTIME | TIMERFD_MONOTONIC
+                ) && word & !(TIMERFD_CLOCK_MASK | TIMERFD_NONBLOCK | TIMERFD_ARMED) == 0
+                    && (word & TIMERFD_ARMED != 0
+                        || (ram_generation == 0 && pipe_generation == 0)) =>
+            {
+                Names::Timerfd {
+                    word,
+                    deadline: ram_generation,
+                    period: pipe_generation,
+                }
+            }
             _ => return None,
         };
         ((fd as usize) < FD_MAX).then_some(Descriptor { fd, names })
@@ -1920,6 +1958,86 @@ mod tests {
         }
     }
 
+    /// A timerfd rides in the block and back with its clock, flags, deadline and period, needs no
+    /// slot, and a forged word, a disarmed timer with a deadline or an unknown clock is refused.
+    #[test]
+    fn a_timerfd_descriptor_goes_there_and_back_and_needs_no_slot() {
+        for (word, deadline, period) in [
+            (
+                TIMERFD_MONOTONIC | TIMERFD_ARMED,
+                123_456_789_012,
+                5_000_000,
+            ),
+            (
+                TIMERFD_REALTIME | TIMERFD_NONBLOCK | TIMERFD_ARMED,
+                u64::MAX,
+                0,
+            ),
+            (TIMERFD_MONOTONIC | TIMERFD_NONBLOCK, 0, 0),
+        ] {
+            let d = Descriptor {
+                fd: 7,
+                names: Names::Timerfd {
+                    word,
+                    deadline,
+                    period,
+                },
+            };
+            assert_eq!(Descriptor::read(&d.bytes()), Some(d));
+        }
+        let make = |word, deadline, period| {
+            Descriptor {
+                fd: 7,
+                names: Names::Timerfd {
+                    word,
+                    deadline,
+                    period,
+                },
+            }
+            .bytes()
+        };
+        // A clock the layer has no timer on, a flag nobody defined, a deadline on a disarmed timer.
+        assert_eq!(Descriptor::read(&make(2 | TIMERFD_ARMED, 1, 0)), None);
+        assert_eq!(Descriptor::read(&make(1 | 1 << 10, 0, 0)), None);
+        assert_eq!(Descriptor::read(&make(1, 5, 0)), None);
+        assert_eq!(Descriptor::read(&make(1, 0, 5)), None);
+        assert_eq!(
+            u32::from_le_bytes(make(1, 0, 0)[4..8].try_into().unwrap()),
+            13
+        );
+        let list = [Descriptor {
+            fd: 7,
+            names: Names::Timerfd {
+                word: TIMERFD_MONOTONIC | TIMERFD_ARMED,
+                deadline: 9,
+                period: 3,
+            },
+        }];
+        let mut out = vec![0; BLOCK_MAX];
+        let len = Block::write_with(
+            &mut out,
+            b"/bin/x",
+            b"/",
+            0,
+            [&b"x"[..]].into_iter(),
+            [].into_iter(),
+            &list,
+        )
+        .unwrap();
+        let read = Block::read(&out[..len]).unwrap();
+        assert_eq!(read.descriptors().next(), Some(list[0]));
+        for slot in [
+            Slot::Files,
+            Slot::Data,
+            Slot::Pipes,
+            Slot::Terminal,
+            Slot::Net,
+            Slot::Layer,
+        ] {
+            assert!(!read.needs(slot), "{slot:?}");
+        }
+    }
+
     /// A descriptor of the layer service rides in the block and back, a file and a directory, and
     /// needs the slot Layer and no other; a forged `directory` word is refused, and the kind 12
     /// followed the kinds that were there.
@@ -2316,7 +2434,7 @@ mod tests {
         assert_eq!(Slot::GIVEN[Slot::GIVEN.len() - 1], Slot::Layer);
         assert_eq!((Slot::Layer as usize) + 1, SLOTS);
         assert_eq!(SLOTS, 16);
-        assert_eq!((VERSION, START_VERSION), (8, 11));
+        assert_eq!((VERSION, START_VERSION), (9, 11));
         for (n, ok) in [(15, true), (16, false)] {
             let mut w = Writer::new();
             w.u32(n).unwrap();

@@ -657,23 +657,29 @@ pub fn breaks() -> Result<(), String> {
     unbound_break()?;
     crate::log_quiet::breaks()?;
     lent_breaks()?;
-    // init's table check: budgets that take all of a CPU must be refused.
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(crate::root())
-        .args([
-            "test",
-            "-p",
-            "init",
-            "--lib",
-            "--features",
-            "break-budget-share",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of init passed with break-budget-share".into());
+    // init's table check: budgets that take all of a CPU must be refused, and a service below the
+    // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
+    // ceiling of the client's record is no measure).
+    for (feature, what) in [
+        ("break-budget-share", "budgets that take all of a CPU pass"),
+        (
+            "break-calls-at-ignored",
+            "the rule 6.6 compares with the ceiling and ignores calls_at",
+        ),
+    ] {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(crate::root())
+                .args(["test", "-p", "init", "--lib", "--features", feature])
+                .output()
+                .map_err(|e| format!("cargo test: {e}"))?;
+        if out.status.success() {
+            return Err(format!(
+                "the host tests of init passed with {feature} ({what})"
+            ));
+        }
+        println!("budget-breaks: {feature} fails the host tests of init");
     }
-    println!("budget-breaks: break-budget-share fails the host tests of init");
     // init's journal of the overruns, and the three services with their request threads
     // unbound and init with no `free` level.
     crate::budget_journal::breaks()?;

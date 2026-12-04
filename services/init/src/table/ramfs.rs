@@ -130,6 +130,7 @@ const RAM_BASE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    calls_at: 0,
 };
 
 /// Standalone RAM probes use an explicit deterministic source.
@@ -185,6 +186,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        calls_at: 0,
     },
 ];
 
@@ -665,8 +667,9 @@ pub const RELIBC_TABLE: &[Record] = &[
 /// segments, a stack of 32 KiB, the 64 rings of 4 KiB and the tables of
 /// its 320 sessions, 256 births and 128 long operations in `.bss`; a
 /// handle for each long operation that waits and for each pass of a socket
-/// of the network service that a message holds (32 at most). 224 covers those
-/// two; the identity session each caller of the IPC calls leaves (up to 320),
+/// of the network service that a message holds (32 at most), and for each part of a memfd (128
+/// at most: the grower makes the memory object, the service holds the handle). 352 covers
+/// those three; the identity session each caller of the IPC calls leaves (up to 320),
 /// the tickets of named objects and the file service's notification take the
 /// rest of the table, whose end the kernel answers with LIMIT_REACHED to the
 /// sender (a pass then does not arrive).
@@ -674,7 +677,7 @@ pub const PIPE: Record = Record {
     name: "pipe",
     program: "pipe",
     quota: 160 * PAGE,
-    handle_limit: 224,
+    handle_limit: 352,
     restart: Restart::Never,
     budgets: PIPE_BUDGETS,
     free: SERVICE_FREE,
@@ -871,8 +874,11 @@ const STEPS_QUOTA: u64 = 640 * PAGE;
 /// of poll) measured 651 and 649 pages: 11 to 90% of 736. With 768 pages 90% is
 /// 691, 40 pages away, about two threads of a volley. The room that grows
 /// and the search by words (P6b-4a) added 10: 692 measured, and 800 pages
-/// leave 14.3% with 28 pages to 90%.
-pub(super) const PROCS_QUOTA: u64 = 800 * PAGE;
+/// leave 14.3% with 28 pages to 90%. The timerfd and memfd calls of the layer
+/// and of relibc (their tables, calls and tests) brought the slow growth to 721
+/// pages (723 with the larger quota in the table), over 90% of 800; with 832
+/// pages the 723 leave 13.1%, 25 pages to 90%.
+pub(super) const PROCS_QUOTA: u64 = 832 * PAGE;
 
 /// The runner of os-test (cargo xtask os-test, tests/os-test-run): the RAM
 /// files with the tests of the image, the terminal, process and clock services, and
