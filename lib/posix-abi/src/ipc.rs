@@ -54,10 +54,10 @@ fn now() -> u64 {
 /// Whether the session with the pipe service has been given the identity
 /// session of this image (a child of fork, whose session is new, is told
 /// NEED_ID and sends it).
-static IDENTITY_SENT: AtomicBool = AtomicBool::new(false);
+pub(crate) static IDENTITY_SENT: AtomicBool = AtomicBool::new(false);
 
 /// What NEED_ID of the service is as an errno.
-const NEED_ID: i32 = (proto_pipe::ipc::NEED_ID - proto_pipe::ipc::ERRNO) as i32;
+pub(crate) const NEED_ID: i32 = (proto_pipe::ipc::NEED_ID - proto_pipe::ipc::ERRNO) as i32;
 
 fn parse(bytes: &[u8], out: &mut [u8]) -> Result<Reply, i32> {
     let answer = Answer::parse(Reader::new(bytes)).map_err(|_| EIO)?;

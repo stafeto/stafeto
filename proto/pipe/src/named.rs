@@ -35,20 +35,35 @@ impl Endpoint {
             generation: 0,
         }
     }
+    /// An eventfd of the service: `EVENT_END | slot`, no generation.
+    pub const fn event(slot: u32) -> Self {
+        Self {
+            id: crate::event::EVENT_END | slot,
+            generation: 0,
+        }
+    }
     pub const fn is_named(self) -> bool {
         self.id & NAMED_END != 0
     }
     pub const fn is_sock(self) -> bool {
         self.id & crate::sock::SOCK_END != 0 && self.id & NAMED_END == 0
     }
+    pub const fn is_event(self) -> bool {
+        self.id & crate::event::EVENT_END != 0 && self.id & (NAMED_END | crate::sock::SOCK_END) == 0
+    }
     pub const fn slot(self) -> usize {
-        (self.id & !(NAMED_END | crate::sock::SOCK_END)) as usize
+        (self.id & !(NAMED_END | crate::sock::SOCK_END | crate::event::EVENT_END)) as usize
     }
     const fn valid(self) -> bool {
+        const KINDS: u32 = NAMED_END | crate::sock::SOCK_END | crate::event::EVENT_END;
         self.slot() < NAMED_MAX
             && self.is_named() == (self.generation != 0)
             && (self.id & crate::sock::SOCK_END == 0
-                || (self.id & NAMED_END == 0 && self.slot() < crate::sock::SOCKETS))
+                || (self.id & !crate::sock::SOCK_END & KINDS == 0
+                    && self.slot() < crate::sock::SOCKETS))
+            && (self.id & crate::event::EVENT_END == 0
+                || (self.id & !crate::event::EVENT_END & KINDS == 0
+                    && self.slot() < crate::event::EVENTFDS))
     }
     pub fn write(self, w: &mut Writer) -> Result<(), Status> {
         if !self.valid() {

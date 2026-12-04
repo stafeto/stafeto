@@ -19,6 +19,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
 use pipe::carry::{self, Carries, Carry};
 use pipe::ipc::{Block, Flow, IPC_TAG, Out};
+use pipe::sockets::Cred;
 use pipe::{Held, Pipes, Roots, Wakes};
 use posix_credentials::known::Known;
 use proto_init::ServiceArgs;
@@ -219,6 +220,8 @@ fn main(_: u64) -> u64 {
         generations: None,
         step_told: false,
         step_due: false,
+        notary_pending: false,
+        notary_seen: false,
         files_notify: None,
     };
     // The root of the service goes to the process service with the PIPE mark of the notary
@@ -304,6 +307,12 @@ struct PipeService {
     /// A step is due that no notification told: the next request or
     /// notification makes it and tries to tell again.
     step_due: bool,
+    /// The notary session is to be opened in a turn of the service's own (after its first
+    /// client's request, when the process service is up), so that the first call that learns
+    /// who its caller is does not pay for the connection and the registration.
+    notary_pending: bool,
+    /// A client's request has come (`notary_pending` was set for it).
+    notary_seen: bool,
     /// A copy of the file service's channel with NOTIFY alone, which its
     /// first BROKER_JOBS brought: told of a job nobody asked it for.
     files_notify: Option<Handle<Channel>>,
@@ -315,6 +324,9 @@ struct PipeService {
 static PARENT: AtomicU64 = AtomicU64::new(0);
 static CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LEVEL: AtomicU64 = AtomicU64::new(1);
+/// The root is registered with the process service, which is up then (the registrar's flag).
+static PROCESS_SERVICE_UP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 static REGISTRAR: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
 const REGISTRAR_BUFFER: usize = rt::abi::INIT_MSGBUF as usize + 4096;
 
@@ -322,7 +334,14 @@ extern "C" fn register_root(_: u64) -> ! {
     let parent = Handle::<Channel>::borrowed(rt::abi::Handle(PARENT.load(Ordering::Acquire)));
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(CHANNEL.load(Ordering::Acquire)));
     let level = LEVEL.load(Ordering::Acquire) as u8;
-    rt::roots::keep(&parent, &channel, proto_pipe::ROOT, level, "pipe")
+    rt::roots::keep_flagged(
+        &parent,
+        &channel,
+        proto_pipe::ROOT,
+        level,
+        "pipe",
+        &PROCESS_SERVICE_UP,
+    )
 }
 
 /// Where the service maps the process service's page of the credentials
@@ -341,13 +360,16 @@ fn generation(index: usize) -> u64 {
 /// Vouch through the notary session: what the process service says of the
 /// client whose identity session `identity` is a copy of (none for a
 /// channel of anyone else).
-fn vouch(notary: &Handle<Channel>, identity: &Handle<Channel>) -> Option<proto_process::WhoReply> {
+fn vouch(
+    notary: &Handle<Channel>,
+    identity: &Handle<Channel>,
+) -> Result<proto_process::WhoReply, Error> {
     let rights = Rights::NOTIFY | Rights::TRANSFER;
-    let copy = sys::handle_duplicate(identity, rights).ok()?;
+    let copy = sys::handle_duplicate(identity, rights)?;
     let request = proto_process::Method::Vouch.header().bytes();
-    let reply = sys::send_handles(notary, &request, [copy.erase()]).ok()?;
+    let reply = sys::send_handles(notary, &request, [copy.erase()]).map_err(|r| r.error)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    proto_process::WhoReply::read(reply.bytes(&mut buffer)).ok()
+    proto_process::WhoReply::read(reply.bytes(&mut buffer)).map_err(|_| Error::BadState)
 }
 
 /// ShareHeld through the notary session: what right the record `index`
@@ -446,6 +468,12 @@ impl PipeService {
             s.data.identity = Some(channel);
             s.data.known = Known::new();
         }
+        // Until the root is registered the process service may not be up (in an image without
+        // one it never is), and a connection to it waits in init: no call of a client's request
+        // waits for it, and a client that has no identity session to show is not asked for one.
+        if !PROCESS_SERVICE_UP.load(Ordering::Acquire) {
+            return Err(NOT_ALLOWED);
+        }
         if s.data.identity.is_none() {
             return Err(NEED_ID);
         }
@@ -454,11 +482,28 @@ impl PipeService {
         }
         let notary = self.notary.as_ref().expect("the notary session");
         let identity = s.data.identity.as_ref().expect("the identity session");
+        let mut closed = false;
         let credentials = s
             .data
             .known
-            .credentials(generation, || vouch(notary, identity))
-            .ok_or(NOT_ALLOWED)?;
+            .credentials(generation, || match vouch(notary, identity) {
+                Ok(who) => Some(who),
+                Err(e) => {
+                    closed = e == Error::PeerClosed;
+                    None
+                }
+            });
+        if closed {
+            // The process service went (it restarts): the next call connects again and maps
+            // the page of its generations anew.
+            self.notary = None;
+            if self.generations.take().is_some() {
+                // SAFETY: the page at GENERATIONS_ADDRESS is this service's own mapping, and the
+                // next read of it comes after `notary_ready` has mapped it again.
+                let _ = unsafe { sys::mem_unmap(&self.process, GENERATIONS_ADDRESS, 4096) };
+            }
+        }
+        let credentials = credentials.ok_or(NOT_ALLOWED)?;
         Ok(Who {
             uid: credentials.euid,
             gid: credentials.egid,
@@ -805,7 +850,7 @@ impl PipeService {
         if let Some(key) = read.key
             && (!self.ops.waits(s.label(), key)
                 || self.watches.get(s.label(), key).is_some()
-                || ((endpoint.is_named() || endpoint.is_sock())
+                || ((endpoint.is_named() || endpoint.is_sock() || endpoint.is_event())
                     && self.io[((key & 0xffff_ffff) - 1) as usize].endpoint != endpoint))
         {
             return Answer::Status(Status::Kernel(Error::BadState));
@@ -845,7 +890,7 @@ impl PipeService {
         if let Some(key) = write.key
             && (!self.ops.waits(s.label(), key)
                 || self.watches.get(s.label(), key).is_some()
-                || ((endpoint.is_named() || endpoint.is_sock())
+                || ((endpoint.is_named() || endpoint.is_sock() || endpoint.is_event())
                     && self.io[((key & 0xffff_ffff) - 1) as usize].endpoint != endpoint))
         {
             return Answer::Status(Status::Kernel(Error::BadState));
@@ -918,7 +963,7 @@ impl PipeService {
         };
         #[cfg(feature = "steps")]
         let t_parse = rt::time::now();
-        let mut queues = [0u8; watch::MAX];
+        let mut queues = [0u16; watch::MAX];
         let mut ready = watch::Ready {
             len: set.len,
             events: [0; watch::MAX],
@@ -929,7 +974,7 @@ impl PipeService {
                 Ok(value) => value,
                 Err(code) => return status(code),
             };
-            *queue = canonical as u8;
+            *queue = canonical as u16;
             ready.events[i] = events & (set.items[i].events | watch::ALWAYS);
         }
         rt::service::step_detail(set.len as u64);
@@ -1288,6 +1333,35 @@ impl PipeService {
 
     /// The socket calls that answer at once: the body after the socket.
     fn sock_call(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>, m: Method) -> Answer {
+        // The calls that snapshot the caller's credentials (SO_PEERCRED) may bring a copy of the
+        // identity session of its process as their one handle; a session that has none yet is
+        // told NEED_ID and the layer repeats the call with the copy. Any other failure to learn
+        // who the caller is leaves the socket without a snapshot: a connect never fails for it.
+        let snapshot = matches!(
+            m,
+            Method::SockPair | Method::SockListen | Method::SockConnect
+        );
+        let cred = if snapshot {
+            let offered = match r.handles.len() {
+                0 => None,
+                1 => match r.handles.take::<Channel>(0) {
+                    Ok(h) => Some(h),
+                    Err(e) => return Answer::Status(Status::Kernel(e)),
+                },
+                _ => return Answer::Status(Status::BadSize),
+            };
+            let who = self
+                .who(s, offered)
+                .map(|who| Cred::of(who.pid, who.uid, who.gid));
+            match pipe::sockets::snapshot_of(who, NEED_ID) {
+                Ok(cred) => cred,
+                Err(code) => return status(code),
+            }
+        } else if !r.handles.is_empty() {
+            return Answer::Status(Status::BadSize);
+        } else {
+            Cred::NONE
+        };
         let mut body = r.body();
         let label = r.label();
         let mut wakes = Wakes::default();
@@ -1312,6 +1386,7 @@ impl PipeService {
                             domain,
                             kind,
                             flags,
+                            cred,
                         ) {
                             Ok((a, b)) => Ok(words(r, &[a, b])),
                             Err(code) => Ok(status(code)),
@@ -1342,11 +1417,13 @@ impl PipeService {
                         Method::SockListen => {
                             let backlog = body.u32().map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            let _ = self.pipes.sock_snapshot(held, end, cred);
                             self.pipes.sock_listen(held, end, backlog).map(|()| None)
                         }
                         Method::SockConnect => {
                             let addr = Addr::read(&mut body).map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            let _ = self.pipes.sock_snapshot(held, end, cred);
                             match self.pipes.sock_connect(held, end, addr, &mut wakes) {
                                 Ok(None) => Ok(None),
                                 // The layer connects again as a long operation.
@@ -1380,6 +1457,15 @@ impl PipeService {
                             let set = body.u32().map_err(Answer::Status)?;
                             let value = body.u32().map_err(Answer::Status)?;
                             body.finish().map_err(Answer::Status)?;
+                            if option == proto_pipe::sock::OPT_PEERCRED {
+                                if set != 0 {
+                                    return Ok(status(proto_pipe::sock::NO_OPTION));
+                                }
+                                return Ok(match self.pipes.sock_peercred(held, end) {
+                                    Ok(c) => words(r, &[c.pid, c.uid, c.gid]),
+                                    Err(code) => status(code),
+                                });
+                            }
                             self.pipes
                                 .sock_option(held, end, option, set != 0, value)
                                 .map(Some)
@@ -1547,6 +1633,7 @@ impl PipeService {
         let mut wakes = Wakes::default();
         let put = self.pipes.sock_send(
             &s.data.held,
+            s.data.root,
             endpoint,
             send.flags,
             &fds[..send.nfds],
@@ -1959,6 +2046,7 @@ const PROBE_METHODS: &[u16] = &[
     44,
     45,
     46,
+    47,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -1984,6 +2072,11 @@ impl Service<0> for PipeService {
 
     fn request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
         self.due();
+        if !self.notary_seen && PROCESS_SERVICE_UP.load(Ordering::Acquire) {
+            self.notary_seen = true;
+            self.notary_pending = true;
+            self.kick();
+        }
         // VerifySession goes through the root alone, and the root has no
         // other request.
         if (r.label() == proto_pipe::ROOT) != (r.method() == Method::VerifySession as u16) {
@@ -2028,6 +2121,23 @@ impl Service<0> for PipeService {
                     .create(&mut s.data.held, r.label(), s.data.root, flags)
                 {
                     Ok((read, write)) => words(r, &[read, write]),
+                    Err(code) => status(code),
+                }
+            }
+            Some(Method::EventfdCreate) => {
+                let mut body = r.body();
+                let (initial, flags) = match (body.u32(), body.u32()) {
+                    (Ok(initial), Ok(flags)) if body.finish().is_ok() => (initial, flags),
+                    _ => return Answer::Status(Status::BadSize),
+                };
+                if s.data.held.count() + self.named.reservations(s.label()) + 1 > HELD_MAX {
+                    return status(proto_pipe::MFILE);
+                }
+                match self
+                    .pipes
+                    .event_create(&mut s.data.held, s.data.root, initial, flags)
+                {
+                    Ok(id) => words(r, &[id]),
                     Err(code) => status(code),
                 }
             }
@@ -2179,6 +2289,15 @@ impl Service<0> for PipeService {
             return;
         }
         self.step_told = false;
+        if self.notary_pending {
+            // Once, as a turn of its own: the connection to the process service and the page of
+            // the generations. A refusal leaves them to the first call that needs them.
+            self.notary_pending = false;
+            rt::service::step_own();
+            let _ = self.notary_ready();
+            self.kick();
+            return;
+        }
         if self.watch_turn() {
             return;
         }

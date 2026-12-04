@@ -201,6 +201,8 @@ extern "C" fn stafeto_steps_ticks() -> u64 {
     rt::time::now()
 }
 
+#[cfg(feature = "lifetime-probe")]
+mod core_flock;
 #[cfg(feature = "lock-fifo-full")]
 mod lock_fifo_full;
 #[cfg(feature = "lifetime-probe")]

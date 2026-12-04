@@ -823,6 +823,30 @@ impl Transport {
         Ok((read, write))
     }
 
+    /// EVENTFD_CREATE: a new eventfd with the counter `initial`, its description number.
+    pub fn event_create(
+        &self,
+        initial: u32,
+        semaphore: bool,
+        nonblock: bool,
+    ) -> Result<u32, FsError> {
+        let mut w = proto_wire::Writer::new();
+        let flags = if nonblock { proto_pipe::NONBLOCK } else { 0 }
+            | if semaphore {
+                proto_pipe::event::SEMAPHORE
+            } else {
+                0
+            };
+        proto_pipe::Method::EventfdCreate
+            .header()
+            .write(&mut w)
+            .and_then(|()| w.u32(initial))
+            .and_then(|()| w.u32(flags))
+            .map_err(|_| FsError::Io)?;
+        let [id, _] = self.pipe_send(w.as_bytes())?;
+        Ok(id)
+    }
+
     /// Capture the complete held outcome before the descriptor becomes public.
     pub fn opened_target(held: rt::fs::PreparedOpen, access: u32) -> Result<Target, FsError> {
         if access > proto_fs::READ_WRITE {
@@ -993,8 +1017,14 @@ impl Transport {
             Target::Pipe(end) => {
                 let [pipe, _] = self.pipe_call(proto_pipe::Method::Stat, end, None)?;
                 Ok(NodeInfo {
-                    kind: if end & proto_pipe::sock::SOCK_END != 0 {
+                    // The numbers of passes (`PASS` and above) are never a held end, and an eventfd
+                    // has no file behind it.
+                    kind: if end >= proto_pipe::sock::PASS {
+                        FIFO
+                    } else if end & proto_pipe::sock::SOCK_END != 0 {
                         SOCKET
+                    } else if end & proto_pipe::event::EVENT_END != 0 {
+                        ANON
                     } else {
                         FIFO
                     },

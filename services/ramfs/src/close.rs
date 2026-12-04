@@ -257,6 +257,35 @@ mod tests {
         assert_eq!(locks.count(inode), 3);
     }
     #[test]
+    fn a_flock_lives_until_the_close_of_the_last_alias_of_its_description() {
+        let mut ram = Ram::default();
+        let mut fds = fds();
+        let mut locks = locks();
+        let fd = ram
+            .open(&mut fds, "/tmp/probe", proto_fs::READ_ONLY)
+            .unwrap();
+        let held = ram.capture_description(&fds, fd).unwrap().0;
+        let inode = ram.live_description(&fds, held).unwrap().0;
+        let flock = Owner::Flock {
+            slot: held.description.slot,
+            generation: held.description.generation,
+        };
+        set(&mut ram, &mut locks, inode, flock, 0);
+        // The close of one number of the description leaves its flock.
+        let close = event(&ram, &fds, fd, 48, false);
+        assert_eq!(
+            ram.close_event(&mut fds, &mut locks, close),
+            Ok(Some(inode))
+        );
+        assert!(locks.holds(flock));
+        assert_eq!(locks.count(inode), 1);
+        // The close of the last one takes it with the description.
+        let last = event(&ram, &fds, fd, 49, true);
+        assert_eq!(ram.close_event(&mut fds, &mut locks, last), Ok(Some(inode)));
+        assert!(!locks.holds(flock));
+        assert_eq!(locks.count(inode), 0);
+    }
+    #[test]
     fn reordered_final_alias_preserves_custody_and_late_numeric_close_revokes_new_pid_lock() {
         let mut ram = Ram::default();
         let mut fds = fds();
@@ -348,7 +377,7 @@ mod tests {
         cursor.restart();
         let result = locks.sweep(storage, &mut cursor, 1, |owner| match owner {
             Owner::Process(_) => true,
-            Owner::Description { slot, generation } => {
+            Owner::Description { slot, generation } | Owner::Flock { slot, generation } => {
                 descriptions.live(Token { slot, generation })
             }
         });

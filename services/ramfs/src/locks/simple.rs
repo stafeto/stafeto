@@ -252,6 +252,9 @@ impl Holders {
             Owner::Description { slot, generation } => {
                 generation.rotate_left(17) ^ u64::from(slot) ^ (1 << 63)
             }
+            Owner::Flock { slot, generation } => {
+                generation.rotate_left(29) ^ u64::from(slot) ^ (1 << 62)
+            }
         };
         (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize % OWNERS
     }
@@ -618,6 +621,7 @@ impl SimpleLocks {
                 if overlaps
                     && let Some(kind) = kind
                     && (kind_of == Kind::Write || kind == Kind::Write)
+                    && Self::meets(&words, request.owner)
                 {
                     return Err(Error::Conflict(Lock {
                         owner: Self::owner_of(&words),
@@ -856,8 +860,15 @@ impl SimpleLocks {
         if first.is_none() && second.is_none() {
             return Ok(false);
         }
+        // A final close of the description ends its flock with its OFD locks.
+        let flock = match second {
+            Some(Owner::Description { slot, generation }) => {
+                Some(Owner::Flock { slot, generation })
+            }
+            _ => None,
+        };
         self.remove(storage, inode, |owner| {
-            Some(owner) == first || Some(owner) == second
+            Some(owner) == first || Some(owner) == second || Some(owner) == flock
         })
     }
     fn remove(
@@ -1253,11 +1264,20 @@ impl SimpleLocks {
     fn words(&self, storage: &Storage<'_>, id: u32) -> [u64; 5] {
         storage.lock_page_words(self.page(id), id as usize % SLOTS * BYTES)
     }
+    /// Whether the stored record is in the space of `owner`, read from the tag of the record.
+    #[inline(always)]
+    fn meets(words: &[u64; 5], owner: Owner) -> bool {
+        ((words[3] >> 32) & 255 == 3) == matches!(owner, Owner::Flock { .. })
+    }
     #[inline(always)]
     fn owner_of(words: &[u64; 5]) -> Owner {
         match (words[3] >> 32) & 255 {
             1 => Owner::Process(words[3] as u32),
             2 => Owner::Description {
+                slot: words[3] as u16,
+                generation: words[2],
+            },
+            3 => Owner::Flock {
                 slot: words[3] as u16,
                 generation: words[2],
             },
@@ -1299,8 +1319,12 @@ impl SimpleLocks {
                 bytes[28] = 1;
                 bytes[24..28].copy_from_slice(&pid.to_le_bytes());
             }
-            Owner::Description { slot, generation } => {
-                bytes[28] = 2;
+            Owner::Description { slot, generation } | Owner::Flock { slot, generation } => {
+                bytes[28] = if matches!(lock.owner, Owner::Flock { .. }) {
+                    3
+                } else {
+                    2
+                };
                 bytes[16..24].copy_from_slice(&generation.to_le_bytes());
                 bytes[24..28].copy_from_slice(&u32::from(slot).to_le_bytes());
             }
@@ -3148,5 +3172,135 @@ mod tests {
                 }
             }
         }
+    }
+    fn whole(file: Token, owner: Owner, kind: Option<Kind>) -> Request {
+        request(file, owner, 0, 0, kind)
+    }
+
+    #[test]
+    fn flock_conflicts_with_flock_of_another_description_only() {
+        let always = |_: Owner| true;
+        let mut ram = crate::Ram::default();
+        let file = inode(&mut ram, b"flock");
+        let mut table = fresh();
+        let (one, two) = (
+            Owner::Flock {
+                slot: 3,
+                generation: 1,
+            },
+            Owner::Flock {
+                slot: 4,
+                generation: 1,
+            },
+        );
+        let same_description = Owner::Description {
+            slot: 3,
+            generation: 1,
+        };
+        let by_process = Owner::Process(256);
+        let mut set = |table: &mut SimpleLocks, owner, kind| {
+            table.set(&mut ram.storage, payer(1), whole(file, owner, kind), always)
+        };
+        // LOCK_EX against LOCK_SH and LOCK_EX of another description.
+        assert_eq!(set(&mut table, one, Some(Kind::Write)), Ok(()));
+        assert!(matches!(
+            set(&mut table, two, Some(Kind::Read)),
+            Err(Error::Conflict(lock)) if lock.owner == one
+        ));
+        assert!(matches!(
+            set(&mut table, two, Some(Kind::Write)),
+            Err(Error::Conflict(_))
+        ));
+        // The locks of fcntl never meet it, in either direction.
+        assert_eq!(set(&mut table, by_process, Some(Kind::Write)), Ok(()));
+        assert_eq!(set(&mut table, by_process, None), Ok(()));
+        assert_eq!(set(&mut table, same_description, Some(Kind::Write)), Ok(()));
+        assert_eq!(set(&mut table, same_description, None), Ok(()));
+        // An unlock by the owner lets the other description in.
+        assert_eq!(set(&mut table, one, None), Ok(()));
+        assert_eq!(set(&mut table, two, Some(Kind::Read)), Ok(()));
+        assert_eq!(set(&mut table, one, Some(Kind::Read)), Ok(()));
+        assert!(matches!(
+            set(&mut table, one, Some(Kind::Write)),
+            Err(Error::Conflict(lock)) if lock.owner == two
+        ));
+    }
+
+    #[test]
+    fn a_change_from_shared_to_exclusive_with_no_rival_is_one_step() {
+        let always = |_: Owner| true;
+        let mut ram = crate::Ram::default();
+        let file = inode(&mut ram, b"convert");
+        let mut table = fresh();
+        let owner = Owner::Flock {
+            slot: 7,
+            generation: 2,
+        };
+        let rival = Owner::Flock {
+            slot: 8,
+            generation: 2,
+        };
+        let mut set = |table: &mut SimpleLocks, owner, kind| {
+            table.set(&mut ram.storage, payer(1), whole(file, owner, kind), always)
+        };
+        assert_eq!(set(&mut table, owner, Some(Kind::Read)), Ok(()));
+        assert_eq!(set(&mut table, owner, Some(Kind::Write)), Ok(()));
+        assert_eq!(set(&mut table, owner, Some(Kind::Read)), Ok(()));
+        // With a rival the change is refused and the shared lock stays.
+        assert_eq!(set(&mut table, rival, Some(Kind::Read)), Ok(()));
+        assert!(matches!(
+            set(&mut table, owner, Some(Kind::Write)),
+            Err(Error::Conflict(_))
+        ));
+        let list = list_of(&table, &ram, file);
+        assert_eq!(list.len(), 2);
+        assert!(
+            list.iter()
+                .all(|(lock, _)| lock.kind == Kind::Read
+                    && matches!(lock.owner, Owner::Flock { .. }))
+        );
+    }
+
+    #[test]
+    fn the_last_reference_of_the_description_releases_its_flock_and_ofd_locks() {
+        let always = |_: Owner| true;
+        let mut ram = crate::Ram::default();
+        let file = inode(&mut ram, b"release");
+        let mut table = fresh();
+        let flock = Owner::Flock {
+            slot: 3,
+            generation: 1,
+        };
+        let ofd = Owner::Description {
+            slot: 3,
+            generation: 1,
+        };
+        let other = Owner::Flock {
+            slot: 4,
+            generation: 1,
+        };
+        let process = Owner::Process(256);
+        for (owner, first, length) in [(flock, 0, 0), (ofd, 10, 5), (process, 0, 1)] {
+            let lock = request(file, owner, first, length, Some(Kind::Write));
+            table.set(&mut ram.storage, payer(1), lock, always).unwrap();
+        }
+        // The close of a duplicate takes the locks of the process and no flock.
+        table
+            .close_owners(&mut ram.storage, file, Some(process), None)
+            .unwrap();
+        assert_eq!(list_of(&table, &ram, file).len(), 2);
+        assert!(table.holds(flock) && table.holds(ofd));
+        // The other description cannot lock until the last reference goes.
+        let rival = whole(file, other, Some(Kind::Read));
+        assert!(matches!(
+            table.set(&mut ram.storage, payer(1), rival, always),
+            Err(Error::Conflict(_))
+        ));
+        table
+            .close_owners(&mut ram.storage, file, Some(process), Some(ofd))
+            .unwrap();
+        assert!(list_of(&table, &ram, file).is_empty());
+        assert!(!table.holds(flock) && !table.holds(ofd));
+        assert_eq!(table.set(&mut ram.storage, payer(1), rival, always), Ok(()));
     }
 }
