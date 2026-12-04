@@ -100,7 +100,7 @@ static void unlock_by_duplicate(void) {
     row("flock.unlock-by-duplicate", ok);
 }
 
-/* The lock ends with the last descriptor of the description, not with the first close. */
+/* The lock ends with the last descriptor of the description; the first close leaves it. */
 static void last_close_releases(void) {
     int a = open_file(), b = open_file(), d = -1, ok = 0;
     if (a >= 0 && b >= 0 && flock(a, LOCK_EX) == 0 && (d = dup(a)) >= 0) {
