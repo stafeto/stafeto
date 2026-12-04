@@ -83,7 +83,7 @@ One CPU under `-icount` (deterministic: the guest's clock counts its instruction
 | load paced at 100 us | 468, 477, 483 | 333, 333, 427 |
 | control (rest again) | 308, 273, 308 | 181, 181, 206 |
 
-The longest response of any period was 950 us at most before (820 and 679 in the others) and 549 us at most after; no period was late, and the budget of the switch never ran out in a rest phase. A budget spent once in a phase of load happened in some runs on both sides and was told, without a late period.
+The longest response of any period in a run was 950, 820 and 773 us before and 483, 549 and 573 us after; no period was late, and the budget of the switch never ran out in a rest phase. A budget spent once in a phase of load happened in some runs on both sides and was told, without a late period.
 
 One CPU cannot show the worst case the computation describes: the clients stand at 30 and 31, below the switch, and call the services synchronously, so no service has more than one request in its queue and the switch finds its turn after the request in progress. The phase `aligned` of the probe builds the coincidence on purpose (100 repetitions of 60 threads released together 23 us before a deadline of the switch's timer, the budgets of the RAM file, pipe, terminal and data file services and of the console driver spent in every repetition) and the longest response was 540 to 602 us.
 
