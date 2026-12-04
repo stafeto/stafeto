@@ -1206,17 +1206,23 @@ impl Watching {
                         // taken here; a notice of another source that comes first is a wake like
                         // any, and the turn looks again.
                         drop(labelled);
-                        if let Ok(taken) = crate::fast::try_receive(&channel)
-                            && !matches!(
-                                taken,
-                                sys::Received::Notification {
+                        // A notice that was pending first comes out first: it stays a wake, and
+                        // the second try takes the one of the session (two tries at most: the
+                        // channel holds one notice for each source).
+                        let mut woken = false;
+                        for _ in 0..2 {
+                            match crate::fast::try_receive(&channel) {
+                                Ok(sys::Received::Notification {
                                     source: rt::abi::Source::Session,
                                     label: l,
                                     bits: rt::abi::CLIENT_GONE,
                                     ..
-                                } if l == label
-                            )
-                        {
+                                }) if l == label => break,
+                                Ok(_) => woken = true,
+                                Err(_) => break,
+                            }
+                        }
+                        if woken {
                             drop(guard);
                             for subscription in &mut self.subscriptions {
                                 subscription.fresh = false;
