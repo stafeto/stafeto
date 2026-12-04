@@ -1096,8 +1096,9 @@ pub const MREMAP_DONTUNMAP: c_int = 4;
 /// without `MREMAP_MAYMOVE`. The mappings hold the description in the service, so the growth
 /// works after the last descriptor of the file was closed.
 pub fn remap(old: usize, old_len: usize, new_len: usize, flags: c_int) -> Result<usize, c_int> {
-    #[cfg(feature = "break-wl-mremap-enosys")]
-    return Err(ENOSYS);
+    if cfg!(feature = "break-wl-mremap-enosys") {
+        return Err(ENOSYS);
+    }
     if flags & !(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 {
         return Err(EINVAL);
     }
