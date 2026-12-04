@@ -533,16 +533,14 @@ pub fn call_ceiling(kind: usize) -> u32 {
     }
 }
 
-/// The highest ceiling each kind ever had: the numbers the first count showed (cargo xtask
-/// layer-steps, 3 December, slice 1 of #663: kind 63 one call, the steps of the jobs and of the build
-/// two, the start sixteen). A ceiling above its record fails the host test
-/// `the_ceilings_of_the_calls_only_go_down`. The record is edited by nobody to make room for a call:
-/// a kind that needs more than it had is a step that went back into the loop, and the slice that
-/// does it says why in its own note first.
+/// The record of the ceilings: each kind has the number its ceiling has, and the host test
+/// `the_ceilings_of_the_calls_only_go_down` fails when the two tables differ anywhere. A ceiling
+/// that goes down is lowered here in the same edit, and one that goes up is raised in two places of
+/// one file, which a review sees at once: a kind that needs more calls than it had is a step that
+/// went back into the loop, and the slice that does it says why in its own note first.
 #[cfg(test)]
 pub fn call_record(kind: usize) -> u32 {
     match kind {
-        63 => 1,
         64 | 68 => 2,
         70 => 16,
         _ => 0,
@@ -1263,22 +1261,17 @@ mod tests {
 
     #[test]
     fn the_ceilings_of_the_calls_only_go_down() {
+        // The record equals the ceiling in every kind: a ceiling raised alone fails here, and so does
+        // one lowered alone, so every change of a ceiling is two edits in one place.
         for kind in 0..=80 {
-            assert!(
-                call_ceiling(kind) <= call_record(kind),
-                "the ceiling of kind {kind} is {}, over its record {}",
+            assert_eq!(
                 call_ceiling(kind),
-                call_record(kind)
+                call_record(kind),
+                "the ceiling of kind {kind} and its record differ"
             );
         }
-        // The record is the first count of the calls (slice 1 of #663).
-        assert_eq!(
-            [63, 64, 68, 70].map(call_record),
-            [1, 2, 2, 16],
-            "the record is not edited to make room for a call"
-        );
-        // The first slice that takes a call out of the loop took kind 63 to 0.
-        assert_eq!(call_ceiling(63), 0);
+        // Slice 2 of #663 took kind 63 to 0; slice 1 had it at 1.
+        assert_eq!([63, 64, 68, 70].map(call_ceiling), [0, 2, 2, 16]);
     }
 
     #[test]
