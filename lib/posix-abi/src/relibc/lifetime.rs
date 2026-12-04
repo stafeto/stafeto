@@ -37,6 +37,37 @@ pub(super) enum Claim {
     Pinned,
 }
 
+/// The places whose thread is made and stopped: the state between
+/// `create` (the place is LIVE, the thread has never run) and `start`.
+/// A bit a place; `start` takes the bit, so a thread starts once.
+pub(super) struct Stopped(AtomicU64);
+
+impl Stopped {
+    pub(super) const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// The thread of place `index` is made and stopped.
+    pub(super) fn mark(&self, index: usize) {
+        self.0.fetch_or(1 << index, Ordering::AcqRel);
+    }
+
+    /// Takes the right to start the thread of place `index`: true once
+    /// for each `mark`.
+    pub(super) fn claim(&self, index: usize) -> bool {
+        self.0.fetch_and(!(1 << index), Ordering::AcqRel) & (1 << index) != 0
+    }
+
+    pub(super) fn clear(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    fn is_stopped(&self, index: usize) -> bool {
+        self.0.load(Ordering::Acquire) & (1 << index) != 0
+    }
+}
+
 /// A sender's pin of a row: the collector leaves the row alone while a pin
 /// stands. Dropping it gives the pin back.
 pub(super) struct Pin<'a> {
@@ -303,6 +334,73 @@ impl Lifetime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The creation of a thread in its states: free, MAKING (reserved),
+    /// created stopped (LIVE and marked), entered (relibc's part, which the
+    /// layer does not see: the place is unchanged), started (the mark is
+    /// taken, the place stays LIVE).
+    #[test]
+    fn create_enter_start_moves_the_place_once() {
+        let row = Lifetime::new();
+        let stopped = Stopped::new();
+        assert_eq!(row.flags(), FREE);
+        assert!(row.reserve());
+        assert_eq!(row.flags(), MAKING);
+        // `start` of a place that `create` has not finished is refused.
+        assert!(!stopped.claim(3));
+        row.set_flags(LIVE);
+        stopped.mark(3);
+        assert!(stopped.is_stopped(3));
+        // Entered: relibc writes its own words, the layer's word is the same.
+        assert_eq!(row.flags(), LIVE);
+        assert!(stopped.claim(3));
+        assert!(!stopped.is_stopped(3));
+        assert_eq!(row.flags(), LIVE);
+        // A second start of the same thread is refused, and so is another place.
+        assert!(!stopped.claim(3));
+        assert!(!stopped.claim(4));
+    }
+
+    /// A start that fails after relibc entered the thread: the rollback
+    /// takes the place back to MAKING (the generation is spent), the
+    /// teardown detaches and frees it, and the place is reserved again with
+    /// a new generation and a fresh mark.
+    #[test]
+    fn a_failed_start_after_entered_rolls_the_place_back_and_reuses_it() {
+        let row = Lifetime::new();
+        let stopped = Stopped::new();
+        assert!(row.reserve());
+        row.set_flags(LIVE);
+        stopped.mark(5);
+        let generation = row.load() >> 6;
+        // relibc entered the thread; `start` claims it and the kernel refuses.
+        assert!(stopped.claim(5));
+        row.rollback();
+        assert_eq!(row.flags(), MAKING);
+        let owner = row.token(5).unwrap();
+        row.begin_detach(owner);
+        assert!(row.finish_detach(owner));
+        row.free();
+        assert_eq!(row.flags(), FREE);
+        // The mark is gone with the claim: the failed thread cannot start.
+        assert!(!stopped.claim(5));
+        assert!(row.reserve());
+        assert_eq!(row.load() >> 6, generation + 1);
+        row.set_flags(LIVE);
+        stopped.mark(5);
+        assert!(stopped.claim(5));
+    }
+
+    /// A child of `fork` has no thread that was made and not started.
+    #[test]
+    fn fork_drops_the_marks_of_stopped_threads() {
+        let stopped = Stopped::new();
+        stopped.mark(2);
+        stopped.mark(9);
+        stopped.clear();
+        assert!(!stopped.claim(2));
+        assert!(!stopped.claim(9));
+    }
 
     #[test]
     fn native_cleanup_debt_stays_making_on_repeated_end_observation() {
