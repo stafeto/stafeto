@@ -6,14 +6,16 @@
 //! service answers COPYING with a ticket, and the wait for the copy. The series prints `copy <path>
 //! sent at <ms> ms of uptime` before the open and `copy <path> ended at <ms> ms of uptime` when
 //! the wait says the copy is made (the exit code 0), so the probe reads how long a program waited
-//! for a copy up. The wait asks WAIT every millisecond.
+//! for a copy up. The wait is the C library's: WAIT with a notification of its own channel, then `receive`.
 
-use super::{NameMethod, call, say, session, take_root, usleep};
+use super::{NameMethod, call, say, session, take_root};
 use proto_fs::names as n;
 use proto_wire::Writer;
 
-/// How many times WAIT is asked (a millisecond apart) before the copy counts as lost.
+/// How many times WAIT is asked before the copy counts as lost.
 const POLLS: u32 = 120_000;
+/// The level of the program, the shell's.
+const PROGRAM_LEVEL: u8 = 30;
 
 pub fn copy(path: &[u8]) -> i32 {
     let text = core::str::from_utf8(path).unwrap_or("?");
@@ -41,12 +43,34 @@ fn run(path: &[u8]) -> i32 {
         say(format_args!("copy FAILED: the open was not COPYING"));
         return 1;
     };
+    // The wait of the C library: WAIT with a notification of the program's own channel, which the
+    // service keeps until the copy ends (and with it lends the worker the level of this program),
+    // then `receive`, then WAIT again for the outcome.
+    let Ok(channel) = rt::sys::channel_create(PROGRAM_LEVEL) else {
+        say(format_args!("copy FAILED: no channel"));
+        return 1;
+    };
+    let mut armed = false;
     for _ in 0..POLLS {
         let mut w = Writer::new();
         if n::write_wait(ticket, &mut w).is_err() {
             return 1;
         }
-        let Some(a) = call(&names, w.as_bytes(), rt::handle::Outgoing::new()) else {
+        let answer = if armed {
+            call(&names, w.as_bytes(), rt::handle::Outgoing::new())
+        } else {
+            let Ok(labelled) = rt::sys::handle_label(
+                &channel,
+                rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER,
+                ticket,
+                PROGRAM_LEVEL,
+            ) else {
+                say(format_args!("copy FAILED: no notification"));
+                return 1;
+            };
+            call(&names, w.as_bytes(), [labelled.erase()])
+        };
+        let Some(a) = answer else {
             say(format_args!("copy FAILED: no answer"));
             return 1;
         };
@@ -61,8 +85,9 @@ fn run(path: &[u8]) -> i32 {
             ));
             return 1;
         }
-        // SAFETY: a plain call of relibc.
-        unsafe { usleep(1_000) };
+        armed = true;
+        // The copy goes on: the service notifies when it ends.
+        let _ = rt::sys::receive(&channel);
     }
     say(format_args!("copy FAILED: the copy did not end"));
     1
