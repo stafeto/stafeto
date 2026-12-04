@@ -2890,6 +2890,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(network_databases());
             files
         }
+        "boot-wl-pair.img" | "boot-wl-pair-file.img" | "boot-wl-pair-break.img" => {
+            let mut files = vec![
+                dir("/bin"),
+                file("/bin/wl-pair-client", 0o755, ROOT, "wl-pair-client"),
+                dir("/dev"),
+            ];
+            files.extend(devices());
+            files.extend(network_databases());
+            files
+        }
         "boot-posix-sock.img" => {
             let mut files = vec![
                 dir("/bin"),

@@ -129,6 +129,9 @@ table-loader-channels = []
 table-posix-poll = []
 # The C probe of the descriptor calls Wayland needs (xtask posix-fdx).
 table-posix-fdx = []
+# The pair probe of libwayland (xtask wl-pair): the pools of the client from memfd, and from files.
+table-wl-pair = []
+table-wl-pair-file = []
 # The C probe of sockets (xtask posix-sock).
 table-posix-sock = []
 # The C probe of message queues, semaphores and shared memory (xtask posix-ipc).

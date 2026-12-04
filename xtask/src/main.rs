@@ -187,6 +187,7 @@ mod wcet;
 mod wfc;
 mod wfd;
 mod window;
+mod wl_pair;
 mod workflows;
 
 use std::ffi::OsString;
@@ -2817,6 +2818,7 @@ commands:
   layer-probe [steps] attach and detach layers of the RAM file service in QEMU; steps
             measures the steps of the layer calls under -icount
   posix-fdx [--part P | --break NAME] run the C probe of the descriptor calls Wayland needs (SO_PEERCRED, descriptors in flight, later flock, eventfd, memfd, timerfd, signalfd) in QEMU and set its lines against Linux's: on a Linux host the same C files are built and run there and must print tests/posix-fdx/linux.txt; elsewhere `linux: skipped`; the departures are in tests/posix-fdx/departures.txt
+  wl-pair [breaks] run the pair probe of libwayland in QEMU (tests/wl-pair): a libwayland server on relibc starts its client with posix_spawn, checks the pixels of shared pools (memfd, then files of the runtime directory), grows a pool with mremap, reads SO_PEERCRED and takes SIGCHLD and its own SIGTERM through the signalfd of its loop; both modes must print `ticks 50 checked N matched N` (N at least 5), `peer pid matches child: yes`, `child exit 0` and exit with 0; `breaks` runs the three deliberate breaks (no SO_PEERCRED, mremap answering ENOSYS, F_GET_SEALS of a file not failing)
   posix-fdx-steps run that probe under -icount with the pipe service's steps told, against term B
   posix-fdx-breaks run that probe built with each deliberate break of the memfd and signalfd rows (eight: the features break-memfd-* and break-signalfd-*, also `posix-fdx --break NAME`); the rows each break is made for must print another outcome
   posix-sock run the C probe of sockets in QEMU
@@ -3146,6 +3148,7 @@ fn main() {
         Some("posix-fdx") => posix_fdx::probe(&args[1..]),
         Some("posix-fdx-steps") => posix_fdx::steps(),
         Some("posix-fdx-breaks") => posix_fdx::breaks(),
+        Some("wl-pair") => wl_pair::run(&args[1..]),
         Some("posix-sock") => posix_sock_probe(),
         Some("posix-sock-steps") => posix_sock_steps(),
         Some("posix-ipc") => posix_ipc_probe(),
@@ -11627,6 +11630,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-fdx", || posix_fdx::probe(&[])),
         job("posix-fdx-steps", posix_fdx::steps),
         job("posix-fdx-breaks", posix_fdx::breaks),
+        job("wl-pair", || wl_pair::run(&[])),
+        job("wl-pair-breaks", || wl_pair::run(&["breaks".to_owned()])),
         job("posix-sock", posix_sock_probe),
         job("posix-sock-steps", posix_sock_steps),
         job("posix-ipc", posix_ipc_probe),
@@ -15979,6 +15984,19 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The deliberate breaks of the pair probe (`cargo xtask wl-pair breaks`) live in the layer.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-abi",
+        "--features",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
     failed.lint(cargo().args([
         "clippy",
         "--package",
@@ -18905,6 +18923,8 @@ mod entropy_in_images_tests {
             ("main::END_RESET_PROGRAMS", &END_RESET_PROGRAMS),
             ("main::POWER_BUTTON_PROGRAMS", &POWER_BUTTON_PROGRAMS),
             ("posix_fdx::PROGRAMS", &crate::posix_fdx::PROGRAMS),
+            ("wl_pair::PROGRAMS", &crate::wl_pair::PROGRAMS),
+            ("wl_pair::PROGRAMS_FILE", &crate::wl_pair::PROGRAMS_FILE),
             (
                 "posix_fdx::PROGRAMS_STEPS",
                 &crate::posix_fdx::PROGRAMS_STEPS,
