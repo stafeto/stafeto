@@ -210,7 +210,7 @@ pub enum Names {
     /// A signalfd of the layer (`posix_abi::signalfd`), which no service holds: the new image
     /// makes it again. `word` is `SIGNALFD_NONBLOCK` or 0; `mask` the signals it reads, as the
     /// layer's sets are (bit n - 1 for signal n), never SIGKILL or SIGSTOP. The signals pending
-    /// for the thread that calls the exec travel in the block, not here.
+    /// for the thread that calls the exec travel elsewhere in the block.
     Signalfd {
         word: u32,
         mask: u64,

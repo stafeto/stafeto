@@ -41,8 +41,8 @@ break-resend-all = ["layer"]
 # off the page that a thread's poll on a signalfd waits for, so the signalfd has nothing to read.
 break-signalfd-router = []
 # Deliberate breakage (cargo xtask posix-fdx --break signalfd-publish-late): a poll on a signalfd
-# publishes its flag and signal set after its last look at the signals, not before it: a signal
-# that comes between finds no one waiting (a lost wake-up).
+# publishes its flag and signal set after its last look at the signals: a signal that comes
+# between the look and the publication finds no one waiting (a lost wake-up).
 break-signalfd-publish-late = []
 # Deliberate breakage (cargo xtask posix-fdx --break signalfd-foreign-read): a read of a signalfd
 # takes the pending signals of the other threads of the process.
