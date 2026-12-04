@@ -69,9 +69,24 @@ pub enum Dir {
 }
 
 impl Ram {
+    /// One synchronous call of the loop to the RAM file service, counted with the ticks it waited
+    /// (the build with the feature `steps`): the tally of the calls to the data file service has
+    /// its twin for this service, told and not judged.
+    fn timed<T>(&mut self, call: impl FnOnce(&mut Files) -> T) -> T {
+        #[cfg(feature = "steps")]
+        {
+            let began = rt::time::now();
+            let done = call(&mut self.files);
+            crate::data::ram_call(rt::time::now().saturating_sub(began));
+            done
+        }
+        #[cfg(not(feature = "steps"))]
+        call(&mut self.files)
+    }
+
     fn cancel(&mut self, r: &mut Resolve) {
         if let Some(job) = r.job.take() {
-            self.files.path_cancel(job);
+            self.timed(|f| f.path_cancel(job));
         }
     }
 }
@@ -82,13 +97,13 @@ impl Lower for Ram {
     type Link = Link;
 
     fn guard(&mut self) -> R<()> {
-        self.files.guard()
+        self.timed(|f| f.guard())
     }
 
     fn open_dir_start(&mut self, path: &[u8]) -> R<Dir> {
         let flags = proto_fs::READ_ONLY | proto_fs::DIRECTORY_ONLY;
         Ok(Dir::Opening(Resolve {
-            job: Some(self.files.path_start(None, path, true)?),
+            job: Some(self.timed(|f| f.path_start(None, path, true))?),
             goal: Goal::Open(flags),
         }))
     }
@@ -101,7 +116,7 @@ impl Lower for Ram {
         else {
             return Ok(true);
         };
-        match self.files.path_open_poll(job, *flags)? {
+        match self.timed(|f| f.path_open_poll(job, *flags))? {
             Some((fd, _)) => {
                 *dir = Dir::Open(fd);
                 Ok(true)
@@ -123,7 +138,7 @@ impl Lower for Ram {
     fn close_dir(&mut self, dir: Dir) {
         match dir {
             Dir::Open(fd) => {
-                let _ = self.files.close(fd);
+                let _ = self.timed(|f| f.close(fd));
             }
             Dir::Opening(mut resolve) => self.cancel(&mut resolve),
         }
@@ -145,7 +160,7 @@ impl Lower for Ram {
         };
         // No place for a job (or the key is taken) is a start made again in the next step, the
         // answer a session with no path job free gets.
-        match self.files.change_start_once(&start) {
+        match self.timed(|f| f.change_start_once(&start)) {
             Ok(_) => {}
             Err(Status::Unknown(proto_fs::JOBS_FULL)) => {
                 return Err(Status::Unknown(proto_fs::TOO_MANY_OPEN_FILES));
@@ -165,7 +180,7 @@ impl Lower for Ram {
         match &mut link.state {
             LinkState::Stepping => {
                 let mut bytes = [0u8; RESULT_MAX];
-                match self.files.change_step_once(link.key, &mut bytes) {
+                match self.timed(|f| f.change_step_once(link.key, &mut bytes)) {
                     Ok(None) => Ok(None),
                     Ok(Some(done)) => {
                         let len = done.length.min(RESULT_MAX).min(link.text.len());
@@ -179,14 +194,14 @@ impl Lower for Ram {
                     }
                     Err(Status::Unknown(proto_fs::RESOLVING | proto_fs::JOBS_FULL)) => Ok(None),
                     Err(e) => {
-                        let _ = self.files.change_release_once(link.key);
+                        let _ = self.timed(|f| f.change_release_once(link.key));
                         Err(e)
                     }
                 }
             }
             LinkState::Releasing => {
                 // Release answers 0 for any key; a failed one is asked again in the next step.
-                if self.files.change_release_once(link.key).is_err() {
+                if self.timed(|f| f.change_release_once(link.key)).is_err() {
                     return Ok(None);
                 }
                 if let Some(e) = link.failed.take() {
@@ -199,12 +214,12 @@ impl Lower for Ram {
     }
 
     fn readlink_cancel(&mut self, link: Link) {
-        let _ = self.files.change_release_once(link.key);
+        let _ = self.timed(|f| f.change_release_once(link.key));
     }
 
     fn stat_start(&mut self, path: &[u8], follow: bool) -> R<Resolve> {
         Ok(Resolve {
-            job: Some(self.files.path_start(None, path, follow)?),
+            job: Some(self.timed(|f| f.path_start(None, path, follow))?),
             goal: Goal::Stat,
         })
     }
@@ -213,15 +228,17 @@ impl Lower for Ram {
         let Some(job) = probe.job.as_mut() else {
             return Err(Status::Unknown(proto_fs::STALE_PROOF));
         };
-        Ok(self.files.path_stat_poll(job)?.map(|info| LowerStat {
-            kind: info.kind,
-            mode: info.permissions,
-            uid: info.uid,
-            gid: info.gid,
-            ino: info.inode,
-            atime: ns_of(info.access_time),
-            mtime: ns_of(info.modify_time),
-        }))
+        Ok(self
+            .timed(|f| f.path_stat_poll(job))?
+            .map(|info| LowerStat {
+                kind: info.kind,
+                mode: info.permissions,
+                uid: info.uid,
+                gid: info.gid,
+                ino: info.inode,
+                atime: ns_of(info.access_time),
+                mtime: ns_of(info.modify_time),
+            }))
     }
 
     fn stat_cancel(&mut self, mut probe: Resolve) {
