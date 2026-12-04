@@ -913,18 +913,35 @@ pub fn file_flock(fd: c_int, operation: c_int) -> Result<c_int, c_int> {
     const LOCK_EX: c_int = 2;
     const LOCK_NB: c_int = 4;
     const LOCK_UN: c_int = 8;
-    let fd = u32::try_from(fd).map_err(|_| constants::EBADF)?;
-    let target = shared::with_fd(fd, |files| files.target(fd).map_err(error))?;
+    // The operation is checked before the descriptor, as Linux does.
     let kind = match operation & !LOCK_NB {
         LOCK_SH => proto_fs::LockKind::Read,
         LOCK_EX => proto_fs::LockKind::Write,
         LOCK_UN => proto_fs::LockKind::Unlock,
         _ => return Err(constants::EINVAL),
     };
+    let fd = u32::try_from(fd).map_err(|_| constants::EBADF)?;
+    let target = shared::with_fd(fd, |files| files.target(fd).map_err(error))?;
     if !matches!(target, posix_fs::Target::Ram(_)) {
         return Err(constants::ENOLCK);
     }
+    let input = lock_fields::Input {
+        command: proto_fs::LockCommand::SetFlock,
+        kind,
+        whence: 0,
+        start: 0,
+        length: 0,
+        pid: 0,
+    };
+    // A request that may wait tries once as a nonblocking one: the lock that is free is taken in
+    // one step of the service, and only a refusal goes to the wait.
     if operation & LOCK_NB == 0 && kind != proto_fs::LockKind::Unlock {
+        let outcome = lock_call::operation(fd, input);
+        // SAFETY: the command sets and never reads back, so no caller address is written.
+        match unsafe { input.finish(core::ptr::null_mut(), outcome) } {
+            Err(constants::EAGAIN) => {}
+            done => return done,
+        }
         lock_wait::operation(
             fd,
             lock_wait::Input {
@@ -938,14 +955,6 @@ pub fn file_flock(fd: c_int, operation: c_int) -> Result<c_int, c_int> {
         )?;
         return Ok(0);
     }
-    let input = lock_fields::Input {
-        command: proto_fs::LockCommand::SetFlock,
-        kind,
-        whence: 0,
-        start: 0,
-        length: 0,
-        pid: 0,
-    };
     let outcome = lock_call::operation(fd, input);
     // SAFETY: the command sets and never reads back, so no caller address is written.
     unsafe { input.finish(core::ptr::null_mut(), outcome) }
