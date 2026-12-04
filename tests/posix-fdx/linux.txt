@@ -49,7 +49,7 @@ memfd.exec-keeps: yes
 memfd.fstat: yes
 memfd.seals-keymap: yes
 memfd.no-sealing-eperm: yes
-memfd.get-seals-on-file-einval: yes
+memfd.seals-on-no-memfd-einval: yes
 memfd.map-past-end: yes
 memfd.private-copy: yes
 memfd.shrink-no-sigbus: no

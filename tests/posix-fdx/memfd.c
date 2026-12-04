@@ -257,18 +257,27 @@ static void no_sealing_eperm(void) {
     row("memfd.no-sealing-eperm", ok);
 }
 
-/* The calls of seals on a descriptor that is no memfd: an open file and a pipe are EINVAL. */
-static void get_seals_on_file(void) {
-    int file = open(fdx_self, O_RDONLY), p[2], ok = 0;
-    if (file >= 0 && pipe(p) == 0) {
-        ok = fcntl(file, F_GET_SEALS) == -1 && errno == EINVAL;
-        ok = ok && fcntl(p[0], F_GET_SEALS) == -1 && errno == EINVAL;
-        ok = ok && fcntl(file, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EINVAL;
+/* The calls of seals on a descriptor that is no memfd are EINVAL. A pipe says so on every system.
+ * A file says so too unless its file system keeps seals, as tmpfs does on Linux, so the file of
+ * the probe itself is asked in the guest alone. */
+static void seals_on_no_memfd(void) {
+    int p[2], ok = 0;
+    if (pipe(p) == 0) {
+        ok = fcntl(p[0], F_GET_SEALS) == -1 && errno == EINVAL;
+        ok = ok && fcntl(p[1], F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EINVAL;
         close(p[0]);
         close(p[1]);
     }
-    if (file >= 0) close(file);
-    row("memfd.get-seals-on-file-einval", ok);
+#ifdef FDX_GUEST
+    int file = open(fdx_self, O_RDONLY);
+    ok = ok && file >= 0;
+    if (file >= 0) {
+        ok = ok && fcntl(file, F_GET_SEALS) == -1 && errno == EINVAL;
+        ok = ok && fcntl(file, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EINVAL;
+        close(file);
+    }
+#endif
+    row("memfd.seals-on-no-memfd-einval", ok);
 }
 
 /* A mapping longer than the file is made; the pages the file has work and a reference to the
@@ -451,7 +460,7 @@ void fdx_memfd(void) {
     fstat_row();
     seals_keymap();
     no_sealing_eperm();
-    get_seals_on_file();
+    seals_on_no_memfd();
     map_past_end();
     private_copy();
     shrink_no_sigbus();
