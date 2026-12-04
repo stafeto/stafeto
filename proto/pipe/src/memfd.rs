@@ -10,9 +10,11 @@
 //!
 //! - MEMFD_CREATE: body the flags u32 (`ALLOW_SEALING`, `NOEXEC_SEAL`), then the name (at most
 //!   `NAME_MAX` bytes). Reply: status, the description u32.
-//! - MEMFD_TRUNCATE: the end, the new size u64. Reply: status, `done` u32 and the capacity u64.
-//!   `done` is 1 when the size is set; 0 when the size is above the capacity and the caller makes
-//!   a part for it (MEMFD_GROW). SEALED for `SEAL_SHRINK` or `SEAL_GROW` in the way, NO_SPACE past
+//! - MEMFD_TRUNCATE: the end, the new size u64. Reply: status, `done` u32, the capacity u64 and
+//!   the size the file had u64. `done` is 1 when the size is set; 0 when the size is above the
+//!   capacity and the caller makes a part for it (MEMFD_GROW). SEALED for `SEAL_SHRINK` or
+//!   `SEAL_GROW` in the way, and for a shortening with `SEAL_WRITE` or `SEAL_FUTURE_WRITE` set
+//!   (the caller zeroes the bytes that leave the file, which a write seal forbids), NO_SPACE past
 //!   `SIZE_MAX`.
 //! - MEMFD_GROW: the end, the capacity the caller saw u64, the new size u64, and one handle: the
 //!   part, a memory object with MAP_READ, MAP_WRITE, DUPLICATE and TRANSFER whose first byte is
@@ -32,6 +34,21 @@
 //! - MEMFD_SEALS: the end, the operation u32 (`SEALS_GET`, `SEALS_ADD`), the seals u32. Reply:
 //!   status, the seals u32. SEALED (EPERM) for an add with `SEAL_SEAL` set, INVALID for a bit that
 //!   is no seal.
+//! - MEMFD_RW: the end, the operation u32 (`RW_READ`, `RW_WRITE`, `RW_SEEK`), the length u64, the
+//!   position i64 and the mode u32. The service keeps the offset of the open file description (the
+//!   holders of one description share it) and does the arithmetic of one call in one step; the
+//!   bytes move in the caller, through mappings of the parts. For `RW_READ` and `RW_WRITE` the
+//!   mode is `RW_AT` (the position is the place, the offset stays: pread, pwrite) or 0 (the
+//!   place is the offset, which moves past the bytes). A read gives the bytes between the place
+//!   and the end of the file, at most the length; a write gives the length and sets the size to
+//!   the end of the write when that is above it. A write needs the capacity: when its end is above
+//!   it the reply has `done` 0 and nothing changes, the caller grows the file (MEMFD_TRUNCATE and
+//!   MEMFD_GROW) and asks again. For `RW_SEEK` the mode is the whence (`WHENCE_SET`, `WHENCE_CUR`,
+//!   `WHENCE_END`, `WHENCE_DATA`, `WHENCE_HOLE`) and the position the distance. Reply: status, the
+//!   place u64 (for a seek the new offset), the count u64, the size u64, the capacity u64 and
+//!   `done` u32. SEALED for a write with `SEAL_WRITE` or `SEAL_FUTURE_WRITE` set, or with
+//!   `SEAL_GROW` set and the end above the size, INVALID for a negative place or offset, NO_SPACE
+//!   for an end past `SIZE_MAX`, NO_DATA for `WHENCE_DATA` or `WHENCE_HOLE` at or past the end.
 //! - GET_FLAGS: `RDWR` with `NONBLOCK`. SET_FLAGS: `NONBLOCK`. STAT: the slot and the size.
 
 /// A memfd's description number: `MEMFD_END | slot`.
@@ -78,6 +95,25 @@ pub const SEAL_EXEC: u32 = 0x20;
 /// Every seal there is.
 pub const SEALS_ALL: u32 = 0x3f;
 
+/// MEMFD_RW operation: read.
+pub const RW_READ: u32 = 0;
+/// MEMFD_RW operation: write.
+pub const RW_WRITE: u32 = 1;
+/// MEMFD_RW operation: seek.
+pub const RW_SEEK: u32 = 2;
+/// MEMFD_RW mode of a read or write: at the position given, the offset stays.
+pub const RW_AT: u32 = 1;
+/// MEMFD_RW whence: the distance from the start.
+pub const WHENCE_SET: u32 = 0;
+/// MEMFD_RW whence: from the offset.
+pub const WHENCE_CUR: u32 = 1;
+/// MEMFD_RW whence: from the end of the file.
+pub const WHENCE_END: u32 = 2;
+/// MEMFD_RW whence: the next data at or after the position.
+pub const WHENCE_DATA: u32 = 3;
+/// MEMFD_RW whence: the next hole at or after the position.
+pub const WHENCE_HOLE: u32 = 4;
+
 /// MEMFD_SEALS: the seals as they are.
 pub const SEALS_GET: u32 = 0;
 /// MEMFD_SEALS: add the seals of the word.
@@ -85,6 +121,8 @@ pub const SEALS_ADD: u32 = 1;
 
 /// The size does not fit: past `SIZE_MAX`, the parts of the file or the service are all used (ENOSPC).
 pub const NO_SPACE: u32 = 724;
+/// No data or hole at the place of a seek (ENXIO).
+pub const NO_DATA: u32 = 727;
 /// A seal forbids it (EPERM).
 pub const SEALED: u32 = 725;
 /// MEMFD_GROW: the capacity is not the one the caller saw; ask again.

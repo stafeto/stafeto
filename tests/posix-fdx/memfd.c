@@ -2,7 +2,7 @@
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
 /* memfd: an anonymous file in memory (memfd_create(2)), its growth, its mappings and its seals
- * (fcntl(2) F_ADD_SEALS). */
+ * (fcntl(2) F_ADD_SEALS), read, write and the offset, and mremap of its mappings. */
 
 #include "fdx.h"
 
@@ -21,6 +21,12 @@
 #include <unistd.h>
 
 #define PAGE 4096
+
+/* Linux's values, for a header that has none. */
+#ifndef SEEK_DATA
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
+#endif
 
 /* A shared mapping of `len` bytes of the file, or NULL with errno set. */
 static char *map(int fd, size_t len, int prot) {
@@ -450,6 +456,279 @@ static void map_tail_grows(void) {
     row("memfd.map-tail-grows", ok);
 }
 
+
+/* A pattern byte of the file at `i`. */
+static unsigned char pat(size_t i) { return (unsigned char)(i * 7 + (i >> 8)); }
+
+static int fill_ok(const unsigned char *b, size_t from, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (b[i] != pat(from + i)) return 0;
+    return 1;
+}
+
+/* write, then read from the start: a file of more than the window of the guest's copy (256 KiB). */
+static void read_write(void) {
+    int fd = memfd_create("rw", 0), ok = 0;
+    static unsigned char big[270 * 1024 + 3];
+    if (fd >= 0) {
+        for (size_t i = 0; i < sizeof big; i++) big[i] = pat(i);
+        ok = write(fd, "hello", 5) == 5 && lseek(fd, 0, SEEK_SET) == 0;
+        char b[8] = {0};
+        ok = ok && read(fd, b, 8) == 5 && memcmp(b, "hello", 5) == 0 && read(fd, b, 8) == 0;
+        ok = ok && lseek(fd, 0, SEEK_SET) == 0 && write(fd, big, sizeof big) == (ssize_t)sizeof big;
+        struct stat st;
+        ok = ok && fstat(fd, &st) == 0 && st.st_size == (off_t)sizeof big;
+        memset(big, 0, sizeof big);
+        ok = ok && lseek(fd, 0, SEEK_SET) == 0 && read(fd, big, sizeof big) == (ssize_t)sizeof big &&
+             fill_ok(big, 0, sizeof big);
+        /* A read of nothing and a read at the end. */
+        ok = ok && read(fd, big, 0) == 0 && read(fd, big, 10) == 0;
+        close(fd);
+    }
+    row("memfd.read-write", ok);
+}
+
+/* The offset belongs to the open file description: the child's reads and the parent's go on one
+ * after the other, and no byte is read twice. */
+static void shared_offset(void) {
+    int fd = memfd_create("offset", 0), ok = 0;
+    unsigned char data[64], got[16];
+    for (int i = 0; i < 64; i++) data[i] = (unsigned char)(i + 1);
+    if (fd >= 0 && write(fd, data, 64) == 64 && lseek(fd, 0, SEEK_SET) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            if (read(fd, got, 16) != 16 || memcmp(got, data, 16) != 0) _exit(1);
+            _exit(0);
+        }
+        ok = exited_ok(pid) && read(fd, got, 16) == 16 && memcmp(got, data + 16, 16) == 0;
+        /* The parent moves the offset and the next child reads on from there. */
+        pid = ok ? fork() : -1;
+        if (pid == 0) {
+            if (read(fd, got, 16) != 16 || memcmp(got, data + 32, 16) != 0) _exit(1);
+            _exit(0);
+        }
+        ok = ok && exited_ok(pid) && lseek(fd, 0, SEEK_CUR) == 48;
+        /* A child's seek moves the parent's offset. */
+        pid = ok ? fork() : -1;
+        if (pid == 0) _exit(lseek(fd, 8, SEEK_SET) == 8 ? 0 : 1);
+        ok = ok && exited_ok(pid) && read(fd, got, 4) == 4 && memcmp(got, data + 8, 4) == 0;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.shared-offset", ok);
+}
+
+/* pread and pwrite leave the offset alone; a pwrite past the end makes the file longer, with
+ * zeros between. */
+static void pread_pwrite(void) {
+    int fd = memfd_create("pp", 0), ok = 0;
+    if (fd >= 0) {
+        char b[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+        struct stat st;
+        ok = pwrite(fd, "abc", 3, 100) == 3 && lseek(fd, 0, SEEK_CUR) == 0 && fstat(fd, &st) == 0 &&
+             st.st_size == 103;
+        ok = ok && pread(fd, b, 3, 100) == 3 && memcmp(b, "abc", 3) == 0 &&
+             lseek(fd, 0, SEEK_CUR) == 0;
+        char z[100];
+        memset(z, 1, sizeof z);
+        ok = ok && pread(fd, z, 100, 0) == 100;
+        for (int i = 0; i < 100 && ok; i++) ok = z[i] == 0;
+        /* At and past the end: nothing; a short read at the end of the file. */
+        ok = ok && pread(fd, b, 8, 103) == 0 && pread(fd, b, 8, 1000) == 0 &&
+             pread(fd, b, 8, 100) == 3;
+        errno = 0;
+        ok = ok && pwrite(fd, "x", 1, -1) == -1 && errno == EINVAL;
+        errno = 0;
+        ok = ok && pread(fd, b, 1, -1) == -1 && errno == EINVAL;
+        close(fd);
+    }
+    row("memfd.pread-pwrite", ok);
+}
+
+/* lseek from the end and from the offset, and what a seek that ends below 0 is. */
+static void lseek_end(void) {
+    int fd = memfd_create("seek", 0), ok = 0;
+    if (fd >= 0 && ftruncate(fd, 2 * PAGE) == 0) {
+        static char full[2 * PAGE];
+        memset(full, 'd', sizeof full);
+        ok = pwrite(fd, full, sizeof full, 0) == (ssize_t)sizeof full;
+        ok = ok && lseek(fd, 0, SEEK_END) == 2 * PAGE && lseek(fd, -3, SEEK_END) == 2 * PAGE - 3 &&
+             lseek(fd, 2, SEEK_CUR) == 2 * PAGE - 1 && lseek(fd, 5, SEEK_SET) == 5;
+        errno = 0;
+        ok = ok && lseek(fd, -6, SEEK_CUR) == -1 && errno == EINVAL && lseek(fd, 0, SEEK_CUR) == 5;
+        errno = 0;
+        ok = ok && lseek(fd, -1, SEEK_SET) == -1 && errno == EINVAL;
+        errno = 0;
+        ok = ok && lseek(fd, 0, 77) == -1 && errno == EINVAL;
+        /* A seek past the end is allowed and reads nothing. */
+        char b[4];
+        ok = ok && lseek(fd, 3 * PAGE, SEEK_SET) == 3 * PAGE && read(fd, b, 4) == 0;
+        /* A file written to the end is data to the end, and its hole is the end. */
+        ok = ok && lseek(fd, 100, SEEK_DATA) == 100 && lseek(fd, 100, SEEK_HOLE) == 2 * PAGE;
+        errno = 0;
+        ok = ok && lseek(fd, 2 * PAGE, SEEK_DATA) == -1 && errno == ENXIO;
+        close(fd);
+    }
+    row("memfd.lseek-end", ok);
+}
+
+/* A write past the end makes the file longer (and a map sees what the write put there, as the
+ * write sees what the map put). */
+static void write_grows(void) {
+    int fd = memfd_create("wg", 0), ok = 0;
+    static char data[5000];
+    memset(data, 'w', sizeof data);
+    if (fd >= 0) {
+        struct stat st;
+        ok = write(fd, data, 3000) == 3000 && fstat(fd, &st) == 0 && st.st_size == 3000;
+        ok = ok && write(fd, data, sizeof data) == (ssize_t)sizeof data && fstat(fd, &st) == 0 &&
+             st.st_size == 8000;
+        char *p = ok ? map(fd, 8000, PROT_READ | PROT_WRITE) : NULL;
+        ok = ok && p && p[0] == 'w' && p[7999] == 'w' && p[8000 - 1] == 'w';
+        if (p) {
+            p[10] = 'M';
+            char b[1] = {0};
+            ok = ok && pread(fd, b, 1, 10) == 1 && b[0] == 'M';
+            ok = ok && pwrite(fd, "N", 1, 11) == 1 && p[11] == 'N';
+            /* The size set by ftruncate and then written: the parts hold what was written. */
+            munmap(p, 8000);
+        }
+        close(fd);
+    }
+    row("memfd.write-grows", ok);
+}
+
+/* F_SEAL_WRITE and F_SEAL_FUTURE_WRITE refuse write and pwrite with EPERM, reads go on, and
+ * F_SEAL_GROW refuses a write that makes the file longer. */
+static void write_sealed_eperm(void) {
+    int fd = memfd_create("ws", MFD_ALLOW_SEALING), ok = 0;
+    if (fd >= 0 && write(fd, "0123456789", 10) == 10 && fcntl(fd, F_ADD_SEALS, F_SEAL_GROW) == 0) {
+        errno = 0;
+        ok = pwrite(fd, "z", 1, 10) == -1 && errno == EPERM && pwrite(fd, "z", 1, 9) == 1;
+        ok = ok && lseek(fd, 0, SEEK_END) == 10;
+        errno = 0;
+        ok = ok && write(fd, "z", 1) == -1 && errno == EPERM;
+        ok = ok && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == 0;
+        errno = 0;
+        ok = ok && write(fd, "y", 1) == -1 && errno == EPERM;
+        errno = 0;
+        ok = ok && pwrite(fd, "y", 1, 0) == -1 && errno == EPERM;
+        char b[4] = {0};
+        ok = ok && pread(fd, b, 4, 0) == 4 && memcmp(b, "0123", 4) == 0;
+        ok = ok && lseek(fd, 0, SEEK_SET) == 0 && read(fd, b, 4) == 4;
+    }
+    if (fd >= 0) close(fd);
+    row("memfd.write-sealed-eperm", ok);
+}
+
+/* A file shortened and made longer again, and one written past the old end, shows zeros where the
+ * bytes left the file, through read, pread and a mapping alike. */
+static void shrink_grow_zero(void) {
+    int fd = memfd_create("zero", 0), ok = 0;
+    if (fd >= 0 && ftruncate(fd, 3 * PAGE) == 0) {
+        char *p = map(fd, 3 * PAGE, PROT_READ | PROT_WRITE);
+        ok = p != NULL;
+        if (p) {
+            memset(p, 'S', 3 * PAGE);
+            ok = ftruncate(fd, 100) == 0 && ftruncate(fd, 3 * PAGE) == 0;
+            for (int i = 0; i < 3 * PAGE && ok; i++) ok = p[i] == (i < 100 ? 'S' : 0);
+            static char b[3 * PAGE];
+            ok = ok && pread(fd, b, sizeof b, 0) == (ssize_t)sizeof b;
+            for (int i = 0; i < 3 * PAGE && ok; i++) ok = b[i] == (i < 100 ? 'S' : 0);
+            /* A write past the end reaches over the old bytes too. */
+            ok = ok && ftruncate(fd, 10) == 0 && pwrite(fd, "E", 1, 2 * PAGE) == 1 &&
+                 p[2 * PAGE] == 'E' && p[10] == 0 && p[PAGE] == 0 && p[2 * PAGE - 1] == 0;
+            munmap(p, 3 * PAGE);
+        }
+        close(fd);
+    }
+    row("memfd.shrink-grow-zero", ok);
+}
+
+/* A mapping of one page of a file with a mapping of its own right after it. */
+static char *blocked(int fd, int other, char **second) {
+    char *region = mmap(NULL, 8 * PAGE, PROT_READ, MAP_SHARED, other, 0);
+    if (region == MAP_FAILED) return NULL;
+    munmap(region, 8 * PAGE);
+    char *a = mmap(region, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (a == MAP_FAILED) return NULL;
+    *second = mmap(a + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, other, 0);
+    return *second == MAP_FAILED || *second != a + PAGE ? NULL : a;
+}
+
+/* mremap with MREMAP_MAYMOVE: the pages of the file that follow, at a new place when something
+ * is mapped right after the range; the bytes kept, the new range zero and shared with the file. */
+static void mremap_maymove(void) {
+    int fd = memfd_create("mv", 0), other = memfd_create("other", 0), ok = 0;
+    if (fd >= 0 && other >= 0 && ftruncate(fd, PAGE) == 0 && ftruncate(other, 8 * PAGE) == 0) {
+        char *second = NULL;
+        char *a = blocked(fd, other, &second);
+        ok = a != NULL;
+        if (ok) {
+            a[0] = 'a';
+            a[PAGE - 1] = 'z';
+            ok = ftruncate(fd, 3 * PAGE) == 0;
+            char *q = ok ? mremap(a, PAGE, 3 * PAGE, MREMAP_MAYMOVE) : MAP_FAILED;
+            ok = ok && q != MAP_FAILED && q != a && q[0] == 'a' && q[PAGE - 1] == 'z';
+            for (int i = PAGE; i < 3 * PAGE && ok; i++) ok = q[i] == 0;
+            if (ok) {
+                q[3 * PAGE - 1] = 'e';
+                char b[1] = {0};
+                ok = pread(fd, b, 1, 3 * PAGE - 1) == 1 && b[0] == 'e';
+                /* A shorter mapping keeps the first pages. */
+                char *r = mremap(q, 3 * PAGE, 2 * PAGE, MREMAP_MAYMOVE);
+                ok = ok && r == q && r[0] == 'a';
+                munmap(r, 2 * PAGE);
+            }
+            munmap(second, PAGE);
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (other >= 0) close(other);
+    row("memfd.mremap-maymove", ok);
+}
+
+/* mremap without MREMAP_MAYMOVE grows in place when the pages after the range are free, and is
+ * ENOMEM when they are not. */
+static void mremap_in_place(void) {
+    int fd = memfd_create("ip", 0), other = memfd_create("other2", 0), ok = 0;
+    if (fd >= 0 && other >= 0 && ftruncate(fd, 4 * PAGE) == 0 && ftruncate(other, 8 * PAGE) == 0) {
+        char *second = NULL;
+        char *a = blocked(fd, other, &second);
+        ok = a != NULL;
+        if (ok) {
+            a[1] = 'i';
+            errno = 0;
+            ok = mremap(a, PAGE, 2 * PAGE, 0) == MAP_FAILED && errno == ENOMEM && a[1] == 'i';
+            munmap(second, PAGE);
+            /* The pages after are free again. */
+            char *q = mremap(a, PAGE, 4 * PAGE, 0);
+            ok = ok && q == a && a[1] == 'i' && a[4 * PAGE - 1] == 0;
+            if (ok) {
+                a[3 * PAGE] = 'k';
+                char b[1] = {0};
+                ok = pread(fd, b, 1, 3 * PAGE) == 1 && b[0] == 'k';
+            }
+            munmap(a, 4 * PAGE);
+        }
+    }
+    if (fd >= 0) close(fd);
+    if (other >= 0) close(other);
+    row("memfd.mremap-in-place", ok);
+}
+
+/* mremap of a mapping that is no memfd's: ENOSYS in the guest; Linux resizes it. */
+static void mremap_other_enosys(void) {
+    char *p = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int ok = 0;
+    if (p != MAP_FAILED) {
+        errno = 0;
+        void *q = mremap(p, 2 * PAGE, 4 * PAGE, MREMAP_MAYMOVE);
+        ok = q == MAP_FAILED && errno == ENOSYS;
+        munmap(q == MAP_FAILED ? p : q, q == MAP_FAILED ? 2 * PAGE : 4 * PAGE);
+    }
+    row("memfd.mremap-other-enosys", ok);
+}
+
 void fdx_memfd(void) {
     name_too_long();
     size_zero();
@@ -468,4 +747,14 @@ void fdx_memfd(void) {
     eight_parts();
     many_parts();
     map_tail_grows();
+    read_write();
+    shared_offset();
+    pread_pwrite();
+    lseek_end();
+    write_grows();
+    write_sealed_eperm();
+    shrink_grow_zero();
+    mremap_maymove();
+    mremap_in_place();
+    mremap_other_enosys();
 }

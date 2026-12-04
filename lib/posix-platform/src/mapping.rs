@@ -563,6 +563,24 @@ pub extern "C" fn stafeto_munmap(addr: *mut c_void, len: usize) -> c_int {
     }
 }
 
+/// `mremap` of a mapping of a memfd (`posix_abi::memfd::remap`): the address of the mapping, or
+/// the negative of an errno (ENOSYS for any other mapping). The new address of `MREMAP_FIXED` is
+/// not taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_mremap(
+    addr: *mut c_void,
+    len: usize,
+    new_len: usize,
+    flags: c_int,
+) -> isize {
+    let result = call(|| posix_abi::memfd::remap(addr as usize, len, new_len, flags));
+    close_released();
+    match result {
+        Ok(address) => address as isize,
+        Err(errno) => -(errno as isize),
+    }
+}
+
 /// `mprotect` through the layer: 0, or the negative of an errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int {

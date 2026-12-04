@@ -30,7 +30,10 @@ pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd", "
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
 
-const fn programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
+const fn programs(
+    steps: &'static [&'static str],
+    probe: &'static [&'static str],
+) -> [ImageProgram; 11] {
     [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-fdx"]),
         ("uart", "uart", crate::UART_STACK_SIZE, &[]),
@@ -39,14 +42,34 @@ const fn programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
         ("pipe", "pipe", PIPE_STACK_SIZE, steps),
         crate::POSIX_PROCS_PROGRAMS[3],
         crate::POSIX_PROCS_PROGRAMS[4],
-        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, &[]),
+        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, probe),
         crate::POSIX_PROCS_PROGRAMS[6],
         crate::POSIX_PROCS_PROGRAMS[8],
         crate::POSIX_PROCS_PROGRAMS[9],
     ]
 }
-pub static PROGRAMS: [ImageProgram; 11] = programs(&[]);
-pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"]);
+pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[]);
+pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[]);
+
+/// The deliberate breaks of the memfd rows: the feature of the probe's program that does the
+/// wrong thing, the programs it builds, and the rows that must then print another outcome.
+static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 3] = [
+    (
+        "break-memfd-layer-offset",
+        programs(&[], &["break-memfd-layer-offset"]),
+        &["memfd.shared-offset"],
+    ),
+    (
+        "break-memfd-no-zero",
+        programs(&[], &["break-memfd-no-zero"]),
+        &["memfd.shrink-grow-zero"],
+    ),
+    (
+        "break-memfd-remap-copy",
+        programs(&[], &["break-memfd-remap-copy"]),
+        &["memfd.mremap-maymove", "memfd.mremap-in-place"],
+    ),
+];
 
 /// The rows in `lines`, in order: the lines of the probe between its begin and end lines that
 /// read `part.row: outcome`. Err when a line of the probe is missing.
@@ -307,12 +330,19 @@ fn judge(lines: &[String], part: Option<&str>) -> Result<(), String> {
 }
 
 fn run_guest(steps: bool) -> Result<Vec<String>, String> {
+    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
+    run_programs("boot-posix-fdx.img", programs)
+}
+
+fn run_programs(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
-    let image = build_boot_image("boot-posix-fdx.img", programs, BOOT_PROFILE)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let output = run_until_all(
@@ -340,6 +370,38 @@ pub fn probe(args: &[String]) -> Result<(), String> {
     };
     let lines = run_guest(false)?;
     judge(&lines, part)
+}
+
+/// `cargo xtask posix-fdx-breaks`: each deliberate break of the memfd rows is built into the probe
+/// and run, and the rows it is made for must print another outcome than the reference.
+pub fn breaks() -> Result<(), String> {
+    let reference = parse_reference(
+        &std::fs::read_to_string(probe_dir().join("linux.txt"))
+            .map_err(|e| format!("linux.txt: {e}"))?,
+    )?;
+    for (feature, programs, rows_named) in &BREAKS {
+        let lines = run_programs("boot-posix-fdx-break.img", programs)?;
+        let guest = map(&rows(&lines)?, None)?;
+        for name in *rows_named {
+            let outcome = guest
+                .get(*name)
+                .ok_or_else(|| format!("{feature}: the probe printed no row {name}"))?;
+            let want = reference
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, o)| o)
+                .ok_or_else(|| format!("{name} is not in linux.txt"))?;
+            if outcome == want {
+                return Err(format!(
+                    "{feature}: the row {name} still prints {outcome:?}; the break is not caught"
+                ));
+            }
+            println!(
+                "posix-fdx-breaks: {feature}: {name} prints {outcome:?} (the reference says {want:?})"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `cargo xtask posix-fdx-steps`: the same probe with the pipe service's step statistics: the

@@ -42,7 +42,8 @@ impl PipeService {
         }
     }
 
-    /// MEMFD_TRUNCATE: the end and the size. Reply: whether the size is set, and the capacity.
+    /// MEMFD_TRUNCATE: the end and the size. Reply: whether the size is set, the capacity and the
+    /// size the file had.
     pub(super) fn memfd_truncate(
         &mut self,
         s: &mut Session<Client, 0>,
@@ -54,9 +55,12 @@ impl PipeService {
             _ => return Answer::Status(Status::BadSize),
         };
         match self.pipes.memfd_truncate(&s.data.held, end, size) {
-            Ok((done, capacity)) => {
+            Ok((done, capacity, was)) => {
                 let w = r.reply();
-                if w.u32(0).is_err() || w.u32(u32::from(done)).is_err() || w.u64(capacity).is_err()
+                if w.u32(0).is_err()
+                    || w.u32(u32::from(done)).is_err()
+                    || w.u64(capacity).is_err()
+                    || w.u64(was).is_err()
                 {
                     return Answer::Status(Status::BadSize);
                 }
@@ -171,6 +175,45 @@ impl PipeService {
             }
         }
         Answer::Reply(handles)
+    }
+
+    /// MEMFD_RW: the arithmetic of a read, a write or a seek (the bytes move in the caller).
+    pub(super) fn memfd_rw(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let parsed = (
+            Endpoint::parse(&mut body),
+            body.u32(),
+            body.u64(),
+            body.u64(),
+            body.u32(),
+        );
+        let (end, operation, length, position, mode) = match parsed {
+            (Ok(end), Ok(operation), Ok(length), Ok(position), Ok(mode))
+                if body.finish().is_ok() && r.handles.is_empty() =>
+            {
+                (end, operation, length, position as i64, mode)
+            }
+            _ => return Answer::Status(Status::BadSize),
+        };
+        match self
+            .pipes
+            .memfd_rw(&s.data.held, end, operation, length, position, mode)
+        {
+            Ok(out) => {
+                let w = r.reply();
+                if w.u32(0).is_err()
+                    || w.u64(out.place).is_err()
+                    || w.u64(out.count).is_err()
+                    || w.u64(out.size).is_err()
+                    || w.u64(out.capacity).is_err()
+                    || w.u32(u32::from(out.done)).is_err()
+                {
+                    return Answer::Status(Status::BadSize);
+                }
+                Answer::Reply(Outgoing::new())
+            }
+            Err(code) => status(code),
+        }
     }
 
     /// MEMFD_SEALS: the seals, or with more of them.

@@ -303,6 +303,22 @@ pub unsafe extern "C" fn stafeto_pread(fd: c_int, buf: *mut u8, len: usize, offs
     if posix_abi::fastnet::is_fast(fd) {
         return -(posix_abi::fastnet::unsupported(fd) as isize);
     }
+    // A memfd reads from the offset through a window of its parts.
+    if len > 0 {
+        // SAFETY: the caller's promise.
+        let out = unsafe { core::slice::from_raw_parts_mut(buf, len) };
+        if let Some(result) = call(|| {
+            Ok(posix_abi::memfd::with_memfd(fd, |transport, id| {
+                let at = u64::try_from(offset).map_err(|_| EINVAL)?;
+                posix_abi::memfd::read(transport, id, out, Some(at))
+            }))
+        })
+        .ok()
+        .flatten()
+        {
+            return value(result.map(|n| n as i64)) as isize;
+        }
+    }
     // SAFETY: the caller's promise.
     unsafe { read_at(Place::Fd(fd), buf, len, offset, true) }
 }
@@ -430,6 +446,22 @@ pub unsafe extern "C" fn stafeto_pwrite(
             Ok(count) => count,
             Err(errno) => -(errno as isize),
         };
+    }
+    // A memfd writes at the offset through a window of its parts.
+    if len > 0 {
+        // SAFETY: the caller's promise.
+        let bytes = unsafe { core::slice::from_raw_parts(buf, len) };
+        if let Some(result) = call(|| {
+            Ok(posix_abi::memfd::with_memfd(fd, |transport, id| {
+                let at = u64::try_from(offset).map_err(|_| EINVAL)?;
+                posix_abi::memfd::write(transport, id, bytes, Some(at))
+            }))
+        })
+        .ok()
+        .flatten()
+        {
+            return value(result.map(|n| n as i64)) as isize;
+        }
     }
     // SAFETY: the caller's promise.
     unsafe { write_at(Place::Fd(fd), buf, len, offset) }
