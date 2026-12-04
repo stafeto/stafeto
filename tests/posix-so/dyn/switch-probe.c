@@ -27,6 +27,17 @@
  *   switch-probe saturate SECS   keep TX full of entries the switch refuses for SECS
  *                                seconds, so that the switch has work at every step:
  *                                `saturate ok N` (N entries written); it runs on CPUs 1 to 3
+ *   switch-probe saturate-here SECS
+ *                                the same on any CPU (`saturate` runs on CPUs 1 to 3 of a machine of
+ *                                four): the form for the machine of one or two CPUs
+ *   switch-probe saturate-paced SECS [PER_WAKE]
+ *                                the same, but when TX is full, or PER_WAKE entries (256 when
+ *                                none is given) are written since the last pause, the program
+ *                                sleeps a millisecond and does not spin: the switch finds a full
+ *                                ring every millisecond and the program leaves the processor to
+ *                                the others (a spinning program on the CPU of the switch keeps
+ *                                the switch off the processor at the low level it falls to when
+ *                                its budget is spent)
  *   switch-probe spin SECS       count the iterations of a loop for SECS seconds on CPU 0, a
  *                                level below the switch, and say them per 100 ms: each second
  *                                (`spin sec K rate N min10 M`: N the mean of the second, M the
@@ -39,6 +50,26 @@
  *                                requests, the ones `posix-net stat` makes) and say the longest
  *                                wait of a request in the time of the guest at the end:
  *                                `ask calls N max_us M`
+ *   switch-probe reporter        make the network service say its totals (the option the
+ *                                `posix-net stat` asks for) each time the program gets SIGUSR1,
+ *                                and say `reported`; on SIGUSR2 sleep 20 s of the clock and say
+ *                                `quiet done` (a phase with no program in it). The report of the
+ *                                measurement of the switch's response, asked for without the
+ *                                start of a program (an exec reads
+ *                                its file through the RAM file service, which is the load the
+ *                                measurement judges); says `reporter ready` first, and never ends
+ *   switch-probe load-files THREADS SECS PACE_US
+ *   switch-probe load-pipes PAIRS SECS PACE_US
+ *   switch-probe load-tty SECS PACE_US
+ *                                the loads of the measurement of the switch's response (`cargo
+ *                                xtask switch-response`), none of which uses the network: THREADS
+ *                                threads that open, write 4 KiB, seek, read 4 KiB and close a file of
+ *                                /tmp in a round, and every tenth file rename and unlink; PAIRS pairs
+ *                                of processes that pass 512 bytes to and fro through two pipes; one
+ *                                thread that writes lines of 80 bytes to its terminal. Each runs SECS
+ *                                seconds of the guest's clock, with PACE_US microseconds between its
+ *                                calls (an absolute deadline of `clock_nanosleep`) or none for 0, and
+ *                                says `load FILES|PIPES|TTY done ops N`
  *   switch-probe orphan PORT FROM N
  *                                make N times the case of a SYN on the four of a stream that
  *                                has closed (the service counts `orphan_reused`): a request
@@ -58,7 +89,10 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +100,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <vnet.h>
@@ -257,10 +292,11 @@ static void send_mode(const char *mode)
 /* Entries the switch refuses (flags it does not know), written as fast as TX has room, for
  * `secs` seconds. The switch always finds the next entry waiting, so it never rests unless it
  * stops by its own rule. */
-static void saturate(unsigned secs)
+static void saturate(unsigned secs, int paced, unsigned per_wake)
 {
 	struct timespec t0, t;
 	uint64_t entries = 0;
+	unsigned since_pause = 0;
 	uint8_t f[64];
 
 	memset(f, 0, sizeof f);
@@ -268,6 +304,13 @@ static void saturate(unsigned secs)
 	for (;;) {
 		uint32_t tail = __atomic_load_n(word(TX_TAIL_AT), __ATOMIC_ACQUIRE);
 
+		if (paced && (sent - tail >= TX_SLOTS || since_pause >= per_wake)) {
+			since_pause = 0;
+			pause_ms(1);
+			clock_gettime(CLOCK_MONOTONIC, &t);
+			if (t.tv_sec - t0.tv_sec >= (time_t)secs)
+				break;
+		}
 		if (sent - tail < TX_SLOTS) {
 			uint32_t i = sent;
 			volatile uint32_t *entry = word(TX_AT + (i % TX_SLOTS) * 8);
@@ -277,6 +320,7 @@ static void saturate(unsigned secs)
 			entry[1] = 0;
 			sent++;
 			entries++;
+			since_pause++;
 			__atomic_store_n(word(TX_HEAD_AT), sent, __ATOMIC_RELEASE);
 			if ((entries & 31) == 1) {
 				__atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -369,6 +413,258 @@ static void spin(unsigned secs)
 	printf("switch-probe: spin rate %llu min10 %llu\n", (unsigned long long)(iterations * 100000000ull / ns),
 	       (unsigned long long)(least == UINT64_MAX ? 0 : least * 10));
 	fflush(stdout);
+}
+
+/* ---- the loads of the measurement of the switch's response ---- */
+
+static uint64_t clock_ns(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+/* The pause between the calls of one thread: until the next multiple of `pace_us` after the last
+ * one, on the absolute clock, so that a late call does not slide every later one. None for 0. */
+struct pace {
+	unsigned us;
+	uint64_t next_ns;
+};
+
+static void pace_wait(struct pace *p)
+{
+	struct timespec ts;
+
+	if (p->us == 0)
+		return;
+	p->next_ns += (uint64_t)p->us * 1000ull;
+	ts.tv_sec = (time_t)(p->next_ns / 1000000000ull);
+	ts.tv_nsec = (long)(p->next_ns % 1000000000ull);
+	clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+}
+
+static void pace_start(struct pace *p, unsigned us)
+{
+	p->us = us;
+	p->next_ns = clock_ns();
+}
+
+struct file_load {
+	unsigned id, pace_us;
+	uint64_t until_ns, ops;
+};
+
+/* One thread of the file load: files /tmp/swl-ID-N for N in 0..9, a round of calls for each, and
+ * after the tenth a rename and the unlinks. */
+static void *file_thread(void *arg)
+{
+	struct file_load *l = arg;
+	static const char block[4096] = { 1 };
+	char buf[4096], path[48], path2[52];
+	struct pace pace;
+	unsigned n = 0;
+
+	pace_start(&pace, l->pace_us);
+	while (clock_ns() < l->until_ns) {
+		int fd;
+
+		snprintf(path, sizeof path, "/tmp/swl-%u-%u", l->id, n % 10);
+		fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+		pace_wait(&pace);
+		if (fd >= 0) {
+			(void)!write(fd, block, sizeof block);
+			pace_wait(&pace);
+			lseek(fd, 0, SEEK_SET);
+			pace_wait(&pace);
+			(void)!read(fd, buf, sizeof buf);
+			pace_wait(&pace);
+			close(fd);
+			pace_wait(&pace);
+			l->ops += 5;
+		}
+		if (n % 10 == 9) {
+			snprintf(path2, sizeof path2, "%s.r", path);
+			rename(path, path2);
+			pace_wait(&pace);
+			unlink(path2);
+			pace_wait(&pace);
+			for (unsigned k = 0; k < 9; k++) {
+				snprintf(path, sizeof path, "/tmp/swl-%u-%u", l->id, k);
+				unlink(path);
+				pace_wait(&pace);
+			}
+			l->ops += 11;
+		}
+		n++;
+	}
+	return NULL;
+}
+
+static void load_files(unsigned threads, unsigned secs, unsigned pace_us)
+{
+	pthread_t t[8];
+	struct file_load l[8];
+	uint64_t ops = 0, until = clock_ns() + (uint64_t)secs * 1000000000ull;
+
+	if (threads > 8)
+		threads = 8;
+	for (unsigned i = 0; i < threads; i++) {
+		l[i] = (struct file_load){ .id = i, .pace_us = pace_us, .until_ns = until };
+		if (pthread_create(&t[i], NULL, file_thread, &l[i]) != 0)
+			fail("pthread_create");
+	}
+	for (unsigned i = 0; i < threads; i++) {
+		pthread_join(t[i], NULL);
+		ops += l[i].ops;
+	}
+	printf("switch-probe: load FILES done ops %llu\n", (unsigned long long)ops);
+	fflush(stdout);
+}
+
+/* A pair of processes: A writes 512 bytes to B and reads 512 back, until its time is up and it
+ * closes the pipe; B returns what it reads until the end of the file. Exit status 0. */
+static void pipe_pair(unsigned id, uint64_t until_ns, unsigned pace_us)
+{
+	int ab[2], ba[2];
+	char buf[512];
+	struct pace pace;
+	uint64_t ops = 0;
+	pid_t child;
+
+	if (pipe(ab) != 0 || pipe(ba) != 0)
+		fail("pipe");
+	child = fork();
+	if (child < 0)
+		fail("fork");
+	if (child == 0) {
+		close(ab[1]);
+		close(ba[0]);
+		for (;;) {
+			ssize_t n = read(ab[0], buf, sizeof buf);
+
+			if (n <= 0)
+				break;
+			if (write(ba[1], buf, (size_t)n) != n)
+				break;
+		}
+		_exit(0);
+	}
+	close(ab[0]);
+	close(ba[1]);
+	memset(buf, (int)id, sizeof buf);
+	pace_start(&pace, pace_us);
+	while (clock_ns() < until_ns) {
+		if (write(ab[1], buf, sizeof buf) != (ssize_t)sizeof buf)
+			break;
+		pace_wait(&pace);
+		if (read(ba[0], buf, sizeof buf) <= 0)
+			break;
+		pace_wait(&pace);
+		ops += 2;
+	}
+	close(ab[1]);
+	waitpid(child, NULL, 0);
+	printf("switch-probe: load PIPES pair %u ops %llu\n", id, (unsigned long long)ops);
+	fflush(stdout);
+	_exit(0);
+}
+
+static void load_pipes(unsigned pairs, unsigned secs, unsigned pace_us)
+{
+	pid_t kids[4];
+	uint64_t until = clock_ns() + (uint64_t)secs * 1000000000ull;
+
+	if (pairs > 4)
+		pairs = 4;
+	fflush(stdout);
+	for (unsigned i = 0; i < pairs; i++) {
+		kids[i] = fork();
+		if (kids[i] < 0)
+			fail("fork");
+		if (kids[i] == 0)
+			pipe_pair(i, until, pace_us);
+	}
+	for (unsigned i = 0; i < pairs; i++)
+		waitpid(kids[i], NULL, 0);
+	printf("switch-probe: load PIPES done ops 0\n");
+	fflush(stdout);
+}
+
+static void load_tty(unsigned secs, unsigned pace_us)
+{
+	char line[80];
+	struct pace pace;
+	uint64_t ops = 0, until = clock_ns() + (uint64_t)secs * 1000000000ull;
+
+	memset(line, 'x', sizeof line);
+	line[0] = 'L';
+	line[sizeof line - 1] = '\n';
+	pace_start(&pace, pace_us);
+	while (clock_ns() < until) {
+		(void)!write(1, line, sizeof line);
+		pace_wait(&pace);
+		ops++;
+	}
+	printf("switch-probe: load TTY done ops %llu\n", (unsigned long long)ops);
+	fflush(stdout);
+}
+
+/* ---- the report on demand ---- */
+
+#define SO_STAFETO_BUFFERED 0x7352
+
+static volatile sig_atomic_t report_wanted, quiet_wanted;
+
+static void on_usr1(int sig)
+{
+	(void)sig;
+	report_wanted = 1;
+}
+
+static void on_usr2(int sig)
+{
+	(void)sig;
+	quiet_wanted = 1;
+}
+
+static void reporter(void)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	struct sigaction sa;
+
+	if (fd < 0)
+		fail("socket");
+	memset(&sa, 0, sizeof sa);
+	sa.sa_handler = on_usr1;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		fail("sigaction");
+	sa.sa_handler = on_usr2;
+	if (sigaction(SIGUSR2, &sa, NULL) != 0)
+		fail("sigaction");
+	printf("switch-probe: reporter ready\n");
+	fflush(stdout);
+	for (;;) {
+		if (report_wanted) {
+			unsigned value = 0;
+			socklen_t len = sizeof value;
+
+			report_wanted = 0;
+			if (getsockopt(fd, SOL_SOCKET, SO_STAFETO_BUFFERED, &value, &len) != 0)
+				fail("getsockopt");
+			printf("switch-probe: reported\n");
+			fflush(stdout);
+		}
+		if (quiet_wanted) {
+			quiet_wanted = 0;
+			for (unsigned i = 0; i < 20; i++)
+				pause_ms(1000);
+			printf("switch-probe: quiet done\n");
+			fflush(stdout);
+		}
+		pause_ms(5);
+	}
 }
 
 static void counters(void)
@@ -534,6 +830,22 @@ int main(int argc, char **argv)
 		spin((unsigned)atoi(argv[2]));
 		return 0;
 	}
+	if (!strcmp(mode, "reporter")) {
+		reporter();
+		return 0;
+	}
+	if (!strcmp(mode, "load-files") && argc > 4) {
+		load_files((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
+		return 0;
+	}
+	if (!strcmp(mode, "load-pipes") && argc > 4) {
+		load_pipes((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
+		return 0;
+	}
+	if (!strcmp(mode, "load-tty") && argc > 3) {
+		load_tty((unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]));
+		return 0;
+	}
 	if (!strcmp(mode, "ask") && argc > 2) {
 		ask((unsigned)atoi(argv[2]));
 		return 0;
@@ -579,8 +891,10 @@ int main(int argc, char **argv)
 		send_mode("long");
 		send_mode("flags");
 		counters();
-	} else if (!strcmp(mode, "saturate") && argc > 2) {
-		saturate((unsigned)atoi(argv[2]));
+	} else if ((!strcmp(mode, "saturate") || !strcmp(mode, "saturate-here") ||
+		    !strcmp(mode, "saturate-paced")) && argc > 2) {
+		saturate((unsigned)atoi(argv[2]), !strcmp(mode, "saturate-paced"),
+			 argc > 3 ? (unsigned)atoi(argv[3]) : TX_SLOTS);
 	} else if (!strcmp(mode, "broken-tx") || !strcmp(mode, "broken-fill")) {
 		broken(mode[7] == 'f');
 	} else if (!strcmp(mode, "hold") && argc > 2) {

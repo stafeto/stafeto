@@ -566,7 +566,20 @@ pub struct Switch {
     /// The multiples of 500 frames the probe's line said.
     #[cfg(feature = "probe")]
     said: u64,
+    /// The deadline (nanoseconds on the scale of `clock_now`) the timer was last set for: the
+    /// release of the period it begins (`netd::response`).
+    #[cfg(feature = "switch-response")]
+    timer_at: u64,
+    /// When the thread was free to run its next step: the release of the period for the first
+    /// step of a run, the end of the step before for the others (`netd::response::STEP`).
+    #[cfg(feature = "switch-response")]
+    step_free_at: u64,
 }
+
+/// The records of the response of the switch thread's periods, which the service's main thread
+/// reads when CONFIG asks (`netd::response`).
+#[cfg(feature = "switch-response")]
+pub static RESPONSE: netd::response::Recorder = netd::response::Recorder::new();
 
 /// Adds one to a counter only the switch thread writes (no read-modify-write instruction).
 fn bump(counter: &AtomicU32) {
@@ -632,6 +645,10 @@ impl Switch {
             timer,
             _view: view,
             armed: false,
+            #[cfg(feature = "switch-response")]
+            timer_at: 0,
+            #[cfg(feature = "switch-response")]
+            step_free_at: 0,
             blocked: false,
             last_sweep: 0,
             settle_until: 0,
@@ -1694,6 +1711,10 @@ impl Switch {
                 SWEEP_IDLE_NS
             };
             self.armed = sys::timer_set(&self.timer, now + after).is_ok();
+            #[cfg(feature = "switch-response")]
+            if self.armed {
+                self.timer_at = now + after;
+            }
         }
     }
 
@@ -2121,6 +2142,12 @@ impl Stepper for Switch {
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
+        #[cfg(feature = "switch-response")]
+        {
+            let end = now_ns();
+            RESPONSE.record(netd::response::STEP, self.step_free_at, end);
+            self.step_free_at = end;
+        }
         #[cfg(feature = "steps")]
         {
             let ticks = self.ran().saturating_sub(began);
@@ -2208,7 +2235,11 @@ extern "C" fn run(_: u64) -> ! {
     }
     // The line opens once the queues are up.
     virtio_mmio::reopen(&switch.irq);
+    // The period the thread is in (`netd::response`): released by the timer's deadline or by the
+    // moment the thread took an interrupt or a notification.
     loop {
+        #[cfg(feature = "switch-response")]
+        let mark;
         let interrupt = match sys::receive(&switch.channel) {
             Ok(sys::Received::Notification { source, label, .. }) => {
                 // Seen before the rings are looked at: a word pushed after
@@ -2216,6 +2247,15 @@ extern "C" fn run(_: u64) -> ! {
                 INNER.switch_told.seen();
                 if source == abi::Source::Timer {
                     switch.armed = false;
+                }
+                #[cfg(feature = "switch-response")]
+                {
+                    mark = if source == abi::Source::Timer {
+                        netd::response::Mark::timer(switch.timer_at)
+                    } else {
+                        netd::response::Mark::event(now_ns())
+                    };
+                    switch.step_free_at = mark.release();
                 }
                 if source == abi::Source::Interrupt && switch.msi.is_some() {
                     switch.count_vector(label);
@@ -2243,5 +2283,8 @@ extern "C" fn run(_: u64) -> ! {
                 rt::println!("net: bells tx {} frames {frames}", INNER.bells_tx());
             }
         }
+        // The period is over: one read of the clock, the record, and the thread blocks.
+        #[cfg(feature = "switch-response")]
+        mark.end(&RESPONSE, now_ns());
     }
 }
