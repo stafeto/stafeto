@@ -72,13 +72,13 @@ break-layerd-data-in-loop = []
 # `probe-slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
 # seconds, `cargo xtask layer-restart probe-slow-build`).
 probe-slow-build = []
-# `break-layerd-ready-unnotified`: the end of the build tells nobody waiting for READY, so a program
-# that waits for it holds its place until the service restarts (`cargo test -p layerd` and
-# `cargo xtask layer-restart breaks`).
+# `break-layerd-ready-unnotified`: the end of the build tells nobody waiting for READY: the programs
+# find the end by their recheck (250 ms at most later) and the line `layerd: READY told to N waiting
+# programs` is missing (`cargo xtask layer-posix building breaks`).
 break-layerd-ready-unnotified = []
 # `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
 # build longer than the start deadline of init gets the service restarted (`cargo xtask
-# layer-restart probe-slow-build breaks`).
+# layer-posix building breaks`: init says the service is not ready after 30 s).
 break-layerd-register-late = []
 # `break-layerd-build-stall-unwatched`: the watch of the build never says the build has stalled, so
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features

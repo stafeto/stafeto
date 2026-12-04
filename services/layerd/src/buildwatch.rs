@@ -10,7 +10,7 @@
 
 /// The longest the build may go on with no step that made progress: 60 s. The steps of a build are
 /// microseconds to milliseconds long, and the longest gap between two measured on the slowest path
-/// (no CPU 1, 8,192 names in 53 s in all) stays under a second.
+/// (no CPU 1, 8,192 names in 53 s in all) is a few seconds (3.6 s at most in the probes, the first step waiting for the data file service).
 pub const STALL_NS: u64 = 60_000_000_000;
 
 /// The time the last step made progress, while the index is built.

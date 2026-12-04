@@ -1381,7 +1381,7 @@ pub const BUILDING_CHECKS: [&str; 2] = [
 /// The deliberate breaks of the building probe: the feature, whether it belongs to the probe or to
 /// the layer service, and what catches it. The first is a failure of a check of the probe, the second
 /// is init's line that the layer service is not ready after 30 s (READY said at the end of the build), and the
-/// third leaves the programs waiting for ever, so the probe does not end in its time.
+/// third tells nobody that the build is over, which the line of the service shows.
 pub const BUILDING_BREAKS: [(&str, bool, &str); 3] = [
     (
         "break-posix-build-window",
@@ -1389,7 +1389,7 @@ pub const BUILDING_BREAKS: [(&str, bool, &str); 3] = [
         "twelve threads wait for the build with no EIO and past the window",
     ),
     ("break-layerd-register-late", false, "not ready after 30 s"),
-    ("break-layerd-ready-unnotified", false, "timed out"),
+    ("break-layerd-ready-unnotified", false, "told"),
 ];
 
 /// The layer service builds the 8,192 names slowly (`probe-slow-build`, about 40 s), so the build outlasts
@@ -1522,7 +1522,9 @@ pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
         let mine = mine(&output.lines);
         let passed = mine.iter().any(|l| *l == &PASSED_BUILDING[PREFIX.len()..]);
         let found = match caught {
-            "timed out" => output.timed_out && !passed,
+            // No program is told that the build is over (the waiters find it out by their recheck,
+            // 250 ms later at most, so the probe still ends): the service's line is missing.
+            "told" => read_building(&output.lines).is_err_and(|e| e.contains("told 0")),
             "not ready after 30 s" => output
                 .lines
                 .iter()
