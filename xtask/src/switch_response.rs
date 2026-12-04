@@ -1366,7 +1366,7 @@ fn show(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | break [one|one-stream|one-flood|two] | show FILE | all]";
+const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | aligned-gate --before FILE... --after FILE... | break [one|one-stream|one-flood|two] | show FILE | all]";
 
 /// `all`: three runs on one CPU without the stream and three with it, two on two, and the break.
 const ONE_RUNS: usize = 3;
@@ -1566,6 +1566,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             let rig = rig()?;
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
+        Some("aligned-gate") => crate::switch_gate::command(&args[1..]),
         Some("stamps") => stamps(count(&args[1..], 1)?, Stamps::Long),
         Some("stamps-short") => stamps(count(&args[1..], 1)?, Stamps::Short),
         Some("break") => {

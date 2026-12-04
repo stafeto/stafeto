@@ -701,7 +701,10 @@ pub struct Record {
     /// when it fails): 0 for the ceiling, the level a thread may be raised to. A record whose
     /// thread above this level calls no service (the switch of the network service) names the
     /// lower level, and rule 6.6 holds its services to that: the base of a service is not below
-    /// the `calls_at` of any client (`check`).
+    /// the `calls_at` of any client (`check`). The table cannot see the code: the statement of the
+    /// network service is held by the text test `the_switch_thread_calls_no_service`
+    /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
+    /// calls a service.
     pub calls_at: u8,
 }
 

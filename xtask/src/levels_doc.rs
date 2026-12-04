@@ -323,6 +323,138 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// The modules that run on the switch thread of the network service (`switch.rs` and
+    /// `ena_switch.rs` are its two loops; the rest is what they call: the routing, the rings, the
+    /// lanes and the gates): the `calls_at` of the record of the service (48, not the switch's
+    /// 58) holds only while none of them calls a service.
+    const SWITCH_MODULES: &[&str] = &[
+        "services/netd/src/switch.rs",
+        "services/netd/src/ena_switch.rs",
+        "services/netd/src/ring.rs",
+        "services/netd/src/lanes.rs",
+        "services/netd/src/gates.rs",
+        "services/netd/src/spsc.rs",
+        "services/netd/src/frames.rs",
+        "services/netd/src/switchlogic/mod.rs",
+        "services/netd/src/switchlogic/commands.rs",
+        "services/netd/src/switchlogic/ring.rs",
+        "services/netd/src/switchlogic/route.rs",
+        "services/netd/src/switchlogic/sums.rs",
+        "services/netd/src/switchlogic/tables.rs",
+        "services/netd/src/switchlogic/tso.rs",
+    ];
+
+    /// The calls of the system the switch thread makes: notifications, its timer and channel,
+    /// the interrupt, its own thread and the console (`rt::println`, which `uart`, above the
+    /// switch, serves). Any other call is a decision for the table of levels.
+    const SWITCH_SYS_CALLS: &[&str] = &[
+        "notify",
+        "timer_set",
+        "timer_create",
+        "receive",
+        "irq_ack",
+        "thread_start",
+        "thread_create",
+        "thread_ran",
+        "process_exit",
+        "self_thread",
+        "handle_label",
+        "budget_info",
+        "stamps_read",
+    ];
+
+    /// What a module of the switch's thread would need to call a service: a session of the file
+    /// service, the entropy service, the process service, a connection, a call.
+    const SWITCH_FORBIDDEN: &[&str] = &[
+        "rt::fs",
+        "Files",
+        "files::",
+        "seed::",
+        "rt::service::connect",
+        "rt::service::Session",
+        "posix_fs",
+        "proto_fs",
+        "proto_entropy",
+        "proto_process",
+        ".call(",
+        "sys::call",
+        "sys::send",
+        "sys::reply",
+        "sys::close",
+    ];
+
+    /// The code of `text` outside comments, with the line numbers.
+    fn code_lines(text: &str) -> Vec<(usize, &str)> {
+        text.lines()
+            .enumerate()
+            .map(|(i, l)| (i + 1, l.split("//").next().unwrap_or("")))
+            .collect()
+    }
+
+    /// The offences of the text of one module of the switch's thread: a call of the system off the
+    /// list, or a name that belongs to a service's client.
+    fn switch_offences(file: &str, text: &str) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (line, code) in code_lines(text) {
+            for bad in SWITCH_FORBIDDEN {
+                if code.contains(bad) {
+                    wrong.push(format!(
+                        "{file}:{line}: `{}` reaches a service (`{bad}`); the switch stands at {} and the record's `calls_at` holds only while no module of its thread calls a service",
+                        code.trim(),
+                        levels::NETD_SWITCH.level
+                    ));
+                }
+            }
+            let mut rest = code;
+            while let Some(at) = rest.find("sys::") {
+                let name: String = rest[at + 5..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if name.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !SWITCH_SYS_CALLS.contains(&name.as_str())
+                {
+                    wrong.push(format!(
+                        "{file}:{line}: `sys::{name}` is no call the switch thread may make (list: {SWITCH_SYS_CALLS:?}); a call that waits for a service needs the switch's level in the table first"
+                    ));
+                }
+                rest = &rest[at + 5..];
+            }
+        }
+        wrong
+    }
+
+    /// `Record::calls_at` of the network service says 48 while its switch stands at 58: the
+    /// kernel lends a level to a service only up to the service's own ceiling, so a call of the
+    /// switch to the RAM file service or the entropy service (ceiling 48) would wait behind the
+    /// levels 49 to 57 with nothing to catch it. This test holds the statement.
+    #[test]
+    fn the_switch_thread_calls_no_service() {
+        let mut wrong = Vec::new();
+        for file in SWITCH_MODULES {
+            wrong.extend(switch_offences(file, &text_of(file)));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_call_of_a_service_in_a_module_of_the_switch_is_found() {
+        // The deliberate faults of the test above, in the text of a module.
+        for (text, what) in [
+            ("let f = rt::fs::open(\"/etc/netd.conf\");", "rt::fs"),
+            ("let key = seed::take(&entropy, &c, 1, t);", "seed::"),
+            ("let r = sys::call(&channel, &msg);", "sys::call"),
+            ("sys::send(&channel, &msg);", "sys::send"),
+            ("let s = sys::session_open(&files);", "sys::session_open"),
+        ] {
+            let wrong = switch_offences("x.rs", text);
+            assert!(wrong.iter().any(|w| w.contains(what)), "{text}: {wrong:?}");
+        }
+        // What the thread does today passes, and a comment passes.
+        let fine = "sys::notify(&c, 1);\nsys::timer_set(&t, 5); // sys::call is no call here\nrt::println!(\"x\");";
+        assert!(switch_offences("x.rs", fine).is_empty());
+    }
+
     #[test]
     fn no_literal_level_constant_of_a_worker() {
         // The constants of the services' own threads: each line of the constant must take
