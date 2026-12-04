@@ -57,7 +57,19 @@ pub fn groups() -> Vec<String> {
 /// takes like the others and a request never runs: the boots that left the lists of a request,
 /// the deliberate breaks that no request runs, and the slot of the long runs of random inputs and
 /// of storage under stress.
-const NIGHTLY_GROUPS: [&str; 3] = ["nightly-boots", "nightly-breaks", "nightly-stress"];
+const NIGHTLY_GROUPS: [&str; 5] = [
+    "nightly-boots",
+    "nightly-breaks",
+    "nightly-datafs-1",
+    "nightly-datafs-2",
+    "nightly-stress",
+];
+
+/// The parts the 22 breaks of `lib/datafs` are dealt into, one group each (`nightly-datafs-N`).
+/// Every break is a full build and a run of the host tests of the crate (about 90 s on a Mac with
+/// 12 cores, an estimated 4 minutes on a runner of 4), so all 22 in one job would take more than the
+/// 90 minutes of its limit.
+const NIGHTLY_DATAFS_PARTS: usize = 2;
 
 /// The groups of the nightly run, in the order of the workflow.
 pub fn nightly_groups() -> Vec<String> {
@@ -99,14 +111,14 @@ const NIGHTLY_BOOTS: [&str; 9] = [
 const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-probe 1024x768"];
 
 /// The deliberate breaks that run on the host or on their own, which no request runs: each is a
-/// command of xtask, a step of the group `nightly-breaks` and reported by its own name. The
+/// command of xtask, a step of the group `nightly-breaks` and reported by its own name (the
+/// breaks of `lib/datafs` have the groups `nightly-datafs-N`, see `NIGHTLY_DATAFS_PARTS`). The
 /// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
 /// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
 /// of the groups) stay there.
-const NIGHTLY_BREAKS: [&str; 5] = [
+const NIGHTLY_BREAKS: [&str; 4] = [
     "ena-breaks",
     "nvme-breaks",
-    "datafs-breaks",
     "uart-breaks",
     "layer-load breaks",
 ];
@@ -116,6 +128,16 @@ const NIGHTLY_BREAKS: [&str; 5] = [
 /// exists yet, so the list is empty. The step `stress cases` of the group `nightly-stress` runs
 /// every entry of the list, each one on its own, and the group fails when one does.
 const NIGHTLY_STRESS: &[(&str, &[&str])] = &[];
+
+/// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
+fn datafs_part(part: usize, parts: usize) -> Vec<String> {
+    super::DATAFS_BREAKS
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| at % parts == part)
+        .map(|(_, name)| (*name).to_owned())
+        .collect()
+}
 
 /// Whether `name` is a boot of the nightly run.
 fn is_nightly(name: &str) -> bool {
@@ -1497,9 +1519,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[],
         super::nvme_breaks,
     ));
-    steps.push(step("nightly-breaks", "datafs-breaks", &[], || {
-        super::datafs_breaks(&[])
-    }));
+    for part in 0..NIGHTLY_DATAFS_PARTS {
+        let group = format!("nightly-datafs-{}", part + 1);
+        let step_name = format!("datafs-breaks part {}", part + 1);
+        steps.push(step(&group, &step_name, &[], move || {
+            super::datafs_breaks(&datafs_part(part, NIGHTLY_DATAFS_PARTS))
+        }));
+    }
     steps.push(step(
         "nightly-breaks",
         "uart-breaks",
@@ -1761,6 +1787,13 @@ fn plan(njobs: usize) -> Vec<String> {
         }
     }
     lines.push(format!("nightly-breaks: {}", NIGHTLY_BREAKS.join(", ")));
+    for part in 0..NIGHTLY_DATAFS_PARTS {
+        lines.push(format!(
+            "nightly-datafs-{}: {} breaks of lib/datafs",
+            part + 1,
+            datafs_part(part, NIGHTLY_DATAFS_PARTS).len()
+        ));
+    }
     lines.push(format!("nightly-stress: {} cases", NIGHTLY_STRESS.len()));
     lines
 }
@@ -2154,15 +2187,55 @@ mod tests {
         assert!(workflow.contains(&format!("'[{all}]'")), "{all}");
     }
 
+    /// The parts of the breaks of `lib/datafs` together are every break, each in one part.
+    #[test]
+    fn the_parts_of_the_datafs_breaks_are_every_break_once() {
+        let mut all: Vec<String> = (0..NIGHTLY_DATAFS_PARTS)
+            .flat_map(|p| datafs_part(p, NIGHTLY_DATAFS_PARTS))
+            .collect();
+        all.sort();
+        let mut want: Vec<String> = super::super::DATAFS_BREAKS
+            .iter()
+            .map(|n| (*n).to_owned())
+            .collect();
+        want.sort();
+        assert_eq!(all, want);
+        for p in 0..NIGHTLY_DATAFS_PARTS {
+            assert!(!datafs_part(p, NIGHTLY_DATAFS_PARTS).is_empty());
+            assert!(nightly_groups().contains(&format!("nightly-datafs-{}", p + 1)));
+        }
+        assert_eq!(
+            nightly_groups()
+                .iter()
+                .filter(|g| g.starts_with("nightly-datafs-"))
+                .count(),
+            NIGHTLY_DATAFS_PARTS
+        );
+    }
+
     /// An empty list of stress cases keeps its group out of the night with no choice, and the
     /// first case brings it in; a run with no group never takes a nightly group.
     #[test]
     fn the_stress_group_joins_the_night_with_its_first_case() {
-        assert_eq!(nightly_all_for(&[]), ["nightly-boots", "nightly-breaks"]);
+        assert_eq!(
+            nightly_all_for(&[]),
+            [
+                "nightly-boots",
+                "nightly-breaks",
+                "nightly-datafs-1",
+                "nightly-datafs-2"
+            ]
+        );
         let one: &[(&str, &[&str])] = &[("fuzz pkgfmt", &["fuzz", "pkgfmt"])];
         assert_eq!(
             nightly_all_for(one),
-            ["nightly-boots", "nightly-breaks", "nightly-stress"]
+            [
+                "nightly-boots",
+                "nightly-breaks",
+                "nightly-datafs-1",
+                "nightly-datafs-2",
+                "nightly-stress"
+            ]
         );
         let local = select(all_steps(1), None);
         assert!(
