@@ -112,6 +112,7 @@ mod levels_doc;
 mod levels_dump;
 mod limits_doc;
 mod linux_guest;
+mod local_relibc;
 mod log_quiet;
 mod lvgl;
 mod lvgl_image;
@@ -173,6 +174,9 @@ mod service_budget;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
+mod switch_aligned;
+mod switch_response;
+mod switch_stamps;
 mod symbolize;
 mod untag;
 mod users;
@@ -1017,6 +1021,13 @@ const RELIBC_THREADS_PROGRAMS: [ImageProgram; 7] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// The same with the layer's `start` waiting for the new thread
+/// (`relibc-threads break-create-waits-child`).
+const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_THREADS_PROGRAMS;
+    programs[4].3 = &["break-create-waits-child"];
+    programs
+};
 /// The image of the sporadic server probe (tests/sporadic): that of the probe
 /// of POSIX processes (the loader, for `fork`) with the probe as its program,
 /// which the same table of init starts under the same name.
@@ -2382,7 +2393,9 @@ commands:
             init stops the function and restarts it
   posix-shared verify cross-thread Rust POSIX file and directory state
   relibc    build relibc for stafeto from the fork at its pinned commit
-            (tools/build-relibc.py) into target/relibc/sysroot
+            (tools/build-relibc.py) into target/relibc/sysroot; with
+            STAFETO_RELIBC_LOCAL=<clone> from the committed HEAD of a local
+            clone of the fork (local work only: ci and releases refuse it)
   libcxx    build libc++, libc++abi and libunwind for stafeto against relibc
             (tools/build-libcxx.py) into target/libcxx
   cxx-probe run a C++ program on relibc with libc++ in QEMU: exceptions through
@@ -2418,7 +2431,7 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
-  relibc-threads run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child] run relibc's pthreads, waits, cancellation and signals
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -2768,8 +2781,9 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
+  switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | break [MODE] | show FILE | all]  the response of the network switch's periodic thread (measurement M1 of issue 752; it reports and gates nothing, and stands in no list of ci): the image of the try-out on QEMU with the network service built with `switch-response`, a consumer of the switch and a stream of datagrams from the host, and phases of 20 s of the guest's clock (quiet, programs at level 31 on the RAM files, the pipes and the terminal unpaced, the same paced at 100 us, quiet again): for each phase the histograms of the periods and of the steps, the longest, the late ones; `one` is one CPU under -icount with no stream (three runs), `one-stream` the same with the stream, `two` two CPUs under MTTCG (two runs, the last phase is the control), `break` puts the switch below the stack and fails unless the probe sees it slower, `show` makes the tables of a console log
   layer-cli [breaks] the command layer in the shell of the image of the try-out on QEMU, over two boots of one blank layered volume: a script runs status, freeze, list, check, rollback, squash and remove (the lines and exit codes are checked), a prefix of a chain id, freeze as user 1000 (exit 1 and the line of the superuser) and bad command lines; between the boots the host changes one byte of a file of the layer the squash made, and boot 2 must exit 1 from `layer check all` with the name of the file and show the layer damaged; with the argument breaks: the command that exits 0 after a difference, which the probe must catch
-  layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call and the wake of the worker of the data file service stay within a ratio of the quiet phase; with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one that does not press its worker for a FREEZE, which the probe must fail
+  layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call, the wake of the worker of the data file service, and the wait of a program for a copy up and of a FREEZE for its commit stay within a ratio of the quiet phase (the changes of the level of the worker per second and the cost of one change are told); with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one whose worker stays at 29 with no `rt::lend`, which the probe must fail
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
@@ -3154,7 +3168,11 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
-        Some("relibc-threads") => relibc_threads_probe(&qemu::VIRT),
+        Some("relibc-threads") => match args.get(1).map(String::as_str) {
+            None => relibc_threads_probe(&qemu::VIRT),
+            Some("break-create-waits-child") => relibc_threads_break_probe(),
+            Some(_) => Err("relibc-threads [break-create-waits-child]".to_owned()),
+        },
         Some("sporadic-probe") => sporadic_probe(),
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
@@ -3303,6 +3321,7 @@ fn main() {
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
         Some("layer-cli") => layer_cli::command(&args[1..]),
+        Some("switch-response") => switch_response::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
@@ -9649,6 +9668,41 @@ const SPORADIC_MARKERS: [&str; 5] = [
     "sporadic: ok",
 ];
 
+/// The break of the probe of the creator's wait: the layer's `start` waits
+/// for the new thread to set itself up, as `pthread_create` did before the
+/// creator entered the thread itself. The first half (the new thread below a
+/// spinner) must fail, and the probe must not reach its end.
+fn relibc_threads_break_probe() -> Result<(), String> {
+    relibc()?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image(
+        "boot-relibc-threads-break.img",
+        &RELIBC_THREADS_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(
+        cmd,
+        RELIBC_THREADS_TIMEOUT,
+        Some("init: relibc-threads ended"),
+        &kernel.elf,
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_create of a thread below a spinner returned only after",
+    )?;
+    if output
+        .lines
+        .iter()
+        .any(|line| line.contains("pthread_create does not wait for a thread below a spinner ok"))
+    {
+        return Err("relibc-threads break-create-waits-child: the first half passed".to_owned());
+    }
+    println!("relibc-threads break-create-waits-child: the first half failed, as it must");
+    Ok(())
+}
+
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     let kernel = build(Variant::Normal)?;
@@ -9707,6 +9761,30 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a handler that sleeps leaves the deadline of the wait it interrupted",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_create does not wait for a thread below a spinner ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a thread above its creator does not wait for the creator ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: 300 threads and 100 timers over a table of 64 places, then a timer and a thread, and the places are back ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: the notices of a timer run in order and one at a time",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: with no spinner pthread_create takes at most",
     )?;
     qemu::expect_marker(
         &output,
@@ -15733,7 +15811,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-freeze-unpressed,layerd/break-layerd-seal-commit-unpressed,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit",
         "--target",
         PROGRAM_TARGET,
         "--",

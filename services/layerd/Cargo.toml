@@ -49,14 +49,16 @@ probe-cut = []
 # no stranger (`cargo xtask layer-restart breaks`).
 break-layerd-epoch = []
 # The probe of the layer service under load (`cargo xtask layer-load`): `break-layerd-hasher-below-programs`
-# leaves the hasher at the level of a thread with no budget although its budget is bound, and
-# `break-layerd-freeze-unpressed` leaves the worker thread low while a FREEZE, a ROLLBACK or a REMOVE
-# waits for it.
+# leaves the hasher at its base below the programs although its budget is bound, and lends it nothing,
+# and `break-layerd-lend-off` leaves the worker thread at 29 and lends it nothing (`rt::lend`), so it
+# waits behind the programs that spin while a FREEZE, a ROLLBACK or a REMOVE waits for it.
+# `probe-lend`: before the loop serves, the loop times 1,000 calls of `thread_set_priority` on its own
+# thread, on the worker thread and on the hasher thread and tells the median, the 99th percentile
+# and the longest (`layerd: lend cost of ...`): the cost of one change of the level that `rt::lend`
+# makes, own and across CPUs (the threads with a budget stand on CPU 1), for `cargo xtask layer-load`.
+probe-lend = []
 break-layerd-hasher-below-programs = []
-break-layerd-freeze-unpressed = []
-# `break-layerd-seal-commit-unpressed`: a write of COMPOSITION that the hasher asked for does not raise the
-# worker thread, so a seal waits for the end of the load.
-break-layerd-seal-commit-unpressed = []
+break-layerd-lend-off = []
 break-layerd-one-step = []
 # `break-layerd-slots`: a request of a listing looks at 4,096 slots of the index, so the step is over
 # 0.9 B and the step gate of `cargo xtask layer-steps breaks` alone catches it.

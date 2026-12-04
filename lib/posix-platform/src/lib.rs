@@ -34,7 +34,7 @@ use posix_types::sporadic::SchedParam;
 
 /// The version of the interface of the functions `stafeto_*`; relibc
 /// expects the same.
-pub const PLATFORM_INTERFACE: u64 = 25;
+pub const PLATFORM_INTERFACE: u64 = 26;
 
 /// The ABI word relibc checks at start: the size of the block in bits 0
 /// to 15, its offset in the TCB in bits 16 to 31, the interface in bits 32
@@ -1489,6 +1489,31 @@ pub unsafe extern "C" fn stafeto_thread_create(stack: *mut usize, block: *mut c_
         Ok(id) => id as c_int,
         Err(errno) => -errno,
     }
+}
+
+/// Runs the thread `id` that `stafeto_thread_create` made stopped, once
+/// relibc entered it in its table: 0, or the negated errno (the place has
+/// been rolled back then, and relibc takes its entry out again).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_thread_start(id: c_int) -> c_int {
+    match posix_abi::relibc::start(id as u64) {
+        Ok(()) => 0,
+        Err(errno) => -errno,
+    }
+}
+
+/// Enters a critical section at the ceiling of the process (relibc takes
+/// its table of threads inside one: a holder that waits for no lower level).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_section_enter() {
+    posix_sync::section_enter();
+}
+
+/// Ends the section `stafeto_section_enter` began.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_section_leave() {
+    // SAFETY: the pair of the caller's enter.
+    unsafe { posix_sync::section_leave() };
 }
 
 /// The key of the word at `address` as the layer names it to the pipe

@@ -262,7 +262,7 @@ fn synchronization() {
     );
 }
 
-fn percentile(histogram: &[u32; 4097], rank: usize) -> usize {
+fn percentile(histogram: &[u32], rank: usize) -> usize {
     let mut total = 0usize;
     for (bucket, count) in histogram.iter().enumerate() {
         total += *count as usize;
@@ -318,6 +318,93 @@ fn timer_wakeup(process: &Handle<Process>, me: &Handle<Thread>, load: bool) {
     );
 }
 
+extern "C" fn parked_worker(raw: u64) -> ! {
+    let channel = Handle::<Channel>::borrowed(abi::Handle(raw));
+    // Waits for the stop notification; a level change meanwhile is what the caller measures.
+    let _ = sys::receive(&channel);
+    sys::thread_exit()
+}
+
+/// The buckets of the histogram of the cost of a change of level: 100 ns each, up to 102 us (a
+/// call that takes longer is counted in the last bucket, and the longest is told by itself).
+const PRIORITY_BUCKETS: usize = 1024;
+
+/// The cost of one `thread_set_priority`, the call `rt::lend` makes when the highest level of the
+/// work queued for a thread changes: the call alternates the level of `target` between two values
+/// below the benchmark's own, and each call is timed with the counter. The histogram is the
+/// caller's, and the longest call is the result.
+fn priority_samples(
+    target: &Handle<Thread>,
+    low: u8,
+    high: u8,
+    histogram: &mut [u32; PRIORITY_BUCKETS],
+) -> u64 {
+    histogram.fill(0);
+    let mut maximum = 0u64;
+    for round in 0..SAMPLES {
+        let level = if round % 2 == 0 { high } else { low };
+        let begin = time::now();
+        sys::thread_set_priority(target, level, Policy::Fifo).expect("change the level");
+        let took = time::ticks_to_ns(time::now().saturating_sub(begin));
+        maximum = maximum.max(took);
+        histogram[((took / 100) as usize).min(PRIORITY_BUCKETS - 1)] += 1;
+    }
+    maximum
+}
+
+fn priority_row(name: &str, histogram: &[u32; PRIORITY_BUCKETS], maximum: u64) {
+    println!(
+        "RTBENCH {} n={} p50ns={} p99ns={} maxns={}",
+        name,
+        SAMPLES,
+        percentile(histogram, SAMPLES.div_ceil(2)) * 100,
+        percentile(histogram, SAMPLES * 99 / 100) * 100,
+        maximum
+    );
+}
+
+/// The two rows of the cost of a change of level: of the benchmark's own thread, and of a thread
+/// that stands on another CPU (when there is one).
+fn priority(process: &Handle<Process>, me: &Handle<Thread>) {
+    let mut histogram = [0u32; PRIORITY_BUCKETS];
+    // The thread's own level, between two values below the benchmark's level, then back.
+    let maximum = priority_samples(me, MAIN_PRIORITY - 2, MAIN_PRIORITY - 1, &mut histogram);
+    sys::thread_set_priority(me, MAIN_PRIORITY, Policy::Fifo).expect("restore benchmark priority");
+    priority_row("priority_self", &histogram, maximum);
+    // A thread parked on CPU 1 (the CPU `cpu` 2 names): the call that moves it is the command of
+    // the kernel to the other CPU.
+    let channel = sys::channel_create(LOW_PRIORITY).expect("parked thread channel");
+    // SAFETY: slot 0 is free between the phases, and its message buffer page is the benchmark's.
+    let parked = unsafe {
+        sys::thread_create_on(
+            process,
+            parked_worker,
+            STACKS[0].top(),
+            channel.raw().0,
+            LOW_PRIORITY,
+            Policy::Fifo,
+            abi::INIT_MSGBUF as usize + PAGE,
+            None,
+            2,
+        )
+    };
+    let Ok(parked) = parked else {
+        println!("RTBENCH priority_other unavailable");
+        return;
+    };
+    sys::thread_start(&parked).expect("start the parked thread");
+    // Let it reach its receive on the other CPU.
+    let wait_until = now_ns() + 10_000_000;
+    while now_ns() < wait_until {
+        sys::yield_now().expect("let the parked thread run");
+    }
+    let maximum = priority_samples(&parked, LOW_PRIORITY + 1, LOW_PRIORITY + 2, &mut histogram);
+    priority_row("priority_other", &histogram, maximum);
+    sys::notify(&channel, 1).expect("stop the parked thread");
+    finish_workers(me);
+    drop(parked);
+}
+
 fn main(_: u64) -> u64 {
     let (process, me, child) = match rt::init_handles() {
         Some(init) => {
@@ -342,6 +429,7 @@ fn main(_: u64) -> u64 {
     allocation();
     timer_wakeup(&process, &me, false);
     timer_wakeup(&process, &me, true);
+    priority(&process, &me);
     println!("RTBENCH DONE");
     if child {
         return 0;

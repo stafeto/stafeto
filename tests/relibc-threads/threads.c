@@ -35,6 +35,8 @@ unsigned long relibc_threads_cancel_window(void);
 int relibc_threads_ended(pthread_t thread);
 unsigned relibc_threads_waiting(void);
 int relibc_threads_info(pthread_t thread, int *base, int *priority);
+void relibc_threads_started_hook(void (*hook)(void));
+void relibc_threads_fail_next_start(void);
 
 #define FAIL(...) do { printf("relibc-threads: " __VA_ARGS__); printf("\n"); exit(10 + __LINE__ % 80); } while (0)
 #define CHECK(cond) do { if (!(cond)) FAIL("check failed at line %d: %s", __LINE__, #cond); } while (0)
@@ -1466,6 +1468,344 @@ static void handler_keeps_the_deadline(void) {
     printf("relibc-threads: a handler that sleeps leaves the deadline of the wait it interrupted\n");
 }
 
+/* M: pthread_create waits for nothing of the new thread (spec 2, 3.5, the
+ * decision on #752, 5.1). The creator enters the thread in relibc's table
+ * and runs it; the new thread's level is no part of the creator's time.
+ * First half: the creator works at level 30, a thread at level 20 spins on
+ * the same processor, and the new thread is at level 10. Before the change
+ * the creator waited for the new thread to set itself up, and that thread
+ * could not run below the spinner for as long as it spun (2 s here).
+ * Second half: the creator is at level 10, the new thread at 30, and a
+ * thread at 20 starts to spin when the new thread has set itself up (the
+ * probe hook of the layer). Before the change the new thread waited for the
+ * creator to register it, and the creator could not run below the spinner. */
+#define SPIN_LIMIT_NS 2000000000LL
+#define CONTROL_ROUNDS 10
+#define SLACK_NS 2000000LL
+static volatile int spin_stop;
+static sem_t spin_sem;
+static long long spin_end;
+static void *spinner_waits(void *arg) {
+    (void)arg;
+    while (sem_wait(&spin_sem) != 0 && errno == EINTR) {}
+    spin_end = now_ns() + SPIN_LIMIT_NS;
+    while (!spin_stop && now_ns() < spin_end) {}
+    return NULL;
+}
+static void *idle_child(void *arg) { return arg; }
+static void spawn_spinner(pthread_t *thread) {
+    spin_stop = 0;
+    CHECK(sem_init(&spin_sem, 0, 0) == 0);
+    *thread = spawn_at(22, spinner_waits, NULL);
+}
+static void explicit_attr(pthread_attr_t *attr, int priority) {
+    struct sched_param param = {.sched_priority = priority};
+    CHECK(pthread_attr_init(attr) == 0);
+    CHECK(pthread_attr_setstacksize(attr, 65536) == 0);
+    CHECK(pthread_attr_setinheritsched(attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(attr, SCHED_FIFO) == 0);
+    CHECK(pthread_attr_setschedparam(attr, &param) == 0);
+}
+
+/* The time pthread_create takes in the creator (main, level 30) for a new
+ * thread at level 10, with a spinner at 20 on the processor or without. */
+static long long create_below(int with_spinner) {
+    pthread_t spinner, child;
+    pthread_attr_t attr;
+    if (with_spinner) {
+        spawn_spinner(&spinner);
+        CHECK(sem_post(&spin_sem) == 0);
+        sleep_ms(5);
+    }
+    explicit_attr(&attr, 12);
+    long long begin = now_ns();
+    CHECK(pthread_create(&child, &attr, idle_child, NULL) == 0);
+    long long took = now_ns() - begin;
+    spin_stop = 1;
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    if (with_spinner) {
+        CHECK(pthread_join(spinner, NULL) == 0);
+        CHECK(sem_destroy(&spin_sem) == 0);
+    }
+    CHECK(pthread_join(child, NULL) == 0);
+    return took;
+}
+
+static volatile int hook_armed;
+/* Runs in each new thread once its TCB is set up; the one the creator
+ * armed it for releases the spinner. */
+static void release_spinner(void) {
+    if (hook_armed) {
+        hook_armed = 0;
+        sem_post(&spin_sem);
+    }
+}
+static volatile long long first_line_ns, create_begin_ns;
+static volatile int with_spinner_now;
+static void *first_line(void *arg) {
+    (void)arg;
+    first_line_ns = now_ns();
+    spin_stop = 1;
+    return NULL;
+}
+static void *creates_above(void *arg) {
+    (void)arg;
+    pthread_t child;
+    pthread_attr_t attr;
+    explicit_attr(&attr, 32);
+    hook_armed = with_spinner_now;
+    create_begin_ns = now_ns();
+    CHECK(pthread_create(&child, &attr, first_line, NULL) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    CHECK(pthread_join(child, NULL) == 0);
+    return NULL;
+}
+/* From the call of pthread_create at level 10 to the first line of a new
+ * thread at level 30, with the spinner released when the new thread has set
+ * itself up, or without one. */
+static long long first_line_above(int with_spinner) {
+    pthread_t spinner, creator;
+    with_spinner_now = with_spinner;
+    if (with_spinner) spawn_spinner(&spinner);
+    first_line_ns = create_begin_ns = 0;
+    relibc_threads_started_hook(release_spinner);
+    creator = spawn_at(12, creates_above, NULL);
+    CHECK(pthread_join(creator, NULL) == 0);
+    relibc_threads_started_hook(NULL);
+    if (with_spinner) {
+        CHECK(pthread_join(spinner, NULL) == 0);
+        CHECK(sem_destroy(&spin_sem) == 0);
+    }
+    CHECK(first_line_ns != 0);
+    return first_line_ns - create_begin_ns;
+}
+
+/* A start the layer refuses (the probe feature of the layer) is EAGAIN, the
+ * places of the table and the entry of the thread go, and the next creation
+ * works. */
+static void *never_runs(void *arg) { (void)arg; FAIL("a thread whose start was refused ran"); return NULL; }
+/* The places the table holds once what ended has been collected. */
+static int settled_places(void) {
+    int last = -1, same = 0;
+    for (int i = 0; i < 1000 && same < 3; i++) {
+        relibc_threads_collect();
+        int now = relibc_threads_places();
+        same = now == last ? same + 1 : 0;
+        last = now;
+        sleep_ms(5);
+    }
+    return last;
+}
+static void refused_start(void) {
+    pthread_t thread;
+    int places = settled_places();
+    relibc_threads_fail_next_start();
+    CHECK(pthread_create(&thread, &small, never_runs, NULL) == EAGAIN);
+    CHECK(settled_places() == places);
+    CHECK(pthread_create(&thread, &small, idle_child, NULL) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(settled_places() == places);
+    printf("relibc-threads: a refused start of a thread is EAGAIN and leaves no place behind ok\n");
+}
+
+/* Many more threads than the table has places, detached and joined, with
+ * and without timers whose notice is a thread; and a timer that fires every
+ * 200 us, whose notice threads must not pile up (a thread is made for each
+ * expiry, and the timer's helper can make them faster than they run). Then a
+ * timer and a thread are made, and the places are back at their start. */
+static volatile int notices_run;
+static void notice_function(union sigval value) { (void)value; notices_run++; }
+static void *detached_body(void *arg) { return arg; }
+static void many_threads_and_timers(void) {
+    int start = settled_places();
+    pthread_attr_t detached;
+    CHECK(pthread_attr_init(&detached) == 0);
+    CHECK(pthread_attr_setstacksize(&detached, 65536) == 0);
+    CHECK(pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED) == 0);
+    struct sigevent event;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = notice_function;
+    for (int i = 0; i < 300; i++) {
+        pthread_t thread;
+        int status;
+        while ((status = pthread_create(&thread, i % 2 ? &detached : &small, detached_body, NULL)) == EAGAIN)
+            relibc_threads_collect();
+        CHECK(status == 0);
+        if (i % 2 == 0) CHECK(pthread_join(thread, NULL) == 0);
+        if (i % 3 == 0) {
+            timer_t timer;
+            CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+            CHECK(timer_delete(timer) == 0);
+        }
+    }
+    CHECK(pthread_attr_destroy(&detached) == 0);
+    CHECK(settled_places() == start);
+    /* A timer that fires all the time. */
+    timer_t fast;
+    struct itimerspec rapid = {{0, 200000}, {0, 200000}};
+    int peak = 0;
+    notices_run = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &fast) == 0);
+    CHECK(timer_settime(fast, 0, &rapid, NULL) == 0);
+    for (int i = 0; i < 100; i++) {
+        sleep_ms(1);
+        int places = relibc_threads_places();
+        if (places > peak) peak = places;
+    }
+    CHECK(timer_delete(fast) == 0);
+    int ran = notices_run;
+    printf("relibc-threads: a timer of 200 us made %d notices in 100 ms and the table held at most %d places over its %d\n", ran, peak, start);
+    if (peak > start + 1 + 1 + 2) FAIL("the notice threads of one timer piled up to %d places over %d", peak, start);
+    CHECK(ran > 0);
+    CHECK(settled_places() == start);
+    timer_t after;
+    pthread_t thread;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &after) == 0);
+    CHECK(timer_delete(after) == 0);
+    CHECK(pthread_create(&thread, &small, detached_body, NULL) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(settled_places() == start);
+    printf("relibc-threads: 300 threads and 100 timers over a table of 64 places, then a timer and a thread, and the places are back ok\n");
+}
+
+/* The notices of one timer: in order, one at a time, with the expiries that
+ * came meanwhile as the overrun of the next; and a notice that ends with
+ * pthread_exit or is cancelled leaves the timer able to give the next. */
+static pthread_mutex_t notice_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int notice_running, notice_overlaps, notice_count, notice_overrun_sum, notice_mode;
+static pthread_t notice_thread;
+static int notice_cancel_ready;
+static void ordered_notice(union sigval value) {
+    (void)value;
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    if (notice_running) notice_overlaps++;
+    notice_running = 1;
+    notice_count++;
+    notice_thread = pthread_self();
+    int mode = notice_mode;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    if (mode == 1) {
+        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+        notice_running = 0;
+        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+        pthread_exit(NULL);
+    } else {
+        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+        notice_cancel_ready = 1;
+        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+        sleep_ms(1000);
+    }
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_running = 0;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+}
+static timer_t notice_timer;
+static void overrun_notice(union sigval value) {
+    (void)value;
+    int over = timer_getoverrun(notice_timer);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    if (notice_running) notice_overlaps++;
+    notice_running = 1;
+    notice_count++;
+    notice_overrun_sum += over;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    sleep_ms(10);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_running = 0;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+}
+static void one_notice_at_a_time(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 1000000}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    /* A function that sleeps 10 ms under a period of 1 ms. */
+    event.sigev_notify_function = overrun_notice;
+    notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
+    long long begin = now_ns();
+    CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
+    sleep_ms(400);
+    CHECK(timer_delete(notice_timer) == 0);
+    long long elapsed_ms = (now_ns() - begin) / 1000000;
+    sleep_ms(30);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    int count = notice_count, over = notice_overrun_sum, overlaps = notice_overlaps;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    long long total = count + over;
+    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms, %d overlaps\n", count, over, elapsed_ms, overlaps);
+    if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
+    if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
+    if (total > elapsed_ms + 5 || total < elapsed_ms - elapsed_ms / 5 - 12)
+        FAIL("%d notices and %d overruns do not add up to the %lld expiries", count, over, elapsed_ms);
+    /* A notice that ends with pthread_exit, many times the limit of one. */
+    event.sigev_notify_function = ordered_notice;
+    notice_mode = 1;
+    notice_running = notice_count = 0;
+    timer_t exiting;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &exiting) == 0);
+    CHECK(timer_settime(exiting, 0, &every, NULL) == 0);
+    for (int i = 0; i < 400 && notice_count < 12; i++) sleep_ms(5);
+    int exits = notice_count;
+    CHECK(timer_delete(exiting) == 0);
+    if (exits < 12) FAIL("a timer whose function ends with pthread_exit gave %d notices", exits);
+    /* A notice that is cancelled while it sleeps. */
+    notice_mode = 2;
+    notice_count = notice_cancel_ready = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &exiting) == 0);
+    CHECK(timer_settime(exiting, 0, &every, NULL) == 0);
+    for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < 600; i++) {
+            CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+            int ready = notice_cancel_ready;
+            pthread_t victim = notice_thread;
+            if (ready) notice_cancel_ready = 0;
+            CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+            if (ready) {
+                CHECK(pthread_cancel(victim) == 0);
+                break;
+            }
+            sleep_ms(5);
+        }
+    }
+    CHECK(timer_delete(exiting) == 0);
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    int cancelled = notice_count;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+    if (cancelled < 6) FAIL("a timer whose notices are cancelled gave %d notices", cancelled);
+    printf("relibc-threads: the notices of a timer run in order and one at a time, overruns add up, and a notice that exits or is cancelled leaves the timer firing (%d exits, %d cancels) ok\n", exits, cancelled);
+}
+
+static void creation_has_no_inversion(void) {
+    /* The control: the same calls with no spinner give what the host's
+     * speed makes of them; each half is held to 3 times the control's
+     * largest plus 2 ms. */
+    long long control_below = 0, control_above = 0;
+    for (int i = 0; i < CONTROL_ROUNDS; i++) {
+        long long t = create_below(0);
+        if (t > control_below) control_below = t;
+        t = first_line_above(0);
+        if (t > control_above) control_above = t;
+    }
+    long long bound_below = 3 * control_below + SLACK_NS, bound_above = 3 * control_above + SLACK_NS;
+    printf("relibc-threads: with no spinner pthread_create takes at most %lld us and a new thread above its creator runs its first line after at most %lld us\n",
+           control_below / 1000, control_above / 1000);
+    long long took = create_below(1);
+    printf("relibc-threads: pthread_create returned after %lld us with a thread at level 20 spinning and the new thread at level 10 (bound %lld us)\n", took / 1000, bound_below / 1000);
+    if (took > bound_below)
+        FAIL("pthread_create of a thread below a spinner returned only after %lld us (bound %lld us)", took / 1000, bound_below / 1000);
+    printf("relibc-threads: pthread_create does not wait for a thread below a spinner ok\n");
+    took = first_line_above(1);
+    printf("relibc-threads: a thread at level 30 made by a thread at level 10 ran its first line after %lld us with a thread at level 20 spinning (bound %lld us)\n", took / 1000, bound_above / 1000);
+    if (took > bound_above)
+        FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, bound_above / 1000);
+    printf("relibc-threads: a thread above its creator does not wait for the creator ok\n");
+    refused_start();
+    many_threads_and_timers();
+    one_notice_at_a_time();
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -1492,6 +1832,7 @@ int main(void) {
     lowered_by_another_thread();
     timer_follows_the_level();
     handler_keeps_the_deadline();
+    creation_has_no_inversion();
     stage = 8;
     leave_sigwait();
     stage = 9;

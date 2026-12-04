@@ -48,7 +48,7 @@ fn up_ms() -> u64 {
 /// A series that sends a long request, told with the uptime before it and after it (the
 /// measurement of the layered root, `tools/rc/layer-time`): `<series> sent at <ms> ms of uptime`,
 /// then `<series> ended at <ms> ms of uptime, <n> STARTING answers`.
-fn timed(series: core::fmt::Arguments<'_>, run: impl FnOnce() -> i32) -> i32 {
+pub(super) fn timed(series: core::fmt::Arguments<'_>, run: impl FnOnce() -> i32) -> i32 {
     STARTING_ANSWERS.store(0, core::sync::atomic::Ordering::Relaxed);
     say(format_args!("{series} sent at {} ms of uptime", up_ms()));
     let code = run();

@@ -35,10 +35,7 @@ fn a_row_stands_inside_its_ceiling() {
             assert!(b.c_ns <= b.t_ns, "{}: budget over its period", r.name);
             assert!(b.low <= r.ceiling, "{}: low above ceiling", r.name);
         }
-        let has_other = matches!(
-            r.how,
-            How::RaisedWhilePressed | How::WithBudget | How::LowersForWalks
-        );
+        let has_other = matches!(r.how, How::Lent | How::WithBudget | How::LowersForWalks);
         assert_eq!(r.other != 0, has_other, "{}: other level and way", r.name);
     }
 }
@@ -67,9 +64,11 @@ fn a_service_below_its_budget_works_at_low_or_one() {
 fn the_levels_above_the_programs_have_a_reason() {
     // `free` is the programs' ceiling: a thread of a service with no budget never works above.
     assert_eq!(SERVICE_FREE, POSIX_CEILING);
-    // A worker pressed by a waiting program stands at the programs' base, never above them.
-    assert!(LAYERD_WORKER.other <= POSIX_CEILING);
-    assert!(LAYERD_WORKER.level < LAYERD_WORKER.other);
+    // A thread of the layer service with no budget stands below the programs; with its budget it
+    // stands at the floor of the services and is lent the level of the request it serves.
+    assert!(LAYERD_WORKER.other < POSIX_CEILING);
+    assert!(LAYERD_WORKER.level > POSIX_CEILING);
+    assert!(LAYERD_WORKER.level <= LAYERD_WORKER.ceiling);
     // The compositor's thread for prepared images is cut at the programs' ceiling and the
     // compositor stands above it.
     assert_eq!(COMPOSITOR_PREP.ceiling, POSIX_CEILING);
@@ -83,7 +82,10 @@ fn a_worker_stands_below_the_loop_that_waits_for_it() {
     // (a program that spins on its CPU gives way at each wake-up) and below the loops that wait
     // for its work: the layer service's and its own.
     assert!(DATAFS_WORKER.other > SERVICE_LOW);
-    assert!(DATAFS_WORKER.other < LAYERD.level);
+    // The loop of the layer service stands at the floor of the services (33), with the worker of
+    // the data file service it calls under its budget: the order between the two is the turn of
+    // their round robin (stafeto#752).
+    assert!(DATAFS_WORKER.other <= LAYERD.level);
     assert!(LAYERD.level < DATAFS.level);
     // Without a budget it stands at the programs' base.
     assert_eq!(DATAFS_WORKER.level, 30);
@@ -92,14 +94,28 @@ fn a_worker_stands_below_the_loop_that_waits_for_it() {
 }
 
 #[test]
-fn the_hasher_stands_below_the_worker_it_calls() {
-    // The hasher of the layer service calls the data file service's worker, so it stands below
-    // it, and above SERVICE_FREE when its budget is bound.
-    assert!(LAYERD_HASHER.other > POSIX_CEILING);
-    assert!(LAYERD_HASHER.other < DATAFS_WORKER.other);
-    // Without its budget it stands below the programs, like the layer service's worker.
-    assert_eq!(LAYERD_HASHER.level, LAYERD_WORKER.level);
-    assert!(LAYERD_HASHER.level < POSIX_PROGRAM.ceiling);
+fn the_threads_of_the_layer_service_stand_at_the_floor() {
+    // The loop, the worker and the hasher of the layer service stand at the floor of the services
+    // under their budgets, and each can be lent up to the ceiling of the process.
+    assert_eq!(LAYERD.level, 33);
+    assert_eq!(LAYERD_WORKER.level, LAYERD.level);
+    assert_eq!(LAYERD_HASHER.level, LAYERD.level);
+    assert_eq!(LAYERD_WORKER.ceiling, LAYERD.ceiling);
+    assert_eq!(LAYERD_HASHER.ceiling, LAYERD.ceiling);
+    assert!(LAYERD.level > POSIX_CEILING);
+    // With no budget they stand below the programs, as the worker did.
+    assert_eq!(LAYERD_HASHER.other, LAYERD_WORKER.other);
+    assert!(LAYERD_HASHER.other < POSIX_PROGRAM.ceiling);
+    // The worker falls to 30 once spent (round robin with the busiest program, as the pressed worker
+    // stood), the hasher to 1: its jobs are hours of hashing that must not compete with programs.
+    assert_eq!(LAYERD_WORKER.budget().low, WORKER_LOW);
+    assert_eq!(LAYERD_HASHER.budget().low, 1);
+    // Both budgets are on CPU 1.
+    assert_eq!(LAYERD_WORKER.budget().cpu, 1);
+    assert_eq!(LAYERD_HASHER.budget().cpu, 1);
+    // The worker takes 0.5 ms of each 10 ms: the hasher's 1.5 ms is three times that.
+    assert_eq!(LAYERD_WORKER.budget().c_ns, 500_000);
+    assert_eq!(LAYERD_WORKER.budget().t_ns, 10_000_000);
 }
 
 #[test]

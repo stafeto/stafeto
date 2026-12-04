@@ -281,6 +281,7 @@ fn main(_: u64) -> u64 {
     }
     let serve = rt::budget::take(&mut s, rt::budget::SERVE);
     let work = rt::budget::take(&mut s, WORK_BUDGET);
+    let copy = rt::budget::take(&mut s, worker::BUDGET);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(files) = rt::fs::Files::connect(&s.parent) else {
@@ -344,7 +345,7 @@ fn main(_: u64) -> u64 {
         files: worker_files,
         data: worker_data,
         done: copied,
-        budget: None,
+        budget: copy,
     }) {
         Ok(kick) => kick,
         Err(why) => {
@@ -485,6 +486,12 @@ fn main(_: u64) -> u64 {
         freeze_frozen: None,
         check_op: None,
         layer_op: None,
+        freeze_level: 0,
+        check_level: 0,
+        worker_lend: rt::lend::Lend::new(worker::base(), levels::LAYERD.ceiling),
+        worker_held: layerd::lent::Held::new(),
+        hasher_lend: rt::lend::Lend::new(hasher::base(), levels::LAYERD.ceiling),
+        hasher_held: layerd::lent::Held::new(),
         queue: layerd::queue::Queue::new(),
         last_check_ns: 0,
         ready_ns: 0,
@@ -521,6 +528,11 @@ fn main(_: u64) -> u64 {
         tail: TAIL_NONE,
         guard_tries: 0,
     };
+    // The counts of `rt::lend` assume each thread stands at its base: read it back.
+    assert!(
+        worker::verify(&service.worker_lend) && hasher::verify(&service.hasher_lend),
+        "layerd: a thread of the service does not stand at the base its lend assumes"
+    );
     // The loop is this thread: it works under its budget from here on, and a budget the kernel
     // refuses is a start error, since the thread would run without a limit.
     match rt::budget::bind("layerd", rt::budget::SERVE, serve, &s.thread) {
@@ -530,6 +542,16 @@ fn main(_: u64) -> u64 {
             core::mem::forget(kept);
         }
         Ok(_) => {}
+    }
+    #[cfg(feature = "probe-lend")]
+    {
+        lend_cost("the loop", &s.thread, level);
+        if let Some(thread) = worker::thread() {
+            lend_cost("the worker", &thread, worker::base());
+        }
+        if let Some(thread) = hasher::thread() {
+            lend_cost("the hasher", &thread, hasher::base());
+        }
     }
     // The first step of the build, or READY at once for a service that has nothing to build.
     let _ = sys::notify(&service.step, 1);
@@ -543,6 +565,45 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Layerd, TABLE, 0>(&channel, &mut service, config);
     STOPPED
+}
+
+/// The cost of one change of the level of `thread` (the call `rt::lend` makes): 1,000 calls that
+/// alternate between `base` + 1 and `base`, timed with the counter, told as the median, the 99th
+/// percentile and the longest call.
+#[cfg(feature = "probe-lend")]
+fn lend_cost(what: &str, thread: &Handle<rt::handle::Thread>, base: u8) {
+    const BUCKET_NS: u64 = 100;
+    const BUCKETS: usize = 1024;
+    let mut histogram = [0u16; BUCKETS];
+    let mut longest = 0u64;
+    for round in 0..1000u32 {
+        let level = if round % 2 == 0 { base + 1 } else { base };
+        let begin = rt::time::now();
+        let done = sys::thread_set_priority(thread, level, abi::Policy::RoundRobin);
+        let took = rt::time::ticks_to_ns(rt::time::now().saturating_sub(begin));
+        if done.is_err() {
+            rt::println!("layerd: lend cost of {what}: the call was refused");
+            return;
+        }
+        longest = longest.max(took);
+        histogram[((took / BUCKET_NS) as usize).min(BUCKETS - 1)] += 1;
+    }
+    let at = |rank: u32| {
+        let mut total = 0u32;
+        for (bucket, count) in histogram.iter().enumerate() {
+            total += u32::from(*count);
+            if total >= rank {
+                return bucket as u64 * BUCKET_NS;
+            }
+        }
+        0
+    };
+    rt::println!(
+        "layerd: lend cost of {what}: 1000 calls of thread_set_priority, p50 {} ns, p99 {} ns, longest {} ns",
+        at(500),
+        at(990),
+        longest
+    );
 }
 
 /// What the service keeps for the session of one client: whom it is bound to and the copy of the
@@ -567,6 +628,9 @@ struct Record {
 struct Job {
     pending: rt::service::Pending,
     label: u64,
+    /// The level of the request (`Request::level`), which the job lends the worker while it
+    /// waits for it.
+    level: u8,
     who: Vouched,
     kind: JobKind,
     stage: Stage,
@@ -621,6 +685,8 @@ enum OpPhase {
 struct LayerOp {
     label: u64,
     key: u64,
+    /// The level of the request of the order (`Request::level`).
+    level: u8,
     kind: OpKind,
     phase: OpPhase,
     /// The layers a REMOVE takes, for its reply.
@@ -692,6 +758,16 @@ struct Layerd {
     check_op: Option<(u64, u64)>,
     /// The ROLLBACK or REMOVE under way (one at a time).
     layer_op: Option<LayerOp>,
+    /// The levels of the requests behind the FREEZE and the CHECK under way (`Request::level`).
+    freeze_level: u8,
+    check_level: u8,
+    /// What the worker thread and the hasher thread are lent: the counts of the levels of the work
+    /// queued for each (`rt::lend`, owned by the loop), and the level each reason holds in them
+    /// (`layerd::lent`).
+    worker_lend: rt::lend::Lend,
+    worker_held: layerd::lent::Held<{ layerd::lent::REASONS }>,
+    hasher_lend: rt::lend::Lend,
+    hasher_held: layerd::lent::Held<1>,
     /// The results of the long operations that ended and wait for their TAKE.
     finished: Results,
     /// The orders that wait for their turn (`layerd::queue`).
@@ -1055,6 +1131,7 @@ impl Layerd {
         self.jobs[place] = Some(Job {
             pending,
             label,
+            level: r.level(),
             who,
             kind,
             stage,
@@ -1097,6 +1174,7 @@ impl Layerd {
         self.jobs[place] = Some(Job {
             pending,
             label,
+            level: r.level(),
             who,
             kind,
             stage,
@@ -1164,7 +1242,7 @@ impl Layerd {
             && worker::commit_free()
         {
             self.hash_pump();
-            self.press();
+            self.lend_sync();
             // The write is ordered: the jobs go on in the next step.
             let _ = sys::notify(&self.walk_step, 1);
             return;
@@ -1321,7 +1399,7 @@ impl Layerd {
         let stepped = self.core.change_step(&c, &mut self.changes[place], &mut w);
         let none = rt::handle::Outgoing::new;
         match stepped {
-            ChangeStep::Wait => self.press(),
+            ChangeStep::Wait => self.lend_sync(),
             ChangeStep::More => {}
             ChangeStep::Done(result) => {
                 let Some(job) = self.jobs[place].take() else {
@@ -1336,7 +1414,7 @@ impl Layerd {
                     );
                     sys::process_exit(1);
                 }
-                self.press();
+                self.lend_sync();
                 // A change that reserved a copy has a copy for the worker, and the line that says so
                 // goes before the answer, so a program that has the answer has the line too.
                 self.pump();
@@ -1399,26 +1477,95 @@ impl Layerd {
         );
     }
 
-    /// The worker stands at the level of the programs while one waits for a copy (a WAIT is held),
-    /// the table of the copies is full, a change waits for the write of the counter of numbers, or a
-    /// client waits for the write of COMPOSITION of its FREEZE, ROLLBACK or REMOVE.
-    fn press(&self) {
-        // The loop calls this after every request: the cheap questions come first and the dearer
-        // ones (a walk of the table of the change jobs) only when they are still open.
-        let mut waits = layerd::freeze::Waits {
-            copy: !self.waiters.is_empty(),
-            commit: worker::commit_busy(),
-            ..layerd::freeze::Waits::default()
+    /// The levels lent to the worker thread and the hasher thread (`rt::lend`), from the state of
+    /// the loop: the highest level of the requests behind the work queued for each. The loop calls
+    /// this after every request and every notification: the cheap questions come first and the
+    /// dearer ones (a walk of the table of the change jobs) only when they are still open. Each
+    /// reason (`layerd::lent::Reason`) holds one level in the counts: `add` when it has one that
+    /// it did not, `remove` when it goes, and the thread is given a new level only when the
+    /// highest changes.
+    fn lend_sync(&mut self) {
+        let mut wants = layerd::lent::Wants {
+            copy: self.waiters.highest_level(),
+            commit_busy: worker::commit_busy(),
+            ..layerd::lent::Wants::default()
         };
-        if !waits.press() {
-            waits.copies_full = self.core.copies.full();
-            waits.counter = self.core.hash.ino_wanted.is_some();
-            waits.order = self.order_waits_for_the_worker();
+        wants.ops = self.ops_level();
+        wants.change_waits = self.core.copies.full()
+            || self.core.hash.ino_wanted.is_some()
+            || self.change_waits_for_a_write();
+        if wants.change_waits {
+            wants.jobs = self.jobs_level();
         }
-        if !waits.press() {
-            waits.change_lock = self.change_waits_for_a_write();
+        if self.order_waits_for_the_worker() {
+            wants.order = self.order_level();
         }
-        worker::press(waits.press());
+        let worker = &mut self.worker_lend;
+        self.worker_held.sync(wants.worker(), |step| match step {
+            layerd::lent::Step::Add(level) => drop(worker.add(level)),
+            layerd::lent::Step::Remove(level) => drop(worker.remove(level)),
+        });
+        let hasher = &mut self.hasher_lend;
+        self.hasher_held.sync([wants.hasher()], |step| match step {
+            layerd::lent::Step::Add(level) => drop(hasher.add(level)),
+            layerd::lent::Step::Remove(level) => drop(hasher.remove(level)),
+        });
+        let before = self.worker_lend.changes() + self.hasher_lend.changes();
+        worker::lend(&mut self.worker_lend);
+        hasher::lend(&mut self.hasher_lend);
+        let changes = self.worker_lend.changes() + self.hasher_lend.changes();
+        if changes != before && cfg!(feature = "hold-lines") {
+            rt::println!(
+                "layerd: lend changed the level {changes} times so far, the worker at {}, the hasher at {}, at {} ms of uptime",
+                self.worker_lend.level(),
+                self.hasher_lend.level(),
+                uptime_ms()
+            );
+        }
+    }
+
+    /// The highest level of the long operations of clients that run: a FREEZE up to the seal of its
+    /// layer, a CHECK, a ROLLBACK, a REMOVE or a SQUASH. 0 with none.
+    fn ops_level(&self) -> u8 {
+        let freeze = if self.freeze_op.is_some() {
+            self.freeze_level
+        } else {
+            0
+        };
+        let check = if self.check_op.is_some() {
+            self.check_level
+        } else {
+            0
+        };
+        let layer = self.layer_op.as_ref().map_or(0, |o| o.level);
+        freeze.max(check).max(layer)
+    }
+
+    /// The highest level of the change jobs the loop holds. 0 with none.
+    fn jobs_level(&self) -> u8 {
+        self.jobs
+            .iter()
+            .flatten()
+            .map(|j| j.level)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The level of the FREEZE, ROLLBACK or REMOVE whose write is ordered or at the worker.
+    fn order_level(&self) -> u8 {
+        let freeze = if self.freeze_op.is_some() && self.freeze_frozen.is_none() {
+            self.freeze_level
+        } else {
+            0
+        };
+        let layer = self.layer_op.as_ref().map_or(0, |o| {
+            if o.phase == OpPhase::Commit && matches!(o.kind, OpKind::Rollback | OpKind::Remove) {
+                o.level
+            } else {
+                0
+            }
+        });
+        freeze.max(layer)
     }
 
     /// A FREEZE, a ROLLBACK or a REMOVE has its write of COMPOSITION ordered or at the worker, and
@@ -1432,7 +1579,7 @@ impl Layerd {
     }
 
     /// A change job waits for the lock while a write of COMPOSITION holds it (a FREEZE, a ROLLBACK or
-    /// REMOVE, or a commit of the hasher's): the worker goes at the level of the programs.
+    /// REMOVE, or a commit of the hasher's).
     fn change_waits_for_a_write(&self) -> bool {
         let held = self.core.holder();
         self.jobs.iter().any(Option::is_some)
@@ -1453,7 +1600,7 @@ impl Layerd {
             }
         }
         self.freeze_ended();
-        self.press();
+        self.lend_sync();
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
         }
@@ -1583,12 +1730,8 @@ impl Layerd {
         let sent = worker::publish_commit(&self.core.composition, kind);
         if sent {
             self.commit_at = rt::time::now();
-            // The worker has no budget and stands below the programs: while the write is ordered
-            // it stands at their level, or the seal, the check and the removal of layers wait for
-            // as long as the programs spin.
-            if !cfg!(feature = "break-layerd-seal-commit-unpressed") {
-                self.press();
-            }
+            // While the write is ordered the worker works at the level of the request it serves.
+            self.lend_sync();
         }
         sent
     }
@@ -1793,7 +1936,7 @@ impl Layerd {
             return st(l::BUSY);
         };
         let go = if self.queue.is_empty() {
-            self.order_go(label, key, &order)
+            self.order_go(label, key, r.level(), &order)
         } else {
             Go::Busy
         };
@@ -1804,7 +1947,7 @@ impl Layerd {
                 return st(code);
             }
             Go::Busy => {
-                if self.queue.push(label, key, order).is_err() {
+                if self.queue.push(label, key, r.level(), order).is_err() {
                     self.order_forget(place, label, key);
                     return st(l::BUSY);
                 }
@@ -1818,7 +1961,8 @@ impl Layerd {
                     "layerd: a {what} waits for its turn, {} in the queue",
                     self.queue.len()
                 );
-                self.press();
+                // The order that waits lends nothing: it has no write at the worker yet.
+                self.lend_sync();
             }
         }
         long_answer(r, proto_wire::long::Reply::Wait(key))
@@ -1832,13 +1976,15 @@ impl Layerd {
     }
 
     /// Starts an order if the service is free for it.
-    fn order_go(&mut self, label: u64, key: u64, order: &layerd::queue::Order) -> Go {
+    fn order_go(&mut self, label: u64, key: u64, level: u8, order: &layerd::queue::Order) -> Go {
         use layerd::queue::Order;
         match order {
-            Order::Freeze { note, len } => self.freeze_go(label, key, &note[..usize::from(*len)]),
-            Order::Rollback(s) => self.layer_go(OpKind::Rollback, label, key, s),
-            Order::Remove(s) => self.layer_go(OpKind::Remove, label, key, s),
-            Order::Squash(from, to) => self.squash_go(label, key, from, to),
+            Order::Freeze { note, len } => {
+                self.freeze_go(label, key, level, &note[..usize::from(*len)])
+            }
+            Order::Rollback(s) => self.layer_go(OpKind::Rollback, label, key, level, s),
+            Order::Remove(s) => self.layer_go(OpKind::Remove, label, key, level, s),
+            Order::Squash(from, to) => self.squash_go(label, key, level, from, to),
         }
     }
 
@@ -1861,7 +2007,7 @@ impl Layerd {
         let Some(w) = self.queue.front() else {
             return;
         };
-        match self.order_go(w.label, w.key, &w.order) {
+        match self.order_go(w.label, w.key, w.level, &w.order) {
             Go::Busy => {
                 // Jobs alone are in the way: no new job is taken until they have ended, and the end
                 // of the last one asks for this step again (`notification`).
@@ -1949,7 +2095,14 @@ impl Layerd {
 
     /// ROLLBACK and REMOVE: the decision under the lock of the changes, the order to the copy
     /// thread, and the long operation under the key.
-    fn layer_go(&mut self, kind: OpKind, label: u64, key: u64, selector: &l::Selector) -> Go {
+    fn layer_go(
+        &mut self,
+        kind: OpKind,
+        label: u64,
+        key: u64,
+        level: u8,
+        selector: &l::Selector,
+    ) -> Go {
         if self.layer_op.is_some()
             || self.freeze_op.is_some()
             || self.check_op.is_some()
@@ -1992,11 +2145,12 @@ impl Layerd {
         self.layer_op = Some(LayerOp {
             label,
             key,
+            level,
             kind,
             phase: OpPhase::Commit,
             count,
         });
-        self.press();
+        self.lend_sync();
         if let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
@@ -2015,7 +2169,14 @@ impl Layerd {
     /// SQUASH: the decision, the merge as a job of the hasher, and the long operation under the
     /// key. The rest goes by itself: the write that names the new layer, the moves in the steps of
     /// the loop, the files of the new layer, the write that puts it in the place of the range.
-    fn squash_go(&mut self, label: u64, key: u64, from: &l::Selector, to: &l::Selector) -> Go {
+    fn squash_go(
+        &mut self,
+        label: u64,
+        key: u64,
+        level: u8,
+        from: &l::Selector,
+        to: &l::Selector,
+    ) -> Go {
         if self.layer_op.is_some()
             || self.freeze_op.is_some()
             || self.check_op.is_some()
@@ -2034,6 +2195,7 @@ impl Layerd {
         self.layer_op = Some(LayerOp {
             label,
             key,
+            level,
             kind: OpKind::Squash,
             phase: OpPhase::Running,
             count: 0,
@@ -2229,7 +2391,7 @@ impl Layerd {
 
     /// FREEZE: the decision under the lock of the changes, the order to the worker thread, and the
     /// long operation under the key.
-    fn freeze_go(&mut self, label: u64, key: u64, note: &[u8]) -> Go {
+    fn freeze_go(&mut self, label: u64, key: u64, level: u8, note: &[u8]) -> Go {
         if self.freeze_op.is_some() || self.core.hash.committing || !worker::commit_free() {
             return Go::Busy;
         }
@@ -2248,8 +2410,9 @@ impl Layerd {
             return Go::Busy;
         }
         self.freeze_op = Some((label, key));
+        self.freeze_level = level;
         self.freeze_frozen = None;
-        self.press();
+        self.lend_sync();
         if let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
         }
@@ -2321,7 +2484,7 @@ impl Layerd {
         // An order that waits for its turn is taken out: nothing was done.
         if self.queue.cancel(label, key) {
             self.order_forget(place, label, key);
-            self.press();
+            self.lend_sync();
             return long_answer(r, proto_wire::long::Reply::Cancelled);
         }
         if self.check_op == Some((label, key)) {
@@ -2423,6 +2586,7 @@ impl Layerd {
             return st(l::BUSY);
         };
         self.check_op = Some((label, key));
+        self.check_level = r.level();
         self.hash_pump();
         long_answer(r, proto_wire::long::Reply::Wait(key))
     }
@@ -2593,6 +2757,7 @@ impl Layerd {
         let Job {
             pending,
             label,
+            level,
             who,
             kind,
             stage,
@@ -2608,6 +2773,7 @@ impl Layerd {
                     return Some(Job {
                         pending,
                         label,
+                        level,
                         who,
                         kind,
                         stage: Stage::Walking(walk),
@@ -2629,6 +2795,7 @@ impl Layerd {
                                 Ok(()) => Some(Job {
                                     pending,
                                     label,
+                                    level,
                                     who,
                                     kind,
                                     stage: Stage::Changing,
@@ -2673,6 +2840,7 @@ impl Layerd {
                 return Some(Job {
                     pending,
                     label,
+                    level,
                     who,
                     kind,
                     stage: Stage::Opening(cont),
@@ -2942,7 +3110,9 @@ impl Layerd {
                             // several (another thread of the program, or the same one after a
                             // signal); none is told before its copy ends. A session over its share
                             // is told STARTING, and its program backs off.
-                            if let copy::Added::Full(_) = self.waiters.add(label, ticket, handle) {
+                            if let copy::Added::Full(_) =
+                                self.waiters.add(label, r.level(), ticket, handle)
+                            {
                                 return st(layerd::starting::code(layerd::starting::Cause::Copies));
                             }
                         }
@@ -3127,7 +3297,7 @@ impl Service<0> for Layerd {
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        self.press();
+        self.lend_sync();
         let method = r.method();
         data::kind(layerd::calls::slot_of_method(method));
         data::detail(u32::from(method));
@@ -3160,6 +3330,11 @@ impl Service<0> for Layerd {
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // A change of level the kernel refused is made again in every step while it is pending
+        // (`rt::lend`): no add or remove may be left to trigger it.
+        if self.worker_lend.pending().is_some() || self.hasher_lend.pending().is_some() {
+            self.lend_sync();
+        }
         if !self.ready || self.tail != TAIL_NONE {
             return;
         }

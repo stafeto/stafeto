@@ -264,7 +264,11 @@ class Stage(unittest.TestCase):
                 licenses.mkdir()
                 (licenses / "packages.txt").write_text(f"busybox\t1-1\tGPL-2.0-only\n")
                 (licenses / "sources.txt").write_text("busybox\n" if flavour == "base" else "busybox\nnano\n")
-            real = (dist.stage_licenses, dist.stage_sources)
+            real = (dist.stage_licenses, dist.stage_sources, dist.ROOT)
+            # A tree whose relibc stamps are the pin's.
+            (tmp / "target" / "relibc").mkdir(parents=True)
+            (tmp / "target" / "relibc" / "stamp").write_text("d30e1e51 nightly\n")
+            dist.ROOT = tmp
             dist.stage_licenses = lambda stage, version, licenses: (
                 seen.append(licenses.name), (stage / "LICENSES").mkdir())
             dist.stage_sources = lambda stage, version, cache, names: (
@@ -277,7 +281,7 @@ class Stage(unittest.TestCase):
                 dist.main()
             finally:
                 sys.argv = old
-                dist.stage_licenses, dist.stage_sources = real
+                dist.stage_licenses, dist.stage_sources, dist.ROOT = real
             self.assertEqual(seen, ["licenses-base", "licenses-full"])
             self.assertEqual((tmp / "stage" / "sources.txt").read_text(), "busybox\nnano\n")
             self.assertTrue((tmp / "stage" / "base" / "LICENSES").is_dir())
@@ -286,6 +290,25 @@ class Stage(unittest.TestCase):
             with tarfile.open(tmp / "stage" / "stafeto-9-kernel.tar.xz") as tar:
                 self.assertEqual(sorted(m.name for m in tar if m.isfile()),
                                  ["stafeto-9-kernel/Image", "stafeto-9-kernel/kernel.elf"])
+
+
+class LocalRelibc(unittest.TestCase):
+    def test_a_stamp_of_a_local_clone_ends_the_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            real = dist.ROOT
+            dist.ROOT = tmp
+            try:
+                dist.refuse_local_relibc()
+                for stamp in ("target/relibc/stamp", "target/libc-so/relibc/stamp"):
+                    (tmp / stamp).parent.mkdir(parents=True, exist_ok=True)
+                    (tmp / stamp).write_text("local:abc nightly\n")
+                    with self.assertRaises(SystemExit):
+                        dist.refuse_local_relibc()
+                    (tmp / stamp).write_text("d30e1e51 nightly\n")
+                    dist.refuse_local_relibc()
+            finally:
+                dist.ROOT = real
 
 
 class PackagesOnly(unittest.TestCase):

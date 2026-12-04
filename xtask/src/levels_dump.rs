@@ -16,10 +16,9 @@ mod tests {
     /// The constants of the service threads: file, name.
     const CONSTANTS: &[(&str, &str)] = &[
         ("services/layerd/src/worker.rs", "LEVEL"),
-        ("services/layerd/src/worker.rs", "LEVEL_PRESSED"),
+        ("services/layerd/src/worker.rs", "LEVEL_UNBUDGETED"),
         ("services/layerd/src/hasher.rs", "LEVEL"),
-        ("services/layerd/src/hasher.rs", "LEVEL_BUDGETED"),
-        ("services/layerd/src/hasher.rs", "DATAFS_WORKER_BUDGETED"),
+        ("services/layerd/src/hasher.rs", "LEVEL_UNBUDGETED"),
         ("services/datafs/src/worker.rs", "LEVEL"),
         ("services/datafs/src/worker.rs", "LEVEL_BUDGETED"),
         ("services/pkgd/src/worker.rs", "LEVEL"),

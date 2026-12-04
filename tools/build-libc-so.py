@@ -339,7 +339,8 @@ def build_relibc(source: Path | None) -> Path:
     work = OUT / "relibc"
     module.WORK, module.BUILD = work, work / "build"
     module.SYSROOT, module.STAMP = work / "sysroot", work / "stamp"
-    module.SOURCE = source if source else work / "source"
+    # STAFETO_RELIBC_LOCAL (build-relibc.py) keeps its clone as the source.
+    module.SOURCE = source if source else (module.SOURCE if module.LOCAL else work / "source")
     module.RUSTFLAGS = module.RUSTFLAGS.replace(
         "-C relocation-model=static -Z tls-model=local-exec",
         "-C relocation-model=pic -Z tls-model=initial-exec")

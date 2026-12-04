@@ -18,3 +18,9 @@ posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-crt = { path = "../../lib/posix-crt" }
 posix-sync = { path = "../../lib/posix-sync" }
 rt = { path = "../../lib/rt", features = ["count-calls"] }
+
+[features]
+# The layer's `start` waits for the new thread to set itself up (the creator
+# of `pthread_create` waited so before it entered the thread itself): the
+# first half of the probe of the creator's wait must fail.
+break-create-waits-child = ["posix-abi/break-create-waits-child"]

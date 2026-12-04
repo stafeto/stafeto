@@ -9,7 +9,11 @@
 # on its own and is not waited for: its reply comes when the layer is sealed, which takes as long
 # as the budget of the hasher lets it (minutes under loops on an emulated CPU). The script waits for the seal and then ends the
 # layer service, and the probe reads the commit of the freeze from the line
-# of the layer service. A freeze that lost its session is sent again to the new instance.
+# of the layer service. A freeze that lost its session is sent again to the new instance. After the
+# restart of each phase a program writes a file of the lower set for the first time and waits for its
+# copy up (`layer-names copy`, which prints when it asked and when the copy was made), on the new
+# instance (the first copy of the first instance answered NO_SPACE in a run, with an index of 8,192
+# names; the new instance has its index built again).
 if [ ! -x /bin/layer-names ]; then
     echo "layer-load: no layer-names in this image"
     exit 0
@@ -63,6 +67,7 @@ phase() {
     done
     sleep 2
     touch_c5 "$1"
+    layer-names copy /etc/lend-$1
     echo "layer-load: $1 end"
 }
 

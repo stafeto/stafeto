@@ -96,7 +96,10 @@ const WAIT_MARGIN: u64 = 1_000_000;
 /// bound on it would judge the runner's disk; its effect on the loop is the wait of kind 63. The
 /// disk of the probe is `cache=unsafe` on tmpfs (`/dev/shm`, where it exists), so a FLUSH never
 /// reaches a host disk and the figures above are those of the runs before this change.
-const COPY_PART_MAX_US: u64 = 100_000;
+/// It is told and not gated: under `-icount` with `sleep=on` the idle time of the guest runs at the
+/// host's real time, so a busy host lengthens the part and a bound in microseconds judges the
+/// host. The gates in ticks (the steps, the wait of kind 63 with the part added to its bound) stay.
+const COPY_PART_TOLD_US: u64 = 100_000;
 
 /// Ticks of the counter for `us` microseconds (62.5 MHz).
 fn ticks_of(us: u64) -> u64 {
@@ -758,18 +761,18 @@ pub fn ram_row(lines: &[String], kind: usize) -> u64 {
 /// run, such as the removal of a directory of 1,000 marks (#646, #663), is reported only. The wait
 /// of the window (the lines before the check that ends the copy) is the one judged.
 ///
-/// The gate of the copy: the longest part of the data file service at most `COPY_PART_MAX_US`,
-/// and the longest wait of the loop in a call of kind 63 at most the wait without the copy and one
+/// The gate of the copy: the longest part of the data file service is told (a line says so when it
+/// is over `COPY_PART_TOLD_US`, which the host's load does), and the longest wait of the loop in a call of kind 63 at most the wait without the copy and one
 /// part more (`WAIT_MARGIN` besides). The part and the wait, in ticks.
 pub fn copy_gate(lines: &[String]) -> Result<(u64, u64), String> {
     let part = longest_job_us(lines, "PwriteFrom");
     if part == 0 {
         return Err("layer-steps: the data file service told no part of the copy".into());
     }
-    if part > COPY_PART_MAX_US {
-        return Err(format!(
-            "layer-steps: the longest part of the copy took {part} us, over {COPY_PART_MAX_US}"
-        ));
+    if part > COPY_PART_TOLD_US {
+        println!(
+            "layer-steps: the longest part of the copy took {part} us, over {COPY_PART_TOLD_US} (told only: the host's load)"
+        );
     }
     if !lines.iter().any(|l| l.contains(COPY_END)) {
         return Err("layer-steps: the copy did not end during the checks".into());
@@ -888,6 +891,10 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         longest_job_us(&output.lines, "Rename"),
         longest_job_us(&output.lines, "Unlink"),
         ram_row(&output.lines, RAM_RESOLVE_KIND)
+    );
+    println!(
+        "layer-steps: the longest steps of kind 64 (the notifications) by detail, judged ticks (detail 1000 is the step of the jobs, 2000 the rest; a detail under another's longest step is not told): {:?}",
+        crate::step_line::longest_by_detail(&output.lines, STEP_TAG, 64)
     );
     println!(
         "layer-steps on {}: {names} names built in {steps} steps, a file at 247 components, a path of 253, a merged listing of {} names, a lower file of 64 MiB copied up meanwhile (a read of the copy in the RAM file service {read} ticks); steps of the layer service (kind, ticks, detail) {rows:?}, none over 0.9 B ({}) in {seconds} s: ok",
@@ -1104,11 +1111,8 @@ mod tests {
             copy_gate(&ok),
             Ok((ticks_of(32_000), NOCOPY_WAIT_63 + 2_000_000))
         );
-        assert!(
-            copy_gate(&lines(120_000, 1, 1))
-                .unwrap_err()
-                .contains("part")
-        );
+        // A part of 120 ms is told and not judged: the wait bound grows with it.
+        assert!(copy_gate(&lines(120_000, 1, 1)).is_ok());
         // The FSYNC is the host's flush and is told only: one of 220 ms passes.
         assert!(copy_gate(&lines(32_000, 220_000, NOCOPY_WAIT_63)).is_ok());
         // Three parts more than without the copy.

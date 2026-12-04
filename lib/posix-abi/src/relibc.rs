@@ -85,7 +85,7 @@ mod lifetime;
 pub(crate) mod native;
 mod native_owner;
 pub use lifetime::OwnerStatus;
-use lifetime::{Claim, DETACHED, DETACHING, EXITED, FREE, LIVE, Lifetime, RELEASED};
+use lifetime::{Claim, DETACHED, DETACHING, EXITED, FREE, LIVE, Lifetime, RELEASED, Stopped};
 
 /// A place of the table: 64 bytes.
 #[repr(C, align(64))]
@@ -132,6 +132,9 @@ static PINS: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
 /// The places that the collector passed over because a sender pinned them:
 /// the sender whose release empties such a place wakes `reserve`.
 static PIN_WAIT: AtomicU64 = AtomicU64::new(0);
+
+/// The places whose thread `create` made and `start` has not yet run.
+static STOPPED: Stopped = Stopped::new();
 
 /// Whether a sender pins place `index`. When one does, the place is marked
 /// for the wake of the last sender and the count is read once more: a
@@ -462,6 +465,9 @@ pub unsafe fn after_fork(id: u64, native: u64) {
         pins.store(0, Ordering::Relaxed);
     }
     PIN_WAIT.store(0, Ordering::Relaxed);
+    // A thread of the parent that was made and not yet started has no
+    // child of its own.
+    STOPPED.clear();
     LEFT.store(0, Ordering::Release);
     ROUTER.store(id, Ordering::Release);
 }
@@ -849,7 +855,9 @@ fn reserve() -> Result<usize, i32> {
 /// Makes a thread that starts in `entry` on `stack` with argument
 /// `argument`, its block `block` (zeroed, in the TCB relibc made, 32 bytes
 /// in), with the caller's signal mask, level and files; returns its
-/// number. The thread is started.
+/// number. The thread is made and stopped: `start` runs it, once relibc
+/// has entered it in its own table (the creator needs nothing from the new
+/// thread, so no level of the new thread can delay it).
 ///
 /// # Safety
 /// `block` is the block of a TCB relibc mapped for the new thread alone;
@@ -894,22 +902,7 @@ pub unsafe fn create(
     let place = &TABLE[index];
     let id = index as u64 + 1;
     let undo = |native: u64, channel: u64, timer: u64, own: u64| {
-        if let Some(owner) = place.state.token(index) {
-            // This exact reserved target has never executed user code. START_WINDOW
-            // executes in the creator and must not start the target independently.
-            place.state.begin_detach(owner);
-            assert!(
-                place.state.finish_detach(owner)
-                    || place.state.status(owner) == OwnerStatus::Detached
-            );
-        }
-        close_raw(timer);
-        close_raw(channel);
-        close_raw(own);
-        close_raw(native);
-        unmap(tcb, tcb_len);
-        let _guard = TABLE_LOCK.lock();
-        publish_free(place);
+        undo_place(index, (tcb, tcb_len), [native, channel, timer, own]);
     };
     let ceiling = match crate::ceiling() {
         Ok(ceiling) => ceiling,
@@ -985,6 +978,49 @@ pub unsafe fn create(
     crate::process::page()
         .threads
         .fetch_or(1 << index, Ordering::AcqRel);
+    STOPPED.mark(index);
+    // The handle stays in the place: `start` borrows it, the rollback and
+    // the collector close it.
+    core::mem::forget(native);
+    Ok(id)
+}
+
+/// Gives back what a place of a thread that never ran holds: its handles,
+/// its TCB, then the place itself.
+fn undo_place(index: usize, (tcb, tcb_len): (usize, usize), handles: [u64; 4]) {
+    let place = &TABLE[index];
+    if let Some(owner) = place.state.token(index) {
+        // This exact reserved target has never executed user code. START_WINDOW
+        // executes in the creator and must not start the target independently.
+        place.state.begin_detach(owner);
+        assert!(
+            place.state.finish_detach(owner) || place.state.status(owner) == OwnerStatus::Detached
+        );
+    }
+    let [native, channel, timer, own] = handles;
+    close_raw(timer);
+    close_raw(channel);
+    close_raw(own);
+    close_raw(native);
+    unmap(tcb, tcb_len);
+    let _guard = TABLE_LOCK.lock();
+    publish_free(place);
+}
+
+/// Runs the thread `id`, made stopped by `create`, once its creator is done
+/// with its part (relibc has written the thread's number into its own
+/// block, entered it in its table of threads and marked it registered). A
+/// refused start rolls the place back as `create` did before the split: the
+/// place leaves the table, the pins drain, the handles and the TCB go, and
+/// the caller (relibc) takes the thread out of its table again. EINVAL for a
+/// number that `create` did not just give.
+pub fn start(id: u64) -> Result<(), i32> {
+    let index = (id as usize).wrapping_sub(1);
+    if index == 0 || index >= PLACES || !STOPPED.claim(index) {
+        return Err(EINVAL);
+    }
+    let place = &TABLE[index];
+    let native = place.native.load(Ordering::Relaxed);
     let hook = START_WINDOW.swap(0, Ordering::AcqRel);
     if hook != 0 {
         // SAFETY: only probe_start_window stores a C function with this signature.
@@ -993,18 +1029,21 @@ pub unsafe fn create(
         hook(id);
         assert_eq!(current(), creator, "start hook preserves creator identity");
         assert!(
-            sys::thread_info(&native).is_ok_and(|info| info.state == ThreadState::Stopped),
+            sys::thread_info(&borrowed::<Thread>(native))
+                .is_ok_and(|info| info.state == ThreadState::Stopped),
             "start hook leaves the target never started"
         );
     }
-    if start_fails() || sys::thread_start(&native).is_err() {
+    if start_fails() || sys::thread_start(&borrowed::<Thread>(native)).is_err() {
         // A hook must not independently start this target. An unproved state
         // ends the process before relibc can reclaim a potentially live TCB.
-        if !sys::thread_info(&native).is_ok_and(|info| info.state == ThreadState::Stopped) {
+        if !sys::thread_info(&borrowed::<Thread>(native))
+            .is_ok_and(|info| info.state == ThreadState::Stopped)
+        {
             sys::process_exit(127);
         }
         // SAFETY: the block is the new thread's, which never ran.
-        let block = unsafe { &*block };
+        let block = unsafe { &*(place.block.load(Ordering::Relaxed) as *const Block) };
         // The place was LIVE: a sender may have pinned it and a walk of the
         // table may be reading its block. The rollback goes under the lock
         // (a walk in progress ends first, none starts after it sees LIVE),
@@ -1017,16 +1056,31 @@ pub unsafe fn create(
             .threads
             .fetch_and(!(1 << index), Ordering::AcqRel);
         wait_unpinned(index);
-        undo(
-            native.into_raw().0,
-            block.channel.swap(0, Ordering::Relaxed),
-            block.timer.swap(0, Ordering::Relaxed),
-            block.thread.swap(0, Ordering::Relaxed),
+        undo_place(
+            index,
+            (
+                place.tcb.load(Ordering::Relaxed),
+                place.tcb_len.load(Ordering::Relaxed),
+            ),
+            [
+                native,
+                block.channel.swap(0, Ordering::Relaxed),
+                block.timer.swap(0, Ordering::Relaxed),
+                block.thread.swap(0, Ordering::Relaxed),
+            ],
         );
         return Err(EAGAIN);
     }
-    core::mem::forget(native);
-    Ok(id)
+    // The break: the creator waits for the new thread to set itself up, as
+    // `pthread_create` did before the creator entered the thread itself.
+    #[cfg(feature = "break-create-waits-child")]
+    {
+        while CHILD_UP[index].load(Ordering::SeqCst) == 0 {
+            let _ = posix_sync::futex_wait(&CHILD_UP[index], 0, posix_sync::CLOCK_MONOTONIC, None);
+        }
+        CHILD_UP[index].store(0, Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 /// Waits until no sender holds place `index` pinned: the last release wakes
@@ -1084,8 +1138,36 @@ pub fn started() -> Result<(), i32> {
     if let Some(place) = (id as usize).checked_sub(1).and_then(|i| TABLE.get(i)) {
         set_floating(place.floating.load(Ordering::Relaxed));
     }
-    crate::signals::attach()
+    let attached = crate::signals::attach();
+    #[cfg(feature = "thread-probe")]
+    {
+        let hook = STARTED_HOOK.load(Ordering::Acquire);
+        if hook != 0 {
+            // SAFETY: only probe_started_hook stores a C function with this signature.
+            unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook)() };
+        }
+    }
+    #[cfg(feature = "break-create-waits-child")]
+    if let Some(ack) = (id as usize).checked_sub(1).and_then(|i| CHILD_UP.get(i)) {
+        ack.store(1, Ordering::SeqCst);
+        posix_sync::futex_wake(ack, 1);
+    }
+    attached
 }
+
+/// Probes: a function that runs in each new thread once its TCB is set up,
+/// before its start routine (0: none).
+#[cfg(feature = "thread-probe")]
+static STARTED_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "thread-probe")]
+pub fn probe_started_hook(hook: Option<extern "C" fn()>) {
+    STARTED_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+/// The break `break-create-waits-child`: set by a new thread when it is set up.
+#[cfg(feature = "break-create-waits-child")]
+static CHILD_UP: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
 
 /// The calling thread's floating-point environment: FPCR, FPSR above.
 fn floating() -> u64 {

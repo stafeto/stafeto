@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The level the layer service lends its worker thread and its hasher thread (stafeto#752, the
+//! levels map 4.3 and 9.3). Both stand at the floor of the services (`FLOOR`, 33, under a budget)
+//! and work at the level of the highest request they serve (`rt::lend`). Each piece of work
+//! carries the level of the request it serves (`Request::level`); the service's own work has none
+//! and stands at the floor.
+//!
+//! A piece of work lends its level from the moment it is queued for the thread to the moment it
+//! ends. The service keeps one level for each reason a thread works (`Reason`): the level of the
+//! highest program that waits for a copy, the level of the programs whose changes wait for the
+//! worker, the level of the FREEZE, ROLLBACK, REMOVE or SQUASH whose write is at the thread, the
+//! level of the operation a write of COMPOSITION or a hash job of the hasher belongs to. `Held`
+//! keeps the levels lent now and, when the loop looks again at its state, gives the `add` for each
+//! level that is new and the `remove` for each that went. An order in the queue of the service
+//! (`queue`) lends nothing: it has no write at the worker until it starts.
+
+/// The level of the floor of the services (the base of the worker and of the hasher under their
+/// budgets).
+pub const FLOOR: u8 = levels::LAYERD_WORKER.level;
+
+/// Why the worker thread has work for a client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// A program waits for a copy up (a WAIT is held).
+    Copy,
+    /// A change job waits for the table of the copies, the counter of numbers or the lock of a
+    /// write of COMPOSITION.
+    Change,
+    /// A FREEZE, a ROLLBACK or a REMOVE has its write of COMPOSITION ordered or at the thread.
+    Order,
+    /// A write of COMPOSITION that the hasher asked for is ordered or at the thread.
+    Commit,
+}
+
+/// The number of reasons.
+pub const REASONS: usize = 4;
+
+/// What the loop sees of its state, with the levels of the requests behind it. A level of 0 is
+/// none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// The highest level of the programs that wait for a copy.
+    pub copy: u8,
+    /// The table of the copies is full, or the counter of numbers waits for a write, or a change
+    /// job waits for the lock while a write of COMPOSITION holds it.
+    pub change_waits: bool,
+    /// The highest level of the change jobs the loop holds.
+    pub jobs: u8,
+    /// The level of the FREEZE, ROLLBACK or REMOVE whose write is ordered or at the thread.
+    pub order: u8,
+    /// A write of COMPOSITION that the hasher asked for is ordered or at the thread.
+    pub commit_busy: bool,
+    /// The highest level of the long operations that run (a FREEZE up to its seal, a ROLLBACK,
+    /// REMOVE or SQUASH, a CHECK of a client).
+    pub ops: u8,
+}
+
+impl Wants {
+    /// The level each reason lends the worker thread.
+    pub fn worker(&self) -> [u8; REASONS] {
+        let mut out = [0; REASONS];
+        out[Reason::Copy as usize] = self.copy;
+        out[Reason::Change as usize] = if self.change_waits { self.jobs } else { 0 };
+        out[Reason::Order as usize] = self.order;
+        out[Reason::Commit as usize] = if self.commit_busy { self.ops } else { 0 };
+        out
+    }
+
+    /// The level the hasher thread works at while a long operation of a client runs (a seal, a
+    /// check, the merge of a SQUASH, the removal of layers): the level of that operation.
+    pub fn hasher(&self) -> u8 {
+        self.ops
+    }
+}
+
+/// What `Held::sync` asks of the counts of the thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A piece of work at this level is queued.
+    Add(u8),
+    /// A piece of work at this level ended.
+    Remove(u8),
+}
+
+/// The levels a thread has been lent, one for each reason (0 for none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held<const N: usize> {
+    held: [u8; N],
+}
+
+impl<const N: usize> Default for Held<N> {
+    fn default() -> Self {
+        Held::new()
+    }
+}
+
+impl<const N: usize> Held<N> {
+    pub const fn new() -> Held<N> {
+        Held { held: [0; N] }
+    }
+
+    /// The levels lent now.
+    pub fn levels(&self) -> [u8; N] {
+        self.held
+    }
+
+    /// Takes the levels the reasons lend now: `Step::Add` for each level that is new and
+    /// `Step::Remove` for each that went, the adds first, so a reason that moves from one level to
+    /// a higher one never lets the thread fall to the base in between.
+    pub fn sync(&mut self, now: [u8; N], mut each: impl FnMut(Step)) {
+        for (held, now) in self.held.iter().zip(now) {
+            if *held != now && now != 0 {
+                each(Step::Add(now));
+            }
+        }
+        for (held, now) in self.held.iter_mut().zip(now) {
+            if *held != now && *held != 0 {
+                each(Step::Remove(*held));
+            }
+            *held = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_floor_is_the_level_of_the_worker_row() {
+        assert_eq!(FLOOR, 33);
+        assert_eq!(FLOOR, levels::LAYERD_HASHER.level);
+    }
+
+    #[test]
+    fn a_wait_for_a_copy_lends_the_level_of_the_program() {
+        let w = Wants {
+            copy: 31,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker(), [31, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_change_job_lends_only_while_it_waits_for_the_worker() {
+        let mut w = Wants {
+            jobs: 25,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker(), [0; REASONS]);
+        w.change_waits = true;
+        assert_eq!(w.worker(), [0, 25, 0, 0]);
+    }
+
+    #[test]
+    fn the_order_and_its_commit_lend_the_level_of_their_request() {
+        let w = Wants {
+            order: 20,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker(), [0, 0, 20, 0]);
+        // A commit of the hasher belongs to the operation that waits for it.
+        let w = Wants {
+            commit_busy: true,
+            ops: 27,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker(), [0, 0, 0, 27]);
+        assert_eq!(w.hasher(), 27);
+        // A commit with no operation of a client behind it is the service's own work: no level.
+        let w = Wants {
+            commit_busy: true,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker(), [0; REASONS]);
+        assert_eq!(w.hasher(), 0);
+    }
+
+    #[test]
+    fn an_order_in_the_queue_lends_nothing() {
+        // The order that waits is in no field of `Wants`: only the order that started has `order`.
+        assert_eq!(Wants::default().worker(), [0; REASONS]);
+    }
+
+    fn run<const N: usize>(held: &mut Held<N>, now: [u8; N]) -> (Vec<u8>, Vec<u8>) {
+        let (mut a, mut r) = (Vec::new(), Vec::new());
+        held.sync(now, |step| match step {
+            Step::Add(l) => a.push(l),
+            Step::Remove(l) => r.push(l),
+        });
+        (a, r)
+    }
+
+    #[test]
+    fn sync_adds_what_is_new_and_removes_what_went() {
+        let mut h = Held::<REASONS>::new();
+        assert_eq!(run(&mut h, [31, 0, 0, 0]), (vec![31], vec![]));
+        // Nothing moved: no call.
+        assert_eq!(run(&mut h, [31, 0, 0, 0]), (vec![], vec![]));
+        // Another reason at the same level adds one piece more.
+        assert_eq!(run(&mut h, [31, 0, 31, 0]), (vec![31], vec![]));
+        // The wait for the copy moves to a higher program: add first, then remove.
+        assert_eq!(run(&mut h, [36, 0, 31, 0]), (vec![36], vec![31]));
+        assert_eq!(run(&mut h, [0, 0, 0, 0]), (vec![], vec![36, 31]));
+        assert_eq!(h.levels(), [0; REASONS]);
+    }
+
+    #[test]
+    fn the_counts_a_thread_would_hold_follow_the_reasons() {
+        // The counts of `rt::lend` after any run of states are the levels the reasons hold: one
+        // piece for each reason that has a level, and the highest of them (not below the base).
+        let mut counts = [0i32; 64];
+        let mut h = Held::<REASONS>::new();
+        let states = [
+            [31, 0, 0, 0],
+            [31, 30, 0, 0],
+            [0, 30, 31, 0],
+            [0, 0, 0, 36],
+            [31, 31, 31, 31],
+            [0, 0, 0, 0],
+        ];
+        for now in states {
+            h.sync(now, |step| match step {
+                Step::Add(l) => counts[usize::from(l)] += 1,
+                Step::Remove(l) => counts[usize::from(l)] -= 1,
+            });
+            assert!(counts.iter().all(|c| *c >= 0), "{now:?}");
+            let mut want = [0i32; 64];
+            for l in now.iter().filter(|l| **l != 0) {
+                want[usize::from(*l)] += 1;
+            }
+            assert_eq!(counts, want, "{now:?}");
+        }
+    }
+}

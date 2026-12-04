@@ -52,8 +52,10 @@ pub enum How {
     Fixed,
     /// The service's base level plus one (the switch of the network service).
     BasePlusOne,
-    /// Raised to `other` while a program waits for it (`press`), lowered when none waits.
-    RaisedWhilePressed,
+    /// Stands at its base `level` under its budget and works at the level of the highest request
+    /// it serves (`rt::lend`), cut at its ceiling; `other` is the base of a thread whose budget
+    /// is refused or has no CPU.
+    Lent,
     /// Raised to the level of the client it works for, cut at its ceiling.
     ToClient,
     /// Stands at `other` once its budget is bound, at `level` with none.
@@ -74,7 +76,7 @@ impl How {
         match self {
             How::Fixed => "fixed",
             How::BasePlusOne => "base plus one",
-            How::RaisedWhilePressed => "raised to the other level while pressed",
+            How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
             How::WithBudget => "the other level once the budget is bound",
             How::ByJob => "set by the highest job",
@@ -137,6 +139,9 @@ const fn budget(cpu: u8, c_us: u64, t_us: u64, low: u8) -> Option<Budget> {
         low,
     })
 }
+
+/// The level the worker of the layer service falls to once its budget is spent.
+pub const WORKER_LOW: u8 = 30;
 
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
@@ -397,31 +402,38 @@ pub const DATAKEY: Row = row("datakey", 30, 30, 0, None, How::Fixed, PKG_T);
 /// The loop of the layer service.
 pub const LAYERD: Row = row(
     "layerd",
-    34,
+    33,
     34,
     0,
     budget(0, 50, T10, SERVICE_LOW),
     How::Fixed,
     PKG_T,
 );
-/// The thread of the layer service that copies files up: 29, raised to 30 while a program waits.
+/// The thread of the layer service that copies files up and writes COMPOSITION: at the floor of the
+/// services under a budget of 0.5 ms of each 10 ms on CPU 1 (`low` 30, the level the pressed worker
+/// stood at before: once the budget is spent it shares the CPU round robin with the busiest
+/// program, never worse off than before), and at the level of the
+/// highest request it serves while work is queued for it (`rt::lend`). With no budget (a table
+/// with no CPU 1) its base is 29, below the programs.
 pub const LAYERD_WORKER: Row = row(
     "layerd-worker",
+    33,
+    34,
     29,
-    30,
-    30,
-    None,
-    How::RaisedWhilePressed,
+    budget(1, 500, T10, WORKER_LOW),
+    How::Lent,
     "services/layerd/src/worker.rs",
 );
-/// The hasher thread of the layer service: 29 with no budget, 32 under its budget.
+/// The hasher thread of the layer service: at the floor of the services under its budget, and at
+/// the level of the highest request it serves while a job is queued for it (`rt::lend`). With no
+/// budget its base is 29.
 pub const LAYERD_HASHER: Row = row(
     "layerd-hasher",
+    33,
+    34,
     29,
-    32,
-    32,
-    budget(1, 2_000, T10, 1),
-    How::WithBudget,
+    budget(1, 1_500, T10, 1),
+    How::Lent,
     "services/layerd/src/hasher.rs",
 );
 /// The thread of the layer service that registers its root.
