@@ -394,6 +394,8 @@ impl Drop for Subscription {
         }
     }
 }
+// A reply is a value of a frame (no allocation): the readiness carries the counts of the eventfds.
+#[allow(clippy::large_enum_variant)]
 enum Reply {
     Wait(u64),
     Armed,
