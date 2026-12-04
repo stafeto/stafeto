@@ -302,18 +302,22 @@ mod tests {
         );
         assert_eq!(counts(&ram, token), before);
         // Another tree has its own share, up to the service's most.
-        let mut others = Fds::default();
-        others.root = Root {
-            id: 7,
-            generation: 1,
+        let mut others = Fds {
+            root: Root {
+                id: 7,
+                generation: 1,
+            },
+            ..Fds::default()
         };
         let other_fd = ram.open(&mut others, "/etc/motd", READ_ONLY).unwrap();
         let mut made = PASSES_PER_ROOT;
         while made < PASSES_MAX {
-            let mut tree = Fds::default();
-            tree.root = Root {
-                id: 100 + made as u64,
-                generation: 1,
+            let mut tree = Fds {
+                root: Root {
+                    id: 100 + made as u64,
+                    generation: 1,
+                },
+                ..Fds::default()
             };
             let f = ram.open(&mut tree, "/etc/motd", READ_ONLY).unwrap();
             ram.export_pass(&mut passes, &tree, f).unwrap();
