@@ -528,6 +528,11 @@ fn main(_: u64) -> u64 {
         tail: TAIL_NONE,
         guard_tries: 0,
     };
+    // The counts of `rt::lend` assume each thread stands at its base: read it back.
+    assert!(
+        worker::verify(&service.worker_lend) && hasher::verify(&service.hasher_lend),
+        "layerd: a thread of the service does not stand at the base its lend assumes"
+    );
     // The loop is this thread: it works under its budget from here on, and a budget the kernel
     // refuses is a start error, since the thread would run without a limit.
     match rt::budget::bind("layerd", rt::budget::SERVE, serve, &s.thread) {
@@ -3325,6 +3330,11 @@ impl Service<0> for Layerd {
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // A change of level the kernel refused is made again in every step while it is pending
+        // (`rt::lend`): no add or remove may be left to trigger it.
+        if self.worker_lend.pending().is_some() || self.hasher_lend.pending().is_some() {
+            self.lend_sync();
+        }
         if !self.ready || self.tail != TAIL_NONE {
             return;
         }

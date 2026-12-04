@@ -17,9 +17,20 @@
 //! changes (`add` and `remove` return the new level then, and nothing otherwise), never above the
 //! ceiling of the process of the thread, and never below the base. The counts have one owner: the
 //! thread that queues and ends the work (the loop of the service). `Lend::apply` makes the call
-//! `thread_set_priority`; a call the kernel refused is made again at the next change of the count,
-//! so a thread is never left lower than the work it serves for longer than the next `add` or
-//! `remove`.
+//! `thread_set_priority`.
+//!
+//! Rules for the users of `Lend`:
+//! - The thread is created at its base level, the base given to `Lend::new` (`verify` reads it
+//!   back); `applied` starts there.
+//! - The ceiling given to `Lend::new` is the ceiling of the record of the process (the service
+//!   takes it from the row of `lib/levels` that init also takes the record from, and a host test of
+//!   xtask holds the two equal). A change the kernel refuses lowers the ceiling to the level below
+//!   it (`apply`), so a ceiling that is too high costs one refused call and no more.
+//! - A change the kernel refused stays pending (`pending`). The owner calls `apply` in every step
+//!   of its loop while `pending()` is set, so a thread is never left lower than the work it serves
+//!   for longer than one step, with no `add` or `remove` to trigger the retry.
+//! - `remove` ends a piece of work that `add` queued at the same level: an end with no work at the
+//!   level, and a count past `u16::MAX`, are faults of the owner (`debug_assert!`).
 
 use crate::Handle;
 use crate::handle::Thread;
@@ -102,6 +113,10 @@ impl Lend {
     /// changed.
     pub fn add(&mut self, level: u8) -> Option<u8> {
         let slot = Lend::slot(level)?;
+        debug_assert!(
+            self.counts[slot] < u16::MAX,
+            "more than 65535 pieces of work at the level {level}"
+        );
         self.counts[slot] = self.counts[slot].saturating_add(1);
         self.mask |= 1 << slot;
         self.moved()
@@ -111,6 +126,10 @@ impl Lend {
     /// level of the thread when the highest level changed.
     pub fn remove(&mut self, level: u8) -> Option<u8> {
         let slot = Lend::slot(level)?;
+        debug_assert!(
+            self.counts[slot] != 0,
+            "the end of a piece of work at the level {level} that was not queued"
+        );
         if self.counts[slot] == 0 {
             return None;
         }
@@ -133,18 +152,39 @@ impl Lend {
         (self.applied != self.target).then_some(self.target)
     }
 
+    /// A change to `level` the kernel refused: the ceiling of the record is lower than the one
+    /// given, so the ceiling becomes the level below (never under the base) and the target is
+    /// worked out again from the counts. True when the target moved.
+    pub fn refused(&mut self, level: u8) -> bool {
+        if level <= self.base {
+            return false;
+        }
+        self.ceiling = (level - 1).max(self.base);
+        let before = self.target;
+        self.target = self.highest();
+        self.target != before
+    }
+
     /// Makes the pending change on `thread` (a policy of round robin, as the threads of the
-    /// services have). True when the kernel took it, or nothing was pending.
+    /// services have). True when the kernel took it, or nothing was pending. A refusal leaves the
+    /// change pending (with the ceiling lowered, `refused`): call again in the next step.
     pub fn apply(&mut self, thread: &Handle<Thread>) -> bool {
         let Some(level) = self.pending() else {
             return true;
         };
         if sys::thread_set_priority(thread, level, abi::Policy::RoundRobin).is_err() {
+            self.refused(level);
             return false;
         }
         self.applied = level;
         self.changes += 1;
         true
+    }
+
+    /// Whether `thread` stands at the base the counts assume (`applied` starts there): read back
+    /// from the kernel. True when the kernel says so.
+    pub fn verify(&self, thread: &Handle<Thread>) -> bool {
+        sys::thread_info(thread).is_ok_and(|info| info.base == self.applied)
     }
 
     /// `add`, then `apply`.
@@ -250,6 +290,16 @@ mod tests {
         assert_eq!(l.remove(255), Some(10));
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "was not queued")]
+    fn an_end_with_nothing_queued_at_the_level_is_a_fault_of_the_owner() {
+        let mut l = Lend::new(29, 40);
+        l.add(31);
+        l.remove(35);
+    }
+
+    #[cfg(not(debug_assertions))]
     #[test]
     fn an_end_with_nothing_queued_at_the_level_is_ignored() {
         let mut l = Lend::new(29, 40);
@@ -258,6 +308,39 @@ mod tests {
         assert_eq!(l.remove(31), Some(29));
         assert_eq!(l.remove(31), None);
         assert_eq!(l.level(), 29);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "more than 65535")]
+    fn a_count_that_would_saturate_is_a_fault_of_the_owner() {
+        let mut l = Lend::new(1, 63);
+        for _ in 0..=u32::from(u16::MAX) {
+            l.add(5);
+        }
+    }
+
+    #[test]
+    fn a_refused_change_lowers_the_ceiling_and_goes_on() {
+        // The ceiling given is 50, the record's is 34: the kernel refuses 40, then 34 is the cut.
+        let mut l = Lend::new(29, 50);
+        assert_eq!(l.add(40), Some(40));
+        assert!(l.refused(40));
+        assert_eq!(l.level(), 39);
+        assert_eq!(l.pending(), Some(39));
+        // A refusal of a level at or under the base moves nothing.
+        assert!(!l.refused(29));
+        // The work ends: back to the base, whatever the ceiling.
+        assert_eq!(l.remove(40), Some(29));
+    }
+
+    #[test]
+    fn a_pending_change_stays_until_it_is_taken() {
+        let mut l = Lend::new(29, 40);
+        l.add(31);
+        // Nothing took it (the kernel refused): still pending at the next look, with no add or remove.
+        assert_eq!(l.pending(), Some(31));
+        assert_eq!(l.pending(), Some(31));
     }
 
     #[test]
@@ -269,12 +352,12 @@ mod tests {
         for _ in 0..5000 {
             x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
             let level = ((x >> 16) % 63 + 1) as u8;
-            if (x >> 8) & 1 == 0 {
+            if (x >> 8) & 1 == 0 || model[usize::from(level)] == 0 {
                 l.add(level);
                 model[usize::from(level)] += 1;
             } else {
                 l.remove(level);
-                model[usize::from(level)] = model[usize::from(level)].saturating_sub(1);
+                model[usize::from(level)] -= 1;
             }
             let top = (1..64).rev().find(|&s| model[s] != 0).unwrap_or(0) as u8;
             assert_eq!(l.highest(), top.max(1));

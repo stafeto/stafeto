@@ -58,6 +58,13 @@ pub fn base() -> u8 {
     BASE.load(Acquire)
 }
 
+/// Whether the thread stands at the base `lend` assumes (read back from the kernel); true when
+/// there is no thread.
+pub fn verify(lend: &rt::lend::Lend) -> bool {
+    let raw = HASHER_THREAD.load(Acquire);
+    raw == 0 || lend.verify(&Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw)))
+}
+
 /// The thread, for the probe of the cost of a change of level.
 #[cfg(feature = "probe-lend")]
 pub fn thread() -> Option<core::mem::ManuallyDrop<Handle<rt::handle::Thread>>> {
