@@ -550,6 +550,8 @@ pub struct Period {
     began: u64,
     spent: u64,
     share: u64,
+    /// All the time spent on entries since the start, for the measurement of the overload.
+    total: u64,
 }
 
 impl Period {
@@ -563,7 +565,13 @@ impl Period {
             began: 0,
             spent: 0,
             share,
+            total: 0,
         }
+    }
+
+    /// All the time spent on the consumers' entries since the start, nanoseconds.
+    pub const fn total(&self) -> u64 {
+        self.total
     }
 
     /// The share of the consumers in each period.
@@ -597,6 +605,7 @@ impl Period {
     /// `ns` went on an entry of a consumer.
     pub fn spend(&mut self, ns: u64) {
         self.spent = self.spent.saturating_add(ns);
+        self.total = self.total.wrapping_add(ns);
     }
 }
 

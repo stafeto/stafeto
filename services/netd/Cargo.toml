@@ -52,6 +52,8 @@ switch-budget-state = ["switch-response"]
 switch-stamps-short = ["switch-stamps"]
 # Deliberate break of that measurement: the switch thread is put one level below the stack's (the normal build puts it one above), so that the probe must see a slower switch.
 break-switch-below-stack = []
+# `switch-period-trace`: with the measurement of the response, the counters of what each step of the switch thread does in each period of 1 ms (what woke it, its own time, the consumers' entries, steps with no work, the kernel's view of the budget after each step), told in the report of each phase, for the measurement of the overload (#877). Off in every release image.
+switch-period-trace = ["switch-response", "switch-budget-state"]
 # Deliberate break (`cargo xtask budget-breaks`, the host test `the_share_follows_the_switch_budget`, and the overload of `switch-response one`): the consumers' share is 800 us at any budget, more than the 400 us budget of the switch thread.
 break-consumer-share-over-budget = []
 # The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.

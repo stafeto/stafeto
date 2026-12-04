@@ -2442,6 +2442,21 @@ impl Driver<'_> {
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
         }
+        #[cfg(feature = "switch-period-trace")]
+        {
+            switch::PERIOD_TRACE.set_budget_ns(levels::NETD_SWITCH.budget().c_ns);
+            rt::println!(
+                "netd: switch period trace seq {seq} labels RX {} TX {} BACK {}",
+                crate::RX,
+                crate::TX,
+                crate::BACK
+            );
+            switch::PERIOD_TRACE.report(&mut |a| {
+                let mut text = Line::new();
+                let _ = core::fmt::Write::write_fmt(&mut text, a);
+                rt::println!("netd: switch period trace seq {seq} {}", text.text());
+            });
+        }
         // The report is output of the main thread through the console driver, which stands above
         // the switch: the periods that end in the next 100 ms are the report's doing.
         switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
