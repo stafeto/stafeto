@@ -33,7 +33,8 @@ env:
 # build job speeds the next build up and nothing else uses it. Each group runs
 # its part of `cargo xtask ci` (the list of the groups: `cargo xtask ci
 # --list-groups`) in a job of its own, and every group runs to the end whatever
-# the others do. `ci` is green when `build` and all the groups are.
+# the others do. `ci` is green when `build` and all the groups are. The long cases that
+# no request runs are in nightly.yml.
 jobs:
   build:
     name: build
@@ -147,6 +148,7 @@ jobs:
           - guests-1
           - guests-2
           - guests-3
+          - guests-4
           - net
           - budgets
     steps:

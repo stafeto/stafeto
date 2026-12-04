@@ -34,8 +34,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Variant, jobs};
 
-/// Groups of the guest probes, equal in expected time.
-const GUEST_GROUPS: usize = 3;
+/// Groups of the guest probes, equal in expected time. Four: the weights are the medians of the
+/// green runs of main (`WEIGHTS`), and with the nightly cases gone three groups of that list
+/// would still run past 30 minutes of boots.
+const GUEST_GROUPS: usize = 4;
 /// Parts of the Open POSIX run, equal in expected time.
 const OPEN_POSIX_PARTS: usize = 3;
 
@@ -49,6 +51,106 @@ pub fn groups() -> Vec<String> {
     all.push("net".to_owned());
     all.push("budgets".to_owned());
     all
+}
+
+/// The groups of the nightly run (`.github/workflows/nightly.yml`), which `cargo xtask ci --group`
+/// takes like the others and a request never runs: the boots that left the lists of a request,
+/// the deliberate breaks that no request runs, and the slot of the long runs of random inputs and
+/// of storage under stress.
+const NIGHTLY_GROUPS: [&str; 3] = ["nightly-boots", "nightly-breaks", "nightly-stress"];
+
+/// The groups of the nightly run, in the order of the workflow.
+pub fn nightly_groups() -> Vec<String> {
+    NIGHTLY_GROUPS.map(str::to_owned).to_vec()
+}
+
+/// The boots that run in the nightly run and in no request: 14 of the 19 variants of
+/// `nvme-persist`. A request keeps the five that guard the main paths of the disk service: the
+/// plain run, `breaks` (the service that writes one sector off must be caught), `steps` (the
+/// bound of every step), `key` (the host key on the volume) and `upgrade` (the volume of the
+/// 0.5.1 image). The 14 are the same code on a variant of the disk or of the key case (a
+/// 4096-byte block, a transfer of one block, a foreign or a missing disk, the image of the AMI,
+/// the stop of the system), whose break would show in the plain run as well.
+const NIGHTLY_BOOTS: [&str; 14] = [
+    "nvme-persist lba4096",
+    "nvme-persist mdts1",
+    "nvme-persist key nodisk",
+    "nvme-persist key wrongdisk",
+    "nvme-persist key wrongdisk breaks",
+    "nvme-persist key wrongdisk blank",
+    "nvme-persist key wrongdisk blank breaks",
+    "nvme-persist key foreign",
+    "nvme-persist key image",
+    "nvme-persist key image grown",
+    "nvme-persist blk-probe",
+    "nvme-persist shutdown",
+    "nvme-persist stop-handlers",
+    "nvme-persist stop-handlers breaks",
+];
+
+/// Boots of the nightly run that the list of probes may or may not hold: the screens of
+/// 1024 by 768 (a branch that is merging brings them). The nightly run takes each one that is
+/// there and nothing fails when one is not.
+const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-probe 1024x768"];
+
+/// The deliberate breaks that run on the host or on their own, which no request runs: each is a
+/// command of xtask, a step of the group `nightly-breaks` and reported by its own name. The
+/// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
+/// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
+/// of the groups) stay there.
+const NIGHTLY_BREAKS: [&str; 5] = [
+    "ena-breaks",
+    "nvme-breaks",
+    "datafs-breaks",
+    "uart-breaks",
+    "layer-load breaks",
+];
+
+/// The long runs of random inputs (the fuzz targets of stafeto/stafeto#762) and of storage under
+/// stress (#774, #750): the name of each and the words after `cargo xtask` that run it. None
+/// exists yet, so the list is empty. The step `stress cases` of the group `nightly-stress` runs
+/// every entry of the list, each one on its own, and the group fails when one does.
+const NIGHTLY_STRESS: &[(&str, &[&str])] = &[];
+
+/// Whether `name` is a boot of the nightly run.
+fn is_nightly(name: &str) -> bool {
+    NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
+}
+
+/// Runs each case of `cases` with `run` (the words after `cargo xtask`); every case runs when an
+/// earlier one failed, and the error names the failed ones.
+fn run_stress(
+    cases: &[(&str, &[&str])],
+    run: &dyn Fn(&[&str]) -> Result<(), String>,
+) -> Result<(), String> {
+    if cases.is_empty() {
+        println!("no stress case is listed yet");
+        return Ok(());
+    }
+    let mut failed = Vec::new();
+    for (name, words) in cases {
+        println!("== stress: {name}");
+        if let Err(e) = run(words) {
+            println!("== FAILED stress: {name}: {e}");
+            failed.push(format!("{name} ({})", first_line(&e)));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {} stress cases failed: {}",
+            failed.len(),
+            cases.len(),
+            failed.join("; ")
+        ))
+    }
+}
+
+/// The command of xtask: this very program, run again with `words`.
+fn xtask_again(words: &[&str]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("no path of xtask: {e}"))?;
+    super::run_cmd(Command::new(exe).args(words))
 }
 
 const RELIBC: &str = "relibc";
@@ -143,6 +245,8 @@ struct Split {
     net: Vec<String>,
     /// The probes of `BUDGET_NAMED`, in their order.
     budgets: Vec<String>,
+    /// The boots of the nightly run (`NIGHTLY_BOOTS`), which no request runs.
+    nightly: Vec<String>,
 }
 
 /// The probes with this start of their name run in the group `net`.
@@ -182,115 +286,117 @@ const NET_NAMED: [&str; 20] = [
     "switch-probe",
 ];
 
-/// Expected seconds of the probes, from a run on the CI machine. A probe
-/// not in the table counts as `DEFAULT_WEIGHT`.
+/// Expected seconds of the probes: the median of the lines `== ok: NAME (S s)` of the green runs
+/// of `ci` on main (six runs, 3 December 2026), with two probes of a lane at a time. A probe not
+/// in the table counts as `DEFAULT_WEIGHT`. `jobs::run_all` printed no
+/// time for one job at a time until now: `nvme-persist steps` is the time between the lines of its lane.
 const WEIGHTS: &[(&str, u32)] = &[
-    ("ext4ro", 2),
-    ("ramfs", 10),
-    ("posix-abi", 75),
-    ("posix-orphans", 11),
-    ("posix-threads", 94),
-    ("posix-cancel-input", 28),
-    ("posix-shared", 40),
-    ("posix-input", 50),
-    ("posix-interrupt", 54),
-    ("posix-tty", 22),
-    ("posix-tty-control-steps", 29),
-    ("posix-tty-steps", 30),
-    ("relibc-hello", 23),
-    ("relibc-threads", 23),
-    ("cxx-probe", 20),
-    ("gles-probe", 130),
-    ("gles-probe steps", 72),
-    ("deqp-smoke", 186),
-    ("posix-files", 29),
-    ("posix-files steps", 31),
-    ("posix-procs", 103),
-    ("posix-procs EL2", 52),
-    ("posix-map EL2", 14),
-    ("posix-interrupt EL2", 10),
-    ("posix-spawn-churn", 43),
-    ("posix-map", 40),
-    ("posix-map big", 40),
-    ("posix-so", 20),
-    ("posix-resources", 14),
-    ("posix-sync", 10),
-    ("posix-math", 10),
-    ("posix-park", 15),
-    ("posix-fifo", 26),
-    ("posix-fifo steps", 33),
-    ("posix-lifetimes", 41),
-    ("posix-lock-ring", 26),
-    ("posix-shares", 12),
-    ("posix-shares smp 4", 40),
-    ("posix-lock-core", 40),
-    ("posix-lock-pages", 50),
-    ("posix-lock-queue-core", 24),
-    ("posix-jobs", 18),
-    ("loader-channels", 19),
-    ("image-gates", 5),
-    ("ramfs-cleanup", 4),
-    ("posix-poll", 26),
-    ("posix-sock", 25),
-    ("posix-sock-steps", 11),
-    ("posix-ipc", 12),
-    ("posix-ipc-steps", 12),
-    ("posix-pty", 12),
-    ("posix-pty-steps", 18),
-    ("busybox", 17),
-    ("ash", 17),
-    ("ash-dialog", 80),
-    ("nano-dialog", 22),
-    ("htop-dialog", 45),
-    ("cpus-dialog smp 1", 60),
-    ("cpus-dialog smp 4", 30),
-    ("ncdu-dialog", 40),
-    ("doom-headless", 70),
-    ("ash-shell-exit", 1),
-    ("bash-shell-exit", 5),
-    ("bash-dialog", 41),
-    ("ls", 8),
-    ("rtbench-short", 49),
+    ("ext4ro", 4),
+    ("ramfs", 16),
+    ("posix-abi", 73),
+    ("posix-orphans", 41),
+    ("posix-threads", 105),
+    ("posix-cancel-input", 27),
+    ("posix-shared", 41),
+    ("posix-input", 34),
+    ("posix-interrupt", 55),
+    ("posix-tty", 34),
+    ("posix-tty-control-steps", 51),
+    ("posix-tty-steps", 44),
+    ("relibc-hello", 28),
+    ("relibc-threads", 41),
+    ("cxx-probe", 32),
+    ("gles-probe", 128),
+    ("gles-probe steps", 80),
+    ("deqp-smoke", 240),
+    ("posix-files", 50),
+    ("posix-files steps", 39),
+    ("posix-procs", 109),
+    ("posix-procs EL2", 47),
+    ("posix-map EL2", 34),
+    ("posix-interrupt EL2", 14),
+    ("posix-spawn-churn", 64),
+    ("posix-map", 46),
+    ("posix-map big", 49),
+    ("posix-so", 31),
+    ("posix-resources", 21),
+    ("posix-sync", 16),
+    ("posix-math", 30),
+    ("posix-park", 23),
+    ("posix-fifo", 44),
+    ("posix-fifo steps", 35),
+    ("posix-lifetimes", 60),
+    ("posix-lock-ring", 52),
+    ("posix-shares", 20),
+    ("posix-shares smp 4", 66),
+    ("posix-lock-core", 31),
+    ("posix-lock-pages", 51),
+    ("posix-lock-queue-core", 42),
+    ("posix-jobs", 30),
+    ("loader-channels", 42),
+    ("image-gates", 20),
+    ("ramfs-cleanup", 29),
+    ("posix-poll", 42),
+    ("posix-sock", 32),
+    ("posix-sock-steps", 31),
+    ("posix-ipc", 45),
+    ("posix-ipc-steps", 34),
+    ("posix-pty", 25),
+    ("posix-pty-steps", 34),
+    ("busybox", 22),
+    ("ash", 26),
+    ("ash-dialog", 91),
+    ("nano-dialog", 44),
+    ("htop-dialog", 39),
+    ("cpus-dialog smp 1", 66),
+    ("cpus-dialog smp 4", 60),
+    ("ncdu-dialog", 3),
+    ("doom-headless", 69),
+    ("ash-shell-exit", 36),
+    ("bash-shell-exit", 6),
+    ("bash-dialog", 25),
+    ("ls", 29),
+    ("rtbench-short", 69),
     ("boot 512M GICv2", 1),
     ("boot 512M GICv3", 1),
     ("boot EL2 GICv2", 1),
     ("boot EL2 GICv3", 1),
     ("boot 2G", 1),
-    ("smp 4 GICv2", 2),
-    ("smp 4 GICv3", 2),
-    ("smp 4 EL2 GICv2", 2),
-    ("smp 4 EL2 GICv3", 2),
-    ("smp 4 CPU_ON refused", 2),
-    ("smp 4 window", 2),
-    ("posix-threads smp 4", 40),
-    ("posix-procs smp 4", 60),
-    ("relibc-hello smp 4", 5),
-    ("relibc-threads smp 4", 15),
-    ("posix-sync smp 4", 6),
-    ("posix-lock-core smp 4", 10),
-    ("posix-lock-queue-core smp 4", 10),
-    ("ramfs smp 4", 5),
-    ("smp 4 asid", 10),
-    ("smp 4 probes GICv2", 25),
-    ("smp 4 probes GICv3", 25),
-    ("smp 4 probes EL2 GICv2", 25),
-    ("smp 4 probes EL2 GICv3", 25),
-    ("smp 4 checks", 25),
-    ("smp 4 cpu check", 5),
+    ("smp 4 GICv2", 1),
+    ("smp 4 GICv3", 1),
+    ("smp 4 EL2 GICv2", 1),
+    ("smp 4 EL2 GICv3", 1),
+    ("smp 4 CPU_ON refused", 7),
+    ("smp 4 window", 345),
+    ("posix-threads smp 4", 59),
+    ("posix-procs smp 4", 112),
+    ("relibc-hello smp 4", 20),
+    ("relibc-threads smp 4", 40),
+    ("posix-sync smp 4", 16),
+    ("posix-lock-core smp 4", 18),
+    ("posix-lock-queue-core smp 4", 19),
+    ("ramfs smp 4", 17),
+    ("smp 4 asid", 128),
+    ("smp 4 probes GICv2", 40),
+    ("smp 4 probes GICv3", 31),
+    ("smp 4 probes EL2 GICv2", 31),
+    ("smp 4 probes EL2 GICv3", 34),
+    ("smp 4 checks", 35),
+    ("smp 4 cpu check", 7),
     ("console dialog 512M", 2),
-    ("trace dialog 512M", 4),
-    ("console dialog GICv3", 6),
+    ("trace dialog 512M", 7),
+    ("console dialog GICv3", 2),
     ("bad boot images", 1),
     ("init fault", 1),
     ("panic log", 1),
-    ("fault report", 4),
-    ("stack overflow", 9),
-    ("test build symbols", 4),
-    ("strict panic", 5),
-    ("no u128 division", 4),
+    ("fault report", 7),
+    ("stack overflow", 7),
+    ("test build symbols", 6),
+    ("strict panic", 18),
+    ("no u128 division", 18),
     ("shipping init", 1),
-    ("init tests 512M icount", 2),
-    ("init tests 2G icount", 2),
+    ("init tests 512M icount", 3),
+    ("init tests 2G icount", 3),
     ("service tests 512M", 3),
     ("service tests GICv3", 3),
     ("bad tables", 1),
@@ -301,138 +407,167 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("kernel tests smp 4", 2),
     ("kernel tests 512M icount", 1),
     ("kernel tests 2G icount", 1),
-    ("tty", 10),
-    ("console-lines", 6),
-    ("entropy", 6),
-    ("pci-walk", 4),
-    ("blk-probe", 15),
-    ("blk-probe GICv3", 10),
-    ("blk-faults", 8),
-    ("store-probe", 75),
-    ("store-probe steps", 25),
-    ("nvme-persist", 80),
-    ("nvme-persist breaks", 90),
-    ("nvme-persist lba4096", 80),
-    ("nvme-persist mdts1", 80),
-    ("nvme-persist steps", 500),
-    ("nvme-persist key", 100),
-    ("users", 20),
-    ("nvme-persist key nodisk", 25),
-    ("nvme-persist key wrongdisk", 20),
-    ("nvme-persist key wrongdisk breaks", 10),
-    ("nvme-persist key wrongdisk blank", 20),
-    ("nvme-persist key wrongdisk blank breaks", 30),
+    ("tty", 22),
+    ("console-lines", 14),
+    ("entropy", 8),
+    ("pci-walk", 8),
+    ("blk-probe", 10),
+    ("blk-probe GICv3", 9),
+    ("blk-faults", 7),
+    ("store-probe", 74),
+    ("store-probe steps", 58),
+    ("nvme-persist", 53),
+    ("nvme-persist breaks", 48),
+    ("nvme-persist lba4096", 53),
+    ("nvme-persist mdts1", 61),
+    ("nvme-persist steps", 31),
+    ("nvme-persist key", 62),
+    ("users", 49),
+    ("nvme-persist key nodisk", 23),
+    ("nvme-persist key wrongdisk", 14),
+    ("nvme-persist key wrongdisk breaks", 25),
+    ("nvme-persist key wrongdisk blank", 13),
+    ("nvme-persist key wrongdisk blank breaks", 20),
     ("nvme-persist key foreign", 15),
     ("nvme-persist key image", 40),
     ("nvme-persist key image grown", 35),
-    ("nvme-persist upgrade", 35),
-    ("nvme-persist blk-probe", 20),
-    ("nvme-persist shutdown", 10),
-    ("nvme-persist stop-handlers", 100),
-    ("nvme-persist stop-handlers breaks", 50),
-    ("store-crash", 25),
-    ("data-probe", 12),
-    ("data-crash", 130),
-    ("init-wait", 55),
-    // Measured on the Mac under the load of other QEMUs (4.3 s and 7.7 s, 2.46 times faster than a runner, over 1.24).
-    ("late-connect", 9),
-    ("late-connect breaks", 20),
-    ("never-policy", 10),
-    ("never-policy breaks", 12),
-    ("pkg-slot", 12),
-    ("pkg-slot breaks", 12),
-    ("gpu-probe", 8),
-    ("input-probe", 40),
-    ("posix-random", 19),
-    ("posix-random-steps", 19),
-    ("posix-random-net", 20),
-    ("posix-random-net-steps", 25),
-    ("posix-random-net-two", 20),
-    ("posix-random-net-two-steps", 25),
-    ("posix-display", 20),
-    ("data-posix", 25),
-    ("data-posix write", 40),
-    ("data-fast", 75),
-    ("data-atomic", 235),
-    ("data-steps", 195),
-    ("layer-probe steps", 63),
-    ("efi breaks", 53),
-    ("layer-names-probe", 12),
-    // Measured (2 December): 4 s with the images built; the weight is that of the probe without steps.
-    ("layer-names-probe steps", 12),
-    ("layer-names-probe breaks", 20),
-    ("layer-steps", 1000),
-    // Measured (30 November): the seven breaks took 2, 284, 285, 29, 311, 421 and 408 s.
-    ("layer-steps break one-step", 6),
-    ("layer-steps break slots", 565),
-    ("layer-steps break compact-one-step", 565),
-    ("layer-steps break change-one-step", 58),
-    ("layer-steps break copy-in-loop", 620),
-    ("layer-steps break hash-in-loop", 835),
-    ("layer-steps break commit-budgeted", 810),
-    ("layer-steps break no-quiesce", 810),
-    // Measured (3 December, on a Mac under the load of other runs): 133 to 165 s. The three faults
-    // (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together.
-    ("layer-load", 170),
-    ("layer-restart", 20),
-    ("layer-restart breaks", 15),
-    ("layer-posix", 15),
-    ("layer-posix breaks", 150),
-    ("layer-posix write", 30),
-    ("layer-posix write breaks", 45),
-    // Measured (2 December, wall clock with the build of the images cached): 8 s and 15 s.
-    ("layer-posix restart", 10),
-    ("layer-posix restart breaks", 70),
-    ("layer-posix copy", 70),
-    ("layer-posix copy breaks", 190),
-    ("layer-posix copy race", 20),
-    ("layer-posix copy full", 45),
-    ("layer-posix freeze", 50),
-    ("layer-posix freeze breaks", 90),
-    // Measured (3 December, on the Mac beside other QEMUs, the images built): 84 s and 83 s, each of
-    // two boots of 23 to 36 s with the waits of the script. The group `net` runs them (NET_NAMED).
-    ("layer-cli", 90),
-    ("layer-cli breaks", 90),
-    ("layer-tamper", 30),
-    ("layer-tamper breaks", 25),
-    ("layer-cut seal", 45),
-    ("layer-posix rollback", 46),
-    ("layer-posix rollback breaks", 40),
-    ("layer-cut freeze", 50),
-    ("layer-cut rollback", 48),
-    ("layer-cut squash", 120),
-    ("layer-cut remove", 93),
-    ("layer-cut copy", 170),
-    ("layer-cut breaks", 65),
-    ("layer-posix ash", 12),
-    ("layer-posix script", 12),
-    ("layer-posix script breaks", 12),
-    ("layer-posix boot", 15),
-    ("layer-posix boot breaks", 55),
-    ("data-posix absent-break", 12),
-    ("vi-dialog", 30),
-    ("posix-window", 25),
-    ("desk-probe --api", 30),
-    ("desk-probe", 60),
-    ("desk-probe many", 25),
-    ("desk-probe many steps", 40),
-    ("desk-probe sixteen", 20),
+    ("nvme-persist upgrade", 37),
+    ("nvme-persist blk-probe", 18),
+    ("nvme-persist shutdown", 12),
+    ("nvme-persist stop-handlers", 50),
+    ("nvme-persist stop-handlers breaks", 46),
+    ("store-crash", 281),
+    ("data-probe", 15),
+    ("data-crash", 142),
+    ("init-wait", 40),
+    ("late-connect", 5),
+    ("late-connect breaks", 46),
+    ("never-policy", 5),
+    ("never-policy breaks", 106),
+    ("pkg-slot", 19),
+    ("pkg-slot breaks", 15),
+    ("gpu-probe", 38),
+    ("input-probe", 53),
+    ("posix-random", 32),
+    ("posix-random-steps", 30),
+    ("posix-random-net", 24),
+    ("posix-random-net-steps", 30),
+    ("posix-random-net-two", 25),
+    ("posix-random-net-two-steps", 36),
+    ("posix-display", 28),
+    ("data-posix", 36),
+    ("data-posix write", 36),
+    ("data-fast", 76),
+    ("data-atomic", 232),
+    ("data-steps", 211),
+    ("layer-probe steps", 96),
+    ("efi breaks", 66),
+    ("layer-names-probe", 28),
+    ("layer-names-probe steps", 24),
+    ("layer-names-probe breaks", 31),
+    ("layer-steps", 298),
+    ("layer-steps break one-step", 36),
+    ("layer-steps break slots", 90),
+    ("layer-steps break compact-one-step", 91),
+    ("layer-steps break change-one-step", 90),
+    ("layer-steps break copy-in-loop", 68),
+    ("layer-steps break hash-in-loop", 237),
+    ("layer-steps break commit-budgeted", 274),
+    ("layer-steps break no-quiesce", 300),
+    // The three faults (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together, in
+    // the nightly run.
+    ("layer-load", 263),
+    ("layer-restart", 16),
+    ("layer-restart breaks", 22),
+    ("layer-posix", 25),
+    ("layer-posix breaks", 148),
+    ("layer-posix write", 40),
+    ("layer-posix write breaks", 68),
+    ("layer-posix restart", 33),
+    ("layer-posix restart breaks", 49),
+    ("layer-posix copy", 79),
+    ("layer-posix copy breaks", 213),
+    ("layer-posix copy race", 42),
+    ("layer-posix copy full", 57),
+    ("layer-posix freeze", 45),
+    ("layer-posix freeze breaks", 205),
+    // The lane `SOLO` of the group `net` runs both (NET_NAMED) and prints no time for a probe of its
+    // lane; the weight is half of the 351 s that lane took in the run of 3 December.
+    ("layer-cli", 175),
+    ("layer-cli breaks", 175),
+    ("layer-tamper", 118),
+    ("layer-tamper breaks", 51),
+    ("layer-cut seal", 119),
+    ("layer-posix rollback", 69),
+    ("layer-posix rollback breaks", 66),
+    ("layer-cut freeze", 86),
+    ("layer-cut rollback", 86),
+    ("layer-cut squash", 218),
+    ("layer-cut remove", 178),
+    ("layer-cut copy", 239),
+    ("layer-cut breaks", 52),
+    ("layer-posix ash", 26),
+    ("layer-posix script", 34),
+    ("layer-posix script breaks", 49),
+    ("layer-posix boot", 57),
+    ("layer-posix boot breaks", 54),
+    ("data-posix absent-break", 35),
+    ("vi-dialog", 13),
+    ("posix-window", 34),
+    ("desk-probe --api", 22),
+    ("desk-probe", 95),
+    ("desk-probe many", 35),
+    ("desk-probe many steps", 29),
+    ("desk-probe sixteen", 30),
     ("wfd-probe", 105),
-    ("wfc-probe", 202),
-    ("display-probe", 25),
-    ("lvgl-probe", 74),
-    ("comp-late-probe", 25),
-    ("comp-probe breaks", 75),
-    ("frame-probe", 73),
-    ("layer-probe", 55),
-    ("entropy seed", 50),
-    ("comp-probe", 75),
-    ("posix-net wait-churn smp 2", 80),
-    ("posix-net steps", 130),
-    ("its breaks", 50),
-    ("posix-random-restart", 90),
-    ("focus-probe", 75),
-    ("its slow", 75),
+    ("wfc-probe", 136),
+    ("display-probe", 36),
+    ("lvgl-probe", 76),
+    ("comp-late-probe", 7),
+    ("comp-probe breaks", 22),
+    ("frame-probe", 82),
+    ("layer-probe", 65),
+    ("entropy seed", 19),
+    ("comp-probe", 70),
+    ("posix-net wait-churn smp 2", 63),
+    ("posix-net steps", 122),
+    ("its breaks", 52),
+    ("posix-random-restart", 98),
+    ("focus-probe", 86),
+    ("its slow", 67),
+    // The group `budgets` runs them one at a time: its step took 1,327 s in the run of 3 December,
+    // 30 s of which the first probe's lines span.
+    ("service-budget", 30),
+    ("budget-breaks", 1297),
+    // The medians of six green runs of main on 3 December, for the probes that the table did not name.
+    ("fast-scale", 537),
+    ("net-try", 316),
+    ("net-probe", 299),
+    ("fstack-device", 241),
+    ("random restart breaks", 140),
+    ("net-ssh", 111),
+    ("fast-switch-kill", 81),
+    ("fast-nginx", 68),
+    ("posix-net", 68),
+    ("net-curl", 66),
+    ("fast-probe", 62),
+    ("fast-switch-saturate", 56),
+    ("posix-map smp 4", 47),
+    ("seed breaks", 45),
+    ("fast-layer", 44),
+    ("its drop", 44),
+    ("net-tls", 37),
+    ("fast-switch", 36),
+    ("efi EFI_EL2", 36),
+    ("fast-nginx-steps", 36),
+    ("fast-switch-share", 13),
+    ("fstack-probe", 12),
+    ("init end reset", 11),
+    ("console strip break", 10),
+    ("net-ec2-key", 10),
+    ("power button", 9),
+    ("init end off", 9),
+    ("power button GICv3", 7),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
 
@@ -964,6 +1099,34 @@ fn guarded(
     })
 }
 
+/// The lane of a probe: 0 for the others, 1 for the `HEAVY` ones, 2 for the `SOLO` ones.
+fn lane(name: &str) -> usize {
+    if SOLO.contains(&name) {
+        2
+    } else {
+        usize::from(HEAVY.contains(&name))
+    }
+}
+
+/// The seconds a group is expected to take for its probes `names` with `njobs` at a time: the
+/// lanes run one after the other, the first two with `njobs` probes at once (never less than their
+/// longest probe) and the third with one.
+fn predicted_seconds(names: &[String], njobs: usize) -> [u32; 3] {
+    let mut load = [0u32; 3];
+    let mut longest = [0u32; 3];
+    for name in names {
+        let (at, w) = (lane(name), weight(name));
+        load[at] += w;
+        longest[at] = longest[at].max(w);
+    }
+    let per = u32::try_from(njobs.max(1)).unwrap_or(1);
+    [
+        load[0].div_ceil(per).max(longest[0]),
+        load[1].div_ceil(per).max(longest[1]),
+        load[2],
+    ]
+}
+
 /// Runs the probes of `names` in three lanes: the others, then the `HEAVY` ones, each `njobs` at
 /// a time, then the `SOLO` ones one at a time, and with them the second run of each `Timing`
 /// probe that failed on time in the first two lanes (a group with no `SOLO` probe has the lane
@@ -973,13 +1136,7 @@ fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
 }
 
 fn run_lanes_in(names: &[String], njobs: usize, env: Env) -> Result<(), String> {
-    let lane_of = |n: &String| {
-        if SOLO.contains(&n.as_str()) {
-            2
-        } else {
-            usize::from(HEAVY.contains(&n.as_str()))
-        }
-    };
+    let lane_of = |n: &String| lane(n);
     let shared: SharedState = Arc::default();
     let mut errors = Vec::new();
     for (lane, limit) in [(0, njobs), (1, njobs), (2, 1)] {
@@ -1029,8 +1186,9 @@ fn weight(name: &str) -> u32 {
 /// The names of the boots of `ci` outside os-test, in their order, split:
 /// longest first into the group with the least expected time.
 fn split(names: &[String]) -> Split {
+    let (nightly, names): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| is_nightly(n));
     let (budgets, names): (Vec<&String>, Vec<&String>) = names
-        .iter()
+        .into_iter()
         .partition(|n| BUDGET_NAMED.contains(&n.as_str()));
     let (net, others): (Vec<&String>, Vec<&String>) = names
         .into_iter()
@@ -1056,6 +1214,7 @@ fn split(names: &[String]) -> Split {
         guests,
         net: net.into_iter().cloned().collect(),
         budgets: budgets.into_iter().cloned().collect(),
+        nightly: nightly.into_iter().cloned().collect(),
     }
 }
 
@@ -1229,6 +1388,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         guests,
         net,
         budgets,
+        nightly,
     } = split(&names);
     steps.push(step(
         "kernel",
@@ -1280,6 +1440,38 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // The budget probes, serial, on a runner of their own.
     steps.push(step("budgets", "budget probes", &BOOT_NEEDS, move || {
         run_lanes(&budgets, 1)
+    }));
+    // The nightly run (nightly.yml): what a request does not run.
+    steps.push(step(
+        "nightly-boots",
+        "nightly boots",
+        &GUEST_NEEDS,
+        move || run_lanes(&nightly, njobs),
+    ));
+    steps.push(step("nightly-breaks", "ena-breaks", &[], super::ena_breaks));
+    steps.push(step(
+        "nightly-breaks",
+        "nvme-breaks",
+        &[],
+        super::nvme_breaks,
+    ));
+    steps.push(step("nightly-breaks", "datafs-breaks", &[], || {
+        super::datafs_breaks(&[])
+    }));
+    steps.push(step(
+        "nightly-breaks",
+        "uart-breaks",
+        &[],
+        super::uart_breaks,
+    ));
+    steps.push(step(
+        "nightly-breaks",
+        "layer-load breaks",
+        &GUEST_NEEDS,
+        || super::layer_load::breaks(None),
+    ));
+    steps.push(step("nightly-stress", "stress cases", &[], || {
+        run_stress(NIGHTLY_STRESS, &xtask_again)
     }));
     // The images of nginx's measurement: the measurement itself runs by hand
     // on a Mac (HVF and VZ), so ci builds what it boots.
@@ -1448,15 +1640,19 @@ struct Options {
     group: Option<String>,
     probe: Option<String>,
     list: bool,
+    list_nightly: bool,
+    plan: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --probe NAME]";
+    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --list-nightly-groups | --plan | --probe NAME]";
     let mut options = Options {
         jobs: jobs::default_jobs(),
         group: None,
         probe: None,
         list: false,
+        list_nightly: false,
+        plan: false,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -1471,10 +1667,54 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--group" => options.group = Some(args.next().ok_or(usage)?.clone()),
             "--probe" => options.probe = Some(args.next().ok_or(usage)?.clone()),
             "--list-groups" => options.list = true,
+            "--list-nightly-groups" => options.list_nightly = true,
+            "--plan" => options.plan = true,
             _ => return Err(usage.to_owned()),
         }
     }
     Ok(options)
+}
+
+/// `cargo xtask ci --plan`: the guest probes of every group with their lane and weight, and the
+/// seconds each group is expected to take (the lanes one after the other, `njobs` at a time in the
+/// first two). Nothing runs.
+fn plan(njobs: usize) -> Vec<String> {
+    let Split {
+        kernel,
+        guests,
+        net,
+        budgets,
+        nightly,
+    } = split(&all_boot_names());
+    let mut lists: Vec<(String, Vec<String>, usize)> = vec![("kernel".to_owned(), kernel, njobs)];
+    for (n, names) in guests.into_iter().enumerate() {
+        lists.push((format!("guests-{}", n + 1), names, njobs));
+    }
+    lists.push(("net".to_owned(), net, njobs));
+    lists.push(("budgets".to_owned(), budgets, 1));
+    lists.push(("nightly-boots".to_owned(), nightly, njobs));
+    let mut lines = Vec::new();
+    for (group, names, at_once) in lists {
+        let [a, b, c] = predicted_seconds(&names, at_once);
+        lines.push(format!(
+            "{group}: {} probes, {} s of weights, expected {} s (lanes {a} + {b} + {c} s, {at_once} at a time)",
+            names.len(),
+            names.iter().map(|n| weight(n)).sum::<u32>(),
+            a + b + c
+        ));
+        let mut sorted: Vec<&String> = names.iter().collect();
+        sorted.sort_by_key(|n| (lane(n), std::cmp::Reverse(weight(n))));
+        for name in sorted {
+            lines.push(format!(
+                "  lane {} {:>5} s  {name}",
+                lane(name),
+                weight(name)
+            ));
+        }
+    }
+    lines.push(format!("nightly-breaks: {}", NIGHTLY_BREAKS.join(", ")));
+    lines.push(format!("nightly-stress: {} cases", NIGHTLY_STRESS.len()));
+    lines
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -1483,6 +1723,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if options.list {
         for group in &known {
             println!("{group}");
+        }
+        return Ok(());
+    }
+    if options.list_nightly {
+        for group in nightly_groups() {
+            println!("{group}");
+        }
+        return Ok(());
+    }
+    if options.plan {
+        for line in plan(options.jobs) {
+            println!("{line}");
         }
         return Ok(());
     }
@@ -1504,10 +1756,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(group) = &options.group
         && !known.contains(group)
+        && !nightly_groups().contains(group)
     {
         return Err(format!(
-            "unknown group {group}; the groups: {}",
-            known.join(", ")
+            "unknown group {group}; the groups: {}; the groups of the nightly run: {}",
+            known.join(", "),
+            nightly_groups().join(", ")
         ));
     }
     jobs::keep_going(true);
@@ -1584,6 +1838,7 @@ mod tests {
             guests,
             net,
             budgets,
+            nightly,
         } = split(&names);
         assert!(!kernel.is_empty());
         assert_eq!(budgets, ["service-budget", "budget-breaks"]);
@@ -1625,6 +1880,7 @@ mod tests {
             .chain(guests.iter().flatten())
             .chain(&net)
             .chain(&budgets)
+            .chain(&nightly)
         {
             *seen.entry(name.clone()).or_default() += 1;
         }
@@ -1641,7 +1897,8 @@ mod tests {
             .sum::<usize>()
             + only(super::super::boot_jobs(Vec::new()), &kernel).len()
             + only(super::super::boot_jobs(Vec::new()), &net).len()
-            + only(super::super::boot_jobs(Vec::new()), &budgets).len();
+            + only(super::super::boot_jobs(Vec::new()), &budgets).len()
+            + only(super::super::boot_jobs(Vec::new()), &nightly).len();
         assert_eq!(built, names.len());
     }
 
@@ -1685,10 +1942,191 @@ mod tests {
         let mean = loads.iter().sum::<u32>() / GUEST_GROUPS as u32;
         let biggest = guests.iter().flatten().map(|n| weight(n)).max().unwrap();
         assert!(*loads.iter().max().unwrap() <= mean + biggest, "{loads:?}");
-        assert!(weight("layer-posix freeze") >= 50);
-        assert!(weight("layer-posix freeze breaks") >= 90);
-        assert!(weight("layer-steps break hash-in-loop") >= 500);
-        assert!(weight("layer-steps") >= 700);
+        // The weights are seconds: the longest probe of a group stays far below the job's limit.
+        assert!(weight("layer-steps") >= 250);
+        assert!(weight("layer-steps break hash-in-loop") >= 200);
+        assert!(weight("layer-posix freeze breaks") >= 150);
+        assert!(guests.iter().flatten().all(|n| weight(n) < 600));
+    }
+
+    /// The nightly boots are probes of the list (the optional ones when present) and no request
+    /// group holds one; the five variants of `nvme-persist` that guard the main paths stay in
+    /// the requests.
+    #[test]
+    fn the_nightly_boots_are_out_of_the_groups_of_a_request() {
+        let names = all_boot_names();
+        let Split {
+            kernel,
+            guests,
+            net,
+            budgets,
+            nightly,
+        } = split(&names);
+        for boot in NIGHTLY_BOOTS {
+            assert!(names.iter().any(|n| n == boot), "{boot} is not a probe");
+            assert!(nightly.iter().any(|n| n == boot), "{boot} is not nightly");
+        }
+        for boot in NIGHTLY_BOOTS_WHEN_PRESENT {
+            assert_eq!(
+                nightly.iter().any(|n| n == boot),
+                names.iter().any(|n| n == boot),
+                "{boot}"
+            );
+        }
+        assert_eq!(
+            nightly.len(),
+            NIGHTLY_BOOTS.len()
+                + NIGHTLY_BOOTS_WHEN_PRESENT
+                    .iter()
+                    .filter(|b| names.iter().any(|n| n == *b))
+                    .count()
+        );
+        for name in kernel
+            .iter()
+            .chain(guests.iter().flatten())
+            .chain(&net)
+            .chain(&budgets)
+        {
+            assert!(!is_nightly(name), "{name} is in a request and the night");
+        }
+        for stays in [
+            "nvme-persist",
+            "nvme-persist breaks",
+            "nvme-persist steps",
+            "nvme-persist key",
+            "nvme-persist upgrade",
+        ] {
+            assert!(!is_nightly(stays), "{stays}");
+            assert!(names.iter().any(|n| n == stays), "{stays}");
+        }
+        // 19 variants of the family in all, 5 in a request, 14 in the night.
+        let family = names
+            .iter()
+            .filter(|n| n.starts_with("nvme-persist"))
+            .count();
+        assert_eq!(family, 19);
+        assert_eq!(
+            nightly
+                .iter()
+                .filter(|n| n.starts_with("nvme-persist"))
+                .count(),
+            14
+        );
+    }
+
+    /// A probe of the nightly run that another branch brings is taken when it is in the list, and
+    /// a list without it splits as before.
+    #[test]
+    fn a_nightly_probe_that_arrives_goes_to_the_night() {
+        let mut names = all_boot_names();
+        let without = split(&names).nightly.len();
+        names.push("comp-probe 1024x768".to_owned());
+        names.push("frame-probe 1024x768".to_owned());
+        let with = split(&names);
+        assert_eq!(with.nightly.len(), without + 2);
+        assert!(with.nightly.iter().any(|n| n == "comp-probe 1024x768"));
+        assert!(!with.guests.iter().flatten().any(|n| n.contains("1024x768")));
+    }
+
+    /// The nightly workflow runs every group of the nightly run, and every group has a step; the
+    /// breaks that the night owns are steps of their group.
+    #[test]
+    fn the_nightly_workflow_runs_every_nightly_group_and_the_stress_list() {
+        let workflow =
+            std::fs::read_to_string(super::super::root().join(".github/workflows/nightly.yml"))
+                .expect("the workflow");
+        let steps = all_steps(1);
+        for group in nightly_groups() {
+            assert!(
+                steps.iter().any(|s| s.group == group),
+                "{group} has no step"
+            );
+            assert!(
+                workflow.contains(&format!("- {group}\n")),
+                "{group} is not in the matrix of nightly.yml"
+            );
+            assert!(
+                workflow.contains(&format!("          - {group}\n")),
+                "{group} is not a choice of the input of nightly.yml"
+            );
+            assert!(
+                !groups().contains(&group),
+                "{group} is also a group of a request"
+            );
+        }
+        for name in NIGHTLY_BREAKS {
+            assert!(
+                steps
+                    .iter()
+                    .any(|s| s.group == "nightly-breaks" && s.name == name),
+                "{name} is not a step of nightly-breaks"
+            );
+        }
+        assert_eq!(
+            steps.iter().filter(|s| s.group == "nightly-breaks").count(),
+            NIGHTLY_BREAKS.len()
+        );
+        // The step of the stress list exists whatever the list holds, and the workflow runs it
+        // as it runs the other groups.
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.group == "nightly-stress" && s.name == "stress cases")
+        );
+        assert!(workflow.contains("cargo xtask ci --group \"$GROUP\""));
+        // The night with no input runs all the groups.
+        let all = nightly_groups()
+            .iter()
+            .map(|g| format!("\"{g}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(workflow.contains(&format!("'[{all}]'")), "{all}");
+    }
+
+    /// Every case of the list of stress cases runs, one after the other, and a failed one does
+    /// not stop the rest; an empty list is green.
+    #[test]
+    fn the_stress_list_runs_every_case_and_names_the_failed_ones() {
+        assert_eq!(run_stress(&[], &|_| Err("never run".to_owned())), Ok(()));
+        let ran = std::cell::RefCell::new(Vec::new());
+        let cases: &[(&str, &[&str])] = &[
+            ("fuzz pkgfmt", &["fuzz", "pkgfmt"]),
+            ("storage stress", &["store-stress", "--long"]),
+            ("fuzz fdt", &["fuzz", "fdt"]),
+        ];
+        let result = run_stress(cases, &|words| {
+            ran.borrow_mut().push(words.join(" "));
+            if words[0] == "store-stress" {
+                Err("the disk lost a write\nmore".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(
+            *ran.borrow(),
+            ["fuzz pkgfmt", "store-stress --long", "fuzz fdt"]
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.starts_with("1 of 3 stress cases failed: storage stress"),
+            "{error}"
+        );
+        assert!(error.contains("the disk lost a write") && !error.contains("more"));
+        assert_eq!(run_stress(&cases[..1], &|_| Ok(())), Ok(()));
+    }
+
+    /// The expected seconds of a group: the lanes one after the other.
+    #[test]
+    fn the_expected_seconds_of_a_group_follow_the_lanes() {
+        let names: Vec<String> = ["posix-abi", "posix-threads smp 4", "layer-cli"]
+            .map(str::to_owned)
+            .to_vec();
+        let [a, b, c] = predicted_seconds(&names, 2);
+        // One probe in a lane takes its own time, whatever the number at a time.
+        assert_eq!(a, weight("posix-abi"));
+        assert_eq!(b, weight("posix-threads smp 4"));
+        assert_eq!(c, weight("layer-cli"));
+        assert_eq!(predicted_seconds(&[], 2), [0, 0, 0]);
     }
 
     /// The timing boots and the os-test boots are not among the probes
@@ -1713,7 +2151,10 @@ mod tests {
         }
         let names: Vec<&str> = steps.iter().map(|s| s.group.as_str()).collect();
         for name in names {
-            assert!(groups().iter().any(|g| g == name), "{name} is not listed");
+            assert!(
+                groups().iter().chain(&nightly_groups()).any(|g| g == name),
+                "{name} is not listed"
+            );
         }
     }
 

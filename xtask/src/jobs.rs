@@ -96,7 +96,17 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
     if limit <= 1 {
         let mut failed = Vec::new();
         for job in jobs {
+            let began = Instant::now();
             let result = (job.run)().map_err(|e| format!("{}: {e}", job.name));
+            // The line a run of several jobs prints, so that the weights of ci
+            // (xtask/src/ci.rs) come from the lines of any lane.
+            if result.is_ok() {
+                println!(
+                    "== ok: {} ({:.1} s)",
+                    job.name,
+                    began.elapsed().as_secs_f64()
+                );
+            }
             match result {
                 Err(e) if e.contains(DEFERRED) => {
                     println!("== deferred: {}", e.replacen(DEFERRED, "", 1));
