@@ -306,7 +306,7 @@ static void send_signal(struct sender *s) {
 
 /* Sends the signal: after the delay, or (in the guest, with `armed`) once the poll of the main
  * thread stands in the window after its last look. A wait that lost the wake-up sleeps on, so a
- * second signal ends it after 1.5 s, and the row sees the delay. */
+ * second signal, sent to the waiting thread, ends it after 1.5 s, and the row sees the delay. */
 static void *send_later(void *arg) {
     struct sender *s = arg;
 #ifdef FDX_GUEST
@@ -317,7 +317,7 @@ static void *send_later(void *arg) {
         pause_ms(s->delay_ms);
     send_signal(s);
     for (int i = 0; i < 150 && !s->done; i++) pause_ms(10);
-    if (!s->done) kill(getpid(), SIGUSR2);
+    if (!s->done) pthread_kill(s->target, SIGUSR2);
     return NULL;
 }
 
