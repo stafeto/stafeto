@@ -217,7 +217,7 @@ fn open_more(address: SocketAddr, held: &mut Vec<TcpStream>, more: usize) -> Res
         if i % 200 == 0 {
             say(&format!("{} connections held", held.len()))?;
         }
-        let s = TcpStream::connect_timeout(&address, Duration::from_secs(20))
+        let s = crate::fstack_device::connect_forwarded(address.port(), Duration::from_secs(20))
             .map_err(|e| format!("{i} of {more} connections opened ({e})"))?;
         held.push(s);
     }

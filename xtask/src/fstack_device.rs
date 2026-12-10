@@ -103,23 +103,63 @@ pub(crate) fn page_byte(i: usize) -> u8 {
         .wrapping_add((i >> 16) as u32) as u8
 }
 
+/// Whether `e` is what a host that answers a full listen queue with a reset (macOS; Linux drops the
+/// SYN and the connection waits for its retry) gives to a connection of a forward of the machine.
+fn is_full_queue(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionAborted
+    )
+}
+
+/// A connection to a port the machine forwards, made again for up to `within` while the host
+/// resets it. The forward of QEMU listens with a queue of one and accepts in its own loop, so a
+/// second connection that arrives before it has accepted the first gets a reset on macOS.
+pub(crate) fn connect_forwarded(port: u16, within: Duration) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + within;
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Err(e) if is_full_queue(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// One request for the page: the head and the first `want` bytes of the body,
 /// each compared; the seconds it took.
 pub(crate) fn fetch(port: u16, want: usize) -> Result<f64, String> {
     let started = Instant::now();
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect: {e}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .map_err(|e| format!("timeout: {e}"))?;
-    stream
-        .write_all(b"GET /page HTTP/1.1\r\nHost: probe\r\n\r\n")
-        .map_err(|e| format!("request: {e}"))?;
     let head =
         format!("HTTP/1.1 200 OK\r\nContent-Length: {PAGE_BYTES}\r\nConnection: close\r\n\r\n");
     let mut got = vec![0u8; head.len() + want];
+    // A connection the forward has queued but not yet accepted is reset on macOS when another one
+    // arrives: before the first byte of the answer the request is made again.
+    let mut stream = loop {
+        let mut stream = connect_forwarded(port, Duration::from_secs(20))
+            .map_err(|e| format!("connect: {e}"))?;
+        // macOS answers the setting of a timeout on a connection it has already reset with EINVAL.
+        let first = stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .and_then(|()| stream.write_all(b"GET /page HTTP/1.1\r\nHost: probe\r\n\r\n"))
+            .and_then(|()| stream.read(&mut got[..1]));
+        match first {
+            Ok(1) => break stream,
+            Err(e)
+                if (is_full_queue(&e) || e.kind() == std::io::ErrorKind::InvalidInput)
+                    && started.elapsed() < Duration::from_secs(20) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(_) => return Err("the page: the stream ended before the head".to_owned()),
+            Err(e) => return Err(format!("request: {e}")),
+        }
+    };
     stream
-        .read_exact(&mut got)
+        .read_exact(&mut got[1..])
         .map_err(|e| format!("the page ({} bytes wanted): {e}", got.len()))?;
     if got[..head.len()] != *head.as_bytes() {
         return Err(format!(
@@ -255,7 +295,7 @@ pub(crate) fn free_port(tcp: bool) -> Result<u16, String> {
 fn hold(udp: &UdpSocket, tcp_port: u16) -> Result<Vec<(String, u64)>, String> {
     let mut streams = Vec::new();
     for n in 0..HOLD_CONNECTIONS {
-        let stream = TcpStream::connect(("127.0.0.1", tcp_port))
+        let stream = connect_forwarded(tcp_port, Duration::from_secs(20))
             .map_err(|e| format!("hold connect {n}: {e}"))?;
         stream
             .set_nodelay(true)
@@ -585,6 +625,45 @@ fn session(machine: &'static qemu::Machine, steps: bool, dhcp: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Four requests at once to a listener with a queue of one that accepts late, as the forward of
+    /// QEMU does: the host may reset the connections that find the queue full (macOS does), and
+    /// every request still gets its page.
+    #[test]
+    fn fetches_at_once_survive_a_queue_of_one() {
+        unsafe extern "C" {
+            fn listen(fd: i32, backlog: i32) -> i32;
+        }
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0);
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut served = 0;
+            while served < 4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 64];
+                if stream.read(&mut request).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut page = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {PAGE_BYTES}\r\nConnection: close\r\n\r\n"
+                )
+                .into_bytes();
+                page.extend((0..PAGE_BYTES).map(page_byte));
+                stream.write_all(&page).unwrap();
+                served += 1;
+            }
+        });
+        let clients: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(move || fetch(port, PAGE_BYTES)))
+            .collect();
+        for client in clients {
+            client.join().unwrap().expect("a page");
+        }
+        server.join().unwrap();
+    }
 
     /// The image has the table of both devices with the larger quotas, the
     /// probe, and the file that allows the claim and fixes the address.
