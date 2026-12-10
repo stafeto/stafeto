@@ -1638,6 +1638,18 @@ fn select(steps: Vec<Step>, group: Option<&str>) -> Vec<Step> {
         .collect()
 }
 
+/// The steps run after `date` has fixed the time of the images and packages of the run. The
+/// packages are written once in a process, by the first image that holds them, with the time in
+/// force then: a dialog that checks the age of the files of its image (ash-dialog) finds the
+/// package of BusyBox dated by the commit when an earlier job has built it before the dating.
+fn dated_run(
+    date: impl FnOnce() -> Result<(), String>,
+    steps: Vec<Step>,
+) -> Result<Vec<Report>, String> {
+    date()?;
+    Ok(execute(steps))
+}
+
 enum Outcome {
     Ok,
     Failed(String),
@@ -1868,7 +1880,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
     let began = Instant::now();
     let steps = select(all_steps(options.jobs), options.group.as_deref());
-    let reports = execute(steps);
+    let reports = dated_run(super::clock_probe::date_images_back, steps)?;
     let retries = retries_so_far();
     let lines = retry_summary(&retries, &quarantined_so_far());
     let mut text = summary(&label, &reports, &lines);
@@ -1922,6 +1934,35 @@ pub fn run(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// The time of the images is fixed before the first step runs (a package written before it
+    /// keeps the time it had).
+    #[test]
+    fn the_images_are_dated_before_the_first_step() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dated = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(AtomicBool::new(false));
+        let (d, s) = (dated.clone(), seen.clone());
+        let steps = vec![step("g", "first", &[], move || {
+            s.store(d.load(Ordering::SeqCst), Ordering::SeqCst);
+            Ok(())
+        })];
+        let d = dated.clone();
+        let reports = dated_run(
+            move || {
+                d.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            steps,
+        )
+        .unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the step ran before the dating"
+        );
+    }
 
     /// Every boot outside os-test is in exactly one group.
     #[test]
