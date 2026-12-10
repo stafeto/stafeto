@@ -59,7 +59,7 @@ pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[], &["ste
 /// The deliberate breaks of the layer and the services the probe must see: the feature that does
 /// the wrong thing (of the probe's program, or of the pipe service), the programs it builds, and
 /// the rows that must then print another outcome than the reference.
-pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
+pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 10] = [
     (
         "break-memfd-layer-offset",
         programs(&[], &["break-memfd-layer-offset"], &[]),
@@ -91,7 +91,7 @@ pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
     ),
     (
         "break-eventfd-no-sequence",
-        programs(&["break-eventfd-no-sequence"], &[]),
+        programs(&["break-eventfd-no-sequence"], &[], &[]),
         &["eventfd.epollet-rewrite", "eventfd.epollet-waker"],
     ),
     (
