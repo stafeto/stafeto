@@ -3406,6 +3406,29 @@ static int data_exclusive_create_after_commit(void) {
     return 0;
 }
 
+/* A signal that comes first after the end of the service runs its handler on a process that holds
+ * the dead session: the next change takes a session of the new instance (the session is looked at,
+ * found closed and taken again) and succeeds, with no EIO from the stale one. */
+static int layer_signal_first_then_mkdir_after_restart(void) {
+    struct stat st;
+    struct sigaction sa, old;
+    LP_CHECK(stat("/rs", &st) == 0);
+    LP_CHECK(ends_service_by("/.die", "/rs") == 0);
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;
+    sigemptyset(&sa.sa_mask);
+    LP_CHECK(sigaction(SIGUSR1, &sa, &old) == 0);
+    alarmed = 0;
+    LP_CHECK(raise(SIGUSR1) == 0);
+    LP_CHECK(alarmed == 1);
+    LP_CHECK(sigaction(SIGUSR1, &old, NULL) == 0);
+    errno = 0;
+    LP_CHECK(mkdir("/rs/after-signal", 0755) == 0);
+    LP_CHECK(stat("/rs/after-signal", &st) == 0 && S_ISDIR(st.st_mode));
+    LP_CHECK(rmdir("/rs/after-signal") == 0);
+    return 0;
+}
+
 static int data_read_goes_on_once(void) {
     struct stat st;
     int made = open("/data/rsd/descfile", O_RDWR | O_CREAT, 0644);
@@ -3468,6 +3491,7 @@ static int restart_first(void) {
     run_check("layer: a stat that waits for the new root goes on at a handler with SA_RESTART", layer_stat_waits_for_the_root_at_a_handler_with_restart);
     run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);
     run_check("layer: a change on a session that died with nothing in flight succeeds", layer_change_on_a_dead_session);
+    run_check("restart-signal-first: a signal after the restart and then a mkdir succeed on the new root", layer_signal_first_then_mkdir_after_restart);
     /* The data file service ends last: the layer service meets its end at its next call to it. */
     run_check("data: a mkdir carried out before the service went is EIO and made once", data_change_after_commit_mkdir);
     run_check("data: an rmdir carried out before the service went is EIO and done once", data_change_after_commit_rmdir);

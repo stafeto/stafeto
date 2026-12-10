@@ -350,7 +350,7 @@ static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
 /// The process has taken a session once. The first path of a process takes one in `route` (an image
 /// with no layer service answers ABSENT there); after that a session that died is taken again by the
-/// call that needs it, which waits under the rules of its operation (`ensure`).
+/// call that needs it, which waits under the rules of its operation (`ensure`). Only `route` reads it.
 static HAD_SESSION: AtomicBool = AtomicBool::new(false);
 
 /// The same for a process service that has no root of the layer service yet (UNREGISTERED): the
@@ -390,6 +390,9 @@ fn take(firm: bool) -> Result<rt::abi::Handle, Taking> {
     loop {
         if let Some(session) = session() {
             return Ok(session);
+        }
+        if cfg!(feature = "break-session-retake-gated") && HAD_SESSION.load(Ordering::Acquire) {
+            return Err(Taking::Errno(EIO));
         }
         let attempt = {
             let _held = TAKE.lock();

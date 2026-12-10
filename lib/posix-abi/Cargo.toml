@@ -65,6 +65,9 @@ break-restart-eintr = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): an operation that has no EINTR in POSIX
 # (mkdir) is ended by a handler without SA_RESTART during the wait for a service, as a stat is.
 break-restart-no-firm = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): a process that has had a session takes
+# no new one (HAD_SESSION gates more than the first take of `route`).
+break-session-retake-gated = ["layer"]
 # Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
 break-session-swept-once = ["posix-fs/break-session-swept-once"]
 break-gone-since = ["posix-fs/break-gone-since"]
