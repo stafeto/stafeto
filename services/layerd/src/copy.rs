@@ -200,6 +200,9 @@ pub const DONE_TICKET: u64 = ticket_of(0, u32::MAX);
 pub enum Event {
     /// The build of the index is over and the service serves the names.
     Ready,
+    /// A place of the table of copies is free: the request that found the table full is answered
+    /// COPYING with this ticket, and the program waits for the place as for a copy.
+    CopyPlace,
 }
 
 impl Event {
@@ -207,6 +210,7 @@ impl Event {
     pub const fn ticket(self) -> u64 {
         match self {
             Event::Ready => proto_fs::names::READY_TICKET,
+            Event::CopyPlace => proto_fs::names::COPY_PLACE_TICKET,
         }
     }
 
@@ -214,6 +218,8 @@ impl Event {
     pub const fn of(ticket: u64) -> Option<Event> {
         if ticket == proto_fs::names::READY_TICKET {
             Some(Event::Ready)
+        } else if ticket == proto_fs::names::COPY_PLACE_TICKET {
+            Some(Event::CopyPlace)
         } else {
             None
         }
@@ -223,6 +229,9 @@ impl Event {
 // No copy has the ticket of an event: it names a place the table does not have.
 const _: () =
     assert!(Event::Ready.ticket() >> 8 != 0 && (Event::Ready.ticket() as u8 as usize) >= PLACES);
+const _: () = assert!(
+    Event::CopyPlace.ticket() >> 8 != 0 && (Event::CopyPlace.ticket() as u8 as usize) >= PLACES
+);
 
 /// Whether `ticket` is one the table gave: a place and a generation of at most 32 bits, and nothing
 /// above them. A WAIT with another value is INVALID_ARGUMENT (the bits above would be dropped by
@@ -274,6 +283,49 @@ pub fn take_ready<P, const N: usize>(waiters: &mut Waiters<P, N>, building: bool
         None
     } else {
         waiters.take(Event::Ready.ticket())
+    }
+}
+
+/// What a WAIT for the event COPY PLACE gets.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlaceWait<P> {
+    /// A place is free: the answer is 0 and the program sends its request again; the waiter, if the
+    /// request brought one, comes back.
+    Over(Option<P>),
+    /// The program is held (its notification, if it brought one, is in the table): COPYING.
+    Held,
+    /// The table of waiters has no place for it: the waiter comes back and the answer is STARTING.
+    Full(P),
+}
+
+/// A WAIT for COPY PLACE of the session `owner` at the level `level`, while the table of copies has
+/// `room` or not. The waiters use the places of the other waits: sixteen, four to a session.
+pub fn wait_place<P, const N: usize>(
+    waiters: &mut Waiters<P, N>,
+    room: bool,
+    owner: u64,
+    level: u8,
+    waiter: Option<P>,
+) -> PlaceWait<P> {
+    if room {
+        return PlaceWait::Over(waiter);
+    }
+    match waiter {
+        None => PlaceWait::Held,
+        Some(waiter) => match waiters.add(owner, level, Event::CopyPlace.ticket(), waiter) {
+            Added::New => PlaceWait::Held,
+            Added::Full(waiter) => PlaceWait::Full(waiter),
+        },
+    }
+}
+
+/// The next program to tell that a place of the table of copies is free (None when no one waits,
+/// and None while the table has no room).
+pub fn take_place_waiter<P, const N: usize>(waiters: &mut Waiters<P, N>, room: bool) -> Option<P> {
+    if room {
+        waiters.take(Event::CopyPlace.ticket())
+    } else {
+        None
     }
 }
 
@@ -1496,6 +1548,104 @@ mod tests {
             wait_ready(&mut w, false, 7, 40, Some(3)),
             ReadyWait::Over(Some(3))
         );
+    }
+
+    #[test]
+    fn the_ticket_of_copy_place_is_its_own_event() {
+        let t = Event::CopyPlace.ticket();
+        assert_eq!(Event::of(t), Some(Event::CopyPlace));
+        assert_ne!(t, Event::Ready.ticket());
+        assert!(!ticket_valid(t));
+        assert!(usize::from(ticket_parts(t).0) >= PLACES);
+        assert_eq!(Table::new().wait(t), Wait::Over(0));
+    }
+
+    #[test]
+    fn a_wait_for_a_place_is_held_while_the_table_is_full_and_told_when_a_copy_ends() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        let mut t = Table::new();
+        let mut orders = std::vec::Vec::new();
+        for k in 0..PLACES {
+            let p = std::format!("/f{k}");
+            t.reserve(p.as_bytes(), Kind::Whole, stat(k as u64 + 1))
+                .unwrap();
+            if let Some(o) = t.next_order() {
+                orders.push(o);
+            }
+        }
+        assert!(!t.room());
+        assert_eq!(
+            wait_place(&mut w, t.room(), 7, 40, Some(1)),
+            PlaceWait::Held
+        );
+        assert_eq!(
+            wait_place(&mut w, t.room(), 8, 41, Some(2)),
+            PlaceWait::Held
+        );
+        // A second WAIT of a program with no notification only asks: still held.
+        assert_eq!(wait_place(&mut w, t.room(), 7, 40, None), PlaceWait::Held);
+        assert_eq!(w.waiting_for(Event::CopyPlace), 2);
+        // Nobody is told while the table is full.
+        assert_eq!(take_place_waiter(&mut w, t.room()), None);
+        // A copy ends: the place is free, both are told, each once, and a later WAIT is answered 0.
+        let first = orders[0];
+        t.ended(Ended {
+            place: first.place,
+            generation: first.generation,
+            code: 0,
+            made: true,
+        });
+        t.over(first.place, first.generation, 0, false);
+        // The queue still holds eight: the next copy goes to the worker, and a place is free.
+        assert!(!t.room());
+        assert!(t.next_order().is_some());
+        assert!(t.room());
+        let mut told = std::vec::Vec::new();
+        while let Some(p) = take_place_waiter(&mut w, t.room()) {
+            told.push(p);
+        }
+        told.sort();
+        assert_eq!(told, [1, 2]);
+        assert!(w.is_empty());
+        assert_eq!(
+            wait_place(&mut w, t.room(), 7, 40, Some(3)),
+            PlaceWait::Over(Some(3))
+        );
+    }
+
+    #[test]
+    fn the_place_waiters_of_a_session_that_goes_are_dropped() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        assert_eq!(wait_place(&mut w, false, 7, 40, Some(1)), PlaceWait::Held);
+        assert_eq!(wait_place(&mut w, false, 8, 40, Some(2)), PlaceWait::Held);
+        w.drop_owner(7);
+        assert_eq!(w.waiting_for(Event::CopyPlace), 1);
+        assert_eq!(take_place_waiter(&mut w, true), Some(2));
+        assert_eq!(take_place_waiter(&mut w, true), None);
+    }
+
+    #[test]
+    fn a_full_table_of_waiters_answers_starting_to_a_wait_for_a_place() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        for owner in 0..4u64 {
+            for k in 0..PER_OWNER {
+                let p = (owner as u32) * 10 + k as u32;
+                assert_eq!(
+                    wait_place(&mut w, false, owner, 40, Some(p)),
+                    PlaceWait::Held
+                );
+            }
+        }
+        assert_eq!(w.len(), WAITERS);
+        assert_eq!(
+            wait_place(&mut w, false, 9, 40, Some(99)),
+            PlaceWait::Full(99)
+        );
+        assert_eq!(
+            wait_place(&mut w, false, 0, 40, Some(98)),
+            PlaceWait::Full(98)
+        );
+        assert_eq!(w.len(), WAITERS);
     }
 
     #[test]

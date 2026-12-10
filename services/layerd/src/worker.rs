@@ -446,6 +446,15 @@ extern "C" fn run(_: u64) -> ! {
             }
             Turn::Copy => {
                 if let Some(ended) = copier.turn(&mut moves) {
+                    // `probe-slow-copy`: each copy ends 7 s after its last byte, so that a copy of
+                    // the probe outlasts the window of 6.2 s that TCG's fast copies stay under.
+                    #[cfg(feature = "probe-slow-copy")]
+                    {
+                        let until = rt::time::now() + rt::time::ns_to_ticks(7_000_000_000);
+                        while rt::time::now() < until {
+                            core::hint::spin_loop();
+                        }
+                    }
                     let place = &ORDERS.0[usize::from(ended.place)];
                     // SAFETY: the place is TAKEN: the loop does not look at it before the store
                     // below.

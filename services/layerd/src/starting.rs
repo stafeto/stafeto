@@ -18,7 +18,9 @@ pub enum Cause {
     Notary,
     /// The table of jobs is full, or the session holds its share of it.
     Jobs,
-    /// The table of copies up is full (or the queue of files, or the waiters of a session).
+    /// No place for the waiter of a copy or of the event COPY PLACE (16 places, 4 to a session), or a
+    /// table of copies that filled between the plan of a change and its reservation. A request that
+    /// finds the table full is answered COPYING with the ticket of COPY PLACE.
     Copies,
     /// The arena of names waits for its compaction.
     Compaction,

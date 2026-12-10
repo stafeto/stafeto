@@ -233,7 +233,8 @@ pub const WRITERS: u32 = 1320;
 /// The index of names is being built (the start, or the rebuild after a ROLLBACK): the answer of the
 /// names while the build runs. A client that gets it waits for the event READY with WAIT
 /// (`proto_fs::names::READY_TICKET`) and sends its request again; the other causes of STARTING
-/// (a full table, a lock, a compaction) keep the code STARTING and the client's paced retries.
+/// (a full table of jobs, a lock, a compaction) keep the code STARTING and the client's paced
+/// retries. A full table of copies up is answered COPYING with `COPY_PLACE_TICKET`.
 /// The requests of `proto_layer` itself (`layer status`, the operations of the command) are
 /// answered STARTING while the index is built, as before.
 pub const BUILDING: u32 = 1321;

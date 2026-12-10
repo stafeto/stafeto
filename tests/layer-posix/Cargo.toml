@@ -60,6 +60,7 @@ phase-rollbackreread = []
 # (`cargo xtask layer-posix copy race|full`, `cargo xtask layer-cut copy`).
 phase-copyrace = []
 phase-copyfull = []
+phase-copyplace = []
 phase-copyfullreread = []
 phase-cut = []
 phase-cutverify = []

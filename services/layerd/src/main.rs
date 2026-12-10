@@ -163,6 +163,37 @@ fn build_time() -> (u64, u64) {
     )
 }
 
+/// The programs told that a place of the table of copies was free, in all.
+static PLACE_TOLD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A line built in a buffer of the stack, so that it goes out in one piece; what does not fit is cut.
+struct LineBuf {
+    bytes: [u8; 400],
+    len: usize,
+}
+
+impl LineBuf {
+    const fn new() -> Self {
+        LineBuf {
+            bytes: [0; 400],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl core::fmt::Write for LineBuf {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let take = text.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.len += take;
+        Ok(())
+    }
+}
+
 /// The total of the answers STARTING when the last line was printed, and the time of it (ns).
 static STARTING_SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static STARTING_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -184,41 +215,24 @@ fn starting_line(force: bool) {
     }
     STARTING_SEEN.store(total, Relaxed);
     STARTING_AT.store(now, Relaxed);
-    let c = counts;
-    rt::println!(
-        "layerd: STARTING answered {total}: build {} notary {} jobs {} copies {} compaction {} reaper {} listing {} lock {} order {}",
-        c[0],
-        c[1],
-        c[2],
-        c[3],
-        c[4],
-        c[5],
-        c[6],
-        c[7],
-        c[8]
-    );
+    use core::fmt::Write;
     let e = layerd::starting::episodes();
-    rt::println!(
-        "layerd: STARTING episodes (longest ms, count): build {}/{} notary {}/{} jobs {}/{} copies {}/{} compaction {}/{} reaper {}/{} listing {}/{} lock {}/{} order {}/{}",
-        e[0].0,
-        e[0].1,
-        e[1].0,
-        e[1].1,
-        e[2].0,
-        e[2].1,
-        e[3].0,
-        e[3].1,
-        e[4].0,
-        e[4].1,
-        e[5].0,
-        e[5].1,
-        e[6].0,
-        e[6].1,
-        e[7].0,
-        e[7].1,
-        e[8].0,
-        e[8].1
-    );
+    let mut line = LineBuf::new();
+    let _ = write!(line, "layerd: STARTING answered {total}:");
+    for (i, name) in layerd::starting::NAMES.iter().enumerate() {
+        if counts[i] != 0 {
+            let _ = write!(
+                line,
+                " {name} {} ({} episodes, longest {} ms)",
+                counts[i], e[i].1, e[i].0
+            );
+        }
+    }
+    let told = PLACE_TOLD.load(Relaxed);
+    if told != 0 {
+        let _ = write!(line, " copy place told {told}");
+    }
+    rt::println!("{}", line.as_str());
 }
 
 /// The numbers of the line of the build of the index.
@@ -1602,6 +1616,9 @@ impl Layerd {
             sent = true;
         }
         self.note_copies("queued");
+        if sent {
+            self.tell_place();
+        }
         if sent && let Some(kick) = &self.kick {
             let _ = sys::notify(kick, 1);
             // The deliberate break `break-layerd-copy-in-loop`: the copy is made here, in this step.
@@ -3004,6 +3021,7 @@ impl Layerd {
             CommitStart::Failed(ticket) => {
                 self.note_copies("over");
                 self.tell_waiters(ticket);
+                self.tell_place();
                 self.next_commit();
             }
         }
@@ -3034,6 +3052,27 @@ impl Layerd {
                     }
                 }
             }
+            copy::Event::CopyPlace => {
+                let waiter = if r.handles.len() == 1 {
+                    let Ok(handle) = r.handles.take::<Channel>(0) else {
+                        return Answer::Status(Status::Kernel(abi::Error::WrongType));
+                    };
+                    Some(handle)
+                } else {
+                    None
+                };
+                let room = self.core.copies.room();
+                match copy::wait_place(&mut self.waiters, room, label, r.level(), waiter) {
+                    copy::PlaceWait::Over(_) => Answer::Status(Status::Ok),
+                    copy::PlaceWait::Held => match n::write_copying(event.ticket(), r.reply()) {
+                        Ok(()) => Answer::Reply(rt::handle::Outgoing::new()),
+                        Err(status) => Answer::Status(status),
+                    },
+                    copy::PlaceWait::Full(_) => {
+                        st(layerd::starting::code(layerd::starting::Cause::Copies))
+                    }
+                }
+            }
         }
     }
 
@@ -3052,6 +3091,24 @@ impl Layerd {
         }
         if told != 0 {
             rt::println!("layerd: READY told to {told} waiting programs");
+        }
+    }
+
+    /// The programs that wait for a place of the table of copies are told while it has room, and
+    /// send their request again; one of them takes the place and the others wait once more.
+    fn tell_place(&mut self) {
+        let mut told = 0;
+        loop {
+            let room = self.core.copies.room();
+            let Some(notify) = copy::take_place_waiter(&mut self.waiters, room) else {
+                break;
+            };
+            let _ = sys::notify(&notify, 1);
+            told += 1;
+        }
+        if told != 0 {
+            PLACE_TOLD.fetch_add(told, core::sync::atomic::Ordering::Relaxed);
+            rt::println!("layerd: copy place told to {told} waiting programs");
         }
     }
 

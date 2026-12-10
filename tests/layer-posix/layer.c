@@ -2202,6 +2202,115 @@ static int race_first(void) {
     return 0;
 }
 
+/* ---- the full table of copies (the role "copyplace", `cargo xtask layer-posix copyfull`): fourteen
+ * processes make the first write to a file of their own at once. The table holds twelve copies, so
+ * two requests find it full and wait for a place (the event COPY PLACE); the layer service of the
+ * probe ends each copy 7 s late (`probe-slow-copy`), so a place frees after longer than the window of
+ * 6.2 s that an answer STARTING would give. ---- */
+
+#define PLACE_FILES 14
+#define PLACE_BYTES (1UL << 20)
+
+struct place_result {
+    int ok;
+    int err;
+    long ms;
+};
+
+/* The first write to the file `i` of /place: whether it was done, its errno, the milliseconds it took. */
+static void place_write(int i, struct place_result *r) {
+    char path[32];
+    struct timespec t0, t1;
+    snprintf(path, sizeof path, "/place/p%02d", i);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int fd = open(path, O_WRONLY);
+    r->ok = fd >= 0 && pwrite(fd, "HEAD", 4, 0) == 4 && close(fd) == 0;
+    r->err = r->ok ? 0 : errno;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    r->ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+}
+
+struct place_thread {
+    int index;
+    struct place_result result;
+};
+
+static void *place_thread_main(void *arg) {
+    struct place_thread *t = arg;
+    place_write(t->index, &t->result);
+    return NULL;
+}
+
+/* Twelve children and the two threads of this process (one session, as the guest has room for
+ * thirteen children only) write at once. */
+#define PLACE_KIDS 12
+
+static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void) {
+    int res[PLACE_KIDS][2];
+    pid_t kids[PLACE_KIDS];
+    for (int i = 0; i < PLACE_KIDS; i++) {
+        LP_CHECK(pipe(res[i]) == 0);
+        kids[i] = fork();
+        LP_CHECK(kids[i] >= 0);
+        if (kids[i] == 0) {
+            struct place_result r = {0, 0, 0};
+            place_write(i, &r);
+            if (write(res[i][1], &r, sizeof r) != (ssize_t)sizeof r) _exit(3);
+            _exit(0);
+        }
+    }
+    static struct place_thread threads_data[PLACE_FILES - PLACE_KIDS];
+    pthread_t threads[PLACE_FILES - PLACE_KIDS];
+    pthread_attr_t attr;
+    LP_CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 64 * 1024) == 0);
+    for (int i = PLACE_KIDS; i < PLACE_FILES; i++) {
+        threads_data[i - PLACE_KIDS].index = i;
+        LP_CHECK(pthread_create(&threads[i - PLACE_KIDS], &attr, place_thread_main, &threads_data[i - PLACE_KIDS]) == 0);
+    }
+    int failed = 0, eio = 0, other = 0;
+    long longest = 0, shortest = -1;
+    for (int i = 0; i < PLACE_FILES; i++) {
+        struct place_result r;
+        if (i < PLACE_KIDS) {
+            LP_CHECK(read(res[i][0], &r, sizeof r) == (ssize_t)sizeof r);
+            LP_CHECK(wait_ok(kids[i]) == 0);
+        } else {
+            LP_CHECK(pthread_join(threads[i - PLACE_KIDS], NULL) == 0);
+            r = threads_data[i - PLACE_KIDS].result;
+        }
+        if (!r.ok) {
+            failed++;
+            if (r.err == EIO) eio++; else other++;
+        }
+        if (r.ms > longest) longest = r.ms;
+        if (shortest < 0 || r.ms < shortest) shortest = r.ms;
+    }
+    printf("layer-posix: copyplace: %d writes, %d failed (%d EIO, %d other), longest wait %ld ms, shortest %ld ms\n",
+           PLACE_FILES, failed, eio, other, longest, shortest);
+    LP_CHECK(failed == 0);
+    for (int i = 0; i < PLACE_FILES; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "/place/p%02d", i);
+        if (!has_pattern(path, PLACE_BYTES, 4)) printf("layer-posix: %s is not the lower file\n", path);
+        LP_CHECK(has_pattern(path, PLACE_BYTES, 4));
+    }
+    return 0;
+}
+
+static int place_first(void) {
+    if (lp_session() != 0) {
+        printf("layer-posix: the program started with a session\n");
+        failures++;
+    }
+    run_check("fourteen writers make the first write to their own file at once", fourteen_writers_make_the_first_write_to_their_own_file_at_once);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: copy place checks passed\n");
+    return 0;
+}
+
 /* The volume holds 16 MiB and the lower file 20 MiB: the copy runs out of space. Every waiter is told
  * ENOSPC, the lower file reads on, and nothing is left of the copy. */
 static int a_copy_without_space_is_enospc_for_every_waiter(void) {
@@ -3785,6 +3894,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "rollback") == 0) return rollback_first();
     if (argc > 1 && strcmp(argv[1], "rollbackreread") == 0) return rollbackreread_first();
     if (argc > 1 && strcmp(argv[1], "copyrace") == 0) return race_first();
+    if (argc > 1 && strcmp(argv[1], "copyplace") == 0) return place_first();
     if (argc > 1 && strcmp(argv[1], "copyfull") == 0) return full_first();
     if (argc > 1 && strcmp(argv[1], "copyfullreread") == 0) return fullreread_first();
     if (argc > 1 && strcmp(argv[1], "cut") == 0) return cut_first();
