@@ -18,6 +18,7 @@ pub mod fifo;
 pub mod layer;
 pub mod open;
 pub mod script;
+pub mod session;
 mod target;
 pub use target::{FifoTarget, RamTarget};
 
