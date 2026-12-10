@@ -99,6 +99,26 @@ pub(crate) fn set_key(line: String) -> Result<(), String> {
         .map_err(|_| "the key of the run is set twice".to_owned())
 }
 
+/// The key of the run: made once for the process in a directory of its own (the probes that share
+/// the process remove their own directories), its public line set as the key of the images. Every
+/// probe that needs the key of the run calls this; a second call returns the same private key.
+pub(crate) fn run_key() -> Result<PathBuf, String> {
+    static RUN: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut run = RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(good) = run.as_ref() {
+        return Ok(good.clone());
+    }
+    let dir = crate::target_dir().join(format!("run-key-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (good, line) = make_key(&dir, "good")?;
+    set_key(line)?;
+    *run = Some(good.clone());
+    Ok(good)
+}
+
 /// The text of the script that stands for `ec2-key` in the images of the probes: it writes
 /// `key` as the authorized_keys of `user` (the home /etc/passwd names, which the service
 /// `datakey` has put on the data volume when there is one), as the metadata of an instance would
@@ -632,10 +652,8 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let dir = crate::target_dir().join("net-ssh");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (good, good_line) = make_key(&dir, "good")?;
+    let good = run_key()?;
     let (bad, _) = make_key(&dir, "bad")?;
-    KEY.set(good_line)
-        .map_err(|_| "the key of the run is set twice".to_owned())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     image_check()?;
     crate::notices::image_has_package_notices(&image, IMAGE, "dropbear")?;
@@ -941,4 +959,20 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         machine.name
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The probes of one process (`users`, `net-ssh`, `net-try` in a full run of ci) each ask for the
+    /// key of the run: the second and third ask get the first key and no error.
+    #[test]
+    fn probes_of_one_process_share_the_key_of_the_run() {
+        let first = run_key().expect("the first key");
+        let second = run_key().expect("the second ask");
+        assert_eq!(first, second);
+        let line = std::fs::read_to_string(format!("{}.pub", first.display())).unwrap();
+        assert_eq!(KEY.get().map(String::as_str), Some(line.trim()));
+    }
 }

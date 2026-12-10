@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::net_ssh::{Client, host_ssh, make_key, run_for};
+use crate::net_ssh::{Client, host_ssh, run_for};
 use crate::qemu::{Forward, Proto};
 use crate::rootfs::{RootFile, Source};
 use crate::{
@@ -693,7 +693,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     let dir = crate::target_dir().join("net-try");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let good = run_key(&dir)?;
+    let good = crate::net_ssh::run_key()?;
     // Step 0 on the lists, before anything is built.
     for image in [AWS_IMAGE, IMAGE] {
         for line in check_image(image)? {
@@ -976,20 +976,6 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     persist_cases(&kernel, &dir, &good)
 }
 
-/// The key of the run: made in `dir` once for the process, the public line in the script of the
-/// image. A second call returns the same key.
-fn run_key(dir: &Path) -> Result<PathBuf, String> {
-    static RUN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    if let Some(good) = RUN.get() {
-        return Ok(good.clone());
-    }
-    let (good, line) = make_key(dir, "good")?;
-    KEY.set(line)
-        .map_err(|_| "the key of the run is set twice".to_owned())?;
-    let _ = RUN.set(good.clone());
-    Ok(good)
-}
-
 /// The image of the try-out on QEMU, plain or with the layered root (the parameter makes the list
 /// of programs; no variable of the environment is read or set), checked as `run_probe` checks it.
 fn build_image(layered: bool) -> Result<PathBuf, String> {
@@ -1027,7 +1013,7 @@ fn layered_pkg_probe() -> Result<(), String> {
     let dir = crate::target_dir().join("net-try-layered");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let good = run_key(&dir)?;
+    let good = crate::net_ssh::run_key()?;
     relibc()?;
     busybox_build()?;
     nano_build()?;
