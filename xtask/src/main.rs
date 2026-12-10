@@ -187,6 +187,7 @@ mod wcet;
 mod wfc;
 mod wfd;
 mod window;
+mod window_so;
 mod wl_pair;
 mod workflows;
 
@@ -2852,6 +2853,7 @@ commands:
   posix-display run the C probe of the display service's session in fork, spawn and exec, and of the display piece of the map, in QEMU
   wfc-probe run the scene demo on OpenWF Composition (<WF/wfc.h>) in QEMU with the compositor: two scenes of three elements (a stretch, quarter turns, a flip, the filters none and faster, a global alpha and a mask) over the windows of two producers, and a third scene of the window of the first revision shown straight, committed in turn 100 times and each composed on request, QEMU's screenshot compared with the CRC of the host's reference (tools/wfc-ref), then the scene changed 100 times on an active context with every screenshot one of the two and both of them among the shots; then scene D (the bilinear filter: two stretches, a flip, a quarter turn) committed once, its screenshot compared and its frame time printed; the counters of the service (no frame failed, bands grow, scene C a frame shown straight) and the device's trace; then the steps of the compositor and the driver under -icount
   wfd-probe run the display demo on OpenWF Display (<WF/wfd.h>) in QEMU with the display driver alone: 100 frames bound to the primary pipeline in turn, each compared with the guest's CRC, the host's own and QEMU's screenshot, and the cursor moved 100 times (the device's trace); then the driver's steps under -icount
+  window-so  run the C probe of the window library in a dynamic program on libc.so in QEMU: a window, a post, the bit that frees a buffer, the screen description; with the argument breaks: libc.so without the names of the window library, which the probe must catch
   posix-window run the C probe of the window library (<stafeto/window.h>) in QEMU: a window with two buffers, the bits that free them, events, fork, a signal and close, the frames compared with QEMU's screenshot
   desk-probe --api run the C probe of the manager's calls (<stafeto/manager.h>) in QEMU over the compositor with a keyboard (transport 15) and a tablet (transport 6): the manager subscribes, sees a client's window and gives it the focus, reads its title by INFO, frames it with a window of its own tied by LINK, moves the pair, resizes the client by CONFIGURE and hears RESIZED, hides and shows the pair, asks the client to close; the child of the manager is refused with EPERM; a key and a tablet click sent from QEMU reach the window with the focus
   desk-probe run the window manager `desk` in QEMU over the compositor with a keyboard and a tablet: it starts three clients and frames them, and the probe does what a person does with the pointer and the keys of QEMU (a click on a title, a drag of a title, Super and Tab, Super, Shift and Tab, a click on a cell of the panel, the close button, Super and Q on a client that ignores the request and gets SIGTERM after 5 s, Super and Escape and the record's restart) and waits after each action for the list of windows it must make; the same run under -icount judges the compositor's steps
@@ -3420,6 +3422,10 @@ fn main() {
         }
         Some("layer-tamper") => layer_tamper::tamper(&qemu::VIRT),
         Some("posix-window") => posix_window::probe(&qemu::VIRT),
+        Some("window-so") if args.get(1).map(String::as_str) == Some("breaks") => {
+            window_so::breaks()
+        }
+        Some("window-so") => window_so::probe(&qemu::VIRT),
         Some("desk-probe") => desk::command(&args[1..], &qemu::VIRT),
         Some("wfc-probe") => wfc::command(&args[1..], &qemu::VIRT),
         Some("wfd-probe") => wfd::probe(&qemu::VIRT),
@@ -12190,6 +12196,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("vi-dialog", vi_dialog::vi_dialog),
         // The window library of C programs against QEMU's screenshots.
         job("posix-window", || posix_window::probe(&qemu::VIRT)),
+        // The window library in a dynamic program on libc.so.
+        job("window-so", || window_so::probe(&qemu::VIRT)),
         // The manager's calls of the C library over a compositor with a keyboard
         // and a tablet on transports of their own, a key and a click from QEMU.
         job("desk-probe --api", || desk::api(&qemu::VIRT)),
@@ -19146,6 +19154,7 @@ mod entropy_in_images_tests {
                 Box::leak(crate::layer_posix::plain_ash_programs().into_boxed_slice()),
             ),
             ("posix_window::PROGRAMS", &crate::posix_window::PROGRAMS),
+            ("window_so::PROGRAMS", &crate::window_so::PROGRAMS),
             ("desk::PROGRAMS", &crate::desk::PROGRAMS),
             ("cxx_probe::PROGRAMS", &crate::cxx_probe::PROGRAMS),
             ("gles_pbuffer::PROGRAMS", &crate::gles_pbuffer::PROGRAMS),

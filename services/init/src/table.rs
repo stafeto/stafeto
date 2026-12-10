@@ -1813,6 +1813,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-layer-posix") as usize
     + cfg!(feature = "table-layer-ash") as usize
     + cfg!(feature = "table-posix-window") as usize
+    + cfg!(feature = "table-window-so") as usize
     + cfg!(feature = "table-desk") as usize
     + cfg!(feature = "table-desk-many") as usize
     + cfg!(feature = "table-desk-sixteen") as usize
@@ -1962,6 +1963,7 @@ const _: () = assert!(
     feature = "table-layer-posix",
     feature = "table-layer-ash",
     feature = "table-posix-window",
+    feature = "table-window-so",
     feature = "table-desk",
     feature = "table-desk-many",
     feature = "table-desk-sixteen",
@@ -2212,6 +2214,8 @@ pub const TABLE: &[Record] = ramfs::LAYER_POSIX_TABLE;
 pub const TABLE: &[Record] = ramfs::LAYER_ASH_TABLE;
 #[cfg(feature = "table-posix-window")]
 pub const TABLE: &[Record] = window::TABLE;
+#[cfg(feature = "table-window-so")]
+pub const TABLE: &[Record] = window::SO_TABLE;
 #[cfg(feature = "table-desk")]
 pub const TABLE: &[Record] = desk::TABLE;
 #[cfg(feature = "table-desk-many")]
@@ -4875,6 +4879,7 @@ mod tests {
             ramfs::DATA_POSIX_TABLE,
             lvgl::TABLE,
             window::TABLE,
+            window::SO_TABLE,
             desk::TABLE,
             wfc::TABLE,
             wfc::STEPS_TABLE,

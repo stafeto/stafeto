@@ -41,3 +41,30 @@ pub const TABLE: &[Record] = &[
     entropy::RNG,
     entropy::ENTROPY,
 ];
+
+/// The image of the probe of the window library in a dynamic program on libc.so
+/// (tests/posix-so/dyn/window-so.c, started by display-run with the role `window`): the table
+/// of the static probe with the launcher in its place. The launcher spawns the program from the
+/// RAM files, so its quota carries the program's windows as the static probe's does.
+pub const SO_TABLE: &[Record] = &[
+    RAM_FIFO_CLOCKED,
+    Record {
+        quota: POSIX_ABI_TABLE[1].quota + 3 * PROCS_QUOTA + (384 + WINDOW_PAGES) * PAGE,
+        ..POSIX_ABI_TABLE[1]
+    },
+    POSIX_ABI_TABLE[2],
+    PIPE,
+    comp::DISPLAY,
+    comp::COMPOSITOR,
+    Record {
+        name: "display-run",
+        program: "display-run",
+        args: b"display-run\0window\0",
+        connects: &["ramfs", "pipe", "clock", "posix", "entropy", "gpu"],
+        root: true,
+        quota: PROCS_QUOTA + WINDOW_PAGES * PAGE,
+        ..POSIX
+    },
+    entropy::RNG,
+    entropy::ENTROPY,
+];

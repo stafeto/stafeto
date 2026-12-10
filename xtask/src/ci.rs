@@ -554,6 +554,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-posix absent-break", 35),
     ("vi-dialog", 13),
     ("posix-window", 34),
+    ("window-so", 20),
     ("desk-probe --api", 22),
     ("desk-probe", 95),
     ("desk-probe many", 35),

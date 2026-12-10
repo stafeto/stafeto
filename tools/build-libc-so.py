@@ -66,6 +66,10 @@ TOOLCHAIN = "nightly-2026-05-24"
 # The build of the measurement of the packet path (STAFETO_TRACE=1) adds the time stamps of
 # the layer and the points of the stack's glue (`cargo xtask net-trace`).
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
+# The names of `<stafeto/window.h>` and `<stafeto/manager.h>`: the deliberate break
+# `STAFETO_BREAK_WINDOW_SO=1` (cargo xtask window-so breaks) leaves them out of the exports.
+WINDOW_NAMES = re.compile(r"stafeto_(windows?|screen|manager)_")
+BREAK_WINDOW_SO = bool(os.environ.get("STAFETO_BREAK_WINDOW_SO"))
 # The functions of OpenWF Display and Composition (`<WF/wfd.h>`, `<WF/wfc.h>`, the features
 # `wfd` and `wfc` of posix-crt), which libc.so never exports either.
 OPENWF_NAMES = re.compile(r"wf[cd][A-Z]")
@@ -483,7 +487,8 @@ def export_names(sysroot: Path, plain: Elf) -> dict:
     words = set()
     for header in (sysroot / "include").rglob("*.h"):
         words.update(re.findall(r"[A-Za-z_]\w*", header.read_text(errors="replace")))
-    names = {n: "declared in a header" for n in defined & words}
+    names = {n: "declared in a header" for n in defined & words
+             if not (BREAK_WINDOW_SO and WINDOW_NAMES.match(n))}
     for n, why in EXTRA.items():
         names[n] = why
     for n in ENTRY_NAMES:
@@ -598,7 +603,7 @@ def build_stamp(libc_a: Path, layer_a: Path) -> str:
     (the same script), and the tools that link."""
     tools = run(lld(), "--version", capture=True).stdout
     return "\n".join((digest(libc_a), digest(layer_a), digest(Path(__file__)), tools.strip(),
-                      TOOLCHAIN)) + "\n"
+                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}")) + "\n"
 
 
 def raise_helpers(libc_a: Path) -> Path:
@@ -690,7 +695,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "net-sock", "net-dns", "posix-net"]
+GOOD = ["so-hello", "so-image", "display-probe", "window-so", "net-sock", "net-dns", "posix-net"]
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
 BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]

@@ -318,6 +318,7 @@ table-layer-posix = []
 table-layer-ash = []
 # The C probe of the window library (xtask posix-window).
 table-posix-window = []
+table-window-so = []
 # The image of the desk: the manager's calls over the compositor with a keyboard and a tablet (xtask desk-probe).
 table-desk = []
 # The desk with six, and with eight, clients of 400 by 300 (xtask desk-probe many, sixteen).
