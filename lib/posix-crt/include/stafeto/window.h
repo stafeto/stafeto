@@ -342,6 +342,10 @@ int stafeto_windows_wait(uint64_t timeout_ns, uint32_t *bits);
  * are EINVAL, lseek ESPIPE, fstat gives an anonymous node of the mode 0600, and a descriptor cannot
  * go in a message of SCM_RIGHTS (EOPNOTSUPP). fcntl(F_GETFL) gives O_RDONLY; O_NONBLOCK can be set
  * and cleared and changes nothing.
+ * The windows cost the process at most one channel and one timer of the library however many
+ * descriptors it makes (and one hint copy in the composition service for each context); exec and
+ * the end of the process release them, and the channel goes when the last descriptor and the last
+ * window are closed.
  * Returns the descriptor, or -1 with errno:
  *   EMFILE, ENFILE  as for open;
  *   ENOMEM          the channel of the windows could not be made;
