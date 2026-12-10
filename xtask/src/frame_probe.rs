@@ -47,8 +47,7 @@
 //! Two checks take the timer's wake-up out of what they judge: the longest time from the start of
 //! a period to the commit may pass its bound by the longest wake-up past the taking
 //! (`compose_limit_us`), and in a phase with no CPU load a late frame whose own part fits a
-//! period is the timer's (`woke_late`); one late post of the window in such a phase is excused by the
-//! client's own timer (`window_excuse`). The window's other late posts, and
+//! period is the timer's (`woke_late`). The window's late posts in a phase with no CPU load, and
 //! every bound in microseconds, still follow the host's pace under `sleep=on`: the probe is
 //! `Timing`.
 //!
@@ -634,16 +633,6 @@ fn window_of(lines: &[String], phase: Phase) -> Option<(u64, u64, u64, u64)> {
         .max_by_key(|w| w.0)
 }
 
-/// The longest late post (`late-max-us`) of the window of a phase that posted most.
-fn window_of_late_max(lines: &[String], phase: Phase) -> u64 {
-    lines
-        .iter()
-        .filter(|l| l.starts_with(&format!("frame-load: window {} ", phase.name())))
-        .filter_map(|l| Some((field(l, "posts")?, field(l, "late-max-us")?)))
-        .max_by_key(|w| w.0)
-        .map_or(0, |w| w.1)
-}
-
 /// The facts of a phase that the host's pace decides, in the guest's clock: the longest delay of
 /// the compositor's taking after the start of its period (the timer's wake-up), the longest wait
 /// for the display device, and the longest post of the window that came late (`late-max-us`).
@@ -667,44 +656,6 @@ fn host_facts(lines: &[String], phase: Phase) -> String {
         of(format!("frame-load: phase {name} "), "take-max-us"),
         of(format!("frame-load: phase {name} "), "device-max-us"),
     )
-}
-
-/// The client's own timing in a phase: the longest wake of its pacing timer past the start it
-/// waited for, and the longest time from that wake to the send of a post (`client` line).
-fn client_maxima(lines: &[String], phase: Phase) -> Option<(u64, u64)> {
-    let l = line_of(lines, &format!("frame-load: client {} ", phase.name()))?;
-    Some((field(l, "wake-max-us")?, field(l, "work-max-us")?))
-}
-
-/// Whether the window's late post of a phase with no CPU load is the wake of the client's own
-/// timer, and the words that say so. Excused only when all hold: the phase has one late post of
-/// the service and none missed; the client told that post (`client late post`: its wake past the
-/// start, its work from the wake to the send, its lateness at the send); the work fits the share
-/// the client has in the phase of rest, the `full` phase (its `work-max-us`), so the part of the
-/// lateness beyond that share (`late-max-us` of the service less the share) is covered by the
-/// wake. The timer is the client's own: the compositor's timer, another thread, is not read.
-fn window_excuse(
-    lines: &[String],
-    phase: Phase,
-    (wlate, wmissed, late_max_us): (u64, u64, u64),
-) -> Option<String> {
-    if phase.loads().cpu || wlate != 1 || wmissed != 0 {
-        return None;
-    }
-    let (_, share) = client_maxima(lines, Phase::Full)?;
-    let prefix = format!("frame-load: client late post {} ", phase.name());
-    let mut told = lines.iter().filter(|l| l.starts_with(&prefix));
-    let post = told.next()?;
-    if told.next().is_some() {
-        return None;
-    }
-    let (wake, work) = (field(post, "wake-us")?, field(post, "work-us")?);
-    if work > share || wake + share < late_max_us {
-        return None;
-    }
-    Some(format!(
-        "the window late 1 (the client's own timer woke it {wake} us late, its work to the post {work} us within the {share} us it takes in full; the post was {late_max_us} us late: host latency while the CPU idles, excused)"
-    ))
 }
 
 /// The loops a second the CPU load made in a phase.
@@ -1000,16 +951,10 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                             ));
                         }
                         if wlate != 0 || wmissed != 0 {
-                            let late_max = window_of_late_max(lines, phase);
-                            match window_excuse(lines, phase, (wlate, wmissed, late_max)) {
-                                Some(said) => late_said = format!("{late_said}, {said}"),
-                                None => {
-                                    return fail(format!(
-                                        "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
-                                        host_facts(lines, phase)
-                                    ));
-                                }
-                            }
+                            return fail(format!(
+                                "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
+                                host_facts(lines, phase)
+                            ));
                         }
                     }
                     if p.compose_max_us > compose_limit_us(&p, bound) {
@@ -1896,86 +1841,6 @@ mod tests {
         );
         // Without the clock of the guest the count is not judged.
         assert!(verdict(&lines, false).is_ok());
-    }
-
-    /// The lines of an idle phase in which the window posted one late post, with the client's own
-    /// numbers: the rest phase `full` has its work at `share` us.
-    fn idle_late_post(wake: u64, work: u64, share: u64, late_max: u64) -> Vec<String> {
-        let mut lines = good();
-        let l = lines
-            .iter_mut()
-            .find(|l| l.starts_with("frame-load: window idle "))
-            .unwrap();
-        *l = l
-            .replace("late 0", "late 1")
-            .replace("late-max-us 0", &format!("late-max-us {late_max}"));
-        lines.push(format!(
-            "frame-load: client full wake-max-us 40 work-max-us {share}"
-        ));
-        lines.push(format!(
-            "frame-load: client late post idle wake-us {wake} work-us {work} late-us {}",
-            wake + work
-        ));
-        lines
-    }
-
-    /// A late post of the window in a phase with no CPU load is excused when the client's own
-    /// timer woke it late and its work fits the share it has in the phase of rest.
-    #[test]
-    fn a_late_window_post_after_a_late_wake_of_the_client_is_excused() {
-        let lines = idle_late_post(560, 40, 120, 592);
-        let said = verdict(&lines, true).unwrap().join("\n");
-        assert!(
-            said.contains("the client's own timer woke it 560 us late"),
-            "{said}"
-        );
-        assert!(
-            said.contains("within the 120 us it takes in full"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn a_late_window_post_without_a_late_wake_fails() {
-        let lines = idle_late_post(100, 40, 120, 592);
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(
-            e.starts_with("idle: TIMING: the window late 1 missed 0"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_second_late_window_post_fails() {
-        let mut lines = idle_late_post(560, 40, 120, 592);
-        let l = lines
-            .iter_mut()
-            .find(|l| l.starts_with("frame-load: window idle "))
-            .unwrap();
-        *l = l.replace("late 1", "late 2");
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(e.starts_with("idle: TIMING: the window late 2"), "{e}");
-    }
-
-    #[test]
-    fn a_late_window_post_after_too_much_work_fails() {
-        let lines = idle_late_post(560, 300, 120, 592);
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(
-            e.starts_with("idle: TIMING: the window late 1 missed 0"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_missed_window_post_is_not_excused() {
-        let mut lines = idle_late_post(560, 40, 120, 592);
-        let l = lines
-            .iter_mut()
-            .find(|l| l.starts_with("frame-load: window idle "))
-            .unwrap();
-        *l = l.replace("missed 0", "missed 1");
-        assert!(verdict(&lines, true).is_err());
     }
 
     /// A failed time check says how slow the host was in the guest's own numbers: the delay of the

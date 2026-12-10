@@ -642,11 +642,6 @@ impl Env<'_> {
                 continue;
             };
             let (mut posts, mut idle, mut step) = (0u32, 0u32, 0u64);
-            // The client's own timing: how late its timer woke it for a period (`wake`), and the
-            // time from the wake to the send of the post (`work`: the wait for a buffer, the
-            // drawing). The maxima are printed for the phase, and each post sent after the start
-            // it was awaited at (the service counts it late) with its own numbers.
-            let (mut wake_max, mut work_max) = (0u64, 0u64);
             let end = self.schedule.end_of(phase);
             let t0 = self.schedule.start_of(phase);
             loop {
@@ -655,7 +650,6 @@ impl Env<'_> {
                     break;
                 }
                 self.sleep_until(due);
-                let woke = now();
                 // A buffer comes back once the frame that replaced it is shown,
                 // some time into the period: the client waits for it up to the
                 // end of the period and posts at once, as a client that paces
@@ -686,31 +680,10 @@ impl Env<'_> {
                     break;
                 };
                 free &= !(1 << buffer);
-                let sent = now();
-                let wake_ns = woke.saturating_sub(due);
-                let work_ns = sent.saturating_sub(woke);
-                wake_max = wake_max.max(wake_ns);
-                work_max = work_max.max(work_ns);
                 Self::post(session, buffer, damage)?;
-                // Told after the post, so that the line delays nothing.
-                if sent > due {
-                    rt::println!(
-                        "frame-load: client late post {} wake-us {} work-us {} late-us {}",
-                        phase.name(),
-                        wake_ns / 1_000,
-                        work_ns / 1_000,
-                        (sent - due) / 1_000
-                    );
-                }
                 posts += 1;
                 step += 1;
             }
-            rt::println!(
-                "frame-load: client {} wake-max-us {} work-max-us {}",
-                phase.name(),
-                wake_max / 1_000,
-                work_max / 1_000
-            );
             rt::println!(
                 "frame-load: draw {} posts {posts} no-free-buffer {idle}",
                 phase.name()
