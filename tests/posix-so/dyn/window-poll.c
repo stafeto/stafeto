@@ -355,8 +355,9 @@ int main(void) {
             sum_w += by_wait[a];
         }
         printf("window-poll: W11 the delay from the post to the end of poll over 200 runs: worst %lld us, 99th %lld us, mean %lld us; "
-               "of stafeto_windows_wait: worst %lld us, 99th %lld us, mean %lld us\n",
-               by_poll[199], by_poll[197], sum_p / 200, by_wait[199], by_wait[197], sum_w / 200);
+               "of stafeto_windows_wait: worst %lld us, 99th %lld us, mean %lld us; mean difference %lld us\n",
+               by_poll[199], by_poll[197], sum_p / 200, by_wait[199], by_wait[197], sum_w / 200,
+               sum_p / 200 - sum_w / 200);
         /* The 99th is the third largest of 200 values that fall on the steps of the guest's frame
          * clock, a step is 1 to 2 ms, so a gate of 1 ms on it fails by chance in one run of three:
          * the mean carries the 1 ms, and the 99th the step. */
