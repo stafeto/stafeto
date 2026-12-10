@@ -12,6 +12,13 @@ name = "test-init"
 test = false
 bench = false
 
+[features]
+# Breaks of the test itself (`cargo xtask smp-test-breaks`): each must fail the test it names.
+# The time of the notify read after the thread is back in receive (smp_thread_place_follows_a_thread_across_cpus).
+break-place-sent-late = []
+# The timer of a wait channel at the level of its receiver (wait_channel_timer_fires_at_its_level).
+break-timer-low = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 console-line = { path = "../../lib/console-line" }
