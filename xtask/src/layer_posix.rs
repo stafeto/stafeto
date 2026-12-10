@@ -266,6 +266,21 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "breaks" => copy_breaks(machine),
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
+        Some("building") if args.len() == 1 => building(machine),
+        Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("statstorm") if args.len() == 1 => statstorm(machine),
+        Some("statstorm") if args.len() == 2 && args[1] == "breaks" => statstorm_breaks(machine),
+        Some("restartloop") if args.len() == 2 && args[1] == "five" => {
+            for _ in 0..5 {
+                restartloop(machine)?;
+            }
+            Ok(())
+        }
+        Some("restartloop") if args.len() == 2 && args[1] == "breaks" => {
+            restartloop_breaks(machine)
+        }
+        Some("building") if args.len() == 2 && args[1] == "breaks" => building_breaks(machine),
+        Some("building") if args.len() == 2 && args[1] == "stall" => stall_breaks(machine),
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
@@ -273,7 +288,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1118,6 +1133,581 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
             "layer-posix restart breaks: {feature} is caught by {} checks (in {seconds} s)",
             checks.len()
         );
+    }
+    Ok(())
+}
+
+/// The watch of the build (`layerd::buildwatch`) with a build that stops after 100 steps
+/// (`probe-stall-build`): the service ends itself after 60 s with no progress and says so, and with
+/// `break-layerd-build-stall-unwatched` it does not, so the run times out with no such line.
+pub fn stall_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    const SAID: &str = "layerd: the build of the index made no progress for 60 s";
+    const BROKEN: &str = "init: layerd ended: exit code 8 3 times in a row, marked broken";
+    for unwatched in [false, true] {
+        let layerd: &'static [&'static str] = if unwatched {
+            &["probe-stall-build", "break-layerd-build-stall-unwatched"]
+        } else {
+            &["probe-stall-build"]
+        };
+        // With the watch the run goes on until init marks the service broken (three exits with the
+        // code 8, about 66 s each); without it the first instance never ends and the run times out.
+        let (stop, limit) = if unwatched {
+            (SAID, 150)
+        } else {
+            ("marked broken", 330)
+        };
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe: BUILDING_PROBE,
+                layerd,
+                ..Build::default()
+            },
+            &building_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(limit),
+            &[],
+            stop,
+        )?;
+        let said = output.lines.iter().filter(|l| l.contains(SAID)).count();
+        let broken = output.lines.iter().any(|l| {
+            l.contains("init: layerd") && l.contains("exit code 8 3 times in a row, marked broken")
+        });
+        let restarted = output
+            .lines
+            .iter()
+            .filter(|l| l.contains("init: layerd ended: exit code 8; restarts in"))
+            .count();
+        if unwatched {
+            if said != 0 {
+                return Err(format!(
+                    "layer-posix building breaks: break-layerd-build-stall-unwatched did not hold: the watch said {said} times"
+                ));
+            }
+            println!(
+                "layer-posix building breaks: break-layerd-build-stall-unwatched is caught: a stalled build is not ended after {seconds} s"
+            );
+        } else {
+            if said != 3 || !broken || restarted != 2 {
+                return Err(format!(
+                    "layer-posix building breaks: a stalled build: the watch said {said} times (3 due), {restarted} restarts (2 due), broken mark {broken} ({BROKEN:?} due)"
+                ));
+            }
+            // No instance after the mark: nothing more of the service is said.
+            println!(
+                "layer-posix building breaks: a stalled build is ended by its watch three times (exit code 8) and init marks the service broken and stops restarting it (in {seconds} s)"
+            );
+        }
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------------- restartloop
+
+const PASSED_RESTARTLOOP: &str = "layer-posix: restartloop checks passed";
+
+/// One line of the loop probe: the kind (`restart` or `rollback`), the name (`lower name` or `layer
+/// name`), the calls answered and failed, the longest wait and the reference time (the time from the
+/// die to the first answer, or the time the rollback took), all in ms.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LoopLine {
+    pub kind: String,
+    pub name: String,
+    pub answered: u64,
+    pub failed: u64,
+    pub longest: u64,
+    pub reference: u64,
+}
+
+fn number_before(text: &str, marker: &str) -> Option<u64> {
+    text.split(marker)
+        .next()?
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The lines `layer-posix: restartloop: <kind> (<name>): N answered, M failed (errno E, K of them EIO), longest wait L
+/// ms, <what> R ms`.
+pub fn read_loop_lines(lines: &[String]) -> Vec<LoopLine> {
+    let mut out = Vec::new();
+    for l in lines {
+        let Some(rest) = l.split("layer-posix: restartloop: ").nth(1) else {
+            continue;
+        };
+        let Some((head, tail)) = rest.split_once("): ") else {
+            continue;
+        };
+        let Some((kind, name)) = head.split_once(" (") else {
+            continue;
+        };
+        if kind != "restart" && kind != "rollback" {
+            continue;
+        }
+        let (Some(answered), Some(failed), Some(longest)) = (
+            number_before(tail, " answered"),
+            number_before(tail, " failed"),
+            tail.split("longest wait ")
+                .nth(1)
+                .and_then(|t| t.split(' ').next())
+                .and_then(|t| t.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        let Some(reference) = tail.rsplit(' ').nth(1).and_then(|t| t.parse::<u64>().ok()) else {
+            continue;
+        };
+        out.push(LoopLine {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            answered,
+            failed,
+            longest,
+            reference,
+        });
+    }
+    out
+}
+
+/// No call failed with EIO, and the longest wait of each loop is at most the time from the end of the
+/// service to the end of the build of the new instance (`restart_ms`) or the time the rollback took,
+/// and 100 ms more (250 ms more for a restart: the recheck of a waiter whose service ended).
+pub fn loop_bounds(loops: &[LoopLine], restart_ms: u64) -> Result<(), String> {
+    for l in loops {
+        // A waiter whose service ended under it asks again every `WAIT_RECHECK_NS` (250 ms), so a call
+        // that spans several instances ends at most that much after the build of the last one.
+        let bound = if l.kind == "restart" {
+            restart_ms + 250
+        } else {
+            l.reference
+        } + 100;
+        if l.failed != 0 {
+            return Err(format!(
+                "{} ({}): {} calls failed",
+                l.kind, l.name, l.failed
+            ));
+        }
+        if l.longest > bound {
+            return Err(format!(
+                "{} ({}): the longest wait {} ms is over {bound} ms",
+                l.kind, l.name, l.longest
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `layer-posix statstorm`: 24 threads of one process stat names of the layered root at once, and no
+/// call ends with EMFILE or EIO.
+pub fn statstorm(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-statstorm"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output
+        .lines
+        .iter()
+        .filter(|l| l.contains("statstorm:") || l.contains("TRACE"))
+    {
+        println!("{l}");
+    }
+    let said = output
+        .lines
+        .iter()
+        .find(|l| l.contains("layer-posix: statstorm: "))
+        .ok_or("the probe told no line of the storm")?
+        .clone();
+    if !output.lines.iter().any(|l| l.contains(PASSED_STATSTORM)) {
+        return Err(format!("layer-posix statstorm: {said}"));
+    }
+    println!(
+        "layer-posix statstorm on {}: {said} (in {seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix statstorm breaks`: with `break-stat-limit-retry` the storm ends with EMFILE.
+pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let probe: &'static [&'static str] =
+        Box::leak(vec!["phase-statstorm", "break-stat-limit-retry"].into_boxed_slice());
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe,
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    let said = output
+        .lines
+        .iter()
+        .find(|l| l.contains("layer-posix: statstorm: "))
+        .cloned()
+        .unwrap_or_default();
+    let emfile = said
+        .split(" EMFILE")
+        .next()
+        .and_then(|h| h.rsplit(' ').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    if emfile == 0 || output.lines.iter().any(|l| l.contains(PASSED_STATSTORM)) {
+        return Err(format!(
+            "layer-posix statstorm breaks: break-stat-limit-retry did not give EMFILE: {said:?}"
+        ));
+    }
+    println!(
+        "layer-posix statstorm breaks: break-stat-limit-retry is caught by {emfile} EMFILE of the storm (in {seconds} s)"
+    );
+    Ok(())
+}
+
+const PASSED_STATSTORM: &str = "layer-posix: statstorm checks passed";
+
+/// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
+/// waits for ever when the service ends under it, so the probe does not end in its time.
+pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    // The recheck left out: the probe does not end. The own check that never gives way: the ROLLBACK
+    // waits for the check and keeps the jobs out, so a stat of a layer name ends with EIO and the
+    // probe fails with no line of the check giving way.
+    for (probe_break, layerd_break) in [
+        (Some("break-posix-wait-no-recheck"), None),
+        (None, Some("break-layerd-own-check-holds")),
+    ] {
+        let probe: &'static [&'static str] = match probe_break {
+            Some(b) => Box::leak(vec!["phase-restartloop", b].into_boxed_slice()),
+            None => &["phase-restartloop"],
+        };
+        let layerd: &'static [&'static str] = match layerd_break {
+            Some(b) => Box::leak(vec!["probe-restart", b].into_boxed_slice()),
+            None => &["probe-restart"],
+        };
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe,
+                layerd,
+                ..Build::default()
+            },
+            &building_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(120),
+            &[],
+            ENDS,
+        )?;
+        let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
+        let gave_way = output
+            .lines
+            .iter()
+            .any(|l| l.contains("the check of the layers gave way to a rollback"));
+        let name = probe_break.or(layerd_break).unwrap_or("");
+        let caught = if probe_break.is_some() {
+            !passed && output.timed_out
+        } else {
+            !passed && !gave_way
+        };
+        if !caught {
+            return Err(format!(
+                "layer-posix restartloop breaks: {name} did not hold the probe (passed {passed}, gave way {gave_way}, timed out {})",
+                output.timed_out
+            ));
+        }
+        println!("layer-posix restartloop breaks: {name} is caught by the probe (in {seconds} s)");
+    }
+    Ok(())
+}
+
+/// `layer-posix restartloop`: threads of a running program stat in a loop while the layer service
+/// ends and comes back and while a ROLLBACK rebuilds the index of 8,192 names.
+pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-restartloop"],
+            layerd: &["probe-restart"],
+            ..Build::default()
+        },
+        &building_disk()?,
+        Vec::new(),
+        BUILDING_LIMIT,
+    )?;
+    let loops = read_loop_lines(&output.lines);
+    for l in output.lines.iter().filter(|l| {
+        l.contains("layer-posix: restartloop")
+            || l.contains("layerd: index of")
+            || l.contains("init: layerd ended")
+    }) {
+        println!("{l}");
+    }
+    if loops.len() != 4 {
+        return Err(format!(
+            "the probe told {} lines of calls, 4 were due",
+            loops.len()
+        ));
+    }
+    let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
+    if !passed {
+        return Err("layer-posix restartloop: a call failed, see the lines".to_owned());
+    }
+    // The time from the end of the service to the end of the build of the new instance, on the one
+    // clock of the guest: the longest wait of a call may exceed it by 100 ms at most.
+    let die = output
+        .lines
+        .iter()
+        .find_map(|l| {
+            l.split("restartloop: die sent at ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .ok_or("no line of the end of the service")?;
+    let ready = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: index of 8192 names"))
+        .filter_map(|l| {
+            l.split("READY at ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .next_back()
+        .ok_or("no line of the end of the build of the new instance")?;
+    loop_bounds(&loops, ready.saturating_sub(die))?;
+    // The program was quiet for 3 s, so the service's own check was running when the ROLLBACK came:
+    // it gave way, and the ROLLBACK took what it takes with no check (about 0.1 s) and at most the
+    // longest hash of one file of the volume (2 s under QEMU) more.
+    // On a fast host the check of the 8,192 names is over within the silence, and the service says
+    // so before the rollback is sent: then there was nothing to give way.
+    let at = |needle: &str| output.lines.iter().position(|l| l.contains(needle));
+    let gave_way = at("layerd: the check of the layers gave way to a rollback at layer").is_some();
+    let sent = at("layer-names: rollback sent at ");
+    let finished_before = sent.is_some_and(|sent| {
+        output.lines[..sent]
+            .iter()
+            .filter(|l| l.contains("layerd: layer ") && l.contains(" checked, "))
+            .count()
+            >= 2
+    });
+    if !gave_way && !finished_before {
+        return Err("the check of the layers did not give way to the rollback".to_owned());
+    }
+    let rollback = loops
+        .iter()
+        .find(|l| l.kind == "rollback")
+        .map_or(0, |l| l.reference);
+    if rollback > 3_000 {
+        return Err(format!(
+            "the rollback took {rollback} ms, 3,000 were the most"
+        ));
+    }
+    let worst = loops.iter().map(|l| l.longest).max().unwrap_or(0);
+    println!(
+        "layer-posix restartloop on {}: no EIO in {} calls across a restart and a rollback of 8,192 names (the rollback took {rollback} ms, the check gave way), longest wait {worst} ms, in {seconds} s: ok",
+        machine.name,
+        loops.iter().map(|l| l.answered).sum::<u64>()
+    );
+    Ok(())
+}
+
+// -------------------------------------------------------------------------------------- building
+
+const PASSED_BUILDING: &str = "layer-posix: building checks passed";
+
+/// The checks of the building probe (`cargo xtask layer-posix building`), in the order it runs them.
+pub const BUILDING_CHECKS: [&str; 2] = [
+    "a program blocked on the build is interrupted by a signal as the rules say",
+    "twelve threads wait for the build with no EIO and past the window",
+];
+
+/// The deliberate breaks of the building probe: the feature, whether it belongs to the probe or to
+/// the layer service, and what catches it. The first is a failure of a check of the probe, the second
+/// is init's line that the layer service is not ready after 30 s (READY said at the end of the build), and the
+/// third tells nobody that the build is over, which the line of the service shows.
+pub const BUILDING_BREAKS: [(&str, bool, &str); 3] = [
+    (
+        "break-posix-build-window",
+        true,
+        "twelve threads wait for the build with no EIO and past the window",
+    ),
+    ("break-layerd-register-late", false, "not ready after 30 s"),
+    ("break-layerd-ready-unnotified", false, "told"),
+];
+
+/// The layer service builds the 8,192 names slowly (`probe-slow-build`, about 40 s), so the build outlasts
+/// the window of 6.2 s of the clients and the start deadline of init of 30 s.
+const BUILDING_LAYERD: &[&str] = &["probe-slow-build"];
+const BUILDING_PROBE: &[&str] = &["phase-building"];
+/// The longest a boot of the building probe may take: the slow build, the checks and the end.
+const BUILDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(420);
+/// The longest a boot of a break may take.
+const BUILDING_BREAK_LIMIT: std::time::Duration = std::time::Duration::from_secs(240);
+
+fn building_disk() -> Result<Disk, String> {
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-layer-posix-building-{}-{}.img",
+        std::process::id(),
+        seq()
+    )));
+    crate::data_image::make_layer_steps_volume(&disk.0, crate::layer_steps::DISK_BYTES)?;
+    Ok(disk)
+}
+
+/// What the console says of a build that no window and no deadline ended: the service registered
+/// once (init did not start it again), init marked no service silent, and the service told the
+/// programs that waited for READY, four of the 12 threads (the places of one session), in one line.
+pub fn read_building(lines: &[String]) -> Result<u32, String> {
+    if let Some(late) = lines.iter().find(|l| l.contains("layerd not ready after")) {
+        return Err(format!("init gave up waiting for the service: {late}"));
+    }
+    if let Some(silent) = lines.iter().find(|l| l.contains("silent service")) {
+        return Err(format!(
+            "init marked a service silent in the build: {silent}"
+        ));
+    }
+    let registered = lines
+        .iter()
+        .filter(|l| l.contains("layerd: root registered"))
+        .count();
+    if registered != 1 {
+        return Err(format!(
+            "the layer service registered its root {registered} times, once was due: init started it again"
+        ));
+    }
+    let told: u32 = lines
+        .iter()
+        .filter(|l| l.contains("layerd: READY told to "))
+        .filter_map(|l| {
+            l.split("layerd: READY told to ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .sum();
+    // One session of 12 threads holds four places (`PER_OWNER`): the others pause and ask
+    // again.
+    if told != 4 {
+        return Err(format!(
+            "the service told {told} waiting programs that the build was over, 4 were due (a session holds four places)"
+        ));
+    }
+    Ok(told)
+}
+
+/// `layer-posix building`: a build of the index of 40 s, with threads and signals of programs that
+/// wait for it.
+pub fn building(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: BUILDING_PROBE,
+            layerd: BUILDING_LAYERD,
+            ..Build::default()
+        },
+        &building_disk()?,
+        Vec::new(),
+        BUILDING_LIMIT,
+    )?;
+    read_checks(&output.lines, &BUILDING_CHECKS, PASSED_BUILDING)?;
+    let told = read_building(&output.lines)?;
+    let longest = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: building: "))
+        .filter_map(|l| {
+            l.rsplit("longest wait ")
+                .next()?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0);
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix building on {}: a build of {seconds} s of the whole boot, 12 threads of one session waited up to {longest} ms (the window is 6,200 ms) with no EIO, {told} notifications held and told, a signal ended the wait with EINTR without SA_RESTART and the wait went on with it, init kept the service: ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// Each break, one boot each.
+pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, in_probe, caught) in BUILDING_BREAKS {
+        let list: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+        let mut with = Build {
+            probe: BUILDING_PROBE,
+            layerd: BUILDING_LAYERD,
+            ..Build::default()
+        };
+        if in_probe {
+            with.probe = Box::leak(vec!["phase-building", feature].into_boxed_slice());
+        } else {
+            with.layerd = Box::leak(vec!["probe-slow-build", list[0]].into_boxed_slice());
+        }
+        let stop = ENDS;
+        let (output, seconds) = boot_until(
+            machine,
+            with,
+            &building_disk()?,
+            Vec::new(),
+            BUILDING_BREAK_LIMIT,
+            &[],
+            stop,
+        )?;
+        let mine = mine(&output.lines);
+        let passed = mine.iter().any(|l| *l == &PASSED_BUILDING[PREFIX.len()..]);
+        let found = match caught {
+            // No program is told that the build is over (the waiters find it out by their recheck,
+            // 250 ms later at most, so the probe still ends): the service's line is missing.
+            // The check of the probe fails on the count of the waits that ended by the timer (the
+            // main sign), and the line of the service that says how many it told is missing (the
+            // second).
+            "told" => {
+                !passed
+                    && mine.iter().any(|l| {
+                        l.starts_with(
+                        "twelve threads wait for the build with no EIO and past the window FAILED",
+                    )
+                    })
+                    && read_building(&output.lines).is_err_and(|e| e.contains("told 0"))
+            }
+            "not ready after 30 s" => output
+                .lines
+                .iter()
+                .any(|l| l.contains("layerd not ready after 30 s")),
+            check => {
+                !passed
+                    && mine
+                        .iter()
+                        .any(|l| l.starts_with(&format!("{check} FAILED")))
+            }
+        };
+        if !found {
+            return Err(format!(
+                "layer-posix building breaks: {feature} is not caught by {caught:?}; the lines: {mine:?}"
+            ));
+        }
+        println!("layer-posix building breaks: {feature} is caught by {caught:?} (in {seconds} s)");
     }
     Ok(())
 }
@@ -2514,6 +3104,7 @@ mod tests {
             .chain(&SCRIPT_CHECKS)
             .chain(&BARE_CHECKS)
             .chain(&RESTART_CHECKS)
+            .chain(&BUILDING_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
             .chain(&ROLLBACK_CHECKS)
@@ -2528,6 +3119,7 @@ mod tests {
             source.matches("run_check(\"").count(),
             CHECKS.len()
                 + RESTART_CHECKS.len()
+                + BUILDING_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()
@@ -2683,5 +3275,73 @@ mod tests {
         let p = plain_programs();
         let at = |name: &str| p.iter().position(|x| x.0 == name).unwrap();
         assert!(at("datafsd") < at("layerd") && at("layerd") < at("layer-posix"));
+    }
+
+    #[test]
+    fn the_building_probe_reads_the_console_of_a_build_that_nothing_cut_short() {
+        let good = |told: &str| {
+            vec![
+                "layerd: root registered with the process service".to_owned(),
+                format!("layerd: READY told to {told} waiting programs"),
+            ]
+        };
+        assert_eq!(read_building(&good("4")), Ok(4));
+        // The service told another number of programs.
+        assert!(read_building(&good("3")).is_err());
+        // Init started the service again, or gave up waiting for it, or marked it silent.
+        let mut twice = good("4");
+        twice.push("layerd: root registered with the process service".to_owned());
+        assert!(
+            read_building(&twice)
+                .unwrap_err()
+                .contains("started it again")
+        );
+        let mut late = good("4");
+        late.push("init: layerd not ready after 30 s".to_owned());
+        assert!(read_building(&late).unwrap_err().contains("gave up"));
+        let mut silent = good("4");
+        silent.push("init: layerd silent service".to_owned());
+        assert!(read_building(&silent).is_err());
+        // Every break has a catcher the run can name.
+        for (_, _, caught) in BUILDING_BREAKS {
+            assert!(!caught.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_loop_lines_are_read_and_judged_against_the_time_the_service_took() {
+        let lines = vec![
+            "layer-posix: restartloop: restart (lower name): 532 answered, 0 failed (errno 0, 0 of them EIO), longest wait 2619 ms, die to the first answer 2639 ms".to_owned(),
+            "layer-posix: restartloop: rollback (layer name): 301 answered, 0 failed (errno 0, 0 of them EIO), longest wait 41 ms, the rollback took 105 ms".to_owned(),
+        ];
+        let loops = read_loop_lines(&lines);
+        assert_eq!(loops.len(), 2);
+        assert_eq!(
+            (
+                loops[0].answered,
+                loops[0].failed,
+                loops[0].longest,
+                loops[0].reference
+            ),
+            (532, 0, 2619, 2639)
+        );
+        assert_eq!(loops[1].kind, "rollback");
+        assert_eq!(loop_bounds(&loops, 2625), Ok(()));
+        // A wait over the restart plus 100 ms, a failed call, and a rollback wait over its time.
+        assert!(loop_bounds(&loops, 2200).is_err());
+        let mut failed = read_loop_lines(&lines);
+        failed[0].failed = 1;
+        assert!(loop_bounds(&failed, 2625).is_err());
+        let mut slow = read_loop_lines(&lines);
+        slow[1].longest = 300;
+        assert!(loop_bounds(&slow, 2625).is_err());
+    }
+
+    #[test]
+    fn the_exit_code_of_a_stalled_build_is_the_one_init_breaks_the_service_on() {
+        assert_eq!(
+            init::table::pkg::LAYERD.broken_after,
+            Some((layerd::buildwatch::STALL_EXIT_CODE, 3, 120_000_000_000))
+        );
     }
 }

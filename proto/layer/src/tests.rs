@@ -36,7 +36,7 @@ fn method_numbers_are_fixed() {
     assert_eq!(
         Method::ALL.map(Method::number),
         [
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
         ]
     );
     for m in Method::ALL {
@@ -44,7 +44,7 @@ fn method_numbers_are_fixed() {
         assert_eq!(m.header(), Header::new(m.number(), VERSION));
     }
     assert_eq!(Method::from_number(0), None);
-    assert_eq!(Method::from_number(19), None);
+    assert_eq!(Method::from_number(20), None);
     assert_eq!(VERSION, 1);
     assert_eq!(ROOT, 1 << 63 | 1 << 60);
 }
@@ -52,10 +52,10 @@ fn method_numbers_are_fixed() {
 #[test]
 fn codes_clear_of_the_wire_and_of_the_services_below() {
     for (i, a) in CODES.iter().enumerate() {
-        assert!((1301..=1320).contains(a), "{a} is outside the series");
+        assert!((1301..=1321).contains(a), "{a} is outside the series");
         assert!(!CODES[i + 1..].contains(a));
     }
-    assert_eq!(CODES.len(), 20);
+    assert_eq!(CODES.len(), 21);
     for other in (1101..=1108).chain(proto_pkg::CODES).chain([256, 257, 258]) {
         assert!(!CODES.contains(&other), "{other}");
     }
@@ -607,6 +607,8 @@ fn select_squash_and_remove_round_trip() {
         (Method::Remove, Selector::Chain(id(4)), ALLOW_STACK),
         (Method::Check, Selector::All, ALLOW_STACK | ALLOW_ALL),
         (Method::Check, Selector::Number(0), ALLOW_STACK | ALLOW_ALL),
+        (Method::Sealed, Selector::Number(3), ALLOW_STACK),
+        (Method::Sealed, Selector::Chain(id(5)), ALLOW_STACK),
     ] {
         let wire = bytes(|w| write_select(method, &layer, allow, w));
         assert_eq!(&wire[..8], &method.header().bytes());

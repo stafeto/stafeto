@@ -508,6 +508,28 @@ const POSIX_THREAD_PROGRAMS: [ImageProgram; 9] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
+const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-abi"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &["adoption-refusals"],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-clock-peer", "posix-clock-peer", 32 * 1024, &[]),
+    (
+        "posix-abi-probe",
+        "posix-thread-probe",
+        POSIX_STACK_SIZE,
+        &["break-stat-limit-retry"],
+    ),
+    ("svc", "test-svc", SVC_STACK_SIZE, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -2368,6 +2390,7 @@ commands:
   ramfs     exercise the RAM file service and descriptors in QEMU
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
+  posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
   posix-threads-hvf run the pthread probe on the host's processor (Hypervisor framework)
@@ -3186,6 +3209,7 @@ fn main() {
         Some("posix-cancel-input-vz") => posix_cancel_input_probe(true),
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
+        Some("posix-threads-stat-break") => posix_thread_stat_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -5319,6 +5343,46 @@ fn posix_thread_probe_hvf() -> Result<(), String> {
 fn posix_thread_probe(vz: bool) -> Result<(), String> {
     native_scopes::both_images(vz, stock_thread_probe, native_scope_probe)?;
     println!("Rust POSIX pthread lifecycle and native survivor guest probes passed");
+    Ok(())
+}
+
+/// The probe of the threads built with `break-stat-limit-retry`: the storm of stats on the RAM root
+/// ends with EMFILE, so the probe does not end ok and says it.
+fn posix_thread_stat_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-stat-break.img",
+        &POSIX_THREAD_STAT_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    let output = run_until(
+        cmd,
+        boot_timeout(),
+        Some("init: posix-abi-probe ended"),
+        &kernel.elf,
+    )?;
+    let storm = output
+        .lines
+        .iter()
+        .find(|l| l.contains("posix-thread-probe: stat storm"))
+        .ok_or("no line of the storm of stats")?;
+    let failed = storm
+        .split(" failed")
+        .next()
+        .and_then(|h| h.rsplit(' ').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    if failed == 0
+        || output
+            .lines
+            .iter()
+            .any(|l| l.contains("posix-thread-probe: ok"))
+    {
+        return Err(format!(
+            "posix-threads-stat-break: the break did not fail the storm: {storm}"
+        ));
+    }
+    println!("posix-threads-stat-break: break-stat-limit-retry is caught: {storm}");
     Ok(())
 }
 
@@ -11557,6 +11621,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-abi", posix_abi_boots),
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_probe(false)),
+        job("posix-threads-stat-break", posix_thread_stat_break),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
@@ -11999,6 +12064,36 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix restart", || layer_posix::restart(&qemu::VIRT)),
         job("layer-posix restart breaks", || {
             layer_posix::restart_breaks(&qemu::VIRT)
+        }),
+        // A build of the index of about 40 s (the layer service with `probe-slow-build`): the programs
+        // wait for the event READY with no window, a signal ends the wait, init keeps the service; and
+        // its three breaks.
+        job("layer-posix building", || {
+            layer_posix::building(&qemu::VIRT)
+        }),
+        job("layer-posix building breaks", || {
+            layer_posix::building_breaks(&qemu::VIRT)
+        }),
+        // Calls of a running program across a restart of the service and a ROLLBACK, 8,192 names; and
+        // its break.
+        // A build that stalls: the watch ends the instance three times (exit code 8) and init marks the
+        // service broken; and the break that leaves the build unwatched.
+        job("layer-posix building stall", || {
+            layer_posix::stall_breaks(&qemu::VIRT)
+        }),
+        // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
+        // path jobs of a session is retried); and its break.
+        job("layer-posix statstorm", || {
+            layer_posix::statstorm(&qemu::VIRT)
+        }),
+        job("layer-posix statstorm breaks", || {
+            layer_posix::statstorm_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix restartloop", || {
+            layer_posix::restartloop(&qemu::VIRT)
+        }),
+        job("layer-posix restartloop breaks", || {
+            layer_posix::restartloop_breaks(&qemu::VIRT)
         }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
@@ -15858,7 +15953,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-register-late",
         "--target",
         PROGRAM_TARGET,
         "--",

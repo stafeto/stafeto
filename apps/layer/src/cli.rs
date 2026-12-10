@@ -10,7 +10,7 @@ use alloc::string::String;
 pub const USAGE: [&str; 9] = [
     "usage: layer list [-v]",
     "       layer status",
-    "       layer freeze [-m <note>]",
+    "       layer freeze [--no-wait] [-m <note>]",
     "       layer rollback <layer>",
     "       layer squash <from> <to>",
     "       layer check [<layer>|all]",
@@ -102,9 +102,15 @@ pub enum Scope {
 /// A command with its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    List { verbose: bool },
+    List {
+        verbose: bool,
+    },
     Status,
-    Freeze { note: String },
+    /// `wait` false for `--no-wait`: the command returns after the commit.
+    Freeze {
+        note: String,
+        wait: bool,
+    },
     Rollback(Which),
     Squash(Which, Which),
     Check(Scope),
@@ -147,8 +153,24 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Command> {
         ["status"] => Some(Command::Status),
         ["freeze"] => Some(Command::Freeze {
             note: String::new(),
+            wait: true,
         }),
-        ["freeze", "-m", note] if note_fits(note) => Some(Command::Freeze { note: note.into() }),
+        ["freeze", "--no-wait"] => Some(Command::Freeze {
+            note: String::new(),
+            wait: false,
+        }),
+        ["freeze", "-m", note] if note_fits(note) => Some(Command::Freeze {
+            note: note.into(),
+            wait: true,
+        }),
+        ["freeze", "--no-wait", "-m", note] | ["freeze", "-m", note, "--no-wait"]
+            if note_fits(note) =>
+        {
+            Some(Command::Freeze {
+                note: note.into(),
+                wait: false,
+            })
+        }
         ["rollback", which] => layer(which).map(Command::Rollback),
         ["squash", from, to] => Some(Command::Squash(layer(from)?, layer(to)?)),
         ["check"] | ["check", "all"] => Some(Command::Check(Scope::All)),
@@ -234,15 +256,37 @@ mod tests {
         assert_eq!(
             p("freeze"),
             Some(Command::Freeze {
-                note: String::new()
+                note: String::new(),
+                wait: true
             })
         );
         assert_eq!(
             p("freeze -m first"),
             Some(Command::Freeze {
-                note: "first".into()
+                note: "first".into(),
+                wait: true
             })
         );
+        // `--no-wait` returns after the commit, with the note before or after it.
+        assert_eq!(
+            p("freeze --no-wait"),
+            Some(Command::Freeze {
+                note: String::new(),
+                wait: false
+            })
+        );
+        assert_eq!(
+            p("freeze --no-wait -m first"),
+            Some(Command::Freeze {
+                note: "first".into(),
+                wait: false
+            })
+        );
+        assert_eq!(
+            p("freeze -m first --no-wait"),
+            p("freeze --no-wait -m first")
+        );
+        assert_eq!(p("freeze --wait"), None);
         assert_eq!(p("rollback 2"), Some(Command::Rollback(Which::Number(2))));
         assert_eq!(
             p("squash 0 1"),
@@ -310,7 +354,8 @@ mod tests {
         assert_eq!(
             parse(&["freeze", "-m", "two words"]),
             Some(Command::Freeze {
-                note: "two words".into()
+                note: "two words".into(),
+                wait: true
             })
         );
     }

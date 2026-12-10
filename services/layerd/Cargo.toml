@@ -69,6 +69,39 @@ break-layerd-data-no-check = []
 # and of the open and stat jobs itself, as before slice 3, so the ratchet of `cargo xtask layer-steps`
 # (build steps and open and stat job steps to 0 calls) fails.
 break-layerd-data-in-loop = []
+# `probe-slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
+# seconds, `cargo xtask layer-restart probe-slow-build`).
+probe-slow-build = []
+# `break-layerd-ready-unnotified`: the end of the build tells nobody waiting for READY: the programs
+# find the end by their recheck (250 ms at most later) and the line `layerd: READY told to N waiting
+# programs` is missing (`cargo xtask layer-posix building breaks`).
+break-layerd-ready-unnotified = []
+# `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
+# build longer than the start deadline of init gets the service restarted (`cargo xtask
+# layer-posix building breaks`: init says the service is not ready after 30 s).
+break-layerd-register-late = []
+# `break-layerd-build-stall-unwatched`: the watch of the build never says the build has stalled, so
+# a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
+# break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
+break-layerd-build-stall-unwatched = []
+# `break-layerd-sealed-untold`: the end of a seal does not end the keys of SEALED, so the operator waits
+# for ever (`cargo test -p layerd --features break-layerd-sealed-untold`, `cargo xtask layer-names`
+# freeze).
+break-layerd-sealed-untold = []
+# `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
+# (`cargo xtask layer-load` tells the reply at the commit over its bound).
+break-layerd-freeze-waits-seal = []
+# `break-layerd-rollback-unsealed`: an order that names a layer in its seal is refused UNSEALED at
+# once and does not wait in the queue (`cargo xtask layer-names` queued).
+break-layerd-rollback-unsealed = []
+# `break-layerd-own-check-holds`: the check the service queues itself never gives way to a queued
+# order, and is counted in `Held` only when a session asked for it, so the order waits for it and
+# keeps new jobs out for all of it (`cargo test -p layerd --features break-layerd-own-check-holds`
+# and `cargo xtask layer-posix restartloop`).
+break-layerd-own-check-holds = []
+# `probe-stall-build`: the build stops after 100 steps and asks for no more (`cargo xtask layer-posix
+# building breaks`: the watch of the build must end the instance).
+probe-stall-build = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

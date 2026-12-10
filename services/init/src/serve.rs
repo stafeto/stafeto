@@ -1731,7 +1731,7 @@ impl Init {
     /// a `broken_after` rule and its last failures were that exit code as many times as the rule
     /// says.
     fn exit_streak(&self, place: usize) -> Option<(u64, u32)> {
-        let (code, times) = table::table()[place].broken_after?;
+        let (code, times, _) = table::table()[place].broken_after?;
         let seen = self.entries[place].failures.same_code();
         (seen >= times).then_some((code, seen))
     }

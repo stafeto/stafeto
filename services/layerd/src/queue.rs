@@ -174,6 +174,17 @@ pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
         && !held.building
 }
 
+/// The `check_op` flag of `Held`: a check is in work, whoever asked for it. A queued order waits for
+/// a check of a session (it has a client) and the service's own check gives way to it, and neither
+/// is a reason to keep new jobs out: `check_in_work` of the core is true from the run to the end of
+/// its job at the hasher.
+pub fn check_held(session_check: bool, check_in_work: bool) -> bool {
+    if cfg!(feature = "break-layerd-own-check-holds") {
+        return session_check;
+    }
+    session_check || check_in_work
+}
+
 /// Whether the service holds new jobs: `holds_copies` and no copy up in work, so the wait is the
 /// drain of the jobs in flight alone (at most `jobs::JOBS`, each of bounded steps). The hold does
 /// not end when the last job does: it lasts until the order starts (`layer_op` is set) or leaves
@@ -259,6 +270,32 @@ impl Results {
             }
             None => false,
         }
+    }
+
+    /// Keeps a result whose record `write` makes in place (it returns the length): the body is
+    /// written into the slot, with no copy of the 600 bytes on the way (a step that holds the copy of
+    /// the composition counts them). False when the table is full.
+    pub fn put_with(
+        &mut self,
+        label: u64,
+        key: u64,
+        write: impl FnOnce(&mut [u8; BODY_MAX]) -> Result<usize, u32>,
+    ) -> bool {
+        let Some(slot) = self.items.iter_mut().find(|x| x.is_none()) else {
+            return false;
+        };
+        let f = slot.insert(Finished {
+            label,
+            key,
+            result: Ok(([0; BODY_MAX], 0)),
+        });
+        if let Ok((buf, n)) = &mut f.result {
+            match write(buf) {
+                Ok(len) => *n = len,
+                Err(code) => f.result = Err(code),
+            }
+        }
+        true
     }
 
     /// Takes the result of the operation `key` of the session `label` out.
@@ -584,5 +621,31 @@ mod tests {
             ),
             4
         );
+    }
+
+    #[test]
+    fn an_order_behind_the_services_own_check_holds_no_jobs() {
+        // A rollback at the head with nothing but a check in work: the check of the service has no
+        // session (`check_op` of the loop is false), and `check_held` counts it all the same.
+        let rollback = Order::Rollback(proto_layer::Selector::Number(0));
+        let held = Held {
+            check_op: check_held(false, true),
+            ..Held::default()
+        };
+        assert!(!holds_copies(Some(&rollback), &held));
+        assert!(!quiescing(Some(&rollback), &held));
+        // Behind a check of a session as well.
+        let held = Held {
+            check_op: check_held(true, true),
+            ..Held::default()
+        };
+        assert!(!quiescing(Some(&rollback), &held));
+        // With no check in work the jobs alone are in the way and are held out, as in #853.
+        let jobs = Held {
+            check_op: check_held(false, false),
+            jobs: true,
+            ..Held::default()
+        };
+        assert!(quiescing(Some(&rollback), &jobs));
     }
 }
