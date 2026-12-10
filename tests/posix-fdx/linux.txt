@@ -138,3 +138,5 @@ scm.two-headers: yes
 scm.recv-ctrunc: yes
 scm.data-before-hup: yes
 mmap.shared-read-coherent: yes
+eventfd.epollet-waker: yes
+eventfd.epollet-pipe-socket: yes

@@ -20,6 +20,10 @@ pub(super) struct Event {
     nonblock: bool,
     semaphore: bool,
     count: u64,
+    /// The writes of the eventfd, counted modulo 2^32 (`watch::SEQ` of a Watch): an
+    /// edge-triggered watch of the layer is told of each one, and the count comes round after about
+    /// 4 000 000 000 writes with no look.
+    writes: u32,
     root: u64,
     waiters: End,
 }
@@ -31,6 +35,7 @@ impl Event {
         nonblock: false,
         semaphore: false,
         count: 0,
+        writes: 0,
         root: 0,
         waiters: End::NONE,
     };
@@ -89,6 +94,11 @@ impl Events {
         (if e.count != 0 { watch::READ } else { 0 })
             | (if e.count < MAX_COUNT { watch::WRITE } else { 0 })
     }
+
+    /// The write count of the eventfd `slot` (`watch::SEQ`).
+    pub(super) fn writes(&self, slot: usize) -> u32 {
+        self.e[slot].writes
+    }
 }
 
 impl Default for Events {
@@ -138,6 +148,7 @@ impl Pipes {
             nonblock: flags & NONBLOCK != 0,
             semaphore: flags & SEMAPHORE != 0,
             count: u64::from(initial),
+            writes: 0,
             root,
             waiters: End::NONE,
         };
@@ -192,6 +203,9 @@ impl Pipes {
             Some(sum) if sum <= MAX_COUNT => {
                 e.count = sum;
                 if add != 0 {
+                    if !cfg!(feature = "break-eventfd-no-sequence") {
+                        e.writes = e.writes.wrapping_add(1);
+                    }
                     wakes.add(e.waiters.waiters);
                 }
                 Ok(Some(WIDTH))
@@ -410,6 +424,59 @@ mod tests {
         assert_eq!(queue, event_queue(e));
         assert_eq!(ready & watch::READ, 0);
         assert_eq!(p.queue_readiness(queue), ready);
+    }
+
+    #[test]
+    fn each_write_changes_the_count_of_the_watch_and_a_read_does_not() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, 0, 0);
+        let count = |p: &Pipes| p.queue_count(event_queue(e));
+        assert_eq!(count(&p), Some(0));
+        put(&mut p, &held, e, 1).unwrap();
+        assert_eq!(count(&p), Some(1));
+        // A write that finds the counter not 0 changes it too: the edge of Linux.
+        put(&mut p, &held, e, 1).unwrap();
+        assert_eq!(count(&p), Some(2));
+        let mut set = proto_pipe::WatchSet::new();
+        set.len = 1;
+        set.items[0] = watch::Item {
+            description: e.id,
+            events: watch::IN | watch::SEQ | watch::SINCE,
+        };
+        set.set_since(0, 2);
+        assert!(set.wants_seq());
+        let ready = |p: &Pipes, set: &proto_pipe::WatchSet| {
+            let mut counts = [0; watch::MAX];
+            let ready = set.ready_counted(
+                |endpoint| p.readiness_endpoint(&held, endpoint),
+                |endpoint| p.queue_count(event_queue(endpoint)),
+                &mut counts,
+            );
+            (ready, counts)
+        };
+        assert_eq!(ready(&p, &set).0.events[0], 0);
+        put(&mut p, &held, e, 1).unwrap();
+        let (answer, counts) = ready(&p, &set);
+        assert_eq!((answer.events[0], counts[0]), (watch::IN, 3));
+        // A read and a write of 0 leave it alone.
+        assert_eq!(take(&mut p, &held, e), Ok(Some(3)));
+        put(&mut p, &held, e, 0).unwrap();
+        assert_eq!(count(&p), Some(3));
+        // 256 writes make it 259: no round-trip at the old width, the wrap is that of a u32.
+        for _ in 0..256 {
+            put(&mut p, &held, e, 1).unwrap();
+        }
+        assert_eq!(count(&p), Some(259));
+        // Without SINCE the events come as before and no count is asked.
+        set.items[0].events = watch::IN;
+        assert!(!set.wants_seq());
+        assert_eq!(
+            set.ready(|e| p.readiness_endpoint(&held, e)).events[0],
+            watch::IN
+        );
+        // Items of a pipe end or a socket have no count: SINCE changes nothing there.
+        assert_eq!(p.queue_count(0), None);
     }
 
     #[test]

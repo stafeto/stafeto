@@ -202,6 +202,31 @@ pub fn probe_ceiling() -> u8 {
 /// The notifications waiting on the calling thread's channel, for the guest
 /// probes: none stay there after a poll, select or epoll_wait.
 #[cfg(feature = "thread-probe")]
+/// Makes a notice of another session pending on this thread's channel, for the probes of the
+/// waits (the labelled copy it notifies through is kept, so that no CLIENT_GONE of it follows).
+pub fn probe_post() -> bool {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static COPY: AtomicU64 = AtomicU64::new(0);
+    let channel = rt::handle::Handle::<rt::handle::Channel>::borrowed(rt::abi::Handle(
+        threads::own_block().channel.load(Ordering::Relaxed),
+    ));
+    let mut raw = COPY.load(Ordering::Acquire);
+    if raw == 0 {
+        // One level above the waits of the thread when the ceiling allows, so that the notice
+        // comes out before the timer's; the same level (first in, first out) otherwise.
+        let base = (threads::own_block().base_level.load(Ordering::Relaxed) as u8).max(1);
+        let Ok(copy) = rt::sys::handle_label(&channel, rt::abi::Rights::NOTIFY, 0x5eed, base + 1)
+            .or_else(|_| rt::sys::handle_label(&channel, rt::abi::Rights::NOTIFY, 0x5eed, base))
+        else {
+            return false;
+        };
+        raw = copy.into_raw().0;
+        COPY.store(raw, Ordering::Release);
+    }
+    let copy = rt::handle::Handle::<rt::handle::Channel>::borrowed(rt::abi::Handle(raw));
+    rt::sys::notify(&copy, 1).is_ok()
+}
+
 pub fn probe_queued() -> u64 {
     let channel = rt::handle::Handle::<rt::handle::Channel>::borrowed(rt::abi::Handle(
         threads::own_block()

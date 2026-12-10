@@ -90,6 +90,11 @@ pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
         &["memfd.zero-grant-refused"],
     ),
     (
+        "break-eventfd-no-sequence",
+        programs(&["break-eventfd-no-sequence"], &[]),
+        &["eventfd.epollet-rewrite", "eventfd.epollet-waker"],
+    ),
+    (
         "break-signalfd-router",
         programs(&[], &["break-signalfd-router"], &[]),
         &["signalfd.epoll-ready"],
