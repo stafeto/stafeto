@@ -6,8 +6,8 @@
 archives, the file lists against the archive's src/meson.build (fetched into
 target/wayland-src with its SHA-256 checked), the generated headers, the patch
 (it applies to the archive), config.h for samples of the C library's names, the
-shim of the functions steps 1 and 2 of plan G8v add, and the files of the pair
-probe."""
+absence of any stand-in for the functions of the C library, and the files of the
+pair probe."""
 
 import importlib.util
 from pathlib import Path
@@ -99,46 +99,46 @@ class ConfigTests(unittest.TestCase):
                          ["eventfd", "signalfd"])
 
 
-class ShimTests(unittest.TestCase):
-    def test_each_shimmed_name_has_its_file_and_header(self):
-        for name, (file, _) in builder.SHIMMED.items():
-            text = (builder.PORT / "shim" / file).read_text()
-            self.assertIn(f"{name} (", text)
-            self.assertIn("ENOSYS", text)
-            self.assertIn("SHIM, removed in step 2", text)
-        for header in ("eventfd", "timerfd", "signalfd"):
-            text = (builder.PORT / "include" / "sys" / f"{header}.h").read_text()
-            self.assertIn("SHIM, removed in step 2", text)
+class NoStubTests(unittest.TestCase):
+    """libwayland builds against the C library alone: no shim, no header put after its own."""
 
-    def test_the_header_values_are_those_of_linux(self):
-        text = (builder.PORT / "include" / "sys" / "signalfd.h").read_text()
-        self.assertIn("#define SFD_CLOEXEC 02000000", text)
-        self.assertIn("#define SFD_NONBLOCK 04000", text)
-        text = (builder.PORT / "include" / "sys" / "timerfd.h").read_text()
-        for line in ("TFD_CLOEXEC 02000000", "TFD_NONBLOCK 04000", "TFD_TIMER_ABSTIME 1",
-                     "TFD_TIMER_CANCEL_ON_SET 2"):
-            self.assertIn(line, text)
-        text = (builder.PORT / "include" / "sys" / "eventfd.h").read_text()
-        for line in ("EFD_SEMAPHORE 1", "EFD_CLOEXEC 02000000", "EFD_NONBLOCK 04000"):
-            self.assertIn(line, text)
+    def test_the_directories_of_the_stubs_are_gone(self):
+        self.assertFalse((builder.PORT / "shim").exists())
+        self.assertFalse((builder.PORT / "include").exists())
+        self.assertEqual([p.name for p in builder.PORT.iterdir()], ["patches"])
+
+    def test_the_script_names_no_stub(self):
+        text = (HERE / "build-wayland.py").read_text()
+        for word in ("SHIMMED", "libwayland-shim", "ports/wayland/shim", "idirafter"):
+            self.assertNotIn(word, text.replace("Functions config.h", ""), word)
+        self.assertFalse(hasattr(builder, "SHIMMED"))
+        weston = (HERE / "build-weston.py").read_text()
+        self.assertNotIn("libwayland-shim", weston)
+        self.assertNotIn("WAYLAND_PORT", weston)
+
+    def test_the_functions_the_stubs_stood_for_come_from_the_c_library(self):
+        # config.h reports memfd_create and mremap by the names of libc.a.
+        self.assertIn("memfd_create", builder.HAVE_FUNCS)
+        self.assertIn("mremap", builder.HAVE_FUNCS)
+        self.assertIn("#define HAVE_MEMFD_CREATE 1", builder.config_h({"memfd_create"}))
+
+    @unittest.skipUnless((cport.RELIBC / "include" / "stdio.h").exists(), "no sysroot of relibc")
+    def test_the_headers_of_the_sysroot_have_the_descriptor_calls(self):
+        for header, names in (("sys/eventfd.h", ("eventfd", "EFD_CLOEXEC")),
+                              ("sys/timerfd.h", ("timerfd_settime", "TFD_TIMER_ABSTIME")),
+                              ("sys/signalfd.h", ("signalfd", "struct signalfd_siginfo", "SFD_CLOEXEC"))):
+            text = (cport.RELIBC / "include" / header).read_text()
+            for name in names:
+                self.assertIn(name, text, f"{header}: {name}")
 
     @unittest.skipUnless((cport.RELIBC / "include" / "stdio.h").exists(), "no sysroot of relibc")
     def test_the_signal_record_has_128_bytes(self):
         clang = cport.tool("clang", "llvm")
-        cc = cport.target_cc(clang, "-fsyntax-only", "-idirafter", str(builder.PORT / "include"),
-                             "-x", "c", "-")
+        cc = cport.target_cc(clang, "-fsyntax-only", "-x", "c", "-")
         program = ("#include <sys/signalfd.h>\n"
                    "_Static_assert(sizeof(struct signalfd_siginfo) == 128, \"128 bytes\");\n")
         result = subprocess.run(cc, input=program, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    @unittest.skipUnless((cport.RELIBC / "include" / "stdio.h").exists(), "no sysroot of relibc")
-    def test_the_flags_agree_with_the_open_flags_of_relibc(self):
-        flags = (cport.RELIBC / "include" / "bits" / "open-flags.h").read_text()
-        self.assertIn("#define O_CLOEXEC 524288", flags)
-        self.assertIn("#define O_NONBLOCK 2048", flags)
-        self.assertEqual(0o2000000, 524288)
-        self.assertEqual(0o4000, 2048)
 
 
 class PairTests(unittest.TestCase):
@@ -158,6 +158,9 @@ class PairTests(unittest.TestCase):
         self.assertIn("#define TICKS 50", text)
         self.assertIn("#define TICK_MS 10", text)
         self.assertIn("wl_event_loop_add_signal(loop, SIGTERM", text)
+        self.assertIn("wl_event_loop_add_signal(loop, SIGCHLD", text)
+        self.assertIn("posix_spawn", text)
+        self.assertIn("wl_client_get_credentials", text)
         self.assertIn("wl_display_add_socket_auto", text)
 
     def test_the_client_grows_a_pool_and_sends_three_in_one_flush(self):
@@ -165,6 +168,7 @@ class PairTests(unittest.TestCase):
         self.assertIn("wl_shm_pool_resize", text)
         self.assertIn("ftruncate(fd, 2 * BUFFER_BYTES)", text)
         self.assertIn("for (i = 0; i < 3; i++)", text)
+        self.assertIn("WL_PAIR_FILE", text)
 
 
 if __name__ == "__main__":

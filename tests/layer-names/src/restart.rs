@@ -83,7 +83,8 @@ fn again(make: fn() -> Option<Handle<Channel>>) -> Option<Handle<Channel>> {
 fn open_ready(names: &Handle<Channel>, flags: u32, path: &str) -> Opened {
     for _ in 0..30_000 {
         let opened = open(names, flags, path);
-        if !matches!(opened, Opened::Status(code) if code == proto_layer::STARTING) {
+        if !matches!(opened, Opened::Status(code) if code == proto_layer::STARTING || code == proto_layer::BUILDING)
+        {
             return opened;
         }
         pause_ms(10);
@@ -119,7 +120,7 @@ fn read_dir_status(names: &Handle<Channel>, handle: u32) -> Option<u32> {
     // one after.
     for _ in 0..30_000 {
         let status = call(names, w.as_bytes(), rt::handle::Outgoing::new()).map(|a| a.status());
-        if status != Some(proto_layer::STARTING) {
+        if status != Some(proto_layer::STARTING) && status != Some(proto_layer::BUILDING) {
             return status;
         }
         // SAFETY: a plain call of relibc.

@@ -35,7 +35,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// The checks every operation that changes the composition makes: the service is ready, and
     /// no check, seal result or removal in the table waits on a layer it would change.
     fn op_gate(&self) -> Result<(), u32> {
-        if let Err(proto_wire::Status::Unknown(code)) = self.gate() {
+        if let Err(proto_wire::Status::Unknown(code)) = self.gate_op() {
             return Err(code);
         }
         if self.state != State::Ready {

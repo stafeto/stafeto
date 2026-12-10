@@ -368,6 +368,7 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
         b"die" => Some(freeze::die()),
         b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
         b"rollback" => Some(freeze::rollback(arg(argc, argv, 2)?)),
+        b"sealed" => Some(freeze::sealed(number(arg(argc, argv, 2)?)?)),
         b"remove" => Some(freeze::remove(arg(argc, argv, 2)?)),
         b"squash" => Some(freeze::squash(arg(argc, argv, 2)?, arg(argc, argv, 3)?)),
         b"list" => {
@@ -389,6 +390,13 @@ extern "C" fn main(
     // role is named in the arguments.
     if let Some(code) = helper(argc, argv) {
         return code;
+    }
+    // The service says READY to init before it builds its index: the probes wait for the build.
+    if !freeze::wait_built() {
+        say(format_args!(
+            "session FAILED: the service did not end its build"
+        ));
+        return 1;
     }
     match option_env!("STAFETO_LAYER_NAMES_MODE") {
         Some("scale") => return scale::run(),

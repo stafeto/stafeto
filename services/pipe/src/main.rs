@@ -958,9 +958,18 @@ impl PipeService {
         long_answer(r, long::Reply::Cancelled)
     }
 
-    fn watch_ready(r: &mut Request<'_>, ready: watch::Ready) -> Answer {
+    /// The answer `ready`, with the write counts of the eventfds when the set asked for them.
+    fn watch_ready(
+        r: &mut Request<'_>,
+        ready: watch::Ready,
+        counts: Option<&[u32; watch::MAX]>,
+    ) -> Answer {
         let mut body = proto_wire::Writer::new();
-        if let Err(status) = ready.write(&mut body) {
+        let written = match counts {
+            Some(counts) => ready.write_counted(counts, &mut body),
+            None => ready.write(&mut body),
+        };
+        if let Err(status) = written {
             return Answer::Status(status);
         }
         long_answer(r, long::Reply::Ready(body.as_bytes()))
@@ -982,6 +991,12 @@ impl PipeService {
             len: set.len,
             events: [0; watch::MAX],
         };
+        // The counts of the eventfds are touched by a set that asks for them alone.
+        let mut counts = if set.wants_seq() {
+            Some([0u32; watch::MAX])
+        } else {
+            None
+        };
         for (i, queue) in queues.iter_mut().enumerate().take(set.len) {
             let endpoint = set.endpoint(i);
             let (canonical, events) = match self.pipes.watch_endpoint(&s.data.held, endpoint) {
@@ -989,11 +1004,24 @@ impl PipeService {
                 Err(code) => return status(code),
             };
             *queue = canonical as u16;
-            ready.events[i] = events & (set.items[i].events | watch::ALWAYS);
+            let asked = set.items[i].events;
+            ready.events[i] = events & (asked & watch::WIRE_EVENTS | watch::ALWAYS);
+            // An eventfd by edge: the count of its writes (`watch::SEQ`, `watch::SINCE`).
+            if let Some(counts) = counts.as_mut()
+                && asked & (watch::SEQ | watch::SINCE) != 0
+                && let Some(now) = self.pipes.queue_count(canonical)
+            {
+                if asked & watch::SINCE != 0 && now == set.since(i) {
+                    ready.events[i] &= !watch::READ;
+                }
+                if ready.events[i] != 0 {
+                    counts[i] = now;
+                }
+            }
         }
         rt::service::step_detail(set.len as u64);
         if ready.any() {
-            return Self::watch_ready(r, ready);
+            return Self::watch_ready(r, ready, counts.as_ref());
         }
         if !self.named_room() {
             return status(proto_pipe::AGAIN);
@@ -1117,7 +1145,24 @@ impl PipeService {
             }
         }
         rt::service::step_detail(set.len as u64);
-        let ready = set.ready(|endpoint| self.pipes.readiness_endpoint(&s.data.held, endpoint));
+        let mut counts = if set.wants_seq() {
+            Some([0u32; watch::MAX])
+        } else {
+            None
+        };
+        let ready = match counts.as_mut() {
+            Some(counts) => set.ready_counted(
+                |endpoint| self.pipes.readiness_endpoint(&s.data.held, endpoint),
+                |endpoint| {
+                    self.pipes
+                        .watch_endpoint(&s.data.held, endpoint)
+                        .ok()
+                        .and_then(|(queue, _)| self.pipes.queue_count(queue))
+                },
+                counts,
+            ),
+            None => set.ready(|endpoint| self.pipes.readiness_endpoint(&s.data.held, endpoint)),
+        };
         if cancel {
             let at = self.watches.place(label, key).unwrap();
             let queues = *self.watches.queues_at(at).unwrap();
@@ -1129,9 +1174,9 @@ impl PipeService {
             self.watches.remove_at(at);
             let finished = self.ops.finish(&mut s.data.long, label, key);
             self.over(s, finished);
-            Self::watch_ready(r, ready)
+            Self::watch_ready(r, ready, counts.as_ref())
         } else if ready.any() {
-            Self::watch_ready(r, ready)
+            Self::watch_ready(r, ready, counts.as_ref())
         } else {
             long_answer(r, long::Reply::Armed)
         }
@@ -2066,6 +2111,7 @@ const PROBE_METHODS: &[u16] = &[
     50,
     51,
     52,
+    53,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -2245,6 +2291,7 @@ impl Service<0> for PipeService {
             Some(Method::MemfdTruncate) => self.memfd_truncate(s, r),
             Some(Method::MemfdMap) => self.memfd_map(s, r),
             Some(Method::MemfdSeals) => self.memfd_seals(s, r),
+            Some(Method::MemfdRw) => self.memfd_rw(s, r),
             Some(
                 method @ (Method::PayerWitness
                 | Method::BrokerPrepare

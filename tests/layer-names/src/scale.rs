@@ -192,7 +192,7 @@ fn wait_copy(names: &Handle<Channel>, ticket: u64) -> u32 {
             return u32::MAX;
         };
         match a.status() {
-            proto_fs::COPYING | l::STARTING => {
+            proto_fs::COPYING | l::STARTING | l::BUILDING => {
                 // SAFETY: a plain call of relibc.
                 unsafe { usleep(200_000) };
             }
@@ -435,7 +435,7 @@ fn make_empty(names: &Handle<Channel>, path: &str) -> bool {
     for _ in 0..3000 {
         match open(names, flags, path) {
             Opened::Pass(_) => return true,
-            Opened::Status(l::STARTING) => {
+            Opened::Status(l::STARTING | l::BUILDING) => {
                 // SAFETY: a plain call of relibc.
                 unsafe { usleep(10_000) };
             }
@@ -565,7 +565,7 @@ fn change(names: &Handle<Channel>, op: n::ChangeOp, a: u64, first: &str, second:
             return u32::MAX;
         };
         match answer.status() {
-            l::STARTING => {
+            l::STARTING | l::BUILDING => {
                 // SAFETY: a plain call of relibc.
                 unsafe { usleep(10_000) };
             }

@@ -20,6 +20,12 @@ bench = false
 [features]
 # Deliberate break (`cargo xtask budget-breaks`): the service takes no budget from its start data, so its request thread runs unbound.
 break-budget-unbound = []
+# Deliberate break (`cargo xtask posix-fdx-breaks`): a MAP_MODE_ZERO grant of a memfd starts at the
+# page that holds the end of the file, so a write seal does not keep the bytes of that page.
+break-memfd-zero-floor = []
+# Deliberate break (`cargo xtask posix-fdx-breaks`): a write to an eventfd leaves its write sequence
+# as it was, so an edge-triggered watch is not told of a write that finds the counter not 0.
+break-eventfd-no-sequence = []
 # The longest step of the loop for each method, printed when it grows (rt
 # feature step-stats; xtask process-steps, under -icount).
 steps = ["rt/step-stats"]

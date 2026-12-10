@@ -50,6 +50,8 @@
 
 extern char **environ;
 extern int lp_session(void);
+extern unsigned lp_wait_ends(int event, int how);
+extern unsigned lp_retries(void);
 extern int stafeto_probe_loader_start(unsigned mode);
 extern unsigned stafeto_probe_loader_listen(void);
 extern unsigned stafeto_probe_loader_stop(void);
@@ -1930,6 +1932,16 @@ static int copy_first(void) {
     run_check("a signal during the wait of a copy goes on with SA_RESTART", signal_with_restart);
     run_check("the numbers of the copies are kept", the_numbers_are_kept);
     run_check("a lower file and a lower link are renamed after their copy with a mark on the old name", lower_names_are_renamed);
+    /* The recheck of the waiters hides a lost notification: every wait for a copy that the service
+     * held ended by its notification. */
+    {
+        unsigned notified = lp_wait_ends(0, 0), timed = lp_wait_ends(0, 1);
+        printf("layer-posix: held waits for a copy ended by the notification %u, by the timer %u\n", notified, timed);
+        if (timed != 0) {
+            printf("layer-posix: a wait for a copy ended by the timer FAILED\n");
+            failures++;
+        }
+    }
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -3077,6 +3089,8 @@ static int the_layer_is_sealed_when_the_service_has_started_again(void) {
         snprintf(text, sizeof text, "file number %d\n", i);
         LP_CHECK(has_bytes(name, text));
     }
+    /* SEALED of the layer the cut seal belonged to ends with the seal of the new instance. */
+    LP_CHECK(run_helper("sealed", "0", NULL) == 0);
     LP_CHECK(run_helper("check", "all", NULL) == 0);
     return 0;
 }
@@ -3370,7 +3384,369 @@ static int restart_first(void) {
     return 0;
 }
 
+
+/* ---------------------------------------------------------------- the build of the index (#675)
+ *
+ * The layer service is built with `probe-slow-build`: each step of the build of 8,192 names takes
+ * 8 ms more, about 40 s in all, which is longer than the window of 6.2 s of the clients and than the
+ * start deadline of init (30 s). The programs start when the service says READY, which it does
+ * before the build, and their calls wait for the event READY in the service. The probe runs in the
+ * process init started (a program started from the layered root waits for the build before its
+ * first instruction, and a fork needs the process service's process), with threads. */
+
+#define BUILD_THREADS 12
+
+static long build_wait[BUILD_THREADS];
+static int build_errno[BUILD_THREADS];
+
+static void *build_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    long t0 = mono_ms();
+    int rc = stat("/bin/layer-posix", &st);
+    build_errno[at] = rc == 0 ? 0 : errno;
+    build_wait[at] = mono_ms() - t0;
+    return NULL;
+}
+
+static volatile int building_handled;
+
+static void building_handler(int sig) {
+    (void)sig;
+    building_handled++;
+}
+
+/* A thread blocked on a stat during the build, and a signal sent to it: the result of the call and
+ * the times the handler ran. */
+struct building_signal {
+    int restart;
+    int rc;
+    int err;
+    long took;
+};
+
+static void *building_signal_thread(void *arg) {
+    struct building_signal *b = arg;
+    /* The thread was made with the signal blocked (the main thread blocks it): this one takes it. */
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = building_handler;
+    sa.sa_flags = b->restart ? SA_RESTART : 0;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+    struct stat st;
+    long t0 = mono_ms();
+    b->rc = stat("/bin/layer-posix", &st);
+    b->err = b->rc == 0 ? 0 : errno;
+    b->took = mono_ms() - t0;
+    return NULL;
+}
+
+/* Without SA_RESTART the call ends with EINTR after the handler ran (and asked again it waits on),
+ * with it the call goes on and is answered when the build ends. The thread of the second is not
+ * joined here: it waits with the 24 threads of the other check. */
+static pthread_t building_restarted;
+static struct building_signal building_restarted_result = {1, 0, 0, 0};
+
+static int building_signal_start(struct building_signal *b, pthread_t *t) {
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    /* The main thread does not take the signal: the thread that waits does. */
+    LP_CHECK(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
+    LP_CHECK(pthread_create(t, NULL, building_signal_thread, b) == 0);
+    struct timespec pause = {1, 0};
+    nanosleep(&pause, NULL);
+    LP_CHECK(pthread_kill(*t, SIGUSR1) == 0);
+    return 0;
+}
+
+static int building_interrupted(void) {
+    struct building_signal b = {0, 0, 0, 0};
+    pthread_t t;
+    building_handled = 0;
+    LP_CHECK(building_signal_start(&b, &t) == 0);
+    LP_CHECK(pthread_join(t, NULL) == 0);
+    printf("layer-posix: building signal (no SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
+           b.rc, b.err, b.took, building_handled);
+    LP_CHECK(building_handled == 1);
+    LP_CHECK(b.rc == -1 && b.err == EINTR && b.took < 6000);
+    return 0;
+}
+
+/* Twelve threads of one process (with the thread of the signal, 13 of the 16 path calls a session
+ * of the data file service may have at once when the build ends), and the thread of the signal with
+ * SA_RESTART, wait for the build at once. The service holds four notifications of a session (`PER_OWNER`) and answers STARTING
+ * to the others, who pause and ask again with no window. None ends with EIO, the longest wait is more
+ * than the window of 6.2 s, and the thread that took the signal with SA_RESTART went on and was
+ * answered when the build ended. */
+static int building_waiters(void) {
+    pthread_t id[BUILD_THREADS];
+    building_handled = 0;
+    LP_CHECK(building_signal_start(&building_restarted_result, &building_restarted) == 0);
+    for (long k = 0; k < BUILD_THREADS; k++) {
+        LP_CHECK(pthread_create(&id[k], NULL, build_stat, (void *)(intptr_t)k) == 0);
+    }
+    int failed = 0;
+    long longest = 0;
+    for (long k = 0; k < BUILD_THREADS; k++) {
+        LP_CHECK(pthread_join(id[k], NULL) == 0);
+        if (build_errno[k] != 0) {
+            failed++;
+            printf("layer-posix: building: thread %ld failed with errno %d after %ld ms\n", k,
+                   build_errno[k], build_wait[k]);
+        }
+        if (build_wait[k] > longest) longest = build_wait[k];
+    }
+    LP_CHECK(pthread_join(building_restarted, NULL) == 0);
+    printf("layer-posix: building signal (SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
+           building_restarted_result.rc, building_restarted_result.err, building_restarted_result.took,
+           building_handled);
+    printf("layer-posix: building: %d of %d threads failed, longest wait %ld ms\n", failed,
+           BUILD_THREADS, longest);
+    LP_CHECK(failed == 0);
+    LP_CHECK(longest > 6200);
+    LP_CHECK(building_handled == 1);
+    LP_CHECK(building_restarted_result.rc == 0 && building_restarted_result.took > 6200);
+    /* The recheck of 250 ms hides a lost notification (the waiter finds the end of the build by
+     * itself), so the count says how the held waits ended: each by the notification of the service. */
+    unsigned notified = lp_wait_ends(1, 0), timed = lp_wait_ends(1, 1);
+    printf("layer-posix: building: held waits for READY ended by the notification %u, by the timer %u\n",
+           notified, timed);
+    LP_CHECK(notified >= 2);
+    LP_CHECK(timed == 0);
+    return 0;
+}
+
+static int building_first(void) {
+    run_check("a program blocked on the build is interrupted by a signal as the rules say", building_interrupted);
+    run_check("twelve threads wait for the build with no EIO and past the window", building_waiters);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: building checks passed\n");
+    return 0;
+}
+
+
+/* ---------------------------------------------------------------- calls across a restart and a ROLLBACK (#675)
+ *
+ * Two threads of a running program stat in a loop, one a name of the lower set (answered in the
+ * request) and one a name of the layer (a job), while the layer service ends and comes back (the
+ * name `.die` of `probe-restart`) and while a ROLLBACK rebuilds the index of 8,192 names. A call never
+ * ends with EIO, and the longest wait is told for the console to judge. */
+
+#define LOOP_THREADS 2
+static const char *loop_name[LOOP_THREADS] = {"/bin/layer-posix", "/etc"};
+static volatile int loop_stop;
+static volatile int loop_pause;
+static volatile long loop_ok[LOOP_THREADS];
+static volatile long loop_errors[LOOP_THREADS];
+static volatile long loop_eio[LOOP_THREADS];
+static volatile int loop_errno[LOOP_THREADS];
+static volatile long loop_longest[LOOP_THREADS];
+static volatile long loop_first_at[LOOP_THREADS];
+
+static void *loop_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    while (!loop_stop) {
+        while (loop_pause) {
+            struct timespec q = {0, 20000000};
+            nanosleep(&q, NULL);
+        }
+        long t0 = mono_ms();
+        int rc = stat(loop_name[at], &st);
+        long t1 = mono_ms();
+        if (rc == 0) {
+            if (loop_ok[at] == 0) loop_first_at[at] = t1;
+            loop_ok[at]++;
+        } else {
+            loop_errors[at]++;
+            loop_errno[at] = errno;
+            if (errno == EIO) loop_eio[at]++;
+        }
+        if (t1 - t0 > loop_longest[at]) loop_longest[at] = t1 - t0;
+        struct timespec p = {0, 2000000};
+        nanosleep(&p, NULL);
+    }
+    return NULL;
+}
+
+static void loop_reset(void) {
+    for (int k = 0; k < LOOP_THREADS; k++) {
+        loop_ok[k] = 0;
+        loop_errors[k] = 0;
+        loop_eio[k] = 0;
+        loop_errno[k] = 0;
+        loop_longest[k] = 0;
+    }
+}
+
+static void loop_tell(const char *what, long took) {
+    for (int k = 0; k < LOOP_THREADS; k++) {
+        printf("layer-posix: restartloop: %s (%s): %ld answered, %ld failed (errno %d, %ld of them EIO), longest wait %ld ms, %s %ld ms\n",
+               what, k == 0 ? "lower name" : "layer name", loop_ok[k], loop_errors[k], loop_errno[k], loop_eio[k],
+               loop_longest[k], strcmp(what, "restart") == 0 ? "die to the first answer" : "the rollback took", took);
+    }
+}
+
+static void loop_wait_answered(void) {
+    for (int tries = 0; tries < 6000; tries++) {
+        if (loop_ok[0] > 0 && loop_ok[1] > 0) return;
+        struct timespec p = {0, 10000000};
+        nanosleep(&p, NULL);
+    }
+}
+
+static int restartloop_first(void) {
+    pthread_t id[LOOP_THREADS];
+    loop_stop = 0;
+    loop_reset();
+    for (long k = 0; k < LOOP_THREADS; k++) {
+        LP_CHECK(pthread_create(&id[k], NULL, loop_stat, (void *)(intptr_t)k) == 0);
+    }
+    /* The first answers come when the build of the first instance ends. */
+    loop_wait_answered();
+    struct timespec rest = {2, 0};
+    nanosleep(&rest, NULL);
+    printf("layer-posix: restartloop: the first instance answers, %ld and %ld calls\n", loop_ok[0], loop_ok[1]);
+    /* The restart: the open of `.die` ends the service; the call itself fails. */
+    loop_reset();
+    long die = mono_ms();
+    (void)open("/etc/.die", O_RDONLY);
+    printf("layer-posix: restartloop: die sent at %ld ms\n", die);
+    /* The service that came back is at its build, and the threads wait for it with a notification
+     * the service holds: it ends again (the open of `.die` is sent again to the next instance, so each
+     * of the two calls ends two instances), and the waiting threads must go on with the one after. */
+    struct timespec second = {1, 0};
+    nanosleep(&second, NULL);
+    (void)open("/etc/.die", O_RDONLY);
+    /* Wait for both loops to be answered by the new instance. */
+    for (int tries = 0; tries < 9000; tries++) {
+        if (loop_ok[0] > 0 && loop_ok[1] > 0) break;
+        struct timespec p = {0, 10000000};
+        nanosleep(&p, NULL);
+    }
+    long first = loop_first_at[0] > loop_first_at[1] ? loop_first_at[0] : loop_first_at[1];
+    nanosleep(&rest, NULL);
+    loop_tell("restart", first - die);
+    long restart_errors = loop_errors[0] + loop_errors[1];
+    long restart_eio = loop_eio[0] + loop_eio[1];
+    /* The program is quiet for 3 s, so that the service starts its own check of all the layers, and
+     * the ROLLBACK comes while the check runs: the check gives way to it (#891). */
+    loop_pause = 1;
+    struct timespec quiet3 = {3, 0};
+    nanosleep(&quiet3, NULL);
+    loop_pause = 0;
+    struct timespec brief = {0, 300000000};
+    nanosleep(&brief, NULL);
+    /* The ROLLBACK to the lowest layer: the index is built again. */
+    loop_reset();
+    long r0 = mono_ms();
+    int code = run_helper("rollback", "0", NULL);
+    long took = mono_ms() - r0;
+    printf("layer-posix: restartloop: rollback helper ended with %d\n", code);
+    nanosleep(&rest, NULL);
+    loop_stop = 1;
+    for (long k = 0; k < LOOP_THREADS; k++) pthread_join(id[k], NULL);
+    loop_tell("rollback", took);
+    long rollback_errors = loop_errors[0] + loop_errors[1];
+    long rollback_eio = loop_eio[0] + loop_eio[1];
+    if (code != 0 || restart_errors != 0 || rollback_errors != 0) {
+        printf("layer-posix: %ld failed calls (%ld EIO) across the restart and %ld (%ld EIO) across the rollback\n",
+               restart_errors, restart_eio, rollback_errors, rollback_eio);
+        return 20;
+    }
+    printf("layer-posix: restartloop checks passed\n");
+    return 0;
+}
+
+
+/* ---------------------------------------------------------------- a storm of stats (#890)
+ *
+ * 24 threads of one process stat names of the layered root, 200 calls each, at once. A stat never
+ * ends with EMFILE (the limit of path calls of a session of the data file service is a limit to
+ * retry) and none with EIO. */
+
+#define STORM_THREADS 24
+#define STORM_CALLS 200
+static volatile int storm_go;
+static long storm_calls;
+static int storm_layer_names;
+static long storm_emfile[STORM_THREADS], storm_eio[STORM_THREADS], storm_other[STORM_THREADS];
+static long storm_longest[STORM_THREADS];
+
+static void *storm_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    /* Half of the threads stat a name of the lower set, half a name of the layer (a job). */
+    const char *name = storm_layer_names && at % 2 != 0 ? "/etc" : "/bin/layer-posix";
+    while (!storm_go) {}
+    for (int k = 0; k < storm_calls; k++) {
+        long t0 = mono_ms();
+        if (stat(name, &st) != 0) {
+            if (errno == EMFILE) storm_emfile[at]++;
+            else if (errno == EIO) storm_eio[at]++;
+            else storm_other[at]++;
+        }
+        long took = mono_ms() - t0;
+        if (took > storm_longest[at]) storm_longest[at] = took;
+    }
+    return NULL;
+}
+
+static int statstorm_round(long calls, long *emfile, long *eio, long *other, long *longest) {
+    pthread_t id[STORM_THREADS];
+    storm_calls = calls;
+    storm_go = 0;
+    for (long k = 0; k < STORM_THREADS; k++) {
+        storm_emfile[k] = storm_eio[k] = storm_other[k] = storm_longest[k] = 0;
+        LP_CHECK(pthread_create(&id[k], NULL, storm_stat, (void *)(intptr_t)k) == 0);
+    }
+    struct timespec p = {0, 200000000};
+    nanosleep(&p, NULL);
+    storm_go = 1;
+    for (long k = 0; k < STORM_THREADS; k++) {
+        LP_CHECK(pthread_join(id[k], NULL) == 0);
+        *emfile += storm_emfile[k];
+        *eio += storm_eio[k];
+        *other += storm_other[k];
+        if (storm_longest[k] > *longest) *longest = storm_longest[k];
+    }
+    return 0;
+}
+
+/* Rounds of fresh threads released together (the first call of each thread meets the others at once),
+ * and one round of long loops. */
+static int statstorm_first(void) {
+    long emfile = 0, eio = 0, other = 0, longest = 0, calls = 0;
+    for (int round = 0; round < 6; round++) {
+        storm_layer_names = round >= 3;
+        LP_CHECK(statstorm_round(1, &emfile, &eio, &other, &longest) == 0);
+        calls += STORM_THREADS;
+    }
+    storm_layer_names = 1;
+    LP_CHECK(statstorm_round(STORM_CALLS, &emfile, &eio, &other, &longest) == 0);
+    calls += (long)STORM_THREADS * STORM_CALLS;
+    printf("layer-posix: statstorm: %ld calls, %ld EMFILE, %ld EIO, %ld other failures, longest %ld ms, %u retries of the client\n",
+           calls, emfile, eio, other, longest, lp_retries());
+    if (emfile != 0 || eio != 0 || other != 0) return 20;
+    printf("layer-posix: statstorm checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
+    /* The building probe runs in the process init started: a program started from the layered
+     * root would wait for the build before its first instruction. */
+    if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
+    if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
+    if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ);
@@ -3398,6 +3774,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "run") == 0) return first();
     if (argc > 1 && strcmp(argv[1], "script") == 0) return script_first();
     if (argc > 1 && strcmp(argv[1], "restart") == 0) return restart_first();
+    if (argc > 1 && strcmp(argv[1], "building") == 0) return building_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();

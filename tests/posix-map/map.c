@@ -1452,6 +1452,38 @@ static void shared_when_the_maker_goes(void) {
 
 /* shm_open: a name for a shared object, the pages the same in a child,
  * and the name gone with shm_unlink. */
+/* A mapping that is no memfd's takes none of the refusals of the table of memfd mappings and
+ * leaves no entry in it: a file of the RAM file service (shared, 8 pages) is mapped, unmapped in
+ * parts (the tail, then the middle, then the head, as often as the table has places) and mapped
+ * again, more than 64 times over; an anonymous mapping is split by an unmap of its middle the
+ * same way. Every call must answer 0 or a mapping. */
+static void other_than_memfd_leaves_no_entry(void) {
+    int fd = fill_file(8 * PAGE);
+    check("table: create", fd >= 0);
+    if (fd < 0) return;
+    int good = 1;
+    for (int round = 0; round < 100 && good; round++) {
+        char *p = mmap(NULL, 8 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) {
+            good = 0;
+            break;
+        }
+        good &= munmap(p + 6 * PAGE, 2 * PAGE) == 0;
+        good &= munmap(p + 2 * PAGE, 2 * PAGE) == 0;
+        good &= munmap(p, PAGE) == 0;
+        good &= munmap(p + PAGE, PAGE) == 0 && munmap(p + 4 * PAGE, 2 * PAGE) == 0;
+        char *a = mmap(NULL, 8 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (a == MAP_FAILED) {
+            good = 0;
+            break;
+        }
+        good &= munmap(a + 3 * PAGE, 2 * PAGE) == 0;
+        good &= munmap(a, 3 * PAGE) == 0 && munmap(a + 5 * PAGE, 3 * PAGE) == 0;
+    }
+    check("table: 100 rounds of map and unmap in parts of a file and anonymous memory", good);
+    close(fd);
+}
+
 static void shared_names(void) {
     const char *name = "/posix-map-shm";
     shm_unlink(name);
@@ -2645,6 +2677,7 @@ int main(int argc, char **argv) {
     fragmentation();
     shared_anonymous();
     files();
+    other_than_memfd_leaves_no_entry();
     shared_names();
     shared_while_made();
     shared_by_two_threads();

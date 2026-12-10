@@ -697,11 +697,13 @@ pub struct Record {
     /// have no budget) leaves the levels above `free` alone. A record with budgets has
     /// it below its level and a record without budgets has 0 (`check_free`).
     pub free: u8,
-    /// A service that ends with `code` this many times in a row is marked broken at once, whatever
+    /// A service that ends with `code` this many times in a row, each instance of them having lived
+    /// less than `healthy_ns` (the third number: an instance that lived it or longer ran healthy and
+    /// starts the count again), is marked broken at once, whatever
     /// else its failures are (`restart::Failures::failed_with`): the exit code of a failure that
     /// restarting repeats (the data file service's stuck exit, whose restart mounts the same
     /// damaged volume again). `None` for every other record.
-    pub broken_after: Option<(u64, u32)>,
+    pub broken_after: Option<(u64, u32, u64)>,
     /// The highest level of the threads of the record that call services (the services it
     /// `connects` to), counting the calls a thread makes when it starts (a service starts again
     /// when it fails): 0 for the ceiling, the level a thread may be raised to. A record whose
@@ -1706,6 +1708,7 @@ pub mod ramfs;
 pub mod shutdown;
 pub mod test;
 pub mod vz;
+pub mod wayland;
 pub mod wfc;
 pub mod wfd;
 pub mod window;
@@ -1747,6 +1750,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-loader-channels") as usize
     + cfg!(feature = "table-posix-poll") as usize
     + cfg!(feature = "table-posix-fdx") as usize
+    + cfg!(feature = "table-wl-pair") as usize
+    + cfg!(feature = "table-wl-pair-file") as usize
     + cfg!(feature = "table-posix-sock") as usize
     + cfg!(feature = "table-posix-ipc") as usize
     + cfg!(feature = "table-posix-pty") as usize
@@ -1894,6 +1899,8 @@ const _: () = assert!(
     feature = "table-loader-channels",
     feature = "table-posix-poll",
     feature = "table-posix-fdx",
+    feature = "table-wl-pair",
+    feature = "table-wl-pair-file",
     feature = "table-posix-sock",
     feature = "table-posix-ipc",
     feature = "table-posix-pty",
@@ -1998,6 +2005,10 @@ pub const TABLE: &[Record] = ramfs::LOADER_CHANNELS_TABLE;
 pub const TABLE: &[Record] = ramfs::POSIX_POLL_TABLE;
 #[cfg(feature = "table-posix-fdx")]
 pub const TABLE: &[Record] = ramfs::POSIX_FDX_TABLE;
+#[cfg(feature = "table-wl-pair")]
+pub const TABLE: &[Record] = wayland::WL_PAIR_TABLE;
+#[cfg(feature = "table-wl-pair-file")]
+pub const TABLE: &[Record] = wayland::WL_PAIR_FILE_TABLE;
 #[cfg(feature = "table-posix-sock")]
 pub const TABLE: &[Record] = ramfs::POSIX_SOCK_TABLE;
 #[cfg(feature = "table-posix-ipc")]
@@ -5279,6 +5290,25 @@ mod tests {
     /// no right to say a file is set-ID, and it is not a POSIX process, so `connects` has no
     /// `posix` (a record that connects to it is one, and gets no notary session). No other
     /// service of any table gets the mark.
+    #[test]
+    fn the_layer_service_is_marked_broken_after_three_exits_of_a_stalled_build() {
+        // The code 8 is `layerd::buildwatch::STALL_EXIT_CODE` (a test of xtask keeps the two equal).
+        assert_eq!(
+            pkg::LAYERD.broken_after,
+            Some((8, 3, 2 * crate::restart::WINDOW_NS))
+        );
+        // No other record names an exit code but the data file service's stuck exit.
+        let named: Vec<&str> = table()
+            .iter()
+            .filter(|r| r.broken_after.is_some())
+            .map(|r| r.name)
+            .collect();
+        assert!(
+            named.iter().all(|n| *n == "layerd" || *n == "datafs"),
+            "{named:?}"
+        );
+    }
+
     #[test]
     fn the_data_file_service_is_a_plain_voucher() {
         assert!(VOUCHERS.contains(&DATA_SERVICE));

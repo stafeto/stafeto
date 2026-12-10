@@ -1,0 +1,21 @@
+[package]
+name = "wl-pair-server"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The server of the pair probe: libwayland with the shared-memory pools, in C on relibc (cargo xtask wl-pair)"
+build = "build.rs"
+
+[[bin]]
+name = "wl-pair-server"
+test = false
+bench = false
+
+[features]
+break-wl-no-peercred = ["posix-crt/break-wl-no-peercred"]
+break-wl-mremap-enosys = ["posix-crt/break-wl-mremap-enosys"]
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }

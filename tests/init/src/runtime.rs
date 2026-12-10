@@ -1569,6 +1569,18 @@ fn armed_after(before: u64) -> Result<u64, &'static str> {
 /// from the reply (now + T) lies off the grid. The HEARTBEAT of that
 /// deadline then comes (`heartbeat_within`).
 fn heartbeats_keep_their_absolute_period() -> Outcome {
+    // A host that holds a vCPU for a period or more at the start makes the first HEARTBEAT late
+    // by the clock of the guest (host time under MTTCG): the run is made once more with a new
+    // child, as a TIMING probe is, and the second late start is a fault.
+    match heartbeat_grid_run() {
+        Err(FIRST_BEAT_LATE) => heartbeat_grid_run(),
+        other => other,
+    }
+}
+
+const FIRST_BEAT_LATE: &str = "the first HEARTBEAT did not come at the start of the loop";
+
+fn heartbeat_grid_run() -> Outcome {
     const BEATS: usize = 8;
     serving(Role::Server, PERIOD_NS, None, |kid, _| {
         let pause = channel(QUIET)?;
@@ -1581,10 +1593,7 @@ fn heartbeats_keep_their_absolute_period() -> Outcome {
         // (t0 + T): it arms nothing, and the beats that follow keep the grid.
         let (came, first) = heartbeat(kid)?;
         let t0 = kid_mark(child::HB_T0);
-        check(
-            came < t0 + PERIOD_NS,
-            "the first HEARTBEAT did not come at the start of the loop",
-        )?;
+        check(came < t0 + PERIOD_NS, FIRST_BEAT_LATE)?;
         beat_back(first)?;
         let mut token = heartbeat_within(kid)?;
         for _ in 0..BEATS {

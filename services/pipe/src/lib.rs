@@ -646,6 +646,27 @@ impl Pipes {
         }
     }
 
+    /// The write count of the queue if it is an eventfd's (`watch::SEQ`), None for any other.
+    pub fn queue_count(&self, queue: u32) -> Option<u32> {
+        let queue = queue as usize;
+        let base = event::QUEUE_BASE as usize;
+        (base..base + EVENTFDS)
+            .contains(&queue)
+            .then(|| self.events.writes(queue - base))
+    }
+
+    /// The events of the element of a watch (`asked`, with `watch::SINCE` and the count `since`
+    /// the layer saw) that the canonical queue gives now.
+    pub fn item_ready(&self, queue: u32, asked: u32, since: u32) -> u32 {
+        use proto_wire::watch::{ALWAYS, READ, SINCE, WIRE_EVENTS};
+        let events = self.queue_readiness(queue) & ((asked & WIRE_EVENTS) | ALWAYS);
+        if asked & SINCE != 0 && self.queue_count(queue) == Some(since) {
+            events & !READ
+        } else {
+            events
+        }
+    }
+
     /// Whether an operation could wait at `description` now: the live
     /// waiters (`alive` says which operations still are) leave a place. It
     /// subscribes nothing, and drops the waiters that went only when the

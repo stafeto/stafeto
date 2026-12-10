@@ -22,6 +22,14 @@ pub const MAX: usize = POLL_INLINE;
 const LIMIT: usize = MAX;
 const _: () = assert!(LIMIT >= watch::MAX && LIMIT <= 256);
 
+/// What an entry of an eventfd by edge asks of the pipe service beyond its events: the bits
+/// `watch::SEQ` and `watch::SINCE`, and with `SINCE` the write count the layer saw last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub flags: u32,
+    pub since: u32,
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// How many waits were built (`Watching::build`), for the probes: the loop of
 /// `epoll_pwait` builds one for a call and again when its records change.
@@ -30,6 +38,13 @@ static BUILDS: AtomicU64 = AtomicU64::new(0);
 /// The number of waits built so far in this process.
 pub fn probe_watch_builds() -> u64 {
     BUILDS.load(Ordering::Relaxed)
+}
+/// How many times a wait slept and was woken (a `receive` of the engine returned), for the probes.
+static SLEEPS: AtomicU64 = AtomicU64::new(0);
+
+/// The number of sleeps of waits in this process so far.
+pub fn probe_sleeps() -> u64 {
+    SLEEPS.load(Ordering::Relaxed)
 }
 /// How many subscriptions were dropped with a cleanup that was not confirmed.
 static LEAKS: AtomicU64 = AtomicU64::new(0);
@@ -162,6 +177,11 @@ struct Subscription {
     label: u64,
     set: proto_pipe::WatchSet,
     original: [u8; watch::MAX],
+    /// The set has an item that asks for the write count of an eventfd (`watch::SEQ`): the replies
+    /// carry the counts, which `call` keeps in `counts`.
+    wants_seq: bool,
+    /// The write counts of the last reply.
+    counts: [u32; watch::MAX],
     /// The service of this watch went away (its channel is closed or its handle is stale):
     /// the descriptors of the watch report POLLERR from now on and nothing is left to cancel.
     gone: bool,
@@ -176,6 +196,8 @@ impl Subscription {
         label: 0,
         set: proto_pipe::WatchSet::new(),
         original: [0; watch::MAX],
+        wants_seq: false,
+        counts: [0; watch::MAX],
         gone: false,
     };
     /// The service is gone: its descriptors say POLLERR, no key is held.
@@ -207,7 +229,7 @@ impl Subscription {
         };
         self.set.len += 1;
     }
-    fn merge(&self, incoming: watch::Ready, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
+    fn merge(&mut self, incoming: watch::Ready, ready: &mut [u32; LIMIT]) -> Result<(), i32> {
         if incoming.len != self.set.len {
             return Err(EIO);
         }
@@ -217,7 +239,7 @@ impl Subscription {
         Ok(())
     }
     #[inline(never)]
-    fn call(&self, request: &[u8], notify: Option<Handle<Channel>>) -> Result<Reply, i32> {
+    fn call(&mut self, request: &[u8], notify: Option<Handle<Channel>>) -> Result<Reply, i32> {
         let owner = Handle::<Channel>::borrowed(rt::abi::Handle(self.owner));
         let result = match notify {
             Some(notify) => sys::send_handles(&owner, request, [notify.erase()])
@@ -229,9 +251,12 @@ impl Subscription {
         match long::Reply::read(result.bytes(&mut buffer)) {
             Ok(long::Reply::Wait(key)) => Ok(Reply::Wait(key)),
             Ok(long::Reply::Armed) => Ok(Reply::Armed),
-            Ok(long::Reply::Ready(bytes)) => watch::Ready::parse(Reader::new(bytes))
-                .map(Reply::Ready)
-                .map_err(|_| EIO),
+            Ok(long::Reply::Ready(bytes)) => {
+                let counts = self.wants_seq.then_some(&mut self.counts);
+                watch::Ready::parse_counted(Reader::new(bytes), counts)
+                    .map(Reply::Ready)
+                    .map_err(|_| EIO)
+            }
             Err(Status::Kernel(Error::LimitReached)) => Err(EAGAIN),
             Err(Status::Kernel(error)) => Err(kernel_error(error)),
             Err(Status::Unknown(code)) if code == proto_pipe::AGAIN => Err(EAGAIN),
@@ -723,7 +748,7 @@ fn run(
     selecting: bool,
     net: Option<&mut NetWait>,
 ) -> Result<usize, i32> {
-    run_waking(items, until, handled, selecting, net, None)
+    run_waking(items, &[], None, until, handled, selecting, net, None)
 }
 
 /// `run` that also ends when `wake` says so. `wake` is asked at the top of
@@ -732,8 +757,11 @@ fn run(
 /// notifications) is set by a receiver that runs outside this loop, and the
 /// kernel keeps a notification until a receive takes it, so a notification
 /// that comes after the second look ends the receive at once.
+#[allow(clippy::too_many_arguments)]
 fn run_waking(
     items: &mut [PollFd],
+    extra: &[Counted],
+    seq: Option<&mut [u32]>,
     until: Option<u64>,
     handled: u64,
     selecting: bool,
@@ -741,7 +769,7 @@ fn run_waking(
     wake: Option<fn() -> bool>,
 ) -> Result<usize, i32> {
     let mut watching = Watching::BLANK;
-    watching.build(items, selecting, net.as_deref_mut())?;
+    watching.build(items, extra, selecting, net.as_deref_mut())?;
     if let Some(net) = net.as_deref_mut() {
         net.late_at = until;
     }
@@ -753,6 +781,9 @@ fn run_waking(
         || threads::cancel::requested()
     {
         return Err(EINTR);
+    }
+    if let Some(seq) = seq {
+        watching.sequences(seq);
     }
     Ok(watching.revents(items))
 }
@@ -797,6 +828,7 @@ struct Local {
 fn local_flag(target: &Target) -> Option<u32> {
     match target {
         Target::Timerfd(_) => Some(posix_thread::flag::TIMERFD_WAIT),
+        Target::Signalfd(_) => Some(posix_thread::flag::SIGNAL_POLL),
         _ => None,
     }
 }
@@ -811,6 +843,12 @@ fn local(target: &Target, at: u64) -> Local {
                 deadline: look.deadline,
             }
         }
+        // Ready when a signal of its set that the thread blocks waits for the thread or the
+        // process; a signal comes by the router (`signals::route`) and is no deadline.
+        Target::Signalfd(id) => Local {
+            ready: crate::signalfd::look(*id),
+            deadline: None,
+        },
         _ => Local {
             ready: false,
             deadline: None,
@@ -838,6 +876,7 @@ impl Watching {
     pub(crate) fn build(
         &mut self,
         items: &[PollFd],
+        extra: &[Counted],
         selecting: bool,
         net: Option<&mut NetWait>,
     ) -> Result<(), i32> {
@@ -907,7 +946,14 @@ impl Watching {
                 Some(Target::Pipe(end)) => {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
                     subscriptions[at].owner = transport.pipes().map_err(crate::error)?.raw().0;
-                    subscriptions[at].add(*end, requested, index);
+                    // The write sequence of an eventfd by edge rides with the events.
+                    let more = extra.get(index).copied().unwrap_or_default();
+                    subscriptions[at].add(*end, requested | more.flags, index);
+                    subscriptions[at].wants_seq |= more.flags & watch::SEQ != 0;
+                    if more.flags & watch::SINCE != 0 {
+                        let last = subscriptions[at].set.len - 1;
+                        subscriptions[at].set.set_since(last, more.since);
+                    }
                 }
                 Some(Target::Fifo(target)) => {
                     let at = (subscriptions[0].set.len + subscriptions[1].set.len) / watch::MAX;
@@ -957,6 +1003,25 @@ impl Watching {
         self.id = id;
         self.timer = None;
         Ok(())
+    }
+
+    /// The flags of the local entries and the signals of the signalfds among them go into the
+    /// thread's block (the signals first: the router and the senders test the flag, then the
+    /// set), before the look at the entries.
+    fn publish_locals(&self, block: &posix_thread::Block) {
+        if self.local_flags & posix_thread::flag::SIGNAL_POLL != 0 {
+            let mut set = 0;
+            let mut bits = self.locals;
+            while bits != 0 {
+                let index = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(Target::Signalfd(id)) = self.pins.targets[index] {
+                    set |= crate::signalfd::mask(id);
+                }
+            }
+            signals::publish_poll(set);
+        }
+        block.flags.fetch_or(self.local_flags, Ordering::SeqCst);
     }
 
     /// Looks at the local entries at `at`: those that are ready join `ready`, and the earliest
@@ -1067,7 +1132,14 @@ impl Watching {
                 // handler that waited itself on a local entry has cleared it.
                 let mut local_next = None;
                 if self.locals != 0 {
-                    block.flags.fetch_or(self.local_flags, Ordering::SeqCst);
+                    // With the break the flag and the set go in after the last look, past the
+                    // window below: a signal that comes in between finds none.
+                    #[cfg(not(feature = "break-signalfd-publish-late"))]
+                    self.publish_locals(block);
+                    #[cfg(feature = "break-signalfd-publish-late")]
+                    block
+                        .flags
+                        .fetch_and(!posix_thread::flag::SIGNAL_POLL, Ordering::SeqCst);
                     local_next = self.look_locals(now());
                 }
                 // The deadline passed with a wait of the service parked and nothing ready: the
@@ -1133,6 +1205,11 @@ impl Watching {
                     continue;
                 }
                 signals::probe_window(signals::window::POLL);
+                if self.locals != 0 {
+                    signals::probe_window(signals::window::SIGNALFD);
+                    #[cfg(feature = "break-signalfd-publish-late")]
+                    self.publish_locals(block);
+                }
                 let guard = rt::upcall::defer_entries().map_err(|_| EIO)?;
                 if block.handled.load(Ordering::SeqCst) != handled
                     || signals::pending_unblocked()
@@ -1151,16 +1228,48 @@ impl Watching {
                 };
                 if let Some(until) = sleep_until {
                     if self.timer.is_none() {
-                        let labelled =
-                            sys::handle_label(&channel, Rights::RECEIVE, TAG | id << 4 | 2, level)
-                                .map_err(kernel_error)?;
+                        let label = TAG | id << 4 | 2;
+                        let labelled = sys::handle_label(&channel, Rights::RECEIVE, label, level)
+                            .map_err(kernel_error)?;
                         self.timer =
                             Some(sys::timer_create(&labelled, level).map_err(kernel_error)?);
+                        // The copy goes now, and the CLIENT_GONE of its session is on the channel:
+                        // the first sleep would take it, a turn with nothing ready (#884). It is
+                        // taken here; a notice of another source that comes first is a wake like
+                        // any, and the turn looks again.
+                        drop(labelled);
+                        // A notice that was pending first comes out first: it stays a wake, and
+                        // the second try takes the one of the session (two tries at most: the
+                        // channel holds one notice for each source).
+                        let mut woken = false;
+                        for _ in 0..2 {
+                            match crate::fast::try_receive(&channel) {
+                                Ok(sys::Received::Notification {
+                                    source: rt::abi::Source::Session,
+                                    label: l,
+                                    bits: rt::abi::CLIENT_GONE,
+                                    ..
+                                }) if l == label => break,
+                                Ok(_) => woken = true,
+                                Err(_) => break,
+                            }
+                        }
+                        if woken {
+                            drop(guard);
+                            for subscription in &mut self.subscriptions {
+                                subscription.fresh = false;
+                            }
+                            if let Some(net) = net.as_deref_mut() {
+                                net.fresh = false;
+                            }
+                            continue;
+                        }
                     }
                     sys::timer_set(self.timer.as_ref().ok_or(EIO)?, until).map_err(kernel_error)?;
                 }
                 let incoming = crate::fast::receive(&channel);
                 drop(guard);
+                SLEEPS.fetch_add(1, Ordering::Relaxed);
                 match incoming {
                     Ok(_) | Err(Error::Interrupted) => {}
                     Err(error) => return Err(kernel_error(error)),
@@ -1212,6 +1321,20 @@ impl Watching {
             }
         }
         cleanup_error.map_or(Ok(()), Err)
+    }
+
+    /// The write count each entry of an eventfd came back with (`watch::SEQ`), into `out`.
+    pub(crate) fn sequences(&self, out: &mut [u32]) {
+        for subscription in &self.subscriptions[..2] {
+            for (count, index) in subscription.counts[..subscription.set.len]
+                .iter()
+                .zip(&subscription.original)
+            {
+                if let Some(seq) = out.get_mut(usize::from(*index)) {
+                    *seq = *count;
+                }
+            }
+        }
     }
 
     /// The events that came, into the entries; how many entries have some.
@@ -1288,11 +1411,13 @@ pub fn poll(items: &mut [PollFd], duration: Option<u64>, mask: Option<u64>) -> R
 /// service's set with them (`epoll::pwait`): `run` with the set's wait.
 pub(crate) fn run_net(
     items: &mut [PollFd],
+    extra: &[Counted],
+    seq: &mut [u32],
     net: Option<&mut NetWait>,
     until: Option<u64>,
     handled: u64,
 ) -> Result<usize, i32> {
-    run_waking(items, until, handled, false, net, None)
+    run_waking(items, extra, Some(seq), until, handled, false, net, None)
 }
 
 /// POLLRDHUP of Linux: the peer of a stream shut its writing or went.

@@ -95,6 +95,8 @@ pub(crate) struct State {
     /// A piece of the arena of the file cache is being mapped: a room that is full does not take
     /// the arena's other pieces back for it.
     making_cache: bool,
+    /// The mappings of memfds (`memfd::remap` finds the file of a mapping here).
+    pub(crate) memfd: crate::memfd::Maps,
 }
 
 /// A shared mapping of a file that went: its pin (place and generation),
@@ -144,6 +146,7 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     closed: [(0, 0, 0, false); CLOSED_MAX],
     closed_len: 0,
     making_cache: false,
+    memfd: crate::memfd::Maps::new(),
 }));
 static HEAP_LOCK: LayerLock = LayerLock::raising();
 /// Set while a thread is inside the heap's section, for the probes.

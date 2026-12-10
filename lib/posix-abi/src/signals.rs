@@ -835,15 +835,25 @@ pub(crate) fn route() -> bool {
         pending &= !bit;
         let signal = bit.trailing_zeros() as i32 + 1;
         let mut waiter = None;
+        // The channels of the threads that poll a signalfd for this signal: told after the walk,
+        // which holds the lock of the table of threads (no kernel call runs under it).
+        let mut pollers = Pollers::new();
         threads::each_block(|block| {
-            if waiter.is_none()
+            let flags = block.flags.load(Ordering::SeqCst);
+            if flags & (flag::SIGNAL_WAIT | flag::SIGNAL_POLL) != 0
                 && block.end.load(Ordering::SeqCst) == 0
-                && block.flags.load(Ordering::SeqCst) & flag::SIGNAL_WAIT != 0
                 && block.wait_set.load(Ordering::SeqCst) & bit != 0
             {
-                waiter = Some(block.channel.load(Ordering::Relaxed));
+                if flags & flag::SIGNAL_WAIT != 0 {
+                    if waiter.is_none() {
+                        waiter = Some(block.channel.load(Ordering::Relaxed));
+                    }
+                } else {
+                    pollers.add(block);
+                }
             }
         });
+        pollers.tell(signal);
         if let Some(channel) = waiter {
             let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel));
             let _ = sys::notify(&channel, posix_sync::bit::WAKE);
@@ -909,6 +919,123 @@ pub(crate) fn route() -> bool {
     }
     request_next(next);
     moved
+}
+
+/// The channels of the threads found in a walk of the table of threads, to tell after it: a walk
+/// holds the table's lock at the ceiling of the process, and a kernel call for each of up to 64
+/// threads would hold it for tens of thousands of instructions.
+struct Pollers {
+    channels: [u64; crate::relibc::PLACES],
+    count: usize,
+}
+
+impl Pollers {
+    const fn new() -> Self {
+        Pollers {
+            channels: [0; crate::relibc::PLACES],
+            count: 0,
+        }
+    }
+
+    /// Notes the channel of the thread of `block`.
+    fn add(&mut self, block: &Block) {
+        if let Some(place) = self.channels.get_mut(self.count) {
+            *place = block.channel.load(Ordering::Relaxed);
+            self.count += 1;
+        }
+    }
+
+    /// Tells each noted thread to look again. A thread that stands in a poll on a signalfd has
+    /// `signal` in its wait set (the signals it blocks that a signalfd of its set reads). The
+    /// signal stays where it is, on the page (or in a thread that lets it through, which the
+    /// router gives it to as to any other): the poller takes it with a read, and a signal one of
+    /// the threads does not block goes to that thread's handler.
+    /// Tells each noted thread to look again.
+    fn tell_all(&self) {
+        for &channel in &self.channels[..self.count] {
+            let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel));
+            let _ = sys::notify(&channel, posix_sync::bit::WAKE);
+        }
+    }
+
+    fn tell(&self, signal: i32) {
+        // The router takes the signal off the page for nobody: a signalfd under the mask has
+        // nothing to read.
+        #[cfg(feature = "break-signalfd-router")]
+        if self.count != 0
+            && let Some((ticket, _)) = page_info(signal)
+        {
+            let _ = claim_page(signal, ticket);
+        }
+        #[cfg(not(feature = "break-signalfd-router"))]
+        let _ = signal;
+        self.tell_all();
+    }
+}
+
+/// The signals of `set` that the calling thread blocks and that wait for it or for the process:
+/// what a signalfd of the set can read now. A signal the thread lets through is for its
+/// handler, never readable.
+pub(crate) fn readable(set: SigSet) -> bool {
+    let block = own();
+    (thread_pending(block) | process_pending()) & set & block.mask.load(Ordering::SeqCst) != 0
+}
+
+/// Publishes the signals the calling thread's poll waits for (those of `set` it blocks), before
+/// its flag `SIGNAL_POLL` and its look at `readable`: a signal that comes after the look finds
+/// both, and tells the channel (`route`, `send`).
+pub(crate) fn publish_poll(set: SigSet) {
+    let block = own();
+    block
+        .wait_set
+        .store(set & block.mask.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// Tells the channel of every other thread that stands in a poll on a signalfd to look again
+/// (`signalfd` changed a mask).
+pub(crate) fn wake_pollers() {
+    let me = own() as *const Block;
+    let mut pollers = Pollers::new();
+    threads::each_block(|block| {
+        if !core::ptr::eq(block, me)
+            && block.end.load(Ordering::SeqCst) == 0
+            && block.flags.load(Ordering::SeqCst) & flag::SIGNAL_POLL != 0
+        {
+            pollers.add(block);
+        }
+    });
+    pollers.tell_all();
+}
+
+/// Takes one signal of `set` that the calling thread blocks, if one waits for it or the process
+/// (the choice of a sigwait: the thread's own first, then the page, lowest number first).
+pub(crate) fn take_blocked(set: SigSet) -> Option<(i32, SigInfo)> {
+    let block = own();
+    // The pending signals of the other threads are theirs: the break reads them too.
+    #[cfg(feature = "break-signalfd-foreign-read")]
+    {
+        let mut found = None;
+        threads::each_block(|other| {
+            if found.is_none() && !core::ptr::eq(other, block) {
+                found = take_in(other, set & block.mask.load(Ordering::SeqCst));
+            }
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    take_in(block, set & block.mask.load(Ordering::SeqCst))
+}
+
+/// The blocking read of a signalfd: waits for a signal of `set` that the calling thread blocks,
+/// as a sigwait does (a point of cancellation). A handler that runs for another signal ends the
+/// wait with EINTR unless it is SA_RESTART, when the wait goes on.
+pub(crate) fn wait_blocked(set: SigSet) -> Result<(i32, SigInfo), i32> {
+    let point = threads::cancel::Point::begin();
+    let start = rt::time::ticks_to_ns(rt::time::now());
+    let result = wait(set & own().mask.load(Ordering::SeqCst), None, start, true);
+    point.finish();
+    result
 }
 
 /// Asks the service for the next queued occurrence of each signal of `taken`
@@ -1130,6 +1257,12 @@ fn send(
         let _ = sys::notify(&channel, posix_sync::bit::WAKE);
     } else if flags & flag::SIGNALS_READY != 0 && bit & !block.mask.load(Ordering::SeqCst) != 0 {
         let _ = sys::thread_upcall_request(native);
+    } else if flags & flag::SIGNAL_POLL != 0 && block.wait_set.load(Ordering::SeqCst) & bit != 0 {
+        // A thread that polls a signalfd blocks the signal: its channel says to look again. The
+        // test stands last, so the path of a signal for a handler (the two above) has none of it.
+        let channel =
+            Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+        let _ = sys::notify(&channel, posix_sync::bit::WAKE);
     }
 }
 
@@ -1280,24 +1413,12 @@ pub fn raise(signal: i32) -> Result<(), i32> {
     }
 }
 
-/// Waits for a signal of `set`, which the caller blocked, until `deadline`
-/// (monotonic ns, from `timeout` read after the pending check): the signal,
-/// EAGAIN once the deadline passed, EINVAL for a bad set or timeout. A
-/// caught signal or an interrupt resumes the wait; cancellation ends it at
-/// the point (EINTR to the caller, which terminates).
-fn wait(
-    set: SigSet,
-    timeout: Option<posix_types::Timespec>,
-    start: u64,
-) -> Result<(i32, SigInfo), i32> {
-    let block = own();
-    let set = posix_signals::mask(set).map_err(|_| EINVAL)?;
-    // A signal of the set that the caller left unblocked is not refused (POSIX
-    // leaves it undefined): the wait takes it when it is pending, and a
-    // handler may run for it as it arrives.
-    // The thread's own signals first, then the process's on the page, with
-    // their information.
-    let take = || loop {
+/// Takes one pending signal of `set`: the calling thread's own first, then the process's on the
+/// page, with their information; the lowest number of each. The signal is consumed (as a sigwait
+/// does), and a real-time one leaves the next occurrence in its place.
+#[inline(always)]
+fn take_in(block: &Block, set: SigSet) -> Option<(i32, SigInfo)> {
+    loop {
         let pending = thread_pending(block);
         let eligible = pending & set;
         if eligible == 0 {
@@ -1316,7 +1437,28 @@ fn wait(
         if let Some((_, info)) = claim_thread_info(block, signal) {
             return Some((signal, info.unwrap_or_else(|| thread_info(block, signal))));
         }
-    };
+    }
+}
+
+/// Waits for a signal of `set`, which the caller blocked, until `deadline`
+/// (monotonic ns, from `timeout` read after the pending check): the signal,
+/// EAGAIN once the deadline passed, EINVAL for a bad set or timeout. A
+/// caught signal or an interrupt resumes the wait; cancellation ends it at
+/// the point (EINTR to the caller, which terminates).
+fn wait(
+    set: SigSet,
+    timeout: Option<posix_types::Timespec>,
+    start: u64,
+    eintr: bool,
+) -> Result<(i32, SigInfo), i32> {
+    let block = own();
+    let set = posix_signals::mask(set).map_err(|_| EINVAL)?;
+    // A signal of the set that the caller left unblocked is not refused (POSIX
+    // leaves it undefined): the wait takes it when it is pending, and a
+    // handler may run for it as it arrives.
+    let take = || take_in(block, set);
+    // A read of a signalfd ends with EINTR when a handler without SA_RESTART ran (`eintr`).
+    let _outer = eintr.then(|| crate::long::OuterRestart::enter(&block.flags));
     block.wait_set.store(set, Ordering::SeqCst);
     block.flags.fetch_or(flag::SIGNAL_WAIT, Ordering::SeqCst);
     let leave = || {
@@ -1352,6 +1494,9 @@ fn wait(
     let result = loop {
         if let Some(signal) = take() {
             break Ok(signal);
+        }
+        if eintr && crate::long::ending(&block.flags, false) {
+            break Err(EINTR);
         }
         probe_window(window::SIGWAIT);
         // As in a sleep: an entry between the timer and `receive` stays
@@ -1398,7 +1543,7 @@ pub fn sigtimedwait(
 ) -> Result<i32, i32> {
     let point = threads::cancel::Point::begin();
     let start = rt::time::ticks_to_ns(rt::time::now());
-    let result = wait(set, timeout, start).map(|(signal, taken)| {
+    let result = wait(set, timeout, start, false).map(|(signal, taken)| {
         if let Some(info) = info {
             *info = taken;
         }
@@ -1663,6 +1808,10 @@ pub mod window {
     pub const FUTEX: u32 = 3;
     pub const SIGWAIT: u32 = 4;
     pub const SUSPEND: u32 = 5;
+    /// A poll, select or epoll wait with a signalfd in its set, after its last look: the wait
+    /// holds there for 300 ms, whatever else happens, so that a probe sends its signal inside the
+    /// window.
+    pub const SIGNALFD: u32 = 6;
 }
 /// The site the calling thread's next wait stops at, 0 for none, and the
 /// thread (its block) the arming was for.
@@ -1703,6 +1852,14 @@ pub(crate) fn probe_window(site: u32) {
     }
     let before = parks();
     WINDOW_REACHED.store(1, Ordering::SeqCst);
+    if site == window::SIGNALFD {
+        let end = rt::time::ticks_to_ns(rt::time::now()) + 300_000_000;
+        while !rt::time::reached(end) {
+            let _ = sys::yield_now();
+        }
+        WINDOW_REACHED.store(0, Ordering::SeqCst);
+        return;
+    }
     let end = rt::time::ticks_to_ns(rt::time::now()) + 5_000_000_000;
     while parks() == before && !rt::time::reached(end) {
         let _ = sys::yield_now();

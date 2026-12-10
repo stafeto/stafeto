@@ -67,6 +67,8 @@ const COPY_WITHIN: Duration = Duration::from_secs(120);
 
 /// The bound of a freeze under load, in milliseconds of uptime.
 const FREEZE_MAX_MS: u64 = 120_000;
+/// The bound of the reply of FREEZE at the commit under load (#839), in milliseconds.
+const REPLY_MAX_MS: u64 = 5_000;
 /// The seal of the frozen layer under load may take this many times the seal of the quiet phase and
 /// `SEAL_MARGIN_MS` more. The quiet seal already runs under the budget of the hasher
 /// (`levels::LAYERD_HASHER`, 15 % of CPU 1: the budget caps the hasher in the quiet phase as well),
@@ -142,7 +144,7 @@ const MACHINE: qemu::Machine = qemu::Machine {
 /// layer service; the hasher left at its base below the programs by the check of the build of the
 /// new instance (T) or by the same seal; the worker of the layer service left at 29 with no
 /// `rt::lend` never commits the FREEZE under load.
-pub const BREAKS: [(&str, &str, &[&str]); 3] = [
+pub const BREAKS: [(&str, &str, &[&str]); 4] = [
     (
         "break-datafs-worker-at-programs",
         "datafsd",
@@ -154,6 +156,8 @@ pub const BREAKS: [(&str, &str, &[&str]); 3] = [
         &["T: ", "seal: "],
     ),
     ("break-layerd-lend-off", "layerd", &["freeze: "]),
+    // The reply of FREEZE waits for the seal, as before #839: it comes tens of seconds after the commit.
+    ("break-layerd-freeze-waits-seal", "layerd", &["R: "]),
 ];
 
 /// What one phase of the script did.
@@ -164,6 +168,8 @@ pub struct Phase {
     pub freezes: Vec<(String, u64, u64, Option<u64>)>,
     /// The instant the first layer was sealed after the commit of the freeze, in ms of uptime.
     pub sealed_ms: Option<u64>,
+    /// The instant FREEZE answered (the commit, #839), in ms of uptime.
+    pub replied_ms: Option<u64>,
     /// The instant the script ended the layer service, in ms of uptime.
     pub die_ms: Option<u64>,
     /// The end of the layer service sent to the new instance READY with its layers sealed, in ms.
@@ -278,6 +284,7 @@ pub fn phase(lines: &[String], name: &str) -> Result<Phase, String> {
         .ok_or_else(|| format!("the freeze {name}-1 was never committed"))?;
     out.freezes
         .push((format!("{name}-1"), sent, committed, at("ended", true)));
+    out.replied_ms = at("replied", false);
     out.sealed_ms = own
         .iter()
         .filter(|l| l.starts_with("layerd: layer ") && l.contains(" sealed at "))
@@ -359,6 +366,17 @@ pub fn judge(lines: &[String], quiet: &Phase, load: &Phase) -> Vec<String> {
                 "freeze: {name} was committed {} ms after the request under load, {FREEZE_MAX_MS} ms are the bound",
                 committed.saturating_sub(*sent)
             ));
+        }
+    }
+    // FREEZE answers at the commit: the reply is not held for the seal.
+    for (name, sent, _, _) in &load.freezes {
+        match load.replied_ms {
+            Some(replied) if replied.saturating_sub(*sent) <= REPLY_MAX_MS => {}
+            Some(replied) => bad.push(format!(
+                "R: the freeze {name} was answered {} ms after the request under load (at the commit), {REPLY_MAX_MS} ms are the bound",
+                replied.saturating_sub(*sent)
+            )),
+            None => bad.push(format!("R: the freeze {name} has no line of its reply")),
         }
     }
     // The seal of the layer ends with a write of COMPOSITION of the worker thread, which stands
@@ -792,6 +810,9 @@ mod tests {
                 "layerd: commit Freeze held the lock 900 us, waited 12 us for the thread, at 1100 ms of uptime"
                     .to_owned(),
             );
+            v.push(format!(
+                "layer-names: freeze {name}-1 replied at 1100 ms of uptime"
+            ));
             v.push("layerd: layer 02 sealed at 1300 ms of uptime".to_owned());
             v.push(format!(
                 "layer-names: freeze {name}-1 ended at 1500 ms of uptime, 0 STARTING answers"
@@ -1097,5 +1118,32 @@ mod tests {
         }
         let l = phase(&fine, "load").unwrap();
         assert!(!judge(&fine, &q, &l).iter().any(|b| b.starts_with("seal: ")));
+    }
+
+    #[test]
+    fn a_reply_of_freeze_that_waited_for_the_seal_fails_the_reply_check() {
+        let v = lines((8000, 1000, 400, 300), (12000, 1000, 600, 350));
+        let q = phase(&v, "quiet").unwrap();
+        let l = phase(&v, "load").unwrap();
+        assert_eq!(l.replied_ms, Some(1100));
+        assert!(!judge(&v, &q, &l).iter().any(|b| b.starts_with("R: ")));
+        // The reply at the end of the seal, 20 s after the request, is the old behaviour.
+        let mut late = v.clone();
+        let mut seen = 0;
+        for line in late.iter_mut() {
+            if line.contains("freeze load-1 replied at 1100") {
+                *line = "layer-names: freeze load-1 replied at 21000 ms of uptime".to_owned();
+            }
+            seen += 1;
+        }
+        assert!(seen > 0);
+        let l = phase(&late, "load").unwrap();
+        assert!(judge(&late, &q, &l).iter().any(|b| b.starts_with("R: ")));
+        let check = BREAKS
+            .iter()
+            .find(|b| b.0 == "break-layerd-freeze-waits-seal")
+            .unwrap()
+            .2;
+        assert!(caught_by(check, "R: the freeze load-1 was answered"));
     }
 }

@@ -25,28 +25,96 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
-pub const PARTS: &[&str] = &["peercred", "scm", "eventfd", "flock", "timerfd", "memfd"];
+pub const PARTS: &[&str] = &[
+    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd", "mmap",
+];
 
 const BEGIN: &str = "posix-fdx: begin";
 const END: &str = "posix-fdx: end";
 
-const fn programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
+const fn programs(
+    steps: &'static [&'static str],
+    probe: &'static [&'static str],
+    ramfs: &'static [&'static str],
+) -> [ImageProgram; 11] {
+    let mut file_service = crate::POSIX_PROCS_PROGRAMS[1];
+    file_service.3 = ramfs;
     [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-fdx"]),
         ("uart", "uart", crate::UART_STACK_SIZE, &[]),
         ("tty", "tty", crate::TTY_STACK_SIZE, &["quiet-steps"]),
-        crate::POSIX_PROCS_PROGRAMS[1],
+        file_service,
         ("pipe", "pipe", PIPE_STACK_SIZE, steps),
         crate::POSIX_PROCS_PROGRAMS[3],
         crate::POSIX_PROCS_PROGRAMS[4],
-        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, &[]),
+        ("posix-fdx", "posix-fdx", POSIX_STACK_SIZE, probe),
         crate::POSIX_PROCS_PROGRAMS[6],
         crate::POSIX_PROCS_PROGRAMS[8],
         crate::POSIX_PROCS_PROGRAMS[9],
     ]
 }
-pub static PROGRAMS: [ImageProgram; 11] = programs(&[]);
-pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"]);
+pub static PROGRAMS: [ImageProgram; 11] = programs(&[], &[], &[]);
+pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[], &["steps"]);
+
+/// The deliberate breaks of the layer and the services the probe must see: the feature that does
+/// the wrong thing (of the probe's program, or of the pipe service), the programs it builds, and
+/// the rows that must then print another outcome than the reference.
+pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 10] = [
+    (
+        "break-memfd-layer-offset",
+        programs(&[], &["break-memfd-layer-offset"], &[]),
+        &["memfd.shared-offset"],
+    ),
+    (
+        "break-memfd-no-zero",
+        programs(&[], &["break-memfd-no-zero"], &[]),
+        &["memfd.shrink-grow-zero"],
+    ),
+    (
+        "break-memfd-remap-copy",
+        programs(&[], &["break-memfd-remap-copy"], &[]),
+        &["memfd.mremap-maymove", "memfd.mremap-in-place"],
+    ),
+    (
+        "break-memfd-no-hold",
+        programs(&[], &["break-memfd-no-hold"], &[]),
+        &[
+            "memfd.mremap-after-close",
+            "memfd.hold-released",
+            "memfd.fork-hold",
+        ],
+    ),
+    (
+        "break-memfd-zero-floor",
+        programs(&["break-memfd-zero-floor"], &[], &[]),
+        &["memfd.zero-grant-refused"],
+    ),
+    (
+        "break-eventfd-no-sequence",
+        programs(&["break-eventfd-no-sequence"], &[], &[]),
+        &["eventfd.epollet-rewrite", "eventfd.epollet-waker"],
+    ),
+    (
+        "break-signalfd-router",
+        programs(&[], &["break-signalfd-router"], &[]),
+        &["signalfd.epoll-ready"],
+    ),
+    (
+        "break-signalfd-publish-late",
+        programs(&[], &["break-signalfd-publish-late"], &[]),
+        &["signalfd.poll-ready"],
+    ),
+    (
+        "break-ramfs-pass-leak",
+        programs(&[], &[], &["break-ramfs-pass-leak"]),
+        &["scm.ram-receiver-gone"],
+    ),
+    (
+        "break-signalfd-foreign-read",
+        programs(&[], &["break-signalfd-foreign-read"], &[]),
+        &["signalfd.thread-directed-other-not-seen"],
+    ),
+];
 
 /// The rows in `lines`, in order: the lines of the probe between its begin and end lines that
 /// read `part.row: outcome`. Err when a line of the probe is missing.
@@ -307,12 +375,19 @@ fn judge(lines: &[String], part: Option<&str>) -> Result<(), String> {
 }
 
 fn run_guest(steps: bool) -> Result<Vec<String>, String> {
+    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
+    run_programs("boot-posix-fdx.img", programs)
+}
+
+fn run_programs(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
-    let image = build_boot_image("boot-posix-fdx.img", programs, BOOT_PROFILE)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let output = run_until_all(
@@ -326,8 +401,59 @@ fn run_guest(steps: bool) -> Result<Vec<String>, String> {
     Ok(output.lines)
 }
 
-/// `cargo xtask posix-fdx [--part P]`.
+/// One break built into the probe and run: the rows it is made for must print another outcome than
+/// the reference (`linux.txt`). The images of the breaks have a name of their own, so that the
+/// jobs of `ci` that run the normal probe at the same time keep their image.
+fn break_probe(name: &str) -> Result<(), String> {
+    let Some((feature, programs, rows_named)) = BREAKS
+        .iter()
+        .find(|(n, _, _)| *n == name || n.strip_prefix("break-") == Some(name))
+    else {
+        let names: Vec<&str> = BREAKS.iter().map(|(n, _, _)| *n).collect();
+        return Err(format!("no break {name:?}; the breaks are {names:?}"));
+    };
+    let reference = parse_reference(
+        &std::fs::read_to_string(probe_dir().join("linux.txt"))
+            .map_err(|e| format!("linux.txt: {e}"))?,
+    )?;
+    let lines = run_programs("boot-posix-fdx-break.img", programs)?;
+    let guest = map(&rows(&lines)?, None)?;
+    for name in *rows_named {
+        let outcome = guest
+            .get(*name)
+            .ok_or_else(|| format!("{feature}: the probe printed no row {name}"))?;
+        let want = reference
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, o)| o)
+            .ok_or_else(|| format!("{name} is not in linux.txt"))?;
+        if outcome == want {
+            return Err(format!(
+                "{feature}: the row {name} still prints {outcome:?}; the break is not caught"
+            ));
+        }
+        println!(
+            "posix-fdx-breaks: {feature}: {name} prints {outcome:?} (the reference says {want:?})"
+        );
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-fdx-breaks`: every break of `BREAKS`, each seen by its rows.
+pub fn breaks() -> Result<(), String> {
+    for (name, _, _) in &BREAKS {
+        break_probe(name)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-fdx [--part P | --break NAME]`.
 pub fn probe(args: &[String]) -> Result<(), String> {
+    if let [flag, name] = args
+        && flag == "--break"
+    {
+        return break_probe(name);
+    }
     let part = match args {
         [] => None,
         [flag, p] if flag == "--part" => {
@@ -336,7 +462,7 @@ pub fn probe(args: &[String]) -> Result<(), String> {
             }
             Some(p.as_str())
         }
-        _ => return Err("usage: cargo xtask posix-fdx [--part P]".to_owned()),
+        _ => return Err("usage: cargo xtask posix-fdx [--part P | --break NAME]".to_owned()),
     };
     let lines = run_guest(false)?;
     judge(&lines, part)
@@ -367,6 +493,25 @@ pub fn steps() -> Result<(), String> {
             }
         }
     }
+    // The file service of RAM (tag 2 in this image): its steps are told as the pipe service's
+    // are. The methods EXPORT (87) and ADOPT (88) must stay under term B; the rest is told for
+    // the comparison with the steps before the passes.
+    let mut ram_worst = (0, 0);
+    for (kind, ticks, detail) in &longest_steps(&lines, "2") {
+        println!("RAM service method {kind}: {ticks} ticks, detail {detail}, B {TERM_B}");
+        if *kind != 64 && *ticks > ram_worst.1 {
+            ram_worst = (*kind, *ticks);
+        }
+        if matches!(*kind, 87 | 88) && *ticks > TERM_B {
+            return Err(format!(
+                "the RAM service: a step of the passes past term B: {kind} {ticks}"
+            ));
+        }
+    }
+    println!(
+        "posix-fdx-steps: the worst RAM step {} (method {}), the worst pipe step {worst} of B {TERM_B}",
+        ram_worst.1, ram_worst.0
+    );
     println!("posix-fdx-steps: the worst step {worst} of B {TERM_B}");
     Ok(())
 }

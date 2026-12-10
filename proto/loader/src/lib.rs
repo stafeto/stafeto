@@ -207,7 +207,20 @@ pub enum Names {
         deadline: u64,
         period: u64,
     },
+    /// A signalfd of the layer (`posix_abi::signalfd`), which no service holds: the new image
+    /// makes it again. `word` is `SIGNALFD_NONBLOCK` or 0; `mask` the signals it reads, as the
+    /// layer's sets are (bit n - 1 for signal n), never SIGKILL or SIGSTOP. The signals pending
+    /// for the thread that calls the exec travel elsewhere in the block.
+    Signalfd {
+        word: u32,
+        mask: u64,
+    },
 }
+
+/// The bit of the word of `Names::Signalfd`: the descriptor is non-blocking.
+pub const SIGNALFD_NONBLOCK: u32 = 1;
+/// The signals no signalfd carries (SIGKILL and SIGSTOP, bits 8 and 18 of a set).
+const SIGNALFD_UNREADABLE: u64 = 1 << 8 | 1 << 18;
 
 /// The bits of the word of `Names::Timerfd`: the clock of the timer in the low byte.
 pub const TIMERFD_REALTIME: u32 = 0;
@@ -253,6 +266,7 @@ impl Descriptor {
                 deadline,
                 period,
             } => (13, word, deadline, period),
+            Names::Signalfd { word, mask } => (14, word, mask, 0),
         };
         let mut out = [0; DESCRIPTOR];
         out[..4].copy_from_slice(&self.fd.to_le_bytes());
@@ -278,6 +292,7 @@ impl Descriptor {
         if word(1) != 8
             && word(1) != 9
             && word(1) != 13
+            && word(1) != 14
             && !(matches!(word(1), 10..=12) && ram_generation <= 1)
             && (ram_generation != 0 || pipe_generation != 0)
         {
@@ -336,6 +351,16 @@ impl Descriptor {
                     word,
                     deadline: ram_generation,
                     period: pipe_generation,
+                }
+            }
+            (14, word)
+                if word & !SIGNALFD_NONBLOCK == 0
+                    && ram_generation & SIGNALFD_UNREADABLE == 0
+                    && pipe_generation == 0 =>
+            {
+                Names::Signalfd {
+                    word,
+                    mask: ram_generation,
                 }
             }
             _ => return None,
@@ -2011,6 +2036,67 @@ mod tests {
                 word: TIMERFD_MONOTONIC | TIMERFD_ARMED,
                 deadline: 9,
                 period: 3,
+            },
+        }];
+        let mut out = vec![0; BLOCK_MAX];
+        let len = Block::write_with(
+            &mut out,
+            b"/bin/x",
+            b"/",
+            0,
+            [&b"x"[..]].into_iter(),
+            [].into_iter(),
+            &list,
+        )
+        .unwrap();
+        let read = Block::read(&out[..len]).unwrap();
+        assert_eq!(read.descriptors().next(), Some(list[0]));
+        for slot in [
+            Slot::Files,
+            Slot::Data,
+            Slot::Pipes,
+            Slot::Terminal,
+            Slot::Net,
+            Slot::Layer,
+        ] {
+            assert!(!read.needs(slot), "{slot:?}");
+        }
+    }
+
+    /// A signalfd rides in the block and back with its flag and mask, needs no slot, and a forged
+    /// word, a mask with SIGKILL or SIGSTOP or a word in the third field is refused.
+    #[test]
+    fn a_signalfd_descriptor_goes_there_and_back_and_needs_no_slot() {
+        for (word, mask) in [
+            (0, 0),
+            (SIGNALFD_NONBLOCK, 1 << 14),
+            (0, !(1u64 << 8 | 1 << 18)),
+        ] {
+            let d = Descriptor {
+                fd: 5,
+                names: Names::Signalfd { word, mask },
+            };
+            assert_eq!(Descriptor::read(&d.bytes()), Some(d));
+        }
+        let make = |word, mask| {
+            Descriptor {
+                fd: 5,
+                names: Names::Signalfd { word, mask },
+            }
+            .bytes()
+        };
+        assert_eq!(Descriptor::read(&make(2, 1)), None);
+        assert_eq!(Descriptor::read(&make(0, 1 << 8)), None);
+        assert_eq!(Descriptor::read(&make(0, 1 << 18)), None);
+        let mut forged = make(0, 1);
+        forged[20] = 1;
+        assert_eq!(Descriptor::read(&forged), None);
+        assert_eq!(u32::from_le_bytes(make(0, 1)[4..8].try_into().unwrap()), 14);
+        let list = [Descriptor {
+            fd: 5,
+            names: Names::Signalfd {
+                word: SIGNALFD_NONBLOCK,
+                mask: 1 << 9,
             },
         }];
         let mut out = vec![0; BLOCK_MAX];

@@ -317,6 +317,31 @@ pub const NETD_SWITCH: Row = row(
     How::Fixed,
     NET_T,
 );
+/// What the wire keeps of each period of the switch thread's kernel budget: its frames, the
+/// calls and the return of buffers, 150 us of each millisecond (the measurement of the overload,
+/// `docs/levels.md`).
+pub const SWITCH_WIRE_RESERVE_NS: u64 = 150_000;
+/// The time of each millisecond the switch thread gives to the entries of the consumers' rings,
+/// for a thread whose kernel budget is `budget_c_ns` (none: a service of two devices, which keeps
+/// the old 800 us): the budget less the reserve of the wire, and at least a quarter of the budget,
+/// so that the consumers go at all when the budget is small. The service counts it by the wall
+/// time around each entry. Since the change of levels only `init`, the console driver and the
+/// interrupts stand above the switch, so the wall time is never less than the thread's own time:
+/// the share ends no later than the budget allows.
+pub const fn consumer_share_ns(budget_c_ns: Option<u64>) -> u64 {
+    match budget_c_ns {
+        None => 800_000,
+        Some(c) => {
+            let by_reserve = c.saturating_sub(SWITCH_WIRE_RESERVE_NS);
+            let floor = c / 4;
+            if by_reserve > floor {
+                by_reserve
+            } else {
+                floor
+            }
+        }
+    }
+}
 /// The stack thread of the network service on CPU 0, and the first thread of the service: at the
 /// level of the services it calls (the RAM file service at its start-up and for its address
 /// settings, the entropy service at its start-up).

@@ -577,12 +577,27 @@ pub struct Switch {
     /// The next step is the first of a run: the notification began it.
     #[cfg(feature = "switch-budget-state")]
     run_first: bool,
+    /// The measurement of the periods (`netd::periodtrace`): the accumulator, what woke the next
+    /// step (0 for none: the thread went on), and the work the present step did.
+    #[cfg(feature = "switch-period-trace")]
+    pt_acc: netd::periodtrace::Acc,
+    #[cfg(feature = "switch-period-trace")]
+    pt_wake: u8,
+    #[cfg(feature = "switch-period-trace")]
+    pt_work: u32,
+    #[cfg(feature = "switch-period-trace")]
+    pt_entries: u32,
 }
 
 /// The records of the response of the switch thread's periods, which the service's main thread
 /// reads when CONFIG asks (`netd::response`).
 #[cfg(feature = "switch-response")]
 pub static RESPONSE: netd::response::Recorder = netd::response::Recorder::new();
+
+/// What the steps of the switch thread did in each period (`netd::periodtrace`), which the
+/// service's main thread reads when the probe asks.
+#[cfg(feature = "switch-period-trace")]
+pub static PERIOD_TRACE: netd::periodtrace::Recorder = netd::periodtrace::Recorder::new();
 
 /// The raw handle of the switch thread's time budget, which the service's main thread reads for
 /// the times the budget ran out (the report's `spent`); 0 for a switch with no budget.
@@ -743,6 +758,14 @@ impl Switch {
             step_free_at: 0,
             #[cfg(feature = "switch-budget-state")]
             run_first: false,
+            #[cfg(feature = "switch-period-trace")]
+            pt_acc: netd::periodtrace::Acc::new(),
+            #[cfg(feature = "switch-period-trace")]
+            pt_wake: 0,
+            #[cfg(feature = "switch-period-trace")]
+            pt_work: 0,
+            #[cfg(feature = "switch-period-trace")]
+            pt_entries: 0,
             blocked: false,
             last_sweep: 0,
             settle_until: 0,
@@ -784,6 +807,11 @@ impl Switch {
         };
         switch.lend();
         switch
+    }
+
+    /// The consumers' share of each period (`levels::consumer_share_ns`).
+    pub fn set_share(&mut self, share: u64) {
+        self.period = Period::with_share(share);
     }
 
     /// The device raises MSI-X, a vector a queue (msix.rs): `irq` is the
@@ -940,6 +968,10 @@ impl Switch {
         if let Some(t) = self.tables.as_mut() {
             t.now = (now / 1_000_000_000) as u32;
             t.now_ms = (now / 1_000_000) as u32;
+            #[cfg(feature = "switch-period-trace")]
+            {
+                self.pt_work += u32::from(!COMMANDS.to_switch.is_empty());
+            }
             commands::drain(t, &COMMANDS);
             commands::poll(t, &COMMANDS);
             // SYNs that waited for a member: members that joined get them (at most
@@ -982,6 +1014,10 @@ impl Switch {
                     break;
                 };
                 rx_budget -= 1;
+                #[cfg(feature = "switch-period-trace")]
+                {
+                    self.pt_work += 1;
+                }
                 // A frame the switch turned to the stack came in a buffer of sending.
                 if word as usize >= RX_BUFFERS {
                     self.tx.book.release(word as u16);
@@ -1000,6 +1036,10 @@ impl Switch {
                     break;
                 };
                 tx_back_budget -= 1;
+                #[cfg(feature = "switch-period-trace")]
+                {
+                    self.pt_work += 1;
+                }
                 self.tx.book.release(word as u16);
             }
         }
@@ -1012,6 +1052,10 @@ impl Switch {
                     break;
                 };
                 sub_budget -= 1;
+                #[cfg(feature = "switch-period-trace")]
+                {
+                    self.pt_work += 1;
+                }
                 let (n, len, partial) = unpack_frame(word);
                 let turned = self.stack_frame(k, n, usize::from(len), partial);
                 // A frame turned into the tables costs a copy and a route as a frame of a
@@ -1023,7 +1067,13 @@ impl Switch {
             }
         }
         match self.tx.reclaim(RECLAIM_STEP) {
-            Ok(count) => self.returned(count),
+            Ok(count) => {
+                #[cfg(feature = "switch-period-trace")]
+                {
+                    self.pt_work += count as u32;
+                }
+                self.returned(count)
+            }
             Err(broken) => fail(broken.text(true)),
         }
         let lent = self.lend();
@@ -1167,6 +1217,32 @@ impl Switch {
             pending: info.pending,
             overruns: info.overruns,
         });
+    }
+
+    /// The step that ended at `end` ran `own` ticks of the thread's own time: the step goes into
+    /// the accumulator of the periods (`netd::periodtrace`) with what the kernel says of the
+    /// budget now, one read of `object_info(BUDGET)` a step.
+    #[cfg(feature = "switch-period-trace")]
+    fn trace_step(&mut self, end: u64, own: u64, consumers_before: u64) {
+        let raw = BUDGET.load(Ordering::Relaxed);
+        let info = (raw != 0)
+            .then(|| sys::budget_info(&Handle::<Budget>::borrowed(abi::Handle(raw))).ok())
+            .flatten();
+        let note = netd::periodtrace::StepNote {
+            end_ns: end,
+            wall_ns: end.saturating_sub(self.step_free_at),
+            wake: core::mem::take(&mut self.pt_wake),
+            own_ns: rt::time::ticks_to_ns(own),
+            consumers_ns: self.period.total().wrapping_sub(consumers_before),
+            entries: self.pt_entries,
+            work: self.pt_work,
+            share_spent: !self.period.left(),
+            known: info.is_some(),
+            overruns: info.map_or(0, |i| i.overruns),
+            state: info.map_or(0, |i| i.state),
+            pending: info.map_or(0, |i| i.pending),
+        };
+        self.pt_acc.step(note, &PERIOD_TRACE);
     }
 
     /// The ticks the thread has run, its own time without the waits, for the record of the
@@ -1458,6 +1534,10 @@ impl Switch {
                 }
                 self.period.spend(now_ns().wrapping_sub(began));
             }
+        }
+        #[cfg(feature = "switch-period-trace")]
+        {
+            self.pt_entries += taken as u32;
         }
         self.budget_hit = spent;
         if spent {
@@ -1884,6 +1964,10 @@ impl Switch {
                 Err(broken) => fail(broken.text(false)),
             };
             budget -= 1;
+            #[cfg(feature = "switch-period-trace")]
+            {
+                self.pt_work += 1;
+            }
             // SAFETY: the device returned the buffer (it is used), and the
             // switch holds no other reference to it.
             let slice = unsafe { virtio_net::rings::buffer_at(self.rx.base(), n) };
@@ -2280,6 +2364,13 @@ impl Stepper for Switch {
         let began = self.ran();
         #[cfg(feature = "switch-response")]
         let own_began = self.own_ticks();
+        #[cfg(feature = "switch-period-trace")]
+        {
+            self.pt_work = 0;
+            self.pt_entries = 0;
+        }
+        #[cfg(feature = "switch-period-trace")]
+        let consumers_before = self.period.total();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
@@ -2289,6 +2380,8 @@ impl Stepper for Switch {
             RESPONSE.record(netd::response::STEP, self.step_free_at, end);
             let own = self.own_ticks().saturating_sub(own_began);
             RESPONSE.own(own);
+            #[cfg(feature = "switch-period-trace")]
+            self.trace_step(end, own, consumers_before);
             #[cfg(feature = "switch-budget-state")]
             self.note_budget_state(end, own);
             #[cfg(feature = "switch-stamps")]
@@ -2407,6 +2500,18 @@ extern "C" fn run(_: u64) -> ! {
                     {
                         switch.run_first = true;
                     }
+                }
+                #[cfg(feature = "switch-period-trace")]
+                {
+                    switch.pt_wake = match source {
+                        abi::Source::Timer => 1,
+                        abi::Source::Interrupt => 2,
+                        abi::Source::Unlabeled => 7,
+                        _ if label == crate::TX => 3,
+                        _ if label == crate::RX => 4,
+                        _ if label == crate::BACK => 5,
+                        _ => 6,
+                    };
                 }
                 if source == abi::Source::Interrupt && switch.msi.is_some() {
                     switch.count_vector(label);

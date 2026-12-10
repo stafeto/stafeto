@@ -58,13 +58,13 @@ impl Places {
         (label & OWN != 0 && slot != 0 && slot < COUNT).then_some(slot)
     }
     pub fn issue(&self, generation: u64) -> Option<u64> {
-        if generation >= 1 << 53 {
+        if generation >= 1 << 52 {
             return None;
         }
         self.allocate(|slot| OWN | generation << 9 | u64::from(slot))
     }
     pub fn issue_image(&self, generation: u64) -> Option<u64> {
-        if generation >= 1 << 53 {
+        if generation >= 1 << 52 {
             return None;
         }
         self.allocate(|slot| OWN | IMAGE_SESSION | generation << 9 | u64::from(slot))
@@ -219,6 +219,8 @@ mod tests {
         assert!(places.place(new) < COUNT);
         places.release(old);
         assert!(places.place(new) < COUNT);
+        // The generation stays clear of the mark of a pass label (bit 61 of `generation << 9`).
+        assert_eq!(places.issue(1 << 52), None);
         assert_eq!(places.issue(1 << 53), None);
         places.release(new);
         assert_eq!(places.place(new), COUNT);

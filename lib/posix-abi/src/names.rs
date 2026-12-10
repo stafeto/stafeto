@@ -16,6 +16,7 @@ use crate::change::{Request, run};
 use crate::constants::*;
 use core::ffi::c_int;
 use posix_change::{Named, Refusal, mode_allows, virtual_refusal};
+use posix_fs::layer::{PathCall, limit_retry};
 use posix_fs::{FsError, Target, Transport};
 use proto_fs::{Base, ChangeOp, RESULT_MAX};
 
@@ -483,6 +484,36 @@ fn faccessat_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Resul
     faccessat_ram(dirfd, path, mode, flags)
 }
 
+/// The calls sent again for a limit of the path jobs of a session of the RAM file service.
+static LIMIT_RETRIES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How many calls this process sent again for that limit (the probes read it).
+pub fn limit_retries() -> u32 {
+    LIMIT_RETRIES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// A call of a path to the RAM file service, sent again while the service refuses it for the limit of
+/// the path jobs of the session (16 at once, `proto_fs::SESSION_PREPARATIONS`): the rule is
+/// `posix_fs::layer::limit_retry` (a stat, an access and a readlink hold no description, so the
+/// refusal is the moment's limit; an open keeps EMFILE). Every path call of these three to the file
+/// service passes here, whether the path is plain or the layered root redirected it. The jobs that
+/// fill the table are those of the program's own threads and end, so the wait has no window (Linux
+/// blocks too), with pauses that double to 32 ms; a signal does not end it (stat has no EINTR). With
+/// no refusal the cost is one call of the closure and one match: no clock is read.
+fn ram_limit<T>(call: PathCall, mut f: impl FnMut() -> Result<T, c_int>) -> Result<T, c_int> {
+    let mut pause_ns = 1_000_000i64;
+    loop {
+        match f() {
+            Err(errno) if limit_retry(call, errno) && !cfg!(feature = "break-stat-limit-retry") => {
+                LIMIT_RETRIES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                let _ = crate::threads::sleep::pause(pause_ns);
+                pause_ns = (pause_ns * 2).min(32_000_000);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// access of a path of the file service: the part of `faccessat_once` after the routes of the
 /// other services (the layer service sends the paths of its lower set here).
 pub(crate) fn faccessat_ram(
@@ -491,6 +522,12 @@ pub(crate) fn faccessat_ram(
     mode: c_int,
     flags: c_int,
 ) -> Result<(), c_int> {
+    ram_limit(PathCall::Access, || {
+        faccessat_ram_once(dirfd, path, mode, flags)
+    })
+}
+
+fn faccessat_ram_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Result<(), c_int> {
     let effective = flags & AT_EACCESS != 0;
     let placed = place(dirfd, path)?;
     let transport = crate::shared::with_files(|files| Ok(files.transport()))?;
@@ -629,6 +666,10 @@ fn readlinkat_once(dirfd: c_int, path: &[u8], out: &mut [u8]) -> Result<usize, c
 /// readlink of a path of the file service (the part of `readlinkat_once` after the routes of the
 /// other services).
 pub(crate) fn readlinkat_ram(dirfd: c_int, path: &[u8], out: &mut [u8]) -> Result<usize, c_int> {
+    ram_limit(PathCall::Readlink, || readlinkat_ram_once(dirfd, path, out))
+}
+
+fn readlinkat_ram_once(dirfd: c_int, path: &[u8], out: &mut [u8]) -> Result<usize, c_int> {
     let placed = place(dirfd, path)?;
     // A name of the terminal exists and is no link.
     check_virtual(Named::ReadLink, &placed, None, false)?;
@@ -877,6 +918,10 @@ pub(crate) fn fstatat_ram(
     path: &[u8],
     flags: c_int,
 ) -> Result<proto_fs::NodeInfo, c_int> {
+    ram_limit(PathCall::Stat, || fstatat_ram_once(dirfd, path, flags))
+}
+
+fn fstatat_ram_once(dirfd: c_int, path: &[u8], flags: c_int) -> Result<proto_fs::NodeInfo, c_int> {
     let placed = place(dirfd, path)?;
     let transport = crate::shared::with_files(|files| Ok(files.transport()))?;
     if let Some((kind, number)) = transport

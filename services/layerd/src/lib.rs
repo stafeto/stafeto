@@ -17,6 +17,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod buildwatch;
 pub mod calls;
 pub mod change;
 pub mod changejob;
@@ -46,6 +47,7 @@ pub mod reaper;
 pub mod remove;
 pub mod scan;
 pub mod seal;
+pub mod sealwait;
 pub mod sessions;
 pub mod squash;
 pub mod starting;

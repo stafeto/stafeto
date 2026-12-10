@@ -97,6 +97,11 @@ fn consumer_mode() -> &'static str {
     }
 }
 
+/// Whether the run is on the real processor (`STAFETO_SWR_HVF=1`).
+fn hvf_wanted() -> bool {
+    std::env::var("STAFETO_SWR_HVF").is_ok_and(|v| v == "1")
+}
+
 /// The entries a paced consumer writes in each wake (`STAFETO_SWR_ENTRIES` changes it).
 fn entries(mode: Mode) -> u32 {
     std::env::var("STAFETO_SWR_ENTRIES")
@@ -909,7 +914,14 @@ fn load_commands(pace_us: u32) -> [String; 3] {
 
 /// One run: boot, the traffic, the four phases.
 fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
-    let machine = &qemu::VIRT_2G;
+    // `STAFETO_SWR_HVF=1` runs the mode `one` on the real processor (HVF) with no `-icount`: the
+    // costs of instructions the switch has there (the measurement of the overload, #877).
+    let hvf = hvf_wanted();
+    let machine = if hvf {
+        &qemu::HVF_V2_2G
+    } else {
+        &qemu::VIRT_2G
+    };
     let load = host_load();
     println!(
         "switch-response: host load at the start of the run: {load} ({})",
@@ -926,7 +938,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
     });
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net_on(machine, &forwards));
-    if mode != Mode::Two {
+    if mode != Mode::Two && !hvf {
         cmd.args(["-icount", &format!("shift=4,sleep={}", sleep())]);
     }
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;

@@ -669,6 +669,24 @@ pub enum Method {
     /// the data volume is missing (the root then writes to memory). The number lies past the
     /// methods 70 to 85 of the layer service, which this service does not serve.
     Guard = 86,
+    /// EXPORT: fd u32. The description of `fd` as a pass for SCM_RIGHTS: the reply carries one
+    /// channel handle (TRANSFER alone) whose label has the mark `PASS`, and the service holds one
+    /// reference of the description for it (the descriptor is no longer needed to keep it open).
+    /// The caller sends the pass to the process that receives the description. The reference of
+    /// an unspent pass is given up when its last copy goes (CLIENT_GONE of its label); the last
+    /// reference of a description closes it with the effects of any close (the locks of its
+    /// owner, `flock` among them, go). At most `PASSES_MAX` unspent passes in the service and
+    /// `PASSES_PER_ROOT` for a process tree: TOO_MANY_OPEN_FILES past them. BAD_FD for a number
+    /// the session does not hold published. One step, O(`PASSES_MAX`).
+    Export = 87,
+    /// ADOPT: no body, one handle: a pass of this service. The description of the pass becomes a
+    /// number of the calling session (the lowest free place), and the reference of the pass
+    /// becomes the session's. The reply has the form of CAPTURE_DESCRIPTION (status, the number
+    /// with the description slot and the random mark, the generation u64, the flags u32 of the
+    /// description). An ADOPT the service refuses (no free place, TOO_MANY_OPEN_FILES; a handle that
+    /// is no pass of this service, BAD_FD) gives the pass back in the reply with the status as the
+    /// first word of the body, unspent. One step, O(`PASSES_MAX`).
+    Adopt = 88,
 }
 
 impl Method {
@@ -744,6 +762,8 @@ impl Method {
             68 => Some(Self::ReadAtFdInto),
             69 => Some(Self::SnapshotFd),
             86 => Some(Self::Guard),
+            87 => Some(Self::Export),
+            88 => Some(Self::Adopt),
             _ => None,
         }
     }
@@ -752,8 +772,22 @@ impl Method {
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51,
-    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 67, 68, 69, 86,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 67, 68, 69, 86, 87, 88,
 ];
+
+/// The mark of the labels of passes (EXPORT), with `OWN`: bit 61, which the generation of an issued
+/// label (`generation < 1 << 52`) never reaches. A pass is no session: its label is `PASS`, a count
+/// in bits 9 to 60 and the place of the pass in the table in bits 0 to 8.
+pub const PASS: u64 = OWN | 1 << 61;
+/// The unspent passes of the service at most.
+pub const PASSES_MAX: usize = 32;
+/// The unspent passes of one process tree at most.
+pub const PASSES_PER_ROOT: usize = 8;
+
+/// Whether `label` is a pass made by EXPORT.
+pub const fn is_pass(label: u64) -> bool {
+    label & (OWN | IMAGE_SESSION | 1 << 61) == PASS
+}
 
 pub fn valid_path(path: &[u8]) -> Result<&str, Status> {
     if path.is_empty() || path.len() > MAX_PATH || path[0] != b'/' || path.contains(&0) {
@@ -841,6 +875,19 @@ mod tests {
         assert!(!may_guard(GUARDER | 3));
         assert!(!may_guard(OWN | BOOT_PROFILE | GUARDER));
         assert!(!is_layers(BOOT_PROFILE | GUARDER | 3) && !is_layers(GUARDER));
+    }
+
+    #[test]
+    fn export_and_adopt_are_listed_and_a_pass_label_is_no_session() {
+        assert_eq!(Method::from_number(87), Some(Method::Export));
+        assert_eq!(Method::from_number(88), Some(Method::Adopt));
+        assert!(METHODS.contains(&87) && METHODS.contains(&88));
+        assert_eq!(Method::from_number(89), None);
+        assert!(is_pass(PASS | 5 << 9 | 7));
+        // An issued session or image label never has the mark.
+        assert!(!is_pass(OWN | (((1 << 52) - 1) << 9) | 311));
+        assert!(!is_pass(OWN | IMAGE_SESSION | (((1 << 52) - 1) << 9) | 311));
+        assert!(!is_pass(1 << 61 | 3) && !is_pass(3));
     }
 
     #[test]

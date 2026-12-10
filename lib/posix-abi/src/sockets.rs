@@ -20,10 +20,10 @@ use core::cell::RefCell;
 use posix_fs::{Target, Transport};
 use proto_pipe::sock::{
     ADDR_INET, ADDR_NONE, ADDR_UNIX, Addr, DGRAM, DONTWAIT, FDS_MAX, INET, KIND_DATA, KIND_NET,
-    NAME_MAX, OOB, OPT_ACCEPTCONN, OPT_ATMARK, OPT_BROADCAST, OPT_DOMAIN, OPT_ERROR, OPT_KEEPALIVE,
-    OPT_PASSES, OPT_PEERCRED, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE, OUT_CTRUNC,
-    OUT_TRUNC, PASS, PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END, STREAM, Send,
-    UNIX,
+    KIND_RAM, NAME_MAX, OOB, OPT_ACCEPTCONN, OPT_ATMARK, OPT_BROADCAST, OPT_DOMAIN, OPT_ERROR,
+    OPT_KEEPALIVE, OPT_PASSES, OPT_PEERCRED, OPT_RCVBUF, OPT_REUSEADDR, OPT_SNDBUF, OPT_TYPE,
+    OUT_CTRUNC, OUT_TRUNC, PASS, PASSES_PER_MESSAGE, PEEK, Received, Recv, SEND_MAX, SOCK_END,
+    STREAM, Send, UNIX,
 };
 use proto_pipe::{Endpoint, Method};
 use proto_wire::{Reader, Status, Writer};
@@ -806,6 +806,9 @@ fn peercred(fd: i32, out: &mut [u8]) -> Result<usize, i32> {
 /// getsockopt: the int of the option into `out`; its true length, 4.
 pub fn getsockopt(fd: i32, level: i32, name: i32, out: &mut [u8]) -> Result<usize, i32> {
     if level == SOL_SOCKET && name == SO_PEERCRED {
+        if cfg!(feature = "break-wl-no-peercred") {
+            return Err(ENOPROTOOPT);
+        }
         return peercred(fd, out);
     }
     if crate::fastnet::is_fast(fd) {
@@ -928,11 +931,15 @@ fn rights(
 ) -> Result<usize, i32> {
     let mut at = 0;
     let mut count = 0;
-    while control.len() - at >= CMSG_HEADER {
+    // `at` passes the end after the last message when the buffer is no multiple of 8 (a buffer
+    // of CMSG_LEN for one descriptor is 20 bytes): the rest is then none.
+    while control.len().saturating_sub(at) >= CMSG_HEADER {
         let len = usize::from_ne_bytes(control[at..at + 8].try_into().unwrap());
         let level = i32::from_ne_bytes(control[at + 8..at + 12].try_into().unwrap());
         let ty = i32::from_ne_bytes(control[at + 12..at + 16].try_into().unwrap());
-        if len < CMSG_HEADER || at + len > control.len() {
+        // `len` is the sender's: tested against what is left of the buffer, since a sum with
+        // it would wrap for a length near the top of `usize`.
+        if len < CMSG_HEADER || len > control.len() - at {
             return Err(EINVAL);
         }
         if level != SOL_SOCKET || ty != SCM_RIGHTS {
@@ -973,6 +980,20 @@ fn rights(
                     c.out.push(pass.erase()).map_err(|_| EIO)?;
                     ids[count] = PASS + k as u32;
                     *kinds = proto_pipe::sock::with_kind(*kinds, count, KIND_DATA);
+                }
+                // A file, a directory or a random device of the RAM file service (a `shm_open`
+                // file among them) goes as a pass of that service, with the number it has in the
+                // session with it.
+                Target::Ram(ram) | Target::Random(ram) => {
+                    let mut c = carried.borrow_mut();
+                    let k = c.out.len();
+                    if k == PASSES_PER_MESSAGE {
+                        return Err(ETOOMANYREFS);
+                    }
+                    let pass = crate::ram_pass::export(ram.fd())?;
+                    c.out.push(pass.erase()).map_err(|_| EIO)?;
+                    ids[count] = PASS + k as u32;
+                    *kinds = proto_pipe::sock::with_kind(*kinds, count, KIND_RAM);
                 }
                 _ => return Err(EOPNOTSUPP),
             }
@@ -1305,6 +1326,7 @@ fn install(
             let adopted = match (pass, kind) {
                 (Ok(pass), KIND_NET) => crate::net::adopt(pass, kept),
                 (Ok(pass), KIND_DATA) => crate::data::adopt(pass, cloexec, false),
+                (Ok(pass), KIND_RAM) => crate::ram_pass::adopt(pass, cloexec, false),
                 (Ok(pass), _) => {
                     drop(pass);
                     return Err(EBADF);

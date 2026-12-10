@@ -94,6 +94,8 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
     posix_fs::set_net_release(close_description);
     posix_fs::set_epoll_release(crate::epoll::release);
     posix_fs::set_timerfd_release(crate::timerfd::release);
+    posix_fs::set_memfd_hold(crate::memfd::hold);
+    posix_fs::set_signalfd_release(crate::signalfd::release);
 }
 
 /// A forked child: `session`, the clone the parent made, takes the place of

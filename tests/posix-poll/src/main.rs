@@ -23,6 +23,18 @@ pub extern "C" fn stafeto_poll_queued() -> u64 {
     posix_abi::probe_queued()
 }
 
+/// Makes a notice of another session pending on this thread's channel.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_poll_post() -> i32 {
+    if posix_abi::probe_post() { 0 } else { -1 }
+}
+
+/// The sleeps of waits so far: each `receive` of the engine that returned.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_poll_sleeps() -> u64 {
+    posix_abi::wait::probe_sleeps()
+}
+
 /// The subscriptions dropped with a cleanup that was not confirmed.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_poll_leaks() -> u64 {

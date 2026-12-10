@@ -65,6 +65,47 @@ fn open_session() -> Option<rt::handle::Handle<rt::handle::Channel>> {
     session(&root, l::Method::Session.header())
 }
 
+/// `sealed <n>`: SEALED of the layer `n` until it is sealed (at once for a sealed layer). Prints
+/// `sealed ok number=N root=R chain=C`, or `sealed refused with <code>`.
+pub fn sealed(number: u32) -> i32 {
+    timed(format_args!("sealed {number}"), || {
+        let Some(s) = open_session() else {
+            say(format_args!("sealed FAILED: no session"));
+            return 1;
+        };
+        let mut w = Writer::new();
+        if l::write_select(
+            l::Method::Sealed,
+            &l::Selector::Number(number),
+            l::ALLOW_STACK,
+            &mut w,
+        )
+        .is_err()
+        {
+            return 1;
+        }
+        let (bytes, n) = match take_long(&s, w.as_bytes(), "sealed") {
+            Ok(done) => done,
+            Err(code) => return code,
+        };
+        match l::Sealed::read(&bytes[..n]) {
+            Ok(r) if r.is_sealed() => {
+                say(format_args!(
+                    "sealed ok number={} root={} chain={}",
+                    r.number,
+                    core::str::from_utf8(&hex(&r.root)).unwrap_or("?"),
+                    core::str::from_utf8(&hex(&r.chain)).unwrap_or("?"),
+                ));
+                0
+            }
+            _ => {
+                say(format_args!("sealed FAILED: the record"));
+                1
+            }
+        }
+    })
+}
+
 pub fn freeze(note: &[u8]) -> i32 {
     let text = core::str::from_utf8(note).unwrap_or("?");
     timed(format_args!("freeze {text}"), || freeze_run(note))
@@ -80,9 +121,69 @@ fn freeze_run(note: &[u8]) -> i32 {
         say(format_args!("freeze FAILED: the note"));
         return 1;
     }
-    match take_long(&s, w.as_bytes(), "freeze") {
-        Ok((bytes, n)) => result(&bytes[..n]),
-        Err(code) => code,
+    let (bytes, n) = match take_long(&s, w.as_bytes(), "freeze") {
+        Ok(done) => done,
+        Err(code) => return code,
+    };
+    // FREEZE answers at the commit (#839): the time of the reply is told, and the seal is waited for
+    // with SEALED.
+    let text = core::str::from_utf8(note).unwrap_or("?");
+    say(format_args!(
+        "freeze {text} replied at {} ms of uptime",
+        up_ms()
+    ));
+    let frozen = match l::Frozen::read(&bytes[..n]) {
+        Ok(f) => f,
+        Err(_) => {
+            say(format_args!("freeze FAILED: the record is none"));
+            return 1;
+        }
+    };
+    finish_freeze(&s, &bytes[..n], frozen)
+}
+
+/// The end of a FREEZE whose reply is `bytes` (the `Frozen` record at the commit): a layer already
+/// sealed is told as it is, and an unsealed one is waited for with SEALED on the session `s`
+/// (#839). Prints `freeze ok frozen=N live=M root=R chain=C`; 0 when it is sealed.
+fn finish_freeze(
+    s: &rt::handle::Handle<rt::handle::Channel>,
+    bytes: &[u8],
+    frozen: l::Frozen,
+) -> i32 {
+    if frozen.sealed.is_sealed() {
+        return result(bytes);
+    }
+    let mut ask = Writer::new();
+    if l::write_select(
+        l::Method::Sealed,
+        &l::Selector::Number(frozen.sealed.number),
+        l::ALLOW_STACK,
+        &mut ask,
+    )
+    .is_err()
+    {
+        say(format_args!("freeze FAILED: the request SEALED"));
+        return 1;
+    }
+    let (sealed, m) = match take_long(s, ask.as_bytes(), "sealed") {
+        Ok(done) => done,
+        Err(code) => return code,
+    };
+    match l::Sealed::read(&sealed[..m]) {
+        Ok(record) if record.is_sealed() => {
+            say(format_args!(
+                "freeze ok frozen={} live={} root={} chain={}",
+                record.number,
+                frozen.live,
+                core::str::from_utf8(&hex(&record.root)).unwrap_or("?"),
+                core::str::from_utf8(&hex(&record.chain)).unwrap_or("?"),
+            ));
+            0
+        }
+        _ => {
+            say(format_args!("freeze FAILED: the record of SEALED"));
+            1
+        }
     }
 }
 
@@ -278,7 +379,9 @@ pub fn queued(note: &[u8]) -> i32 {
     };
     let frozen = match take_key(&a, key_a, "queued freeze") {
         Ok((bytes, n)) => match l::Frozen::read(&bytes[..n]) {
-            Ok(f) if f.sealed.is_sealed() && f.sealed.number == live => f.sealed.number,
+            // The FREEZE answers at the commit (the layer unsealed); the ROLLBACK to that layer waited
+            // in the queue for its seal (#839).
+            Ok(f) if f.sealed.number == live => f.sealed.number,
             _ => {
                 say(format_args!("queued FAILED: the record of the freeze"));
                 return 1;
@@ -349,7 +452,11 @@ pub fn end_four(four: Four) -> i32 {
         say(format_args!("four FAILED: no answer to CANCEL"));
         return 1;
     };
-    if !matches!(long::Reply::read(answer.all()), Ok(long::Reply::Cancelled)) {
+    // The FREEZE answers at its commit (#839) and no longer holds the queue until its seal: when the
+    // copy up ends the orders behind it are decided at once, and the SQUASH of layers that do not
+    // exist was refused NOT_FOUND before this CANCEL came. Cancelled, or decided so.
+    let decided = answer.status() == l::NOT_FOUND;
+    if !decided && !matches!(long::Reply::read(answer.all()), Ok(long::Reply::Cancelled)) {
         say(format_args!(
             "four FAILED: the squash was not cancelled ({})",
             answer.status()
@@ -360,7 +467,10 @@ pub fn end_four(four: Four) -> i32 {
     let rolled = take_key(&b, kb, "rollback");
     let removed = take_key(&c, kc, "remove");
     match (frozen, rolled, removed) {
-        (Ok((bytes, n)), Err(_), Err(_)) => result(&bytes[..n]),
+        (Ok((bytes, n)), Err(_), Err(_)) => match l::Frozen::read(&bytes[..n]) {
+            Ok(frozen) => finish_freeze(&a, &bytes[..n], frozen),
+            Err(_) => result(&bytes[..n]),
+        },
         _ => {
             say(format_args!(
                 "four FAILED: the freeze ends and the two refusals come"
@@ -621,6 +731,37 @@ pub fn status(wait: bool) -> i32 {
     } else {
         status_run(false)
     }
+}
+
+/// Waits until the layer service has built its index: it says READY to init before the build (#675),
+/// and the probes that speak the names to it directly (not through the POSIX layer, whose calls wait
+/// for the build themselves) start when it has said so. A STATUS that carries the flag STARTING is
+/// asked again; None when the service does not answer.
+pub fn wait_built() -> bool {
+    let Some(s) = open_session() else {
+        return false;
+    };
+    let mut w = Writer::new();
+    if l::write_empty(l::Method::Status, &mut w).is_err() {
+        return false;
+    }
+    for _ in 0..36_000 {
+        let Some(a) = call(&s, w.as_bytes(), rt::handle::Outgoing::new()) else {
+            return false;
+        };
+        match l::Stat::read(a.all()) {
+            Ok(st) if st.flags & l::STATUS_STARTING == 0 => return true,
+            Ok(_) | Err(_) if a.status() == 0 || a.status() == l::STARTING => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn status_run(wait: bool) -> i32 {

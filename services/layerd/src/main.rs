@@ -526,6 +526,7 @@ fn main(_: u64) -> u64 {
         freeze_op: None,
         finished: Results::new(),
         freeze_frozen: None,
+        seal_waits: layerd::sealwait::SealWaits::new(),
         check_op: None,
         layer_op: None,
         freeze_level: 0,
@@ -543,6 +544,7 @@ fn main(_: u64) -> u64 {
         data_answers: 0,
         queue: layerd::queue::Queue::new(),
         last_check_ns: 0,
+        prev_check_ns: 0,
         ready_ns: 0,
         last_request_ns: 0,
         freeze_cancel: None,
@@ -575,6 +577,9 @@ fn main(_: u64) -> u64 {
         longest_step: 0,
         longest_method: 0,
         tail: TAIL_NONE,
+        ready_told: false,
+        watch: layerd::buildwatch::BuildWatch::new(),
+        build_progress: false,
         guard_tries: 0,
     };
     // The counts of `rt::lend` assume each thread stands at its base: read it back.
@@ -607,6 +612,18 @@ fn main(_: u64) -> u64 {
             lend_cost("the data thread", &thread, datathread::base());
         }
     }
+    // READY goes to init before the build: the calls of the start are done (the volume is read, the
+    // threads run, the root is being registered), the loop answers while the index is built (the
+    // names say BUILDING and the programs wait for the event READY), and the heartbeat of init
+    // watches that the service lives. The start deadline of init then covers the calls of the
+    // start and no build, so the size of the index has no limit from it. A service with nothing to
+    // build says READY at the end, as before.
+    if service.core.state == State::Starting && !cfg!(feature = "break-layerd-register-late") {
+        match rt::service::ready(&service.parent) {
+            Ok(()) => service.ready_told = true,
+            Err(why) => rt::println!("layerd: READY refused: {why:?}"),
+        }
+    }
     // The first step of the build, or READY at once for a service that has nothing to build.
     let _ = sys::notify(&service.step, 1);
     let config = Config {
@@ -619,6 +636,17 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Layerd, TABLE, 0>(&channel, &mut service, config);
     STOPPED
+}
+
+/// `probe-slow-build`: each step of the build of the index takes 8 ms more, so the build of the 8,192
+/// names runs for tens of seconds, for the probe that shows the build holds no window of the clients
+/// and no limit of the start deadline of init (`cargo xtask layer-restart probe-slow-build`).
+#[cfg(feature = "probe-slow-build")]
+fn slow_build() {
+    let until = rt::time::now() + rt::time::ns_to_ticks(8_000_000);
+    while rt::time::now() < until {
+        core::hint::spin_loop();
+    }
 }
 
 /// The cost of one change of the level of `thread` (the call `rt::lend` makes): 1,000 calls that
@@ -815,6 +843,8 @@ struct Layerd {
     /// The commit of the FREEZE is made (the layers frozen and live) and the reply waits for the
     /// seal of the layer.
     freeze_frozen: Option<(u8, u8)>,
+    /// The keys of SEALED that wait for the seal of a layer (`layerd::sealwait`).
+    seal_waits: layerd::sealwait::SealWaits,
     /// The session that has a CHECK under way and its key.
     check_op: Option<(u64, u64)>,
     /// The ROLLBACK or REMOVE under way (one at a time).
@@ -844,6 +874,9 @@ struct Layerd {
     /// The time of the last check of all the layers the service queued itself, in nanoseconds of
     /// uptime.
     last_check_ns: u64,
+    /// The value `last_check_ns` had before the check that runs now began: a check that gives way to
+    /// an order puts it back, so the next one is due at once and starts at the next quiet moment.
+    prev_check_ns: u64,
     /// When the service was first found ready by `maintenance`, in nanoseconds of uptime.
     ready_ns: u64,
     /// When the last request came, in nanoseconds of uptime (the checks the service queues itself
@@ -903,6 +936,11 @@ struct Layerd {
     /// Which of the steps after READY is next (`TAIL_*`).
     tail: u8,
     /// The refusals of GUARD so far.
+    /// READY went to init (before the build, or at its end).
+    ready_told: bool,
+    /// The watch of the build, and whether a step of it made progress since the last look.
+    watch: layerd::buildwatch::BuildWatch,
+    build_progress: bool,
     guard_tries: u8,
 }
 
@@ -917,6 +955,8 @@ const DAY_NS: u64 = 24 * 3600 * 1_000_000_000;
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
 const WORK_BUDGET: &str = "work";
 const GUARD_REFUSED: u64 = 7;
+/// The exit code of an instance whose build made no progress for `layerd::buildwatch::STALL_NS`.
+const BUILD_STALLED: u64 = layerd::buildwatch::STALL_EXIT_CODE;
 
 const TAIL_NONE: u8 = 0;
 const TAIL_GUARD: u8 = 1;
@@ -933,6 +973,7 @@ const METHODS: &[u16] = &[
     l::Method::Rollback as u16,
     l::Method::Squash as u16,
     l::Method::Check as u16,
+    l::Method::Sealed as u16,
     l::Method::Export as u16,
     l::Method::Remove as u16,
     l::Method::Freeze as u16,
@@ -1176,7 +1217,7 @@ impl Layerd {
     /// new jobs (`quiescing`).
     fn place_for(&self, label: u64) -> Result<usize, Answer> {
         if !self.core.walkable() {
-            return Err(st(layerd::starting::code(layerd::starting::Cause::Build)));
+            return Err(st(layerd::starting::building()));
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
@@ -1579,7 +1620,7 @@ impl Layerd {
     /// highest changes.
     fn lend_sync(&mut self) {
         let mut wants = layerd::lent::Wants {
-            copy: self.waiters.highest_level(),
+            copy: self.waiters.highest_copy_level(),
             commit_busy: worker::commit_busy(),
             ..layerd::lent::Wants::default()
         };
@@ -1808,8 +1849,12 @@ impl Layerd {
                 let _ = pending.answer(w.as_bytes(), rt::handle::Outgoing::new());
             } else if self.slot_of(label).is_some() {
                 match result {
-                    // The reply waits for the seal of the layer (`hash_pump`).
-                    Ok(done) => self.freeze_frozen = Some(done),
+                    // FREEZE answers at the commit, the layer unsealed: the operator waits for the
+                    // seal with SEALED. Before #839 the reply waited for it (`hash_pump`).
+                    Ok(done) if cfg!(feature = "break-layerd-freeze-waits-seal") => {
+                        self.freeze_frozen = Some(done)
+                    }
+                    Ok(done) => self.freeze_finish(Ok(done)),
                     Err(code) => self.freeze_finish(Err(code)),
                 }
             } else {
@@ -1820,21 +1865,9 @@ impl Layerd {
         self.hash_pump();
     }
 
-    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`: the layer's
-    /// root and chain id when it is sealed, zero when it is not.
-    fn freeze_record(&self, (frozen, live): (u8, u8)) -> l::Frozen {
-        let layer = self.core.composition.layer(frozen);
-        let (root, chain) = layer
-            .and_then(|x| x.root.zip(x.chain))
-            .unwrap_or(([0; l::DIGEST_LEN], [0; l::DIGEST_LEN]));
-        l::Frozen {
-            sealed: l::Sealed {
-                number: u32::from(frozen),
-                root,
-                chain,
-            },
-            live: u32::from(live),
-        }
+    /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
+    fn freeze_record(&self, done: (u8, u8)) -> l::Frozen {
+        self.core.freeze_record(done)
     }
 
     /// Orders a write of COMPOSITION at the copy thread; the time the lock of the changes is held
@@ -1976,14 +2009,21 @@ impl Layerd {
             return;
         };
         self.freeze_frozen = None;
-        let body = result.and_then(|done| {
+        if self.slot_of(label).is_none() {
+            return;
+        }
+        let record = result.map(|done| self.freeze_record(done));
+        let kept = self.finished.put_with(label, key, |buf| {
+            let record = record?;
             let mut w = proto_wire::Writer::new();
-            self.freeze_record(done)
-                .write(&mut w)
-                .map_err(|_| l::INVALID)?;
-            body_of(&w)
+            record.write(&mut w).map_err(|_| l::INVALID)?;
+            let bytes = w.as_bytes();
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
         });
-        self.finish_now(label, key, body);
+        if kept {
+            self.ops.tell(label, key);
+        }
     }
 
     /// Keeps a result for the TAKE of its session and tells the session.
@@ -2122,6 +2162,11 @@ impl Layerd {
         };
         match self.order_go(w.label, w.key, w.level, &w.order) {
             Go::Busy => {
+                // The service's own check of all the layers gives way to an order of an operator that
+                // nothing else holds back: its job at the hasher is told to stop (the same path a
+                // CHECK of a session takes to replace it), the layer it had not finished is kept and
+                // the next check goes on from it at a quiet moment.
+                self.check_gives_way(&w.order);
                 // Jobs alone are in the way: no new job is taken until they have ended, and the end
                 // of the last one asks for this step again (`notification`).
                 self.holding = self.quiescing();
@@ -2151,12 +2196,45 @@ impl Layerd {
         }
     }
 
+    /// The check of the service gives way to the order at the head of the queue when nothing but it
+    /// (and the jobs, which end by themselves) holds the order back. A check of a session, a seal, the
+    /// reaper and the build of the index do not give way: the order waits for them and keeps no job out.
+    fn check_gives_way(&mut self, order: &layerd::queue::Order) {
+        let h = self.held();
+        if h.layer_op
+            || h.freeze_op
+            || self.check_op.is_some()
+            || h.composition
+            || h.sealing
+            || h.reaping
+            || h.building
+        {
+            return;
+        }
+        let Some(layer) = self.core.check_yield() else {
+            return;
+        };
+        for place in 0..layerd::turns::PLACES {
+            if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
+                hasher::cancel_job(place);
+            }
+        }
+        self.last_check_ns = self.prev_check_ns;
+        let what = match order {
+            layerd::queue::Order::Freeze { .. } => "freeze",
+            layerd::queue::Order::Rollback(_) => "rollback",
+            layerd::queue::Order::Remove(_) => "remove",
+            layerd::queue::Order::Squash(..) => "squash",
+        };
+        rt::println!("layerd: the check of the layers gave way to a {what} at layer {layer:02}");
+    }
+
     /// What holds the order that waits first, as flags.
     fn held(&self) -> layerd::queue::Held {
         layerd::queue::Held {
             layer_op: self.layer_op.is_some(),
             freeze_op: self.freeze_op.is_some(),
-            check_op: self.check_op.is_some(),
+            check_op: layerd::queue::check_held(self.check_op.is_some(), self.core.check_in_work()),
             composition: self.core.hash.committing || !worker::commit_free(),
             sealing: self.core.sealing(),
             reaping: self.core.reaping(),
@@ -2224,6 +2302,11 @@ impl Layerd {
             || self.has_jobs()
             || self.core.reaping()
         {
+            return Go::Busy;
+        }
+        // The layer the order names is in its seal: the order waits in the queue for it (it is refused
+        // only when no seal will come).
+        if self.core.seal_pending_for(selector) {
             return Go::Busy;
         }
         let (write, count) = match kind {
@@ -2296,6 +2379,9 @@ impl Layerd {
             || self.core.hash.committing
             || !worker::commit_free()
         {
+            return Go::Busy;
+        }
+        if self.core.seal_pending_in(from, to) {
             return Go::Busy;
         }
         if let Err(code) = self.core.squash_start(from, to, Some(label)) {
@@ -2469,6 +2555,36 @@ impl Layerd {
         }
     }
 
+    /// The keys of SEALED whose layer is sealed, failed or gone are told (a function of its own: the
+    /// frame of the arrays stays out of the steps that call `hash_tell`).
+    #[inline(never)]
+    fn tell_sealed(&mut self) {
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(1150);
+        loop {
+            let core = &self.core;
+            let Some((label, key, result)) =
+                self.seal_waits.next_over(|layer| core.seal_state(layer))
+            else {
+                break;
+            };
+            if self.slot_of(label).is_none() {
+                continue;
+            }
+            let kept = self.finished.put_with(label, key, |buf| {
+                let record = result?;
+                let mut w = proto_wire::Writer::new();
+                record.write(&mut w).map_err(|_| l::INVALID)?;
+                let bytes = w.as_bytes();
+                buf[..bytes.len()].copy_from_slice(bytes);
+                Ok(bytes.len())
+            });
+            if kept {
+                self.ops.tell(label, key);
+            }
+        }
+    }
+
     /// The clients that wait for a seal (FREEZE) or a check are told when it is there.
     fn hash_tell(&mut self) {
         if let Some(done) = self.freeze_frozen
@@ -2479,6 +2595,9 @@ impl Layerd {
             if sealed || self.core.seal_hopeless(layer) {
                 self.freeze_finish(Ok(done));
             }
+        }
+        if !self.seal_waits.is_empty() {
+            self.tell_sealed();
         }
         if let Some((label, key)) = self.check_op
             && self
@@ -2600,6 +2719,11 @@ impl Layerd {
             self.lend_sync();
             return long_answer(r, proto_wire::long::Reply::Cancelled);
         }
+        // The key of SEALED stops waiting: the seal goes on.
+        if self.seal_waits.cancel(label, key) {
+            self.order_forget(place, label, key);
+            return long_answer(r, proto_wire::long::Reply::Cancelled);
+        }
         if self.check_op == Some((label, key)) {
             return self.cancel_check(place, label, key, r);
         }
@@ -2659,6 +2783,52 @@ impl Layerd {
         }
         self.freeze_op = None;
         long_answer(r, proto_wire::long::Reply::Cancelled)
+    }
+
+    /// SEALED: the wait for the seal of a frozen layer. A sealed layer answers READY with its record
+    /// at once; a layer in its seal gets a key (WAIT) that is told when the seal ends (`hash_tell`);
+    /// a failed seal answers its code, a removed layer NOT_FOUND and the live layer NOT_FROZEN.
+    #[inline(never)]
+    fn sealed(&mut self, label: u64, r: &mut Request<'_>) -> Answer {
+        let Some(place) = self.slot_of(label) else {
+            return st(l::NOT_ALLOWED);
+        };
+        let selector = match l::read_select(r.body(), l::ALLOW_STACK) {
+            Ok(s) => s,
+            Err(e) => return Answer::Status(e),
+        };
+        if let Err(Status::Unknown(code)) = self.core.gate_for_hash() {
+            return st(code);
+        }
+        let layer = match self.core.seal_state_of(&selector) {
+            layerd::hashing::SealState::Ready(record) => {
+                let mut body = proto_wire::Writer::new();
+                if record.write(&mut body).is_err() {
+                    return st(l::INVALID);
+                }
+                return long_answer(r, proto_wire::long::Reply::Ready(body.as_bytes()));
+            }
+            layerd::hashing::SealState::Failed(code) => return st(code),
+            layerd::hashing::SealState::NotFound => return st(l::NOT_FOUND),
+            layerd::hashing::SealState::NotFrozen => return st(l::NOT_FROZEN),
+            layerd::hashing::SealState::Wait => match self.core.layer_named(&selector) {
+                Some(n) => n,
+                None => return st(l::NOT_FOUND),
+            },
+        };
+        let Some(rec) = self.sessions[place].as_mut() else {
+            return st(l::NOT_ALLOWED);
+        };
+        let Ok(key) = self.ops.start(&mut rec.long, label) else {
+            return st(l::BUSY);
+        };
+        if !self.seal_waits.add(label, key, layer) {
+            if let Some(rec) = self.sessions[place].as_mut() {
+                self.ops.finish(&mut rec.long, label, key);
+            }
+            return st(l::BUSY);
+        }
+        long_answer(r, proto_wire::long::Reply::Wait(key))
     }
 
     /// CHECK: the layers to go through, the run in the loop's table, and the key of the long
@@ -2813,6 +2983,52 @@ impl Layerd {
                 self.tell_waiters(ticket);
                 self.next_commit();
             }
+        }
+    }
+
+    /// WAIT for an event of the service. The wait is answered at once, as the wait for a copy is:
+    /// 0 when the event has happened (the build is over: the request goes again), BUILDING while it
+    /// has not, and the notification the request brings is kept in the table of waiters (the
+    /// places the copies use: no copy runs during a build) and told when the event happens. A table
+    /// with no place for the waiter answers STARTING, and the program asks again after a pause.
+    fn wait_event(&mut self, event: copy::Event, r: &mut Request<'_>, label: u64) -> Answer {
+        match event {
+            copy::Event::Ready => {
+                let waiter = if r.handles.len() == 1 {
+                    let Ok(handle) = r.handles.take::<Channel>(0) else {
+                        return Answer::Status(Status::Kernel(abi::Error::WrongType));
+                    };
+                    Some(handle)
+                } else {
+                    None
+                };
+                let building = self.core.building();
+                match copy::wait_ready(&mut self.waiters, building, label, r.level(), waiter) {
+                    copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
+                    copy::ReadyWait::Held => st(l::BUILDING),
+                    copy::ReadyWait::Full(_) => {
+                        st(layerd::starting::code(layerd::starting::Cause::Copies))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The build is over (the names are served, or the service does not serve): the programs that
+    /// wait for READY are told in one step, and ask WAIT once more.
+    fn tell_ready(&mut self) {
+        let building = self.core.building() || cfg!(feature = "break-layerd-ready-unnotified");
+        #[cfg(feature = "steps")]
+        if !building && self.waiters.waiting_for(copy::Event::Ready) != 0 {
+            rt::service::step_detail(2100);
+        }
+        let mut told = 0;
+        while let Some(notify) = copy::take_ready(&mut self.waiters, building) {
+            let _ = sys::notify(&notify, 1);
+            told += 1;
+        }
+        if told != 0 {
+            rt::println!("layerd: READY told to {told} waiting programs");
         }
     }
 
@@ -3273,6 +3489,9 @@ impl Layerd {
                 // A ticket the table never gave (a bit above its place and generation) is refused:
                 // the table would read it as another ticket, and the notification kept for it would
                 // never be told.
+                if let Some(event) = copy::Event::of(ticket) {
+                    return self.wait_event(event, r, label);
+                }
                 if !copy::ticket_valid(ticket) {
                     return st(proto_fs::INVALID_ARGUMENT);
                 }
@@ -3423,6 +3642,7 @@ impl Layerd {
                 Err(e) => Answer::Status(e),
             },
             l::Method::Check => self.check(label, r),
+            l::Method::Sealed => self.sealed(label, r),
             l::Method::Rollback => self.layer_change(OpKind::Rollback, label, r),
             l::Method::Remove => self.layer_change(OpKind::Remove, label, r),
             l::Method::Squash => self.squash(label, r),
@@ -3518,6 +3738,17 @@ impl Service<0> for Layerd {
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // The build is watched: READY went to init before it, so nobody else notices a build that
+        // never ends, and its waiters have no window.
+        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
+        let progressed = core::mem::take(&mut self.build_progress);
+        if self.watch.look(self.core.building(), progressed, now) {
+            rt::println!(
+                "layerd: the build of the index made no progress for {} s, ending for a new instance",
+                layerd::buildwatch::STALL_NS / 1_000_000_000
+            );
+            sys::process_exit(BUILD_STALLED);
+        }
         // A change of level the kernel refused is made again in every step while it is pending
         // (`rt::lend`): no add or remove may be left to trigger it.
         if self.worker_lend.pending().is_some()
@@ -3533,7 +3764,6 @@ impl Service<0> for Layerd {
         if notice.label != LABEL_ORDER {
             self.kick_orders();
         }
-        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
         if self.ready_ns == 0 {
             self.ready_ns = now;
         }
@@ -3547,6 +3777,7 @@ impl Service<0> for Layerd {
         if layerd::hashing::check_may_go(now, base, self.last_request_ns, QUIET_NS, LATE_NS)
             && self.core.check_begin(&l::Selector::All, None).is_ok()
         {
+            self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
         }
         self.hash_pump();
@@ -3561,6 +3792,7 @@ impl Service<0> for Layerd {
         self.core.gone(label);
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
+        self.seal_waits.drop_label(label);
         self.lend_sync();
         if self
             .freeze_cancel
@@ -3697,10 +3929,14 @@ impl Service<0> for Layerd {
                 match self.core.guard_lower() {
                     Ok(_) => {
                         rt::println!("layerd: write guard of the root on");
-                        if let Err(why) = rt::service::ready(&self.parent) {
+                        if !self.ready_told
+                            && let Err(why) = rt::service::ready(&self.parent)
+                        {
                             rt::println!("layerd: READY refused: {why:?}");
                         }
+                        self.ready_told = true;
                         self.tail = TAIL_REPORT;
+                        self.tell_ready();
                     }
                     Err(why) => {
                         self.guard_tries += 1;
@@ -3741,10 +3977,11 @@ impl Service<0> for Layerd {
                 );
                 let (calls, waited) = self.core.volume.inner.stats.totals();
                 rt::println!(
-                    "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({})",
+                    "layerd: build made {calls} calls to the data file service and waited {} ms for them, the longest step took {} us ({}), the longest gap between two steps that made progress {} ms",
                     rt::time::ticks_to_ns(waited) / 1_000_000,
                     rt::time::ticks_to_ns(self.longest_step) / 1000,
-                    data::method_name(self.longest_method)
+                    data::method_name(self.longest_method),
+                    self.watch.longest_gap_ns() / 1_000_000
                 );
                 self.tail = TAIL_STARTING;
                 let _ = sys::notify(&self.step, 1);
@@ -3759,11 +3996,23 @@ impl Service<0> for Layerd {
             }
             _ => {}
         }
+        // `probe-stall-build`: the build stops after 100 steps and asks for no more, as a lost step
+        // would leave it (the watch of the build ends the instance, `layerd::buildwatch`).
+        #[cfg(feature = "probe-stall-build")]
+        if !self.ready && self.core.build_steps() >= 100 {
+            return;
+        }
         let started = rt::time::now();
         self.core.volume.inner.stats.begin_step();
         self.core.volume.level = datathread::build_level();
         let finished = self.core.build_step();
+        #[cfg(feature = "probe-slow-build")]
+        slow_build();
         let build_waits = self.core.take_waiting();
+        // A step that waits for the answer of an order made no progress: its answer asks for the next.
+        if !build_waits {
+            self.build_progress = true;
+        }
         if !self.ready {
             let took = rt::time::now().saturating_sub(started);
             if took > self.longest_step {
@@ -3788,11 +4037,13 @@ impl Service<0> for Layerd {
                         uptime_ms()
                     );
                     self.layer_op_result(Ok(live));
+                    self.tell_ready();
                     self.hash_pump();
                 }
                 other => {
                     rt::println!("layerd: not serving after the rollback: {other:?}");
                     self.layer_op_result(Err(l::IO));
+                    self.tell_ready();
                 }
             }
             return;
@@ -3847,8 +4098,14 @@ impl Service<0> for Layerd {
                     // READY comes with the guard (`TAIL_GUARD`).
                     self.tail = TAIL_GUARD;
                     let _ = sys::notify(&self.step, 1);
-                } else if let Err(why) = rt::service::ready(&self.parent) {
-                    rt::println!("layerd: READY refused: {why:?}");
+                } else {
+                    if !self.ready_told
+                        && let Err(why) = rt::service::ready(&self.parent)
+                    {
+                        rt::println!("layerd: READY refused: {why:?}");
+                    }
+                    self.ready_told = true;
+                    self.tell_ready();
                 }
             }
         } else {

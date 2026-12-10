@@ -16,6 +16,9 @@ pub const DEVICE: u64 = n::DEVICE;
 /// The code of `proto_layer` that says the service builds its index: ask again. The POSIX layer
 /// does not depend on `proto_layer`; the layer service's tests keep the two equal.
 pub const STARTING: u32 = 1318;
+/// The code of `proto_layer` that says the index is being built: the program waits for the event READY
+/// (`n::READY_TICKET`) and sends its request again. Kept equal to the service's by a test.
+pub const BUILDING: u32 = 1321;
 /// The code of `proto_layer` that says the service has no data volume: SESSION answers it, and the
 /// program sends every path of the root to the file service itself. Kept equal to the service's by
 /// a test, as `STARTING` is.
@@ -139,6 +142,64 @@ pub fn errno_of(code: u32) -> i32 {
 /// for a reply of another status; an error for a COPYING reply with no ticket.
 pub fn copying_ticket(reply: &[u8]) -> Option<Result<u64, i32>> {
     n::read_copying(reply).map(|ticket| ticket.map_err(|_| errno::EIO))
+}
+
+/// The calls of a path of the layered root that a redirect sends to the RAM file service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathCall {
+    Stat,
+    Access,
+    Readlink,
+    /// An open of a file: it holds a description, so a limit of its number is its answer.
+    Open,
+}
+
+/// Whether a refusal of the file service for a limit (EMFILE: the session's table of path jobs, 16
+/// at once, is full) is sent again. A stat, an access and a readlink leave no description and hold
+/// no number, so the refusal can only be the moment's limit of the path jobs of the session, which a
+/// program with many threads meets: it is a pause and a new try (`posix_abi::names::ram_limit`, which
+/// every path call of the three to the file service passes, plain or redirected by the layered
+/// root), and EMFILE only for an open, whose answer it is for POSIX.
+pub fn limit_retry(call: PathCall, errno: i32) -> bool {
+    errno == errno::EMFILE && !matches!(call, PathCall::Open)
+}
+
+/// What a status that says "ask again" asks of the caller of a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// The service builds its index (BUILDING): wait for the event READY with WAIT, which a signal
+    /// may end, with no window; then send the request again.
+    ForReady,
+    /// The service is busy (STARTING, or no job for the request): pauses that double to 32 ms, for the
+    /// window of 6.2 s.
+    Pause,
+    /// Not a status that says "ask again".
+    No,
+}
+
+/// The plan for the status of a reply to a request: BUILDING waits for the event, STARTING and the
+/// busy status of the kernel are paced retries inside the window.
+pub fn again(status: u32, busy: u32) -> Again {
+    if status == BUILDING {
+        Again::ForReady
+    } else if status == STARTING || status == busy {
+        Again::Pause
+    } else {
+        Again::No
+    }
+}
+
+/// The plan for the status of the answer to WAIT for the event READY: the build is over (0), goes on
+/// (BUILDING: the service holds the notification), the service has no place for the waiter (STARTING)
+/// or is busy: pause and ask again, with no window; the session is not bound; or a refusal.
+pub fn waited_ready(status: u32, busy: u32) -> Waited {
+    match status {
+        0 => Waited::Over,
+        BUILDING => Waited::Going,
+        proto_fs::AUTHENTICATING => Waited::Bind,
+        s if s == STARTING || s == busy => Waited::Pause,
+        _ => Waited::Failed(errno::EIO),
+    }
 }
 
 /// The tag of the label of the copy of its channel that a thread brings to WAIT: bit 62, a namespace
@@ -578,6 +639,7 @@ mod tests {
     #[test]
     fn the_codes_the_client_keeps_are_the_services() {
         assert_eq!(STARTING, proto_layer::STARTING);
+        assert_eq!(BUILDING, proto_layer::BUILDING);
         assert_eq!(NO_STORE, proto_layer::NO_STORE);
     }
 
@@ -846,5 +908,49 @@ mod tests {
             })
             .collect();
         assert_eq!(clone_plan(many).count, PLAN_MAX);
+    }
+
+    #[test]
+    fn building_waits_for_the_event_with_no_window_and_the_other_causes_pause() {
+        let busy = 0x8000_0001;
+        assert_eq!(again(BUILDING, busy), Again::ForReady);
+        assert_eq!(again(STARTING, busy), Again::Pause);
+        assert_eq!(again(busy, busy), Again::Pause);
+        assert_eq!(again(0, busy), Again::No);
+        assert_eq!(again(proto_fs::COPYING, busy), Again::No);
+        // The two codes are different, so a STARTING that is no build keeps its window.
+        assert_ne!(BUILDING, STARTING);
+    }
+
+    #[test]
+    fn the_wait_for_the_event_holds_on_building_and_ends_on_zero() {
+        let busy = 0x8000_0001;
+        assert_eq!(waited_ready(0, busy), Waited::Over);
+        assert_eq!(waited_ready(BUILDING, busy), Waited::Going);
+        // A table of waiters that is full says STARTING: pause, ask again.
+        assert_eq!(waited_ready(STARTING, busy), Waited::Pause);
+        assert_eq!(waited_ready(busy, busy), Waited::Pause);
+        assert_eq!(waited_ready(proto_fs::AUTHENTICATING, busy), Waited::Bind);
+        assert_eq!(
+            waited_ready(proto_fs::NO_ENTRY, busy),
+            Waited::Failed(errno::EIO)
+        );
+        // The wait for a copy never takes BUILDING for a notification held.
+        assert_eq!(waited(BUILDING, busy), Waited::Failed(errno::EIO));
+        // The event has a ticket of its own, and its label is the one a copy's wait cannot make.
+        assert_eq!(n::READY_TICKET & 0xff, 255);
+        assert!(waits_for(wait_label(n::READY_TICKET), n::READY_TICKET));
+        assert!(!waits_for(wait_label(n::READY_TICKET), 1 << 8));
+    }
+
+    #[test]
+    fn a_limit_of_the_path_jobs_is_retried_for_a_stat_and_is_emfile_for_an_open() {
+        for call in [PathCall::Stat, PathCall::Access, PathCall::Readlink] {
+            assert!(limit_retry(call, errno::EMFILE), "{call:?}");
+            // Any other refusal is the call's own answer.
+            assert!(!limit_retry(call, errno::ENOENT));
+            assert!(!limit_retry(call, errno::EIO));
+        }
+        assert!(!limit_retry(PathCall::Open, errno::EMFILE));
     }
 }
