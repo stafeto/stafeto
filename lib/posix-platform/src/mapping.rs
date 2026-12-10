@@ -262,6 +262,8 @@ pub(crate) fn flush_all() {
 /// Lets go of the pins of the files whose last mapping went, and tells the
 /// process service that this process maps their objects no more.
 fn close_released() {
+    // The memfds whose last mapping went after their last descriptor close in the service.
+    posix_abi::memfd::release_pending();
     loop {
         let mut files = [(0, 0, 0, false); 16];
         let n = mmap::closed_files(&mut files);
@@ -321,15 +323,18 @@ fn file_mapping(
     if len == 0 {
         return Err(EINVAL);
     }
-    // A memfd shows the parts the pipe service keeps for it.
-    if let Some(id) = call(|| posix_abi::memfd::of(fd)).ok().flatten() {
-        let transport = call(|| {
-            posix_abi::shared::with_files(|files| {
-                files.pipes().ok_or(posix_abi::constants::ENOSYS)?;
-                Ok(files.transport())
-            })
-        })?;
-        return posix_abi::memfd::map(transport, id, addr, len, prot, flags, offset);
+    // A memfd shows the parts the pipe service keeps for it. The descriptor is held while the
+    // mapping is made and recorded, so that a close in another thread waits for the hold the
+    // mapping then has on the description.
+    if let Some(result) = call(|| {
+        Ok(posix_abi::memfd::with_memfd(fd, |transport, id| {
+            posix_abi::memfd::map(transport, id, addr, len, prot, flags, offset)
+        }))
+    })
+    .ok()
+    .flatten()
+    {
+        return result;
     }
     let (_, key) = file_info(fd)?;
     // A shared mapping of a file of the data volume is ENODEV (the pages of the layer are filled
@@ -560,6 +565,24 @@ pub extern "C" fn stafeto_munmap(addr: *mut c_void, len: usize) -> c_int {
     match result {
         Ok(()) => 0,
         Err(errno) => -errno,
+    }
+}
+
+/// `mremap` of a mapping of a memfd (`posix_abi::memfd::remap`): the address of the mapping, or
+/// the negative of an errno (ENOSYS for any other mapping). The new address of `MREMAP_FIXED` is
+/// not taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_mremap(
+    addr: *mut c_void,
+    len: usize,
+    new_len: usize,
+    flags: c_int,
+) -> isize {
+    let result = call(|| posix_abi::memfd::remap(addr as usize, len, new_len, flags));
+    close_released();
+    match result {
+        Ok(address) => address as isize,
+        Err(errno) => -(errno as isize),
     }
 }
 

@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 
 #include <wayland-client.h>
@@ -84,23 +85,31 @@ static const struct wl_pair_listener pair_listener = {
 	handle_result,
 };
 
-/* The anonymous file behind a pool: memfd_create where the C library has it. */
+/* The anonymous file behind a pool: memfd_create, or a file of the runtime directory with WL_PAIR_FILE. */
 static int
 make_file(size_t size)
 {
 	int fd;
 
-#ifdef WL_PAIR_HAVE_MEMFD
-	fd = memfd_create("wl-pair", MFD_CLOEXEC);
-#else
-	const char *dir = getenv("XDG_RUNTIME_DIR");
-	char path[256];
+	/* WL_PAIR_FILE: a file of the runtime directory that is unlinked at once, as the clients do
+	 * where memfd_create is missing. */
+	if (getenv("WL_PAIR_FILE") != NULL) {
+		const char *dir = getenv("XDG_RUNTIME_DIR");
+		char path[256];
 
-	snprintf(path, sizeof path, "%s/wl-pair-XXXXXX", dir ? dir : "/tmp");
-	fd = mkostemp(path, 0);
-	if (fd >= 0)
-		unlink(path);
-#endif
+		snprintf(path, sizeof path, "%s/wl-pair-XXXXXX", dir ? dir : "/tmp");
+		fd = mkostemp(path, 0);
+		if (fd >= 0)
+			unlink(path);
+		/* libwayland asks F_GET_SEALS of every pool descriptor: on a file that is no memfd it
+		 * must fail, or the server takes the file for one that cannot shrink. */
+		if (fd >= 0 && fcntl(fd, F_GET_SEALS) != -1) {
+			fprintf(stderr, "wl-pair-client: F_GET_SEALS of a file did not fail\n");
+			exit(3);
+		}
+	} else {
+		fd = memfd_create("wl-pair", MFD_CLOEXEC);
+	}
 	if (fd < 0 || ftruncate(fd, (off_t) size) < 0) {
 		perror("wl-pair-client: file");
 		exit(1);
@@ -126,6 +135,10 @@ main(void)
 	struct wl_shm_pool *pool, *extra[3];
 	struct wl_buffer *buffer;
 	uint8_t *data;
+	/* Files of the runtime directory (WL_PAIR_FILE) cannot grow in the server's mapping (mremap
+	 * is for the mappings of a memfd), so their pool has both buffers from the start. */
+	int file_mode = getenv("WL_PAIR_FILE") != NULL;
+	size_t first = file_mode ? 2 * BUFFER_BYTES : BUFFER_BYTES;
 	int fd, i;
 
 	if (!display) {
@@ -142,25 +155,27 @@ main(void)
 	wl_pair_add_listener(state.pair, &pair_listener, &state);
 
 	/* One pool, one buffer. */
-	fd = make_file(BUFFER_BYTES);
-	data = mmap(NULL, BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	fd = make_file(first);
+	data = mmap(NULL, first, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (data == MAP_FAILED)
 		return 1;
 	fill(data, BUFFER_BYTES, 0);
-	pool = wl_shm_create_pool(state.shm, fd, BUFFER_BYTES);
+	pool = wl_shm_create_pool(state.shm, fd, first);
 	buffer = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, WIDTH * 4,
 					   WL_SHM_FORMAT_XRGB8888);
 	wl_pair_submit(state.pair, buffer, crc32(data, BUFFER_BYTES));
 	wl_display_roundtrip(display);
 
 	/* The pool grows; a second buffer lies in the new part. */
-	if (ftruncate(fd, 2 * BUFFER_BYTES) < 0)
-		return 1;
-	wl_shm_pool_resize(pool, 2 * BUFFER_BYTES);
-	munmap(data, BUFFER_BYTES);
-	data = mmap(NULL, 2 * BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (data == MAP_FAILED)
-		return 1;
+	if (!file_mode) {
+		if (ftruncate(fd, 2 * BUFFER_BYTES) < 0)
+			return 1;
+		wl_shm_pool_resize(pool, 2 * BUFFER_BYTES);
+		munmap(data, BUFFER_BYTES);
+		data = mmap(NULL, 2 * BUFFER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (data == MAP_FAILED)
+			return 1;
+	}
 	fill(data + BUFFER_BYTES, BUFFER_BYTES, 1);
 	buffer = wl_shm_pool_create_buffer(pool, BUFFER_BYTES, WIDTH, HEIGHT, WIDTH * 4,
 					   WL_SHM_FORMAT_XRGB8888);
@@ -185,8 +200,10 @@ main(void)
 	wl_display_roundtrip(display);
 
 	printf("wl-pair-client: results %d matches %d\n", state.results, state.matches);
+	/* The round trip after finish: the server has the request before the connection closes
+	 * (a closed connection is a hang-up the server may take before it reads what is left). */
 	wl_pair_finish(state.pair);
-	wl_display_flush(display);
+	wl_display_roundtrip(display);
 	wl_display_disconnect(display);
 	return state.results == 5 && state.matches == 5 ? 0 : 1;
 }

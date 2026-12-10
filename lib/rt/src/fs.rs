@@ -623,6 +623,48 @@ impl Files {
         Ok(CapturedDescription { held, flags })
     }
 
+    /// EXPORT of the published description `fd` as a pass (`Method::Export`): a channel handle
+    /// that holds one reference of it, to send in an SCM_RIGHTS message.
+    pub fn export(&self, fd: u32) -> Result<Handle<Channel>, Status> {
+        let mut w = Writer::new();
+        Method::Export.header().write(&mut w)?;
+        w.u32(fd)?;
+        let mut reply = Self::send_on(&self.channel, w.as_bytes())?;
+        match Status::from_code(Self::reply_code(&reply)?) {
+            Status::Ok if reply.len == 4 && reply.handles.len() == 1 => {
+                reply.handles.take(0).map_err(Status::Kernel)
+            }
+            Status::Ok => Err(Status::BadSize),
+            status => Err(status),
+        }
+    }
+
+    /// ADOPT of a pass received in an SCM_RIGHTS message (`Method::Adopt`): the description it
+    /// holds becomes a number of this session, as CAPTURE_DESCRIPTION describes it. A refusal
+    /// brings the pass back unspent with the status (None when the pass left with a request
+    /// that failed).
+    pub fn adopt(
+        &self,
+        pass: Handle<Channel>,
+    ) -> Result<CapturedDescription, (Status, Option<Handle<Channel>>)> {
+        let mut w = Writer::new();
+        if let Err(e) = Method::Adopt.header().write(&mut w) {
+            return Err((e, Some(pass)));
+        }
+        let mut reply = sys::send_handles(&self.channel, w.as_bytes(), [pass.erase()])
+            .map_err(|refused| (Status::Kernel(refused.error), None))?;
+        let code = Self::reply_code(&reply).map_err(|e| (e, None))?;
+        if code != 0 {
+            let back = if reply.handles.len() == 1 {
+                reply.handles.take::<Channel>(0).ok()
+            } else {
+                None
+            };
+            return Err((Status::from_code(code), back));
+        }
+        Self::capture_description_reply(&reply).map_err(|e| (e, None))
+    }
+
     /// The file service tells the process service that the caller has the
     /// published `fd` open and may map the file's shared memory
     /// (`Method::ShareGrant`); the status of the refusal otherwise.

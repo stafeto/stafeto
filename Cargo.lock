@@ -2210,6 +2210,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wl-pair-client"
+version = "0.1.0"
+dependencies = [
+ "posix-crt",
+]
+
+[[package]]
+name = "wl-pair-server"
+version = "0.1.0"
+dependencies = [
+ "posix-crt",
+]
+
+[[package]]
 name = "wm"
 version = "0.1.0"
 dependencies = [

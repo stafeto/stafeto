@@ -74,6 +74,7 @@ pub mod pipes;
 pub mod process;
 #[cfg(feature = "procfs")]
 pub mod procfs;
+pub mod ram_pass;
 pub mod random;
 pub mod relibc;
 pub mod resources;
@@ -81,6 +82,7 @@ pub mod sched;
 pub mod script;
 pub mod shared;
 pub mod shares;
+pub mod signalfd;
 pub mod signals;
 pub mod sockets;
 pub mod synchronization;
@@ -493,9 +495,20 @@ fn read_inner(number: c_int, buffer: &mut [u8]) -> Result<usize, c_int> {
 fn read_file_large(fd: u32, buffer: &mut [u8]) -> Option<Result<usize, c_int>> {
     // Only a file of the RAM service is held for it; the kind is looked at under the lock of the
     // files without a hold, so that the other descriptors are held once, by their own reads.
-    let ram = shared::with_fd(fd, |files| files.target(fd).map_err(error))
-        .is_ok_and(|target| matches!(target, posix_fs::Target::Ram(_)));
-    if !ram {
+    let seen = shared::with_fd(fd, |files| files.target(fd).map_err(error));
+    // A memfd of more than one message goes through windows of its parts at once (a smaller read
+    // is answered in `shared::read_reply`); the lookup is the one this read makes anyway.
+    if let Ok(posix_fs::Target::Pipe(id)) = seen
+        && proto_pipe::memfd::is_memfd(id)
+    {
+        return Some(shared::held(fd, |transport, target| match target {
+            posix_fs::Target::Pipe(id) if proto_pipe::memfd::is_memfd(id) => {
+                memfd::read(transport, id, buffer, None)
+            }
+            _ => Err(EBADF),
+        }));
+    }
+    if !seen.is_ok_and(|target| matches!(target, posix_fs::Target::Ram(_))) {
         return None;
     }
     let result =
@@ -829,6 +842,7 @@ pub fn pipe_status_flags(number: c_int, set: Option<c_int>) -> Result<Option<c_i
         }
         posix_fs::Target::Net(net) => net::status_flags(net.description, set).map(Some),
         posix_fs::Target::Timerfd(id) => timerfd::status_flags(id, set).map(Some),
+        posix_fs::Target::Signalfd(id) => signalfd::status_flags(id, set).map(Some),
         // A file or directory of /proc, and a directory of the layer service, is read only.
         posix_fs::Target::Proc(_) | posix_fs::Target::Layer(_) => Ok(Some(0)),
         _ => Ok(None),

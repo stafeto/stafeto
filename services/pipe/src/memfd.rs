@@ -14,10 +14,11 @@ use proto_pipe::Endpoint;
 use proto_pipe::RDWR;
 use proto_pipe::event::EVENTFDS;
 use proto_pipe::memfd::{
-    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_PARTS, MEMFD_END, MEMFDS,
-    MEMFDS_PER_ROOT, NAME_KEPT, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS, PARTS_MAX, PARTS_PER_ROOT,
-    SEAL_EXEC, SEAL_FUTURE_WRITE, SEAL_GROW, SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD,
-    SEALS_ALL, SEALS_GET, SIZE_MAX, STALE,
+    ALLOW_SEALING, MAP_MODE_READ, MAP_MODE_WRITE, MAP_MODE_WRITE_IF, MAP_MODE_ZERO, MAP_PARTS,
+    MEMFD_END, MEMFDS, MEMFDS_PER_ROOT, NAME_KEPT, NO_DATA, NO_MORE, NO_SPACE, NOEXEC_SEAL, PARTS,
+    PARTS_MAX, PARTS_PER_ROOT, RW_AT, RW_READ, RW_SEEK, RW_WRITE, SEAL_EXEC, SEAL_FUTURE_WRITE,
+    SEAL_GROW, SEAL_SEAL, SEAL_SHRINK, SEAL_WRITE, SEALED, SEALS_ADD, SEALS_ALL, SEALS_GET,
+    SIZE_MAX, STALE, WHENCE_CUR, WHENCE_DATA, WHENCE_END, WHENCE_HOLE, WHENCE_SET,
 };
 use proto_wire::watch;
 
@@ -36,6 +37,8 @@ pub(super) struct Memfd {
     size: u32,
     capacity: u32,
     root: u64,
+    /// The offset of the open file description, which every session that holds it shares.
+    offset: u64,
     /// The part slots, in the order of the file.
     slots: [u8; PARTS_MAX],
     name: [u8; NAME_KEPT],
@@ -52,6 +55,7 @@ impl Memfd {
         size: 0,
         capacity: 0,
         root: 0,
+        offset: 0,
         slots: [0; PARTS_MAX],
         name: [0; NAME_KEPT],
     };
@@ -88,6 +92,18 @@ pub struct Part {
     pub bytes: u64,
     pub refs: u64,
     pub mappings: u64,
+}
+
+/// What MEMFD_RW answers: the place the bytes of the call start at (the new offset for a seek),
+/// their count, the size and the capacity of the file, and whether the call was done (a write
+/// whose end is above the capacity is not: the caller grows the file first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RwOut {
+    pub place: u64,
+    pub count: u64,
+    pub size: u64,
+    pub capacity: u64,
+    pub done: bool,
 }
 
 /// What MEMFD_MAP answers: the size, and up to MAP_PARTS parts as (slot, start, bytes).
@@ -146,6 +162,17 @@ impl Default for Memfds {
 
 fn round_up(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE) * PAGE
+}
+
+/// The first byte a `MAP_MODE_ZERO` grant may start at for a file of `size` bytes: the first page
+/// with no byte of the file. (`break-memfd-zero-floor` starts the grant at the page that holds
+/// the end.)
+fn zero_floor(size: u64) -> u64 {
+    if cfg!(feature = "break-memfd-zero-floor") {
+        size / PAGE * PAGE
+    } else {
+        round_up(size)
+    }
 }
 
 impl Pipes {
@@ -207,22 +234,23 @@ impl Pipes {
         Ok(id)
     }
 
-    /// MEMFD_TRUNCATE: the size becomes `size`. `Ok((true, capacity))` when it is set;
-    /// `Ok((false, capacity))` when it is above the capacity and a part must come first
-    /// (`memfd_grow`), with nothing changed. SEALED when `SEAL_SHRINK` or `SEAL_GROW` forbids the
-    /// change, NO_SPACE past SIZE_MAX.
+    /// MEMFD_TRUNCATE: the size becomes `size`. `Ok((true, capacity, was))` when it is set (`was`
+    /// the size before: the bytes from `size` to `was` left the file, and the caller zeroes them,
+    /// so that a later growth within the parts shows zeros); `Ok((false, capacity, was))` when it
+    /// is above the capacity and a part must come first (`memfd_grow`), with nothing changed.
+    /// SEALED when `SEAL_SHRINK` or `SEAL_GROW` forbids the change (a write seal does not),
+    /// NO_SPACE past SIZE_MAX.
     pub fn memfd_truncate(
         &mut self,
         held: &Held,
         endpoint: Endpoint,
         size: u64,
-    ) -> Result<(bool, u64), u32> {
+    ) -> Result<(bool, u64, u64), u32> {
         let slot = self.memfd_slot(held, endpoint)?;
         let m = &mut self.memfds.m[slot];
         let current = u64::from(m.size);
-        if size < current && u32::from(m.seals) & SEAL_SHRINK != 0
-            || size > current && u32::from(m.seals) & SEAL_GROW != 0
-        {
+        let seals = u32::from(m.seals);
+        if size < current && seals & SEAL_SHRINK != 0 || size > current && seals & SEAL_GROW != 0 {
             return Err(SEALED);
         }
         if size > SIZE_MAX {
@@ -230,10 +258,105 @@ impl Pipes {
         }
         let capacity = u64::from(m.capacity);
         if size > capacity {
-            return Ok((false, capacity));
+            return Ok((false, capacity, current));
         }
         m.size = size as u32;
-        Ok((true, capacity))
+        Ok((true, capacity, current))
+    }
+
+    /// MEMFD_RW: one step of a read, a write or a seek on the description `endpoint` (the bytes
+    /// move in the caller). `at` is the place of a read or write that leaves the offset alone
+    /// (pread, pwrite), `length` the bytes asked, `position` and `whence` the seek. See
+    /// proto_pipe::memfd for the answers and refusals.
+    pub fn memfd_rw(
+        &mut self,
+        held: &Held,
+        endpoint: Endpoint,
+        operation: u32,
+        length: u64,
+        position: i64,
+        mode: u32,
+    ) -> Result<RwOut, u32> {
+        let slot = self.memfd_slot(held, endpoint)?;
+        let m = &mut self.memfds.m[slot];
+        let size = u64::from(m.size);
+        let capacity = u64::from(m.capacity);
+        let seals = u32::from(m.seals);
+        let out = |place, count, done| RwOut {
+            place,
+            count,
+            size,
+            capacity,
+            done,
+        };
+        match operation {
+            RW_READ | RW_WRITE => {
+                if mode & !RW_AT != 0 {
+                    return Err(INVALID);
+                }
+                let at = mode & RW_AT != 0;
+                let place = if at {
+                    u64::try_from(position).map_err(|_| INVALID)?
+                } else {
+                    m.offset
+                };
+                if operation == RW_READ {
+                    let count = length.min(size.saturating_sub(place));
+                    if !at {
+                        m.offset = place + count;
+                    }
+                    return Ok(out(place, count, true));
+                }
+                if seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0 {
+                    return Err(SEALED);
+                }
+                if length == 0 {
+                    return Ok(out(place, 0, true));
+                }
+                let end = place.checked_add(length).ok_or(NO_SPACE)?;
+                if end > SIZE_MAX {
+                    return Err(NO_SPACE);
+                }
+                if end > size && seals & SEAL_GROW != 0 {
+                    return Err(SEALED);
+                }
+                if end > capacity {
+                    return Ok(out(place, 0, false));
+                }
+                if end > size {
+                    m.size = end as u32;
+                }
+                if !at {
+                    m.offset = end;
+                }
+                Ok(RwOut {
+                    size: u64::from(m.size),
+                    ..out(place, length, true)
+                })
+            }
+            RW_SEEK => {
+                let base = match mode {
+                    WHENCE_SET | WHENCE_DATA | WHENCE_HOLE => 0,
+                    WHENCE_CUR => i128::from(m.offset),
+                    WHENCE_END => i128::from(size),
+                    _ => return Err(INVALID),
+                };
+                let target = base + i128::from(position);
+                let target = u64::try_from(target).map_err(|_| INVALID)?;
+                if matches!(mode, WHENCE_DATA | WHENCE_HOLE) {
+                    // A file has no holes: its data runs to the end, where the one hole starts.
+                    if target >= size {
+                        return Err(NO_DATA);
+                    }
+                    let found = if mode == WHENCE_DATA { target } else { size };
+                    m.offset = found;
+                    return Ok(out(found, 0, true));
+                }
+                m.offset = target;
+                Ok(out(target, 0, true))
+            }
+            _ => Err(INVALID),
+        }
     }
 
     /// MEMFD_GROW: the part of `part_bytes` bytes (the caller checked it with the kernel) joins
@@ -320,6 +443,11 @@ impl Pipes {
             MAP_MODE_WRITE if forbidden => return Err(SEALED),
             MAP_MODE_WRITE => true,
             MAP_MODE_WRITE_IF => !forbidden,
+            // The pages a shortening cut off hold no byte of the file: the caller zeroes them
+            // whatever the seals say. The page that holds the new end keeps bytes of the file and
+            // is no part of the grant (the service zeroes its tail itself, in MEMFD_TRUNCATE).
+            MAP_MODE_ZERO if offset < zero_floor(u64::from(m.size)) => return Err(SEALED),
+            MAP_MODE_ZERO => true,
             _ => return Err(INVALID),
         };
         let end = offset.checked_add(length).ok_or(INVALID)?;
@@ -346,6 +474,22 @@ impl Pipes {
             start = after;
         }
         Ok(out)
+    }
+
+    /// The part slot that holds byte `byte` of the memfd `endpoint` and the byte's place in the
+    /// part: None past the capacity.
+    pub fn memfd_locate(&self, endpoint: Endpoint, byte: u64) -> Option<(usize, u64)> {
+        let m = self.memfds.m.get(endpoint.slot())?;
+        let mut start = 0u64;
+        for k in 0..usize::from(m.parts) {
+            let part = usize::from(m.slots[k]);
+            let after = start + u64::from(self.memfds.bytes[part]);
+            if byte < after {
+                return Some((part, byte - start));
+            }
+            start = after;
+        }
+        None
     }
 
     /// MEMFD_SEALS: the seals as they are (`SEALS_GET`), or with `seals` added (`SEALS_ADD`).
@@ -506,7 +650,7 @@ mod tests {
 
     /// Grows the file to `size` by one part of whole pages.
     fn grow(p: &mut Pipes, held: &Held, e: Endpoint, size: u64) -> Result<usize, u32> {
-        let (done, capacity) = p.memfd_truncate(held, e, size)?;
+        let (done, capacity, _) = p.memfd_truncate(held, e, size)?;
         assert!(!done);
         p.memfd_grow(held, e, 1, capacity, size, part(round_up(size) - capacity))
     }
@@ -543,14 +687,17 @@ mod tests {
             assert_eq!(p.memfd_stat(&held, e).unwrap().1 as u64, k * PAGE);
         }
         assert_eq!(p.memfds.m[e.slot()].parts as usize, PARTS_MAX);
-        let (done, capacity) = p.memfd_truncate(&held, e, 9 * PAGE).unwrap();
+        let (done, capacity, _) = p.memfd_truncate(&held, e, 9 * PAGE).unwrap();
         assert!(!done);
         assert_eq!(
             p.memfd_grow(&held, e, 1, capacity, 9 * PAGE, part(PAGE)),
             Err(NO_SPACE)
         );
         // A size within the capacity needs no part, and a size past the greatest is no space.
-        assert_eq!(p.memfd_truncate(&held, e, 100), Ok((true, 8 * PAGE)));
+        assert_eq!(
+            p.memfd_truncate(&held, e, 100),
+            Ok((true, 8 * PAGE, 8 * PAGE))
+        );
         assert_eq!(p.memfd_stat(&held, e), Ok((e.slot() as u32, 100)));
         assert_eq!(p.memfd_truncate(&held, e, SIZE_MAX + 1), Err(NO_SPACE));
     }
@@ -608,7 +755,10 @@ mod tests {
         let mut held = Held::default();
         let e = make(&mut p, &mut held, 0);
         grow(&mut p, &held, e, 3 * PAGE).unwrap();
-        assert_eq!(p.memfd_truncate(&held, e, PAGE), Ok((true, 3 * PAGE)));
+        assert_eq!(
+            p.memfd_truncate(&held, e, PAGE),
+            Ok((true, 3 * PAGE, 3 * PAGE))
+        );
         let out = p
             .memfd_map(&held, e, 0, 3 * PAGE, MAP_MODE_READ, 0)
             .unwrap();
@@ -656,7 +806,10 @@ mod tests {
         // Shrink.
         p.memfd_seals(&held, e, SEALS_ADD, SEAL_SHRINK).unwrap();
         assert_eq!(p.memfd_truncate(&held, e, PAGE), Err(SEALED));
-        assert_eq!(p.memfd_truncate(&held, e, 2 * PAGE), Ok((true, 2 * PAGE)));
+        assert_eq!(
+            p.memfd_truncate(&held, e, 2 * PAGE),
+            Ok((true, 2 * PAGE, 2 * PAGE))
+        );
         assert!(grow(&mut p, &held, e, 3 * PAGE).is_ok());
         // Grow.
         p.memfd_seals(&held, e, SEALS_ADD, SEAL_GROW).unwrap();
@@ -682,7 +835,7 @@ mod tests {
             .memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE_IF, 0)
             .unwrap();
         assert!(!soft.writable && soft.count == 1);
-        assert_eq!(p.memfd_map(&held, e, 0, PAGE, 3, 0), Err(INVALID));
+        assert_eq!(p.memfd_map(&held, e, 0, PAGE, 4, 0), Err(INVALID));
         // The future write seal acts alone.
         let f = make(&mut p, &mut held, ALLOW_SEALING);
         grow(&mut p, &held, f, PAGE).unwrap();
@@ -732,7 +885,7 @@ mod tests {
     fn grown(p: &mut Pipes, held: &mut Held, root: u64, parts: u64) -> Endpoint {
         let e = Endpoint::anonymous(p.memfd_create(held, root, 0, b"").unwrap());
         for k in 1..=parts {
-            let (_, capacity) = p.memfd_truncate(held, e, k * PAGE).unwrap();
+            let (_, capacity, _) = p.memfd_truncate(held, e, k * PAGE).unwrap();
             p.memfd_grow(held, e, root, capacity, k * PAGE, part(PAGE))
                 .unwrap();
         }
@@ -749,7 +902,7 @@ mod tests {
         }
         // The root has 64 parts: no more, though the service has 64 places left.
         let more = Endpoint::anonymous(p.memfd_create(&mut held, 5, 0, b"").unwrap());
-        let (_, capacity) = p.memfd_truncate(&held, more, PAGE).unwrap();
+        let (_, capacity, _) = p.memfd_truncate(&held, more, PAGE).unwrap();
         assert_eq!(
             p.memfd_grow(&held, more, 5, capacity, PAGE, part(PAGE)),
             Err(NO_SPACE)
@@ -787,7 +940,7 @@ mod tests {
         }
         assert_eq!(p.memfds.parts_used(), PARTS);
         let e = Endpoint::anonymous(p.memfd_create(&mut held, 3, 0, b"").unwrap());
-        let (_, capacity) = p.memfd_truncate(&held, e, PAGE).unwrap();
+        let (_, capacity, _) = p.memfd_truncate(&held, e, PAGE).unwrap();
         assert_eq!(
             p.memfd_grow(&held, e, 3, capacity, PAGE, part(PAGE)),
             Err(NO_SPACE)
@@ -799,7 +952,7 @@ mod tests {
         let mut p = pipes();
         let mut held = Held::default();
         let e = make(&mut p, &mut held, 0);
-        let (_, capacity) = p.memfd_truncate(&held, e, PAGE).unwrap();
+        let (_, capacity, _) = p.memfd_truncate(&held, e, PAGE).unwrap();
         for held_part in [
             Part {
                 refs: 2,
@@ -992,6 +1145,165 @@ mod tests {
             p.sock_send(&held, 2, a, DONTWAIT, &[e.id], &Addr::NONE, b"x", &mut w),
             Ok(Some(1))
         );
+    }
+
+    #[test]
+    fn a_shortening_reports_the_old_size_and_a_write_seal_leaves_it_to_the_zeroing() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, ALLOW_SEALING);
+        grow(&mut p, &held, e, 3 * PAGE).unwrap();
+        assert_eq!(
+            p.memfd_truncate(&held, e, 10),
+            Ok((true, 3 * PAGE, 3 * PAGE))
+        );
+        // A growth within the parts reports the size it had.
+        assert_eq!(p.memfd_truncate(&held, e, PAGE), Ok((true, 3 * PAGE, 10)));
+        // A write seal does not stop a shortening; the pages cut off map for zeroing, the page
+        // that holds the new end and the rest of the file do not.
+        p.memfd_seals(&held, e, SEALS_ADD, SEAL_FUTURE_WRITE | SEAL_WRITE)
+            .unwrap();
+        assert_eq!(
+            p.memfd_truncate(&held, e, PAGE - 20),
+            Ok((true, 3 * PAGE, PAGE))
+        );
+        assert_eq!(
+            p.memfd_map(&held, e, 0, PAGE, MAP_MODE_WRITE, 0),
+            Err(SEALED)
+        );
+        // The page that holds the new end keeps bytes of the file: no grant starts there, nor
+        // before it (the break `break-memfd-zero-floor` grants it).
+        assert_eq!(
+            p.memfd_map(&held, e, 0, 2 * PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        assert_eq!(
+            p.memfd_map(&held, e, PAGE - 20, PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        // The pages after it hold none, and are granted.
+        let cut = p
+            .memfd_map(&held, e, PAGE, 2 * PAGE, MAP_MODE_ZERO, 0)
+            .unwrap();
+        assert!(cut.writable && cut.count == 1);
+        // The tail of the page of the end is the service's to zero: where it is.
+        assert_eq!(
+            p.memfd_locate(e, PAGE - 20),
+            Some((cut.parts[0].0 as usize, PAGE - 20))
+        );
+        assert_eq!(p.memfd_locate(e, 3 * PAGE), None);
+        // A file that grew over the range keeps its content: the grant moves with the size.
+        assert_eq!(
+            p.memfd_truncate(&held, e, 2 * PAGE),
+            Ok((true, 3 * PAGE, PAGE - 20))
+        );
+        assert_eq!(
+            p.memfd_map(&held, e, PAGE, PAGE, MAP_MODE_ZERO, 0),
+            Err(SEALED)
+        );
+        assert!(
+            p.memfd_map(&held, e, 2 * PAGE, PAGE, MAP_MODE_ZERO, 0)
+                .is_ok()
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rw(
+        p: &mut Pipes,
+        held: &Held,
+        e: Endpoint,
+        op: u32,
+        len: u64,
+        pos: i64,
+        mode: u32,
+    ) -> Result<RwOut, u32> {
+        p.memfd_rw(held, e, op, len, pos, mode)
+    }
+
+    #[test]
+    fn the_offset_is_the_files_and_a_read_stops_at_the_end() {
+        let mut p = pipes();
+        let mut a = Held::default();
+        let e = make(&mut p, &mut a, 0);
+        grow(&mut p, &a, e, 100).unwrap();
+        // A second session holds the description: the offset is shared.
+        let mut b = Held::default();
+        b.add(e.id as usize);
+        p.memfds.m[e.slot()].refs += 1;
+        let first = rw(&mut p, &a, e, RW_READ, 60, 0, 0).unwrap();
+        assert_eq!((first.place, first.count), (0, 60));
+        let second = rw(&mut p, &b, e, RW_READ, 60, 0, 0).unwrap();
+        assert_eq!((second.place, second.count), (60, 40));
+        let third = rw(&mut p, &a, e, RW_READ, 60, 0, 0).unwrap();
+        assert_eq!((third.place, third.count), (100, 0));
+        // A read at a position leaves the offset alone.
+        let at = rw(&mut p, &a, e, RW_READ, 10, 95, RW_AT).unwrap();
+        assert_eq!((at.place, at.count), (95, 5));
+        assert_eq!(rw(&mut p, &a, e, RW_READ, 1, -1, RW_AT), Err(INVALID));
+        assert_eq!(rw(&mut p, &a, e, RW_READ, 1, 0, 0).unwrap().place, 100);
+    }
+
+    #[test]
+    fn a_write_grows_the_size_within_the_capacity_and_asks_for_a_part_past_it() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, ALLOW_SEALING);
+        grow(&mut p, &held, e, PAGE).unwrap();
+        let w = rw(&mut p, &held, e, RW_WRITE, 10, 0, 0).unwrap();
+        assert_eq!((w.place, w.count, w.size, w.done), (0, 10, PAGE, true));
+        // Past the capacity nothing changes and the caller is told to grow.
+        let more = rw(&mut p, &held, e, RW_WRITE, 2 * PAGE, 0, 0).unwrap();
+        assert!(!more.done);
+        assert_eq!((more.place, more.capacity), (10, PAGE));
+        assert_eq!(
+            rw(&mut p, &held, e, RW_SEEK, 0, 0, WHENCE_CUR)
+                .unwrap()
+                .place,
+            10
+        );
+        // A write at a position beyond the size of a file whose parts reach it sets the size.
+        assert_eq!(p.memfd_truncate(&held, e, 5), Ok((true, PAGE, PAGE)));
+        let at = rw(&mut p, &held, e, RW_WRITE, 3, 100, RW_AT).unwrap();
+        assert_eq!((at.place, at.count, at.size), (100, 3, 103));
+        assert_eq!(
+            rw(&mut p, &held, e, RW_SEEK, 0, 0, WHENCE_CUR)
+                .unwrap()
+                .place,
+            10
+        );
+        assert_eq!(
+            rw(&mut p, &held, e, RW_WRITE, SIZE_MAX, 1, RW_AT),
+            Err(NO_SPACE)
+        );
+        // The seals: a write seal stops every write, a grow seal one past the size.
+        p.memfd_seals(&held, e, SEALS_ADD, SEAL_GROW).unwrap();
+        assert_eq!(rw(&mut p, &held, e, RW_WRITE, 1, 103, RW_AT), Err(SEALED));
+        assert_eq!(
+            rw(&mut p, &held, e, RW_WRITE, 1, 102, RW_AT).unwrap().count,
+            1
+        );
+        p.memfd_seals(&held, e, SEALS_ADD, SEAL_WRITE).unwrap();
+        assert_eq!(rw(&mut p, &held, e, RW_WRITE, 1, 0, RW_AT), Err(SEALED));
+        assert_eq!(rw(&mut p, &held, e, RW_READ, 1, 0, RW_AT).unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_seek_follows_the_whence_and_a_file_has_no_holes() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let e = make(&mut p, &mut held, 0);
+        grow(&mut p, &held, e, 100).unwrap();
+        let seek = |p: &mut Pipes, pos: i64, whence: u32| rw(p, &held, e, RW_SEEK, 0, pos, whence);
+        assert_eq!(seek(&mut p, 30, WHENCE_SET).unwrap().place, 30);
+        assert_eq!(seek(&mut p, 5, WHENCE_CUR).unwrap().place, 35);
+        assert_eq!(seek(&mut p, -10, WHENCE_END).unwrap().place, 90);
+        assert_eq!(seek(&mut p, 500, WHENCE_SET).unwrap().place, 500);
+        assert_eq!(seek(&mut p, -1, WHENCE_SET), Err(INVALID));
+        assert_eq!(seek(&mut p, -501, WHENCE_CUR), Err(INVALID));
+        assert_eq!(seek(&mut p, 40, WHENCE_DATA).unwrap().place, 40);
+        assert_eq!(seek(&mut p, 40, WHENCE_HOLE).unwrap().place, 100);
+        assert_eq!(seek(&mut p, 100, WHENCE_DATA), Err(NO_DATA));
+        assert_eq!(seek(&mut p, 0, 9), Err(INVALID));
     }
 
     #[test]

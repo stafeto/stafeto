@@ -23,6 +23,28 @@ data = ["dep:proto-data"]
 # passes and the redirects to `/data`. libc.so does not have it until the shell image takes it; a
 # static program has it when it asks.
 layer = ["data"]
+# Deliberate breakages of the memfd calls (cargo xtask posix-fdx-breaks): the offset of a read, a
+# write or a seek is the process's own, and not the open file description's, which the pipe service
+# keeps (the child of a fork reads the bytes its parent read).
+break-memfd-layer-offset = []
+# A shortened file keeps the bytes that left it, so they show again when it grows.
+break-memfd-no-zero = []
+# mremap of a mapping of a memfd makes anonymous memory with a copy of the old pages: the pages it
+# adds are zeros that no other mapping or read of the file shares.
+break-memfd-remap-copy = []
+# A memfd that a mapping shows is closed with its last descriptor: mremap after the close and the
+# room of a root see no hold.
+break-memfd-no-hold = []
+# Deliberate breakage (cargo xtask wl-pair breaks): SO_PEERCRED of a socket answers ENOPROTOOPT, so
+# libwayland refuses every client of the server.
+break-wl-no-peercred = []
+# Deliberate breakage (cargo xtask wl-pair breaks): mremap answers ENOSYS, so a pool of the server
+# cannot grow.
+break-wl-mremap-enosys = []
+# Deliberate breakage (cargo xtask wl-pair breaks): F_GET_SEALS of a file that is no memfd answers
+# the seals of a sealed one where the layer answers -1 with EINVAL, and libwayland takes such an
+# answer for a file that cannot shrink.
+break-wl-seals-file = []
 # Deliberate breakage (cargo xtask layer-posix breaks): no path is routed to the layer service.
 break-layer-route = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix breaks): a fork or a spawn gives the child no session
@@ -46,6 +68,16 @@ break-stat-limit-retry = []
 # Deliberate breakage (cargo xtask layer-posix restartloop breaks): a thread that waits for the notification
 # of the layer service never asks again, so a service that ends while it waits leaves it waiting for ever.
 break-posix-wait-no-recheck = ["layer"]
+# Deliberate breakage (cargo xtask posix-fdx --break signalfd-router): the router takes a signal
+# off the page that a thread's poll on a signalfd waits for, so the signalfd has nothing to read.
+break-signalfd-router = []
+# Deliberate breakage (cargo xtask posix-fdx --break signalfd-publish-late): a poll on a signalfd
+# publishes its flag and signal set after its last look at the signals: a signal that comes
+# between the look and the publication finds no one waiting (a lost wake-up).
+break-signalfd-publish-late = []
+# Deliberate breakage (cargo xtask posix-fdx --break signalfd-foreign-read): a read of a signalfd
+# takes the pending signals of the other threads of the process.
+break-signalfd-foreign-read = []
 # Read-only resident named-open witness, absent from shipped builds.
 fifo-probe = []
 # threads::set_level, the levels of rtbench 2's threads (tests/rtbench-posix).

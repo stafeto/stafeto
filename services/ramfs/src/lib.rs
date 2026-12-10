@@ -46,6 +46,7 @@ mod create_tests;
 #[cfg(test)]
 mod namespace_tests;
 pub mod open;
+pub mod passes;
 pub mod places;
 pub mod resolve;
 #[cfg(test)]

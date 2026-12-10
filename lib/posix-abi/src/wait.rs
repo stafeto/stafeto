@@ -797,6 +797,7 @@ struct Local {
 fn local_flag(target: &Target) -> Option<u32> {
     match target {
         Target::Timerfd(_) => Some(posix_thread::flag::TIMERFD_WAIT),
+        Target::Signalfd(_) => Some(posix_thread::flag::SIGNAL_POLL),
         _ => None,
     }
 }
@@ -811,6 +812,12 @@ fn local(target: &Target, at: u64) -> Local {
                 deadline: look.deadline,
             }
         }
+        // Ready when a signal of its set that the thread blocks waits for the thread or the
+        // process; a signal comes by the router (`signals::route`) and is no deadline.
+        Target::Signalfd(id) => Local {
+            ready: crate::signalfd::look(*id),
+            deadline: None,
+        },
         _ => Local {
             ready: false,
             deadline: None,
@@ -959,6 +966,25 @@ impl Watching {
         Ok(())
     }
 
+    /// The flags of the local entries and the signals of the signalfds among them go into the
+    /// thread's block (the signals first: the router and the senders test the flag, then the
+    /// set), before the look at the entries.
+    fn publish_locals(&self, block: &posix_thread::Block) {
+        if self.local_flags & posix_thread::flag::SIGNAL_POLL != 0 {
+            let mut set = 0;
+            let mut bits = self.locals;
+            while bits != 0 {
+                let index = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if let Some(Target::Signalfd(id)) = self.pins.targets[index] {
+                    set |= crate::signalfd::mask(id);
+                }
+            }
+            signals::publish_poll(set);
+        }
+        block.flags.fetch_or(self.local_flags, Ordering::SeqCst);
+    }
+
     /// Looks at the local entries at `at`: those that are ready join `ready`, and the earliest
     /// deadline of the rest comes back, the time the sleep of the turn must not pass.
     fn look_locals(&mut self, at: u64) -> Option<u64> {
@@ -1067,7 +1093,14 @@ impl Watching {
                 // handler that waited itself on a local entry has cleared it.
                 let mut local_next = None;
                 if self.locals != 0 {
-                    block.flags.fetch_or(self.local_flags, Ordering::SeqCst);
+                    // With the break the flag and the set go in after the last look, past the
+                    // window below: a signal that comes in between finds none.
+                    #[cfg(not(feature = "break-signalfd-publish-late"))]
+                    self.publish_locals(block);
+                    #[cfg(feature = "break-signalfd-publish-late")]
+                    block
+                        .flags
+                        .fetch_and(!posix_thread::flag::SIGNAL_POLL, Ordering::SeqCst);
                     local_next = self.look_locals(now());
                 }
                 // The deadline passed with a wait of the service parked and nothing ready: the
@@ -1133,6 +1166,11 @@ impl Watching {
                     continue;
                 }
                 signals::probe_window(signals::window::POLL);
+                if self.locals != 0 {
+                    signals::probe_window(signals::window::SIGNALFD);
+                    #[cfg(feature = "break-signalfd-publish-late")]
+                    self.publish_locals(block);
+                }
                 let guard = rt::upcall::defer_entries().map_err(|_| EIO)?;
                 if block.handled.load(Ordering::SeqCst) != handled
                     || signals::pending_unblocked()

@@ -575,9 +575,34 @@ fn target_pin_window(id: u64) {
 /// went. The senders of `with_target` pin their place instead.
 static TABLE_LOCK: posix_sync::LayerLock = posix_sync::LayerLock::raising();
 
+/// The longest time `each_block` held TABLE_LOCK, in counter ticks (the benchmark and the probes).
+#[cfg(any(feature = "thread-probe", feature = "rtbench"))]
+static WALK_HOLD_MAX: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(feature = "thread-probe", feature = "rtbench"))]
+struct WalkTimer(u64);
+
+#[cfg(any(feature = "thread-probe", feature = "rtbench"))]
+impl Drop for WalkTimer {
+    fn drop(&mut self) {
+        WALK_HOLD_MAX.fetch_max(rt::time::now().saturating_sub(self.0), Ordering::Relaxed);
+    }
+}
+
+/// The longest hold of TABLE_LOCK by one walk of `each_block` since the last call, in counter
+/// ticks; the maximum starts again. 0 in a build without the probes.
+pub fn probe_walk_hold() -> u64 {
+    #[cfg(any(feature = "thread-probe", feature = "rtbench"))]
+    return WALK_HOLD_MAX.swap(0, Ordering::Relaxed);
+    #[cfg(not(any(feature = "thread-probe", feature = "rtbench")))]
+    0
+}
+
 /// Runs `f` on the block of every live thread.
 pub fn each_block(mut f: impl FnMut(&Block)) {
     let _guard = TABLE_LOCK.lock();
+    #[cfg(any(feature = "thread-probe", feature = "rtbench"))]
+    let _walk = WalkTimer(rt::time::now());
     for place in &TABLE {
         if place.state.flags() & LIVE != 0 {
             // SAFETY: as in `target`.

@@ -1708,6 +1708,7 @@ pub mod ramfs;
 pub mod shutdown;
 pub mod test;
 pub mod vz;
+pub mod wayland;
 pub mod wfc;
 pub mod wfd;
 pub mod window;
@@ -1749,6 +1750,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-loader-channels") as usize
     + cfg!(feature = "table-posix-poll") as usize
     + cfg!(feature = "table-posix-fdx") as usize
+    + cfg!(feature = "table-wl-pair") as usize
+    + cfg!(feature = "table-wl-pair-file") as usize
     + cfg!(feature = "table-posix-sock") as usize
     + cfg!(feature = "table-posix-ipc") as usize
     + cfg!(feature = "table-posix-pty") as usize
@@ -1896,6 +1899,8 @@ const _: () = assert!(
     feature = "table-loader-channels",
     feature = "table-posix-poll",
     feature = "table-posix-fdx",
+    feature = "table-wl-pair",
+    feature = "table-wl-pair-file",
     feature = "table-posix-sock",
     feature = "table-posix-ipc",
     feature = "table-posix-pty",
@@ -2000,6 +2005,10 @@ pub const TABLE: &[Record] = ramfs::LOADER_CHANNELS_TABLE;
 pub const TABLE: &[Record] = ramfs::POSIX_POLL_TABLE;
 #[cfg(feature = "table-posix-fdx")]
 pub const TABLE: &[Record] = ramfs::POSIX_FDX_TABLE;
+#[cfg(feature = "table-wl-pair")]
+pub const TABLE: &[Record] = wayland::WL_PAIR_TABLE;
+#[cfg(feature = "table-wl-pair-file")]
+pub const TABLE: &[Record] = wayland::WL_PAIR_FILE_TABLE;
 #[cfg(feature = "table-posix-sock")]
 pub const TABLE: &[Record] = ramfs::POSIX_SOCK_TABLE;
 #[cfg(feature = "table-posix-ipc")]

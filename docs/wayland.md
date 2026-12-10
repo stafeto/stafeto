@@ -3,8 +3,9 @@
 
 # The Wayland stack
 
-This page is for series 0.8. None of these packages is in the 0.7 image or in any image: weston
-cannot start before steps 1 and 2 of plan G8v add the system calls it needs. The build scripts,
+This page is for series 0.8. None of these packages is in an image: they are build packages
+(`BUILD_ONLY`), linked into programs. libwayland runs in the guest: `cargo xtask wl-pair` starts a
+server and a client of libwayland on relibc (see "The pair probe"). The build scripts,
 the package records, the tests and `cargo xtask weston` are in the tree, and `cargo xtask ci`
 builds the whole chain on the runner (the group `build`, step "Wayland stack"), so the digest of
 the keymap and the generator of xkeyboard-config (Python 3.11 or newer; the script stops with a
@@ -13,10 +14,9 @@ message that names the version it found) are checked on Linux. `BUILD_ONLY` in
 the series opens.
 
 weston 16.0.2 and the libraries under it, built for programs on relibc (plan G8v). This page
-covers the build half: the scripts, what they produce, what the C library still lacks and where
-each missing function is used. The guest half (the system calls the plan adds in its steps 1 and 2,
-the module of the compositor service, the images and the probes) has its own steps; nothing here
-runs in a guest yet.
+covers the build half: the scripts and what they produce, and the pair probe that runs libwayland
+in the guest. The module of the compositor service, the images of weston and its probes have their
+own steps; weston does not run in a guest yet.
 
 ## What is built
 
@@ -39,7 +39,7 @@ expat of the host.
 
 Each program is one joined relocatable object: its own objects and the libraries it needs, resolved
 against each other, so that what stays undefined is the C library's. The build stops when a name
-stays undefined that libc.a, libm.a or the local shim does not define.
+stays undefined that libc.a or libm.a does not define.
 
 ## Decisions of the build
 
@@ -75,35 +75,44 @@ stays undefined that libc.a, libm.a or the local shim does not define.
   wayland and xkbcommon are named in `build_depends`, and the four are in `BUILD_ONLY` of
   `xtask/src/packages.rs`, so no image lists them, no image build runs their scripts and the limit `IMAGE_MAX` of the package service stays at 32.
 
-## What the C library lacks
+## The calls libwayland makes
 
-The sysroot of relibc at the commit of `tools/build-relibc.py` has no `eventfd`, `timerfd_create`,
-`timerfd_settime`, `signalfd` or `memfd_create`, and answers ENOSYS from `flock` and `mremap`.
-The names are not added to libc. Where the link needs one, the port gives a local shim:
+The C library has all of them (the parts of #765), so libwayland and weston build against the
+headers and the functions of the sysroot and no stand-in is left: no shim, no header put after the
+sysroot's.
 
-| Name | Where it is used | State in this build |
+| Name | Where it is used | State |
 |---|---|---|
-| `eventfd` | `src/wayland-server.c:1306` (display termination); the module thread of the stafeto backend | shim `ports/wayland/shim/eventfd.c`, ENOSYS |
-| `timerfd_create`, `timerfd_settime` | `src/event-loop.c:267`, `:279`, `:319` (the timers of the loop); `libweston/compositor.c:4290`, `:10576` (the repaint clock of weston) | shims, ENOSYS |
-| `signalfd` | `src/event-loop.c:733` (`wl_event_loop_add_signal`); `frontend/main.c` for SIGTERM, SIGUSR2 and SIGCHLD | shim, ENOSYS |
-| `memfd_create` and the seals (`F_ADD_SEALS`, `F_GET_SEALS`, `F_SEAL_*`, `MFD_*`) | `src/wayland-shm.c:379` (under `HAVE_MEMFD_CREATE`); `shared/os-compatibility.c:197`, `:319` | no call is built: `config.h` sets `HAVE_MEMFD_CREATE` only when libc.a defines the function, and the header of the seals must come with it |
-| `flock` | `src/wayland-server.c:1871` (the lock of the socket) | defined, answers ENOSYS: a server cannot start |
-| `mremap` | `src/wayland-shm.c:110` (a pool grows) | defined, answers ENOSYS |
-| `SO_PEERCRED` through `getsockopt` | `src/wayland-os.c:121`, `src/wayland-server.c:602` | the macro and `struct ucred` exist; the service must answer |
+| `eventfd` | `src/wayland-server.c:1306` (display termination) | `<sys/eventfd.h>`, a counter held by the pipe service |
+| `timerfd_create`, `timerfd_settime` | `src/event-loop.c:267`, `:279`, `:319` (the timers of the loop); `libweston/compositor.c:4290`, `:10576` (the repaint clock) | `<sys/timerfd.h>`, in the library of the process; a set clears the count |
+| `signalfd` | `src/event-loop.c:733` (`wl_event_loop_add_signal`); `frontend/main.c` for SIGTERM, SIGUSR2 and SIGCHLD | `<sys/signalfd.h>`; the program blocks the signal before it reads it |
+| `memfd_create` and the seals | `src/wayland-shm.c:379`; `shared/os-compatibility.c:197`, `:319` | `config.h` sets `HAVE_MEMFD_CREATE` from libc.a; `F_GET_SEALS` is -1 with EINVAL on a file that is no memfd |
+| `flock` | `src/wayland-server.c:1871` (the lock of the socket) | the file service of RAM |
+| `mremap` | `src/wayland-shm.c:110` (a pool grows) | resizes and moves a mapping of a memfd, also after the descriptor was closed; ENOSYS for a mapping of a file (a departure): a client built without `memfd_create` that resizes a pool made from a file is disconnected with "failed mremap" until #892 is done |
+| `SO_PEERCRED` | `src/wayland-os.c:121`, `src/wayland-server.c:602` | the credentials of the peer at `connect` or `socketpair` |
+| SCM_RIGHTS | `src/connection.c` | pipes, sockets, memfds and the files of the file service of RAM (`shm_open` among them) |
 
-The shim headers `<sys/eventfd.h>`, `<sys/timerfd.h>` and `<sys/signalfd.h>` of
-`ports/wayland/include` follow the values and layouts of Linux. The scripts put that directory after
-the sysroot's headers (`-idirafter`), so the headers of relibc win as soon as they exist, and
-`libwayland-shim.a` is built only for the names libc.a lacks. When step 2 lands, the directories
-`ports/wayland/include/sys` and `ports/wayland/shim` and the `-idirafter` flags go away.
+## The pair probe
 
-`target/wayland/missing-symbols.txt` and `target/weston/missing-symbols.txt` list the names a build
-found missing, with their places.
+`cargo xtask wl-pair` runs `tests/wl-pair` in QEMU (the crates `tests/wl-pair-server` and
+`tests/wl-pair-client`, the init table `table/wayland.rs`). The server is the program init starts:
+it makes `/run/user/0` (mode 0700), listens with `wl_display_add_socket_auto` (the lock is an
+`flock`), starts the client with `posix_spawn`, checks the pixels of every buffer the client
+submits from a pool of `wl_shm` by a CRC-32, runs a timer of 10 ms 50 times on the loop and takes
+SIGCHLD and SIGTERM through the signalfds of the loop. The client makes pools of `memfd_create`,
+grows one (`ftruncate` and `wl_shm_pool.resize`, which the server answers with `mremap`) and sends
+three pools in one message. A run needs `ticks 50 checked N matched N` (N at least 5),
+`peer pid matches child: yes` (SO_PEERCRED against the pid of the spawned process), `child exit 0`
+and the server's exit with 0. The second mode (`WL_PAIR_FILE`, the argument `file` of the server)
+makes the pools from files of the runtime directory that are unlinked at once, which sends a file
+of the file service of RAM in SCM_RIGHTS and maps it shared at the server; the pool does not grow
+there (`mremap` is for the mappings of a memfd). `cargo xtask wl-pair breaks` runs three deliberate
+breaks of the layer: no SO_PEERCRED, `mremap` answering ENOSYS, `F_GET_SEALS` of a file not failing.
 
 ## Not covered yet
 
-The probes need the guest: `wl-pair` (tests/wl-pair has the sources, which build and link as
-objects), the subset of the libwayland tests, `weston --backend=headless` with `weston-simple-shm`,
-the module of the backend, the images, the entries of the init table and the programs of the
-packages. The program objects are linked into Rust programs the way the other C programs are:
-`target/weston/weston.o` has `main` (`frontend/executable.c`), the clients have theirs.
+The subset of the libwayland tests (`tests/*-test.c` of the archive need a harness of their own with
+a `fork` for each case and `/proc/self/fd`), `weston --backend=headless` with `weston-simple-shm`,
+the module of the backend, the images of weston and the programs of the packages. The program objects
+are linked into Rust programs the way the other C programs are: `target/weston/weston.o` has `main`
+(`frontend/executable.c`), the clients have theirs.

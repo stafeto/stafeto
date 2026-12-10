@@ -141,8 +141,9 @@ static void abstime_monotonic(void) {
         ok = arm(fd, TFD_TIMER_ABSTIME, at, 0) == 0 && take(fd) == 1;
         /* Not before the absolute time. */
         ok = ok && now(CLOCK_MONOTONIC) >= at - 1 * MS;
-        /* A time already past expires at once. */
-        ok = ok && arm(fd, TFD_TIMER_ABSTIME, now(CLOCK_MONOTONIC) - SEC, 0) == 0 && readable(fd, 0) &&
+        /* A time already past expires at once: the expiry is made by the timer interrupt, which a
+         * virtual machine may deliver a moment after the call, so the poll waits for it. */
+        ok = ok && arm(fd, TFD_TIMER_ABSTIME, now(CLOCK_MONOTONIC) - SEC, 0) == 0 && readable(fd, 1000) &&
              take(fd) == 1;
         close(fd);
     }
@@ -156,7 +157,7 @@ static void abstime_realtime(void) {
         int64_t t0 = now(CLOCK_MONOTONIC);
         ok = arm(fd, TFD_TIMER_ABSTIME, at, 0) == 0 && take(fd) == 1;
         ok = ok && now(CLOCK_REALTIME) >= at - 10 * MS && now(CLOCK_MONOTONIC) - t0 < 10 * SEC;
-        ok = ok && arm(fd, TFD_TIMER_ABSTIME, now(CLOCK_REALTIME) - SEC, 0) == 0 && readable(fd, 0) &&
+        ok = ok && arm(fd, TFD_TIMER_ABSTIME, now(CLOCK_REALTIME) - SEC, 0) == 0 && readable(fd, 1000) &&
              take(fd) == 1;
         close(fd);
     }

@@ -1,0 +1,20 @@
+[package]
+name = "wl-pair-client"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The client of the pair probe: libwayland with the shared-memory pools, in C on relibc (cargo xtask wl-pair)"
+build = "build.rs"
+
+[[bin]]
+name = "wl-pair-client"
+test = false
+bench = false
+
+[features]
+break-wl-seals-file = ["posix-crt/break-wl-seals-file"]
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }
