@@ -12,7 +12,7 @@ reference program on the host.
 ## The window library for C programs
 
 A C program makes windows of the second revision of the display interface with
-the functions of `<stafeto/window.h>` (`lib/posix-crt/window/stafeto/window.h`):
+the functions of `<stafeto/window.h>` (`lib/posix-crt/include/stafeto/window.h`):
 `stafeto_screen_describe`, `stafeto_window_open`, `_post`, `_free_buffers`,
 `_wait`, `_events`, `_shown` and `_close`. The header and the rules of each call
 are in `docs/compositor.md`, "The C library of windows". In the series 0.5 of

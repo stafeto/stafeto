@@ -250,7 +250,7 @@ the screen are pixman's SRC and OVER; the glue is `lib/pixman` and
 ## The C library of windows
 
 A C program makes windows of the second revision with the functions of
-`<stafeto/window.h>` (`lib/posix-crt/window/stafeto/window.h`). They are a
+`<stafeto/window.h>` (`lib/posix-crt/include/stafeto/window.h`). They are a
 static library: the Rust crate `posix-crt` with its feature `window` carries
 the C functions (`window_c.rs`), `posix-abi` with the same feature the calls
 (`window.rs`), and the crate `comp-client` the logic that needs no kernel.
@@ -368,7 +368,7 @@ and exec are checked by the program.
 
 ## The manager's calls in C
 
-`<stafeto/manager.h>` (`lib/posix-crt/window/stafeto/manager.h`, in the same static
+`<stafeto/manager.h>` (`lib/posix-crt/include/stafeto/manager.h`, in the same static
 library as `<stafeto/window.h>`, the same crates: `window_c.rs`, `posix-abi`'s
 `window/manager.rs`, `comp-client`'s `manager.rs` for the layouts and the refusals)
 gives a C program the manager's side of the protocol: `stafeto_manager_subscribe`,

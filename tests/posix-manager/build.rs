@@ -15,8 +15,8 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=manager.c");
-    println!("cargo:rerun-if-changed=../../lib/posix-crt/window/stafeto/window.h");
-    println!("cargo:rerun-if-changed=../../lib/posix-crt/window/stafeto/manager.h");
+    println!("cargo:rerun-if-changed=../../lib/posix-crt/include/stafeto/window.h");
+    println!("cargo:rerun-if-changed=../../lib/posix-crt/include/stafeto/manager.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
@@ -64,7 +64,7 @@ fn main() {
         .arg(sysroot.join("include"))
         // The header of the window library lies outside the sysroot.
         .arg("-I")
-        .arg(manifest.join("../../lib/posix-crt/window"))
+        .arg(manifest.join("../../lib/posix-crt/include"))
         .args(["-c", "manager.c", "-o"])
         .arg(out.join("manager.o")));
     run(Command::new(tools.join("llvm-ar"))

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The C functions of the windows of the composition service
-//! (`<stafeto/window.h>`, `lib/posix-crt/window/stafeto/window.h`), behind
+//! (`<stafeto/window.h>`, `lib/posix-crt/include/stafeto/window.h`), behind
 //! the feature `window`: a statically linked program turns it on, and
 //! libc.so is built without it. Each is the layer's call
 //! (`posix_abi::window`) with the errno set as C expects: 0, a count or
