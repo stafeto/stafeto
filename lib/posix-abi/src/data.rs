@@ -421,6 +421,7 @@ pub(crate) struct Busy {
 }
 
 impl Busy {
+    #[cfg(feature = "layer")]
     pub(crate) fn new() -> Busy {
         Busy::since(crate::threads::sleep::now_ns())
     }
