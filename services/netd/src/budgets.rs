@@ -46,6 +46,32 @@ impl Budgets {
         self.switch.as_ref()
     }
 
+    /// The budget of the switch thread in nanoseconds in each period, as the kernel has it (one
+    /// reading at start-up, before the thread is bound); none for a record with no budget.
+    pub fn switch_c_ns(&self) -> Option<u64> {
+        let info = sys::budget_info(self.switch.as_ref()?).ok()?;
+        Some(rt::time::ticks_to_ns(info.budget))
+    }
+
+    /// The share of the consumers in each period of the switch (`ring::consumer_share`), told in
+    /// a line.
+    pub fn consumer_share_ns(&self) -> u64 {
+        let c = self.switch_c_ns();
+        let share = netd::ring::consumer_share(c);
+        match c {
+            Some(c) => rt::println!(
+                "netd: the consumers' share is {} us of each 1000 us (budget {} us)",
+                share / 1_000,
+                c / 1_000
+            ),
+            None => rt::println!(
+                "netd: the consumers' share is {} us of each 1000 us (no budget)",
+                share / 1_000
+            ),
+        }
+        share
+    }
+
     /// The budget of the instance on CPU `cpu`.
     pub fn stack_on(&self, cpu: Option<u32>) -> Option<&Handle<Budget>> {
         self.stacks.get(cpu? as usize)?.as_ref()

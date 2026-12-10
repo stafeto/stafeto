@@ -366,8 +366,9 @@ static int64_t elapsed_ms(const struct timespec *a, const struct timespec *b) {
 }
 
 /* A poll of `fd` (which reads SIGUSR1 and SIGUSR2), or an epoll wait on `ep` when it is not -1,
- * with no timeout, started before a signal sent by another thread: it must end within 1 s of the
- * signal. */
+ * with a timeout of 5 s, started before a signal sent by another thread: it must end within 1 s of
+ * the signal, so a timeout that ends a wait whose wake-up was lost does not pass the row (the
+ * first timed wait made a turn of its own once, which it did, #884). */
 static int wait_then_send(int fd, int ep, int armed, int directed) {
     struct sender s = {armed, 0, 100, SIGUSR1, directed, pthread_self()};
     pthread_t t;
@@ -378,8 +379,8 @@ static int wait_then_send(int fd, int ep, int armed, int directed) {
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
     struct epoll_event out[1];
-    int ok = ep >= 0 ? epoll_wait(ep, out, 1, -1) == 1 && (out[0].events & EPOLLIN)
-                     : readable(fd, -1);
+    int ok = ep >= 0 ? epoll_wait(ep, out, 1, 5000) == 1 && (out[0].events & EPOLLIN)
+                     : readable(fd, 5000);
     clock_gettime(CLOCK_MONOTONIC, &b);
     s.done = 1;
     pthread_join(t, NULL);

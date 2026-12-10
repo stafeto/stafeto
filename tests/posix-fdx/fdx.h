@@ -26,6 +26,7 @@ void fdx_eventfd(void);
 void fdx_flock(void);
 void fdx_timerfd(void);
 void fdx_memfd(void);
+void fdx_mmap(void);
 void fdx_signalfd(void);
 /* The program's own path (to exec itself) and the child of the exec rows: 0 when its checks hold. */
 extern const char *fdx_self;

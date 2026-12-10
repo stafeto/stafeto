@@ -88,6 +88,8 @@ mod sleep;
 #[cfg(not(feature = "cancel-input"))]
 mod specific;
 #[cfg(not(feature = "cancel-input"))]
+mod statstorm;
+#[cfg(not(feature = "cancel-input"))]
 mod table_hold;
 #[cfg(not(feature = "cancel-input"))]
 mod tcb;
@@ -557,6 +559,7 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
         || !guard::run()
         || !specific::run()
         || !once::run()
+        || !statstorm::run()
         || !mutex::run()
         || !timed::run()
         || !sleep::run()

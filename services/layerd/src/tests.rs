@@ -345,10 +345,11 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
     assert_eq!(core.lower.guards, 0);
     while !core.build_step() {}
     assert!(!core.passes_all());
-    // No name is served before GUARD is accepted: STARTING, in the answers and in STATUS.
+    // No name is served before GUARD is accepted: BUILDING in the answers of the names, and STARTING
+    // in STATUS.
     assert_eq!(
         open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
-        Some(st(l::STARTING))
+        Some(st(l::BUILDING))
     );
     let mut w = Writer::new();
     core.status(&mut w, 0, (0, 0)).unwrap();
@@ -380,13 +381,13 @@ fn the_write_guard_is_asked_once_after_the_index_is_built() {
 }
 
 #[test]
-fn until_the_index_is_built_the_names_answer_starting() {
+fn until_the_index_is_built_the_names_answer_building() {
     let mut world = World::new();
     let mut core = world.core(volume());
     core.prepare();
     assert_eq!(
         open(&mut core, 0, f::READ_ONLY, "/etc/passwd").err(),
-        Some(st(l::STARTING))
+        Some(st(l::BUILDING))
     );
     let mut w = Writer::new();
     core.status(&mut w, 0, (0, 0)).unwrap();
@@ -2034,5 +2035,128 @@ mod orders_of_owners {
         assert_eq!(core.open_writers, 1);
         core.open_abandon(cont);
         assert_eq!(core.open_writers, 0);
+    }
+}
+
+/// The answers of the names while the index is built (#675).
+mod building {
+    use super::*;
+    use proto_wire::Status;
+
+    #[test]
+    fn a_request_during_the_build_is_answered_building() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        core.prepare();
+        assert_eq!(core.state, State::Starting);
+        assert!(core.building());
+        let before = crate::starting::counts()[crate::starting::Cause::Build as usize];
+        // The names: BUILDING, counted as an answer of the cause `build`.
+        assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+        assert_eq!(
+            crate::starting::counts()[crate::starting::Cause::Build as usize],
+            before + 1
+        );
+        // The operations of proto_layer keep STARTING: the command asks again for its window.
+        assert_eq!(core.gate_op(), Err(Status::Unknown(proto_layer::STARTING)));
+        let mut w = proto_wire::Writer::new();
+        assert_eq!(
+            core.list(0, &mut w),
+            Err(Status::Unknown(proto_layer::STARTING))
+        );
+        assert_eq!(core.freeze_start(b"n").err(), Some(proto_layer::STARTING));
+        // The build ends but the guard is not on: still BUILDING. The guard on: served.
+        let mut steps = 0;
+        while !core.build_step() {
+            steps += 1;
+            assert!(steps < 1000);
+        }
+        assert!(core.building());
+        assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+        assert_eq!(core.guard_lower(), Ok(true));
+        assert!(!core.building());
+        assert_eq!(core.gate(), Ok(()));
+    }
+
+    #[test]
+    fn the_codes_do_not_repeat_and_the_client_has_the_same_building() {
+        assert_ne!(proto_layer::BUILDING, proto_layer::STARTING);
+        let mut codes = proto_layer::CODES.to_vec();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), proto_layer::CODES.len());
+    }
+}
+
+/// The watch of the build (#675).
+mod build_watch {
+    use super::*;
+    use crate::buildwatch::{BuildWatch, STALL_NS};
+
+    const S: u64 = 1_000_000_000;
+
+    #[test]
+    fn a_build_that_never_ends_is_noticed() {
+        let mut world = World::new();
+        // The data thread never answers: every step posts its order and waits.
+        let mut core_waiting = world.core({
+            let mut v = volume();
+            v.waits_forever = true;
+            v
+        });
+        core_waiting.posting = true;
+        core_waiting.prepare();
+        let mut watch = BuildWatch::new();
+        let mut now = S;
+        assert!(!watch.look(core_waiting.building(), true, now));
+        let mut stalled_at = None;
+        let mut last_progress = 0u64;
+        for second in 1..=120u64 {
+            now = S + second * S;
+            // The step is made, finds its answer missing, and waits again: no progress.
+            let finished = core_waiting.build_step();
+            assert!(!finished);
+            let progressed = !core_waiting.take_waiting();
+            if progressed {
+                last_progress = second;
+            }
+            if watch.look(core_waiting.building(), progressed, now) {
+                stalled_at = Some(second);
+                break;
+            }
+        }
+        // Noticed 60 s after the last step that made progress, and at no other time.
+        assert_eq!(stalled_at, Some(last_progress + STALL_NS / S));
+    }
+
+    #[test]
+    fn a_build_that_goes_on_is_never_noticed_whatever_the_gaps_under_the_limit() {
+        let mut watch = BuildWatch::new();
+        let mut now = S;
+        assert!(!watch.look(true, true, now));
+        // Steps 59 s apart for an hour, and 53 s of a whole build in steps of milliseconds.
+        for _ in 0..60 {
+            now += 59 * S;
+            assert!(!watch.look(true, false, now - S));
+            assert!(!watch.look(true, true, now));
+        }
+        assert_eq!(watch.longest_gap_ns(), 59 * S);
+        for _ in 0..5300 {
+            now += S / 100;
+            assert!(!watch.look(true, true, now));
+        }
+    }
+
+    #[test]
+    fn the_watch_starts_again_with_each_build_and_looks_at_no_service_that_serves() {
+        let mut watch = BuildWatch::new();
+        assert!(!watch.look(true, true, S));
+        // The build ended: the service serves, and an idle hour is no stall.
+        assert!(!watch.look(false, false, 2 * S));
+        assert!(!watch.look(false, false, 3600 * S));
+        // A new build (a ROLLBACK) begins its 60 s at its first look.
+        assert!(!watch.look(true, false, 3601 * S));
+        assert!(!watch.look(true, false, 3660 * S));
+        assert!(watch.look(true, false, 3661 * S));
     }
 }

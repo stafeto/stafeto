@@ -2524,14 +2524,26 @@ fn place_rounds(a: &Handle<Thread>, c: &Handle<Channel>, ready: bool) -> Outcome
         "an idle CPU has commands",
     )?;
     // The rounds: a notification, the reading at once, and the thread back in receive.
-    let (mut standing, mut judged, mut false_stuck, mut slow) = (0, 0, 0, 0);
+    let (mut standing, mut judged, mut false_stuck, mut slow, mut healed) = (0, 0, 0, 0, 0);
     let mut seen = [0u32; 8];
-    for _ in 0..PLACE_ROUNDS {
+    // The time from the notify to the drain of CPU 1 in ticks, one per round (no gate: guest time
+    // under MTTCG is host time, and a late wake shows here, the question of #619).
+    let mut latency = [0i64; PLACE_ROUNDS as usize];
+    for slot in &mut latency {
         place_until(a, WAIT_NS, |p| {
             p.state == Some(Waiting) && p.cpu_flags & abi::PLACE_IDLE != 0
         })
         .ok_or("the thread did not wait with its CPU idle")?;
         let before = mark(1);
+        // A drain that follows the notify is younger than the time since the notify: the age
+        // `drained_ticks` is stamped when `cmd::drain` begins, and it grows with the clock during a
+        // stall of the host, as the time since `sent` does. A drain older than that happened
+        // before the notify, so CPU 1 did not drain for the wake-up. No floor: a lost bell is
+        // found by the 3 s wait below ("did not take the notification"), which holds because
+        // CPU 1 has no timer and no budget armed during these rounds (the receiver arms none, no
+        // other thread is on CPU 1, and no other source wakes it), so a wake-up that CPU 1 does
+        // not take stays untaken.
+        let mut sent = time::now();
         sys::notify(c, 1).map_err(|_| "notify failed")?;
         let first = place_of(a)?;
         let after = time::now();
@@ -2543,17 +2555,21 @@ fn place_rounds(a: &Handle<Thread>, c: &Handle<Channel>, ready: bool) -> Outcome
             matches!(state, Running | Ready | Waiting | WakeStanding | WakeTaken),
             "the state of a thread just woken is none of 1 to 5",
         )?;
-        let mut paused = false;
         if state == WakeStanding {
             standing += 1;
             if judged < PLACE_JUDGED {
                 judged += 1;
-                paused = true;
                 pause(PLACE_GAP_NS + 500_000);
                 let gap = time::now().saturating_sub(after);
                 let second = place_of(a)?;
+                // A hit of the rule is a suspect: a stall of the host heals when the vCPU
+                // resumes, a lost wake on a CPU with no other source of wake never does.
                 if wake_is_stuck(&first, &second, gap) {
-                    false_stuck += 1;
+                    if wait_for(|| mark(1) > before) {
+                        healed += 1;
+                    } else {
+                        false_stuck += 1;
+                    }
                 }
             }
         }
@@ -2563,12 +2579,27 @@ fn place_rounds(a: &Handle<Thread>, c: &Handle<Channel>, ready: bool) -> Outcome
         )?;
         let look = place_until(a, WAIT_NS, |p| p.state == Some(Waiting))
             .ok_or("the thread did not return to receive")?;
-        if !paused && time::ticks_to_ns(look.drained_ticks) > 10_000_000 {
+        if cfg!(feature = "break-place-sent-late") {
+            // The break: the time of the notify read after the thread is back in receive.
+            sent = time::now();
+        }
+        let now_read = time::now();
+        if look.drained_ticks > now_read.saturating_sub(sent) {
             slow += 1;
         }
+        *slot = now_read.wrapping_sub(look.drained_ticks).wrapping_sub(sent) as i64;
     }
+    let mut sorted = latency;
+    sorted.sort_unstable();
+    let ns = |ticks: i64| ticks.signum() * time::ticks_to_ns(ticks.unsigned_abs()) as i64;
     println!(
-        "smp place: {PLACE_ROUNDS} rounds, the state after a notify 1:{} 2:{} 3:{} 4:{} 5:{}, {standing} readings of 4, {judged} judged by the rule, {false_stuck} stuck, {slow} drains longer ago than 10 ms",
+        "smp place: the notify to the drain, {PLACE_ROUNDS} rounds: largest {} us, p99 {} us, least {} us",
+        ns(sorted[sorted.len() - 1]) / 1000,
+        ns(sorted[sorted.len() * 99 / 100]) / 1000,
+        ns(sorted[0]) / 1000
+    );
+    println!(
+        "smp place: {PLACE_ROUNDS} rounds, the state after a notify 1:{} 2:{} 3:{} 4:{} 5:{}, {standing} readings of 4, {judged} judged by the rule, {healed} suspects that healed, {false_stuck} stuck, {slow} drains older than the notify",
         seen[1], seen[2], seen[3], seen[4], seen[5]
     );
     check(
@@ -2577,7 +2608,7 @@ fn place_rounds(a: &Handle<Thread>, c: &Handle<Channel>, ready: bool) -> Outcome
     )?;
     check(
         slow == 0,
-        "the drain of the CPU was older than 10 ms after a wake-up",
+        "the drain of the CPU was older than the notify after a wake-up",
     )?;
     // A thread above the receiver spins on CPU 1; the notification leaves the receiver ready.
     MARKS[0].store(1, Relaxed);

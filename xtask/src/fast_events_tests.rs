@@ -561,7 +561,7 @@ fn the_loop_keeps_its_subscriptions_for_the_call() {
     assert_eq!(round.matches("sharing.turn(").count(), 2);
     let turn = body(&epoll, "fn turn(");
     assert!(turn.contains("same_records(old, &fresh)"));
-    assert!(turn.contains(".build(&fresh.items"));
+    assert!(turn.contains(".build(") && turn.contains("&fresh.items"));
 }
 
 /// The wait on the service's set asks for what the turn has room for.

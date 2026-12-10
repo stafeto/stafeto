@@ -655,6 +655,7 @@ fn main(_: u64) -> u64 {
         (switch_tables, sweep_timer.0, sweep_timer.1),
         instances,
     );
+    switch.set_share(budgets.consumer_share_ns());
     if let Some(irq_tx) = irq_tx {
         switch.vectors(irq_tx);
         rt::println!(
@@ -2440,6 +2441,21 @@ impl Driver<'_> {
                 row_text(kind, &snap, row, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
+        }
+        #[cfg(feature = "switch-period-trace")]
+        {
+            switch::PERIOD_TRACE.set_budget_ns(levels::NETD_SWITCH.budget().c_ns);
+            rt::println!(
+                "netd: switch period trace seq {seq} labels RX {} TX {} BACK {}",
+                crate::RX,
+                crate::TX,
+                crate::BACK
+            );
+            switch::PERIOD_TRACE.report(&mut |a| {
+                let mut text = Line::new();
+                let _ = core::fmt::Write::write_fmt(&mut text, a);
+                rt::println!("netd: switch period trace seq {seq} {}", text.text());
+            });
         }
         // The report is output of the main thread through the console driver, which stands above
         // the switch: the periods that end in the next 100 ms are the report's doing.

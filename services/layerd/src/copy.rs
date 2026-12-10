@@ -193,12 +193,88 @@ pub const fn ticket_parts(ticket: u64) -> (u8, u32) {
 /// `u32::MAX`, which the table reaches after four billion copies of one place.
 pub const DONE_TICKET: u64 = ticket_of(0, u32::MAX);
 
+/// The events a WAIT may name besides a copy: a ticket of a place the table of copies does not have.
+/// The program that waits for one is held in the table of waiters with the ticket as its key, and the
+/// service tells it when the event happens (#675: READY; the seal of a layer is the next, #839).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The build of the index is over and the service serves the names.
+    Ready,
+}
+
+impl Event {
+    /// The ticket of the event on the wire.
+    pub const fn ticket(self) -> u64 {
+        match self {
+            Event::Ready => proto_fs::names::READY_TICKET,
+        }
+    }
+
+    /// The event a ticket names, None for a ticket of the table of copies or none at all.
+    pub const fn of(ticket: u64) -> Option<Event> {
+        if ticket == proto_fs::names::READY_TICKET {
+            Some(Event::Ready)
+        } else {
+            None
+        }
+    }
+}
+
+// No copy has the ticket of an event: it names a place the table does not have.
+const _: () =
+    assert!(Event::Ready.ticket() >> 8 != 0 && (Event::Ready.ticket() as u8 as usize) >= PLACES);
+
 /// Whether `ticket` is one the table gave: a place and a generation of at most 32 bits, and nothing
 /// above them. A WAIT with another value is INVALID_ARGUMENT (the bits above would be dropped by
 /// `ticket_parts`, and the notification kept under a value no copy ever ends).
 pub const fn ticket_valid(ticket: u64) -> bool {
     let (place, generation) = ticket_parts(ticket);
     (place as usize) < PLACES && generation != 0 && ticket_of(place, generation) == ticket
+}
+
+/// What a WAIT for the event READY gets.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadyWait<P> {
+    /// The build is over: the answer is 0 and the program sends its request again; the waiter, if
+    /// the request brought one, comes back.
+    Over(Option<P>),
+    /// The program is held (its notification, if it brought one, is in the table): BUILDING.
+    Held,
+    /// The table has no place: the waiter comes back and the answer is STARTING (the program pauses
+    /// and asks again, with no window).
+    Full(P),
+}
+
+/// A WAIT for READY of the session `owner` at the level `level`, while the index `building` is
+/// built or not. The places are the ones of the copies: no copy runs during a build (the changes
+/// are not taken, the table of copies of the new instance is empty), so all of them are free.
+pub fn wait_ready<P, const N: usize>(
+    waiters: &mut Waiters<P, N>,
+    building: bool,
+    owner: u64,
+    level: u8,
+    waiter: Option<P>,
+) -> ReadyWait<P> {
+    if !building {
+        return ReadyWait::Over(waiter);
+    }
+    match waiter {
+        None => ReadyWait::Held,
+        Some(waiter) => match waiters.add(owner, level, Event::Ready.ticket(), waiter) {
+            Added::New => ReadyWait::Held,
+            Added::Full(waiter) => ReadyWait::Full(waiter),
+        },
+    }
+}
+
+/// The next program to tell that the build is over (each call gives one, None when no one is left,
+/// and None while the index is still built).
+pub fn take_ready<P, const N: usize>(waiters: &mut Waiters<P, N>, building: bool) -> Option<P> {
+    if building {
+        None
+    } else {
+        waiters.take(Event::Ready.ticket())
+    }
 }
 
 /// What a worker says of a copy that ended.
@@ -512,6 +588,27 @@ impl<P, const N: usize> Waiters<P, N> {
             .map(|(_, _, level, _)| *level)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The highest level of the requests of the waiters for a copy: those that wait for an event
+    /// (`Event`) wait for no thread of the service, so they lend it nothing.
+    pub fn highest_copy_level(&self) -> u8 {
+        self.held
+            .iter()
+            .flatten()
+            .filter(|(_, ticket, _, _)| Event::of(*ticket).is_none())
+            .map(|(_, _, level, _)| *level)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The waiters held for the event `event`.
+    pub fn waiting_for(&self, event: Event) -> usize {
+        self.held
+            .iter()
+            .flatten()
+            .filter(|(_, ticket, _, _)| *ticket == event.ticket())
+            .count()
     }
 }
 
@@ -1363,5 +1460,106 @@ mod tests {
             seen += usize::from(c.turn(&mut b).is_some());
         }
         assert!(c.add(orders[ACTIVE]));
+    }
+
+    #[test]
+    fn the_ticket_of_the_event_is_no_ticket_of_a_copy() {
+        let t = Event::Ready.ticket();
+        assert_eq!(Event::of(t), Some(Event::Ready));
+        assert!(!ticket_valid(t));
+        assert_eq!(Event::of(ticket_of(0, 1)), None);
+        // No place of the table has the place of the event.
+        assert!(usize::from(ticket_parts(t).0) >= PLACES);
+        // The table never says anything of it: a WAIT for the event is not a WAIT for a copy.
+        assert_eq!(Table::new().wait(t), Wait::Over(0));
+    }
+
+    #[test]
+    fn a_wait_for_ready_is_held_and_told_when_the_build_ends() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        assert_eq!(wait_ready(&mut w, true, 7, 40, Some(1)), ReadyWait::Held);
+        assert_eq!(wait_ready(&mut w, true, 8, 41, Some(2)), ReadyWait::Held);
+        // A second WAIT of the same program that brings no notification asks only: still BUILDING.
+        assert_eq!(wait_ready(&mut w, true, 7, 40, None), ReadyWait::Held);
+        assert_eq!(w.waiting_for(Event::Ready), 2);
+        // Nobody is told while the index is built.
+        assert_eq!(take_ready(&mut w, true), None);
+        // The build ends: both are told, each once, and a later WAIT is answered 0.
+        let mut told = Vec::new();
+        while let Some(p) = take_ready(&mut w, false) {
+            told.push(p);
+        }
+        told.sort();
+        assert_eq!(told, [1, 2]);
+        assert!(w.is_empty());
+        assert_eq!(
+            wait_ready(&mut w, false, 7, 40, Some(3)),
+            ReadyWait::Over(Some(3))
+        );
+    }
+
+    #[test]
+    fn a_full_table_of_waiters_answers_starting() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        // Four sessions of four places each fill the sixteen places.
+        for owner in 0..4u64 {
+            for k in 0..PER_OWNER {
+                let p = (owner as u32) * 10 + k as u32;
+                assert_eq!(
+                    wait_ready(&mut w, true, owner, 40, Some(p)),
+                    ReadyWait::Held
+                );
+            }
+        }
+        assert_eq!(w.len(), WAITERS);
+        // The seventeenth waiter, of another session, finds no place: STARTING, and its waiter comes
+        // back. So does the fifth of a session that holds its share.
+        assert_eq!(
+            wait_ready(&mut w, true, 9, 40, Some(99)),
+            ReadyWait::Full(99)
+        );
+        assert_eq!(
+            wait_ready(&mut w, true, 0, 40, Some(98)),
+            ReadyWait::Full(98)
+        );
+        assert_eq!(w.len(), WAITERS);
+    }
+
+    #[test]
+    fn the_ready_waiters_of_a_session_that_goes_are_dropped() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        assert_eq!(wait_ready(&mut w, true, 7, 40, Some(1)), ReadyWait::Held);
+        assert_eq!(wait_ready(&mut w, true, 8, 40, Some(2)), ReadyWait::Held);
+        w.drop_owner(7);
+        assert_eq!(w.waiting_for(Event::Ready), 1);
+        assert_eq!(take_ready(&mut w, false), Some(2));
+        assert_eq!(take_ready(&mut w, false), None);
+    }
+
+    #[test]
+    fn copies_and_ready_waiters_share_the_sixteen_places() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        let copy = ticket_of(3, 1);
+        for k in 0..12u32 {
+            assert_eq!(w.add(u64::from(k), 40, copy, k), Added::New);
+        }
+        // Four places are left for the event, and a copy's waiter finds the table full as well.
+        for k in 0..4u32 {
+            assert_eq!(
+                wait_ready(&mut w, true, 100 + u64::from(k), 40, Some(k)),
+                ReadyWait::Held
+            );
+        }
+        assert_eq!(
+            wait_ready(&mut w, true, 200, 40, Some(9)),
+            ReadyWait::Full(9)
+        );
+        assert_eq!(w.add(300, 40, copy, 9), Added::Full(9));
+        // The waiters of an event lend no level to the worker: it waits for no thread.
+        let mut e: Waiters<u32, WAITERS> = Waiters::new();
+        assert_eq!(wait_ready(&mut e, true, 1, 55, Some(1)), ReadyWait::Held);
+        assert_eq!(e.highest_copy_level(), 0);
+        assert_eq!(e.highest_level(), 55);
+        assert_eq!(w.highest_copy_level(), 40);
     }
 }

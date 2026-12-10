@@ -74,6 +74,9 @@ const STREAM: u8 = 4;
 const DISABLED: u8 = 8;
 /// A record the service has not answered for yet.
 const PENDING_ADD: u8 = 16;
+/// A record of an eventfd: by edge it is told of every write, which the pipe service counts
+/// (`watch::SEQ`, 32 bits), and keeps the count it saw last in `aux` and `seen_high`.
+const EVENT: u8 = 32;
 
 /// A record: 32 bytes.
 #[derive(Clone, Copy)]
@@ -86,11 +89,26 @@ struct Entry {
     /// for the records by edge).
     aux: u32,
     flags: u8,
+    /// The high half of the write count of an eventfd seen last (`count_seen`).
+    seen_high: u16,
     data: u64,
     /// The generation of the descriptor number when the record was made.
     fd_generation: u64,
 }
 const _: () = assert!(core::mem::size_of::<Entry>() == 32);
+
+impl Entry {
+    /// The write count of an eventfd the record saw last: its low half in the bits 16 to 31 of
+    /// `aux` (the low bits hold the events reported), its high half in `seen_high`.
+    fn count_seen(&self) -> u32 {
+        (self.aux >> 16) | u32::from(self.seen_high) << 16
+    }
+
+    fn set_count_seen(&mut self, count: u32) {
+        self.aux = (self.aux & 0xffff) | (count & 0xffff) << 16;
+        self.seen_high = (count >> 16) as u16;
+    }
+}
 const _: () = assert!(PAGE_ENTRIES * 32 == 4096);
 
 struct Instance {
@@ -416,8 +434,13 @@ fn epoll_of(fd: i32) -> Result<u32, i32> {
 
 /// How a descriptor is watched.
 enum Kind {
-    Net { description: u32, stream: bool },
+    Net {
+        description: u32,
+        stream: bool,
+    },
     Other,
+    /// An eventfd of the pipe service.
+    Event,
 }
 
 fn classify(target: Target) -> Result<Kind, i32> {
@@ -426,6 +449,7 @@ fn classify(target: Target) -> Result<Kind, i32> {
             description: n.description,
             stream: n.stream,
         },
+        Target::Pipe(end) if proto_pipe::Endpoint::anonymous(end).is_event() => Kind::Event,
         Target::Pipe(_) | Target::Fifo(_) | Target::Tty(_) => Kind::Other,
         // A timerfd is a local entry of the wait (`wait::Watching`): its readiness is the
         // layer's own.
@@ -671,7 +695,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
     flush(id)?;
     let set = match kind {
         Kind::Net { .. } => ensure_set(id)?,
-        Kind::Other => 0,
+        Kind::Other | Kind::Event => 0,
     };
     let (idx, label) = with_instance(id, |inst| {
         if live_entry(inst, fd, generation)?.is_some() {
@@ -701,6 +725,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
                 description,
             ),
             Kind::Other => (USED, 0),
+            Kind::Event => (USED | EVENT, 0),
         };
         *slot = Entry {
             fd: fd as u16,
@@ -708,6 +733,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
             events: event.events,
             aux,
             flags,
+            seen_high: 0,
             data: event.data,
             fd_generation: generation,
         };
@@ -781,6 +807,7 @@ fn modify(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) ->
         e.flags &= !DISABLED;
         if e.flags & NET == 0 {
             e.aux = 0;
+            e.seen_high = 0;
         }
         let label = label_of(idx, e.egen);
         Ok((label, inst.set))
@@ -796,7 +823,7 @@ fn modify(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) ->
                 label,
             },
         ),
-        Kind::Other => {
+        Kind::Other | Kind::Event => {
             mark(&EDGE_FDS, fd, edge);
             Ok(())
         }
@@ -894,6 +921,10 @@ fn pwait_inner(
 /// descriptors, as the entries of a poll.
 struct Gathered {
     items: [posix_types::PollFd; NON_NET_MAX],
+    /// What each entry asks of the service beyond its `events` (the write count of an eventfd).
+    extra: [wait::Counted; NON_NET_MAX],
+    /// The write count each entry came back with.
+    seq: [u32; NON_NET_MAX],
     index: [u16; NON_NET_MAX],
     egen: [u16; NON_NET_MAX],
     len: usize,
@@ -905,6 +936,8 @@ fn gather(id: u32) -> Result<Gathered, i32> {
     with_instance(id, |inst| {
         let mut g = Gathered {
             items: [posix_types::PollFd::default(); NON_NET_MAX],
+            extra: [wait::Counted { flags: 0, since: 0 }; NON_NET_MAX],
+            seq: [0; NON_NET_MAX],
             index: [0; NON_NET_MAX],
             egen: [0; NON_NET_MAX],
             len: 0,
@@ -929,7 +962,25 @@ fn gather(id: u32) -> Result<Gathered, i32> {
                     continue;
                 }
                 // By edge, what was reported last is not asked for again.
-                let asked = if edge { e.events & !e.aux } else { e.events } & bits::EVENTS;
+                let mut asked = if edge { e.events & !e.aux } else { e.events } & bits::EVENTS;
+                if edge && e.flags & EVENT != 0 {
+                    // An eventfd by edge is told of every write: it asks for the read events
+                    // always, with the write sequence it saw last once it has reported them
+                    // (the write that changes it is the edge, the counter that stays not 0 is
+                    // none).
+                    asked |= e.events & proto_wire::watch::READ;
+                    g.extra[g.len] = if e.aux & proto_wire::watch::READ != 0 {
+                        wait::Counted {
+                            flags: proto_wire::watch::SEQ | proto_wire::watch::SINCE,
+                            since: e.count_seen(),
+                        }
+                    } else {
+                        wait::Counted {
+                            flags: proto_wire::watch::SEQ,
+                            since: 0,
+                        }
+                    };
+                }
                 g.items[g.len] = posix_types::PollFd {
                     fd: i32::from(e.fd),
                     events: asked as i16,
@@ -986,7 +1037,14 @@ fn round_once(
     }
     let mut net = (g.set != 0).then(|| wait::NetWait::new(g.set, most as u32));
     let len = g.len;
-    let ran = wait::run_net(&mut g.items[..len], net.as_mut(), until, handled);
+    let ran = wait::run_net(
+        &mut g.items[..len],
+        &g.extra[..len],
+        &mut g.seq[..len],
+        net.as_mut(),
+        until,
+        handled,
+    );
     // What the service gave is kept for the error exits, which put it back.
     if let Some(net) = &net {
         *consumed = net.ready;
@@ -1098,6 +1156,7 @@ fn same_records(a: &Gathered, b: &Gathered) -> bool {
         && a.set == b.set
         && a.nets == b.nets
         && a.items[..a.len] == b.items[..b.len]
+        && a.extra[..a.len] == b.extra[..b.len]
         && a.index[..a.len] == b.index[..b.len]
         && a.egen[..a.len] == b.egen[..b.len]
 }
@@ -1162,8 +1221,12 @@ impl Sharing {
             self.net =
                 (fresh.nets && fresh.set != 0).then(|| wait::NetWait::new(fresh.set, most as u32));
             self.built = true;
-            self.watching
-                .build(&fresh.items[..fresh.len], false, self.net.as_mut())?;
+            self.watching.build(
+                &fresh.items[..fresh.len],
+                &fresh.extra[..fresh.len],
+                false,
+                self.net.as_mut(),
+            )?;
             self.gathered = Some(fresh);
         }
         let (Some(g), watching) = (self.gathered.as_mut(), &mut self.watching) else {
@@ -1187,6 +1250,7 @@ impl Sharing {
         ran?;
         let len = g.len;
         watching.revents(&mut g.items[..len]);
+        watching.sequences(&mut g.seq[..len]);
         let mut filled = 0;
         if let Some(net) = &self.net {
             filled = deliver_net(id, &net.ready, out)?;
@@ -1473,6 +1537,13 @@ fn deliver_others(id: u32, g: &Gathered, out: &mut [EpollEvent]) -> Result<usize
             let edge = e.events & bits::ET != 0;
             let mask = (e.events & bits::EVENTS) | bits::ERR | bits::HUP;
             let mut deliver = revents & mask;
+            if edge && e.flags & EVENT != 0 && revents & proto_wire::watch::READ != 0 {
+                // The service told of the read events with the write sequence it holds: a write
+                // since the last report (or the first report) is an edge, though the events were
+                // reported before and the counter never went to 0.
+                e.aux &= !proto_wire::watch::READ;
+                e.set_count_seen(g.seq[k]);
+            }
             if edge {
                 deliver &= !e.aux;
                 // What the snapshot lacks is not "last" any more.

@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
     fdx_timerfd();
     fdx_memfd();
     fdx_signalfd();
+    fdx_mmap();
     printf("posix-fdx: end\n");
     printf("posix-fdx: ok\n");
     fflush(stdout);

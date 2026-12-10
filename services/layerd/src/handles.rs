@@ -24,7 +24,10 @@ pub const HELD: [(&str, usize); 7] = [
     // The data thread: its session, its notification of the loop, its channel and kick, the thread.
     ("the data thread", 5),
     // The channels of programs that wait for a copy (WAIT with a handle).
-    ("channels of programs that wait for a copy", 16),
+    (
+        "channels of programs that wait for a copy or an event of the service (READY)",
+        16,
+    ),
     // The limit of 256 less this count is what is left for the unforeseen.
     ("(a rounding the record has carried since the hasher)", 1),
 ];

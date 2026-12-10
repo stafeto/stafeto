@@ -62,6 +62,15 @@ break-resend-all = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): the pause of a call that waits for a
 # service ends with EINTR at any handler, with or without SA_RESTART.
 break-restart-eintr = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
+# retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
+break-posix-build-window = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix statstorm breaks): a stat, an access or a readlink that the
+# RAM file service refuses for a limit of the path jobs of the session ends with EMFILE, as before #890.
+break-stat-limit-retry = []
+# Deliberate breakage (cargo xtask layer-posix restartloop breaks): a thread that waits for the notification
+# of the layer service never asks again, so a service that ends while it waits leaves it waiting for ever.
+break-posix-wait-no-recheck = ["layer"]
 # Deliberate breakage (cargo xtask posix-fdx --break signalfd-router): the router takes a signal
 # off the page that a thread's poll on a signalfd waits for, so the signalfd has nothing to read.
 break-signalfd-router = []

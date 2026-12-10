@@ -24,7 +24,8 @@
 //! | STATUS (2) | all | none | the `Stat` record |
 //! | DIFF (3) | UID 0 | selector (live, number or chain id), `cursor` u32; the identity session | `count` u32, `next` u32 (0 at the end), the changes |
 //! | COMPOSE (4) | UID 0 | `flags` u32, `count` u32 (0 to `LAYERS_MAX`), that many selectors (number or chain id, none twice); the identity session | long: the `Composed` record, and the root of the composition as the reply's handle |
-//! | FREEZE (5) | UID 0 | the note; the identity session | long: the `Frozen` record |
+//! | FREEZE (5) | UID 0 | the note; the identity session | long: the `Frozen` record at the commit (the layer unsealed, root and chain zero); the seal is awaited with SEALED |
+//! | SEALED (19) | UID 0 | a selector (`ALLOW_STACK`) | long: the `Sealed` record once the layer is sealed (at once for a sealed layer); the code of a failed seal; NOT_FOUND for a layer removed before its seal; NOT_FROZEN for the live layer. A read: a client sends it again to the next instance of the service |
 //! | ROLLBACK (6) | UID 0 | selector (number or chain id); the identity session | long: `live` u32 |
 //! | SQUASH (7) | UID 0 | `from` selector, `to` selector (number or chain id); the identity session | long: the `Sealed` record |
 //! | CHECK (8) | UID 0 | selector (number, chain id or all); the identity session | long: the `Checked` record |
@@ -229,9 +230,16 @@ pub const NO_BUFFER: u32 = 1319;
 /// A description is open for writing in the live layer: FREEZE and ROLLBACK are refused until the
 /// program that holds it closes it. The refusal comes at TAKE when the order had to wait.
 pub const WRITERS: u32 = 1320;
+/// The index of names is being built (the start, or the rebuild after a ROLLBACK): the answer of the
+/// names while the build runs. A client that gets it waits for the event READY with WAIT
+/// (`proto_fs::names::READY_TICKET`) and sends its request again; the other causes of STARTING
+/// (a full table, a lock, a compaction) keep the code STARTING and the client's paced retries.
+/// The requests of `proto_layer` itself (`layer status`, the operations of the command) are
+/// answered STARTING while the index is built, as before.
+pub const BUILDING: u32 = 1321;
 
 /// Every code of the service, for the check that none repeats.
-pub const CODES: [u32; 20] = [
+pub const CODES: [u32; 21] = [
     NOT_ALLOWED,
     BUSY,
     NOT_FOUND,
@@ -252,6 +260,7 @@ pub const CODES: [u32; 20] = [
     STARTING,
     NO_BUFFER,
     WRITERS,
+    BUILDING,
 ];
 
 pub const fn code(code: u32) -> Status {
@@ -279,10 +288,12 @@ pub enum Method {
     Cancel = 16,
     Buffer = 17,
     Session = 18,
+    /// The wait for the seal of a frozen layer (a long operation; #839).
+    Sealed = 19,
 }
 
 impl Method {
-    pub const ALL: [Method; 18] = [
+    pub const ALL: [Method; 19] = [
         Method::List,
         Method::Status,
         Method::Diff,
@@ -301,6 +312,7 @@ impl Method {
         Method::Cancel,
         Method::Buffer,
         Method::Session,
+        Method::Sealed,
     ];
 
     pub const fn number(self) -> u16 {

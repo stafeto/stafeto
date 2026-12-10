@@ -69,7 +69,7 @@ fn run(args: &[String]) -> i32 {
     let result = match &command {
         Command::List { verbose } => list(&service, *verbose),
         Command::Status => status(&service),
-        Command::Freeze { note } => freeze(&service, note),
+        Command::Freeze { note, wait } => freeze(&service, note, *wait),
         Command::Rollback(which) => rollback(&service, which, verb),
         Command::Squash(from, to) => squash(&service, from, to, verb),
         Command::Check(scope) => check(&service, scope, verb),
@@ -229,18 +229,65 @@ fn word_of(which: &Which) -> String {
     }
 }
 
-fn freeze(service: &Service, note: &str) -> Outcome {
+/// FREEZE answers at the commit: its line is printed, then (with no `--no-wait`) the wait for the
+/// seal with SEALED and its line. Ctrl+C during that wait leaves the layer sealing in the background.
+fn freeze(service: &Service, note: &str, wait: bool) -> Outcome {
     sys::catch_interrupt();
     let mut w = Writer::new();
     l::write_freeze(note.as_bytes(), &mut w).map_err(|_| Stop::Fail(Fail::Odd))?;
-    match service.long(w.as_bytes(), true)? {
+    match service.long(w.as_bytes(), false)? {
         Done::Ready(body) => {
             let frozen = l::Frozen::read(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
-            print(&output::freeze_lines(&frozen));
-            Ok(EXIT_OK)
+            if frozen.sealed.is_sealed() {
+                // A service that sealed before it answered.
+                print(&output::freeze_lines(&frozen));
+                return Ok(EXIT_OK);
+            }
+            sys::out(&output::commit_line(&frozen));
+            if !wait {
+                sys::out(output::BACKGROUND);
+                return Ok(EXIT_OK);
+            }
+            wait_sealed(service, frozen.sealed.number)
         }
         Done::Cancelled => Err(Stop::Line(faults::cancelled("freeze"))),
     }
+}
+
+/// SEALED of the layer `number` until it is sealed. A service that went (a restart) ends the session:
+/// the request is sent again on a new session, and the new instance seals the layer.
+fn wait_sealed(first: &Service, number: u32) -> Outcome {
+    let mut w = Writer::new();
+    l::write_select(
+        l::Method::Sealed,
+        &l::Selector::Number(number),
+        l::ALLOW_STACK,
+        &mut w,
+    )
+    .map_err(|_| Stop::Fail(Fail::Odd))?;
+    let mut held: Option<Service> = None;
+    for _ in 0..1200 {
+        let service = held.as_ref().unwrap_or(first);
+        match service.long(w.as_bytes(), true) {
+            Ok(Done::Ready(body)) => {
+                let sealed = l::Sealed::read(&body).map_err(|_| Stop::Fail(Fail::Odd))?;
+                sys::out(&output::sealed_line(&sealed));
+                return Ok(EXIT_OK);
+            }
+            Ok(Done::Cancelled) => {
+                sys::out(output::BACKGROUND);
+                return Ok(EXIT_OK);
+            }
+            Err(Fail::Gone) => {
+                sys::pause_ms(500);
+                if let Ok(s) = Service::open("freeze") {
+                    held = Some(s);
+                }
+            }
+            Err(fail) => return Err(Stop::Fail(fail)),
+        }
+    }
+    Err(Stop::Fail(Fail::Gone))
 }
 
 fn rollback(service: &Service, which: &Which, verb: &str) -> Outcome {

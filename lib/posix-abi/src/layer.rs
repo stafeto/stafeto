@@ -15,8 +15,10 @@
 //! * The session comes when it is first needed: TakeRoot asks the process service for the root of
 //!   the service, SESSION with a copy of the process's identity session gives a session that is
 //!   bound to the process. While the service has no root yet (UNREGISTERED) the layer asks again every
-//!   millisecond for five seconds, and while it says STARTING (it builds its index) for 6.2 s
-//!   (`BUSY_WINDOW_NS`, with a pause that doubles from a millisecond to 32 ms), then answers EIO. A root the
+//!   millisecond for five seconds, and while it says STARTING (a full table, a lock, a compaction) for 6.2 s
+//!   (`BUSY_WINDOW_NS`, with a pause that doubles from a millisecond to 32 ms), then answers EIO. While
+//!   it builds its index it says BUILDING and the call waits for the event READY with WAIT, which a
+//!   signal ends and which has no window (`wait_event`). A root the
 //!   table of init does not have (ABSENT: an image with no layer service) is remembered at the
 //!   first path with no wait, and no path of the process goes to the service after it. A service
 //!   with no data volume answers SESSION with NO_STORE and is treated the same way: the paths of
@@ -261,7 +263,26 @@ fn is_busy(status: u32) -> bool {
         STARTING_ANSWERS.fetch_add(1, Ordering::Relaxed);
         return true;
     }
+    // A call that cannot wait for the event (the close of a description with no session of its own
+    // to wait on) takes BUILDING for a paced retry inside the window.
+    if status == pure::BUILDING {
+        BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     status == crate::data::busy_code()
+}
+
+/// The answers BUILDING this process has had from the layer service.
+static BUILDING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How many calls this process sent again for a limit of the RAM file service (`names::limit_retries`).
+pub fn limit_retries() -> u32 {
+    crate::names::limit_retries()
+}
+
+/// How many times the layer service answered BUILDING to this process.
+pub fn building_answers() -> u32 {
+    BUILDING_ANSWERS.load(Ordering::Relaxed)
 }
 
 /// The answers STARTING this process has had from the layer service (the measurement of the
@@ -561,6 +582,17 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
                 _ => return Err(EIO),
             }
         }
+        // The service builds its index: the wait is for the event READY, which a signal ends and
+        // which has no window (the heartbeat of init watches that the service lives), and the same
+        // request goes again. The window of 6.2 s is for the other causes of STARTING.
+        if take
+            && pure::again(status, crate::data::busy_code()) == pure::Again::ForReady
+            && !cfg!(feature = "break-posix-build-window")
+        {
+            BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            wait_event(n::READY_TICKET, interruptible, true)?;
+            continue;
+        }
         if status == proto_fs::AUTHENTICATING && !bound {
             bound = true;
             bind(session)?;
@@ -573,6 +605,26 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     }
 }
 
+/// How the waits that were held by the service ended, by the kind of wait (0 a copy, 1 the event
+/// READY) and by the last wake before the answer: 0 the notification of the service, 1 the timer of
+/// the recheck. A lost notification is hidden by the recheck (the waiter finds the end by itself), so
+/// the probes read these counts: every wait that the service held ends by its notification.
+static WAIT_ENDS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(0) }; 2] }; 2];
+
+/// The waits of the kind `event` (false a copy, true READY) that the service held and that ended by
+/// its notification, and those that ended by the timer of the recheck.
+pub fn wait_ends(event: bool) -> (u32, u32) {
+    let kind = &WAIT_ENDS[usize::from(event)];
+    (
+        kind[0].load(Ordering::Relaxed),
+        kind[1].load(Ordering::Relaxed),
+    )
+}
+
+/// How long a thread waits for the notification of the service before it asks again: the service
+/// may have ended with the thread's copy of its channel, and no notification would ever come.
+const WAIT_RECHECK_NS: u64 = 250_000_000;
+
 /// WAIT for the copy `ticket` names. The service answers WAIT at once, as the kernel gives no end to
 /// the wait of a thread for the reply of a request a service has taken (a signal would stay pending
 /// until the reply): 0 when the copy is over, the failure of the copy, or COPYING while it goes on.
@@ -584,6 +636,14 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
 /// notification, and after a handler, WAIT is asked again: the answer is the outcome, and a
 /// handler's own wait may have taken the notification.
 fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
+    wait_event(ticket, interruptible, false)
+}
+
+/// The wait of `wait_copy`, for a copy (`event` false) or for the event READY of the service
+/// (`event` true: the ticket is `n::READY_TICKET`, BUILDING is the answer that holds the
+/// notification, and a STARTING answer, a table with no place for the waiter, is paused on and asked
+/// again with no window, since the build ends in its own time).
+fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> {
     let block = crate::threads::own_block();
     let _outer = crate::long::OuterRestart::enter(&block.flags);
     let channel =
@@ -596,6 +656,8 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
     let mut pause_ns = 1_000_000i64;
     // The service holds a notification of this thread for the ticket.
     let mut armed = false;
+    // The last wake of a held wait: the notification (0) or the timer of the recheck (1).
+    let mut last_wake: Option<usize> = None;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
         let session = ensure()?;
@@ -642,8 +704,18 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
         let Ok(status) = Reader::new(reply.bytes(&mut buffer)).u32() else {
             return Err(EIO);
         };
-        match pure::waited(status, crate::data::busy_code()) {
-            pure::Waited::Over => return Ok(()),
+        let plan = if event {
+            pure::waited_ready(status, crate::data::busy_code())
+        } else {
+            pure::waited(status, crate::data::busy_code())
+        };
+        match plan {
+            pure::Waited::Over => {
+                if let Some(how) = last_wake {
+                    WAIT_ENDS[usize::from(event)][how].fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(());
+            }
             pure::Waited::Going => armed = true,
             pure::Waited::Bind if !bound => {
                 bound = true;
@@ -673,9 +745,31 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
                 drop(guard);
                 break 'notified;
             }
+            // The service that holds the notification may end while the thread waits (its copy of the
+            // channel goes with it and nothing is ever told): the thread asks again every 250 ms,
+            // and the ask finds the session dead (the request goes on to the next instance) or the
+            // service still at its work.
+            posix_sync::wait_timer(block);
+            let timer = Handle::<rt::handle::Timer>::borrowed(rt::abi::Handle(
+                block.timer.load(Ordering::Relaxed),
+            ));
+            if !cfg!(feature = "break-posix-wait-no-recheck") {
+                let _ = rt::sys::timer_set(
+                    &timer,
+                    crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS),
+                );
+            }
             let got = crate::fast::receive(&channel);
+            let _ = rt::sys::timer_cancel(&timer);
             drop(guard);
             match got {
+                Ok(rt::sys::Received::Notification {
+                    source: rt::abi::Source::Timer,
+                    ..
+                }) => {
+                    last_wake = Some(1);
+                    break 'notified;
+                }
                 Ok(rt::sys::Received::Notification {
                     source: rt::abi::Source::Session,
                     label,
@@ -684,6 +778,7 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
                 }) if pure::waits_for(label, ticket) && bits & 1 != 0 => {
                     // The service told once and dropped its copy: the next WAIT brings a new one.
                     armed = false;
+                    last_wake = Some(0);
                     break 'notified;
                 }
                 Ok(rt::sys::Received::Notification {

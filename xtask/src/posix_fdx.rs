@@ -26,7 +26,7 @@ use std::process::Command;
 
 /// The parts of the probe: the prefix of the rows each part prints.
 pub const PARTS: &[&str] = &[
-    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd",
+    "peercred", "scm", "eventfd", "flock", "timerfd", "memfd", "signalfd", "mmap",
 ];
 
 const BEGIN: &str = "posix-fdx: begin";
@@ -59,7 +59,7 @@ pub static PROGRAMS_STEPS: [ImageProgram; 11] = programs(&["steps"], &[], &["ste
 /// The deliberate breaks of the layer and the services the probe must see: the feature that does
 /// the wrong thing (of the probe's program, or of the pipe service), the programs it builds, and
 /// the rows that must then print another outcome than the reference.
-pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
+pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 10] = [
     (
         "break-memfd-layer-offset",
         programs(&[], &["break-memfd-layer-offset"], &[]),
@@ -88,6 +88,11 @@ pub static BREAKS: [(&str, [ImageProgram; 11], &[&str]); 9] = [
         "break-memfd-zero-floor",
         programs(&["break-memfd-zero-floor"], &[], &[]),
         &["memfd.zero-grant-refused"],
+    ),
+    (
+        "break-eventfd-no-sequence",
+        programs(&["break-eventfd-no-sequence"], &[], &[]),
+        &["eventfd.epollet-rewrite", "eventfd.epollet-waker"],
     ),
     (
         "break-signalfd-router",
