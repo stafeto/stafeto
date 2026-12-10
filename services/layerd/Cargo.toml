@@ -108,6 +108,10 @@ probe-stall-build = []
 # program asks again for 6.2 s and then fails with EIO (the same probe, `copyfull breaks`).
 probe-slow-copy = []
 break-layerd-copy-full-starting = []
+# `break-layerd-copy-place-unwoken`: the service tells no waiter of COPY PLACE that a place is free, so each
+# finds it by the recheck of its timer (the probe `copyfull breaks` requires every wait to end by the
+# notification and the resend within 300 ms of the telling).
+break-layerd-copy-place-unwoken = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []

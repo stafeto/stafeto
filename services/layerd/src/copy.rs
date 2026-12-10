@@ -319,11 +319,14 @@ pub fn wait_place<P, const N: usize>(
     }
 }
 
-/// The next program to tell that a place of the table of copies is free (None when no one waits,
-/// and None while the table has no room).
-pub fn take_place_waiter<P, const N: usize>(waiters: &mut Waiters<P, N>, room: bool) -> Option<P> {
+/// The next program to tell that a place of the table of copies is free, with its session (None when
+/// no one waits, and None while the table has no room).
+pub fn take_place_waiter<P, const N: usize>(
+    waiters: &mut Waiters<P, N>,
+    room: bool,
+) -> Option<(u64, P)> {
     if room {
-        waiters.take(Event::CopyPlace.ticket())
+        waiters.take_owned(Event::CopyPlace.ticket())
     } else {
         None
     }
@@ -613,6 +616,15 @@ impl<P, const N: usize> Waiters<P, N> {
             .iter_mut()
             .find(|h| h.as_ref().is_some_and(|(_, t, _, _)| *t == ticket))?;
         place.take().map(|(_, _, _, p)| p)
+    }
+
+    /// One waiter held for `ticket`, with the session it belongs to.
+    pub fn take_owned(&mut self, ticket: u64) -> Option<(u64, P)> {
+        let place = self
+            .held
+            .iter_mut()
+            .find(|h| h.as_ref().is_some_and(|(_, t, _, _)| *t == ticket))?;
+        place.take().map(|(o, _, _, p)| (o, p))
     }
 
     /// The waiters of the session `owner` go (it ended): they are of no use.
@@ -1601,11 +1613,11 @@ mod tests {
         assert!(t.next_order().is_some());
         assert!(t.room());
         let mut told = std::vec::Vec::new();
-        while let Some(p) = take_place_waiter(&mut w, t.room()) {
-            told.push(p);
+        while let Some((owner, p)) = take_place_waiter(&mut w, t.room()) {
+            told.push((owner, p));
         }
         told.sort();
-        assert_eq!(told, [1, 2]);
+        assert_eq!(told, [(7, 1), (8, 2)]);
         assert!(w.is_empty());
         assert_eq!(
             wait_place(&mut w, t.room(), 7, 40, Some(3)),
@@ -1620,7 +1632,7 @@ mod tests {
         assert_eq!(wait_place(&mut w, false, 8, 40, Some(2)), PlaceWait::Held);
         w.drop_owner(7);
         assert_eq!(w.waiting_for(Event::CopyPlace), 1);
-        assert_eq!(take_place_waiter(&mut w, true), Some(2));
+        assert_eq!(take_place_waiter(&mut w, true), Some((8, 2)));
         assert_eq!(take_place_waiter(&mut w, true), None);
     }
 

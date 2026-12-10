@@ -2215,6 +2215,7 @@ struct place_result {
     int ok;
     int err;
     long ms;
+    unsigned notified, timed; /* the waits for a copy that the service held: by its notification, by the recheck */
 };
 
 /* The first write to the file `i` of /place: whether it was done, its errno, the milliseconds it took. */
@@ -2253,8 +2254,10 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
         kids[i] = fork();
         LP_CHECK(kids[i] >= 0);
         if (kids[i] == 0) {
-            struct place_result r = {0, 0, 0};
+            struct place_result r = {0, 0, 0, 0, 0};
             place_write(i, &r);
+            r.notified = lp_wait_ends(0, 0);
+            r.timed = lp_wait_ends(0, 1);
             if (write(res[i][1], &r, sizeof r) != (ssize_t)sizeof r) _exit(3);
             _exit(0);
         }
@@ -2269,6 +2272,7 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
     }
     int failed = 0, eio = 0, other = 0;
     long longest = 0, shortest = -1;
+    unsigned notified = 0, timed = 0;
     for (int i = 0; i < PLACE_FILES; i++) {
         struct place_result r;
         if (i < PLACE_KIDS) {
@@ -2277,7 +2281,10 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
         } else {
             LP_CHECK(pthread_join(threads[i - PLACE_KIDS], NULL) == 0);
             r = threads_data[i - PLACE_KIDS].result;
+            r.notified = r.timed = 0;
         }
+        notified += r.notified;
+        timed += r.timed;
         if (!r.ok) {
             failed++;
             if (r.err == EIO) eio++; else other++;
@@ -2285,8 +2292,16 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
         if (r.ms > longest) longest = r.ms;
         if (shortest < 0 || r.ms < shortest) shortest = r.ms;
     }
-    printf("layer-posix: copyplace: %d writes, %d failed (%d EIO, %d other), longest wait %ld ms, shortest %ld ms\n",
-           PLACE_FILES, failed, eio, other, longest, shortest);
+    /* The two threads of this process count in its own table of waits. */
+    notified += lp_wait_ends(0, 0);
+    timed += lp_wait_ends(0, 1);
+    /* The service prints its line of the waiters it told at the first request that comes half a
+     * second after the last change. */
+    nanosleep(&(struct timespec){0, 700000000}, NULL);
+    struct stat settle;
+    (void)stat("/place", &settle);
+    printf("layer-posix: copyplace: %d writes, %d failed (%d EIO, %d other), longest wait %ld ms, shortest %ld ms, waits ended by the notification %u, by the timer %u\n",
+           PLACE_FILES, failed, eio, other, longest, shortest, notified, timed);
     LP_CHECK(failed == 0);
     for (int i = 0; i < PLACE_FILES; i++) {
         char path[32];

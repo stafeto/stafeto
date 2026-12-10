@@ -165,6 +165,10 @@ fn build_time() -> (u64, u64) {
 
 /// The programs told that a place of the table of copies was free, in all.
 static PLACE_TOLD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// How many of them sent their request again, and the longest time (ms) between the telling and the
+/// request.
+static PLACE_RESENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static PLACE_GAP_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// A line built in a buffer of the stack, so that it goes out in one piece; what does not fit is cut.
 struct LineBuf {
@@ -206,14 +210,18 @@ fn starting_line(force: bool) {
     use core::sync::atomic::Ordering::Relaxed;
     let counts = layerd::starting::counts();
     let total: u32 = counts.iter().sum();
+    let told = PLACE_TOLD.load(Relaxed);
+    let resent = PLACE_RESENT.load(Relaxed);
+    // The line is due when an answer was counted or a waiter was told or sent its request again.
+    let seen = total + told + resent;
     let now = rt::time::ticks_to_ns(rt::time::now());
-    if total == STARTING_SEEN.load(Relaxed) && !force {
+    if seen == STARTING_SEEN.load(Relaxed) && !force {
         return;
     }
     if !force && now < STARTING_AT.load(Relaxed) + 500_000_000 {
         return;
     }
-    STARTING_SEEN.store(total, Relaxed);
+    STARTING_SEEN.store(seen, Relaxed);
     STARTING_AT.store(now, Relaxed);
     use core::fmt::Write;
     let e = layerd::starting::episodes();
@@ -228,9 +236,12 @@ fn starting_line(force: bool) {
             );
         }
     }
-    let told = PLACE_TOLD.load(Relaxed);
     if told != 0 {
-        let _ = write!(line, " copy place told {told}");
+        let _ = write!(
+            line,
+            " copy place told {told}, resent {resent}, worst gap {} ms",
+            PLACE_GAP_MS.load(Relaxed)
+        );
     }
     rt::println!("{}", line.as_str());
 }
@@ -589,6 +600,7 @@ fn main(_: u64) -> u64 {
         #[cfg(feature = "probe-restart")]
         die_after: [false; JOBS],
         waiters: Waiters::new(),
+        told: [None; copy::WAITERS],
         reap_turn: false,
         notary: notary::Notary::new(),
         next_label: 1,
@@ -929,6 +941,8 @@ struct Layerd {
     die_after: [bool; JOBS],
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
     waiters: Waiters<Handle<Channel>, { copy::WAITERS }>,
+    /// The waiters told that a place is free, with the session and the time (ns) they were told.
+    told: [Option<(u64, u64)>; copy::WAITERS],
     /// The next step of the loop goes to the reaper when it has work (the jobs and the reaper
     /// take turns).
     reap_turn: bool,
@@ -3097,19 +3111,42 @@ impl Layerd {
     /// The programs that wait for a place of the table of copies are told while it has room, and
     /// send their request again; one of them takes the place and the others wait once more.
     fn tell_place(&mut self) {
-        let mut told = 0;
+        // The break `break-layerd-copy-place-unwoken` tells nobody: the waiters find the place by the
+        // recheck of their timer.
+        if cfg!(feature = "break-layerd-copy-place-unwoken") {
+            return;
+        }
+        let now = rt::time::ticks_to_ns(rt::time::now());
         loop {
             let room = self.core.copies.room();
-            let Some(notify) = copy::take_place_waiter(&mut self.waiters, room) else {
+            let Some((owner, notify)) = copy::take_place_waiter(&mut self.waiters, room) else {
                 break;
             };
             let _ = sys::notify(&notify, 1);
-            told += 1;
+            PLACE_TOLD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if let Some(at) = self.told.iter_mut().find(|t| t.is_none()) {
+                *at = Some((owner, now));
+            }
         }
-        if told != 0 {
-            PLACE_TOLD.fetch_add(told, core::sync::atomic::Ordering::Relaxed);
-            rt::println!("layerd: copy place told to {told} waiting programs");
-        }
+    }
+
+    /// A request of the session `owner` that is no WAIT: the resend of a waiter that was told that a
+    /// place is free. The time since it was told is the gap the probe reads (the worst of them is in
+    /// the STARTING line).
+    fn note_resend(&mut self, owner: u64) {
+        let Some(at) = self
+            .told
+            .iter_mut()
+            .find(|t| t.is_some_and(|(o, _)| o == owner))
+        else {
+            return;
+        };
+        let Some((_, told_at)) = at.take() else {
+            return;
+        };
+        let gap_ms = rt::time::ticks_to_ns(rt::time::now()).saturating_sub(told_at) / 1_000_000;
+        PLACE_RESENT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        PLACE_GAP_MS.fetch_max(gap_ms, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// The programs that wait for the copy are told, and ask WAIT once more for how it ended.
@@ -3810,7 +3847,12 @@ impl Service<0> for Layerd {
         }
         match NameMethod::from_number(method) {
             Some(NameMethod::Session | NameMethod::VerifySession) => st(proto_fs::INVALID_ARGUMENT),
-            Some(m) => self.names(m, r.label(), r),
+            Some(m) => {
+                if m != NameMethod::Wait {
+                    self.note_resend(r.label());
+                }
+                self.names(m, r.label(), r)
+            }
             None => Answer::Status(Status::UnknownMethod),
         }
     }
