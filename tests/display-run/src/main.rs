@@ -42,6 +42,8 @@ fn run_probe(role: &CStr) -> c_int {
     // The role `window` runs the window library's probe (tests/posix-so/dyn/window-so.c).
     let (path, name) = if role == c"window" {
         (c"/bin/window-so", c"window-so")
+    } else if role == c"window-poll" {
+        (c"/bin/window-poll", c"window-poll")
     } else {
         (c"/bin/display-probe", c"display-probe")
     };

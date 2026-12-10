@@ -88,6 +88,10 @@ def leaked_names(defined) -> list:
 LAYER_FEATURES = ",".join(
     f for f in (ROOT / "tools" / "layer-features.txt").read_text().strip().split(",")
     if f != "trace" or TRACE)
+# Features of a deliberate break added for one run (cargo xtask window-poll breaks).
+EXTRA_FEATURES = os.environ.get("STAFETO_LAYER_EXTRA_FEATURES", "")
+if EXTRA_FEATURES:
+    LAYER_FEATURES += "," + EXTRA_FEATURES
 LAYER_RUSTFLAGS = ("-C relocation-model=pic -C target-feature=+fix-cortex-a53-835769"
                    " -C llvm-args=--enable-machine-outliner=never")
 
@@ -603,7 +607,7 @@ def build_stamp(libc_a: Path, layer_a: Path) -> str:
     (the same script), and the tools that link."""
     tools = run(lld(), "--version", capture=True).stdout
     return "\n".join((digest(libc_a), digest(layer_a), digest(Path(__file__)), tools.strip(),
-                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}")) + "\n"
+                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
 def raise_helpers(libc_a: Path) -> Path:
@@ -695,7 +699,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "window-so", "net-sock", "net-dns", "posix-net"]
+GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net"]
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
 BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]

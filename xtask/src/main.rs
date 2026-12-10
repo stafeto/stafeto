@@ -3426,6 +3426,10 @@ fn main() {
             window_so::breaks()
         }
         Some("window-so") => window_so::probe(&qemu::VIRT),
+        Some("window-poll") if args.get(1).map(String::as_str) == Some("breaks") => {
+            window_so::poll_breaks(&qemu::VIRT)
+        }
+        Some("window-poll") => window_so::poll(&qemu::VIRT),
         Some("desk-probe") => desk::command(&args[1..], &qemu::VIRT),
         Some("wfc-probe") => wfc::command(&args[1..], &qemu::VIRT),
         Some("wfd-probe") => wfd::probe(&qemu::VIRT),
@@ -12198,6 +12202,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-window", || posix_window::probe(&qemu::VIRT)),
         // The window library in a dynamic program on libc.so.
         job("window-so", || window_so::probe(&qemu::VIRT)),
+        // poll, select and epoll on the descriptor of the windows with a socket.
+        job("window-poll", || window_so::poll(&qemu::VIRT)),
         // The manager's calls of the C library over a compositor with a keyboard
         // and a tablet on transports of their own, a key and a click from QEMU.
         job("desk-probe --api", || desk::api(&qemu::VIRT)),
@@ -19155,6 +19161,7 @@ mod entropy_in_images_tests {
             ),
             ("posix_window::PROGRAMS", &crate::posix_window::PROGRAMS),
             ("window_so::PROGRAMS", &crate::window_so::PROGRAMS),
+            ("window_so::POLL_PROGRAMS", &crate::window_so::POLL_PROGRAMS),
             ("desk::PROGRAMS", &crate::desk::PROGRAMS),
             ("cxx_probe::PROGRAMS", &crate::cxx_probe::PROGRAMS),
             ("gles_pbuffer::PROGRAMS", &crate::gles_pbuffer::PROGRAMS),

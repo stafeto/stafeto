@@ -121,6 +121,159 @@ pub fn breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// The image of the probe of poll, select and epoll on the descriptor of the windows: the image of
+/// the probe above with the table that starts the launcher in the role `window-poll`.
+pub const POLL_PROGRAMS: [ImageProgram; 11] = {
+    let mut programs = PROGRAMS;
+    programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-window-poll"]);
+    programs
+};
+
+/// The lines of the probe of the poll, in the order it prints them.
+pub const POLL_LINES: [&str; 12] = [
+    "window-poll: W1 poll on the windows and a socket with nothing ready ends at its time",
+    "window-poll: W2 a write to the socket wakes poll for the socket alone",
+    "window-poll: W4 a freed buffer wakes poll, its bit is taken and the next poll is 0",
+    "window-poll: W5 the socket and the windows together give two ready descriptors",
+    "window-poll: W13 select reports the windows in readfds and never in writefds or exceptfds",
+    "window-poll: W6a epoll by level reports until the bits are taken",
+    "window-poll: W6b epoll by edge reports each arrival once",
+    "window-poll: W7 two threads in poll on the descriptor both wake",
+    "window-poll: W8 dup looks at the same state, flags are fixed, a forked child has none",
+    "window-poll: W9 the descriptor in SCM_RIGHTS is EOPNOTSUPP",
+    "window-poll: W12 a post at changing moments never leaves poll asleep",
+    "window-poll: ok",
+];
+
+/// The row each break must stop (the first line of the probe that does not come), by the feature of
+/// the break and the program or library it is a feature of.
+pub const POLL_BREAKS: [(&str, &str, &str); 5] = [
+    // (feature, where, the row that must not come)
+    ("break-windows-look-before-wake", "libc", "W12"),
+    ("break-windows-edge-sticky", "libc", "W6b"),
+    ("break-windows-fd-kept-on-fork", "libc", "W8"),
+    ("break-windows-owner-kept", "libc", "W7"),
+    ("break-wake-no-free", "compositor", "W4"),
+];
+
+/// Judges the lines of the poll: every line once in order, no check failed.
+pub fn poll_verdict(lines: &[String]) -> Result<(), String> {
+    if let Some(failed) = lines
+        .iter()
+        .find(|l| l.starts_with("window-poll: check failed"))
+    {
+        return Err(failed.clone());
+    }
+    let mut at = 0;
+    for want in POLL_LINES.iter().chain([&ENDED]) {
+        let marker = qemu::at_screen(want);
+        match lines[at..].iter().position(|l| *l == marker || *l == *want) {
+            Some(found) => at += found + 1,
+            None => return Err(format!("the line {want:?} did not come in its place")),
+        }
+    }
+    Ok(())
+}
+
+fn run_poll(
+    machine: &qemu::Machine,
+    programs: &'static [ImageProgram],
+    within: u64,
+) -> Result<Vec<String>, String> {
+    libc_so()?;
+    let kernel = build(Variant::KeepPieces)?;
+    let image = build_boot_image("boot-window-poll.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(["-display", "none", "-serial", "stdio"]);
+    cmd.args(qemu::gpu_args());
+    let mut run = Run::start(cmd, Input::Null)?;
+    let ended = run.expect_line(
+        ENDED,
+        |l| l.starts_with("init: display-run ended: "),
+        Duration::from_secs(within),
+    );
+    let outcome = run.stop();
+    // A run that timed out still has its lines: the verdict names the row that did not come.
+    let _ = ended;
+    Ok(outcome.lines)
+}
+
+/// `cargo xtask window-poll`.
+pub fn poll(machine: &qemu::Machine) -> Result<(), String> {
+    let lines = run_poll(machine, &POLL_PROGRAMS, 300)?;
+    poll_verdict(&lines).map_err(|e| format!("window-poll on {}: {e}", machine.name))?;
+    for line in lines.iter().filter(|l| l.contains("W11")) {
+        println!("{line}");
+    }
+    println!(
+        "window-poll on {}: poll, select and epoll on the descriptor of the windows with a socket: the wake for a socket and for the windows, level and edge, two threads, dup, fork, SCM_RIGHTS, the race of a post and a poll",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `cargo xtask window-poll breaks`: each break of the parts 2 and 3 stops the row it is for. The
+/// breaks of libc.so go in through `STAFETO_LAYER_EXTRA_FEATURES` of the builder (a second run of
+/// this command in a child process), the break of the compositor into its program's features; libc.so
+/// is built as it was at the end.
+pub fn poll_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    for (feature, place, row) in POLL_BREAKS {
+        let lines = if place == "libc" {
+            let out = std::process::Command::new(&exe)
+                .arg("window-poll")
+                .env("STAFETO_LAYER_EXTRA_FEATURES", feature)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&out.stderr).into_owned()
+                + &String::from_utf8_lossy(&out.stdout);
+            let restored = std::process::Command::new(&exe)
+                .arg("libc-so")
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !restored.success() {
+                return Err("window-poll breaks: libc.so was not built again".to_owned());
+            }
+            if out.status.success() {
+                return Err(format!(
+                    "window-poll breaks: {feature} did not fail the probe"
+                ));
+            }
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        } else {
+            let mut programs = POLL_PROGRAMS.to_vec();
+            let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+            for program in &mut programs {
+                if program.1 == "compositor" {
+                    program.3 = features;
+                }
+            }
+            let programs: &'static [ImageProgram] = Box::leak(programs.into_boxed_slice());
+            let lines = run_poll(machine, programs, 300)?;
+            if poll_verdict(&lines).is_ok() {
+                return Err(format!(
+                    "window-poll breaks: {feature} did not fail the probe"
+                ));
+            }
+            lines
+        };
+        let tag = format!("window-poll: {row} ");
+        let came = lines.iter().any(|l| l.contains(&tag));
+        let failed = lines
+            .iter()
+            .any(|l| l.contains("window-poll: check failed") || l.contains("did not come"));
+        if came {
+            return Err(format!(
+                "window-poll breaks: {feature} left the row {row} standing"
+            ));
+        }
+        println!(
+            "window-poll breaks: {feature} stops the row {row} (the line did not come; a failed check: {failed})"
+        );
+    }
+    Ok(())
+}
+
 /// `cargo xtask window-so`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     libc_so()?;

@@ -68,3 +68,21 @@ pub const SO_TABLE: &[Record] = &[
     entropy::RNG,
     entropy::ENTROPY,
 ];
+
+/// The image of the probe of the poll on the windows' descriptor (tests/posix-so/dyn/window-poll.c,
+/// started by display-run with the role `window-poll`): the table of `SO_TABLE` with the role of the
+/// launcher changed.
+pub const POLL_TABLE: &[Record] = &[
+    SO_TABLE[0],
+    SO_TABLE[1],
+    SO_TABLE[2],
+    SO_TABLE[3],
+    SO_TABLE[4],
+    SO_TABLE[5],
+    Record {
+        args: b"display-run\0window-poll\0",
+        ..SO_TABLE[6]
+    },
+    SO_TABLE[7],
+    SO_TABLE[8],
+];

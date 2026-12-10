@@ -548,7 +548,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 17] = [
+pub const SHARED: [(&str, &str); 18] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -561,6 +561,7 @@ pub const SHARED: [(&str, &str); 17] = [
     ("bad-pie", "probes/bad-pie"),
     ("display-probe", "probes/display-probe"),
     ("window-so", "probes/window-so"),
+    ("window-poll", "probes/window-poll"),
     ("net-sock", "probes/net-sock"),
     ("net-dns", "probes/net-dns"),
     ("posix-net", "probes/posix-net"),
@@ -603,6 +604,7 @@ fn shared_files() -> Vec<RootFile> {
             "bad-ifunc" => "/bin/bad-ifunc",
             "display-probe" => "/bin/display-probe",
             "window-so" => "/bin/window-so",
+            "window-poll" => "/bin/window-poll",
             "net-sock" => "/bin/net-sock",
             "net-dns" => "/bin/net-dns",
             "posix-net" => "/bin/posix-net",
@@ -3245,6 +3247,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(devices());
             files
         }
+        "boot-window-poll.img" => {
+            let mut files = library();
+            files.extend([
+                dir("/bin"),
+                file("/bin/display-run", 0o755, ROOT, "display-run"),
+                file("/bin/window-poll", 0o755, ROOT, "window-poll"),
+                dir("/dev"),
+            ]);
+            files.extend(devices());
+            files
+        }
         "boot-window-so.img" => {
             let mut files = library();
             files.extend([
@@ -4347,6 +4360,7 @@ mod tests {
             "boot-layer-ash.img",
             "boot-posix-window.img",
             "boot-window-so.img",
+            "boot-window-poll.img",
             "boot-desk-api.img",
             "boot-desk.img",
             "boot-desk-steps.img",
