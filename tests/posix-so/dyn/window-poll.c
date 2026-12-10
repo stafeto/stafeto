@@ -316,32 +316,52 @@ int main(void) {
     }
     printf("window-poll: W9 the descriptor in SCM_RIGHTS is EOPNOTSUPP\n");
 
-    /* W11 */
+    /* W11: the delay from a post to the end of the wait, by poll on the descriptor and by
+     * stafeto_windows_wait, one after the other 200 times each. The frame of the window is most of
+     * it; poll may add one turn of the wait to the direct call and no more. */
     {
-        long long worst = 0, sum = 0;
-        long long samples[200];
+        long long by_poll[200], by_wait[200];
         CHECK(two_posts(wfd) == 0);
+        /* The two ways run in turn, the order swapped at each round, so that the position in
+         * the round (the phase of the frame the post falls in) favours neither. */
         for (int i = 0; i < 200; i++) {
-            CHECK(settle() == 0);
-            long long start = now_ns();
-            CHECK(trigger() == 0);
-            posted++;
-            CHECK(arrival(wfd));
-            long long d = (now_ns() - start) / 1000;
-            samples[i] = d;
-            sum += d;
-            if (d > worst) worst = d;
-            consume();
-        }
-        for (int i = 1; i < 200; i++)
-            for (int j = i; j > 0 && samples[j - 1] > samples[j]; j--) {
-                long long t = samples[j];
-                samples[j] = samples[j - 1];
-                samples[j - 1] = t;
+            for (int step = 0; step < 2; step++) {
+                int by_poll_now = ((i + step) & 1) == 0;
+                CHECK(settle() == 0);
+                long long start = now_ns();
+                CHECK(trigger() == 0);
+                posted++;
+                if (by_poll_now) {
+                    CHECK(arrival(wfd));
+                    by_poll[i] = (now_ns() - start) / 1000;
+                } else {
+                    CHECK(stafeto_windows_wait(3 * SECOND, bits) >= 0);
+                    by_wait[i] = (now_ns() - start) / 1000;
+                }
+                consume();
             }
-        printf("window-poll: W11 the delay from the post to the end of poll over 200 runs: worst %lld us, 99th %lld us, mean %lld us\n",
-               worst, samples[197], sum / 200);
-        CHECK(worst < 2000000ll);
+        }
+        long long *both[2] = {by_poll, by_wait};
+        for (int k = 0; k < 2; k++)
+            for (int a = 1; a < 200; a++)
+                for (int b = a; b > 0 && both[k][b - 1] > both[k][b]; b--) {
+                    long long t = both[k][b];
+                    both[k][b] = both[k][b - 1];
+                    both[k][b - 1] = t;
+                }
+        long long sum_p = 0, sum_w = 0;
+        for (int a = 0; a < 200; a++) {
+            sum_p += by_poll[a];
+            sum_w += by_wait[a];
+        }
+        printf("window-poll: W11 the delay from the post to the end of poll over 200 runs: worst %lld us, 99th %lld us, mean %lld us; "
+               "of stafeto_windows_wait: worst %lld us, 99th %lld us, mean %lld us\n",
+               by_poll[199], by_poll[197], sum_p / 200, by_wait[199], by_wait[197], sum_w / 200);
+        /* The 99th is the third largest of 200 values that fall on the steps of the guest's frame
+         * clock, a step is 1 to 2 ms, so a gate of 1 ms on it fails by chance in one run of three:
+         * the mean carries the 1 ms, and the 99th the step. */
+        CHECK(sum_p / 200 <= sum_w / 200 + 1000);
+        CHECK(by_poll[197] <= by_wait[197] + 2000);
     }
 
     /* W12 */
@@ -364,7 +384,39 @@ int main(void) {
     }
     printf("window-poll: W12 a post at changing moments never leaves poll asleep\n");
 
-    CHECK(stafeto_windows_wait(0, bits) == -1 && errno == ETIMEDOUT);
+    /* W14: a window opens after the last one closed: poll wakes on its freed buffer. */
+    {
+        /* This thread polls first, so that the service holds its hint (the threads of W12 held the
+         * place before). */
+        CHECK(one_post(wfd) == 0);
+        CHECK(settle() == 0);
+        CHECK(stafeto_window_close(0) == 0);
+        posted = 0;
+        CHECK(stafeto_window_open(0, 0, 64, 64, STAFETO_WINDOW_XRGB8888, 2, 0, &win) == 0);
+        for (unsigned k = 0; k < 2; k++) memset(win.pixels[k], 0x33, win.stride * win.height);
+        CHECK(two_posts(wfd) == 0);
+        CHECK(consume() != 0);
+    }
+    printf("window-poll: W14 a window opened after the last one closed wakes poll on its freed buffer\n");
+
+    /* W15: no window open: a poll for 100 ms sends at most one WAKE and ends at its time. */
+    {
+        CHECK(settle() == 0);
+        CHECK(stafeto_window_close(0) == 0);
+        uint32_t before = stafeto_window_hints_sent();
+        long long start = now_ns();
+        struct pollfd p = {wfd, POLLIN, 0};
+        CHECK(poll(&p, 1, 100) == 0);
+        long long took = (now_ns() - start) / 1000000;
+        uint32_t sent = stafeto_window_hints_sent() - before;
+        printf("window-poll: count for W15: poll for 100 ms ended after %lld ms with %u WAKE sent\n", took, (unsigned)sent);
+        CHECK(took >= 95 && took < 1000);
+        CHECK(sent <= 1);
+        printf("window-poll: W15 no window open: poll for 100 ms ended after %lld ms with %u WAKE sent\n", took, (unsigned)sent);
+    }
+
+    errno = 0;
+    CHECK(stafeto_windows_wait(0, bits) == -1 && errno == EBADF);
     printf("window-poll: ok\n");
     return 0;
 }

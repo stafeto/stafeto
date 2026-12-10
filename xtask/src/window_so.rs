@@ -75,7 +75,10 @@ pub fn verdict(lines: &[String]) -> Result<(), String> {
     let mut at = 0;
     for want in LINES.iter().chain([&ENDED]) {
         let marker = qemu::at_screen(want);
-        match lines[at..].iter().position(|l| *l == marker || *l == *want) {
+        match lines[at..]
+            .iter()
+            .position(|l| *l == marker || l.starts_with(*want))
+        {
             Some(found) => at += found + 1,
             None => return Err(format!("the line {want:?} did not come in its place")),
         }
@@ -130,7 +133,7 @@ pub const POLL_PROGRAMS: [ImageProgram; 11] = {
 };
 
 /// The lines of the probe of the poll, in the order it prints them.
-pub const POLL_LINES: [&str; 12] = [
+pub const POLL_LINES: [&str; 14] = [
     "window-poll: W1 poll on the windows and a socket with nothing ready ends at its time",
     "window-poll: W2 a write to the socket wakes poll for the socket alone",
     "window-poll: W4 a freed buffer wakes poll, its bit is taken and the next poll is 0",
@@ -142,17 +145,21 @@ pub const POLL_LINES: [&str; 12] = [
     "window-poll: W8 dup looks at the same state, flags are fixed, a forked child has none",
     "window-poll: W9 the descriptor in SCM_RIGHTS is EOPNOTSUPP",
     "window-poll: W12 a post at changing moments never leaves poll asleep",
+    "window-poll: W14 a window opened after the last one closed wakes poll on its freed buffer",
+    "window-poll: W15 no window open: poll for 100 ms ended after",
     "window-poll: ok",
 ];
 
 /// The row each break must stop (the first line of the probe that does not come), by the feature of
 /// the break and the program or library it is a feature of.
-pub const POLL_BREAKS: [(&str, &str, &str); 5] = [
+pub const POLL_BREAKS: [(&str, &str, &str); 7] = [
     // (feature, where, the row that must not come)
     ("break-windows-look-before-wake", "libc", "W12"),
     ("break-windows-edge-sticky", "libc", "W6b"),
     ("break-windows-fd-kept-on-fork", "libc", "W8"),
     ("break-windows-owner-kept", "libc", "W7"),
+    ("break-windows-sent-kept", "libc", "W14"),
+    ("break-windows-hint-always", "libc", "W15"),
     ("break-wake-no-free", "compositor", "W4"),
 ];
 
@@ -167,7 +174,10 @@ pub fn poll_verdict(lines: &[String]) -> Result<(), String> {
     let mut at = 0;
     for want in POLL_LINES.iter().chain([&ENDED]) {
         let marker = qemu::at_screen(want);
-        match lines[at..].iter().position(|l| *l == marker || *l == *want) {
+        match lines[at..]
+            .iter()
+            .position(|l| *l == marker || l.starts_with(*want))
+        {
             Some(found) => at += found + 1,
             None => return Err(format!("the line {want:?} did not come in its place")),
         }
