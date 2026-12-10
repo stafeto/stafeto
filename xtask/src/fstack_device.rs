@@ -129,6 +129,21 @@ pub(crate) fn connect_forwarded(port: u16, within: Duration) -> std::io::Result<
     }
 }
 
+/// Takes out of `held` the connections the host has reset or closed (a read that would block means
+/// the connection stands). The short wait lets a reset of the loopback arrive.
+pub(crate) fn drop_reset(held: &mut Vec<TcpStream>) {
+    std::thread::sleep(Duration::from_millis(30));
+    held.retain(|s| {
+        if s.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut byte = [0u8; 1];
+        let alive =
+            matches!(s.peek(&mut byte), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        alive && s.set_nonblocking(false).is_ok()
+    });
+}
+
 /// One request for the page: the head and the first `want` bytes of the body,
 /// each compared; the seconds it took.
 pub(crate) fn fetch(port: u16, want: usize) -> Result<f64, String> {
@@ -293,14 +308,26 @@ pub(crate) fn free_port(tcp: bool) -> Result<u16, String> {
 
 /// The hold part: connections that send and are never read.
 fn hold(udp: &UdpSocket, tcp_port: u16) -> Result<Vec<(String, u64)>, String> {
-    let mut streams = Vec::new();
-    for n in 0..HOLD_CONNECTIONS {
+    let mut streams: Vec<TcpStream> = Vec::new();
+    // The host may reset a connection that found the queue of the forward full after it was made
+    // (macOS): the reset ones leave the set and are made again.
+    let mut made = 0;
+    while streams.len() < HOLD_CONNECTIONS {
         let stream = connect_forwarded(tcp_port, Duration::from_secs(20))
-            .map_err(|e| format!("hold connect {n}: {e}"))?;
-        stream
-            .set_nodelay(true)
-            .map_err(|e| format!("nodelay: {e}"))?;
-        streams.push(stream);
+            .map_err(|e| format!("hold connect {made}: {e}"))?;
+        made += 1;
+        if made > 20 * HOLD_CONNECTIONS {
+            return Err(format!(
+                "hold: {made} connections made, the host resets them"
+            ));
+        }
+        // On macOS the setting on a connection the host has reset is EINVAL.
+        if stream.set_nodelay(true).is_ok() {
+            streams.push(stream);
+        }
+        if streams.len() == HOLD_CONNECTIONS {
+            drop_reset(&mut streams);
+        }
     }
     let chunk = [0x5a_u8; HOLD_BYTES];
     for round in 0..HOLD_SEGMENTS {

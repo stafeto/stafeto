@@ -226,7 +226,7 @@ fn open_more(address: SocketAddr, held: &mut Vec<TcpStream>, more: usize) -> Res
         // A host that resets what finds the queue of the forward full (macOS) may do it after the
         // connection was made: the batch is looked at and the reset ones are made again.
         if held.len() == target || opened % 50 == 0 {
-            drop_reset(held);
+            crate::fstack_device::drop_reset(held);
         }
         if opened > more + 20 * more.max(100) {
             return Err(format!(
@@ -235,21 +235,6 @@ fn open_more(address: SocketAddr, held: &mut Vec<TcpStream>, more: usize) -> Res
         }
     }
     Ok(())
-}
-
-/// Takes out of `held` the connections the host has reset or closed (a read that would block means
-/// the connection stands). The short wait lets a reset of the loopback arrive.
-fn drop_reset(held: &mut Vec<TcpStream>) {
-    std::thread::sleep(Duration::from_millis(30));
-    held.retain(|s| {
-        if s.set_nonblocking(true).is_err() {
-            return false;
-        }
-        let mut byte = [0u8; 1];
-        let alive =
-            matches!(s.peek(&mut byte), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock);
-        alive && s.set_nonblocking(false).is_ok()
-    });
 }
 
 /// One request on every `every`-th connection of `held`: how many of those
@@ -597,7 +582,7 @@ mod tests {
             ends.push(listener.accept().unwrap().0);
         }
         ends.remove(1);
-        drop_reset(&mut held);
+        crate::fstack_device::drop_reset(&mut held);
         assert_eq!(held.len(), 2);
     }
 
