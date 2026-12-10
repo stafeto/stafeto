@@ -216,9 +216,12 @@ pub fn poll(machine: &qemu::Machine) -> Result<(), String> {
 /// breaks of libc.so go in through `STAFETO_LAYER_EXTRA_FEATURES` of the builder (a second run of
 /// this command in a child process), the break of the compositor into its program's features; libc.so
 /// is built as it was at the end.
-pub fn poll_breaks(machine: &qemu::Machine) -> Result<(), String> {
+pub fn poll_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     for (feature, place, row) in POLL_BREAKS {
+        if only.is_some_and(|name| name != feature) {
+            continue;
+        }
         let lines = if place == "libc" {
             let out = std::process::Command::new(&exe)
                 .arg("window-poll")
@@ -258,7 +261,7 @@ pub fn poll_breaks(machine: &qemu::Machine) -> Result<(), String> {
             lines
         };
         let tag = format!("window-poll: {row} ");
-        let came = lines.iter().any(|l| l.contains(&tag));
+        let came = lines.iter().any(|l| l.starts_with(&tag));
         let failed = lines
             .iter()
             .any(|l| l.contains("window-poll: check failed") || l.contains("did not come"));

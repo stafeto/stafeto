@@ -1529,7 +1529,7 @@ impl Compositor {
         };
         if !has {
             self.drop_hint(label);
-            return Answer::Reply(Outgoing::new());
+            return Answer::Status(Status::Ok);
         }
         if !self.context_in_use(label) {
             return Answer::Status(Status::Kernel(Error::LimitReached));
@@ -1546,7 +1546,7 @@ impl Compositor {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
         self.hints[place] = Some((label, copy));
-        Answer::Reply(Outgoing::new())
+        Answer::Status(Status::Ok)
     }
 
     /// Whether the context has a window or is the subscribed manager.

@@ -81,32 +81,43 @@ static int trigger(void) {
     return stafeto_window_post(0, (f & 1) ? 0 : 1, NULL, 0);
 }
 
-/* Both buffers free and nothing pending: the state each row starts from. */
+/* Nothing pending and a buffer free: the state each row starts from. The buffer on the screen is
+ * not free until another is posted, so one buffer is free in the steady state. */
 static int settle(void) {
     for (int i = 0; i < 100; i++) {
         consume();
-        if (stafeto_window_free_buffers(0) == 3) return 0;
+        if (stafeto_window_free_buffers(0) != 0) return 0;
         struct timespec nap = {0, 20000000};
         nanosleep(&nap, NULL);
     }
     return -1;
 }
 
-/* A frame has been shown for the last post and the buffer of the one before is free. */
+static int posted;
+
+/* A frame has been shown and the buffer of the frame before is free (its bit is the arrival). */
 static int arrival(int fd) {
     struct pollfd p = {fd, POLLIN, 0};
-    return poll(&p, 1, 20000) == 1 && (p.revents & POLLIN);
+    long long start = now_ns();
+    int n = poll(&p, 1, 3000);
+    /* A poll that ends at its time with the descriptor ready was not woken by the bit: the hint of
+     * the service is what ends it in a few frames. */
+    return n == 1 && (p.revents & POLLIN) && now_ns() - start < 1000000000ll;
 }
 
-static int two_posts(int fd) {
-    if (settle() != 0) return -1;
-    if (trigger() != 0) return -1;
-    if (consume(), trigger() != 0) {
-        /* the first buffer is posted and the second is free: post it */
-        uint32_t f = stafeto_window_free_buffers(0);
-        if (f == 0 || stafeto_window_post(0, 1, NULL, 0) != 0) return -1;
-    }
+/* One post of a free buffer. From the second post on the frame frees the buffer it replaces, which
+ * is the arrival the descriptor reports; the first post has none to free. */
+static int one_post(int fd) {
+    if (settle() != 0 || trigger() != 0) return -1;
+    posted++;
+    if (posted < 2) return stafeto_window_shown(0, WITHIN) == 0 ? 0 : -1;
     return arrival(fd) ? 0 : -1;
+}
+
+/* A post that ends in an arrival of the descriptor. */
+static int two_posts(int fd) {
+    if (posted == 0 && one_post(fd) != 0) return -1;
+    return one_post(fd);
 }
 
 struct poller {
@@ -129,8 +140,7 @@ static void *post_thread(void *arg) {
     (void)arg;
     struct timespec nap = {0, poster.delay_ms * 1000000ll};
     nanosleep(&nap, NULL);
-    stafeto_window_post(0, 0, NULL, 0);
-    stafeto_window_post(0, 1, NULL, 0);
+    trigger();
     return NULL;
 }
 
@@ -222,16 +232,10 @@ int main(void) {
         CHECK(epoll_wait(ep, out, 2, 5000) == 1);
         /* No take: nothing new, nothing reported. */
         CHECK(epoll_wait(ep, out, 2, 100) == 0);
-        /* A second arrival with the first bits still untaken is a second event. */
-        {
-            uint32_t f = stafeto_window_free_buffers(0);
-            if (f == 0) {
-                /* the free bit is pending in the account: apply one buffer's worth by a wait */
-                CHECK(stafeto_window_wait(0, 0, bits) == 0);
-            }
-        }
-        CHECK(trigger() == 0);
-        CHECK(epoll_wait(ep, out, 2, 20000) == 1);
+        /* The bits taken, a second arrival is a second event. */
+        CHECK(consume() != 0);
+        CHECK(one_post(wfd) == 0);
+        CHECK(epoll_wait(ep, out, 2, 5000) == 1);
         consume();
         close(ep);
     }
@@ -252,6 +256,14 @@ int main(void) {
         pthread_join(tp, NULL);
         CHECK(a.rc == 1 && b.rc == 1 && (a.revents & POLLIN) && (b.revents & POLLIN));
         CHECK(consume() != 0);
+        /* The threads are gone and gave the hint place up: the first wait of this thread claims it
+         * and asks for one hint, and its later waits ask for none. */
+        uint32_t before = stafeto_window_hints_sent();
+        CHECK(one_post(wfd) == 0);
+        CHECK(consume() != 0);
+        CHECK(one_post(wfd) == 0);
+        CHECK(stafeto_window_hints_sent() - before <= 1);
+        CHECK(stafeto_window_hints_sent() - before == 1);
     }
     printf("window-poll: W7 two threads in poll on the descriptor both wake\n");
 
@@ -308,11 +320,12 @@ int main(void) {
     {
         long long worst = 0, sum = 0;
         long long samples[200];
+        CHECK(two_posts(wfd) == 0);
         for (int i = 0; i < 200; i++) {
             CHECK(settle() == 0);
-            CHECK(trigger() == 0);
             long long start = now_ns();
-            CHECK(stafeto_window_post(0, 1, NULL, 0) == 0);
+            CHECK(trigger() == 0);
+            posted++;
             CHECK(arrival(wfd));
             long long d = (now_ns() - start) / 1000;
             samples[i] = d;
@@ -328,7 +341,7 @@ int main(void) {
             }
         printf("window-poll: W11 the delay from the post to the end of poll over 200 runs: worst %lld us, 99th %lld us, mean %lld us\n",
                worst, samples[197], sum / 200);
-        CHECK(worst < 2000000);
+        CHECK(worst < 2000000ll);
     }
 
     /* W12 */
@@ -345,7 +358,7 @@ int main(void) {
             CHECK(pthread_join(ta, NULL) == 0);
             pthread_join(tp, NULL);
             CHECK(a.rc == 1);
-            CHECK(now_ns() - start < 10 * SECOND);
+            CHECK(now_ns() - start < (long long)(10 * SECOND));
             consume();
         }
     }

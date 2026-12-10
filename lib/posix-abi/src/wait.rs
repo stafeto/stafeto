@@ -1200,7 +1200,9 @@ impl Watching {
                     local_next = self.look_locals(now(), beside);
                     #[cfg(feature = "break-windows-look-before-wake")]
                     if self.windows {
-                        signals::probe_window(signals::window::SIGNALFD);
+                        // The window between the look and the claim, widened so that a probe puts its
+                        // post inside it.
+                        let _ = crate::threads::sleep::pause(50_000_000);
                         beside = windows_claim(block);
                     }
                 }

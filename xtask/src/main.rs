@@ -3427,7 +3427,7 @@ fn main() {
         }
         Some("window-so") => window_so::probe(&qemu::VIRT),
         Some("window-poll") if args.get(1).map(String::as_str) == Some("breaks") => {
-            window_so::poll_breaks(&qemu::VIRT)
+            window_so::poll_breaks(&qemu::VIRT, args.get(2).map(String::as_str))
         }
         Some("window-poll") => window_so::poll(&qemu::VIRT),
         Some("desk-probe") => desk::command(&args[1..], &qemu::VIRT),
