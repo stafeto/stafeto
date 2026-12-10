@@ -866,6 +866,44 @@ impl Default for Ring {
     }
 }
 
+/// The contexts to hint (`proto_comp::Method::Wake`) after a pass that told window channels or the
+/// manager's: each context once, in the order of the windows, the manager's last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WakeSet {
+    labels: [u64; MAX_WINDOWS + 1],
+    len: usize,
+}
+
+impl WakeSet {
+    pub fn labels(&self) -> &[u64] {
+        &self.labels[..self.len]
+    }
+}
+
+/// The contexts a hint goes to: `contexts[i]` is the context label of the window at place `i` (0
+/// for no window), `woken` the places whose channel got a bit or a CLIENT_GONE (an event, a free
+/// buffer, a window that went), `manager` the context label of the manager when its channel was
+/// told (0 when it was not). A context with no hint copy is skipped by the caller.
+pub fn wake_targets(contexts: &[u64; MAX_WINDOWS], woken: u32, manager: u64) -> WakeSet {
+    let mut set = WakeSet {
+        labels: [0; MAX_WINDOWS + 1],
+        len: 0,
+    };
+    let mut add = |label: u64| {
+        if label != 0 && !set.labels[..set.len].contains(&label) {
+            set.labels[set.len] = label;
+            set.len += 1;
+        }
+    };
+    for (i, &label) in contexts.iter().enumerate() {
+        if woken & (1 << i) != 0 {
+            add(label);
+        }
+    }
+    add(manager);
+    set
+}
+
 /// The rings that got events since `Scene::delivered` was last asked: the
 /// windows by place (bit `i`) and the manager.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -4730,6 +4768,57 @@ pub(crate) mod default_screen {
 
 #[cfg(test)]
 mod tests {
+    /// The order of a pass of the service: the hints go after every bit that a window's channel or
+    /// the manager's is told. The service's main.rs is a program for the guest, so the test reads
+    /// its text: in each function that collects `woken`, the first `send_wakes` comes after the
+    /// last `sys::notify` of a window or manager copy (a swap of the two fails here).
+    #[test]
+    fn the_hints_of_a_pass_go_after_every_bit() {
+        let text = include_str!("main.rs");
+        let mut checked = 0;
+        for body in text.split("\n    fn ").skip(1) {
+            if !(body.contains("self.woken |=") || body.contains("self.manager_woken = true")) {
+                continue;
+            }
+            let hints = body.find("self.send_wakes()").unwrap_or_else(|| {
+                panic!("no send_wakes in {}", &body[..body.find('(').unwrap_or(30)])
+            });
+            for needle in ["sys::notify(notify,", "sys::notify(manager,"] {
+                if let Some(bit) = body.rfind(needle) {
+                    assert!(
+                        bit < hints,
+                        "a bit is told after the hints in {}",
+                        &body[..body.find('(').unwrap_or(30)]
+                    );
+                }
+            }
+            checked += 1;
+        }
+        // deliver, release_given, the end of a frame, prep_done and post.
+        assert_eq!(checked, 5);
+    }
+
+    #[test]
+    fn a_hint_goes_to_the_context_of_each_woken_window_once() {
+        let mut contexts = [0u64; MAX_WINDOWS];
+        contexts[0] = 10;
+        contexts[1] = 10;
+        contexts[2] = 20;
+        contexts[5] = 30;
+        // An event of window 0 hints its context; window 2's free buffer hints its own.
+        assert_eq!(wake_targets(&contexts, 0b101, 0).labels(), [10, 20]);
+        // Two windows of one context hint it once.
+        assert_eq!(wake_targets(&contexts, 0b11, 0).labels(), [10]);
+        // A window that went (its place still names the context at the call) hints too.
+        assert_eq!(wake_targets(&contexts, 1 << 5, 0).labels(), [30]);
+        // The manager's context is last, and once when a window of it is woken too.
+        assert_eq!(wake_targets(&contexts, 1 << 2, 40).labels(), [20, 40]);
+        assert_eq!(wake_targets(&contexts, 1 << 2, 20).labels(), [20]);
+        // A place with no window and no woken place give nothing.
+        assert_eq!(wake_targets(&contexts, 1 << 9, 0).labels(), [] as [u64; 0]);
+        assert_eq!(wake_targets(&contexts, 0, 0).labels(), [] as [u64; 0]);
+    }
+
     use super::default_screen::{HEIGHT, MODE, SCREEN, STRIDE, WIDTH};
     use super::*;
 

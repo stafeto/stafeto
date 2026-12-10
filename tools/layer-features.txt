@@ -1,1 +1,1 @@
-shared,procfs,data,trace,layer
+shared,procfs,data,trace,layer,window

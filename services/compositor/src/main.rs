@@ -55,7 +55,7 @@ use compositor::mapping::{self, CHUNK, Pick, Wait};
 use compositor::prep::{self, Pass, Reads, Table};
 use compositor::{
     Band, Format, FrameKind, MAX_WINDOWS, Refusal, Scene, ScreenAsk, ScreenPhase,
-    Source as PixelSource, compose_planned,
+    Source as PixelSource, compose_planned, wake_targets,
 };
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
@@ -64,7 +64,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use proto_comp::{
     Attach, BUFFER_MAX, COMMITTED_BIT, COMPOSED_BIT, Create, Description, EVENTS_BIT, Event,
     FOCUSED, INPUT_MARK, MANAGER_MARK, MAX_EVENTS, Method as Comp, NO_WINDOW, Post, RESET, Rect,
-    SCENE_MARK, SHOWN, STATS_WINDOWS, SetBody, SetText, Size, StatsReply, WindowRecord,
+    SCENE_MARK, SHOWN, STATS_WINDOWS, SetBody, SetText, Size, StatsReply, WAKE_BIT, WindowRecord,
     WindowStats, manage, read_scene_compose, read_stats_request,
 };
 use proto_gpu::{
@@ -523,6 +523,12 @@ struct Compositor {
     keys: Device,
     pointer: Device,
     axes: Axes,
+    /// The hint copies of the contexts (`WAKE`): the copy of a client thread's channel, notified with
+    /// `WAKE_BIT` each time the context's window or manager channel is told a bit.
+    hints: [Option<(u64, Handle<Channel>)>; MAX_WINDOWS + 1],
+    /// The places whose channel was told since the last pass of hints, and whether the manager's was.
+    woken: u32,
+    manager_woken: bool,
     /// The channel the manager is told of events through, once it said.
     manager: Option<Handle<Channel>>,
     /// The label of the session that subscribed: only its end clears it.
@@ -698,6 +704,9 @@ fn main(_: u64) -> u64 {
         keys: Device::new("input", KEYS),
         pointer: Device::new("pointer", POINTER),
         axes: Axes::default(),
+        hints: [const { None }; MAX_WINDOWS + 1],
+        woken: 0,
+        manager_woken: false,
         manager: None,
         manager_label: 0,
         manager_scene: false,
@@ -1509,6 +1518,87 @@ impl Compositor {
         self.scene.pointer_to(x, y);
     }
 
+    /// WAKE: the hint copy of the context `r.label()`, one thread's channel that may only be
+    /// notified, which replaces an earlier one; with no handle the hint is taken away. A context
+    /// that has no window and no subscription has no use for one: LIMIT.
+    fn wake(&mut self, r: &mut Request<'_>) -> Answer {
+        let label = r.label();
+        let has = match proto_comp::read_wake(r.body(), r.handles.len()) {
+            Ok(has) => has,
+            Err(status) => return Answer::Status(status),
+        };
+        if !has {
+            self.drop_hint(label);
+            return Answer::Status(Status::Ok);
+        }
+        if !self.context_in_use(label) {
+            return Answer::Status(Status::Kernel(Error::LimitReached));
+        }
+        let Ok(copy) = r.handles.take::<Channel>(0) else {
+            return Answer::Status(proto_comp::code(proto_comp::INVALID));
+        };
+        let place = self
+            .hints
+            .iter()
+            .position(|h| h.as_ref().is_some_and(|(l, _)| *l == label))
+            .or_else(|| self.hints.iter().position(Option::is_none));
+        let Some(place) = place else {
+            return Answer::Status(Status::Kernel(Error::LimitReached));
+        };
+        self.hints[place] = Some((label, copy));
+        Answer::Status(Status::Ok)
+    }
+
+    /// Whether the context has a window or is the subscribed manager.
+    fn context_in_use(&self, label: u64) -> bool {
+        (self.manager.is_some() && self.manager_label == label)
+            || (0..MAX_WINDOWS).any(|i| self.scene.window(i).is_some_and(|w| w.ctx == label))
+    }
+
+    /// The hint of `label` goes (its copy is let go: the thread's channel is told CLIENT_GONE).
+    fn drop_hint(&mut self, label: u64) {
+        for hint in &mut self.hints {
+            if hint.as_ref().is_some_and(|(l, _)| *l == label) {
+                *hint = None;
+            }
+        }
+    }
+
+    fn release_hint_if_unused(&mut self, label: u64) {
+        if !self.context_in_use(label) {
+            self.drop_hint(label);
+        }
+    }
+
+    /// The hint of one context now: the bit WAKE_BIT, after the bits the context's channels got.
+    fn hint_context(&self, label: u64) {
+        if let Some((_, copy)) = self.hints.iter().flatten().find(|(l, _)| *l == label) {
+            let _ = sys::notify(copy, WAKE_BIT);
+        }
+    }
+
+    /// The hints for what the channels of windows and manager were told since the last time: the
+    /// places are collected (`woken`) and the calls are made here, after all of the bits, once for
+    /// each context.
+    fn send_wakes(&mut self) {
+        if self.woken == 0 && !self.manager_woken {
+            return;
+        }
+        let mut contexts = [0u64; MAX_WINDOWS];
+        for (i, context) in contexts.iter_mut().enumerate() {
+            *context = self.scene.window(i).map_or(0, |w| w.ctx);
+        }
+        let manager = if core::mem::take(&mut self.manager_woken) {
+            self.manager_label
+        } else {
+            0
+        };
+        let set = wake_targets(&contexts, core::mem::take(&mut self.woken), manager);
+        for &label in set.labels() {
+            self.hint_context(label);
+        }
+    }
+
     /// Tells the windows and the manager whose rings got events since the
     /// last time.
     fn deliver(&mut self) {
@@ -1518,6 +1608,7 @@ impl Compositor {
                 && let Some(notify) = &self.extra[i].notify
             {
                 let _ = sys::notify(notify, EVENTS_BIT);
+                self.woken |= 1 << i;
             }
         }
         let scene = self.scene.scene_bits();
@@ -1528,7 +1619,9 @@ impl Compositor {
             && let Some(manager) = &self.manager
         {
             let _ = sys::notify(manager, bits);
+            self.manager_woken = true;
         }
+        self.send_wakes();
     }
 
     /// What a taking gave back of the windows no element of the scene shows:
@@ -1541,6 +1634,7 @@ impl Compositor {
                 && let Some(notify) = &self.extra[i].notify
             {
                 let _ = sys::notify(notify, 1 << b);
+                self.woken |= u32::from(!cfg!(feature = "break-wake-no-free")) << i;
             }
             if given.answered & (1 << i) != 0
                 && let Some(pending) = self.extra[i].queued.take()
@@ -1548,6 +1642,7 @@ impl Compositor {
                 let _ = pending.answer(&proto_wire::reply(Status::Ok), Outgoing::new());
             }
         }
+        self.send_wakes();
     }
 
     // ------------------------------------------------------------ the frame
@@ -1884,6 +1979,7 @@ impl Compositor {
                 && let Some(notify) = &self.extra[i].notify
             {
                 let _ = sys::notify(notify, 1 << b);
+                self.woken |= u32::from(!cfg!(feature = "break-wake-no-free")) << i;
             }
             if e.in_frame
                 && let Some(pending) = self.extra[i].wait.take()
@@ -1892,6 +1988,7 @@ impl Compositor {
                 let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
             }
         }
+        self.send_wakes();
         if shown {
             for _ in 0..core::mem::take(&mut self.released) {
                 rt::println!("gpu: screen released");
@@ -1917,9 +2014,12 @@ impl Compositor {
             self.attaching = None;
         }
         let extra = &mut self.extra[i];
+        // The window's copy goes with the window: its client's channel is told CLIENT_GONE. The
+        // hint goes after it, so that a thread asleep in poll looks again.
         extra.notify = None;
         extra.wait = None;
         extra.queued = None;
+
         // An order in flight for the window maps a buffer the window has not recorded yet.
         let in_flight = self.ordered.is_some_and(|o| o.slot == i);
         if in_flight || extra.holds() {
@@ -1927,6 +2027,8 @@ impl Compositor {
         } else {
             *extra = Extra::new();
         }
+        self.hint_context(w.ctx);
+        self.release_hint_if_unused(w.ctx);
         self.steer_mapper();
         if w.legacy {
             self.released += 1;
@@ -2655,6 +2757,8 @@ impl Compositor {
                     && let Some(notify) = &self.extra[i].notify
                 {
                     let _ = sys::notify(notify, 1 << b);
+                    self.woken |= u32::from(!cfg!(feature = "break-wake-no-free")) << i;
+                    self.send_wakes();
                 }
                 // The posted buffer's image is made here: the first band that
                 // reads the buffer would pay for it (a few hundred ticks a
@@ -2854,8 +2958,10 @@ impl Compositor {
                 && let Some(notify) = &self.extra[i].notify
             {
                 let _ = sys::notify(notify, u64::from(bits));
+                self.woken |= u32::from(!cfg!(feature = "break-wake-no-free")) << i;
             }
         }
+        self.send_wakes();
         TABLE.reap();
         // One image a step: the raster wraps it now, so that no band does, and
         // the screen is damaged where an element shows it. The rest wait for the
@@ -3239,6 +3345,7 @@ const METHODS: &[u16] = &[
     Comp::SceneCompose.number(),
     Comp::SetText.number(),
     Comp::Size.number(),
+    Comp::Wake.number(),
 ];
 
 /// Which windows a STATS shows its session.
@@ -3258,6 +3365,13 @@ impl Service<1> for Compositor {
         let method = r.method();
         let gpu = Gpu::from_number(method);
         let comp = Comp::from_number(method);
+        if comp == Some(Comp::Wake)
+            && !is_input(label)
+            && !is_window(label)
+            && !is_window_keys(label)
+        {
+            return self.wake(r);
+        }
         if is_manager(label) {
             // A manager that is a process of POSIX (`desk`) starts programs: each
             // gets a clone of the session (CLONE, which `posix_spawn` asks), an
@@ -3326,6 +3440,7 @@ impl Service<1> for Compositor {
         if label == DRIVER {
             return;
         }
+        self.drop_hint(label);
         if let Some(which) = Compositor::device_label(label) {
             // The driver of an input device ended with the grant it held:
             // the focus is to be taken again, from its next instance.

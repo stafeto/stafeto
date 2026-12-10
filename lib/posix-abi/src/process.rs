@@ -1183,6 +1183,8 @@ impl Shadow {
                         },
                         None => continue,
                     },
+                    // The descriptor of the windows closes on exec: the new image has none.
+                    posix_fs::Target::Windows => continue,
                     // The new image makes the signalfd again from its flag and set.
                     posix_fs::Target::Signalfd(id) => match crate::signalfd::carried(id) {
                         Some((word, mask)) => Names::Signalfd { word, mask },

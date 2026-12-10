@@ -11,6 +11,18 @@ description = "Rust POSIX file and directory client for stafeto"
 test = true
 bench = false
 
+[features]
+# Deliberate breakage (cargo test -p posix-fs --features break-session-swept-once): a call looks at
+# its session on its first pass only.
+break-session-swept-once = []
+# Deliberate breakage (cargo test -p posix-fs --features break-session-description-look): a
+# request that carries a description of the session is looked at too, so a write on a description
+# of a dead session waits for the new root before its EIO.
+break-session-description-look = []
+# Deliberate breakage (cargo test -p posix-fs --features break-gone-since): every call that finds
+# the root of a service dead waits a whole window of its own.
+break-gone-since = []
+
 [dependencies]
 entries = { path = "../entries" }
 posix-fd = { path = "../posix-fd" }

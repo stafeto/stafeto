@@ -15,7 +15,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=wfc-producer.c");
-    println!("cargo:rerun-if-changed=../../lib/posix-crt/window/stafeto/window.h");
+    println!("cargo:rerun-if-changed=../../lib/posix-crt/include/stafeto/window.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
@@ -63,7 +63,7 @@ fn main() {
         .arg(sysroot.join("include"))
         // The header of the window library lies outside the sysroot.
         .arg("-I")
-        .arg(manifest.join("../../lib/posix-crt/window"))
+        .arg(manifest.join("../../lib/posix-crt/include"))
         .args(["-c", "wfc-producer.c", "-o"])
         .arg(out.join("wfc-producer.o")));
     run(Command::new(tools.join("llvm-ar"))

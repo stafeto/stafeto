@@ -857,7 +857,7 @@ mod tests {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let include = root.join("lib/posix-crt/window");
+        let include = root.join("lib/posix-crt/include");
         let tool = |name: &str| {
             let brew = std::path::PathBuf::from("/opt/homebrew/opt/llvm/bin").join(name);
             if brew.exists() { brew } else { name.into() }

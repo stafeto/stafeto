@@ -300,8 +300,8 @@ uint32_t stafeto_window_free_buffers(int win);
  * window's channel when the service's last copy of it goes), and the wait
  * returns ENODEV; a call that finds the service gone (post, events) does
  * too.
- * A later descriptor for poll will only add a way to sleep;
- * stafeto_window_wait(win, 0, &bits) stays the call that takes the bits. */
+ * The descriptor of stafeto_windows_fd is a way to sleep; stafeto_window_wait(win, 0, &bits)
+ * stays the call that takes the bits. */
 int stafeto_window_wait(int win, uint64_t timeout_ns, uint32_t *bits);
 
 /* Waits for bits of any window of the process, at most timeout_ns
@@ -325,6 +325,36 @@ int stafeto_window_wait(int win, uint64_t timeout_ns, uint32_t *bits);
  *              function or in stafeto_window_wait);
  *   EIO        the kernel refused the wait. */
 int stafeto_windows_wait(uint64_t timeout_ns, uint32_t *bits);
+
+/* A descriptor that poll, select and epoll can watch, so that a loop waits on windows and on
+ * sockets together. It is one for all the windows of the process and the manager's subscription
+ * (every call makes a new descriptor of the same state), with FD_CLOEXEC and FD_CLOFORK; a child of
+ * fork has none and exec closes it. It is ready for reading (POLLIN, EPOLLIN, a bit of readfds of
+ * select) when stafeto_windows_wait(0, bits) would return a mask: a window has bits that no call
+ * took, a window the service took away has STAFETO_WINDOW_GONE, or the manager's ring has events. It
+ * reports nothing else (no POLLOUT, POLLPRI, POLLERR or POLLHUP); a process with no window and no
+ * subscription never finds it ready. A record of epoll by edge reports each arrival of a bit, as an
+ * eventfd reports each write, whatever call took the bits. The bits themselves are taken by
+ * stafeto_windows_wait or stafeto_window_wait.
+ * dup, dup2, dup3 and F_DUPFD give a copy that looks at the same state (and closes on exec and on
+ * fork too); a change of the flags with F_SETFD that clears either is EINVAL (a departure from
+ * POSIX, which lets a program clear them). close of a descriptor closes no window. read and write
+ * are EINVAL, lseek ESPIPE, fstat gives an anonymous node of the mode 0600, and a descriptor cannot
+ * go in a message of SCM_RIGHTS (EOPNOTSUPP). fcntl(F_GETFL) gives O_RDONLY; O_NONBLOCK can be set
+ * and cleared and changes nothing.
+ * The windows cost the process at most one channel and one timer of the library however many
+ * descriptors it makes (and one hint copy in the composition service for each context); exec and
+ * the end of the process release them, and the channel goes when the last descriptor and the last
+ * window are closed.
+ * Returns the descriptor, or -1 with errno:
+ *   EMFILE, ENFILE  as for open;
+ *   ENOMEM          the channel of the windows could not be made;
+ *   EIO             the kernel refused the channel. */
+int stafeto_windows_fd(void);
+
+/* How many times this process asked the composition service for a hint to wake a poll on the
+ * descriptor above (one for each thread that waits on it first): a count for probes. */
+uint32_t stafeto_window_hints_sent(void);
 
 /* Waits until a buffer of `mask` (a mask of STAFETO_WINDOW_BUFFER(k) bits) is
  * free by the library's account, at most timeout_ns nanoseconds (0 looks

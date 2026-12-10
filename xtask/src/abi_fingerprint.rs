@@ -464,7 +464,7 @@ fn compute(tree: &Path) -> Result<Parts, String> {
         "none",
         // The features libc.so is built with, from the file the script reads too (with the
         // packet path's trace). All features would add the crates of the libraries that only
-        // statically linked programs use (the feature `window`). The target is the layer's
+        // statically linked programs use (`wfd`, `wfc`). The target is the layer's
         // (`LAYER_TARGET` of the script): the crates of the host's own cfg do not count.
         "-F",
         &layer_features(tree)?,
@@ -957,10 +957,10 @@ mod tests {
         let list = layer_features(&root).unwrap();
         assert_eq!(
             list,
-            "posix-crt/shared,posix-crt/procfs,posix-crt/data,posix-crt/trace,posix-crt/layer",
+            "posix-crt/shared,posix-crt/procfs,posix-crt/data,posix-crt/trace,posix-crt/layer,posix-crt/window",
             "a feature that libc.so gains goes into the file, and its crates into the fingerprint"
         );
-        // Each is a feature of posix-crt; the window library is not among them.
+        // Each is a feature of posix-crt; the window library is among them.
         let manifest = std::fs::read_to_string(root.join("lib/posix-crt/Cargo.toml")).unwrap();
         let declared: Vec<&str> = manifest
             .lines()
@@ -971,7 +971,6 @@ mod tests {
                 declared.contains(&name),
                 "{name} is no feature of posix-crt"
             );
-            assert_ne!(name, "window");
         }
         // The script takes its list from the file and holds none of its own.
         let script = std::fs::read_to_string(root.join("tools/build-libc-so.py")).unwrap();

@@ -248,7 +248,7 @@ mod tests {
     /// array of size -1 before C11 and C++11), and a wrong layout does not
     /// compile. By hand:
     /// `clang --target=aarch64-linux-gnu -std=c99 -pedantic-errors -Wall -Wextra -Werror
-    ///  -fsyntax-only -x c -I lib/posix-crt/window -` with `#include <stafeto/window.h>`,
+    ///  -fsyntax-only -x c -I lib/posix-crt/include -` with `#include <stafeto/window.h>`,
     /// and `clang++ ... -std=c++98 ... -x c++`. Skipped when no clang is found (the
     /// host job of ci has one, as `cargo xtask abi` needs it).
     #[test]
@@ -256,7 +256,7 @@ mod tests {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let include = root.join("lib/posix-crt/window");
+        let include = root.join("lib/posix-crt/include");
         let tool = |name: &str| {
             let brew = std::path::PathBuf::from("/opt/homebrew/opt/llvm/bin").join(name);
             if brew.exists() { brew } else { name.into() }

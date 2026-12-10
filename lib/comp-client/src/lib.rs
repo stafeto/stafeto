@@ -5,7 +5,7 @@
 //! revision (`proto_comp`), as logic with no kernel call in it, so that the
 //! host tests it. The layer that makes the calls is `posix_abi::window` and
 //! the C functions are `posix_crt`'s `window_c.rs`, behind the header
-//! `lib/posix-crt/window/stafeto/window.h`.
+//! `lib/posix-crt/include/stafeto/window.h`.
 //!
 //! * `layout`: the structures and constants of the header.
 //! * `account`: which buffers are free, by the bits the service sends.

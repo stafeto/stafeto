@@ -18,7 +18,9 @@ pub mod fifo;
 pub mod layer;
 pub mod open;
 pub mod script;
+pub mod session;
 mod target;
+pub mod windows;
 pub use target::{FifoTarget, RamTarget};
 
 use core::mem::ManuallyDrop;
@@ -314,6 +316,10 @@ pub enum Target {
     /// A signalfd of the layer (`posix_abi::signalfd`) by its number in the layer's table: no
     /// service holds it, and the last close of it frees its place.
     Signalfd(u32),
+    /// The descriptor of the windows of the process (`posix_abi::window`, `stafeto_windows_fd`): one
+    /// state for all of them, so it has no number. No service holds it, and the last close of it
+    /// lets the window channel go when no window is open.
+    Windows,
     /// A file or a directory of the data file service by its description (`proto_data`), held in
     /// the process's session with that service; read only until the writing paths exist.
     Data(DataTarget),
@@ -439,6 +445,23 @@ static SIGNALFD_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::A
 /// Names the function that frees the signalfd `id` of a `Target::Signalfd`.
 pub fn set_signalfd_release(release: fn(u32)) {
     SIGNALFD_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
+}
+
+/// The function that tells a descriptor of the windows closed (0 until `set_windows_release`).
+static WINDOWS_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Names the function that counts a description of `Target::Windows` closed.
+pub fn set_windows_release(release: fn()) {
+    WINDOWS_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn release_windows() {
+    let hook = WINDOWS_RELEASE.load(core::sync::atomic::Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: only `set_windows_release` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 fn release_signalfd(id: u32) {
@@ -790,6 +813,10 @@ impl Transport {
             }
             Some(Target::Signalfd(id)) => {
                 release_signalfd(id);
+                Ok(())
+            }
+            Some(Target::Windows) => {
+                release_windows();
                 Ok(())
             }
             Some(Target::Data(data)) => {
@@ -1164,6 +1191,17 @@ impl Transport {
                 device: 7,
                 special_device: 0,
                 inode: u64::from(id) + 1 + (1 << 32),
+                links: 1,
+                size: 0,
+                block_size: 4096,
+                ..CONSOLE_INFO
+            }),
+            Target::Windows => Ok(NodeInfo {
+                kind: ANON,
+                permissions: 0o600,
+                device: 7,
+                special_device: 0,
+                inode: 1 + (3 << 32),
                 links: 1,
                 size: 0,
                 block_size: 4096,
@@ -2107,14 +2145,18 @@ impl PosixFs {
         minimum: u32,
         flags: DescriptorFlags,
     ) -> Result<u32, FsError> {
-        self.descriptors
+        let copy = self
+            .descriptors
             .duplicate(fd, minimum, flags)
-            .map_err(FsError::from)
+            .map_err(FsError::from)?;
+        self.keep_windows_flags(copy)?;
+        Ok(copy)
     }
 
     pub fn dup2(&mut self, source: u32, target: u32) -> Result<u32, FsError> {
         let (fd, release) = self.take_dup3(source, target, None)?;
         self.transport().release(release)?;
+        self.keep_windows_flags(fd)?;
         Ok(fd)
     }
 
@@ -2126,6 +2168,7 @@ impl PosixFs {
     ) -> Result<u32, FsError> {
         let (fd, release) = self.take_dup3(source, target, Some(flags))?;
         self.transport().release(release)?;
+        self.keep_windows_flags(fd)?;
         Ok(fd)
     }
 
@@ -2134,7 +2177,27 @@ impl PosixFs {
     }
 
     pub fn set_descriptor_flags(&mut self, fd: u32, flags: DescriptorFlags) -> Result<(), FsError> {
+        // The descriptor of the windows always closes on exec and on fork: a change that lacks
+        // either is EINVAL (`windows::flags_ok`).
+        if self.descriptors.get(fd).ok() == Some(Target::Windows) && !windows::flags_ok(flags) {
+            return Err(FsError::InvalidArgument);
+        }
         self.descriptors.set_flags(fd, flags).map_err(FsError::from)
+    }
+
+    /// A copy of a descriptor of the windows (dup, dup2, dup3, F_DUPFD) closes on exec and on fork
+    /// as the descriptor does, whatever flags the call gave.
+    fn keep_windows_flags(&mut self, fd: u32) -> Result<(), FsError> {
+        if self.descriptors.get(fd).ok() == Some(Target::Windows) {
+            let flags = DescriptorFlags {
+                close_on_exec: true,
+                close_on_fork: true,
+            };
+            self.descriptors
+                .set_flags(fd, flags)
+                .map_err(FsError::from)?;
+        }
+        Ok(())
     }
 
     pub fn prepare_read(&self, fd: u32, count: usize) -> Result<PreparedRead, FsError> {

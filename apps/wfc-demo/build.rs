@@ -16,7 +16,7 @@ fn run(cmd: &mut Command) {
 fn main() {
     println!("cargo:rerun-if-changed=wfc-demo.c");
     println!("cargo:rerun-if-changed=../../ports/openwf/include/WF/wfc.h");
-    println!("cargo:rerun-if-changed=../../lib/posix-crt/window/stafeto/window.h");
+    println!("cargo:rerun-if-changed=../../lib/posix-crt/include/stafeto/window.h");
     println!("cargo:rerun-if-changed=../../ports/openwf/include/WF/wfcplatform.h");
     println!("cargo:rerun-if-changed=../../ports/openwf/include/WF/wfcext_stafeto.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
@@ -68,7 +68,7 @@ fn main() {
         .arg("-I")
         .arg(manifest.join("../../ports/openwf/include"))
         .arg("-I")
-        .arg(manifest.join("../../lib/posix-crt/window"))
+        .arg(manifest.join("../../lib/posix-crt/include"))
         .args(["-c", "wfc-demo.c", "-o"])
         .arg(out.join("wfc-demo.o")));
     run(Command::new(tools.join("llvm-ar"))
