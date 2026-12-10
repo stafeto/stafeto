@@ -19355,6 +19355,8 @@ mod entropy_in_images_tests {
             ("layer-posix", "phase-restart"),
             ("layer-posix", "break-resend-all"),
             ("layer-posix", "break-restart-eintr"),
+            ("layer-posix", "break-restart-no-firm"),
+            ("layer-posix", "break-session-description-look"),
         ] {
             let features: &'static [&'static str] = Box::leak(Box::new([feature]));
             let list = [("x", program, 0, features)];

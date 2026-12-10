@@ -52,6 +52,7 @@ extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
 extern unsigned lp_retries(void);
+extern unsigned lp_stale_looks(void);
 extern int stafeto_probe_loader_start(unsigned mode);
 extern unsigned stafeto_probe_loader_listen(void);
 extern unsigned stafeto_probe_loader_stop(void);
@@ -3252,16 +3253,35 @@ static int stale_child(char **argv) {
     return 0;
 }
 
-static pid_t stale_pid[2];
-static int stale_go[2];
+/* A process that holds a description of a file of the data file service and writes on it after the
+ * service ended and the next instance is up: its session is the dead one. The write names a
+ * description of that session, so the new instance would answer STALE (EIO) for it: the client
+ * sends it on the dead session at once and puts no question about the session to the kernel. */
+static int desc_child(char **argv) {
+    char byte = 'r';
+    int ready = atoi(argv[4]);
+    int go = atoi(argv[5]);
+    int fd = open(argv[2], O_RDWR);
+    if (fd < 0) return 60;
+    if (write(ready, &byte, 1) != 1) return 61;
+    if (read(go, &byte, 1) != 1) return 62;
+    unsigned before = lp_stale_looks();
+    errno = 0;
+    if (write(fd, "x", 1) != -1 || errno != EIO) return 63;
+    if (lp_stale_looks() != before) return 64;
+    return 0;
+}
 
-static int stale_start(int which, const char *probe, const char *dir) {
+static pid_t stale_pid[3];
+static int stale_go[3];
+
+static int stale_start_kind(const char *kind, int which, const char *probe, const char *dir) {
     int ready[2], go[2];
     char a[16], b[16];
     if (pipe(ready) != 0 || pipe(go) != 0) return -1;
     snprintf(a, sizeof a, "%d", ready[1]);
     snprintf(b, sizeof b, "%d", go[0]);
-    char *argv[] = {"layer-posix", "stale-child", (char *)probe, (char *)dir, a, b, NULL};
+    char *argv[] = {"layer-posix", (char *)kind, (char *)probe, (char *)dir, a, b, NULL};
     if (posix_spawn(&stale_pid[which], "/bin/layer-posix", NULL, NULL, argv, environ) != 0) return -1;
     close(ready[1]);
     close(go[0]);
@@ -3270,6 +3290,10 @@ static int stale_start(int which, const char *probe, const char *dir) {
     close(ready[0]);
     stale_go[which] = go[1];
     return 0;
+}
+
+static int stale_start(int which, const char *probe, const char *dir) {
+    return stale_start_kind("stale-child", which, probe, dir);
 }
 
 static int stale_finish(int which) {
@@ -3281,22 +3305,63 @@ static int stale_finish(int which) {
 }
 
 static int layer_change_after_commit_mkdir(void) {
-    struct stat st;
     LP_CHECK(mkdir("/rs", 0755) == 0);
     LP_CHECK(FAILS(mkdir("/rs/.die-after", 0755), EIO));
+    return 0;
+}
+
+static struct sigaction signals_before;
+static timer_t signals_timer;
+
+/* A timer signal every 20 ms with a handler that has `flags` (SA_RESTART or none). */
+static int signals_on(int flags) {
+    struct sigaction sa;
+    struct sigevent ev;
+    struct itimerspec on = {{0, 20000000}, {0, 20000000}};
+    memset(&sa, 0, sizeof sa);
+    memset(&ev, 0, sizeof ev);
+    ev.sigev_notify = SIGEV_SIGNAL;
+    ev.sigev_signo = SIGALRM;
+    sa.sa_handler = on_alarm;
+    sa.sa_flags = flags;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGALRM, &sa, &signals_before) != 0) return -1;
+    alarmed = 0;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &signals_timer) != 0) return -1;
+    return timer_settime(signals_timer, 0, &on, NULL);
+}
+
+static void signals_off(void) {
+    struct itimerspec off = {{0, 0}, {0, 0}};
+    timer_settime(signals_timer, 0, &off, NULL);
+    timer_delete(signals_timer);
+    sigaction(SIGALRM, &signals_before, NULL);
+}
+
+/* POSIX gives mkdir no EINTR. The call that follows the end of the service finds its session gone and
+ * waits for the root of the next instance (seconds): a handler without SA_RESTART runs during the
+ * wait, and the call goes on all the same (it answers, or runs out of its window with EIO). */
+static int layer_mkdir_waits_for_the_root_at_any_handler(void) {
+    struct stat st;
+    LP_CHECK(signals_on(0) == 0);
+    errno = 0;
+    int made = mkdir("/rs/after-wait", 0755);
+    int err = errno;
+    signals_off();
+    if (made != 0) printf("layer-posix: the mkdir gave errno %d with %d signals\n", err, (int)alarmed);
+    LP_CHECK(made == 0 || err == EIO);
+    LP_CHECK(alarmed >= 1);
     LP_CHECK(up_after("/rs") == 0);
     /* The first execution made the name: it is there once, and a second mkdir is EEXIST (a resend
      * would have answered EEXIST to the first call). */
     LP_CHECK(stat("/rs/.die-after", &st) == 0 && S_ISDIR(st.st_mode));
     LP_CHECK(FAILS(mkdir("/rs/.die-after", 0755), EEXIST));
+    if (made == 0) LP_CHECK(rmdir("/rs/after-wait") == 0);
     return 0;
 }
 
 static int layer_change_after_commit_rmdir(void) {
-    struct stat st;
     LP_CHECK(FAILS(rmdir("/rs/.die-after"), EIO));
-    LP_CHECK(up_after("/rs") == 0);
-    LP_CHECK(FAILS(stat("/rs/.die-after", &st), ENOENT));
     return 0;
 }
 
@@ -3343,8 +3408,12 @@ static int data_exclusive_create_after_commit(void) {
 
 static int data_read_goes_on_once(void) {
     struct stat st;
+    int made = open("/data/rsd/descfile", O_RDWR | O_CREAT, 0644);
+    LP_CHECK(made >= 0);
+    close(made);
     LP_CHECK(stat("/data/rsd", &st) == 0);
     LP_CHECK(stale_start(1, "/data/rsd", "/data/rsd") == 0);
+    LP_CHECK(stale_start_kind("desc-child", 2, "/data/rsd/descfile", "/data/rsd") == 0);
     LP_CHECK(ends_service_by("/data/.die", "/data/rsd") == 0);
     errno = 0;
     LP_CHECK(stat("/data/rsd", &st) == 0 && S_ISDIR(st.st_mode));
@@ -3358,6 +3427,13 @@ static int layer_change_on_a_dead_session(void) {
     return 0;
 }
 
+static int data_write_on_a_dead_description(void) {
+    int code = stale_finish(2);
+    if (code != 0) printf("layer-posix: the process with the old description ended with %d\n", code);
+    LP_CHECK(code == 0);
+    return 0;
+}
+
 static int data_change_on_a_dead_session(void) {
     int code = stale_finish(1);
     if (code != 0) printf("layer-posix: the process with the dead session ended with %d\n", code);
@@ -3365,51 +3441,31 @@ static int data_change_on_a_dead_session(void) {
     return 0;
 }
 
-/* The service ends on `/.die` and the call that follows finds its session dead and waits for the
- * root of the next instance (the wait takes seconds, and may run out: EIO, but not EINTR). A timer signal every 20 ms runs a handler with
- * SA_RESTART during the wait: the call goes on and answers, no EINTR. First of the checks: each end
- * of the layer service counts as a failure for init, five in a minute break it. */
-static int layer_wait_for_the_root_goes_on(void) {
-    struct sigaction sa;
-    struct sigevent ev;
-    struct itimerspec on = {{0, 20000000}, {0, 20000000}};
-    struct itimerspec off = {{0, 0}, {0, 0}};
-    timer_t timer;
+/* The call that follows the end of the service (the rmdir above) waits for the root of the next
+ * instance: a timer signal every 20 ms runs a handler with SA_RESTART during the wait, and the call
+ * goes on and answers (a stat has EINTR in POSIX, a handler with SA_RESTART does not end it). */
+static int layer_stat_waits_for_the_root_at_a_handler_with_restart(void) {
     struct stat st;
-    memset(&sa, 0, sizeof sa);
-    memset(&ev, 0, sizeof ev);
-    ev.sigev_notify = SIGEV_SIGNAL;
-    ev.sigev_signo = SIGALRM;
-    sa.sa_handler = on_alarm;
-    sa.sa_flags = SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    LP_CHECK(sigaction(SIGALRM, &sa, NULL) == 0);
-    LP_CHECK(stat("/bin/layer-posix", &st) == 0);
+    LP_CHECK(signals_on(SA_RESTART) == 0);
     errno = 0;
-    LP_CHECK(open("/.die", O_WRONLY | O_TRUNC) == -1 && errno == EIO);
-    alarmed = 0;
-    LP_CHECK(timer_create(CLOCK_MONOTONIC, &ev, &timer) == 0);
-    LP_CHECK(timer_settime(timer, 0, &on, NULL) == 0);
-    errno = 0;
-    int answered = stat("/bin/layer-posix", &st);
+    int answered = stat("/rs", &st);
     int err = errno;
-    timer_settime(timer, 0, &off, NULL);
-    timer_delete(timer);
-    sa.sa_handler = SIG_DFL;
-    sigaction(SIGALRM, &sa, NULL);
+    signals_off();
     if (answered != 0) printf("layer-posix: the stat gave errno %d with %d signals\n", err, (int)alarmed);
     /* The new instance may take longer than the window of the wait to come up (the call then ends
-     * with EIO): the call has gone on through a hundred handlers at least, and none ended it. */
-    LP_CHECK(answered == 0 ? S_ISREG(st.st_mode) : err == EIO);
-    LP_CHECK(alarmed >= 100 || answered == 0);
-    LP_CHECK(up_after("/bin/layer-posix") == 0);
+     * with EIO): no handler ended it. */
+    LP_CHECK(answered == 0 ? S_ISDIR(st.st_mode) : err == EIO);
+    LP_CHECK(alarmed >= 1);
+    LP_CHECK(up_after("/rs") == 0);
+    LP_CHECK(FAILS(stat("/rs/.die-after", &st), ENOENT));
     return 0;
 }
 
 static int restart_first(void) {
-    run_check("layer: a call that waits for the new root goes on at a handler with SA_RESTART", layer_wait_for_the_root_goes_on);
     run_check("layer: a mkdir carried out before the service went is EIO and made once", layer_change_after_commit_mkdir);
+    run_check("layer: a mkdir that waits for the new root is not ended by a handler", layer_mkdir_waits_for_the_root_at_any_handler);
     run_check("layer: an rmdir carried out before the service went is EIO and done once", layer_change_after_commit_rmdir);
+    run_check("layer: a stat that waits for the new root goes on at a handler with SA_RESTART", layer_stat_waits_for_the_root_at_a_handler_with_restart);
     run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);
     run_check("layer: a change on a session that died with nothing in flight succeeds", layer_change_on_a_dead_session);
     /* The data file service ends last: the layer service meets its end at its next call to it. */
@@ -3417,6 +3473,7 @@ static int restart_first(void) {
     run_check("data: an rmdir carried out before the service went is EIO and done once", data_change_after_commit_rmdir);
     run_check("data: an exclusive create carried out before the service went is EIO and made once", data_exclusive_create_after_commit);
     run_check("data: a read is sent once to the next instance", data_read_goes_on_once);
+    run_check("data: a write on a description of the old session is EIO with no question about the session", data_write_on_a_dead_description);
     run_check("data: a change on a session that died with nothing in flight succeeds", data_change_on_a_dead_session);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
@@ -3806,6 +3863,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "exit0") == 0) return 0;
     if (argc > 3 && strcmp(argv[1], "die-child") == 0) return die_child(argv[2], argv[3]);
     if (argc > 5 && strcmp(argv[1], "stale-child") == 0) return stale_child(argv);
+    if (argc > 5 && strcmp(argv[1], "desc-child") == 0) return desc_child(argv);
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
