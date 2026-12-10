@@ -160,6 +160,50 @@ mod tests {
         assert_eq!(verdict(&good()), Ok(()));
     }
 
+    /// The body of the function `name` in `text`: from its signature to the next function that
+    /// starts a line.
+    fn body<'a>(text: &'a str, name: &str) -> &'a str {
+        let at = text
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("no fn {name}"));
+        let rest = &text[at..];
+        let end = rest[1..]
+            .find("\nfn ")
+            .into_iter()
+            .chain(rest[1..].find("\npub fn "))
+            .chain(rest[1..].find("\npub(crate) fn "))
+            .min()
+            .map_or(rest.len(), |e| e + 1);
+        &rest[..end]
+    }
+
+    /// The descriptor of the windows makes no call of the kernel under a lock of the layer: the
+    /// hint is sent, the owner told and the accounts looked at with none held.
+    #[test]
+    fn the_wait_on_the_windows_makes_no_kernel_call_under_a_lock() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let window = std::fs::read_to_string(root.join("lib/posix-abi/src/window.rs")).unwrap();
+        for name in [
+            "prepare_hint",
+            "send_hint",
+            "wake_owner",
+            "ready",
+            "release_hint",
+        ] {
+            let text = body(&window, name);
+            assert!(
+                !text.contains(" lock()") && !text.contains("locked("),
+                "{name} holds a lock"
+            );
+        }
+        // The turn of the wait calls the claim outside the lock of the files, as the other local
+        // entries are looked at: no `with_files` in the helpers of the windows.
+        let wait = std::fs::read_to_string(root.join("lib/posix-abi/src/wait.rs")).unwrap();
+        for name in ["windows_claim", "windows_ready", "windows_release"] {
+            assert!(!body(&wait, name).contains("with_files"), "{name}");
+        }
+    }
+
     #[test]
     fn a_missing_line_or_a_failed_check_is_named() {
         let mut lines = good();
