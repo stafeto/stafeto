@@ -2293,6 +2293,7 @@ fn value(r: &mut Request<'_>, number: u32) -> Answer {
 impl Fs {
     /// The locks of a description that a pass held are the sweep's to take, and the waiters of
     /// a lock may go on (as when a session departs).
+    #[cfg(not(feature = "break-ramfs-pass-leak"))]
     #[inline(never)]
     fn pass_ended(&mut self) {
         self.waits.poll();
