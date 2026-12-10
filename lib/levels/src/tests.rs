@@ -239,3 +239,25 @@ fn the_services_stand_above_the_programs() {
     }
     assert!(IDLE.level < POSIX_PROGRAM.level);
 }
+
+#[test]
+fn the_consumer_share_and_the_wire_reserve_fit_the_switch_budget() {
+    for r in [&NETD_SWITCH, &NETD_SWITCH_FRAME] {
+        let c = r.budget().c_ns;
+        let share = consumer_share_ns(Some(c));
+        assert!(
+            share + SWITCH_WIRE_RESERVE_NS <= c
+                || (share == c / 4 && c < 2 * SWITCH_WIRE_RESERVE_NS),
+            "{}: a share of {share} ns and a reserve of {SWITCH_WIRE_RESERVE_NS} ns fit a budget of {c} ns",
+            r.name
+        );
+        assert!(
+            share > 0 && share < c,
+            "{}: the consumers go, and not all of it",
+            r.name
+        );
+    }
+    assert_eq!(consumer_share_ns(Some(400_000)), 250_000);
+    assert_eq!(consumer_share_ns(Some(150_000)), 37_500);
+    assert_eq!(consumer_share_ns(None), 800_000);
+}

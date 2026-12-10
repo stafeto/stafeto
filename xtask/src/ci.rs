@@ -600,6 +600,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch", 36),
     ("efi EFI_EL2", 36),
     ("fast-nginx-steps", 36),
+    ("fast-switch-steps", 33),
     ("fast-switch-share", 13),
     ("fstack-probe", 12),
     ("init end reset", 11),

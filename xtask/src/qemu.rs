@@ -164,6 +164,16 @@ pub const HVF_V2: Machine = Machine {
     accel: "hvf,kernel-irqchip=off",
 };
 
+/// HVF_V2 with 2 GiB: the machine of the probe `switch-response` under HVF (`STAFETO_SWR_HVF=1`),
+/// which gives the switch's costs of instructions on the real processor.
+pub const HVF_V2_2G: Machine = Machine {
+    name: "HVF GICv2 2G",
+    machine: "virt,gic-version=2,highmem-ecam=off",
+    cpu: "host",
+    memory: "2G",
+    accel: "hvf,kernel-irqchip=off",
+};
+
 /// HVF_V2 with 1 GiB: the machine of the images of Mesa (`gles-probe load --hvf`), whose
 /// programs need more than 512 MiB.
 pub const HVF_V2_1G: Machine = Machine {
