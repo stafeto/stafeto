@@ -1603,11 +1603,6 @@ impl Compositor {
     /// last time.
     fn deliver(&mut self) {
         let d = self.scene.delivered();
-        if cfg!(feature = "break-wake-before-bit") {
-            // The hint first, then the bits.
-            self.woken |= u32::from(d.windows);
-            self.send_wakes();
-        }
         for i in 0..MAX_WINDOWS {
             if d.windows & (1 << i) != 0
                 && let Some(notify) = &self.extra[i].notify

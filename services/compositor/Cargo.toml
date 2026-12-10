@@ -29,9 +29,6 @@ break-compositor-chunk-map = []
 break-compositor-map-on-step = []
 break-compositor-unmap-early = []
 break-compositor-status = []
-# Deliberate breakage (cargo xtask window-poll breaks): the hint of a context goes before the bit of
-# its window, so a thread that wakes for the hint looks before the bit is there.
-break-wake-before-bit = []
 # Deliberate breakage (cargo xtask window-poll breaks): the free buffer of a window gets its bit but
 # its context gets no hint.
 break-wake-no-free = []

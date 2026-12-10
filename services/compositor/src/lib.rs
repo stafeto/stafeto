@@ -4768,6 +4768,36 @@ pub(crate) mod default_screen {
 
 #[cfg(test)]
 mod tests {
+    /// The order of a pass of the service: the hints go after every bit that a window's channel or
+    /// the manager's is told. The service's main.rs is a program for the guest, so the test reads
+    /// its text: in each function that collects `woken`, the first `send_wakes` comes after the
+    /// last `sys::notify` of a window or manager copy (a swap of the two fails here).
+    #[test]
+    fn the_hints_of_a_pass_go_after_every_bit() {
+        let text = include_str!("main.rs");
+        let mut checked = 0;
+        for body in text.split("\n    fn ").skip(1) {
+            if !(body.contains("self.woken |=") || body.contains("self.manager_woken = true")) {
+                continue;
+            }
+            let hints = body.find("self.send_wakes()").unwrap_or_else(|| {
+                panic!("no send_wakes in {}", &body[..body.find('(').unwrap_or(30)])
+            });
+            for needle in ["sys::notify(notify,", "sys::notify(manager,"] {
+                if let Some(bit) = body.rfind(needle) {
+                    assert!(
+                        bit < hints,
+                        "a bit is told after the hints in {}",
+                        &body[..body.find('(').unwrap_or(30)]
+                    );
+                }
+            }
+            checked += 1;
+        }
+        // deliver, release_given, the end of a frame, prep_done and post.
+        assert_eq!(checked, 5);
+    }
+
     #[test]
     fn a_hint_goes_to_the_context_of_each_woken_window_once() {
         let mut contexts = [0u64; MAX_WINDOWS];
