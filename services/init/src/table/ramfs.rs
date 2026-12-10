@@ -1006,8 +1006,11 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
 /// rendezvous of the process service. 1,312 since the layer carries the path
 /// of the shared buffer with the network service in every program (two pages
 /// more of a static test): mmap/1-2 maps 4 MiB of shared memory, which its own
-/// quota pays for, and failed with ENOMEM at 1,280.
-const OS_TEST_QUOTA: u64 = 1312 * PAGE;
+/// quota pays for, and failed with ENOMEM at 1,280. 1,344 since the static tables of every program
+/// grew again (the memfd mappings, timerfd, signalfd, the watch arrays): the quota bisected on
+/// mmap/1-2 in `open-posix --data` gives 1,320 pages that pass and 1,312 that fail with ENOMEM, and
+/// 1,344 leave 24 pages (1.8%) over the measured need.
+const OS_TEST_QUOTA: u64 = 1344 * PAGE;
 
 /// The quota of the runner of the Open POSIX tests on the layered root, which each test it starts
 /// gets too: the quota on the RAM root and the pages the layer client takes in the image of every
