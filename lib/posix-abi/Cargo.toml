@@ -76,6 +76,11 @@ break-windows-fd-kept-on-fork = []
 # Deliberate breakage (cargo xtask window-poll breaks): the thread that held the hint place does not give it
 # up at the end of its turn.
 break-windows-owner-kept = []
+# Deliberate breakage (cargo xtask window-poll breaks): the record of the hint the service holds is not
+# cleared when a window opens, so a poller whose hint went with the last window gets none again.
+break-windows-sent-kept = []
+# Deliberate breakage (cargo xtask window-poll breaks): WAKE is sent at every look, with no window open too.
+break-windows-hint-always = []
 # Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
 break-session-swept-once = ["posix-fs/break-session-swept-once"]
 break-gone-since = ["posix-fs/break-gone-since"]

@@ -929,13 +929,15 @@ struct Pollers {
     count: usize,
 }
 
-/// Tells the thread whose block is at `token` (a block address) to look again: the thread that
-/// holds the hint place of the windows' descriptor in a poll (`window::wake_owner`). A token that
-/// names no live block is passed over.
+/// Tells the thread whose channel has the raw handle `token` to look again: the thread that holds
+/// the hint place of the windows' descriptor in a poll (`window::wake_owner`). A token that names
+/// no live thread is passed over.
 pub(crate) fn tell_block(token: usize) {
     let mut pollers = Pollers::new();
     threads::each_block(|block| {
-        if block as *const Block as usize == token && block.end.load(Ordering::SeqCst) == 0 {
+        if block.channel.load(Ordering::Relaxed) as usize == token
+            && block.end.load(Ordering::SeqCst) == 0
+        {
             pollers.add(block);
         }
     });
