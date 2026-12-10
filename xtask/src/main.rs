@@ -8325,7 +8325,8 @@ const OBJ_HOLD_KEEP: u64 = 250;
 const THREADS_READY_MAX: u64 = 3_200;
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for
-/// the handler of a thread on another CPU, in ticks of the counter (16 ns),
+/// the handler of a thread on another CPU, in ticks of the counter of HVF (24 MHz: 41.67 ns a tick;
+/// the -icount constants above count 16 ns ticks),
 /// with the target waiting in WFI and with a lower thread on its CPU. The
 /// bound is the largest median of six runs on each machine of `HVF` plus
 /// 10 % (`cargo xtask smp-probe` on a quiet host). The limit of the board
