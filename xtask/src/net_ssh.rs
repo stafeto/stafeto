@@ -90,8 +90,11 @@ pub fn programs() -> &'static [ImageProgram] {
 /// The public key line `ec2-key` of the image writes: the key of the run
 /// (`set_key`), or a fixed one of the right form where nothing runs.
 static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-const PLACEHOLDER_KEY: &str =
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA placeholder";
+
+/// The public line of the key of the run, once `run_key` has made it.
+pub(crate) fn run_key_line() -> Option<String> {
+    KEY.get().cloned()
+}
 
 /// Sets the key of the run (the other probes of the image take it from here).
 pub(crate) fn set_key(line: String) -> Result<(), String> {
@@ -137,13 +140,10 @@ pub fn key_script_text(key: &str, extra: &str) -> String {
     )
 }
 
-/// The script that stands for `ec2-key` in the image of the probe: the key of the run.
+/// The script that stands for `ec2-key` in the image of the probe: the key of the run as it is at
+/// the call (the placeholder while no run has made its key).
 pub fn key_script() -> &'static [u8] {
-    static SCRIPT: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
-    SCRIPT.get_or_init(|| {
-        let key = KEY.get().map_or(PLACEHOLDER_KEY, String::as_str);
-        Box::leak(key_script_text(key, "").into_bytes().into_boxed_slice())
-    })
+    crate::net_try::key_script()
 }
 
 /// What a run of `ssh` came to.
@@ -974,5 +974,9 @@ mod tests {
         assert_eq!(first, second);
         let line = std::fs::read_to_string(format!("{}.pub", first.display())).unwrap();
         assert_eq!(KEY.get().map(String::as_str), Some(line.trim()));
+        // The scripts of the images (the boot image of the SSH probe and that of the try-out) write it.
+        for script in [key_script(), crate::net_try::key_script()] {
+            assert!(String::from_utf8_lossy(script).contains(line.trim()));
+        }
     }
 }
