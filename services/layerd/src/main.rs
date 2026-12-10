@@ -197,6 +197,28 @@ fn starting_line(force: bool) {
         c[7],
         c[8]
     );
+    let e = layerd::starting::episodes();
+    rt::println!(
+        "layerd: STARTING episodes (longest ms, count): build {}/{} notary {}/{} jobs {}/{} copies {}/{} compaction {}/{} reaper {}/{} listing {}/{} lock {}/{} order {}/{}",
+        e[0].0,
+        e[0].1,
+        e[1].0,
+        e[1].1,
+        e[2].0,
+        e[2].1,
+        e[3].0,
+        e[3].1,
+        e[4].0,
+        e[4].1,
+        e[5].0,
+        e[5].1,
+        e[6].0,
+        e[6].1,
+        e[7].0,
+        e[7].1,
+        e[8].0,
+        e[8].1
+    );
 }
 
 /// The numbers of the line of the build of the index.
@@ -282,6 +304,7 @@ fn main(_: u64) -> u64 {
     // volume and the table all count (the measurement reads READY of the data file service to
     // READY of this one).
     SERVE_START.store(rt::time::ticks_to_ns(rt::time::now()), Release);
+    layerd::starting::set_clock(|| rt::time::ticks_to_ns(rt::time::now()));
     let Ok(mut s) = rt::startup() else {
         return NO_START_DATA;
     };
