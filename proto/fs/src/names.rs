@@ -254,6 +254,23 @@ pub fn replay_of(request: &[u8]) -> Replay {
     }
 }
 
+/// Whether POSIX allows EINTR for the operation a request of the names carries. `mkdir`, `rmdir`,
+/// `unlink`, `rename`, `symlink`, `link`, `chmod`, `chown` and `utimes` have none: the client waits
+/// for a restarting service to the end of its window at any handler. Any other request, and one
+/// that does not read, is interruptible.
+pub fn has_eintr(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return true;
+    };
+    match NameMethod::from_number(header.method) {
+        Some(NameMethod::Change) => {
+            Change::read(r).map_or(true, |change| change.op == ChangeOp::Truncate)
+        }
+        _ => true,
+    }
+}
+
 /// The numbers of the names, for a service's list of methods.
 pub const NAMES: [u16; 16] = {
     let mut out = [0; 16];
@@ -1286,6 +1303,37 @@ mod tests {
             assert_eq!(replay_of(w.as_bytes()), Replay::Change, "{op:?}");
         }
         assert!(ChangeOp::from_number(11).is_none());
+    }
+
+    #[test]
+    fn only_the_changes_that_have_no_eintr_in_posix_are_firm() {
+        for op in [
+            ChangeOp::Mkdir,
+            ChangeOp::Unlink,
+            ChangeOp::Rmdir,
+            ChangeOp::Rename,
+            ChangeOp::Symlink,
+            ChangeOp::Link,
+            ChangeOp::Chmod,
+            ChangeOp::Chown,
+            ChangeOp::Utimens,
+            ChangeOp::Truncate,
+        ] {
+            let mut w = Writer::new();
+            Change {
+                op,
+                a: 0,
+                b: 0,
+                first: b"/a",
+                second: b"/b",
+            }
+            .write(&mut w)
+            .unwrap();
+            assert_eq!(has_eintr(w.as_bytes()), op == ChangeOp::Truncate, "{op:?}");
+        }
+        assert!(has_eintr(&[]));
+        assert!(has_eintr(&NameMethod::Stat.header().bytes()));
+        assert!(has_eintr(&NameMethod::Open.header().bytes()));
     }
 
     #[test]

@@ -1036,6 +1036,36 @@ impl Method {
     }
 }
 
+impl Method {
+    /// Whether POSIX allows EINTR for the operation of this method. `mkdir`, `rmdir`, `unlink`,
+    /// `rename`, `chmod`, `chown` and `utimes` have none: the client waits for a restarting
+    /// service to the end of its window at any handler. A method that is not listed here is
+    /// interruptible.
+    pub const fn has_eintr(self) -> bool {
+        !matches!(
+            self,
+            Method::Mkdir
+                | Method::MkdirNumbered
+                | Method::Unlink
+                | Method::Rmdir
+                | Method::Rename
+                | Method::Chmod
+                | Method::Chown
+                | Method::Utimens
+        )
+    }
+}
+
+/// Whether the whole request is one whose operation may end with EINTR (`Method::has_eintr`); a
+/// request that does not read is one.
+pub fn has_eintr(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return true;
+    };
+    Method::from_number(header.method).is_none_or(Method::has_eintr)
+}
+
 /// Whether the whole request names a description (`Method::names_description`); a request that
 /// does not read is no such request.
 pub fn carries_description(request: &[u8]) -> bool {
@@ -1950,6 +1980,13 @@ mod tests {
         open(b"/a", READ, 0, &mut w).unwrap();
         assert!(!carries_description(w.as_bytes()));
         assert!(!carries_description(&[]));
+        let mut w = Writer::new();
+        mkdir(b"/a", 0o755, &mut w).unwrap();
+        assert!(!has_eintr(w.as_bytes()));
+        let mut w = Writer::new();
+        write(3, b"x", &mut w).unwrap();
+        assert!(has_eintr(w.as_bytes()));
+        assert!(has_eintr(&[]));
         // Every method that changes and names a description is one that has the handle first.
         for m in Method::ALL {
             if m.names_description() {
