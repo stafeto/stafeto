@@ -27,8 +27,9 @@ fn now() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }
 
-/// The monotonic time in nanoseconds, the clock of `pause` (the retries of the layer client read it).
-#[cfg(feature = "layer")]
+/// The monotonic time in nanoseconds, the clock of `pause` (the retries of the layer client and of
+/// the data client read it).
+#[cfg(any(feature = "layer", feature = "data"))]
 pub(crate) fn now_ns() -> u64 {
     now()
 }
