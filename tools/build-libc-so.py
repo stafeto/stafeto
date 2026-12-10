@@ -66,8 +66,6 @@ TOOLCHAIN = "nightly-2026-05-24"
 # The build of the measurement of the packet path (STAFETO_TRACE=1) adds the time stamps of
 # the layer and the points of the stack's glue (`cargo xtask net-trace`).
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
-# The names of `<stafeto/window.h>` and `<stafeto/manager.h>`, which libc.so never exports.
-WINDOW_NAMES = re.compile(r"stafeto_(windows?|screen|manager)_")
 # The functions of OpenWF Display and Composition (`<WF/wfd.h>`, `<WF/wfc.h>`, the features
 # `wfd` and `wfc` of posix-crt), which libc.so never exports either.
 OPENWF_NAMES = re.compile(r"wf[cd][A-Z]")
@@ -79,7 +77,7 @@ EGL_NAMES = re.compile(r"(egl|gl)[A-Z]")
 def leaked_names(defined) -> list:
     """The names of `defined` that belong to a static library the programs link, sorted."""
     return sorted(n for n in defined
-                  if WINDOW_NAMES.match(n) or OPENWF_NAMES.match(n) or EGL_NAMES.match(n))
+                  if OPENWF_NAMES.match(n) or EGL_NAMES.match(n))
 # The features of posix-crt that libc.so is built with, named once in tools/layer-features.txt:
 # `cargo xtask abi` reads the same file for the crates its fingerprint counts, and a host test of
 # xtask holds the file to posix-crt's features. `trace` is on only for the measurement build.
@@ -475,12 +473,12 @@ def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
 def export_names(sysroot: Path, plain: Elf) -> dict:
     """The names libc.so exports, each with its reason."""
     defined = {n for n, is_def, bind, vis, _ in plain.dynsym() if is_def and n and bind in (1, 2)}
-    # The windows of the composition service, OpenWF and Mesa's EGL and OpenGL ES are static
-    # libraries of the programs that use them: their names in libc.so would change the frozen
-    # series.
+    # OpenWF and Mesa's EGL and OpenGL ES are static libraries of the programs that use them:
+    # their names in libc.so would change the frozen series. The window library
+    # (<stafeto/window.h>, <stafeto/manager.h>) is part of libc.so.
     leaked = leaked_names(defined)
     if leaked:
-        fail(f"libc.so defines names of the window, OpenWF, EGL or OpenGL ES libraries, which stay out of it: "
+        fail(f"libc.so defines names of the OpenWF, EGL or OpenGL ES libraries, which stay out of it: "
              f"{' '.join(leaked)}")
     words = set()
     for header in (sysroot / "include").rglob("*.h"):
