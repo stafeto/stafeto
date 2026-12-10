@@ -348,6 +348,11 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
+/// The process has taken a session once. The first path of a process takes one in `route` (an image
+/// with no layer service answers ABSENT there); after that a session that died is taken again by the
+/// call that needs it, which waits under the rules of its operation (`ensure`).
+static HAD_SESSION: AtomicBool = AtomicBool::new(false);
+
 /// The same for a process service that has no root of the layer service yet (UNREGISTERED): the
 /// service registers its root before it builds its index. A root that does not come in five
 /// seconds fails the call with EIO and nothing more: the service may be late or restarting, and a
@@ -356,13 +361,14 @@ static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 const NO_ROOT_TRIES: u32 = 5000;
 
 /// Waits a millisecond with a timed sleep that is no point of cancellation, as `data` does.
-fn pause() -> Result<(), i32> {
-    crate::data::pause_for(1_000_000)
+fn pause(firm: bool) -> Result<(), i32> {
+    crate::data::pause_for(1_000_000, firm)
 }
 
-/// The session of the process: the one it has, or one taken now.
-fn ensure() -> Result<rt::abi::Handle, i32> {
-    take().map_err(|failed| match failed {
+/// The session of the process: the one it has, or one taken now. `firm`: the waits go to their
+/// end at any handler (the operation has no EINTR in POSIX), the window bounds them.
+fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
+    take(firm).map_err(|failed| match failed {
         Taking::Absent => EIO,
         Taking::Errno(errno) => errno,
     })
@@ -378,8 +384,8 @@ enum Taking {
 /// The session, taken now when the process has none: the body of `ensure`, which tells ABSENT
 /// apart from the failures (`route` learns it before the first call).
 #[inline(never)]
-fn take() -> Result<rt::abi::Handle, Taking> {
-    let mut busy = Busy::new();
+fn take(firm: bool) -> Result<rt::abi::Handle, Taking> {
+    let mut busy = Busy::new().firm(firm);
     let mut no_root = 0;
     loop {
         if let Some(session) = session() {
@@ -394,6 +400,7 @@ fn take() -> Result<rt::abi::Handle, Taking> {
                 Ok(session) => {
                     let raw = session.into_raw();
                     SESSION.store(raw.0, Ordering::Release);
+                    HAD_SESSION.store(true, Ordering::Release);
                     return Ok(raw);
                 }
                 Err(attempt) => attempt,
@@ -403,7 +410,7 @@ fn take() -> Result<rt::abi::Handle, Taking> {
             Attempt::Retry if busy.wait().map_err(Taking::Errno)? => {}
             Attempt::NoRoot if no_root < NO_ROOT_TRIES => {
                 no_root += 1;
-                pause().map_err(Taking::Errno)?;
+                pause(firm).map_err(Taking::Errno)?;
             }
             Attempt::Absent => {
                 NEVER.store(true, Ordering::Release);
@@ -511,10 +518,16 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
     let mut reborn = false;
-    let mut busy = Busy::new();
+    // An operation that has no EINTR in POSIX waits for the service to its end, whatever handler
+    // runs: the window bounds the waits of the root and of STARTING, and the watch of init over
+    // the build bounds the wait for READY.
+    let firm = !n::has_eintr(request);
+    let interruptible = interruptible && !firm;
+    let mut busy = Busy::new().firm(firm);
+    let mut sweep = posix_fs::session::Sweep::new(take, false);
     loop {
         let session = if take {
-            ensure()?
+            ensure(firm)?
         } else {
             session().ok_or(EIO)?
         };
@@ -523,7 +536,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         // was carried out, so the call takes a session of the new instance and sends. The look is
         // made on every pass (after BUSY, COPYING, AUTHENTICATING), as a pass has waited since
         // the last one. Every request of this session names paths: none carries a description.
-        if take && crate::data::stale_for_change(session, || n::replay_of(request)) {
+        if sweep.due() && crate::data::stale_for_change(session, || n::replay_of(request)) {
             forget(session);
             continue;
         }
@@ -660,7 +673,7 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
     let mut last_wake: Option<usize> = None;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
-        let session = ensure()?;
+        let session = ensure(!interruptible)?;
         let service = Handle::<Channel>::borrowed(session);
         let mut w = Writer::new();
         n::write_wait(ticket, &mut w).map_err(|_| EIO)?;
@@ -845,8 +858,8 @@ pub fn route(dirfd: c_int, path: &[u8]) -> Result<Option<Abs>, i32> {
     // The first path of a process takes its session now, so that an image with no layer service
     // (ABSENT) sends the path on to the file service at once, with no wait and no failed call.
     // The buffers of the walk above are gone by now: the main stack of a program is 64 KiB.
-    if session().is_none() {
-        match take() {
+    if session().is_none() && !HAD_SESSION.load(Ordering::Acquire) {
+        match take(false) {
             Ok(_) => {}
             Err(Taking::Absent) => return Ok(None),
             Err(Taking::Errno(errno)) => return Err(errno),

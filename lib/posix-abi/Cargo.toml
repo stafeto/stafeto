@@ -62,6 +62,13 @@ break-resend-all = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): the pause of a call that waits for a
 # service ends with EINTR at any handler, with or without SA_RESTART.
 break-restart-eintr = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): an operation that has no EINTR in POSIX
+# (mkdir) is ended by a handler without SA_RESTART during the wait for a service, as a stat is.
+break-restart-no-firm = ["layer"]
+# Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
+break-session-swept-once = ["posix-fs/break-session-swept-once"]
+break-gone-since = ["posix-fs/break-gone-since"]
+break-session-description-look = ["posix-fs/break-session-description-look"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]
