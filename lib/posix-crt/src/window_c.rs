@@ -218,6 +218,16 @@ pub extern "C" fn stafeto_window_close(win: c_int) -> c_int {
 /// k's bits (0 for the windows with none) and the call returns the mask of
 /// the windows that have some.
 ///
+/// `stafeto_windows_fd`: a new descriptor that poll, select and epoll can watch for the windows of
+/// the process and the manager's subscription (see the header).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_windows_fd() -> c_int {
+    match window::windows_fd() {
+        Ok(fd) => fd as c_int,
+        Err(errno) => fail(errno),
+    }
+}
+
 /// # Safety
 /// `bits` is null or points to eight writable `uint32_t`.
 #[unsafe(no_mangle)]

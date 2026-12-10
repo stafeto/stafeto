@@ -65,6 +65,17 @@ break-restart-eintr = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): an operation that has no EINTR in POSIX
 # (mkdir) is ended by a handler without SA_RESTART during the wait for a service, as a stat is.
 break-restart-no-firm = ["layer"]
+# Deliberate breakage (cargo xtask window-poll breaks): the turn of a wait on the windows' descriptor looks
+# before it claims the hint of the service, so a bit that comes in between wakes nothing.
+break-windows-look-before-wake = []
+# Deliberate breakage (cargo xtask window-poll breaks): a record by edge of the windows' descriptor goes by
+# what it reported last and takes no notice of the count of arrivals.
+break-windows-edge-sticky = []
+# Deliberate breakage (cargo xtask window-poll breaks): the descriptor of the windows stays in a forked child.
+break-windows-fd-kept-on-fork = []
+# Deliberate breakage (cargo xtask window-poll breaks): the thread that held the hint place does not give it
+# up at the end of its turn.
+break-windows-owner-kept = []
 # Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
 break-session-swept-once = ["posix-fs/break-session-swept-once"]
 break-gone-since = ["posix-fs/break-gone-since"]
