@@ -807,6 +807,9 @@ pub(crate) struct Watching {
     /// The entries whose readiness the layer computes itself (`local`): bit `i` is entry `i`.
     /// 0 for a wait with none, which then pays one test of this word at each look.
     locals: u64,
+    /// Whether a local entry is the descriptor of the windows: the turn then claims the hint place
+    /// of the service before it looks.
+    windows: bool,
     /// The flags of the thread's block to hold while the wait looks at the local entries
     /// (`posix_thread::flag`), so that a change of one of them by another thread tells the
     /// thread's channel to look again.
@@ -829,11 +832,47 @@ fn local_flag(target: &Target) -> Option<u32> {
     match target {
         Target::Timerfd(_) => Some(posix_thread::flag::TIMERFD_WAIT),
         Target::Signalfd(_) => Some(posix_thread::flag::SIGNAL_POLL),
+        // The windows' descriptor holds no flag of the block (none is free): a thread that
+        // changes what it reports tells the thread that holds the hint place (`window::wake_owner`).
+        Target::Windows => Some(0),
         _ => None,
     }
 }
 
 /// The look at a local entry at the time `at`.
+/// The look at the windows' descriptor (false in a build with no window library).
+fn windows_ready() -> bool {
+    #[cfg(feature = "window")]
+    {
+        crate::window::ready()
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        false
+    }
+}
+
+/// The thread claims the hint place of the windows' service: true when another thread holds it and
+/// this one looks with a pause.
+fn windows_claim(block: &posix_thread::Block) -> bool {
+    #[cfg(feature = "window")]
+    {
+        crate::window::prepare_hint(block) == posix_fs::windows::Claim::Beside
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        let _ = block;
+        false
+    }
+}
+
+fn windows_release(block: &posix_thread::Block) {
+    #[cfg(feature = "window")]
+    crate::window::release_hint(block);
+    #[cfg(not(feature = "window"))]
+    let _ = block;
+}
+
 fn local(target: &Target, at: u64) -> Local {
     match target {
         Target::Timerfd(id) => {
@@ -868,6 +907,7 @@ impl Watching {
         len: 0,
         id: 0,
         locals: 0,
+        windows: false,
         local_flags: 0,
     };
 
@@ -891,6 +931,7 @@ impl Watching {
             .map_err(|_| EAGAIN)?;
         let mut ready = [0; LIMIT];
         self.locals = 0;
+        self.windows = false;
         self.local_flags = 0;
         self.pins.fill(items, &mut ready)?;
         let pins = &self.pins;
@@ -991,6 +1032,7 @@ impl Watching {
                     if requested & watch::IN != 0 {
                         self.locals |= 1 << index;
                         self.local_flags |= local_flag(target).unwrap_or(0);
+                        self.windows |= matches!(target, Target::Windows);
                     }
                 }
                 Some(_) => ready[index] = requested & (watch::READ | watch::WRITE),
@@ -1026,7 +1068,7 @@ impl Watching {
 
     /// Looks at the local entries at `at`: those that are ready join `ready`, and the earliest
     /// deadline of the rest comes back, the time the sleep of the turn must not pass.
-    fn look_locals(&mut self, at: u64) -> Option<u64> {
+    fn look_locals(&mut self, at: u64, beside: bool) -> Option<u64> {
         let mut next: Option<u64> = None;
         let mut bits = self.locals;
         while bits != 0 {
@@ -1035,7 +1077,15 @@ impl Watching {
             let Some(target) = self.pins.targets[index] else {
                 continue;
             };
-            let found = local(&target, at);
+            let found = match target {
+                // Ready by the accounts of the windows; a thread that is not the holder of the hint
+                // place looks again after a millisecond (the holder is told by the service).
+                Target::Windows => Local {
+                    ready: windows_ready(),
+                    deadline: beside.then(|| at.saturating_add(1_000_000)),
+                },
+                _ => local(&target, at),
+            };
             if found.ready {
                 self.ready[index] |= watch::IN;
             } else if let Some(deadline) = found.deadline {
@@ -1131,16 +1181,30 @@ impl Watching {
                 // which the sleep below takes at once); the flag again at each round, since a
                 // handler that waited itself on a local entry has cleared it.
                 let mut local_next = None;
+                let mut beside = false;
                 if self.locals != 0 {
                     // With the break the flag and the set go in after the last look, past the
                     // window below: a signal that comes in between finds none.
+                    // The hint of the windows' service comes before the first look (the service sends
+                    // the bit first and the hint after, so a bit that arrives later wakes the sleep).
+                    #[cfg(not(feature = "break-windows-look-before-wake"))]
+                    if self.windows {
+                        beside = windows_claim(block);
+                    }
                     #[cfg(not(feature = "break-signalfd-publish-late"))]
                     self.publish_locals(block);
                     #[cfg(feature = "break-signalfd-publish-late")]
                     block
                         .flags
                         .fetch_and(!posix_thread::flag::SIGNAL_POLL, Ordering::SeqCst);
-                    local_next = self.look_locals(now());
+                    local_next = self.look_locals(now(), beside);
+                    #[cfg(feature = "break-windows-look-before-wake")]
+                    if self.windows {
+                        // The window between the look and the claim, widened so that a probe puts its
+                        // post inside it.
+                        let _ = crate::threads::sleep::pause(50_000_000);
+                        beside = windows_claim(block);
+                    }
                 }
                 // The deadline passed with a wait of the service parked and nothing ready: the
                 // records are looked at once more, as the ready list of Linux is after the
@@ -1285,6 +1349,9 @@ impl Watching {
         })();
         if self.locals != 0 {
             block.flags.fetch_and(!self.local_flags, Ordering::SeqCst);
+        }
+        if self.windows {
+            windows_release(block);
         }
         if let Some(timer) = self.timer.as_ref() {
             let _ = sys::timer_cancel(timer);

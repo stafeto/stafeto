@@ -562,8 +562,9 @@ fn read_reply(fd: u32, count: u32, out: &mut Writer) -> Result<(), i32> {
         // A directory of the layer service has no bytes to read.
         Target::Layer(_) => Err(EISDIR),
         Target::Random(_) => random_reply(count, &mut *out),
-        // An epoll descriptor has nothing to read.
-        Target::Epoll(_) => Err(EINVAL),
+        // An epoll descriptor has nothing to read, nor has the descriptor of the windows (the bits
+        // are taken by stafeto_windows_wait).
+        Target::Epoll(_) | Target::Windows => Err(EINVAL),
         // A timerfd gives the count of its expirations in 8 bytes, waiting for the first.
         Target::Timerfd(id) => {
             let count = crate::timerfd::read(id, count as usize)?;
@@ -779,7 +780,9 @@ fn number_operation(request: Request<'_>) -> Result<u64, i32> {
                 // The write of a pipe waits here, outside the lock.
                 Target::Pipe(end) => crate::pipes::write(transport, end, bytes).map(|n| n as u64),
                 Target::Net(net) => crate::net::write(net.description, bytes).map(|n| n as u64),
-                Target::Epoll(_) | Target::Timerfd(_) | Target::Signalfd(_) => Err(EINVAL),
+                Target::Epoll(_) | Target::Timerfd(_) | Target::Signalfd(_) | Target::Windows => {
+                    Err(EINVAL)
+                }
                 // A description of the data volume: all the bytes, in messages of the service.
                 Target::Data(data) => crate::data::write(data.handle, bytes).map(|n| n as u64),
                 Target::Fifo(target) => {
@@ -803,7 +806,9 @@ fn number_operation(request: Request<'_>) -> Result<u64, i32> {
                 };
                 return crate::procfs::seek(id, offset, whence).map(|value| value as u64);
             }
-            if let Target::Epoll(_) | Target::Timerfd(_) | Target::Signalfd(_) = target {
+            if let Target::Epoll(_) | Target::Timerfd(_) | Target::Signalfd(_) | Target::Windows =
+                target
+            {
                 return Err(ESPIPE);
             }
             if let Target::Data(data) = target {

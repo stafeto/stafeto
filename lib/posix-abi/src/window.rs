@@ -309,6 +309,7 @@ pub fn open(
         return Err(EINVAL);
     }
     let display = crate::display::session().ok_or(ENODEV)?;
+    let _tell = TellOwner;
     let _lock = lock();
     let used = (0..WINDOWS_MAX)
         .filter(|&k| WINS[k].state.load(Ordering::Acquire) != CLOSED)
@@ -615,9 +616,11 @@ fn absorb(got: &Received) -> bool {
     {
         if bits & rt::abi::CLIENT_GONE != 0 {
             MANAGER_GONE.store(true, Ordering::Release);
+            ARRIVALS.fetch_add(1, Ordering::AcqRel);
         }
         if bits & proto_comp::EVENTS_BIT != 0 {
             MANAGER_PENDING.store(true, Ordering::Release);
+            ARRIVALS.fetch_add(1, Ordering::AcqRel);
             return true;
         }
         return false;
@@ -634,9 +637,11 @@ fn absorb(got: &Received) -> bool {
         let w = &WINS[slot];
         if bits & rt::abi::CLIENT_GONE != 0 {
             w.gone.store(true, Ordering::Release);
+            ARRIVALS.fetch_add(1, Ordering::AcqRel);
         }
         if bits & u64::from(layout::BITS) != 0 {
             account(w, |buffers| buffers.bits(*bits));
+            ARRIVALS.fetch_add(1, Ordering::AcqRel);
             return true;
         }
     }
@@ -1171,6 +1176,7 @@ fn release_window(w: &Win) {
 /// The timer and the channel close, when no window is open or being made.
 fn drop_channel_if_unused() {
     if MANAGER_LABEL.load(Ordering::Acquire) != 0
+        || FDS.load(Ordering::Acquire) != 0
         || WINS
             .iter()
             .any(|w| w.state.load(Ordering::Acquire) != CLOSED)
@@ -1193,6 +1199,7 @@ fn drop_channel() {
 
 /// `stafeto_window_close`: EBADF for a number that is no open window.
 pub fn close(win: i32) -> Result<(), i32> {
+    let _tell = TellOwner;
     let _lock = lock();
     let Some(w) = usize::try_from(win).ok().and_then(|k| WINS.get(k)) else {
         return Err(EBADF);
@@ -1259,4 +1266,230 @@ pub(crate) fn release_for_exec() {
     MANAGER_PENDING.store(false, Ordering::Release);
     MANAGER_GONE.store(false, Ordering::Release);
     drop_channel_if_unused();
+}
+
+// ------------------------------------------------------------------ the descriptor of the windows
+
+/// The descriptors of the windows (`Target::Windows`) made and not closed (every `dup` of one
+/// shares its description): the channel of the windows lives while any is open.
+static FDS: AtomicU32 = AtomicU32::new(0);
+/// How many arrivals the channel brought (a service bit, a window or the manager gone): 32 bits that
+/// wrap by modulus, the count a record by edge of epoll compares (`posix_fs::windows::edge_report`).
+static ARRIVALS: AtomicU32 = AtomicU32::new(0);
+/// The thread that holds the hint place of the windows' descriptor (a block address, 0 for none) and
+/// the thread whose channel the service holds a hint copy of.
+static WAKE_OWNER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static WAKE_SENT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Both name a thread by the raw handle of its channel, which carries the generation of the entry
+/// of the handle table: a thread that ended and a new one at the same address have different
+/// values. The service refused the last WAKE (no window, no subscription): no more are sent until
+/// a window opens or closes or the manager subscribes (`wake_owner`).
+static HINT_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The hints the service was asked for (the probes read it).
+static WAKES_SENT: AtomicU32 = AtomicU32::new(0);
+/// The label of the hint copy: no wait of the layer takes it for its own (`wait.rs` makes its labels
+/// of the ids below it).
+const WAKE_LABEL: u64 = (1 << 63) | ((((1u64 << 63) >> 4) - 1) << 4) | 6;
+
+/// The arrivals so far.
+pub(crate) fn arrivals() -> u32 {
+    ARRIVALS.load(Ordering::Acquire)
+}
+
+/// How many times this process asked the service for a hint (WAKE).
+pub fn wakes_sent() -> u32 {
+    WAKES_SENT.load(Ordering::Relaxed)
+}
+
+/// `stafeto_windows_fd`: a new descriptor of the windows of the process, with FD_CLOEXEC and
+/// FD_CLOFORK. The channel is made when it is not there.
+pub fn windows_fd() -> Result<i32, i32> {
+    {
+        let _lock = lock();
+        ensure_channel()?;
+        FDS.fetch_add(1, Ordering::AcqRel);
+    }
+    let flags = posix_fs::DescriptorFlags {
+        close_on_exec: true,
+        close_on_fork: !cfg!(feature = "break-windows-fd-kept-on-fork"),
+    };
+    let inserted = crate::shared::growing(|files| {
+        files
+            .insert(posix_fs::Target::Windows, flags)
+            .map(|fd| fd as i32)
+            .map_err(crate::shared::page_error)
+    });
+    if inserted.is_err() {
+        fd_released();
+    }
+    inserted
+}
+
+/// The last close of a description of the windows (the hook of `posix_fs::set_windows_release`).
+/// The channel goes with the next call of `open` or `close` of a window that finds it unused: no
+/// handle is let go here, where the table of files may be held.
+pub fn fd_released() {
+    FDS.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Whether the descriptor is ready for reading now: the channel is taken without blocking and the
+/// accounts are looked at (`posix_fs::windows::ready`). The status flags of the descriptor are
+/// O_RDONLY, and O_NONBLOCK can be set and cleared and does nothing.
+pub(crate) fn ready() -> bool {
+    drain();
+    let mut pending = [0u32; WINDOWS_MAX];
+    let mut gone = 0u32;
+    for (k, w) in WINS.iter().enumerate() {
+        if w.state.load(Ordering::Acquire) == CLOSED {
+            continue;
+        }
+        pending[k] = account(w, |buffers| u32::from(buffers.has_pending())).unwrap_or(0);
+        if w.gone.load(Ordering::Acquire) {
+            gone |= 1 << k;
+        }
+    }
+    let manager = MANAGER_PENDING.load(Ordering::Acquire) || MANAGER_GONE.load(Ordering::Acquire);
+    posix_fs::windows::ready(&pending, gone, manager)
+}
+
+/// The status flags of the descriptor of the windows: O_RDONLY with O_NONBLOCK as set last.
+pub fn status_flags(set: Option<i32>) -> Result<i32, i32> {
+    const O_NONBLOCK: i32 = 0o4000;
+    static NONBLOCK: AtomicBool = AtomicBool::new(false);
+    if let Some(flags) = set {
+        NONBLOCK.store(flags & O_NONBLOCK != 0, Ordering::Release);
+    }
+    Ok(if NONBLOCK.load(Ordering::Acquire) {
+        O_NONBLOCK
+    } else {
+        0
+    })
+}
+
+/// Before a look at the descriptor: the thread takes the hint place (or finds it taken), and asks
+/// the service for a hint of its own channel when the service holds none of it. The look comes
+/// after, so that a bit that arrives later wakes the sleep (the service sends the bit first and the
+/// hint after). `posix_fs::windows::Claim::Beside` tells the thread to look with a pause.
+pub(crate) fn prepare_hint(block: &posix_thread::Block) -> posix_fs::windows::Claim {
+    let me = block.channel.load(Ordering::Relaxed) as usize;
+    let mut owner = WAKE_OWNER.load(Ordering::Acquire);
+    // A holder that ended with the place (its channel names no live thread) gives it up.
+    if owner != 0 && owner != me && !thread_alive(owner) {
+        let _ = WAKE_OWNER.compare_exchange(owner, 0, Ordering::AcqRel, Ordering::Acquire);
+        owner = WAKE_OWNER.load(Ordering::Acquire);
+    }
+    let claim = posix_fs::windows::claim(owner, me);
+    if claim == posix_fs::windows::Claim::Beside {
+        return claim;
+    }
+    if owner == 0
+        && WAKE_OWNER
+            .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return posix_fs::windows::Claim::Beside;
+    }
+    if WAKE_SENT.load(Ordering::Acquire) != me
+        && (cfg!(feature = "break-windows-hint-always")
+            || (!HINT_REFUSED.load(Ordering::Acquire) && hint_useful()))
+        && send_hint(block)
+    {
+        WAKE_SENT.store(me, Ordering::Release);
+    }
+    claim
+}
+
+/// Whether a thread of the process has the channel `raw`.
+fn thread_alive(raw: usize) -> bool {
+    let mut alive = false;
+    threads::each_block(|block| {
+        if block.end.load(Ordering::SeqCst) == 0
+            && block.channel.load(Ordering::Relaxed) as usize == raw
+        {
+            alive = true;
+        }
+    });
+    alive
+}
+
+/// Whether the service can keep a hint: a window is open or the manager subscribed. Without either
+/// WAKE would be refused (LIMIT) and the refused copy would end the thread's sleep at once.
+fn hint_useful() -> bool {
+    MANAGER_LABEL.load(Ordering::Acquire) != 0
+        || WINS
+            .iter()
+            .any(|w| w.state.load(Ordering::Acquire) != CLOSED)
+}
+
+/// The end of a turn: the thread gives the hint place up. The copy in the service stays: a hint
+/// for a thread that does not wait is harmless, and the next wait of any thread looks again.
+pub(crate) fn release_hint(block: &posix_thread::Block) {
+    if cfg!(feature = "break-windows-owner-kept") {
+        return;
+    }
+    let me = block.channel.load(Ordering::Relaxed) as usize;
+    let _ = WAKE_OWNER.compare_exchange(me, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// WAKE with a copy of the thread's channel that may only be notified, labelled so that no wait of
+/// the layer takes it. False when the process has no windows (the service says LIMIT) or no
+/// Display session: the thread then looks again each time it is told of a change (`wake_owner`).
+fn send_hint(block: &posix_thread::Block) -> bool {
+    let Some(display) = crate::display::session() else {
+        return false;
+    };
+    let channel =
+        Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+    let level = (block.base_level.load(Ordering::Relaxed) as u8).max(1);
+    let Ok(copy) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY | Rights::TRANSFER,
+        WAKE_LABEL,
+        level,
+    ) else {
+        return false;
+    };
+    let mut w = Writer::new();
+    if proto_comp::wake(&mut w).is_err() {
+        return false;
+    }
+    let display = Handle::<Channel>::borrowed(display);
+    WAKES_SENT.fetch_add(1, Ordering::Relaxed);
+    match sys::send_handles(&display, w.as_bytes(), [copy.erase()]) {
+        Ok(reply) => {
+            let ok = status_of(&reply) == Status::Ok;
+            if !ok {
+                HINT_REFUSED.store(true, Ordering::Release);
+            }
+            ok
+        }
+        Err(_) => false,
+    }
+}
+
+/// Tells the waiting thread when it is dropped, after the lock of the window calls (declared before
+/// the lock, so it drops after it).
+pub(crate) struct TellOwner;
+
+impl Drop for TellOwner {
+    fn drop(&mut self) {
+        wake_owner();
+    }
+}
+
+/// A thread that changes what the descriptor reports without a bit of the service (a window
+/// opened or closed, the manager subscribed or gone) tells the thread that waits on it to look
+/// again.
+pub(crate) fn wake_owner() {
+    // The service drops the hint of a context with its last window, and a window made after that
+    // finds none of the poller's: the next look sends one again. A refusal is forgotten too.
+    if !cfg!(feature = "break-windows-sent-kept") {
+        WAKE_SENT.store(0, Ordering::Release);
+    }
+    HINT_REFUSED.store(false, Ordering::Release);
+    let owner = WAKE_OWNER.load(Ordering::Acquire);
+    let me = threads::own_block().channel.load(Ordering::Relaxed) as usize;
+    if owner != 0 && owner != me {
+        crate::signals::tell_block(owner);
+    }
 }

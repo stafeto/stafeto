@@ -77,6 +77,9 @@ const PENDING_ADD: u8 = 16;
 /// A record of an eventfd: by edge it is told of every write, which the pipe service counts
 /// (`watch::SEQ`, 32 bits), and keeps the count it saw last in `aux` and `seen_high`.
 const EVENT: u8 = 32;
+/// A record of the descriptor of the windows: by edge it reports each arrival of the channel, the
+/// count of which (32 bits) the record keeps in `aux` and `seen_high` as an eventfd does.
+const WINDOWS: u8 = 64;
 
 /// A record: 32 bytes.
 #[derive(Clone, Copy)]
@@ -441,6 +444,20 @@ enum Kind {
     Other,
     /// An eventfd of the pipe service.
     Event,
+    /// The descriptor of the windows.
+    Windows,
+}
+
+/// The arrivals of the windows' channel (0 in a build with no window library).
+fn window_arrivals() -> u32 {
+    #[cfg(feature = "window")]
+    {
+        crate::window::arrivals()
+    }
+    #[cfg(not(feature = "window"))]
+    {
+        0
+    }
 }
 
 fn classify(target: Target) -> Result<Kind, i32> {
@@ -456,6 +473,9 @@ fn classify(target: Target) -> Result<Kind, i32> {
         Target::Timerfd(_) => Kind::Other,
         // A signalfd too: `wait::Watching` looks at the signals itself.
         Target::Signalfd(_) => Kind::Other,
+        // The descriptor of the windows: a local entry of the wait whose records by edge report
+        // each arrival (`Kind::Windows`).
+        Target::Windows => Kind::Windows,
         // The console is the terminal's descriptors of the process.
         Target::Input | Target::Output | Target::Error => Kind::Other,
         Target::Epoll(_) => return Err(EINVAL),
@@ -695,7 +715,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
     flush(id)?;
     let set = match kind {
         Kind::Net { .. } => ensure_set(id)?,
-        Kind::Other | Kind::Event => 0,
+        Kind::Other | Kind::Event | Kind::Windows => 0,
     };
     let (idx, label) = with_instance(id, |inst| {
         if live_entry(inst, fd, generation)?.is_some() {
@@ -726,6 +746,7 @@ fn add(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) -> Re
             ),
             Kind::Other => (USED, 0),
             Kind::Event => (USED | EVENT, 0),
+            Kind::Windows => (USED | WINDOWS, 0),
         };
         *slot = Entry {
             fd: fd as u16,
@@ -823,7 +844,7 @@ fn modify(id: u32, fd: usize, generation: u64, kind: Kind, event: EpollEvent) ->
                 label,
             },
         ),
-        Kind::Other | Kind::Event => {
+        Kind::Other | Kind::Event | Kind::Windows => {
             mark(&EDGE_FDS, fd, edge);
             Ok(())
         }
@@ -963,6 +984,10 @@ fn gather(id: u32) -> Result<Gathered, i32> {
                 }
                 // By edge, what was reported last is not asked for again.
                 let mut asked = if edge { e.events & !e.aux } else { e.events } & bits::EVENTS;
+                if edge && e.flags & WINDOWS != 0 {
+                    // The windows by edge ask for the read events always: each arrival is an edge.
+                    asked |= e.events & proto_wire::watch::READ;
+                }
                 if edge && e.flags & EVENT != 0 {
                     // An eventfd by edge is told of every write: it asks for the read events
                     // always, with the write sequence it saw last once it has reported them
@@ -1537,6 +1562,19 @@ fn deliver_others(id: u32, g: &Gathered, out: &mut [EpollEvent]) -> Result<usize
             let edge = e.events & bits::ET != 0;
             let mask = (e.events & bits::EVENTS) | bits::ERR | bits::HUP;
             let mut deliver = revents & mask;
+            if edge
+                && e.flags & WINDOWS != 0
+                && revents & proto_wire::watch::READ != 0
+                && !cfg!(feature = "break-windows-edge-sticky")
+            {
+                // Ready: a new arrival since the last report is an edge, though the events were
+                // reported before (`posix_fs::windows::edge_report`, a count of 32 bits).
+                let now = window_arrivals();
+                if posix_fs::windows::edge_report(true, now, e.count_seen()).is_some() {
+                    e.aux &= !proto_wire::watch::READ;
+                    e.set_count_seen(now);
+                }
+            }
             if edge && e.flags & EVENT != 0 && revents & proto_wire::watch::READ != 0 {
                 // The service told of the read events with the write sequence it holds: a write
                 // since the last report (or the first report) is an edge, though the events were

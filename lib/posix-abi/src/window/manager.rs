@@ -100,6 +100,7 @@ fn refusal(status: Status) -> i32 {
 /// process's or another's).
 pub fn subscribe() -> Result<(), i32> {
     let display = session()?;
+    let _tell = super::TellOwner;
     let _lock = lock();
     if MANAGER_LABEL.load(Ordering::Acquire) != 0 {
         return Err(EBUSY);

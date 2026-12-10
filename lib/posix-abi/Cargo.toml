@@ -59,6 +59,32 @@ break-layer-script = ["layer"]
 # system is sent again to the next instance of the service after the service went, as every request
 # was before the classification of `proto_wire::Replay`.
 break-resend-all = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): the pause of a call that waits for a
+# service ends with EINTR at any handler, with or without SA_RESTART.
+break-restart-eintr = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix restart breaks): an operation that has no EINTR in POSIX
+# (mkdir) is ended by a handler without SA_RESTART during the wait for a service, as a stat is.
+break-restart-no-firm = ["layer"]
+# Deliberate breakage (cargo xtask window-poll breaks): the turn of a wait on the windows' descriptor looks
+# before it claims the hint of the service, so a bit that comes in between wakes nothing.
+break-windows-look-before-wake = []
+# Deliberate breakage (cargo xtask window-poll breaks): a record by edge of the windows' descriptor goes by
+# what it reported last and takes no notice of the count of arrivals.
+break-windows-edge-sticky = []
+# Deliberate breakage (cargo xtask window-poll breaks): the descriptor of the windows stays in a forked child.
+break-windows-fd-kept-on-fork = []
+# Deliberate breakage (cargo xtask window-poll breaks): the thread that held the hint place does not give it
+# up at the end of its turn.
+break-windows-owner-kept = []
+# Deliberate breakage (cargo xtask window-poll breaks): the record of the hint the service holds is not
+# cleared when a window opens, so a poller whose hint went with the last window gets none again.
+break-windows-sent-kept = []
+# Deliberate breakage (cargo xtask window-poll breaks): WAKE is sent at every look, with no window open too.
+break-windows-hint-always = []
+# Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
+break-session-swept-once = ["posix-fs/break-session-swept-once"]
+break-gone-since = ["posix-fs/break-gone-since"]
+break-session-description-look = ["posix-fs/break-session-description-look"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]

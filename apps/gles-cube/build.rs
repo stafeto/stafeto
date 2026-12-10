@@ -23,7 +23,7 @@ fn main() {
     println!("cargo:rerun-if-changed=gles-window.h");
     println!("cargo:rerun-if-changed=../../ports/mesa/stafeto/swap.c");
     println!("cargo:rerun-if-changed=../../ports/mesa/stafeto/swap.h");
-    println!("cargo:rerun-if-changed=../../lib/posix-crt/window/stafeto/window.h");
+    println!("cargo:rerun-if-changed=../../lib/posix-crt/include/stafeto/window.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_LIBCXX_DIR");
     println!("cargo:rerun-if-env-changed=STAFETO_MESA_DIR");
@@ -107,7 +107,7 @@ fn main() {
             .arg("-isystem")
             .arg(mesa.join("include"))
             .arg("-isystem")
-            .arg(manifest.join("../../lib/posix-crt/window"))
+            .arg(manifest.join("../../lib/posix-crt/include"))
             .arg("-I")
             .arg(&stafeto)
             .arg("-c")

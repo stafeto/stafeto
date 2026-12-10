@@ -39,14 +39,22 @@ unsafe extern "C" {
 /// signal that ended it, or 125 when it did not start.
 fn run_probe(role: &CStr) -> c_int {
     const EINTR: c_int = 4;
-    let argv = [c"display-probe".as_ptr(), role.as_ptr(), core::ptr::null()];
+    // The role `window` runs the window library's probe (tests/posix-so/dyn/window-so.c).
+    let (path, name) = if role == c"window" {
+        (c"/bin/window-so", c"window-so")
+    } else if role == c"window-poll" {
+        (c"/bin/window-poll", c"window-poll")
+    } else {
+        (c"/bin/display-probe", c"display-probe")
+    };
+    let argv = [name.as_ptr(), role.as_ptr(), core::ptr::null()];
     let mut pid: c_int = 0;
     // SAFETY: the path and the arguments are NUL-terminated and live on;
     // no file actions or attributes (null); environ is relibc's.
     let started = unsafe {
         posix_spawn(
             &mut pid,
-            c"/bin/display-probe".as_ptr(),
+            path.as_ptr(),
             core::ptr::null(),
             core::ptr::null(),
             argv.as_ptr(),

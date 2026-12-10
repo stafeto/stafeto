@@ -262,14 +262,36 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
 /// critical section for one round trip.
 static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 
+/// When the root of the service was first found dead (CLOCK_MONOTONIC nanoseconds, 0 for never,
+/// or for a session taken since): the window for a new root runs from there for every call of
+/// the process, so that a service that init marked broken (the process service still gives its
+/// last, dead root) costs the first call the whole window and the later ones nothing.
+static GONE_SINCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// `GONE_SINCE`, set to now by the first call that finds the root dead.
+fn gone_since() -> u64 {
+    let seen = GONE_SINCE.load(Ordering::Acquire);
+    let start = posix_fs::session::gone_start(seen, crate::threads::sleep::now_ns());
+    if seen != 0 {
+        return start;
+    }
+    match GONE_SINCE.compare_exchange(0, start, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => start,
+        Err(earlier) => earlier,
+    }
+}
+
 /// The session of the process: the one it has, or one taken now. The taker holds `TAKE`, so the
 /// others block until the session is there; a try that must wait (no root yet, a busy service)
 /// ends, lets the lock go and sleeps outside it, for a second at most (then EIO). The raw handle
 /// stays valid while the process runs: a session that died is parked and never closed, so that a thread
 /// that read it before never sends to another channel under its number.
-fn ensure() -> Result<rt::abi::Handle, i32> {
+///
+/// `firm` is for the call of an operation that has no EINTR in POSIX (`p::has_eintr`): its waits go
+/// to their end at any handler, and the window of 6.2 s bounds them (then EIO).
+fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
     let mut tries = 0;
-    let mut gone = Busy::new();
+    let mut gone: Option<Busy> = None;
     loop {
         if let Some(session) = session() {
             return Ok(session);
@@ -286,6 +308,7 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
                 Ok(session) => {
                     let raw = session.into_raw();
                     SESSION.store(raw.0, Ordering::Release);
+                    GONE_SINCE.store(0, Ordering::Release);
                     return Ok(raw);
                 }
                 Err(attempt) => attempt,
@@ -294,13 +317,16 @@ fn ensure() -> Result<rt::abi::Handle, i32> {
         match attempt {
             Attempt::Retry if tries < BUSY_TRIES => {
                 tries += 1;
-                pause()?;
+                pause_for(1_000_000, firm)?;
             }
             Attempt::Retry => {
                 why!("no session after a second of tries");
                 return Err(EIO);
             }
-            Attempt::Gone if gone.wait()? => {}
+            Attempt::Gone
+                if gone
+                    .get_or_insert_with(|| Busy::since(gone_since()).firm(firm))
+                    .wait()? => {}
             Attempt::Gone => {
                 why!("no root of the data service after the window");
                 return Err(EIO);
@@ -330,7 +356,18 @@ pub(crate) fn stale_for_change(
     if class().may_resend() {
         return false;
     }
+    STALE_LOOKS.fetch_add(1, Ordering::Relaxed);
     rt::sys::channel_info(&Handle::<Channel>::borrowed(session)).is_ok_and(|info| info.closed)
+}
+
+/// The questions about a session that a changing request put to the kernel before it was sent
+/// (`stale_for_change`): the probes read the count to see that a request that carries a
+/// description puts none.
+static STALE_LOOKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `STALE_LOOKS` now.
+pub fn stale_looks() -> u32 {
+    STALE_LOOKS.load(Ordering::Relaxed)
 }
 
 /// The table of init has no data service (the process service answered ABSENT): the paths under
@@ -377,27 +414,46 @@ const PAUSE_MAX_NS: u64 = 32_000_000;
 /// The wait of one call that is asked again while the service is busy: the end of the window and the
 /// pause now.
 pub(crate) struct Busy {
-    deadline: u64,
+    start: u64,
     delay: u64,
+    /// The pauses go to their end at any handler (`pause_for`).
+    firm: bool,
 }
 
 impl Busy {
     pub(crate) fn new() -> Busy {
+        Busy::since(crate::threads::sleep::now_ns())
+    }
+
+    /// The window that began at `start` (CLOCK_MONOTONIC nanoseconds): a window that is over
+    /// already ends at the first `wait`.
+    pub(crate) fn since(start: u64) -> Busy {
         Busy {
-            deadline: crate::threads::sleep::now_ns().saturating_add(BUSY_WINDOW_NS),
+            start,
             delay: 1_000_000,
+            firm: false,
         }
+    }
+
+    /// The same wait with `firm` set: for an operation that has no EINTR in POSIX.
+    pub(crate) fn firm(mut self, firm: bool) -> Busy {
+        self.firm = firm;
+        self
     }
 
     /// Pauses before the next call: `Ok(false)` once the window is over, else sleeps the pause (no
     /// point of cancellation, as `data` does) and doubles it.
     pub(crate) fn wait(&mut self) -> Result<bool, i32> {
-        let now = crate::threads::sleep::now_ns();
-        if now >= self.deadline {
+        let left = posix_fs::session::window_left(
+            self.start,
+            crate::threads::sleep::now_ns(),
+            BUSY_WINDOW_NS,
+        );
+        if left == 0 {
             return Ok(false);
         }
-        let pause = self.delay.min(self.deadline - now);
-        crate::threads::sleep::pause(pause as i64)?;
+        let pause = self.delay.min(left);
+        pause_for(pause as i64, self.firm)?;
         self.delay = (self.delay * 2).min(PAUSE_MAX_NS);
         Ok(true)
     }
@@ -417,7 +473,35 @@ const BUSY_TRIES: u32 = 1000;
 /// thread leaves the processor whatever its level (the worker of the service runs), and a signal
 /// that is caught ends the wait with EINTR.
 fn pause() -> Result<(), i32> {
-    crate::threads::sleep::pause(1_000_000)
+    pause_for(1_000_000, false)
+}
+
+/// A pause of `ns` nanoseconds that follows the restart rule of the long operations
+/// (`long::OuterRestart`): a handler that has SA_RESTART leaves the pause on to its end, and a
+/// handler without it ends it with EINTR (a request of cancellation is no point here). With
+/// `firm` (the operation has no EINTR in POSIX) the pause goes to its end at any handler.
+pub(crate) fn pause_for(ns: i64, firm: bool) -> Result<(), i32> {
+    let block = crate::threads::own_block();
+    let _outer = crate::long::OuterRestart::enter(&block.flags);
+    let end = crate::threads::sleep::now_ns().saturating_add(ns.max(0) as u64);
+    let mut left = ns;
+    loop {
+        match crate::threads::sleep::pause(left) {
+            Err(EINTR) if !cfg!(feature = "break-restart-eintr") => {
+                if (!firm || cfg!(feature = "break-restart-no-firm"))
+                    && crate::long::ending(&block.flags, false)
+                {
+                    return Err(EINTR);
+                }
+                let now = crate::threads::sleep::now_ns();
+                if now >= end {
+                    return Ok(());
+                }
+                left = (end - now) as i64;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// A reply: its bytes after the status (in `bytes`, `len` of them) and the handle it brought.
@@ -526,23 +610,25 @@ fn call_held(
 ) -> Result<Answer, Failed> {
     let mut bound = false;
     let mut reborn = false;
-    let mut swept = !take;
     let mut tries = 0;
+    // An operation with no EINTR in POSIX waits for a service to its end at any handler.
+    let firm = !p::has_eintr(request);
+    let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
     loop {
         let session = if take {
-            ensure().map_err(Failed::local)?
+            ensure(firm).map_err(Failed::local)?
         } else {
             session().ok_or(Failed::local(EIO))?
         };
         let channel = Handle::<Channel>::borrowed(session);
-        if !swept {
-            swept = true;
-            // A request that changes is not sent on a session that is dead already: nothing of it
-            // was carried out, so the call takes a session of the new instance and sends once.
-            if stale_for_change(session, || p::replay_of(request)) {
-                forget(session);
-                continue;
-            }
+        // A request that changes is not sent on a session that is dead already: nothing of it
+        // was carried out, so the call takes a session of the new instance and sends. The look is
+        // made on every pass (after BUSY, NOT_BOUND), as a pass has waited since the last one. A
+        // request that carries a description of this session is no such request: the new instance
+        // answers STALE (EIO) for it, and the wait for its root would only delay that answer.
+        if sweep.due() && stale_for_change(session, || p::replay_of(request)) {
+            forget(session);
+            continue;
         }
         if let Some((held, live)) = held.as_mut() {
             // `transfer` never runs with an outer deferral held (`rt::fs::send_on_with` guards its
@@ -623,7 +709,7 @@ fn call_held(
         }
         if status == busy_code() && tries < BUSY_TRIES {
             tries += 1;
-            pause().map_err(Failed::local)?;
+            pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
         }
         // The limit of the process's file size: the layer sends SIGXFSZ for it once the locks are
@@ -1402,7 +1488,7 @@ pub fn abandon_thread() {
 /// ended because its lease lapsed.
 #[inline(never)]
 fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(usize, bool), i32> {
-    let session = ensure()?;
+    let session = ensure(false)?;
     let positional = offset.is_some();
     // The record comes before the cell, so that the cell drops first; a call with no record (no
     // slot free) takes no cell.
@@ -1766,7 +1852,7 @@ pub fn change(
 pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
     let mut w = Writer::new();
     p::handle_call(p::Method::Export, handle, &mut w).map_err(|_| EIO)?;
-    let session = ensure()?;
+    let session = ensure(false)?;
     let channel = Handle::<Channel>::borrowed(session);
     let mut tries = 0;
     loop {
@@ -1800,7 +1886,7 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_int, i32> {
     let mut w = Writer::new();
     p::adopt(&mut w).map_err(|_| EIO)?;
-    let session = ensure()?;
+    let session = ensure(false)?;
     let channel = Handle::<Channel>::borrowed(session);
     let mut pass = pass;
     let mut tries = 0;

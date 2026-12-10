@@ -250,16 +250,39 @@ the screen are pixman's SRC and OVER; the glue is `lib/pixman` and
 ## The C library of windows
 
 A C program makes windows of the second revision with the functions of
-`<stafeto/window.h>` (`lib/posix-crt/window/stafeto/window.h`). They are a
+`<stafeto/window.h>` (`lib/posix-crt/include/stafeto/window.h`). They are a
 static library: the Rust crate `posix-crt` with its feature `window` carries
 the C functions (`window_c.rs`), `posix-abi` with the same feature the calls
 (`window.rs`), and the crate `comp-client` the logic that needs no kernel.
-`libc.so` is built without the feature and the header lies outside the libc
-sysroot, so the series 0.5 of the ABI is as it was, and `tools/build-libc-so.py`
-refuses a build of `libc.so` that defines a name of the library
-(`stafeto_window_*`, `stafeto_windows_*`, `stafeto_screen_*`, `stafeto_manager_*`). A program that uses windows is a
-statically linked one (`tests/posix-window` is the model); a later series
-moves the library into `libc.so` and gives the window's channel to `poll`.
+`libc.so` carries the library since the series 0.8 (the feature `window` is in
+`tools/layer-features.txt`), and the header lies in the include directory of
+`posix-crt`, which the sysroot of `libc.so` takes. `tools/build-libc-so.py`
+still refuses a build of `libc.so` that defines a name of OpenWF or of EGL and
+OpenGL ES, which stay static libraries of their programs. A static program that
+uses windows (`tests/posix-window` is the model) links the feature itself; a
+dynamic one (`tests/posix-so/dyn/window-so.c`) finds the names in `libc.so`.
+
+### The descriptor of the windows
+
+`stafeto_windows_fd()` gives a descriptor that poll, select and epoll watch, so
+that a toolkit loop waits on windows and sockets together. It is ready for
+reading when `stafeto_windows_wait(0, bits)` would return a mask. The bits are
+still taken by `stafeto_windows_wait`. The wait on it is a local entry of the
+layer (`wait.rs`, `epoll.rs`): the thread claims the hint place, sends WAKE to
+the service with a copy of its own channel (rights NOTIFY and TRANSFER, a label
+no wait of the layer takes), looks at the accounts and sleeps on its channel.
+The service (`Compositor::wake`, `proto_comp::Method::Wake`, 30) keeps one such
+copy for each context and notifies it with `WAKE_BIT` once for each context
+after the bits of a pass (the bit first, the hint after, `wake_targets`), and
+when a window goes. The work of the service for a pass grows by at most one
+`notify` for each context that has windows (at most 16). A context with no window
+and no subscription gets LIMIT for WAKE, and the copy goes with the last window or
+subscription. One hint is sent for each thread that waits on the descriptor
+first; the other threads of the process look every millisecond while one holds
+the place. A record of epoll by edge reports each arrival of a bit (a count of 32
+bits that wraps by modulus). The probe `cargo xtask window-poll` waits on the
+descriptor and a socket together: 200 posts give a delay from post to the end of
+poll of 17 ms on average (the frame of the window is the cause) and at most 25 ms.
 
 - The table of the library holds up to 8 windows (`STAFETO_WINDOWS_MAX`), numbered
   from 0; a new window takes the lowest free number. The service limits the
@@ -368,7 +391,7 @@ and exec are checked by the program.
 
 ## The manager's calls in C
 
-`<stafeto/manager.h>` (`lib/posix-crt/window/stafeto/manager.h`, in the same static
+`<stafeto/manager.h>` (`lib/posix-crt/include/stafeto/manager.h`, in the same static
 library as `<stafeto/window.h>`, the same crates: `window_c.rs`, `posix-abi`'s
 `window/manager.rs`, `comp-client`'s `manager.rs` for the layouts and the refusals)
 gives a C program the manager's side of the protocol: `stafeto_manager_subscribe`,

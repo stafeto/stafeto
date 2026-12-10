@@ -88,6 +88,14 @@
 //! its first buffer taken into a frame gets the focus and the top place
 //! at once. FOCUS_IN and FOCUS_OUT tell a window it won or lost the focus.
 //!
+//! Revision 2 adds WAKE (method 30; the version stays 1: a method is added and none changed). A
+//! context sends it on its Display session with a copy of one thread's channel that may only be
+//! notified, or with no handle to take the hint away. The service keeps one copy for a context and
+//! notifies it with WAKE_BIT after every bit it sends a window of the context or the manager's
+//! channel (the bit first, the hint after), and when a window of the context goes. A thread that
+//! waits in poll for windows and sockets together sleeps on its own channel, so the hint is what
+//! wakes it. A context that has no window and no subscription gets LIMIT.
+//!
 //! The manager (the session init gave a program of the table's
 //! `manager`, a label with MANAGER_MARK) lists the windows, moves them,
 //! raises them, shows and hides them, and gives one the focus (MANAGE with
@@ -293,6 +301,11 @@ pub const fn id_generation(id: u32) -> u32 {
 /// The bit the service sends a window's channel when its ring has events;
 /// bits 0 to 2 tell the buffer that is free.
 pub const EVENTS_BIT: u64 = 1 << 3;
+/// The bit the service sends the hint copy of a context (`Method::Wake`) each time it sends the
+/// context's window or manager channel a bit: the copy is of the channel of one thread of the
+/// client, and the bit ends that thread's sleep in poll, so that it looks at the windows again.
+/// The hint carries no state: a hint nobody waits for is harmless.
+pub const WAKE_BIT: u64 = 1;
 /// The bits the service sends the scene's channel: the pending scene was
 /// taken into a frame, and the frame SCENE_COMPOSE asked for is over.
 pub const COMMITTED_BIT: u64 = 1 << 4;
@@ -327,10 +340,13 @@ pub enum Method {
     SceneCompose = 27,
     SetText = 28,
     Size = 29,
+    /// Revision 2 of the methods (the version stays 1: a method added, none changed): a hint
+    /// channel for a poll that waits on windows (see `WAKE_BIT`).
+    Wake = 30,
 }
 
 impl Method {
-    pub const ALL: [Method; 13] = [
+    pub const ALL: [Method; 14] = [
         Method::Describe,
         Method::WindowCreate,
         Method::Attach,
@@ -344,6 +360,7 @@ impl Method {
         Method::SceneCompose,
         Method::SetText,
         Method::Size,
+        Method::Wake,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1355,6 +1372,23 @@ pub struct Size {
     pub serial: u32,
 }
 
+/// WAKE: the body is empty; the request brings one handle (a copy of the client thread's channel
+/// that may only notify, with the label the layer chose) or none (the hint is taken away).
+pub fn wake(w: &mut Writer) -> Result<(), Status> {
+    Method::Wake.header().write(w)
+}
+
+/// The body and the handle count of a WAKE: whether a hint copy came. BAD_SIZE for a body that is
+/// not empty or more than one handle.
+pub fn read_wake(body: Reader<'_>, handles: usize) -> Result<bool, Status> {
+    body.finish()?;
+    match handles {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Status::BadSize),
+    }
+}
+
 impl Size {
     pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
         Method::Size.header().write(w)?;
@@ -1720,16 +1754,32 @@ mod tests {
         let numbers: Vec<_> = Method::ALL.iter().map(|m| m.number()).collect();
         assert_eq!(
             numbers,
-            [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+            [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
         );
-        assert_eq!(Method::from_number(30), None);
         assert_eq!(Method::from_number(31), None);
+        assert_eq!(Method::from_number(32), None);
         for m in Method::ALL {
             assert_eq!(Method::from_number(m.number()), Some(m));
             assert_eq!(m.header().version, proto_gpu::VERSION);
             assert!(proto_gpu::Method::from_number(m.number()).is_none());
         }
         assert_eq!(Method::from_number(16), None);
+    }
+
+    #[test]
+    fn a_wake_has_an_empty_body_and_at_most_one_handle() {
+        let mut w = Writer::new();
+        wake(&mut w).unwrap();
+        assert_eq!(w.as_bytes().len(), 8);
+        let header = Header::read(&mut Reader::new(w.as_bytes())).unwrap();
+        assert_eq!(header.method, 30);
+        assert_eq!(header.version, VERSION);
+        let body = || Reader::new(&[]);
+        assert_eq!(read_wake(body(), 0), Ok(false));
+        assert_eq!(read_wake(body(), 1), Ok(true));
+        assert_eq!(read_wake(body(), 2), Err(Status::BadSize));
+        assert_eq!(read_wake(Reader::new(&[1]), 1), Err(Status::BadSize));
+        assert_eq!(WAKE_BIT, 1);
     }
 
     #[test]

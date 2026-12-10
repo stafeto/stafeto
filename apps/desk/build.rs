@@ -62,8 +62,8 @@ fn main() {
         "tools/build-freetype.py",
         "packages/lvgl.toml",
         "packages/freetype.toml",
-        "lib/posix-crt/window/stafeto/window.h",
-        "lib/posix-crt/window/stafeto/manager.h",
+        "lib/posix-crt/include/stafeto/window.h",
+        "lib/posix-crt/include/stafeto/manager.h",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(file).display());
     }
@@ -134,7 +134,7 @@ fn main() {
             .arg(freetype.join("include"))
             // The header of the window library lies outside the sysroot.
             .arg("-I")
-            .arg(root.join("lib/posix-crt/window"))
+            .arg(root.join("lib/posix-crt/include"))
             .arg("-c")
             .arg(port.join(file))
             .arg("-o")

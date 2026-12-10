@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The C functions of the windows of the composition service
-//! (`<stafeto/window.h>`, `lib/posix-crt/window/stafeto/window.h`), behind
+//! (`<stafeto/window.h>`, `lib/posix-crt/include/stafeto/window.h`), behind
 //! the feature `window`: a statically linked program turns it on, and
 //! libc.so is built without it. Each is the layer's call
 //! (`posix_abi::window`) with the errno set as C expects: 0, a count or
@@ -218,6 +218,23 @@ pub extern "C" fn stafeto_window_close(win: c_int) -> c_int {
 /// k's bits (0 for the windows with none) and the call returns the mask of
 /// the windows that have some.
 ///
+/// `stafeto_windows_fd`: a new descriptor that poll, select and epoll can watch for the windows of
+/// the process and the manager's subscription (see the header).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_windows_fd() -> c_int {
+    match window::windows_fd() {
+        Ok(fd) => fd as c_int,
+        Err(errno) => fail(errno),
+    }
+}
+
+/// `stafeto_window_hints_sent`: how many times this process asked the composition service for a hint
+/// (WAKE) since it started; a count for probes.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_window_hints_sent() -> u32 {
+    window::wakes_sent()
+}
+
 /// # Safety
 /// `bits` is null or points to eight writable `uint32_t`.
 #[unsafe(no_mangle)]

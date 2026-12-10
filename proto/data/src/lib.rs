@@ -979,6 +979,103 @@ impl Method {
     }
 }
 
+impl Method {
+    /// Whether the request of this method names a description of the session by its handle
+    /// (the first word of the body): its answer from a session of a new instance is STALE.
+    /// The match has no wildcard, so that a method added later is decided here.
+    pub const fn names_description(self) -> bool {
+        match self {
+            Method::Close
+            | Method::Read
+            | Method::Write
+            | Method::Seek
+            | Method::Fsync
+            | Method::Truncate
+            | Method::Fstat
+            | Method::Readdir
+            | Method::Rewind
+            | Method::Pread
+            | Method::Pwrite
+            | Method::Clone
+            | Method::CloneMore
+            | Method::Export
+            | Method::GetFlags
+            | Method::SetFlags
+            | Method::Fchmod
+            | Method::Fchown
+            | Method::Futimens
+            | Method::Where
+            | Method::ReadInto
+            | Method::PreadInto
+            | Method::WriteFrom
+            | Method::PwriteFrom
+            | Method::ReaddirAttr
+            | Method::Writers
+            | Method::ReadOnly
+            | Method::ReadWrite => true,
+            Method::Open
+            | Method::Stat
+            | Method::Mkdir
+            | Method::Unlink
+            | Method::Rmdir
+            | Method::Rename
+            | Method::Statfs
+            | Method::Adopt
+            | Method::Bind
+            | Method::Chmod
+            | Method::Chown
+            | Method::Utimens
+            | Method::Access
+            | Method::Session
+            | Method::VerifySession
+            | Method::Window
+            | Method::Release
+            | Method::OpenNumbered
+            | Method::MkdirNumbered => false,
+        }
+    }
+}
+
+impl Method {
+    /// Whether POSIX allows EINTR for the operation of this method. `mkdir`, `rmdir`, `unlink`,
+    /// `rename`, `chmod`, `chown` and `utimes` have none: the client waits for a restarting
+    /// service to the end of its window at any handler. A method that is not listed here is
+    /// interruptible.
+    pub const fn has_eintr(self) -> bool {
+        !matches!(
+            self,
+            Method::Mkdir
+                | Method::MkdirNumbered
+                | Method::Unlink
+                | Method::Rmdir
+                | Method::Rename
+                | Method::Chmod
+                | Method::Chown
+                | Method::Utimens
+        )
+    }
+}
+
+/// Whether the whole request is one whose operation may end with EINTR (`Method::has_eintr`); a
+/// request that does not read is one.
+pub fn has_eintr(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return true;
+    };
+    Method::from_number(header.method).is_none_or(Method::has_eintr)
+}
+
+/// Whether the whole request names a description (`Method::names_description`); a request that
+/// does not read is no such request.
+pub fn carries_description(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return false;
+    };
+    Method::from_number(header.method).is_some_and(Method::names_description)
+}
+
 /// What a client does with an OPEN of `flags` and `mode` after the service went before it replied.
 /// An open that cuts or creates exclusively is a change. An open with `CREATE` alone may have made
 /// the file: the second execution finds it, and opens it when the owner bits of `mode` grant the
@@ -1871,6 +1968,39 @@ const fn proto_fs_max_path() -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_request_names_a_description_by_its_method() {
+        let mut w = Writer::new();
+        write(3, b"x", &mut w).unwrap();
+        assert!(carries_description(w.as_bytes()));
+        let mut w = Writer::new();
+        mkdir(b"/a", 0o755, &mut w).unwrap();
+        assert!(!carries_description(w.as_bytes()));
+        let mut w = Writer::new();
+        open(b"/a", READ, 0, &mut w).unwrap();
+        assert!(!carries_description(w.as_bytes()));
+        assert!(!carries_description(&[]));
+        let mut w = Writer::new();
+        mkdir(b"/a", 0o755, &mut w).unwrap();
+        assert!(!has_eintr(w.as_bytes()));
+        let mut w = Writer::new();
+        write(3, b"x", &mut w).unwrap();
+        assert!(has_eintr(w.as_bytes()));
+        assert!(has_eintr(&[]));
+        // Every method that changes and names a description is one that has the handle first.
+        for m in Method::ALL {
+            if m.names_description() {
+                assert!(
+                    !matches!(
+                        m,
+                        Method::Open | Method::Mkdir | Method::Unlink | Method::Rmdir
+                    ),
+                    "{m:?}"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     fn body(w: &Writer) -> Reader<'_> {

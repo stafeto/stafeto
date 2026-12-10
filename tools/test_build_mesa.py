@@ -643,7 +643,7 @@ class PlatformTests(unittest.TestCase):
 
     def test_the_window_functions_the_platform_calls_are_those_the_archive_leaves_undefined(self):
         text = (STAFETO / "platform_stafeto.c").read_text()
-        header = (ROOT / "lib/posix-crt/window/stafeto/window.h").read_text()
+        header = (ROOT / "lib/posix-crt/include/stafeto/window.h").read_text()
         called = set(re.findall(r"\b(stafeto_window_\w+)\(", text))
         self.assertEqual(called, builder.WINDOW_LIBRARY)
         for name in called:

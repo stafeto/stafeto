@@ -26,6 +26,13 @@ pub extern "C" fn lp_retries() -> u32 {
     posix_abi::layer::limit_retries()
 }
 
+/// The questions about a session that a changing request of the data client put to the kernel
+/// before it was sent (a request that carries a description puts none).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_stale_looks() -> u32 {
+    posix_abi::data::stale_looks()
+}
+
 /// 1 when the process has a session with the layer service (one taken, or one that came in the
 /// slot), 0 when it has none yet.
 #[unsafe(no_mangle)]

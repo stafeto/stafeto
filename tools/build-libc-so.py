@@ -66,8 +66,10 @@ TOOLCHAIN = "nightly-2026-05-24"
 # The build of the measurement of the packet path (STAFETO_TRACE=1) adds the time stamps of
 # the layer and the points of the stack's glue (`cargo xtask net-trace`).
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
-# The names of `<stafeto/window.h>` and `<stafeto/manager.h>`, which libc.so never exports.
+# The names of `<stafeto/window.h>` and `<stafeto/manager.h>`: the deliberate break
+# `STAFETO_BREAK_WINDOW_SO=1` (cargo xtask window-so breaks) leaves them out of the exports.
 WINDOW_NAMES = re.compile(r"stafeto_(windows?|screen|manager)_")
+BREAK_WINDOW_SO = bool(os.environ.get("STAFETO_BREAK_WINDOW_SO"))
 # The functions of OpenWF Display and Composition (`<WF/wfd.h>`, `<WF/wfc.h>`, the features
 # `wfd` and `wfc` of posix-crt), which libc.so never exports either.
 OPENWF_NAMES = re.compile(r"wf[cd][A-Z]")
@@ -79,13 +81,17 @@ EGL_NAMES = re.compile(r"(egl|gl)[A-Z]")
 def leaked_names(defined) -> list:
     """The names of `defined` that belong to a static library the programs link, sorted."""
     return sorted(n for n in defined
-                  if WINDOW_NAMES.match(n) or OPENWF_NAMES.match(n) or EGL_NAMES.match(n))
+                  if OPENWF_NAMES.match(n) or EGL_NAMES.match(n))
 # The features of posix-crt that libc.so is built with, named once in tools/layer-features.txt:
 # `cargo xtask abi` reads the same file for the crates its fingerprint counts, and a host test of
 # xtask holds the file to posix-crt's features. `trace` is on only for the measurement build.
 LAYER_FEATURES = ",".join(
     f for f in (ROOT / "tools" / "layer-features.txt").read_text().strip().split(",")
     if f != "trace" or TRACE)
+# Features of a deliberate break added for one run (cargo xtask window-poll breaks).
+EXTRA_FEATURES = os.environ.get("STAFETO_LAYER_EXTRA_FEATURES", "")
+if EXTRA_FEATURES:
+    LAYER_FEATURES += "," + EXTRA_FEATURES
 LAYER_RUSTFLAGS = ("-C relocation-model=pic -C target-feature=+fix-cortex-a53-835769"
                    " -C llvm-args=--enable-machine-outliner=never")
 
@@ -475,17 +481,18 @@ def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
 def export_names(sysroot: Path, plain: Elf) -> dict:
     """The names libc.so exports, each with its reason."""
     defined = {n for n, is_def, bind, vis, _ in plain.dynsym() if is_def and n and bind in (1, 2)}
-    # The windows of the composition service, OpenWF and Mesa's EGL and OpenGL ES are static
-    # libraries of the programs that use them: their names in libc.so would change the frozen
-    # series.
+    # OpenWF and Mesa's EGL and OpenGL ES are static libraries of the programs that use them:
+    # their names in libc.so would change the frozen series. The window library
+    # (<stafeto/window.h>, <stafeto/manager.h>) is part of libc.so.
     leaked = leaked_names(defined)
     if leaked:
-        fail(f"libc.so defines names of the window, OpenWF, EGL or OpenGL ES libraries, which stay out of it: "
+        fail(f"libc.so defines names of the OpenWF, EGL or OpenGL ES libraries, which stay out of it: "
              f"{' '.join(leaked)}")
     words = set()
     for header in (sysroot / "include").rglob("*.h"):
         words.update(re.findall(r"[A-Za-z_]\w*", header.read_text(errors="replace")))
-    names = {n: "declared in a header" for n in defined & words}
+    names = {n: "declared in a header" for n in defined & words
+             if not (BREAK_WINDOW_SO and WINDOW_NAMES.match(n))}
     for n, why in EXTRA.items():
         names[n] = why
     for n in ENTRY_NAMES:
@@ -600,7 +607,7 @@ def build_stamp(libc_a: Path, layer_a: Path) -> str:
     (the same script), and the tools that link."""
     tools = run(lld(), "--version", capture=True).stdout
     return "\n".join((digest(libc_a), digest(layer_a), digest(Path(__file__)), tools.strip(),
-                      TOOLCHAIN)) + "\n"
+                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
 def raise_helpers(libc_a: Path) -> Path:
@@ -692,7 +699,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "net-sock", "net-dns", "posix-net"]
+GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net"]
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
 BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]
