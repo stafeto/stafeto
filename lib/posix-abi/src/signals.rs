@@ -932,6 +932,7 @@ struct Pollers {
 /// Tells the thread whose channel has the raw handle `token` to look again: the thread that holds
 /// the hint place of the windows' descriptor in a poll (`window::wake_owner`). A token that names
 /// no live thread is passed over.
+#[cfg(feature = "window")]
 pub(crate) fn tell_block(token: usize) {
     let mut pollers = Pollers::new();
     threads::each_block(|block| {
