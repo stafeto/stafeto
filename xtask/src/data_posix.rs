@@ -149,6 +149,8 @@ impl Mode {
                 "close of a stale descriptor",
                 "open after restart",
                 "current directory reopened",
+                "first write after a clean stop",
+                "first write after a stop that was not clean",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[
@@ -379,6 +381,31 @@ fn registered(lines: &[String]) -> Result<(), String> {
     ))
 }
 
+/// The restart mode stops the service twice: the stop that is clean saves the window and the next
+/// instance restores it with no walk; the one that is not clean leaves the volume to be walked, and
+/// the changes wait for it.
+pub fn restart_windows(lines: &[String]) -> Result<(), String> {
+    for (text, what) in [
+        (
+            "datafs: the window is saved",
+            "saved the window at a clean stop",
+        ),
+        (
+            "datafs: the window of the last clean stop is the volume's",
+            "restored the window of a clean stop",
+        ),
+        (
+            "datafs: no window of a clean stop: the volume is walked",
+            "walked the volume after a stop that was not clean",
+        ),
+    ] {
+        if !lines.iter().any(|l| l.contains(text)) {
+            return Err(format!("the service never said it {what}"));
+        }
+    }
+    Ok(())
+}
+
 /// The service ended on the request of the probe and was started again: its line of the end, and its
 /// root registered twice (the old instance's and the new one's).
 pub fn restarted(lines: &[String]) -> Result<(), String> {
@@ -554,6 +581,9 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     read_lines(&output.lines, mode)?;
     if matches!(mode, Mode::Restart | Mode::Atomic) {
         restarted(&output.lines)?;
+    }
+    if mode == Mode::Restart {
+        restart_windows(&output.lines)?;
     }
     if mode == Mode::Atomic {
         lapse_verdict(&output.lines)?;
@@ -1800,6 +1830,21 @@ mod tests {
         assert!(restarted(&lines).unwrap_err().contains("1 times"));
         lines.push("datafs: root registered with the process service".to_owned());
         assert_eq!(restarted(&lines), Ok(()));
+    }
+
+    #[test]
+    fn a_restart_run_must_save_restore_and_walk() {
+        let all = lines(&[
+            "datafs: the window is saved",
+            "datafs: the window of the last clean stop is the volume's",
+            "datafs: no window of a clean stop: the volume is walked",
+        ]);
+        assert_eq!(restart_windows(&all), Ok(()));
+        for k in 0..3 {
+            let mut some = all.clone();
+            some.remove(k);
+            assert!(restart_windows(&some).unwrap_err().contains("never said"));
+        }
     }
 
     fn lines(texts: &[&str]) -> Vec<String> {

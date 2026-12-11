@@ -31,6 +31,7 @@ use libc_ffi as _;
 use posix_abi as _;
 
 mod copywait;
+mod datadie;
 mod freeze;
 mod quiesce;
 mod restart;
@@ -366,6 +367,10 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
         }),
         b"check" => Some(freeze::check(arg(argc, argv, 2).unwrap_or(b"all"))),
         b"die" => Some(freeze::die()),
+        b"data-die" => Some(datadie::run(
+            arg(argc, argv, 2).unwrap_or(b""),
+            arg(argc, argv, 3).and_then(number).unwrap_or(0),
+        )),
         b"status" => Some(freeze::status(arg(argc, argv, 2) == Some(b"wait"))),
         b"rollback" => Some(freeze::rollback(arg(argc, argv, 2)?)),
         b"sealed" => Some(freeze::sealed(number(arg(argc, argv, 2)?)?)),

@@ -1340,6 +1340,7 @@ fn by_steps(
         match step {
             crate::changejob::ChangeStep::More => {}
             crate::changejob::ChangeStep::Wait => panic!("the lock is free"),
+            crate::changejob::ChangeStep::Walking => panic!("the volume does not walk"),
             crate::changejob::ChangeStep::Done(r) => {
                 while core.reap_step() {}
                 // A change that asked for a block of numbers is asked again once it is written.
@@ -1714,6 +1715,98 @@ fn step_job(core: &mut C<'_>, uid: u32, job: &mut J) -> crate::changejob::Change
     core.change_step(&c, job, &mut Writer::new())
 }
 
+/// The data service walks its volume (a stop that was not clean) and answers WALKING to the first
+/// call that changes it: the change job stays in its stage and makes no change, the step comes
+/// back as `Walking` with the hold of the loop set and the same number of calls each time (the
+/// job does not spin, the loop asks again at its next notice), and when the walk ends the same
+/// job finishes and has made its change once.
+#[test]
+fn a_change_job_that_meets_the_walk_of_the_data_service_waits_in_its_stage() {
+    use crate::changejob::ChangeStep;
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    grant(&mut core);
+    crate::volume::Volume::walk_waits(&mut core.volume, false);
+    core.volume.walking_for = 6;
+    let mut job = creating_job(&core, 0, "/etc/walked");
+    let mut walked = 0;
+    let mut per_try = Vec::new();
+    let done = loop {
+        let before = core.volume.calls.len();
+        match step_job(&mut core, 0, &mut job) {
+            ChangeStep::Walking => {
+                walked += 1;
+                assert!(core.walk_hold, "the loop is told to hold the changes");
+                core.walk_hold = false;
+                per_try.push(core.volume.calls.len() - before);
+                assert!(walked <= 6, "more tries than answers of WALKING");
+            }
+            ChangeStep::More => {}
+            ChangeStep::Done(r) => break r,
+            ChangeStep::Wait => panic!("the lock is the job's own"),
+        }
+    };
+    assert_eq!(
+        walked, 6,
+        "each answer of WALKING gave a Walking step: {:?}",
+        core.volume.calls
+    );
+    assert!(
+        per_try.iter().all(|n| *n <= 4),
+        "a try made {per_try:?} calls: the job spins"
+    );
+    assert!(matches!(done, Ok(Done::Pass(_))));
+    // The name was made once.
+    let made = core
+        .volume
+        .calls
+        .iter()
+        .filter(|c| c.as_str() == "open")
+        .count();
+    assert!(made >= 1);
+    assert_eq!(core.volume.walking_for, 0);
+}
+
+/// The reaper meets WALKING at the removal of a name: the name stays, the item stays at the head
+/// of the queue and no failure is counted (an item that fails eight times is dropped).
+#[test]
+fn the_reaper_that_meets_the_walk_of_the_data_service_keeps_its_item_and_its_place() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    core.volume
+        .dir("/.layers/work/dead", 0o700, 0)
+        .file("/.layers/work/dead/a", 0o600, 0, b"x")
+        .file("/.layers/work/dead/b", 0o600, 0, b"y");
+    crate::volume::Volume::walk_waits(&mut core.volume, false);
+    assert!(core.work.push(b"/.layers/work/dead", true, 0));
+    core.volume.walking_for = 20;
+    let mut tries = 0;
+    let mut guard = 0;
+    while core.volume.walking_for > 0 {
+        guard += 1;
+        assert!(guard < 10_000, "the reaper made no call that changes");
+        core.reap_step();
+        if core.walk_hold {
+            core.walk_hold = false;
+            tries += 1;
+        }
+        assert!(tries < 100);
+    }
+    assert!(
+        tries > 8,
+        "more answers of WALKING than the eight failures that drop an item"
+    );
+    while core.reap_step() {}
+    assert!(
+        !core
+            .volume
+            .nodes
+            .contains_key(b"/.layers/work/dead".as_slice())
+    );
+}
+
 #[test]
 fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
     use crate::changejob::ChangeStep;
@@ -1739,7 +1832,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
         match step_job(&mut core, 0, &mut first) {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
     };
     assert!(matches!(done, Ok(Done::Pass(_))), "the first made the file");
@@ -1750,7 +1843,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
         match step_job(&mut core, 0, &mut second) {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
     };
     assert!(matches!(answer, Ok(Done::Pass(_))), "the name is opened");
@@ -1767,7 +1860,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
         match step_job(&mut core, 0, &mut excl) {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
     };
     assert_eq!(answer.err(), Some(st(f::ALREADY_EXISTS)));
@@ -1809,7 +1902,7 @@ fn removal_steps(
                 r.unwrap();
                 break;
             }
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
     }
     let dir = dir_of(core).unwrap();
@@ -1893,7 +1986,7 @@ fn a_reader_between_the_steps_of_a_rename_over_a_file_sees_the_old_target_or_the
                 r.unwrap();
                 break;
             }
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
         // The name of the target is never missing from the index.
         let number = core.index.lookup(etc, b"passwd").map(|(_, e)| e.number);
@@ -1944,7 +2037,7 @@ fn a_job_that_made_its_first_call_runs_to_its_end_and_one_that_did_not_lets_the_
                 r.unwrap();
                 break;
             }
-            ChangeStep::Wait => panic!(),
+            ChangeStep::Wait | ChangeStep::Walking => panic!(),
         }
     }
     assert!(!core.change_locked());
@@ -2718,6 +2811,7 @@ fn commit_all(core: &mut C<'_>) {
             match step {
                 ChangeStep::More => {}
                 ChangeStep::Wait => panic!("the lock is held"),
+                ChangeStep::Walking => panic!("the volume does not walk"),
                 ChangeStep::Done(_) => break,
             }
         }
@@ -4733,6 +4827,7 @@ fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait => panic!("a job with no lock does not wait"),
+            ChangeStep::Walking => panic!("the volume does not walk"),
         }
     };
     assert_eq!(

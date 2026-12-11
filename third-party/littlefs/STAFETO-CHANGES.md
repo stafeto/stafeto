@@ -262,6 +262,14 @@ The data service looks a path up (`lfs_path_attrs`, one walk with the attributes
 - `lfs_dir_open_pair(lfs, dir, pair)` in `lfs.h` and `lfs.c` is the tail of `lfs_dir_open_`: it fetches the pair, sets the iterator up and adds the directory to the list of open ones. A caller that passes a pair of an earlier walk must not have written to the volume since (a rename or a removal could have moved the directory).
 - Nothing changes on the disk. `lib/datafs/src/tests_entry_attr.rs` (`a_directory_named_by_a_walk_opens_by_its_pair_for_a_few_reads`) lists the same entries by the pair and by the path and counts the reads (at most 4 against over 100 at depth 100).
 
+## Changes for the reads of a step: hints, the count of moved pairs and the walk in steps (#749)
+
+The data service bounds the device reads of each step of its loop (`lib/datafs/src/reads.rs`). Three changes to `lfs.c` and `lfs.h` carry that, and none changes the disk.
+
+- Hints for `lfs_dir_find_`. `lfs->hints` (two entries, `nhints`, `hint_next`) names directories of a path by the bytes that lead to them (length, depth, `lfs_crc`) and their metadata pair. A walk of a path whose leading bytes match a hint begins at that directory, and `count` and `pairs` start at its place. `lfs_dir_find_` also gives back the pairs of the directories it entered (`pairs`, `pairs_capacity`), also when the call fails, so that the service steps a deep path over several jobs. With `nhints` 0 the walk is the release's.
+- `lfs->relocations` counts the commits that moved the pair of a directory to a new block because a program or an erase answered `LFS_ERR_CORRUPT`. A caller that kept pairs from before compares the number and drops them when it changed.
+- `lfs_walk_begin` and `lfs_walk_step` with `struct lfs_walk` walk the tree as `lfs_fs_traverse` does, in units a caller can stop between: a pair, an entry, a block of a list. A step that fails (the device answers an error, as the budget of reads of a step does) leaves the walk at the last whole unit, and the next call goes on. Pass 0 counts the blocks the lists of the files claim from the sizes of the files, with no read of a file block, so the used count is exact after about two reads for each pair. Pass 1 marks every block in a bitmap. The marks are idempotent and the counters advance after a success, so a restart of a unit changes nothing. A change of the tree between two calls makes the walk wrong; the caller holds the changes back until it ends.
+
 ## A known defect of the release that the service works around
 
 With `inline_max = -1` (no inlined files) littlefs 2.11.3, with or without this change, loses a write at the start or in the middle of an existing inline file (a file that an earlier configuration kept inside the pair of its directory): moving the file out (`lfs_file_outline`, `lfs_file_relocate`) copies only the bytes before the write position, flushing the rest then fails, and the close answers `LFS_ERR_CORRUPT`; the write is lost and the old bytes stay. Appending, `O_TRUNC` and truncating down work. The service moves every inline file out before a write can meet this: open for writing, seek to the end and write no byte (one commit, the whole file moves), by the conversion job after the mount and, for a file the job has not reached, at the first open of the path for writing or truncation. The test that reproduces the defect is `without_the_move_out_a_write_in_the_middle_of_an_old_inline_file_is_lost` in `lib/datafs/src/tests_perm.rs`: it fails when a release stops losing the write, and then the move-out can go. The release's own message about it is not sent yet.
@@ -279,8 +287,8 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 0cb4ff1daf5fdc1359c6a6ee3116092f08fc100c9d58b1b77ab17bfd801f856d  LICENSE.md
 6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0  SPEC.md
 2a8b3459d74b9fa8bdd947738522c46331739405b1fc3d70f057f636a1dea768  DESIGN.md
-399733d04f6d9bd701e7a83770de77647c69c7389cc64a7d44f42248debe485a  lfs.c (with the change)
-d7e1506aeef94c5ddea45d12f51afff7240a978816d4b7f9e66f7809ddf92f39  lfs.h (with the change)
+532e1cbb1aed0d83741b55e0ae479606150bf86cbf682bc2fef67a6207a2cc56  lfs.c (with the change)
+7eeea6ed84df8362811396b29ccfc885cea8b3ff95e91bc3b1ea92e1f25e36aa  lfs.h (with the change)
 ```
 
 `tools/check-littlefs.py` (run by `cargo xtask ci` as "littlefs sources") fails when a file of the

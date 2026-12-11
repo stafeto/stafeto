@@ -561,6 +561,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
+        // The data service walks its volume: the move is made again at the next notice.
+        if e == proto_wire::Status::Unknown(proto_data::WALKING) {
+            self.walk_hold = true;
+            return SquashStep::Wait;
+        }
         self.squash.failure = Some(e);
         let code = crate::commit::code_of(e);
         self.squash_over(Err(code), true);

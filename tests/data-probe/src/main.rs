@@ -39,6 +39,7 @@
 #![no_main]
 
 use abi::{Access, MESSAGE_MAX, Rights, Source};
+use core::sync::atomic::AtomicU8;
 use proto_data as p;
 use proto_data::Method;
 use proto_wire::{Status, Writer};
@@ -107,6 +108,10 @@ fn main(_: u64) -> u64 {
         sleep(level, WAIT_S * 1_000_000_000);
         rt::println!("data-probe: waited {WAIT_S} s");
     }
+    LEVEL.store(
+        sys::thread_info(&start.thread).map_or(1, |info| info.base),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     let own = proto_init::ServiceArgs::read(start.args()).map_or(&[][..], |a| a.own);
     let mode = if own.is_empty() {
         MODE
@@ -122,12 +127,13 @@ fn main(_: u64) -> u64 {
         "verify" => verify(&client),
         // The boot that converts a volume made by an older release and ends (the host then boots
         // `fill` on the converted volume): nothing to ask, the sleep is the work.
-        "settle" => Ok(()),
+        "settle" => stop_clean(&client),
         // One request: it is answered when the data service is ready, which is after the mount work
         // (the conversion of a full volume takes minutes). Nothing is walked for it (the conversion
         // left the window full), and the probe ends.
         "convert" => convert_wait(&client),
-        "fill" => measure_fill(&client, &start),
+        "fill" => measure_fill(&client, &start).and_then(|()| stop_clean(&client)),
+        "first-write" => first_write(&client, &start),
         _ => Err("unknown mode"),
     };
     match result {
@@ -140,6 +146,9 @@ fn main(_: u64) -> u64 {
 }
 
 /// Sleeps `ns` nanoseconds: a timer on a channel of its own, and the wait for its notification.
+/// The priority the probe sleeps at between two asks of a call that is answered WALKING.
+static LEVEL: AtomicU8 = AtomicU8::new(1);
+
 fn sleep(level: u8, ns: u64) {
     let Ok(channel) = sys::channel_create(level) else {
         return;
@@ -183,15 +192,27 @@ impl Client {
     fn call(&self, build: impl FnOnce(&mut Writer) -> Result<(), Status>) -> Result<Reply, Status> {
         let mut w = Writer::new();
         build(&mut w)?;
-        let reply = sys::send(&self.session, w.as_bytes())?;
-        let mut out = Reply {
-            bytes: [0; MESSAGE_MAX],
-            len: 0,
-        };
-        let bytes = reply.bytes(&mut out.bytes);
-        out.len = bytes.len();
-        p::reply(&out.bytes[..out.len])?;
-        Ok(out)
+        loop {
+            let reply = sys::send(&self.session, w.as_bytes())?;
+            let mut out = Reply {
+                bytes: [0; MESSAGE_MAX],
+                len: 0,
+            };
+            let bytes = reply.bytes(&mut out.bytes);
+            out.len = bytes.len();
+            // The service walks the volume (the stop before was not clean) and holds back a call that
+            // changes it: the probe asks again after a pause, as the POSIX layer does.
+            match p::reply(&out.bytes[..out.len]) {
+                Err(status) if status.code() == p::WALKING => {
+                    sleep(
+                        LEVEL.load(core::sync::atomic::Ordering::Relaxed),
+                        20_000_000,
+                    );
+                }
+                Err(status) => return Err(status),
+                Ok(_) => return Ok(out),
+            }
+        }
     }
 
     fn open(&self, path: &[u8], flags: u32) -> Result<u32, Status> {
@@ -874,6 +895,53 @@ fn statfs(c: &Client) -> Result<(u64, u64), Fail> {
 /// volume this full at the slowest device the bounds allow (60 s) and a little more.
 const QUIET_FOR_REFRESH_NS: u64 = 65_000_000_000;
 
+/// The boot ends the service as init does at a stop (the build for this probe): the service puts the
+/// volume away, saves its window and ends, and init starts it again. The request has no reply.
+fn stop_clean(c: &Client) -> Result<(), Fail> {
+    let _ = c.call(|w| p::open(b"/.die-clean", p::WRITE | p::TRUNCATE, 0o644, w));
+    Ok(())
+}
+
+/// The boot that times the first call that changes the volume, from the mount: STATFS answers when
+/// the service is ready, and a MKDIR follows. After a clean stop it goes at once; after one that was
+/// not clean it waits for the walk (the call is asked again every 20 ms while it is answered
+/// WALKING).
+fn first_write(c: &Client, _start: &rt::startup::Startup) -> Result<(), Fail> {
+    let at = now_us();
+    let (blocks, free) = statfs(c)?;
+    rt::println!(
+        "data-probe: first-write statfs {} us, {blocks} blocks, {free} free",
+        now_us() - at
+    );
+    // A name the earlier boots did not take (the volume keeps what they made).
+    let at = now_us();
+    let mut made = false;
+    for k in 0..200u32 {
+        let mut name = [0u8; 8];
+        name[..3].copy_from_slice(b"/fw");
+        let mut digits = [0u8; 4];
+        let n = decimal(k, &mut digits);
+        name[3..3 + n].copy_from_slice(&digits[..n]);
+        match c.mkdir(&name[..3 + n]) {
+            Ok(()) => {
+                made = true;
+                break;
+            }
+            Err(status) if status.code() == p::EXISTS => {}
+            Err(_) => return Err("first-write mkdir"),
+        }
+    }
+    if !made {
+        return Err("first-write mkdir found no free name");
+    }
+    rt::println!(
+        "data-probe: first-write mkdir {} us after the statfs",
+        now_us() - at
+    );
+    rt::println!("data-probe: first-write done");
+    Ok(())
+}
+
 /// The lines of `fill` (see the head of the file): each is one measurement of the service on a volume
 /// of 1 GiB that is mostly full. The times are the client's, from the send to the reply.
 fn measure_fill(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
@@ -883,6 +951,9 @@ fn measure_fill(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
         "data-probe: fill first call {} us, {blocks} blocks, {free} free",
         now_us() - at
     );
+    // The boot before ended clean, so the service has the window and the calls that change the tree
+    // go at once. After a stop that was not clean they wait (WALKING) for the walk, and the probe asks
+    // again, so nothing here sleeps for the walk.
     // The listing of a directory of 1,000 entries, as the loop of a client reads it.
     let dir = wire(c.open(b"/rd", p::DIRECTORY | p::READ), "open /rd")?;
     let (begun, mut calls, mut entries, mut longest) = (now_us(), 0u32, 0u32, 0u64);

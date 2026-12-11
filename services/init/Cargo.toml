@@ -28,6 +28,10 @@ steps = ["rt/step-stats"]
 steps-grid = ["steps", "rt/beat-grid"]
 # Deliberate breaks the host tests catch (`cargo xtask ena-breaks`).
 break-bar-size = []
+# `break-init-follow-counted`: the ends a record follows (`Record::follows_exit`) count toward the five
+# failures in a minute again (`cargo test -p init --lib --features break-init-follow-counted` fails
+# `the_ends_of_the_data_service_never_mark_the_layer_service_broken`).
+break-init-follow-counted = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
 # Rule 6.6 compares a service with the ceiling of its clients and ignores their `calls_at` (`cargo xtask budget-breaks`).

@@ -253,6 +253,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -960,9 +961,10 @@ mod tests {
         // statics: the memory of the volume (`datafs::Storage`, 2.3 MiB: the caches of 24 open
         // files, the allocator's window of 128 KiB for a volume of 4 GiB and the copy of it a walk keeps, 128 KiB more, the 48 KiB table of the
         // repair of orphans, the 48 KiB map of predecessors of the list of metadata pairs (12 pages), and the cache of 512 metadata blocks, 2 MiB), 61 pages more than the first
-        // release's 56 KiB and 512 for the cache, and the server's tables (about 65 KiB, with the
-        // 16 KiB table of a walk of a path), 21 pages.
-        const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 21 + 12;
+        // release's 56 KiB and 512 for the cache, and the server's tables (about 100 KiB, with the
+        // 16 KiB table of a walk of a path and the two more of the walks of the deep paths of a job
+        // in steps), 30 pages.
+        const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 30 + 12;
         let need = held + IMAGE_PAGES + KERNEL_PAGES + INIT_FREE + DATAFS_STATICS_PAGES;
         assert!(
             need <= T4G_SMALL_PAGES,

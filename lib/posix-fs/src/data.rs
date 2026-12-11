@@ -51,6 +51,7 @@ pub mod errno {
     pub const ENOENT: i32 = 2;
     pub const EIO: i32 = 5;
     pub const EBADF: i32 = 9;
+    pub const EAGAIN: i32 = 11;
     pub const EACCES: i32 = 13;
     pub const EBUSY: i32 = 16;
     pub const EEXIST: i32 = 17;
@@ -91,6 +92,7 @@ pub fn errno_of(code: u32) -> i32 {
         Some(E::Enametoolong) => errno::ENAMETOOLONG,
         Some(E::Ebusy) => errno::EBUSY,
         Some(E::Erofs) => errno::EROFS,
+        Some(E::Eagain) => errno::EAGAIN,
     }
 }
 
@@ -1001,11 +1003,12 @@ mod tests {
             (p::IS_ROOT, EIO),
             (p::READ_ONLY, EROFS),
             (p::NO_WINDOW, EIO),
+            (p::WALKING, EAGAIN),
         ] {
             assert_eq!(errno_of(code), want, "{code}");
         }
         // Every code the protocol lists is in the table above, and a code it does not have is EIO.
-        assert_eq!(p::CODES.len(), 24);
+        assert_eq!(p::CODES.len(), 25);
         assert_eq!(errno_of(0), EIO);
         assert_eq!(errno_of(9999), EIO);
         assert_eq!(errno::EROFS, 30);

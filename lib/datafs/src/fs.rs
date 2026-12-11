@@ -4,6 +4,7 @@
 //! The volume: littlefs behind a safe interface. Files and directories are slots of the volume's own
 //! table (`File`, `Dir`); the error codes are littlefs's, which are the errno of Linux with a minus.
 
+use crate::chain::{CHAIN_MAX, Chain, components, prefix_len};
 use crate::{BLOCK, BLOCK_SECTORS, BLOCKS_MIN, DIRS, Device, FILES, NAME_MAX, SECTOR};
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt;
@@ -475,6 +476,60 @@ pub struct Fs<'a, D: Device> {
     blocks: u32,
     mounted: bool,
     freed: u64,
+    /// The pairs of the directories along the paths of a stepped walk (`chain`): two chains, one
+    /// for each path of a job that names two.
+    chains: [Chain; 2],
+    /// The device reads the next call may make (`budget_reads`): a call that would read more ends
+    /// with an I/O error (a walk that only reads leaves the volume as it was).
+    budget: Option<u32>,
+    /// Whether the last call stopped at the end of its budget.
+    budget_spent: bool,
+    /// The deepest directory a walk of `path_attrs_chain` may begin at.
+    chain_limit: usize,
+    /// The count of relocations of pairs (`lfs->relocations`) the chains were made under: a chain is
+    /// right only while the count is the same, since a commit that relocates a directory's pair
+    /// succeeds and the chain would keep the pair that no longer holds the directory.
+    chains_at: u32,
+    /// Tests: STATFS walks the volume itself when the window is empty, as the tests written before the
+    /// walk in steps expect; the tests of the walk in steps turn it off.
+    #[cfg(test)]
+    pub(crate) lazy_walk: bool,
+    /// The record of the window on the volume says it is clean (the window was saved at a clean
+    /// stop and no change has been made since the mount): the first change marks it dirty first.
+    window_clean: bool,
+}
+
+/// A device that lets `left` reads through and fails the next: the budget of a step.
+struct Limited<'x> {
+    inner: &'x mut dyn Device,
+    left: &'x mut u32,
+    spent: &'x mut bool,
+}
+
+impl Device for Limited<'_> {
+    fn sectors(&self) -> u64 {
+        self.inner.sectors()
+    }
+    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), crate::DeviceError> {
+        if *self.left == 0 {
+            *self.spent = true;
+            return Err(crate::DeviceError);
+        }
+        *self.left -= 1;
+        self.inner.read(sector, out)
+    }
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), crate::DeviceError> {
+        self.inner.write(sector, data)
+    }
+    fn flush(&mut self) -> Result<(), crate::DeviceError> {
+        self.inner.flush()
+    }
+    fn walk_marks(&mut self, on: bool) {
+        self.inner.walk_marks(on);
+    }
+    fn checkpoint(&mut self) -> Result<(), crate::DeviceError> {
+        self.inner.checkpoint()
+    }
 }
 
 #[cfg(any(test, feature = "pred-check"))]
@@ -512,6 +567,14 @@ impl<'a, D: Device> Fs<'a, D> {
             blocks,
             mounted: false,
             freed: 0,
+            chains: [Chain::EMPTY, Chain::EMPTY],
+            budget: None,
+            budget_spent: false,
+            chain_limit: 0,
+            chains_at: 0,
+            #[cfg(test)]
+            lazy_walk: true,
+            window_clean: false,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -555,18 +618,148 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     fn call<R>(&mut self, f: impl FnOnce(*mut c_void, Ctx) -> R) -> R {
+        if let Some(mut left) = self.budget {
+            let mut spent = false;
+            let mut limited = Limited {
+                inner: &mut self.device,
+                left: &mut left,
+                spent: &mut spent,
+            };
+            let mut object: &mut dyn Device = &mut limited;
+            let ctx = (&raw mut object).cast::<c_void>();
+            let out = f(self.state.0.as_mut_ptr().cast(), ctx);
+            self.budget = Some(left);
+            self.budget_spent = spent;
+            return out;
+        }
         let mut object: &mut dyn Device = &mut self.device;
         let ctx = (&raw mut object).cast::<c_void>();
         f(self.state.0.as_mut_ptr().cast(), ctx)
     }
 
+    /// The reads the next calls may make before one fails with an I/O error, or no limit (`None`);
+    /// `budget_left` says how many are left. The calls that a budget ends are the walks that only
+    /// read (`walk_chain`): a call that writes must run with no budget.
+    pub fn set_budget(&mut self, reads: Option<u32>) {
+        self.budget = reads;
+        self.budget_spent = false;
+    }
+
+    /// The reads left of the budget, None with no budget.
+    pub fn budget_left(&self) -> Option<u32> {
+        self.budget
+    }
+
+    /// Whether a call stopped at the end of the budget since it was set.
+    pub fn budget_spent(&self) -> bool {
+        self.budget_spent
+    }
+
+    /// Gives littlefs the hints for the next path calls: for each of `paths` (in the order of the
+    /// calls) the deepest directory the chains know, at most `limit` deep. Clear them after the call.
+    fn hints(&mut self, paths: &[&[u8]], limit: impl Fn(usize) -> usize) -> Option<usize> {
+        self.unhint();
+        self.check_relocations();
+        let mut first = None;
+        for (slot, path) in paths.iter().enumerate() {
+            let comps = components(path);
+            if comps < 2 || path.first() != Some(&b'/') {
+                continue;
+            }
+            let best = self
+                .chains
+                .iter()
+                .filter_map(|c| c.hint(path, limit(comps)))
+                .max_by_key(|h| h.0);
+            let Some((depth, pair)) = best else {
+                continue;
+            };
+            let Some(len) = prefix_len(path, depth) else {
+                continue;
+            };
+            // SAFETY: the bytes are the path's and `len` is within them; the state is the one
+            // `Fs::new` set up.
+            unsafe {
+                let hash = datafs_hint_hash(path.as_ptr().cast(), len as u32);
+                datafs_set_hint(
+                    self.state.0.as_mut_ptr().cast(),
+                    slot as u32,
+                    len as u32,
+                    depth as u32,
+                    hash,
+                    pair[0],
+                    pair[1],
+                );
+            }
+            if slot == 0 {
+                first = Some(depth);
+            }
+        }
+        first
+    }
+
+    fn unhint(&mut self) {
+        // SAFETY: as above.
+        unsafe { datafs_clear_hints(self.state.0.as_mut_ptr().cast()) };
+    }
+
+    /// The pair the chain `slot` holds for the directory at `depth`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn chain_pair(&self, slot: usize, depth: usize) -> Option<DirPair> {
+        self.chains[slot].pair(depth).map(DirPair)
+    }
+
+    /// The chains made before a relocation of a pair are forgotten.
+    fn check_relocations(&mut self) {
+        // SAFETY: the state is the one `Fs::new` set up; the function reads a word.
+        let now = unsafe { datafs_relocations(self.state.0.as_ptr().cast()) };
+        if now != self.chains_at {
+            self.clear_chains();
+            self.chains_at = now;
+        }
+    }
+
+    /// How many relocations of pairs the volume has made, for the tests.
+    #[cfg(test)]
+    pub(crate) fn relocations(&self) -> u32 {
+        // SAFETY: as above.
+        unsafe { datafs_relocations(self.state.0.as_ptr().cast()) }
+    }
+
+    /// Every chain is forgotten (a mount, a format, a failed change).
+    pub fn clear_chains(&mut self) {
+        for c in &mut self.chains {
+            c.clear();
+        }
+    }
+
+    /// The chains keep the directories above `path`: it was removed or moved.
+    fn cut_chains(&mut self, path: &[u8]) {
+        for c in &mut self.chains {
+            c.cut(path);
+        }
+    }
+
+    /// A call that changes the volume failed in a way that may have moved a pair (not a refusal
+    /// of the name): the chains are not trusted.
+    fn after_change<T>(&mut self, r: Res<T>) -> Res<T> {
+        if matches!(r, Err(Error::Io | Error::Corrupt | Error::Other(_))) {
+            self.clear_chains();
+        }
+        r
+    }
+
     /// Writes an empty file system over the volume.
     pub fn format(&mut self) -> Res<()> {
+        self.clear_chains();
+        self.window_clean = false;
         // SAFETY: the C side works inside `state`, calling back into the device `ctx` names.
         check(self.call(|d, ctx| unsafe { datafs_format(d, ctx) })).map(drop)
     }
 
     pub fn mount(&mut self) -> Res<()> {
+        self.clear_chains();
+        self.window_clean = false;
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_mount(d, ctx) }))?;
         self.mounted = true;
@@ -575,6 +768,8 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// Closes the volume; the files must be closed first.
     pub fn unmount(&mut self) -> Res<()> {
+        self.clear_chains();
+        self.window_clean = false;
         // SAFETY: as above.
         let result = check(self.call(|d, ctx| unsafe { datafs_unmount(d, ctx) }));
         self.mounted = false;
@@ -608,9 +803,11 @@ impl<'a, D: Device> Fs<'a, D> {
     /// a file out to blocks of its own in one commit; true for such a file, false for any other (a
     /// file in a block, an empty file, a directory is an error).
     pub fn outline(&mut self, path: &[u8], dry: bool) -> Res<bool> {
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above; the path is a C string that lives through the call.
         let r = self.call(|d, ctx| unsafe { datafs_outline(d, ctx, path.ptr(), c_int::from(dry)) });
+        self.unhint();
         check(r).map(|n| n == 1)
     }
 
@@ -661,14 +858,203 @@ impl<'a, D: Device> Fs<'a, D> {
         if capacity < self.blocks() {
             return Ok(self.blocks().saturating_sub(self.used_blocks()?));
         }
-        // An empty window (after the mount, or after a walk that was stopped and had written) is filled by a walk.
+        // An empty window (after the mount, or after a walk that was stopped and had written) is
+        // filled by the walk in steps, which the worker starts at once (`walk_begin`); until it ends
+        // the free count is the lower bound of `walk_free`. The break
+        // `break-datafs-statfs-walks` walks inside the call, as the service did.
+        if self.window_state().2 == 0 {
+            #[cfg(test)]
+            let inside = self.lazy_walk;
+            #[cfg(not(test))]
+            let inside = false;
+            if inside || cfg!(feature = "break-datafs-statfs-walks") {
+                self.walk()?;
+            } else {
+                return Ok(self.walk_free());
+            }
+        }
         // A window that was filled in the middle of a request is as long as the checkpoint allowed
         // (shorter than the volume at times); its bits give a count that is low, never high, and the
         // worker walks again in the idle (`Fs::window_short`).
-        if self.window_state().2 == 0 {
-            self.walk()?;
-        }
         Ok(self.window_free())
+    }
+
+    /// The free blocks while the window is empty: never more than there are. When the first pass of
+    /// the walk in steps has ended it knows every block the tree claims (the pairs and the lists of
+    /// the files, which the sizes of the files give with no read of their blocks), so the count is
+    /// exact; before that nothing is known of the part of the tree not yet passed, and the count is
+    /// total less used so far less everything not yet passed, which is 0.
+    pub fn walk_free(&self) -> u64 {
+        let info = self.walk_info();
+        if info.active && info.pass == 0 {
+            return 0;
+        }
+        if !info.active && self.window_state().2 == 0 {
+            return 0;
+        }
+        self.blocks().saturating_sub(u64::from(info.claimed))
+    }
+
+    /// Saves the allocator's window in the record of the root, at a clean stop: the free runs of the
+    /// window, with the blocks the allocator has handed out used and the next `SAVE_MARGIN` free
+    /// blocks left out (the commit of the record takes its blocks from them), and the mark that
+    /// the volume is clean. The longest `SAVE_RUNS` runs are kept when there are more, and the record
+    /// says so (`Restored::truncated`). False when the window is not the whole volume (a walk is under
+    /// way or none has been made): nothing is saved and the next mount walks.
+    pub fn save_window(&mut self) -> Res<bool> {
+        if self.window_state().2 as u64 != self.blocks() || self.walk_info().active {
+            return Ok(false);
+        }
+        let mut record = [0u8; WINDOW_RECORD];
+        let (mut runs, mut truncated) = ([0u32; 2 * SAVE_RUNS], 0u32);
+        // SAFETY: `runs` holds `SAVE_RUNS` pairs of words; the state is the one `Fs::new` set up.
+        let count = unsafe {
+            datafs_window_extents(
+                self.state.0.as_mut_ptr().cast(),
+                runs.as_mut_ptr(),
+                SAVE_RUNS as u32,
+                SAVE_MARGIN,
+                &mut truncated,
+            )
+        };
+        if count < 0 {
+            return Ok(false);
+        }
+        let count = count as usize;
+        record[0] = WINDOW_VERSION;
+        record[1] = 1;
+        record[2] = u8::from(truncated != 0);
+        record[3..7].copy_from_slice(&(self.blocks() as u32).to_le_bytes());
+        record[7] = count as u8;
+        for (k, word) in runs[..2 * count].iter().enumerate() {
+            record[8 + 4 * k..12 + 4 * k].copy_from_slice(&word.to_le_bytes());
+        }
+        self.raw_setattr(b"/", ATTR_WINDOW, &record[..8 + 8 * count])?;
+        self.window_clean = true;
+        Ok(true)
+    }
+
+    /// Reads the record of the window the last clean stop left, and makes it the window when it is
+    /// clean and fits this volume. `Restored::No` for a volume with no record, one that was not
+    /// stopped clean (the mark is cleared by the first change after a mount) or a record that does
+    /// not fit: the volume is then walked.
+    pub fn restore_window(&mut self) -> Res<Restored> {
+        let mut record = [0u8; WINDOW_RECORD];
+        let n = match self.getattr(b"/", ATTR_WINDOW, &mut record) {
+            Ok(n) => n,
+            Err(Error::NoAttr | Error::NoEntry) => return Ok(Restored::No),
+            Err(e) => return Err(e),
+        };
+        if n < 8 || record[0] != WINDOW_VERSION || record[1] != 1 {
+            return Ok(Restored::No);
+        }
+        let blocks = u32::from_le_bytes(record[3..7].try_into().unwrap_or([0; 4]));
+        let count = usize::from(record[7]);
+        if u64::from(blocks) != self.blocks() || count > SAVE_RUNS || n != 8 + 8 * count {
+            return Ok(Restored::No);
+        }
+        let mut runs = [0u32; 2 * SAVE_RUNS];
+        for (k, word) in runs[..2 * count].iter_mut().enumerate() {
+            *word = u32::from_le_bytes(record[8 + 4 * k..12 + 4 * k].try_into().unwrap_or([0; 4]));
+        }
+        // `break-datafs-window-ignored`: the whole volume is free whatever the record says.
+        let (count, runs) = if cfg!(feature = "break-datafs-window-ignored") {
+            let mut all = [0u32; 2 * SAVE_RUNS];
+            all[1] = self.blocks() as u32;
+            (1, all)
+        } else {
+            (count, runs)
+        };
+        // SAFETY: `runs` holds `count` pairs of words.
+        let done = unsafe {
+            datafs_window_import(
+                self.state.0.as_mut_ptr().cast(),
+                runs.as_ptr(),
+                count as u32,
+            )
+        };
+        if done != 0 {
+            return Ok(Restored::No);
+        }
+        self.window_clean = true;
+        Ok(if record[2] != 0 {
+            Restored::Truncated
+        } else {
+            Restored::Whole
+        })
+    }
+
+    /// The record of the window is marked dirty before the first change after a mount that restored
+    /// it: a stop that is not clean leaves the mark, and the next mount walks.
+    fn ensure_dirty(&mut self) {
+        if cfg!(feature = "break-datafs-window-clean-kept") {
+            return;
+        }
+        if self.window_clean {
+            self.window_clean = false;
+            let _ = self.raw_setattr(b"/", ATTR_WINDOW, &[WINDOW_VERSION, 0]);
+        }
+    }
+
+    /// `setattr` that marks nothing dirty.
+    fn raw_setattr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        let cpath = CPath::new(path)?;
+        let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        // SAFETY: as `setattr`.
+        let r = self.call(|d, ctx| unsafe {
+            datafs_setattr(d, ctx, cpath.ptr(), kind, data.as_ptr(), size)
+        });
+        check(r).map(drop)
+    }
+
+    /// Whether the record of the window is clean on the volume now.
+    pub fn window_is_clean(&self) -> bool {
+        self.window_clean
+    }
+
+    /// Starts the walk of the volume in steps (`walk_step`) for an empty window. The changes of the
+    /// tree wait until it has ended.
+    pub fn walk_begin(&mut self) {
+        // SAFETY: the state is the one `Fs::new` set up.
+        unsafe { datafs_walk_begin(self.state.0.as_mut_ptr().cast()) };
+    }
+
+    /// One step of the walk, reading at most `budget` blocks of the device.
+    pub fn walk_step(&mut self, budget: u32) -> WalkStep {
+        self.set_budget(Some(budget));
+        // SAFETY: as `walk`.
+        let r = self.call(|d, ctx| unsafe { datafs_walk_step(d, ctx) });
+        self.budget = None;
+        match r {
+            1 => WalkStep::Done,
+            0 => WalkStep::More,
+            _ if self.budget_spent => WalkStep::More,
+            code => WalkStep::Failed(Error::from_code(code)),
+        }
+    }
+
+    /// The walk to its end in one go, for the tests and the break.
+    pub fn walk_steps_to_the_end(&mut self) -> Res<()> {
+        loop {
+            match self.walk_step(u32::MAX) {
+                WalkStep::Done => return Ok(()),
+                WalkStep::More => {}
+                WalkStep::Failed(e) => return Err(e),
+            }
+        }
+    }
+
+    /// What the walk in steps has found.
+    pub fn walk_info(&self) -> WalkInfo {
+        let mut out = [0u32; 4];
+        // SAFETY: the function writes four words.
+        unsafe { datafs_walk_info(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
+        WalkInfo {
+            active: out[0] != 0,
+            pass: out[1],
+            claimed: out[2],
+            pairs: out[3],
+        }
     }
 
     /// The most blocks a walk could add to the free count: twice the blocks the allocator has
@@ -715,10 +1101,16 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn open(&mut self, path: &[u8], flags: Open) -> Res<File> {
+        if flags.writes() {
+            self.ensure_dirty();
+        }
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above; the path is a C string that lives through the call.
         let slot = self.call(|d, ctx| unsafe { datafs_open(d, ctx, path.ptr(), flags.0 as c_int) });
-        check(slot).map(|slot| File(slot as u8))
+        self.unhint();
+        let r = check(slot).map(|slot| File(slot as u8));
+        self.after_change(r)
     }
 
     pub fn close(&mut self, file: File) -> Res<()> {
@@ -790,33 +1182,61 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn mkdir(&mut self, path: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above.
-        check(self.call(|d, ctx| unsafe { datafs_mkdir(d, ctx, path.ptr()) })).map(drop)
+        let r = self.call(|d, ctx| unsafe { datafs_mkdir(d, ctx, path.ptr()) });
+        self.unhint();
+        self.after_change(check(r).map(drop))
     }
 
     /// Removes a file or an empty directory.
     pub fn remove(&mut self, path: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
+        let bytes = path;
         let path = CPath::new(path)?;
         // SAFETY: as above.
-        check(self.call(|d, ctx| unsafe { datafs_remove(d, ctx, path.ptr()) })).map(drop)
+        let r = self.call(|d, ctx| unsafe { datafs_remove(d, ctx, path.ptr()) });
+        self.unhint();
+        // A directory that was removed is no place on a chain, and one that was not removed leaves
+        // the chains as they were.
+        if r >= 0 {
+            self.cut_chains(bytes);
+        }
+        self.after_change(check(r).map(drop))
     }
 
     /// Renames, replacing a file or an empty directory at `to` of the same kind. One commit of the
     /// directories, so a cut of the power leaves the old name or the new.
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[from, to], |c| c - 1);
+        let (from_bytes, to_bytes) = (from, to);
         let (from, to) = (CPath::new(from)?, CPath::new(to)?);
         // SAFETY: as above.
-        check(self.call(|d, ctx| unsafe { datafs_rename(d, ctx, from.ptr(), to.ptr()) })).map(drop)
+        let r = self.call(|d, ctx| unsafe { datafs_rename(d, ctx, from.ptr(), to.ptr()) });
+        self.unhint();
+        // The directories under the two names are not where the chains say: the one moved and the
+        // one it replaced.
+        if r >= 0 {
+            self.cut_chains(from_bytes);
+            self.cut_chains(to_bytes);
+        }
+        self.after_change(check(r).map(drop))
     }
 
     pub fn stat(&mut self, path: &[u8]) -> Res<Info> {
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let (mut kind, mut size, mut name) = (0u8, 0u32, [0u8; NAME_MAX + 1]);
         // SAFETY: as above; the outputs are as large as the C side writes.
-        check(self.call(|d, ctx| unsafe {
+        let r = self.call(|d, ctx| unsafe {
             datafs_stat(d, ctx, path.ptr(), &mut kind, &mut size, name.as_mut_ptr())
-        }))?;
+        });
+        self.unhint();
+        check(r)?;
         Ok(Info {
             kind: kind_of(kind)?,
             size,
@@ -824,9 +1244,11 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn opendir(&mut self, path: &[u8]) -> Res<Dir> {
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above.
         let slot = self.call(|d, ctx| unsafe { datafs_opendir(d, ctx, path.ptr()) });
+        self.unhint();
         check(slot).map(|slot| Dir(slot as u8))
     }
 
@@ -872,30 +1294,39 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// The user attribute `kind` of `path` into `out`: its size, or NoAttr when there is none.
     pub fn getattr(&mut self, path: &[u8], kind: u8, out: &mut [u8]) -> Res<usize> {
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let size = u32::try_from(out.len()).unwrap_or(u32::MAX);
         // SAFETY: as above; `out` holds `size` bytes.
         let n = self.call(|d, ctx| unsafe {
             datafs_getattr(d, ctx, path.ptr(), kind, out.as_mut_ptr(), size)
         });
+        self.unhint();
         check(n).map(|n| n as usize)
     }
 
     /// Sets the attribute `kind` of `path` in one commit.
     pub fn setattr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
         // SAFETY: as above.
-        check(self.call(|d, ctx| unsafe {
+        let r = self.call(|d, ctx| unsafe {
             datafs_setattr(d, ctx, path.ptr(), kind, data.as_ptr(), size)
-        }))
-        .map(drop)
+        });
+        self.unhint();
+        self.after_change(check(r).map(drop))
     }
 
     pub fn removeattr(&mut self, path: &[u8], kind: u8) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above.
-        check(self.call(|d, ctx| unsafe { datafs_removeattr(d, ctx, path.ptr(), kind) })).map(drop)
+        let r = self.call(|d, ctx| unsafe { datafs_removeattr(d, ctx, path.ptr(), kind) });
+        self.unhint();
+        self.after_change(check(r).map(drop))
     }
 
     /// The position of the iterator of `dir`: the entries it has gone past, `.` and `..` included.
@@ -1071,6 +1502,8 @@ impl<D: Device> Fs<'_, D> {
     /// Opens a file with the attribute `kind` in its configuration: littlefs writes it at the
     /// sync of the file.
     pub fn open_with_attr(&mut self, path: &[u8], flags: Open, kind: u8, data: &[u8]) -> Res<File> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let size = data.len() as u32;
         // SAFETY: as `open`; the C side copies the attribute (at most 64 bytes) into its state.
@@ -1085,7 +1518,9 @@ impl<D: Device> Fs<'_, D> {
                 size,
             )
         });
-        check(slot).map(|slot| File(slot as u8))
+        self.unhint();
+        let r = check(slot).map(|slot| File(slot as u8));
+        self.after_change(r)
     }
 }
 
@@ -1118,7 +1553,32 @@ unsafe extern "C" {
         capacity: u32,
         count: *mut u32,
         pair: *mut u32,
+        pairs: *mut u32,
+        pairs_capacity: u32,
     ) -> c_int;
+    fn datafs_set_hint(
+        d: *mut c_void,
+        slot: u32,
+        len: u32,
+        depth: u32,
+        hash: u32,
+        pair0: u32,
+        pair1: u32,
+    );
+    fn datafs_clear_hints(d: *mut c_void);
+    fn datafs_window_extents(
+        d: *mut c_void,
+        out: *mut u32,
+        max: u32,
+        margin: u32,
+        truncated: *mut u32,
+    ) -> c_int;
+    fn datafs_window_import(d: *mut c_void, runs: *const u32, count: u32) -> c_int;
+    fn datafs_walk_begin(d: *mut c_void);
+    fn datafs_walk_step(d: *mut c_void, ctx: *mut c_void) -> c_int;
+    fn datafs_walk_info(d: *const c_void, out: *mut u32);
+    fn datafs_relocations(d: *const c_void) -> u32;
+    fn datafs_hint_hash(bytes: *const c_char, len: u32) -> u32;
     fn datafs_stat_attr(
         d: *mut c_void,
         ctx: *mut c_void,
@@ -1192,12 +1652,13 @@ impl<D: Device> Fs<'_, D> {
         attr: u8,
         out: &mut [u8],
     ) -> Res<(Info, Option<usize>)> {
+        self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let (mut kind, mut size, mut name) = (0u8, 0u32, [0u8; NAME_MAX + 1]);
         let mut found = Error::NoAttr.code();
         let room = u32::try_from(out.len()).unwrap_or(u32::MAX);
         // SAFETY: as `stat`; `out` holds `room` bytes and `found` is a word.
-        check(self.call(|d, ctx| unsafe {
+        let r = self.call(|d, ctx| unsafe {
             datafs_stat_attr(
                 d,
                 ctx,
@@ -1210,7 +1671,9 @@ impl<D: Device> Fs<'_, D> {
                 room,
                 &mut found,
             )
-        }))?;
+        });
+        self.unhint();
+        check(r)?;
         let info = Info {
             kind: kind_of(kind)?,
             size,
@@ -1248,9 +1711,110 @@ impl<D: Device> Fs<'_, D> {
         bytes: &mut [u8],
         each: usize,
     ) -> (usize, Res<Info>, Option<DirPair>) {
-        let path = match CPath::new(path) {
+        let w = self.path_walk(path, attr, entries, bytes, each, false, None);
+        (w.count, w.status, w.pair)
+    }
+
+    /// `path_attrs_pair` that may begin at the deepest directory of the path a chain knows (at
+    /// least two components from the end, so that the entry of the parent is walked): the places of
+    /// `entries` and `bytes` before `start` are not written, and the caller has them from the
+    /// walk that made the chain.
+    pub fn path_attrs_chain(
+        &mut self,
+        path: &[u8],
+        attr: u8,
+        entries: &mut [PathEntry],
+        bytes: &mut [u8],
+        each: usize,
+        max_depth: usize,
+    ) -> Walked {
+        self.chain_limit = max_depth;
+        self.path_walk(path, attr, entries, bytes, each, true, None)
+    }
+
+    /// One step of the walk toward the directory `target` that fills the chain `slot`: it begins at
+    /// the deepest directory the chain knows and reads at most `budget` blocks from the device. The
+    /// places of `entries` before `start` are the caller's from the steps before. The step is over
+    /// when `status` is Ok (the chain holds the pair of every directory of `target`), when the walk
+    /// stopped at the end of its budget (`budget_spent`: the chain holds what it entered) or when the
+    /// walk failed (a missing name, a file in the path).
+    #[allow(clippy::too_many_arguments)]
+    pub fn walk_chain(
+        &mut self,
+        slot: usize,
+        target: &[u8],
+        attr: u8,
+        budget: u32,
+        entries: &mut [PathEntry],
+        bytes: &mut [u8],
+        each: usize,
+    ) -> Walked {
+        self.check_relocations();
+        self.chains[slot].aim(target);
+        self.set_budget(Some(budget));
+        let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
+        // The budget is over; whether the walk ran into it stays to be read (`budget_spent`).
+        self.budget = None;
+        w
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn path_walk(
+        &mut self,
+        path: &[u8],
+        attr: u8,
+        entries: &mut [PathEntry],
+        bytes: &mut [u8],
+        each: usize,
+        chain_hint: bool,
+        learn: Option<usize>,
+    ) -> Walked {
+        let comps = components(path);
+        self.check_relocations();
+        let start = if let Some(slot) = learn {
+            // The hint of the chain being made: its own deepest directory, one component short of
+            // the end so that the last entry is walked and recorded.
+            self.unhint();
+            let depth =
+                self.chains[slot]
+                    .hint(path, comps.saturating_sub(1))
+                    .map(|(depth, pair)| {
+                        let len = prefix_len(path, depth).unwrap_or(0);
+                        // SAFETY: as in `hints`.
+                        unsafe {
+                            let hash = datafs_hint_hash(path.as_ptr().cast(), len as u32);
+                            datafs_set_hint(
+                                self.state.0.as_mut_ptr().cast(),
+                                0,
+                                len as u32,
+                                depth as u32,
+                                hash,
+                                pair[0],
+                                pair[1],
+                            );
+                        }
+                        depth
+                    });
+            depth.map_or(0, |d| d + 1)
+        } else if chain_hint {
+            let limit = self.chain_limit;
+            self.hints(&[path], |c| c.saturating_sub(2).min(limit))
+                .map_or(0, |d| d + 1)
+        } else {
+            self.unhint();
+            0
+        };
+        let cpath = match CPath::new(path) {
             Ok(path) => path,
-            Err(e) => return (0, Err(e), None),
+            Err(e) => {
+                self.unhint();
+                return Walked {
+                    count: 0,
+                    start: 0,
+                    status: Err(e),
+                    pair: None,
+                };
+            }
         };
         let mut pair = [u32::MAX; 2];
         let capacity = entries
@@ -1258,13 +1822,20 @@ impl<D: Device> Fs<'_, D> {
             .min(bytes.len().checked_div(each).unwrap_or(usize::MAX));
         let (mut kind, mut size, mut name) = (0u8, 0u32, [0u8; NAME_MAX + 1]);
         let mut count = 0u32;
+        let mut pairs = [u32::MAX; 2 * CHAIN_MAX];
+        let (pairs_ptr, pairs_capacity) = if learn.is_some() {
+            (pairs.as_mut_ptr(), CHAIN_MAX as u32)
+        } else {
+            (core::ptr::null_mut(), 0)
+        };
         // SAFETY: as `stat`; `entries` holds `capacity` records and `bytes` holds `capacity * each`
-        // bytes, which the C side fills for the entries it counts.
+        // bytes, which the C side fills for the entries it counts; `pairs` holds the places the C
+        // side may fill for the directories it enters.
         let status = self.call(|d, ctx| unsafe {
             datafs_path_attrs(
                 d,
                 ctx,
-                path.ptr(),
+                cpath.ptr(),
                 &mut kind,
                 &mut size,
                 name.as_mut_ptr(),
@@ -1275,18 +1846,88 @@ impl<D: Device> Fs<'_, D> {
                 u32::try_from(capacity).unwrap_or(u32::MAX),
                 &mut count,
                 pair.as_mut_ptr(),
+                pairs_ptr,
+                pairs_capacity,
             )
         });
+        self.unhint();
         let count = count as usize;
-        match check(status).and_then(|_| kind_of(kind)) {
-            Ok(kind) => (
+        let status = check(status).and_then(|_| kind_of(kind));
+        let pair = (status.is_ok() && pair[0] != u32::MAX).then_some(DirPair(pair));
+        if let Some(slot) = learn {
+            self.chains[slot].learn(&pairs);
+            if let Some(DirPair(p)) = pair {
+                self.chains[slot].put(comps, p);
+            }
+        }
+        match status {
+            Ok(kind) => Walked {
                 count,
-                Ok(Info { kind, size }),
-                (pair[0] != u32::MAX).then_some(DirPair(pair)),
-            ),
-            Err(e) => (count, Err(e), None),
+                start,
+                status: Ok(Info { kind, size }),
+                pair,
+            },
+            Err(e) => Walked {
+                count,
+                start,
+                status: Err(e),
+                pair: None,
+            },
         }
     }
+}
+
+/// The attribute of the root that holds the record of the window (`Fs::save_window`).
+pub const ATTR_WINDOW: u8 = 0x72;
+const WINDOW_VERSION: u8 = 1;
+/// The free runs a record holds, and the free blocks left out of them at the save.
+const SAVE_RUNS: usize = 120;
+const SAVE_MARGIN: u32 = 16;
+const WINDOW_RECORD: usize = 8 + 8 * SAVE_RUNS;
+
+/// What `Fs::restore_window` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// No clean record: the volume is walked.
+    No,
+    /// The window is the record's, which holds every free run.
+    Whole,
+    /// The window is the record's, which kept the longest runs only: the free count is low, and a
+    /// walk in the quiet makes it whole.
+    Truncated,
+}
+
+/// How a step of the walk of the volume ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WalkStep {
+    /// The walk is over and the window is the volume's.
+    Done,
+    /// The budget of reads was spent: the next step goes on.
+    More,
+    Failed(Error),
+}
+
+/// What the walk of the volume in steps has found so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkInfo {
+    /// Whether a walk is under way.
+    pub active: bool,
+    /// Its pass: 0 counts the blocks the tree claims, 1 marks them.
+    pub pass: u32,
+    /// The blocks the tree claims so far (all of them from pass 1 on).
+    pub claimed: u32,
+    /// The pairs of the list passed in the pass.
+    pub pairs: u32,
+}
+
+/// What a walk of a path (`Fs::path_attrs_chain`, `Fs::walk_chain`) found.
+pub struct Walked {
+    /// The places of the entries filled, counting from the root, also when the walk failed.
+    pub count: usize,
+    /// The first place the walk wrote: the places before it are not its.
+    pub start: usize,
+    pub status: Res<Info>,
+    pub pair: Option<DirPair>,
 }
 
 /// The blocks of the metadata pair of a directory (`Fs::path_attrs_pair`).

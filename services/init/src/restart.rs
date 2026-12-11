@@ -85,6 +85,34 @@ impl Failures {
         ended_with: Option<u64>,
         broken_after: Option<(u64, u32, u64)>,
     ) -> Verdict {
+        self.failed_following(now, lived, ended_with, broken_after, None)
+    }
+
+    /// `failed_with` for a record that follows another service (`follows`, the exit code that
+    /// tells it): a failure that ended with that code restarts after the pause of the failures in a
+    /// row but is not one of the BREAK_AFTER failures within WINDOW_NS, so the ends of the other
+    /// service never mark this one broken.
+    pub fn failed_following(
+        &mut self,
+        now: u64,
+        lived: u64,
+        ended_with: Option<u64>,
+        broken_after: Option<(u64, u32, u64)>,
+        follows: Option<u64>,
+    ) -> Verdict {
+        if follows.is_some()
+            && ended_with == follows
+            && !cfg!(feature = "break-init-follow-counted")
+        {
+            if lived >= WINDOW_NS {
+                self.in_a_row = 0;
+            }
+            self.in_a_row = self.in_a_row.saturating_add(1);
+            self.same_code = 0;
+            return Verdict::Restart {
+                pause_ns: pause(self.in_a_row),
+            };
+        }
         // An instance that lived the healthy span of the rule or longer ran healthy: a stall after it
         // is the first of a new streak, so two stalls weeks apart never mark the record broken. (The
         // pause starts again and the old failures leave the count of BREAK_AFTER after WINDOW_NS.)
@@ -152,6 +180,56 @@ mod tests {
             .iter()
             .map(|&(now, lived)| failures.failed(now, lived))
             .collect()
+    }
+
+    /// The layer service ends with the code 6 each time the data file service goes (one end of the
+    /// data service, one end of the layer service). Many of them in a minute, with failures of the
+    /// layer service's own among them, never mark it broken: the data service has its own count.
+    #[test]
+    fn the_ends_of_the_data_service_never_mark_the_layer_service_broken() {
+        let mut f = Failures::new();
+        for k in 0..12 {
+            let v = f.failed_following(k * 2 * S, S, Some(6), Some((8, 3, 2 * WINDOW_NS)), Some(6));
+            assert!(matches!(v, Verdict::Restart { .. }), "end {k}: {v:?}");
+        }
+        // Its own failures count as for any record: four more within the minute are not enough,
+        // the fifth is.
+        let own = |f: &mut Failures, at: u64| f.failed_following(at, S, Some(1), None, Some(6));
+        for k in 0..4 {
+            assert!(matches!(
+                own(&mut f, 30 * S + k * S),
+                Verdict::Restart { .. }
+            ));
+        }
+        assert_eq!(own(&mut f, 40 * S), Verdict::Broken);
+        // The pause after the ends of the data service doubles up to the longest.
+        let mut g = Failures::new();
+        let pauses: Vec<u64> = (0..8)
+            .map(
+                |k| match g.failed_following(k * S, S, Some(6), None, Some(6)) {
+                    Verdict::Restart { pause_ns } => pause_ns,
+                    Verdict::Broken => panic!("broken"),
+                },
+            )
+            .collect();
+        assert_eq!(pauses[0], PAUSE_FIRST_NS);
+        assert_eq!(pauses[1], 2 * PAUSE_FIRST_NS);
+        assert_eq!(*pauses.last().unwrap(), PAUSE_MAX_NS);
+        // Without the rule the same ends mark it broken at the fifth.
+        let mut h = Failures::new();
+        let last = (0..5)
+            .map(|k| h.failed_with(k * S, S, Some(6), None))
+            .last()
+            .unwrap();
+        assert_eq!(last, Verdict::Broken);
+    }
+
+    /// The record of the layer service follows the exit code the service gives when the data
+    /// service goes (`layerd::DATA_GONE`, 6), and no other record follows one.
+    #[test]
+    fn only_the_layer_service_follows_the_end_of_the_data_service() {
+        assert_eq!(crate::table::pkg::LAYERD.follows_exit, Some(6));
+        assert!(crate::table::pkg::DATAFS_CLOCKED.follows_exit.is_none());
     }
 
     #[test]

@@ -620,6 +620,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("display-probe 1024x768", 25),
     // Without the copy and the seal the boot is that of `layer-steps nocopy`.
     ("layer-steps break stat-in-request", 170),
+    ("layer-steps break datafs-step-uncapped", 120),
+    ("layer-steps break datafs-walk-whole-tree", 120),
     // Runs in the nightly run (NIGHTLY_BOOTS_WHEN_PRESENT, stafeto/stafeto#772).
     ("comp-probe 1024x768", 75),
     // The probe on the larger screen: no measured median, the weight of the small screen.

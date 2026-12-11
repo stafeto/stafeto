@@ -1538,6 +1538,9 @@ struct lfs_path_walk {
     lfs_size_t size;
     lfs_size_t capacity;
     lfs_size_t count;
+    // the pair of each directory entered, two blocks a place (may be NULL)
+    lfs_block_t *pairs;
+    lfs_size_t pairs_capacity;
 };
 
 // stafeto: records the entry with the tag just found by lfs_dir_find: dir is the pair that
@@ -1591,10 +1594,32 @@ static lfs_stag_t lfs_dir_find_(lfs_t *lfs, lfs_mdir_t *dir,
         return LFS_ERR_INVAL;
     }
 
+    // stafeto: a hint names a directory of the path whose metadata pair is known: the walk
+    // begins there, and the entries before it are not visited again. A hint that does not match
+    // the path is left unused (the walk begins at the root).
+    lfs_size_t level = 0;
+    bool hinted = false;
+    if (lfs->hint_next < lfs->nhints) {
+        const struct lfs_find_hint *h = &lfs->hints[lfs->hint_next++];
+        lfs_size_t total = (lfs_size_t)strlen(name);
+        if (h->len != 0 && total > h->len && name[h->len] == '/'
+                && lfs_crc(0, name, h->len) == h->hash) {
+            dir->tail[0] = h->pair[0];
+            dir->tail[1] = h->pair[1];
+            name += h->len;
+            level = h->depth;
+            hinted = true;
+        }
+    }
+
     if (walk) {
-        int err = lfs_path_walk_visit(lfs, walk, dir, tag);
-        if (err) {
-            return err;
+        if (hinted) {
+            walk->count = level + 1;
+        } else {
+            int err = lfs_path_walk_visit(lfs, walk, dir, tag);
+            if (err) {
+                return err;
+            }
         }
     }
 
@@ -1666,6 +1691,12 @@ nextname:
             lfs_pair_fromle32(dir->tail);
         }
 
+        // stafeto: the pair of the directory the walk is about to search
+        if (walk && walk->pairs && level < walk->pairs_capacity) {
+            walk->pairs[2*level] = dir->tail[0];
+            walk->pairs[2*level + 1] = dir->tail[1];
+        }
+
         // find entry matching name
         while (true) {
             tag = lfs_dir_fetchmatch(lfs, dir, dir->tail,
@@ -1697,6 +1728,7 @@ nextname:
 
         // to next name
         name += namelen;
+        level += 1;
     }
 }
 
@@ -2456,6 +2488,9 @@ relocate:
                     dir->pair[1]);
             return LFS_ERR_NOSPC;
         }
+
+        // stafeto: a pair that moves is counted
+        lfs->relocations += 1;
 
         // relocate half of pair
         int err = lfs_alloc(lfs, &dir->pair[1]);
@@ -4544,7 +4579,8 @@ static int lfs_stat_attr_(lfs_t *lfs, const char *path, struct lfs_info *info,
 // middle of the path): the entries that were found before the failure are there.
 static int lfs_path_attrs_(lfs_t *lfs, const char *path, struct lfs_info *info,
         uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
+        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
     struct lfs_path_walk walk = {
         .type = type,
         .out = out,
@@ -4552,6 +4588,8 @@ static int lfs_path_attrs_(lfs_t *lfs, const char *path, struct lfs_info *info,
         .size = size,
         .capacity = capacity,
         .count = 0,
+        .pairs = pairs,
+        .pairs_capacity = pairs_capacity,
     };
 
     lfs_mdir_t cwd;
@@ -5526,6 +5564,144 @@ int lfs_fs_traverse_(lfs_t *lfs,
     }
 #endif
 
+    return 0;
+}
+
+// stafeto: the walk of the volume in steps (see struct lfs_walk in lfs.h).
+static void lfs_walk_restart_(struct lfs_walk *walk) {
+    walk->state = 0;
+    walk->tail[0] = 0;
+    walk->tail[1] = 1;
+    walk->id = 0;
+    walk->tortoise.pair[0] = LFS_BLOCK_NULL;
+    walk->tortoise.pair[1] = LFS_BLOCK_NULL;
+    walk->tortoise.i = 1;
+    walk->tortoise.period = 1;
+    walk->pairs = 0;
+}
+
+static void lfs_walk_mark(lfs_t *lfs, struct lfs_walk *walk, lfs_block_t block) {
+    if (block >= lfs->block_count) {
+        return;
+    }
+    if (!(walk->bits[block / 8] & (1U << (block % 8)))) {
+        walk->bits[block / 8] |= 1U << (block % 8);
+        walk->marked += 1;
+    }
+}
+
+void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits) {
+    memset(walk, 0, sizeof(*walk));
+    walk->bits = bits;
+    memset(bits, 0, (lfs->block_count + 7) / 8);
+    lfs_walk_restart_(walk);
+}
+
+int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
+    while (!walk->done) {
+        if (walk->state == 0) {
+            if (lfs_pair_isnull(walk->tail)) {
+                if (walk->pass == 0) {
+                    walk->pass = 1;
+                    lfs_walk_restart_(walk);
+                    continue;
+                }
+                walk->done = 1;
+                break;
+            }
+            lfs_mdir_t next;
+            int err = lfs_dir_fetch(lfs, &next, walk->tail);
+            if (err) {
+                return err;
+            }
+            lfs_mdir_t at = {.tail = {walk->tail[0], walk->tail[1]}};
+            struct lfs_tortoise_t tortoise = {
+                .pair = {walk->tortoise.pair[0], walk->tortoise.pair[1]},
+                .i = walk->tortoise.i,
+                .period = walk->tortoise.period,
+            };
+            if (lfs_tortoise_detectcycles(&at, &tortoise) < 0) {
+                return LFS_ERR_CORRUPT;
+            }
+            walk->tortoise.pair[0] = tortoise.pair[0];
+            walk->tortoise.pair[1] = tortoise.pair[1];
+            walk->tortoise.i = tortoise.i;
+            walk->tortoise.period = tortoise.period;
+            if (walk->pass == 0) {
+                walk->claimed += 2;
+            } else {
+                lfs_walk_mark(lfs, walk, walk->tail[0]);
+                lfs_walk_mark(lfs, walk, walk->tail[1]);
+            }
+            walk->pairs += 1;
+            walk->dir = next;
+            walk->tail[0] = next.tail[0];
+            walk->tail[1] = next.tail[1];
+            walk->id = 0;
+            walk->state = 1;
+        }
+        if (walk->state == 1) {
+            while (walk->id < walk->dir.count) {
+                struct lfs_ctz ctz;
+                lfs_stag_t tag = lfs_dir_get(lfs, &walk->dir,
+                        LFS_MKTAG(0x700, 0x3ff, 0),
+                        LFS_MKTAG(LFS_TYPE_STRUCT, walk->id, sizeof(ctz)), &ctz);
+                if (tag < 0) {
+                    if (tag == LFS_ERR_NOENT) {
+                        walk->id += 1;
+                        continue;
+                    }
+                    return tag;
+                }
+                lfs_ctz_fromle32(&ctz);
+                if (lfs_tag_type3(tag) == LFS_TYPE_CTZSTRUCT && ctz.size != 0) {
+                    lfs_off_t index = lfs_ctz_index(lfs, &(lfs_off_t){ctz.size-1});
+                    if (walk->pass == 0) {
+                        walk->claimed += index + 1;
+                        walk->id += 1;
+                        continue;
+                    }
+                    walk->head = ctz.head;
+                    walk->index = index;
+                    walk->state = 2;
+                    break;
+                }
+                if (walk->pass == 1 && lfs_tag_type3(tag) == LFS_TYPE_DIRSTRUCT) {
+                    for (int i = 0; i < 2; i++) {
+                        lfs_walk_mark(lfs, walk, (&ctz.head)[i]);
+                    }
+                }
+                walk->id += 1;
+            }
+            if (walk->state == 1) {
+                walk->state = 0;
+                continue;
+            }
+        }
+        // the list of a file: the blocks as lfs_ctz_traverse gives them
+        while (walk->state == 2) {
+            lfs_walk_mark(lfs, walk, walk->head);
+            if (walk->index == 0) {
+                walk->state = 1;
+                walk->id += 1;
+                break;
+            }
+            lfs_block_t heads[2];
+            int count = 2 - (walk->index & 1);
+            int err = lfs_bd_read_data(lfs, NULL, &lfs->rcache, count*sizeof(walk->head),
+                    walk->head, 0, &heads, count*sizeof(walk->head));
+            if (err) {
+                return err;
+            }
+            heads[0] = lfs_fromle32(heads[0]);
+            heads[1] = lfs_fromle32(heads[1]);
+            for (int i = 0; i < count-1; i++) {
+                lfs_walk_mark(lfs, walk, heads[i]);
+            }
+            walk->head = heads[count-1];
+            walk->index -= count;
+        }
+    }
     return 0;
 }
 
@@ -7182,7 +7358,8 @@ int lfs_stat_attr(lfs_t *lfs, const char *path, struct lfs_info *info,
 
 int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
         uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
+        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
     int err = LFS_LOCK(lfs->cfg);
     if (err) {
         return err;
@@ -7193,7 +7370,7 @@ int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
             capacity, (void*)count, (void*)last);
 
     err = lfs_path_attrs_(lfs, path, info, type, out, buffer, size,
-            capacity, count, last);
+            capacity, count, last, pairs, pairs_capacity);
 
     LFS_TRACE("lfs_path_attrs -> %d", err);
     LFS_UNLOCK(lfs->cfg);

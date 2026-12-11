@@ -68,6 +68,9 @@ pub enum ChangeStep<P> {
     Wait,
     /// The job goes on.
     More,
+    /// The data service walks its volume and holds back the change: the job stays in its stage and
+    /// takes the same step when the loop asks again.
+    Walking,
     /// The job is done: the answer.
     Done(R<Done<P>>),
 }
@@ -768,6 +771,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             match self.change_step(c, job, w) {
                 ChangeStep::More => {}
                 ChangeStep::Wait => return Err(st(starting::code(Cause::Lock))),
+                // The data service walks its volume: the client is told to ask again.
+                ChangeStep::Walking => return Err(st(starting::code(Cause::Lock))),
                 ChangeStep::Done(r) => return r,
             }
         }
@@ -810,6 +815,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Err(s) => Err(Stop::Status(s)),
             Ok(()) => self.drive(c, job, w),
         };
+        // The first call that changes the volume met the walk of the data service: nothing was
+        // changed, and the job takes the same step again at the next notice.
+        if matches!(&step, Err(Stop::Status(Status::Unknown(d::WALKING)))) {
+            self.walk_hold = true;
+            return ChangeStep::Walking;
+        }
         let result = match step {
             Ok(None) => return ChangeStep::More,
             Ok(Some(done)) => Ok(done),

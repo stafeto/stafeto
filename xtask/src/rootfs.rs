@@ -129,7 +129,7 @@ pub fn layer_time_files() -> Vec<RootFile> {
         gid: 0,
         source: Some(Source::Bytes(tag, pattern(bytes))),
     };
-    vec![
+    let mut files = vec![
         file("/bin/layer-time", 0o755, ROOT, "layer-time"),
         file("/bin/layer-names", 0o755, ROOT, "layer-names"),
         of(
@@ -143,7 +143,16 @@ pub fn layer_time_files() -> Vec<RootFile> {
         data("/usr/share/layer-time/medium", "layer-time-medium", 1 << 20),
         data("/usr/share/layer-time/big", "layer-time-big", 16 << 20),
         data("/usr/share/layer-time/trunc", "layer-time-trunc", 1 << 20),
-    ]
+    ];
+    // The file the part C6 copies up while the data file service ends (the large volume only).
+    if crate::layer_big() {
+        files.push(data(
+            "/usr/share/layer-time/copy-me",
+            "layer-time-copy-me",
+            16 << 20,
+        ));
+    }
+    files
 }
 
 /// The program that sends the long requests of the layer service (`layer-names`) as the file the
@@ -2577,6 +2586,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 files.extend(try_files());
                 if crate::layer_time() {
                     files.extend(layer_time_files());
+                    // The image of the large volume runs the part C6 of the script (the data file
+                    // service ends, clean and not clean, and the next change is timed).
+                    if crate::layer_big() {
+                        files.push(of(
+                            "/etc/layer-time-big",
+                            0o644,
+                            ROOT,
+                            Source::Bytes("layer-time-fill-marker", b"1\n"),
+                        ));
+                    }
                     // The try-out on QEMU's emulation runs the freezes with no loops by default
                     // (`cargo xtask layer-time loops N` sets the number); the image of EC2 has no
                     // such file and runs two.

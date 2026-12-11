@@ -678,6 +678,11 @@ pub const READ_ONLY: u32 = 1223;
 /// and the part again; it never reaches a program).
 pub const NO_WINDOW: u32 = 1224;
 
+/// A status of version 4: the service walks the volume to find the blocks no file uses, as after a
+/// stop that was not clean, and holds back the requests that change the tree until the walk ends
+/// (the layer asks again after a pause, with no window, and a signal ends the wait).
+pub const WALKING: u32 = 1225;
+
 /// The bytes of the window of a session: a fixed layout.
 pub const WINDOW_BYTES: usize = 131_072;
 /// The bytes of one cell of the window; cell i lies at i * `CELL_BYTES`. A fixed layout.
@@ -704,7 +709,7 @@ pub const UNLEASED: u32 = 2;
 pub const INO_NUMBERED: u64 = 1 << 62;
 pub const INO_PATH: u64 = 1 << 63;
 
-pub const CODES: [u32; 24] = [
+pub const CODES: [u32; 25] = [
     NO_ENTRY,
     EXISTS,
     NOT_DIRECTORY,
@@ -729,6 +734,7 @@ pub const CODES: [u32; 24] = [
     IS_ROOT,
     READ_ONLY,
     NO_WINDOW,
+    WALKING,
 ];
 
 /// The POSIX errors the statuses become (the names of `<errno.h>`; the layer owns the numbers).
@@ -751,15 +757,18 @@ pub enum Errno {
     Enametoolong,
     Ebusy,
     Erofs,
+    Eagain,
 }
 
-/// The errno of each status of the service. Where a status becomes EIO the layer does more first:
+/// The errno of each status of the service. WALKING is EAGAIN (POSIX: the call failed for a reason
+/// that passes and may succeed when asked again); the client asks again itself and no program sees
+/// it, unless it surfaces from a path that does not ask again. Where a status becomes EIO the layer does more first:
 /// NOT_BOUND makes it BIND and send the call again once; NO_WINDOW makes it send WINDOW and the part again; STALE marks the descriptor of the
 /// restarted service (EIO for the call, `close` succeeds); NOT_READY, CORRUPT and IS_ROOT are the
 /// service's own failures. FILE_SIZE_LIMIT is EFBIG after the layer's SIGXFSZ; TOO_BIG is EFBIG
 /// for an offset or size past `FILE_MAX`. NO_SPACE is ENOSPC, also for a full directory (the
 /// directory cannot be expanded).
-pub const ERRNO: [(u32, Errno); 24] = [
+pub const ERRNO: [(u32, Errno); 25] = [
     (NO_ENTRY, Errno::Enoent),
     (EXISTS, Errno::Eexist),
     (NOT_DIRECTORY, Errno::Enotdir),
@@ -784,6 +793,7 @@ pub const ERRNO: [(u32, Errno); 24] = [
     (IS_ROOT, Errno::Eio),
     (READ_ONLY, Errno::Erofs),
     (NO_WINDOW, Errno::Eio),
+    (WALKING, Errno::Eagain),
 ];
 
 /// The errno of a status code of the service, or None for a code that is not the service's.
@@ -2093,7 +2103,7 @@ mod tests {
             CODES,
             [
                 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214,
-                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224
+                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224, 1225
             ]
         );
         assert_eq!(
