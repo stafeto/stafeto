@@ -53,6 +53,7 @@ pub fn report(lines: &[String]) -> Vec<String> {
                 || l.starts_with("datafs: the window")
                 || l.starts_with("datafs: no window")
                 || l.starts_with("datafs: first walk")
+                || l.starts_with("datafs: the first change of this mount")
                 || l.contains("layerd: work/")
                 || l.contains("layerd: READY to init ")
                 || l.contains("layerd: the data file service went")
@@ -425,6 +426,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The reads of the first change after a clean stop at most (its own job; the walk would read
+/// about 100,000).
+const FIRST_CHANGE_READS: u64 = 100;
+
 /// The part C6 of the large volume: each end of the data file service has its line of the first
 /// change; the clean end saves the window and the next instance restores it, the other ends are
 /// walked; the end during the copy leaves a name in `work/` that the next layer service clears; and
@@ -459,6 +464,36 @@ pub fn check_big(lines: &[String]) -> Result<(), String> {
         return Err(
             "layer-time big: the layer service found work/ empty after the end during the copy (no line `layerd: work/ held`)"
                 .to_owned(),
+        );
+    }
+    // The first change of a mount that restored the window of a clean stop reads a few tens of
+    // blocks (its own job): hundreds say the saved window was not used.
+    let first_reads: Vec<(usize, u64)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, l)| {
+            let rest = l
+                .split_once("datafs: the first change of this mount read ")?
+                .1;
+            Some((at, rest.split(' ').next()?.parse().ok()?))
+        })
+        .collect();
+    for (at, reads) in &first_reads {
+        let restored = lines[..*at]
+            .iter()
+            .rposition(|l| l.contains("datafs: the window of the last clean stop"));
+        let walked = lines[..*at]
+            .iter()
+            .rposition(|l| l.contains("datafs: no window of a clean stop"));
+        if restored > walked && *reads > FIRST_CHANGE_READS {
+            return Err(format!(
+                "layer-time big: the first change after a clean stop read {reads} blocks, over {FIRST_CHANGE_READS}: the saved window was not used"
+            ));
+        }
+    }
+    if first_reads.is_empty() {
+        return Err(
+            "layer-time big: no line `datafs: the first change of this mount read`".to_owned(),
         );
     }
     // READY goes to init within 20 s of the start of every instance, through the walk of the data
@@ -575,6 +610,8 @@ mod tests {
             "datafs: the window of the last clean stop is the volume's",
             "datafs: no window of a clean stop: the volume is walked",
             "layerd: work/ held 1 names an earlier instance left, removed",
+            "datafs: the window of the last clean stop is the volume's again",
+            "datafs: the first change of this mount read 31 blocks of the device in 900 us",
             "layerd: READY to init 150 ms after the start",
             "layerd: READY to init 160 ms after the start",
             "layerd: READY to init 170 ms after the start",

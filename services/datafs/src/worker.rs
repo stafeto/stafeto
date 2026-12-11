@@ -966,6 +966,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         put_volume(server, fs);
                         sys::process_exit(1);
                     }
+                    // The first change of a mount tells the reads it made: after a clean stop the saved
+                    // window serves it and the count is the job's own, a few tens; with no window the
+                    // volume is walked and the changes are answered WALKING (probe image only).
+                    #[cfg(feature = "probe-restart")]
+                    let first_change = (datafs::server::changes_tree(request)
+                        && !FIRST_CHANGE_TOLD.load(core::sync::atomic::Ordering::Relaxed))
+                    .then(|| (fs.device().device.reads, rt::time::now()));
                     #[cfg(feature = "steps")]
                     let before = (work_ran().0, WAITED.load(Relaxed));
                     let reply = match datafs::server::part_of(request) {
@@ -984,6 +991,18 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         }
                         _ => server.handle(fs, job.owner, job.aux, request),
                     };
+                    #[cfg(feature = "probe-restart")]
+                    if let Some((reads, began)) = first_change
+                        && !server.walking()
+                        && !FIRST_CHANGE_TOLD.swap(true, core::sync::atomic::Ordering::Relaxed)
+                    {
+                        let took = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began));
+                        rt::println!(
+                            "datafs: the first change of this mount read {} blocks of the device in {} us",
+                            fs.device().device.reads.saturating_sub(reads),
+                            took / 1000
+                        );
+                    }
                     #[cfg(feature = "steps")]
                     if let Some((method, cell, count)) = datafs::server::part_of(request)
                         && cell != proto_data::INLINE
@@ -1672,6 +1691,11 @@ fn stop_decision() -> Drain {
     };
     datafs::stop::drain(queued, rt::time::ticks_to_ns(since))
 }
+
+/// The first change of the mount has told its reads (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static FIRST_CHANGE_TOLD: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// The stop: closes what is still open, unmounts the volume and makes its writes durable.
 fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
