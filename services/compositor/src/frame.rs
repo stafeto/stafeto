@@ -320,10 +320,9 @@ impl Pacer {
             self.counters.skipped += (k - p) as u32;
         }
         self.counters.releases += 1;
-        self.counters.take_max_ns = self
-            .counters
-            .take_max_ns
-            .max(now.saturating_sub(self.clock.start(k)));
+        let take = now.saturating_sub(self.clock.start(k));
+        self.counters.take_max_ns = self.counters.take_max_ns.max(take);
+        self.counters.last_take = (k, take);
         self.pending = None;
         self.work = Some(Work {
             k,
@@ -470,6 +469,34 @@ impl Pacer {
         Some(late)
     }
 
+    /// A late post of window `window`, as `Pace::take_late_post` gave it, goes in the log (the first
+    /// `LATE_POSTS` of a count) with the taking the service made last.
+    pub fn log_late_post(&mut self, window: u32, post: (u32, u64, u64, u64)) {
+        let (ordinal, k, start_ns, arrival_ns) = post;
+        let c = &mut self.counters;
+        if let Some(slot) = c.post_log.get_mut(c.posts_logged) {
+            *slot = Some(LatePost {
+                window,
+                ordinal,
+                k,
+                start_ns,
+                arrival_ns,
+                late_ns: arrival_ns.saturating_sub(start_ns),
+                prev_k: c.last_take.0,
+                prev_take_ns: c.last_take.1,
+            });
+            c.posts_logged += 1;
+        }
+    }
+
+    /// The next late post of the count that was not told yet.
+    pub fn next_late_post(&mut self) -> Option<LatePost> {
+        let c = &mut self.counters;
+        let post = c.post_log.get(c.posts_told).copied().flatten()?;
+        c.posts_told += 1;
+        Some(post)
+    }
+
     /// STATS' counters at `now`, in microseconds.
     pub fn stats(&self, now: u64) -> Stats {
         self.counters.snapshot(now, self.cap, self.clock.period)
@@ -519,6 +546,25 @@ impl LateFrame {
     }
 }
 
+/// How many late posts of windows a count keeps the record of.
+pub const LATE_POSTS: usize = 8;
+
+/// A post the service counted late (`Pace::posted`), with the facts the service measures itself:
+/// the window, the ordinal of the post among the window's posts, the period it was judged against
+/// (its index and start), its arrival and lateness, and the frame the service took last before the
+/// arrival (its period and how late the service's own timer woke for it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LatePost {
+    pub window: u32,
+    pub ordinal: u32,
+    pub k: u64,
+    pub start_ns: u64,
+    pub arrival_ns: u64,
+    pub late_ns: u64,
+    pub prev_k: u64,
+    pub prev_take_ns: u64,
+}
+
 /// The counters of the service and the greatest values, in nanoseconds.
 #[derive(Clone, Debug)]
 pub struct Counters {
@@ -543,6 +589,13 @@ pub struct Counters {
     /// them were told (`Pacer::next_late`).
     pub late_log: [Option<LateFrame>; LATE_LOG],
     pub late_told: usize,
+    /// The first late posts of the count (`Pacer::log_late_post`) and how many were told.
+    pub post_log: [Option<LatePost>; LATE_POSTS],
+    pub posts_logged: usize,
+    pub posts_told: usize,
+    /// The period of the frame taken last and the delay of its taking after its start. It stays
+    /// through a reset: a post of the first period of a count is judged by it.
+    pub last_take: (u64, u64),
 }
 
 impl Counters {
@@ -567,12 +620,18 @@ impl Counters {
             hist: [0; BUCKETS],
             late_log: [None; LATE_LOG],
             late_told: 0,
+            post_log: [None; LATE_POSTS],
+            posts_logged: 0,
+            posts_told: 0,
+            last_take: (0, 0),
         }
     }
 
-    /// Everything counted starts again from `now`; the period stays.
+    /// Everything counted starts again from `now`; the period and the last taking stay.
     pub fn reset(&mut self, now: u64) {
+        let last_take = self.last_take;
         *self = Counters::new(now, self.period);
+        self.last_take = last_take;
     }
 
     /// The reply's counters: times in microseconds (rounded down, at most
@@ -615,6 +674,9 @@ pub struct Pace {
     pub late: u32,
     pub missed: u32,
     pub late_max_ns: u64,
+    /// The last post counted late and not yet taken by `take_late_post`: its ordinal, the period it
+    /// was judged against, that period's start and the arrival.
+    late_post: Option<(u32, u64, u64, u64)>,
 }
 
 impl Pace {
@@ -628,7 +690,13 @@ impl Pace {
             late: 0,
             missed: 0,
             late_max_ns: 0,
+            late_post: None,
         }
+    }
+
+    /// The post counted late by the last `posted`, once.
+    pub fn take_late_post(&mut self) -> Option<(u32, u64, u64, u64)> {
+        self.late_post.take()
     }
 
     pub const fn interval(&self) -> u32 {
@@ -735,6 +803,7 @@ impl Pace {
             // next start.
             self.late += 1;
             self.late_max_ns = self.late_max_ns.max(now - due);
+            self.late_post = Some((self.posts, e, due, now));
             self.expected = None;
             None
         } else {
@@ -929,6 +998,60 @@ mod tests {
             (p.counters.late_told, p.counters.late_log),
             (0, [None; LATE_LOG])
         );
+    }
+
+    /// A post the service counts late is kept once for the window (`take_late_post`), with the
+    /// ordinal of the post, the period it was judged against and its start and arrival.
+    #[test]
+    fn a_late_post_is_kept_for_the_log() {
+        let c = clock();
+        let mut w = taken_at(1, 3);
+        assert_eq!(w.posted(&c, 3_500, false), Some(4));
+        assert_eq!(w.take_late_post(), None);
+        let mut w = taken_at(1, 3);
+        assert_eq!(w.posted(&c, 4_600, false), None);
+        assert_eq!(w.take_late_post(), Some((1, 4, 4_000, 4_600)));
+        // Told once.
+        assert_eq!(w.take_late_post(), None);
+    }
+
+    /// The log keeps the first LATE_POSTS posts of a count with the taking made last before each,
+    /// tells them once in order, and a reset forgets them and keeps the last taking.
+    #[test]
+    fn the_log_of_late_posts_is_bounded_and_told_in_order() {
+        let mut p = Pacer::new(1_000, T, 52);
+        let c = *p.clock();
+        p.change(c.start(2) - 1, None);
+        assert_eq!(p.fire(c.start(2) + 300), Fire::Take(2));
+        assert_eq!(p.counters.last_take, (2, 300));
+        for n in 0..(LATE_POSTS as u32 + 3) {
+            p.log_late_post(16, (n + 1, 3, c.start(3), c.start(3) + 100 + u64::from(n)));
+        }
+        assert_eq!(p.counters.posts_logged, LATE_POSTS);
+        let mut told = Vec::new();
+        while let Some(post) = p.next_late_post() {
+            told.push(post);
+        }
+        assert_eq!(told.len(), LATE_POSTS);
+        assert_eq!(
+            told[0],
+            LatePost {
+                window: 16,
+                ordinal: 1,
+                k: 3,
+                start_ns: c.start(3),
+                arrival_ns: c.start(3) + 100,
+                late_ns: 100,
+                prev_k: 2,
+                prev_take_ns: 300,
+            }
+        );
+        assert_eq!(told[7].ordinal, 8);
+        assert_eq!(p.next_late_post(), None);
+        p.counters.reset(c.start(6));
+        assert_eq!(p.counters.posts_logged, 0);
+        assert_eq!(p.next_late_post(), None);
+        assert_eq!(p.counters.last_take, (2, 300));
     }
 
     #[test]
