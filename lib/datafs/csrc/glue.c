@@ -81,6 +81,10 @@ struct datafs {
     // The host tests only: the program call (counted from the call that set it, 1 is the next) that
     // answers with a bad block (LFS_ERR_CORRUPT), once; 0 is none.
     uint32_t bad_prog;
+    // The walk of the volume in steps (datafs_walk_begin and datafs_walk_step): the walk, whether
+    // one is under way, and the bits it marks (the scratch of the window until the walk ends).
+    struct lfs_walk walk;
+    uint8_t walk_active;
     lfs_dir_t dir[DATAFS_DIRS];
     uint8_t dir_used[DATAFS_DIRS];
     // The cache of metadata blocks: the block each slot holds, the time of its last use (0 for an
@@ -557,9 +561,54 @@ int datafs_walk(struct datafs *d, void *ctx)
     return err;
 }
 
+// Starts the walk of the volume in steps, for a window that is empty: pass 0 counts the blocks the
+// tree claims, pass 1 marks them in the scratch of the window, and the window is the volume's when
+// the last step ends. Changes of the tree must wait for the end.
+void datafs_walk_begin(struct datafs *d)
+{
+    lfs_walk_begin(&d->lfs, &d->walk, d->lookahead_kept);
+    d->walk_active = 1;
+}
+
+// One step: 1 when the walk has ended (the window is made), 0 when more is to do, or a negative
+// error (a device that failed: the budget of a step ends it so, and the next call goes on).
+int datafs_walk_step(struct datafs *d, void *ctx)
+{
+    d->ctx = ctx;
+    if (!d->walk_active) {
+        return 1;
+    }
+    int err = lfs_walk_step(&d->lfs, &d->walk);
+    if (err) {
+        // no cache labelled with a block it did not load
+        d->lfs.rcache.block = NO_BLOCK;
+        return err;
+    }
+    // The window is the whole volume: the bits of the walk.
+    memcpy(d->lfs.lookahead.buffer, d->lookahead_kept, (d->lfs.block_count + 7) / 8);
+    d->lfs.lookahead.start = 0;
+    d->lfs.lookahead.next = 0;
+    d->lfs.lookahead.size = d->lfs.block_count;
+    d->lfs.lookahead.ckpoint = d->lfs.block_count;
+    d->walk_active = 0;
+    return 1;
+}
+
+// What the walk has found: out[0] whether one is under way, out[1] its pass (0 counts, 1 marks),
+// out[2] the blocks the tree claims so far (the pairs and the lists of the files; all of them when
+// the pass is 1), out[3] the pairs passed.
+void datafs_walk_info(const struct datafs *d, uint32_t *out)
+{
+    out[0] = d->walk_active;
+    out[1] = d->walk.pass;
+    out[2] = d->walk.claimed;
+    out[3] = d->walk.pairs;
+}
+
 int datafs_format(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    d->walk_active = 0;
     mc_clear(d);
     return lfs_format(&d->lfs, &d->cfg);
 }
@@ -571,6 +620,7 @@ int datafs_format(struct datafs *d, void *ctx)
 int datafs_mount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    d->walk_active = 0;
     mc_clear(d);
     int err = lfs_mount(&d->lfs, &d->cfg);
     if (err < 0) {

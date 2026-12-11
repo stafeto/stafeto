@@ -5567,6 +5567,144 @@ int lfs_fs_traverse_(lfs_t *lfs,
     return 0;
 }
 
+// stafeto: the walk of the volume in steps (see struct lfs_walk in lfs.h).
+static void lfs_walk_restart_(struct lfs_walk *walk) {
+    walk->state = 0;
+    walk->tail[0] = 0;
+    walk->tail[1] = 1;
+    walk->id = 0;
+    walk->tortoise.pair[0] = LFS_BLOCK_NULL;
+    walk->tortoise.pair[1] = LFS_BLOCK_NULL;
+    walk->tortoise.i = 1;
+    walk->tortoise.period = 1;
+    walk->pairs = 0;
+}
+
+static void lfs_walk_mark(lfs_t *lfs, struct lfs_walk *walk, lfs_block_t block) {
+    if (block >= lfs->block_count) {
+        return;
+    }
+    if (!(walk->bits[block / 8] & (1U << (block % 8)))) {
+        walk->bits[block / 8] |= 1U << (block % 8);
+        walk->marked += 1;
+    }
+}
+
+void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits) {
+    memset(walk, 0, sizeof(*walk));
+    walk->bits = bits;
+    memset(bits, 0, (lfs->block_count + 7) / 8);
+    lfs_walk_restart_(walk);
+}
+
+int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
+    while (!walk->done) {
+        if (walk->state == 0) {
+            if (lfs_pair_isnull(walk->tail)) {
+                if (walk->pass == 0) {
+                    walk->pass = 1;
+                    lfs_walk_restart_(walk);
+                    continue;
+                }
+                walk->done = 1;
+                break;
+            }
+            lfs_mdir_t next;
+            int err = lfs_dir_fetch(lfs, &next, walk->tail);
+            if (err) {
+                return err;
+            }
+            lfs_mdir_t at = {.tail = {walk->tail[0], walk->tail[1]}};
+            struct lfs_tortoise_t tortoise = {
+                .pair = {walk->tortoise.pair[0], walk->tortoise.pair[1]},
+                .i = walk->tortoise.i,
+                .period = walk->tortoise.period,
+            };
+            if (lfs_tortoise_detectcycles(&at, &tortoise) < 0) {
+                return LFS_ERR_CORRUPT;
+            }
+            walk->tortoise.pair[0] = tortoise.pair[0];
+            walk->tortoise.pair[1] = tortoise.pair[1];
+            walk->tortoise.i = tortoise.i;
+            walk->tortoise.period = tortoise.period;
+            if (walk->pass == 0) {
+                walk->claimed += 2;
+            } else {
+                lfs_walk_mark(lfs, walk, walk->tail[0]);
+                lfs_walk_mark(lfs, walk, walk->tail[1]);
+            }
+            walk->pairs += 1;
+            walk->dir = next;
+            walk->tail[0] = next.tail[0];
+            walk->tail[1] = next.tail[1];
+            walk->id = 0;
+            walk->state = 1;
+        }
+        if (walk->state == 1) {
+            while (walk->id < walk->dir.count) {
+                struct lfs_ctz ctz;
+                lfs_stag_t tag = lfs_dir_get(lfs, &walk->dir,
+                        LFS_MKTAG(0x700, 0x3ff, 0),
+                        LFS_MKTAG(LFS_TYPE_STRUCT, walk->id, sizeof(ctz)), &ctz);
+                if (tag < 0) {
+                    if (tag == LFS_ERR_NOENT) {
+                        walk->id += 1;
+                        continue;
+                    }
+                    return tag;
+                }
+                lfs_ctz_fromle32(&ctz);
+                if (lfs_tag_type3(tag) == LFS_TYPE_CTZSTRUCT && ctz.size != 0) {
+                    lfs_off_t index = lfs_ctz_index(lfs, &(lfs_off_t){ctz.size-1});
+                    if (walk->pass == 0) {
+                        walk->claimed += index + 1;
+                        walk->id += 1;
+                        continue;
+                    }
+                    walk->head = ctz.head;
+                    walk->index = index;
+                    walk->state = 2;
+                    break;
+                }
+                if (walk->pass == 1 && lfs_tag_type3(tag) == LFS_TYPE_DIRSTRUCT) {
+                    for (int i = 0; i < 2; i++) {
+                        lfs_walk_mark(lfs, walk, (&ctz.head)[i]);
+                    }
+                }
+                walk->id += 1;
+            }
+            if (walk->state == 1) {
+                walk->state = 0;
+                continue;
+            }
+        }
+        // the list of a file: the blocks as lfs_ctz_traverse gives them
+        while (walk->state == 2) {
+            lfs_walk_mark(lfs, walk, walk->head);
+            if (walk->index == 0) {
+                walk->state = 1;
+                walk->id += 1;
+                break;
+            }
+            lfs_block_t heads[2];
+            int count = 2 - (walk->index & 1);
+            int err = lfs_bd_read_data(lfs, NULL, &lfs->rcache, count*sizeof(walk->head),
+                    walk->head, 0, &heads, count*sizeof(walk->head));
+            if (err) {
+                return err;
+            }
+            heads[0] = lfs_fromle32(heads[0]);
+            heads[1] = lfs_fromle32(heads[1]);
+            for (int i = 0; i < count-1; i++) {
+                lfs_walk_mark(lfs, walk, heads[i]);
+            }
+            walk->head = heads[count-1];
+            walk->index -= count;
+        }
+    }
+    return 0;
+}
+
 #ifndef LFS_READONLY
 #ifdef LFS_PRED_CHECK
 // The map and a walk of the list must say the same.

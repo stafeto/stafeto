@@ -639,6 +639,46 @@ int lfs_remove(lfs_t *lfs, const char *path);
 int lfs_rename(lfs_t *lfs, const char *oldpath, const char *newpath);
 #endif
 
+// The walk of the volume in steps (a change of stafeto)
+//
+// lfs_walk_step goes through the tree as lfs_fs_traverse does, but a call that fails (the device
+// answers an error, as the budget of reads of a step does) leaves the walk where it was and the
+// next call goes on. Pass 0 counts the blocks the lists of the files claim (a list of `n` blocks
+// is known from the size of the file) and 2 for each pair of the list, and reads no block of a
+// file: the used count is exact when it ends. Pass 1 marks every block the tree refers to in
+// `bits` (one bit for each block of the volume). A change of the tree between two calls makes
+// the walk wrong: the caller holds the changes back until it ends.
+struct lfs_walk {
+    uint8_t pass;
+    // 0 at a pair of the list, 1 in the entries of a directory, 2 in the list of a file
+    uint8_t state;
+    uint8_t done;
+    lfs_mdir_t dir;
+    // the pair of the list to fetch next
+    lfs_block_t tail[2];
+    uint16_t id;
+    // the next block of the list of the file, and its index
+    lfs_block_t head;
+    lfs_off_t index;
+    uint8_t *bits;
+    struct {
+        lfs_block_t pair[2];
+        lfs_size_t i;
+        lfs_size_t period;
+    } tortoise;
+    // pairs passed in this pass, blocks claimed (pass 0), blocks newly marked (pass 1)
+    uint32_t pairs;
+    uint32_t claimed;
+    uint32_t marked;
+};
+
+// Starts a walk: `bits` holds (block_count + 7) / 8 bytes, zeroed here.
+void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits);
+
+// Goes on with the walk: 0 when it has ended (`walk->done`), or a negative error code with the
+// walk left at the last whole unit (a pair, an entry, a block of a list).
+int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
+
 // Find info about a file or directory
 //
 // Fills out the info structure, based on the specified file or directory.

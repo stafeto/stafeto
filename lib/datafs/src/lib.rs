@@ -50,6 +50,8 @@ mod tests_reads;
 #[cfg(test)]
 mod tests_scale;
 #[cfg(test)]
+mod tests_statfs;
+#[cfg(test)]
 mod tests_storage;
 #[cfg(test)]
 mod tests_tail;

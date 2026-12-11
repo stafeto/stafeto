@@ -51,6 +51,7 @@ break-datafs-cell-kept = []
 # lib/datafs.
 break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]
 break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
+break-datafs-statfs-walks = ["datafs/break-datafs-statfs-walks"]
 # The worker tells how long it takes to wake after a kick of the request thread (`datafs: worker
 # wake mean ... us max ... us over N`, at most once a second), for `cargo xtask layer-load`.
 wake-stats = []

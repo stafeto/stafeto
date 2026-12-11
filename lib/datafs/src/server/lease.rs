@@ -708,6 +708,10 @@ impl Server {
             {
                 held[i] = true;
             }
+            // The jobs that change the tree wait while the volume is walked in steps.
+            if self.walking() && super::changes_tree(jobs[i].request) {
+                held[i] = true;
+            }
             if held[i] {
                 parked |= 1 << i;
             }

@@ -490,6 +490,10 @@ pub struct Fs<'a, D: Device> {
     /// right only while the count is the same, since a commit that relocates a directory's pair
     /// succeeds and the chain would keep the pair that no longer holds the directory.
     chains_at: u32,
+    /// Tests: STATFS walks the volume itself when the window is empty, as the tests written before the
+    /// walk in steps expect; the tests of the walk in steps turn it off.
+    #[cfg(test)]
+    pub(crate) lazy_walk: bool,
 }
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
@@ -565,6 +569,8 @@ impl<'a, D: Device> Fs<'a, D> {
             budget_spent: false,
             chain_limit: 0,
             chains_at: 0,
+            #[cfg(test)]
+            lazy_walk: true,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -845,14 +851,86 @@ impl<'a, D: Device> Fs<'a, D> {
         if capacity < self.blocks() {
             return Ok(self.blocks().saturating_sub(self.used_blocks()?));
         }
-        // An empty window (after the mount, or after a walk that was stopped and had written) is filled by a walk.
+        // An empty window (after the mount, or after a walk that was stopped and had written) is
+        // filled by the walk in steps, which the worker starts at once (`walk_begin`); until it ends
+        // the free count is the lower bound of `walk_free`. The break
+        // `break-datafs-statfs-walks` walks inside the call, as the service did.
+        if self.window_state().2 == 0 {
+            #[cfg(test)]
+            let inside = self.lazy_walk;
+            #[cfg(not(test))]
+            let inside = false;
+            if inside || cfg!(feature = "break-datafs-statfs-walks") {
+                self.walk()?;
+            } else {
+                return Ok(self.walk_free());
+            }
+        }
         // A window that was filled in the middle of a request is as long as the checkpoint allowed
         // (shorter than the volume at times); its bits give a count that is low, never high, and the
         // worker walks again in the idle (`Fs::window_short`).
-        if self.window_state().2 == 0 {
-            self.walk()?;
-        }
         Ok(self.window_free())
+    }
+
+    /// The free blocks while the window is empty: never more than there are. When the first pass of
+    /// the walk in steps has ended it knows every block the tree claims (the pairs and the lists of
+    /// the files, which the sizes of the files give with no read of their blocks), so the count is
+    /// exact; before that nothing is known of the part of the tree not yet passed, and the count is
+    /// total less used so far less everything not yet passed, which is 0.
+    pub fn walk_free(&self) -> u64 {
+        let info = self.walk_info();
+        if info.active && info.pass == 0 {
+            return 0;
+        }
+        if !info.active && self.window_state().2 == 0 {
+            return 0;
+        }
+        self.blocks().saturating_sub(u64::from(info.claimed))
+    }
+
+    /// Starts the walk of the volume in steps (`walk_step`) for an empty window. The changes of the
+    /// tree wait until it has ended.
+    pub fn walk_begin(&mut self) {
+        // SAFETY: the state is the one `Fs::new` set up.
+        unsafe { datafs_walk_begin(self.state.0.as_mut_ptr().cast()) };
+    }
+
+    /// One step of the walk, reading at most `budget` blocks of the device.
+    pub fn walk_step(&mut self, budget: u32) -> WalkStep {
+        self.set_budget(Some(budget));
+        // SAFETY: as `walk`.
+        let r = self.call(|d, ctx| unsafe { datafs_walk_step(d, ctx) });
+        self.budget = None;
+        match r {
+            1 => WalkStep::Done,
+            0 => WalkStep::More,
+            _ if self.budget_spent => WalkStep::More,
+            code => WalkStep::Failed(Error::from_code(code)),
+        }
+    }
+
+    /// The walk to its end in one go, for the tests and the break.
+    pub fn walk_steps_to_the_end(&mut self) -> Res<()> {
+        loop {
+            match self.walk_step(u32::MAX) {
+                WalkStep::Done => return Ok(()),
+                WalkStep::More => {}
+                WalkStep::Failed(e) => return Err(e),
+            }
+        }
+    }
+
+    /// What the walk in steps has found.
+    pub fn walk_info(&self) -> WalkInfo {
+        let mut out = [0u32; 4];
+        // SAFETY: the function writes four words.
+        unsafe { datafs_walk_info(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
+        WalkInfo {
+            active: out[0] != 0,
+            pass: out[1],
+            claimed: out[2],
+            pairs: out[3],
+        }
     }
 
     /// The most blocks a walk could add to the free count: twice the blocks the allocator has
@@ -1355,6 +1433,9 @@ unsafe extern "C" {
         pair1: u32,
     );
     fn datafs_clear_hints(d: *mut c_void);
+    fn datafs_walk_begin(d: *mut c_void);
+    fn datafs_walk_step(d: *mut c_void, ctx: *mut c_void) -> c_int;
+    fn datafs_walk_info(d: *const c_void, out: *mut u32);
     fn datafs_relocations(d: *const c_void) -> u32;
     fn datafs_hint_hash(bytes: *const c_char, len: u32) -> u32;
     fn datafs_stat_attr(
@@ -1653,6 +1734,29 @@ impl<D: Device> Fs<'_, D> {
             },
         }
     }
+}
+
+/// How a step of the walk of the volume ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WalkStep {
+    /// The walk is over and the window is the volume's.
+    Done,
+    /// The budget of reads was spent: the next step goes on.
+    More,
+    Failed(Error),
+}
+
+/// What the walk of the volume in steps has found so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkInfo {
+    /// Whether a walk is under way.
+    pub active: bool,
+    /// Its pass: 0 counts the blocks the tree claims, 1 marks them.
+    pub pass: u32,
+    /// The blocks the tree claims so far (all of them from pass 1 on).
+    pub claimed: u32,
+    /// The pairs of the list passed in the pass.
+    pub pairs: u32,
 }
 
 /// What a walk of a path (`Fs::path_attrs_chain`, `Fs::walk_chain`) found.

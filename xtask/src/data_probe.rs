@@ -203,10 +203,16 @@ fn steps_verdict(
     Ok(rows)
 }
 
-const fn programs(crash: bool) -> [ImageProgram; 5] {
+const fn programs(crash: bool, statfs_walks: bool) -> [ImageProgram; 5] {
     // The crash runs stop the machine at a sector and count nothing else; the others print the
     // longest step of each kind of the request loop (rt's step-stats).
-    let datafs: &'static [&'static str] = if crash { &["crash"] } else { &["steps"] };
+    let datafs: &'static [&'static str] = if crash {
+        &["crash"]
+    } else if statfs_walks {
+        &["steps", "break-datafs-statfs-walks"]
+    } else {
+        &["steps"]
+    };
     [
         ("init", "init", INIT_STACK_SIZE, &["table-data-probe"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -215,8 +221,11 @@ const fn programs(crash: bool) -> [ImageProgram; 5] {
         ("data-probe", "data-probe", DATA_PROBE_STACK_SIZE, &[]),
     ]
 }
-pub const PROGRAMS: [ImageProgram; 5] = programs(false);
-const PROGRAMS_CRASH: [ImageProgram; 5] = programs(true);
+pub const PROGRAMS: [ImageProgram; 5] = programs(false, false);
+const PROGRAMS_CRASH: [ImageProgram; 5] = programs(true, false);
+/// The service with the break `break-datafs-statfs-walks` (`data-probe fill breaks`).
+const PROGRAMS_STATFS_WALKS: [ImageProgram; 5] = programs(false, true);
+static STATFS_BREAK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The disk of a run: named by the process and the variant, removed at the end.
 struct Disk(PathBuf);
@@ -270,6 +279,8 @@ fn image(
     ];
     let programs: &'static [ImageProgram] = if crash_at.is_some() {
         &PROGRAMS_CRASH
+    } else if STATFS_BREAK.load(std::sync::atomic::Ordering::Relaxed) {
+        &PROGRAMS_STATFS_WALKS
     } else {
         &PROGRAMS
     };
@@ -738,6 +749,28 @@ pub fn fill() -> Result<(), String> {
     Ok(())
 }
 
+/// `data-probe fill breaks`: the service with `break-datafs-statfs-walks` makes the first STATFS at
+/// READY walk the volume inside its request, and the gate of the reads of a step must fail on it.
+pub fn fill_breaks() -> Result<(), String> {
+    STATFS_BREAK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let built = Built {
+        kernel: build(Variant::Normal)?,
+    };
+    let caught = qemu::on_cpus(1, || fill_on(&built, 1).map(|_| ()));
+    STATFS_BREAK.store(false, std::sync::atomic::Ordering::Relaxed);
+    match caught {
+        Err(why) if why.contains("blocks of the device") && why.contains("Statfs") => {
+            println!(
+                "data-probe fill breaks: break-datafs-statfs-walks is caught by the gate of the reads of a step ({why})"
+            );
+            Ok(())
+        }
+        other => Err(format!(
+            "data-probe fill breaks: break-datafs-statfs-walks passed the gate: {other:?}"
+        )),
+    }
+}
+
 /// What a run on `cpus` CPUs found.
 struct Filled {
     /// The reads a second of the first walk.
@@ -843,6 +876,23 @@ fn fill_on(built: &Built, cpus: usize) -> Result<Filled, String> {
         "measuring boot",
     )?;
     report(&measured, &format!("{cpus} CPUs, the boot that measures"));
+    // The reads of a step (issue #749): the volume is walked in steps and no step, the first STATFS
+    // at READY included, reads more blocks than its row of `READS_PER_STEP`.
+    for (what, lines) in [("quiet", &settled), ("measuring", &measured)] {
+        // The quiet boot makes no request: it has no step to judge.
+        if crate::layer_steps::step_reads(lines).is_empty() && what == "quiet" {
+            continue;
+        }
+        let rows = crate::layer_steps::reads_gate(lines)
+            .map_err(|e| format!("data-probe fill ({cpus} CPUs, the {what} boot): {e}"))?;
+        println!(
+            "data-probe fill ({cpus} CPUs): device reads of the longest step of each method in the {what} boot (gated by READS_PER_STEP): {}",
+            rows.iter()
+                .map(|(m, r, row)| format!("{m} {r} of {row}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
     let checked = fill_checks(&settled, &measured, cpus)?;
     for line in &checked.lines {
         println!("data-probe fill ({cpus} CPUs): {line}");
@@ -1109,6 +1159,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(),
         Some("fill") if args.len() == 1 => fill(),
+        Some("fill") if args.len() == 2 && args[1] == "breaks" => fill_breaks(),
         Some(other) => Err(format!("data-probe: unknown argument {other}")),
     }
 }

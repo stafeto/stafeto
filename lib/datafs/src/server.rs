@@ -358,6 +358,10 @@ pub struct Server {
     walk: PathWalk,
     /// The walks of the deep paths of the job that runs, in steps (`deep.rs`).
     deep: deep::Deep,
+    /// The walk of the volume in steps is under way: the jobs that change the tree wait for its end
+    /// (`changes_tree`), since a change between two steps could move a block into the part already
+    /// walked.
+    walking: bool,
     counts: [Counted; COUNT_CACHE],
     counts_hand: usize,
     /// The count of the metadata pairs of the volume: what the last walk of the list found
@@ -557,6 +561,42 @@ fn visible(path: &[u8], native: bool) -> Res<()> {
         Ok(())
     }
 }
+/// Whether the request may change the tree of the volume (a name, a file, an attribute): the jobs
+/// that do wait while the volume is walked in steps. A read, a listing, a STATFS, a close and the
+/// calls on a session or a handle go on.
+pub fn changes_tree(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return false;
+    };
+    match Method::from_number(header.method) {
+        Some(
+            Method::Write
+            | Method::Pwrite
+            | Method::WriteFrom
+            | Method::PwriteFrom
+            | Method::Fsync
+            | Method::Truncate
+            | Method::Mkdir
+            | Method::MkdirNumbered
+            | Method::OpenNumbered
+            | Method::Unlink
+            | Method::Rmdir
+            | Method::Rename
+            | Method::Chmod
+            | Method::Chown
+            | Method::Fchmod
+            | Method::Fchown
+            | Method::Utimens
+            | Method::Futimens,
+        ) => true,
+        Some(Method::Open) => r
+            .u32()
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        _ => false,
+    }
+}
+
 /// Whether the request may take blocks from the allocator: a write, a new directory, a file made or
 /// grown, a rename (which may split a directory). With an empty window such a request walks the
 /// whole volume to find its blocks; while the service stops, the worker answers it with the stop
@@ -607,6 +647,7 @@ impl Server {
             pending: [None; DIRS],
             walk: PathWalk::EMPTY,
             deep: deep::Deep::new(),
+            walking: false,
             counts: [Counted {
                 used: false,
                 path: PathBuf::EMPTY,
@@ -670,6 +711,16 @@ impl Server {
         } else {
             epoch & EPOCH_MASK
         };
+    }
+
+    /// The walk of the volume in steps begins or ends: while it is under way the jobs that change
+    /// the tree are held back by `pick`.
+    pub fn set_walking(&mut self, on: bool) {
+        self.walking = on;
+    }
+
+    pub fn walking(&self) -> bool {
+        self.walking
     }
 
     pub fn open_count(&self) -> usize {

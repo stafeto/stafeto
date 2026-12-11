@@ -82,6 +82,9 @@ break-datafs-pred-tail = []
 # directory walks the whole list of pairs in one step.
 break-datafs-step-uncapped = []
 break-datafs-walk-whole-tree = ["pred-map-off"]
+# `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
+# empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).
+break-datafs-statfs-walks = []
 
 [dependencies]
 littlefs = { path = "../../third-party/littlefs" }

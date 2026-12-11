@@ -23,8 +23,8 @@ pub const READS_CEILING: u32 = 256;
 /// layered root (`layer-steps`), up to a multiple of 8. The methods that read or write a portion of a
 /// file cost the walk of its block index and the portion (a part of 64 KiB is 16 blocks); the methods
 /// that only look at tables of the service (the sessions, the handles, the passes) read no block and
-/// have 8. STATFS keeps the ceiling: it walks the volume inside the request when the first walk of the
-/// worker is not done, which is the walk that yields to a queued job (`tests_walk`).
+/// have 8. STATFS has 8 as well: it never walks the volume (`Fs::free_blocks`), the walk that fills the
+/// window is its own step (`VOLUME_WALK_STEP_READS`, `Fs::walk_step`).
 /// No row is above `READS_CEILING`, and a row never goes up.
 pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Open, WALK_STEP_READS),
@@ -42,7 +42,7 @@ pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Rename, WALK_STEP_READS),
     (Method::Readdir, 8),
     (Method::Rewind, 8),
-    (Method::Statfs, READS_CEILING),
+    (Method::Statfs, 8),
     (Method::Pread, 8),
     (Method::Pwrite, 16),
     (Method::Clone, 8),
@@ -75,6 +75,9 @@ pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::ReadOnly, 8),
     (Method::ReadWrite, 8),
 ];
+
+/// The device reads one step of the walk of the volume may make (`Fs::walk_step`): the ceiling.
+pub const VOLUME_WALK_STEP_READS: u32 = READS_CEILING;
 
 /// The reads a step of the copy of a tail may make (`TAIL_SLICE_BLOCKS` blocks, `Server::tail_step`):
 /// the longest measured (74 on the host, `tests_reads`), up to a multiple of 8.

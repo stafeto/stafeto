@@ -772,6 +772,9 @@ pub fn reads_row(name: &str) -> Option<u32> {
     if name == "Tail" {
         return Some(datafs::reads::TAIL_STEP_READS);
     }
+    if name == "Walk" {
+        return Some(datafs::reads::VOLUME_WALK_STEP_READS);
+    }
     datafs::reads::READS_PER_STEP
         .iter()
         .find(|(method, _)| format!("{method:?}") == name)

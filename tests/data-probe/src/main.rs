@@ -874,6 +874,9 @@ fn statfs(c: &Client) -> Result<(u64, u64), Fail> {
 /// volume this full at the slowest device the bounds allow (60 s) and a little more.
 const QUIET_FOR_REFRESH_NS: u64 = 65_000_000_000;
 
+/// How long the probe waits for the first walk after the mount: at most 60 s (limit 4.3).
+const WALK_WAIT_NS: u64 = 65_000_000_000;
+
 /// The lines of `fill` (see the head of the file): each is one measurement of the service on a volume
 /// of 1 GiB that is mostly full. The times are the client's, from the send to the reply.
 fn measure_fill(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
@@ -883,6 +886,11 @@ fn measure_fill(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
         "data-probe: fill first call {} us, {blocks} blocks, {free} free",
         now_us() - at
     );
+    // The service walks the volume in steps from the mount, and the jobs that change the tree wait for
+    // its end: the probe keeps quiet for the walk of a volume this full at the slowest device the
+    // bounds allow (60 s) before it measures the calls that change it.
+    let level = sys::thread_info(&start.thread).map_or(1, |info| info.base);
+    sleep(level, WALK_WAIT_NS);
     // The listing of a directory of 1,000 entries, as the loop of a client reads it.
     let dir = wire(c.open(b"/rd", p::DIRECTORY | p::READ), "open /rd")?;
     let (begun, mut calls, mut entries, mut longest) = (now_us(), 0u32, 0u32, 0u64);
