@@ -116,3 +116,5 @@ a `fork` for each case and `/proc/self/fd`), `weston --backend=headless` with `w
 the module of the backend, the images of weston and the programs of the packages. The program objects
 are linked into Rust programs the way the other C programs are: `target/weston/weston.o` has `main`
 (`frontend/executable.c`), the clients have theirs.
+
+All the clients of one process tree share the 32 descriptions in flight of their root (`INFLIGHT_PER_ROOT` of the pipe service): a compositor with many clients in one tree meets ETOOMANYREFS when the clients send faster than it reads. Accounting for each client is the scope of #768.
