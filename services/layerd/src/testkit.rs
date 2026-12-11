@@ -65,6 +65,9 @@ pub struct FakeVolume {
     /// for no wait (`Volume::walk_waits(false)`), one for each count: the data service that walks
     /// its volume after a stop that was not clean.
     pub walking_for: u32,
+    /// The next call of this name (`unlink`, `truncate`, ...) answers WALKING once, while the caller
+    /// asked for no wait.
+    pub walking_at: Option<&'static str>,
     no_wait: bool,
     waited: Option<std::string::String>,
     /// The waits given, for a test that wants to see the path was taken twice.
@@ -161,6 +164,10 @@ impl FakeVolume {
 
     fn check(&mut self, call: &str) -> R<()> {
         self.calls.push(call.into());
+        if self.no_wait && self.walking_at == Some(call) {
+            self.walking_at = None;
+            return Err(st(d::WALKING));
+        }
         if self.walking_for > 0
             && self.no_wait
             && matches!(
@@ -353,7 +360,7 @@ impl Volume for FakeVolume {
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
         self.gate(std::format!("open {path:?} {flags} {mode}"))?;
         // An open that creates is a change of the tree: it meets the walk of the data service.
-        if flags & d::CREATE != 0 && self.walking_for > 0 && self.no_wait {
+        if flags & (d::CREATE | d::TRUNCATE) != 0 && self.walking_for > 0 && self.no_wait {
             self.calls.push("open".into());
             self.walking_for -= 1;
             return Err(st(d::WALKING));

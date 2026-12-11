@@ -611,6 +611,12 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             bind(session)?;
             continue;
         }
+        // The data file service walks its volume and nothing was done: the same request goes again
+        // every 20 ms, with no window; a signal ends the wait where the call may fail with EINTR.
+        if pure::again(status, crate::data::busy_code()) == pure::Again::Walking {
+            crate::data::pause_for(20_000_000, !interruptible)?;
+            continue;
+        }
         if is_busy(status) && busy.wait()? {
             continue;
         }
