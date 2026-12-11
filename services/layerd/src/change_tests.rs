@@ -3144,7 +3144,7 @@ fn a_failed_copy_tells_its_waiters_the_failure_and_leaves_nothing_in_work() {
 }
 
 #[test]
-fn twelve_copies_are_taken_and_the_next_request_is_told_to_ask_again() {
+fn twelve_copies_are_taken_and_the_next_request_is_told_to_wait_for_a_place() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
@@ -3157,10 +3157,8 @@ fn twelve_copies_are_taken_and_the_next_request_is_told_to_ask_again() {
         }
     }
     assert_eq!(pumped.len(), crate::copy::ACTIVE);
-    assert_eq!(
-        open(&mut core, 0, f::WRITE_ONLY, "/etc/big12").err(),
-        Some(st(proto_layer::STARTING))
-    );
+    let (reply, _) = open(&mut core, 0, f::WRITE_ONLY, "/etc/big12").unwrap();
+    assert_eq!(copying(&reply), crate::copy::Event::CopyPlace.ticket());
     // The same file as one of the twelve is no new place: its ticket again.
     let (reply, _) = open(&mut core, 0, f::WRITE_ONLY, "/etc/big05").unwrap();
     copying(&reply);
@@ -3714,7 +3712,7 @@ fn two_renames_of_one_file_share_a_copy_and_the_second_finds_the_name_gone() {
 }
 
 #[test]
-fn a_full_table_of_copies_tells_a_rename_to_ask_again() {
+fn a_full_table_of_copies_tells_a_rename_to_wait_for_a_place() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
@@ -3724,10 +3722,12 @@ fn a_full_table_of_copies_tells_a_rename_to_ask_again() {
         // The loop hands a copy to the worker as soon as one of its places is free.
         let _ = core.copies.next_order();
     }
-    assert_eq!(
-        rename(&mut core, 0, "/etc/copyme", "/etc/x").err(),
-        Some(st(proto_layer::STARTING))
-    );
+    // The answer is COPYING with the ticket of the event COPY PLACE: the program waits for a place
+    // as for a copy and sends the rename again. Nothing was reserved or made.
+    let reserved = core.copies.reserved;
+    let reply = change(&mut core, 0, ChangeOp::Rename, 0, "/etc/copyme", "/etc/x").unwrap();
+    assert_eq!(copying(&reply), crate::copy::Event::CopyPlace.ticket());
+    assert_eq!(core.copies.reserved, reserved);
     assert!(node(&core, "/.layers/00/etc/.wh.copyme").is_none());
     // A file in work is no new place.
     let reply = change(&mut core, 0, ChangeOp::Rename, 0, "/etc/big05", "/etc/x").unwrap();

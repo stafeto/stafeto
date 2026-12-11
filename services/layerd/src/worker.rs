@@ -431,7 +431,11 @@ extern "C" fn run(_: u64) -> ! {
     let done = Handle::<Channel>::borrowed(abi::Handle(DONE.load(Acquire)));
     let mut moves = moves();
     let mut copier = Copier::new();
+    #[cfg(feature = "probe-slow-copy")]
+    let mut slow = Slow::new(&jobs);
     loop {
+        #[cfg(feature = "probe-slow-copy")]
+        slow.release(&done);
         take_orders(&mut copier);
         // The break `break-layerd-commit-budgeted` leaves the writes to the hasher.
         let commit = !cfg!(feature = "break-layerd-commit-budgeted") && commit_ordered();
@@ -451,19 +455,82 @@ extern "C" fn run(_: u64) -> ! {
             }
             Turn::Copy => {
                 if let Some(ended) = copier.turn(&mut moves) {
-                    let place = &ORDERS.0[usize::from(ended.place)];
-                    // SAFETY: the place is TAKEN: the loop does not look at it before the store
-                    // below.
-                    unsafe { *place.ended.get() = Some(ended) };
-                    place.state.store(ENDED, Release);
-                    let _ = sys::notify(&done, 1);
+                    // `probe-slow-copy`: the end of each copy is held back 7 s by a timer, so
+                    // that a copy of the probe outlasts the window of 6.2 s that TCG's fast copies
+                    // stay under; the thread goes on with the other copies meanwhile.
+                    #[cfg(feature = "probe-slow-copy")]
+                    {
+                        slow.hold(ended);
+                        continue;
+                    }
+                    #[cfg(not(feature = "probe-slow-copy"))]
+                    publish_ended(&done, ended);
                 }
             }
             Turn::Idle => {
                 // Nothing to do: wait for the loop's kick. A kick that came since the look at the
                 // orders is still pending.
+                #[cfg(feature = "probe-slow-copy")]
+                slow.arm();
                 let _ = sys::receive(&jobs);
             }
+        }
+    }
+}
+
+/// The end of a copy goes to the loop: the place says ENDED and the loop is notified.
+fn publish_ended(done: &Handle<Channel>, ended: Ended) {
+    let place = &ORDERS.0[usize::from(ended.place)];
+    // SAFETY: the place is TAKEN: the loop does not look at it before the store below.
+    unsafe { *place.ended.get() = Some(ended) };
+    place.state.store(ENDED, Release);
+    let _ = sys::notify(done, 1);
+}
+
+/// `probe-slow-copy`: the ends of the copies that wait for their time (7 s after the last byte) and
+/// the timer that wakes the thread for the first of them.
+#[cfg(feature = "probe-slow-copy")]
+struct Slow {
+    held: [Option<(Ended, u64)>; PLACES],
+    timer: Option<Handle<rt::handle::Timer>>,
+}
+
+#[cfg(feature = "probe-slow-copy")]
+impl Slow {
+    const HOLD_NS: u64 = 7_000_000_000;
+
+    fn new(jobs: &Handle<Channel>) -> Self {
+        Slow {
+            held: [None; PLACES],
+            timer: sys::timer_create(jobs, base()).ok(),
+        }
+    }
+
+    fn hold(&mut self, ended: Ended) {
+        let due = sys::clock_now().unwrap_or(0) + Self::HOLD_NS;
+        if let Some(at) = self.held.iter_mut().find(|h| h.is_none()) {
+            *at = Some((ended, due));
+        }
+    }
+
+    /// The copies whose time has come end now.
+    fn release(&mut self, done: &Handle<Channel>) {
+        let now = sys::clock_now().unwrap_or(0);
+        for at in &mut self.held {
+            if let Some((ended, due)) = *at
+                && due <= now
+            {
+                *at = None;
+                publish_ended(done, ended);
+            }
+        }
+    }
+
+    /// Before the thread waits for a kick: the timer is set for the first end that waits.
+    fn arm(&mut self) {
+        let first = self.held.iter().flatten().map(|(_, due)| *due).min();
+        if let (Some(due), Some(timer)) = (first, &self.timer) {
+            let _ = sys::timer_set(timer, due);
         }
     }
 }

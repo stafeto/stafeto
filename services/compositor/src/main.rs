@@ -2753,6 +2753,12 @@ impl Compositor {
         };
         match posted {
             Ok((replaced, due)) => {
+                // A post the service counted late goes in the log of the count, with the taking
+                // it made last (the facts `compositor: late post` tells).
+                if let Some(late) = self.scene.pace_mut(i).and_then(|p| p.take_late_post()) {
+                    let id = self.scene.window(i).map_or(i as u32, |w| w.id);
+                    self.pacer.log_late_post(id, late);
+                }
                 if let Some(b) = replaced
                     && let Some(notify) = &self.extra[i].notify
                 {
@@ -3028,6 +3034,19 @@ impl Compositor {
                 late.device_ns / 1_000,
                 late.frame_ns() / 1_000,
                 late.cause()
+            );
+        } else if !reset && let Some(post) = self.pacer.next_late_post() {
+            // The first late posts of the count, one a step as the late frames are told.
+            rt::println!(
+                "compositor: late post window {} post {} period {} start {} us arrived {} us late {} us after the frame of period {} taken {} us late",
+                post.window,
+                post.ordinal,
+                post.k,
+                post.start_ns / 1_000,
+                post.arrival_ns / 1_000,
+                post.late_ns / 1_000,
+                post.prev_k,
+                post.prev_take_ns / 1_000
             );
         }
         let mut records = [WindowStats::default(); STATS_WINDOWS];

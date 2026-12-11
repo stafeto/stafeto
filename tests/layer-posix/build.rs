@@ -68,6 +68,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_ROLLBACKREREAD", "rollbackreread"),
         ("CARGO_FEATURE_PHASE_COPYRACE", "copyrace"),
         ("CARGO_FEATURE_PHASE_COPYFULL", "copyfull"),
+        ("CARGO_FEATURE_PHASE_COPYPLACE", "copyplace"),
         ("CARGO_FEATURE_PHASE_COPYFULLREREAD", "copyfullreread"),
         ("CARGO_FEATURE_PHASE_CUT", "cut"),
         ("CARGO_FEATURE_PHASE_CUTVERIFY", "cutverify"),
