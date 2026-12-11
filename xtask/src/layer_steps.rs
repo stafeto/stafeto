@@ -1269,7 +1269,7 @@ mod tests {
         ];
         let rows = reads_gate(&ok).unwrap();
         assert!(rows.contains(&("Rename".to_owned(), 192, 192)));
-        assert!(rows.contains(&("Tail".to_owned(), 71, 72)));
+        assert!(rows.contains(&("Tail".to_owned(), 71, 80)));
         assert_eq!(job_totals(&ok), vec![("Rename".to_owned(), 963, 7)]);
         // A step over the row of its method, a tail step over its row, a step with no row and a run
         // with no step fail.
@@ -1277,7 +1277,7 @@ mod tests {
         assert!(over.contains("read 664 blocks of the device") && over.contains("row of 192"));
         assert!(reads_gate(&[job("Close", 10, 9)]).is_err());
         assert!(
-            reads_gate(&["datafs: tail step longest 1 us (73 disk reads)".to_owned()]).is_err()
+            reads_gate(&["datafs: tail step longest 1 us (81 disk reads)".to_owned()]).is_err()
         );
         assert!(reads_gate(&[job("Nonesuch", 1, 1)]).is_err());
         assert!(reads_gate(&[]).is_err());

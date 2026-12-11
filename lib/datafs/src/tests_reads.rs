@@ -24,7 +24,7 @@ const DEPTH: usize = 240;
 /// What the worker does with a job: the steps of a walk of a deep path (`Server::prewalk`), then
 /// the job itself. The rows are (method, shape, reads of the longest step, reads of the whole job,
 /// steps).
-type Row = (p::Method, &'static str, u64, u64, usize);
+type Row = (String, &'static str, u64, u64, usize);
 
 struct Measure {
     rig: Rig,
@@ -80,6 +80,7 @@ impl Measure {
             total += reads;
             steps += 1;
         };
+        let (mut tail_worst, mut tail_total, mut tail_steps) = (0u64, 0u64, 0usize);
         for _ in 0..1000 {
             let before = self.reads();
             let more = self
@@ -103,13 +104,21 @@ impl Measure {
         while self.rig.server.tail_running() {
             let before = self.reads();
             self.rig.server.tail_step(&mut self.rig.fs);
-            note(self.reads() - before);
+            let reads = self.reads() - before;
+            tail_worst = tail_worst.max(reads);
+            tail_total += reads;
+            tail_steps += 1;
         }
         let before = self.reads();
         let reply = self.rig.server.handle(&mut self.rig.fs, who, 0, &request);
         note(self.reads() - before);
         self.rig.server.prewalk_end(JOB);
-        self.rows.push((method, shape, worst, total, steps));
+        self.rows
+            .push((std::format!("{method:?}"), shape, worst, total, steps));
+        if tail_steps != 0 {
+            self.rows
+                .push(("Tail".into(), shape, tail_worst, tail_total, tail_steps));
+        }
         p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec())
     }
 
@@ -321,6 +330,65 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
             w,
         )
     });
+    // The calls that read or write a portion of the file: the walk of its block index and the data.
+    let end = 8 * 1024 * 1024 - p::MAX_READ as i64;
+    m.rig.call(ROOT, |w| p::seek(h, end, 0, w)).unwrap();
+    let _ = m.serve(M::Read, "8 MiB file, near the end", ROOT, |w| {
+        p::read(h, p::MAX_READ as u32, w)
+    });
+    m.rig.window(ROOT);
+    let mut cell_memory = crate::tests_window::cells();
+    let whole = std::vec![0x33; p::CELL_BYTES];
+    for (method, what, offset) in [
+        (
+            M::PreadInto,
+            "8 MiB file, a cell near the end",
+            8 * 1024 * 1024 - p::CELL_BYTES as u64,
+        ),
+        (M::ReadInto, "8 MiB file, a cell at the position", 0),
+        (M::WriteFrom, "8 MiB file, a cell at the position", 0),
+        (
+            M::PwriteFrom,
+            "8 MiB file, a cell in the middle",
+            2 * 1024 * 1024,
+        ),
+    ] {
+        m.cold();
+        let before = m.reads();
+        let part = crate::tests_window::head(h, p::CELL_BYTES, offset, 0, 0);
+        m.rig
+            .part(ROOT, method, part, &whole, &mut cell_memory)
+            .unwrap();
+        let reads = m.reads() - before;
+        m.rows
+            .push((std::format!("{method:?}"), what, reads, reads, 1));
+        // The copy of the tail a write leaves is steps of the worker of its own: end it here.
+        m.rig
+            .call(ROOT, |w| p::handle_call(M::Fsync, h, w))
+            .unwrap();
+    }
+    let _ = m.serve(M::Seek, "8 MiB file, near the end", ROOT, |w| {
+        p::seek(h, 7 * 1024 * 1024, 0, w)
+    });
+    // A listing with the attributes of a directory of 1,024 entries: the first batch and a late one.
+    let d = m.rig.open(ROOT, b"/w", p::DIRECTORY | p::READ, 0).unwrap();
+    let _ = m.serve(M::Rewind, "wide directory", ROOT, |w| {
+        p::handle_call(M::Rewind, d, w)
+    });
+    for what in [
+        "wide directory, the first batch",
+        "wide directory, a later batch",
+    ] {
+        let _ = m.serve(M::ReaddirAttr, what, ROOT, |w| {
+            p::handle_call(M::ReaddirAttr, d, w)
+        });
+    }
+    m.rig
+        .call(ROOT, |w| p::seek(h, 6 * 1024 * 1024, 0, w))
+        .unwrap();
+    let _ = m.serve(M::Write, "8 MiB file, in the middle", ROOT, |w| {
+        p::write(h, &big, w)
+    });
     let _ = m.serve(M::Pwrite, "8 MiB file, in the middle", ROOT, |w| {
         p::pwrite(h, 4 * 1024 * 1024, &big[..p::MAX_WRITE - 16], w)
     });
@@ -362,9 +430,18 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
 fn check(rows: &[Row], what: &str) {
     let mut over = Vec::new();
     for (method, shape, worst, total, steps) in rows {
-        std::println!("| {what} | {method:?} | {shape} | {worst} | {total} | {steps} |");
-        if *worst > u64::from(reads_per_step(*method)) {
-            over.push(format!("{method:?} {shape}: a step of {worst} reads"));
+        std::println!("| {what} | {method} | {shape} | {worst} | {total} | {steps} |");
+        let row = if method == "Tail" {
+            crate::reads::TAIL_STEP_READS
+        } else {
+            let method = p::Method::ALL
+                .iter()
+                .find(|m| std::format!("{m:?}") == *method)
+                .unwrap();
+            reads_per_step(*method)
+        };
+        if *worst > u64::from(row) {
+            over.push(format!("{method} {shape}: a step of {worst} reads"));
         }
     }
     assert!(
@@ -752,4 +829,33 @@ fn a_job_with_a_deep_path_waits_while_another_owns_the_walk() {
     }];
     assert_eq!(rig.server.pick(&jobs).run, Some(2));
     let _ = Server::new();
+}
+
+#[test]
+fn a_chain_is_dropped_when_a_commit_moves_a_pair() {
+    let mut m = Measure::new(true);
+    m.make_deep();
+    let target = letters("b", 200);
+    let leaf = format!("{target}/x");
+    m.rig.put(ROOT, leaf.as_bytes(), 0o644, b"x");
+    m.cold();
+    steps_of(&mut m, 0, &target, 100);
+    // With the chain, the stat of the leaf finds its directory by the hint.
+    m.rig.fs.set_cache(true);
+    let before = m.reads();
+    m.rig.fs.stat(leaf.as_bytes()).unwrap();
+    assert!(m.reads() - before < 20);
+    // A program that the device reports as corrupt makes the commit move the pair of the directory
+    // it writes to a new block: the commit succeeds, and the pairs of the chain may be stale.
+    assert_eq!(m.rig.fs.relocations(), 0);
+    m.rig.fs.set_bad_prog(1);
+    m.rig.fs.mkdir(b"/moved-pair").unwrap();
+    m.rig.fs.set_bad_prog(0);
+    assert_eq!(m.rig.fs.relocations(), 1);
+    // The next deep call walks from the root.
+    m.rig.fs.set_cache(true);
+    let before = m.reads();
+    m.rig.fs.stat(leaf.as_bytes()).unwrap();
+    let cold = m.reads() - before;
+    assert!(cold > 300, "{cold} reads after a relocation");
 }

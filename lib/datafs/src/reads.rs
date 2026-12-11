@@ -19,15 +19,19 @@ pub const READS_CEILING: u32 = 256;
 /// path has the budget of a step of the walk (`WALK_STEP_READS`: the walk of a deep path is cut into
 /// steps, the job runs when the walk is done and finds its directories by the chain); the others are
 /// the longest step measured on the worst shapes (`tests_reads`: a path 240 deep, a directory of
-/// 1,024 entries, 2,048 pairs, a volume of 1,023 MiB, a file of 8 MiB), up to a multiple of 8. A
-/// method that no test measured keeps the ceiling. No row is above `READS_CEILING`, and a row never
-/// goes up.
+/// 1,024 entries, 2,048 pairs, a volume of 1,023 MiB, a file of 8 MiB) and by the steps build of the
+/// layered root (`layer-steps`), up to a multiple of 8. The methods that read or write a portion of a
+/// file cost the walk of its block index and the portion (a part of 64 KiB is 16 blocks); the methods
+/// that only look at tables of the service (the sessions, the handles, the passes) read no block and
+/// have 8. STATFS keeps the ceiling: it walks the volume inside the request when the first walk of the
+/// worker is not done, which is the walk that yields to a queued job (`tests_walk`).
+/// No row is above `READS_CEILING`, and a row never goes up.
 pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Open, WALK_STEP_READS),
     (Method::Close, 8),
-    (Method::Read, READS_CEILING),
-    (Method::Write, READS_CEILING),
-    (Method::Seek, READS_CEILING),
+    (Method::Read, 8),
+    (Method::Write, 16),
+    (Method::Seek, 8),
     (Method::Fsync, 72),
     (Method::Truncate, 16),
     (Method::Stat, WALK_STEP_READS),
@@ -37,17 +41,17 @@ pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Rmdir, WALK_STEP_READS),
     (Method::Rename, WALK_STEP_READS),
     (Method::Readdir, 8),
-    (Method::Rewind, READS_CEILING),
+    (Method::Rewind, 8),
     (Method::Statfs, READS_CEILING),
     (Method::Pread, 8),
     (Method::Pwrite, 16),
-    (Method::Clone, READS_CEILING),
-    (Method::CloneMore, READS_CEILING),
-    (Method::Export, READS_CEILING),
-    (Method::Adopt, READS_CEILING),
-    (Method::GetFlags, READS_CEILING),
-    (Method::SetFlags, READS_CEILING),
-    (Method::Bind, READS_CEILING),
+    (Method::Clone, 8),
+    (Method::CloneMore, 8),
+    (Method::Export, 8),
+    (Method::Adopt, 8),
+    (Method::GetFlags, 8),
+    (Method::SetFlags, 8),
+    (Method::Bind, 8),
     (Method::Chmod, WALK_STEP_READS),
     (Method::Chown, WALK_STEP_READS),
     (Method::Fchmod, WALK_STEP_READS),
@@ -55,26 +59,26 @@ pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Utimens, WALK_STEP_READS),
     (Method::Futimens, WALK_STEP_READS),
     (Method::Access, WALK_STEP_READS),
-    (Method::Where, READS_CEILING),
-    (Method::Session, READS_CEILING),
-    (Method::VerifySession, READS_CEILING),
-    (Method::Window, READS_CEILING),
-    (Method::ReadInto, READS_CEILING),
-    (Method::PreadInto, READS_CEILING),
-    (Method::WriteFrom, READS_CEILING),
-    (Method::PwriteFrom, READS_CEILING),
-    (Method::Release, READS_CEILING),
+    (Method::Where, 8),
+    (Method::Session, 8),
+    (Method::VerifySession, 8),
+    (Method::Window, 8),
+    (Method::ReadInto, 8),
+    (Method::PreadInto, 48),
+    (Method::WriteFrom, 16),
+    (Method::PwriteFrom, 24),
+    (Method::Release, 8),
     (Method::OpenNumbered, WALK_STEP_READS),
     (Method::MkdirNumbered, WALK_STEP_READS),
-    (Method::ReaddirAttr, READS_CEILING),
-    (Method::Writers, READS_CEILING),
-    (Method::ReadOnly, READS_CEILING),
-    (Method::ReadWrite, READS_CEILING),
+    (Method::ReaddirAttr, 8),
+    (Method::Writers, 8),
+    (Method::ReadOnly, 8),
+    (Method::ReadWrite, 8),
 ];
 
 /// The reads a step of the copy of a tail may make (`TAIL_SLICE_BLOCKS` blocks, `Server::tail_step`):
-/// the longest measured (71, `tests_reads`), up to a multiple of 8.
-pub const TAIL_STEP_READS: u32 = 72;
+/// the longest measured (74 on the host, `tests_reads`), up to a multiple of 8.
+pub const TAIL_STEP_READS: u32 = 80;
 
 /// The row of `method`.
 pub fn reads_per_step(method: Method) -> u32 {
