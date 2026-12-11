@@ -73,7 +73,7 @@ const PERIODS_MAX: usize = 256;
 /// Tells the client's timing of a phase: for each of the wake of its timer, the wait for a buffer
 /// and the time from the expiry of the timer to the POST, the median, the 90th percentile and the
 /// greatest, in microseconds, and how many posts took over a millisecond from the expiry.
-fn tell_timing(phase: Phase, timing: &mut [[u32; 3]]) {
+fn tell_timing(phase: Phase, timing: &mut [[u32; 3]], margin_min: i64) {
     if timing.is_empty() {
         return;
     }
@@ -93,7 +93,7 @@ fn tell_timing(phase: Phase, timing: &mut [[u32; 3]]) {
         ];
     }
     rt::println!(
-        "frame-load: client {} wake-us {} {} {} buffer-wait-us {} {} {} timer-to-post-us {} {} {} over-1ms {}",
+        "frame-load: client {} wake-us {} {} {} buffer-wait-us {} {} {} timer-to-post-us {} {} {} over-1ms {} margin-min-us {}",
         phase.name(),
         line[0][0],
         line[0][1],
@@ -104,7 +104,12 @@ fn tell_timing(phase: Phase, timing: &mut [[u32; 3]]) {
         line[2][0],
         line[2][1],
         line[2][2],
-        over
+        over,
+        if margin_min == i64::MAX {
+            0
+        } else {
+            margin_min / 1_000
+        }
     );
 }
 
@@ -692,6 +697,9 @@ impl Env<'_> {
             // expiry to the send of the POST. Told as percentiles at the end of the phase.
             let mut timing = [[0u32; 3]; PERIODS_MAX];
             let mut told = 0;
+            // The least time, in the scene P, from the send of a post to the start the service
+            // takes it at (negative: the post was late), in ns.
+            let mut margin_min = i64::MAX;
             let end = self.schedule.end_of(phase);
             let t0 = self.schedule.start_of(phase);
             loop {
@@ -702,9 +710,10 @@ impl Env<'_> {
                 // The client posts half a period before the start the service takes it at: the
                 // frame of the period before has been taken and composed by then, and a wake of
                 // the timer that is late by milliseconds (the host's, while the CPU idles) still
-                // brings the post in before the start. The first post of a phase is at its start, and
-                // so is every post of a whole-screen scene: its frame and the wait for a buffer decide
-                // when it goes, and an earlier wake only adds to the compositor's frame at level 32.
+                // brings the post in before the start. The first post of a phase is at its start. The
+                // offset applies to the scene P only: in the whole-screen scene F the time of the post
+                // is set by the return of the buffer, so an earlier wake gains nothing there and only
+                // adds to the compositor's frame at level 32.
                 let wake_at = if step == 0 || scene != Scene::P {
                     due
                 } else {
@@ -744,6 +753,9 @@ impl Env<'_> {
                 };
                 free &= !(1 << buffer);
                 let sent = now();
+                if scene == Scene::P && step > 0 {
+                    margin_min = margin_min.min(due as i64 - sent as i64);
+                }
                 if told < PERIODS_MAX {
                     let us = |ns: u64| (ns / 1_000).min(u64::from(u32::MAX)) as u32;
                     timing[told] = [
@@ -757,7 +769,7 @@ impl Env<'_> {
                 posts += 1;
                 step += 1;
             }
-            tell_timing(phase, &mut timing[..told]);
+            tell_timing(phase, &mut timing[..told], margin_min);
             rt::println!(
                 "frame-load: draw {} posts {posts} no-free-buffer {idle}",
                 phase.name()

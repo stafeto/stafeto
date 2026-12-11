@@ -658,6 +658,15 @@ fn host_facts(lines: &[String], phase: Phase) -> String {
     )
 }
 
+/// The least margin, in microseconds, between a post's arrival and the start the service takes it
+/// at, in a phase of the small window (negative: a post was late), as the client told it.
+fn margin_min_us(lines: &[String], phase: Phase) -> Option<i64> {
+    let l = line_of(lines, &format!("frame-load: client {} ", phase.name()))?;
+    let mut words = l.split_whitespace();
+    words.find(|w| *w == "margin-min-us")?;
+    words.next()?.parse().ok()
+}
+
 /// The loops a second the CPU load made in a phase.
 fn loops(lines: &[String], phase: Phase) -> Option<u64> {
     field(
@@ -1073,8 +1082,15 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 } else {
                     String::new()
                 };
+                let margin = if phase.scene() == frame_load::phases::Scene::P {
+                    margin_min_us(lines, phase)
+                        .map(|m| format!(", smallest margin of a post {m} us"))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 said.push(format!(
-                    "frame-probe: {name}: {frames_said}, {late_said}, skipped {}, compose max {} ms (bound {} ms){hog}",
+                    "frame-probe: {name}: {frames_said}, {late_said}, skipped {}, compose max {} ms (bound {} ms){hog}{margin}",
                     p.skipped,
                     ms(p.compose_max_us),
                     ms(us(bound))
@@ -2004,6 +2020,38 @@ mod tests {
         let e = verdict(&over, true).unwrap_err();
         assert!(e.contains(TIMING_MARK) && e.contains(HOST_MARK), "{e}");
         assert!(e.contains("cover 14 of 240 periods"), "{e}");
+    }
+
+    /// The smallest margin of a post the client told is printed with the phase of the small window,
+    /// negative as told; a phase with no client line prints none.
+    #[test]
+    fn the_smallest_margin_of_a_post_is_printed_per_phase() {
+        let mut lines = good();
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("frame-load: phase idle "))
+            .unwrap();
+        lines.insert(
+            at,
+            "frame-load: client idle wake-us 950 1600 8000 buffer-wait-us 0 0 0 timer-to-post-us 1200 1900 9000 over-1ms 150 margin-min-us 7300".to_owned(),
+        );
+        let said = verdict(&lines, true).unwrap();
+        let idle = said
+            .iter()
+            .find(|l| l.starts_with("frame-probe: idle: "))
+            .unwrap();
+        assert!(
+            idle.ends_with(", smallest margin of a post 7300 us"),
+            "{idle}"
+        );
+        let net = said
+            .iter()
+            .find(|l| l.starts_with("frame-probe: net: "))
+            .unwrap();
+        assert!(!net.contains("margin"), "{net}");
+        assert_eq!(margin_min_us(&lines, Phase::Idle), Some(7_300));
+        lines[at] = lines[at].replace("margin-min-us 7300", "margin-min-us -40");
+        assert_eq!(margin_min_us(&lines, Phase::Idle), Some(-40));
     }
 
     #[test]
