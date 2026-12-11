@@ -227,6 +227,33 @@ pub fn probe_post() -> bool {
     rt::sys::notify(&copy, 1).is_ok()
 }
 
+#[cfg(feature = "thread-probe")]
+/// Whether the calling thread has its own timer (`block.timer` is not 0), which every timed wait of
+/// the layer needs.
+pub fn probe_has_timer() -> bool {
+    threads::own_block()
+        .timer
+        .load(core::sync::atomic::Ordering::Relaxed)
+        != 0
+}
+
+#[cfg(feature = "thread-probe")]
+/// Replaces the calling thread's timer the way a handler may, through a change of its base level
+/// (the next wait with a deadline makes the timer again, `posix_sync::wait_timer`); true when the
+/// number of the timer changed.
+pub fn probe_replace_timer() -> bool {
+    use core::sync::atomic::Ordering;
+    let block = threads::own_block();
+    let before = block.timer.load(Ordering::Relaxed);
+    let base = block.base_level.load(Ordering::Relaxed) as u8;
+    let other = if base > 1 { base - 1 } else { base + 1 };
+    if threads::set_level(other).is_err() {
+        return false;
+    }
+    posix_sync::wait_timer(block);
+    block.timer.load(Ordering::Relaxed) != before
+}
+
 pub fn probe_queued() -> u64 {
     let channel = rt::handle::Handle::<rt::handle::Channel>::borrowed(rt::abi::Handle(
         threads::own_block()

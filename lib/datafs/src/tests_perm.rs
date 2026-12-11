@@ -3063,7 +3063,7 @@ fn ready_does_not_wait_for_the_job_and_a_request_is_served_between_its_steps() {
     }
     assert!(steps >= 150, "{steps} steps for 150 files");
     assert!(
-        longest < 400,
+        longest <= u64::from(crate::reads::READS_CEILING),
         "a step read {longest} blocks: a request would wait for it"
     );
 }

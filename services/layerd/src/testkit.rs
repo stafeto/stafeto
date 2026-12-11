@@ -61,6 +61,11 @@ pub struct FakeVolume {
     /// The posting-mode CLOSEs that answer `wait()` first (a place of the table of orders that is
     /// busy), one for each count.
     pub close_busy: u32,
+    /// The changing calls (a name made, removed or moved) that answer WALKING while the caller asked
+    /// for no wait (`Volume::walk_waits(false)`), one for each count: the data service that walks
+    /// its volume after a stop that was not clean.
+    pub walking_for: u32,
+    no_wait: bool,
     waited: Option<std::string::String>,
     /// The waits given, for a test that wants to see the path was taken twice.
     pub waits_given: u32,
@@ -156,6 +161,25 @@ impl FakeVolume {
 
     fn check(&mut self, call: &str) -> R<()> {
         self.calls.push(call.into());
+        if self.walking_for > 0
+            && self.no_wait
+            && matches!(
+                call,
+                "unlink"
+                    | "rmdir"
+                    | "rename"
+                    | "mkdir"
+                    | "open_numbered"
+                    | "write"
+                    | "fsync"
+                    | "chown"
+                    | "chmod"
+                    | "truncate"
+            )
+        {
+            self.walking_for -= 1;
+            return Err(st(d::WALKING));
+        }
         if self.not_ready {
             Err(st(d::NOT_READY))
         } else {
@@ -314,6 +338,10 @@ impl FakeVolume {
 impl Volume for FakeVolume {
     type Pass = Vec<u8>;
 
+    fn walk_waits(&mut self, wait: bool) {
+        self.no_wait = !wait;
+    }
+
     fn post_begin(&mut self, _owner: usize) {
         self.posting = true;
     }
@@ -324,6 +352,12 @@ impl Volume for FakeVolume {
 
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
         self.gate(std::format!("open {path:?} {flags} {mode}"))?;
+        // An open that creates is a change of the tree: it meets the walk of the data service.
+        if flags & d::CREATE != 0 && self.walking_for > 0 && self.no_wait {
+            self.calls.push("open".into());
+            self.walking_for -= 1;
+            return Err(st(d::WALKING));
+        }
         self.check("open")?;
         self.open_at(path, flags, mode, None)
     }

@@ -130,6 +130,7 @@ const RAM_BASE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -186,6 +187,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        follows_exit: None,
         calls_at: 0,
     },
 ];

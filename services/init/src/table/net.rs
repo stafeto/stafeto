@@ -181,6 +181,7 @@ pub const NETD: Record = Record {
     budgets: NETD_BUDGETS,
     free: 0,
     broken_after: None,
+    follows_exit: None,
     // The first thread and the stack call the RAM file service and the entropy service; the
     // switch calls none.
     calls_at: levels::NETD_STACK0.level,
@@ -647,6 +648,7 @@ pub const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 

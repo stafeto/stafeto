@@ -46,6 +46,12 @@ pub trait Volume {
     }
     /// The calls go back to the caller's own thread.
     fn post_end(&mut self) {}
+    /// Whether a call the data service answers WALKING waits for the end of its walk (the default)
+    /// or comes back at once with that status, so that the loop can go on with other steps and ask
+    /// again later. A volume that is never walked does nothing.
+    fn walk_waits(&mut self, wait: bool) {
+        let _ = wait;
+    }
     /// A job or the build takes the place `owner`: an order of an earlier owner that is still at
     /// the thread, or whose answer is not taken, is not the new owner's.
     fn new_owner(&mut self, owner: Owner) {

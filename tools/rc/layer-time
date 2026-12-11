@@ -62,3 +62,24 @@ echo "layer-time: c5 restart of the layer service"
 layer-names die
 layer-names status wait
 echo "layer-time: c5 done"
+# The part C6 (the image of the large volume, `/etc/layer-time-big`): the data file service ends clean
+# (its volume put away, the window saved) and not clean (as a kill leaves it), and `layer-names
+# data-die` times the first change the new instance accepts; the layer service ends with it and
+# starts again. The third end comes while the shell copies up a lower file of 16 MiB, so that `work/`
+# of the layer service holds a name when it ends, and the start of the next instance clears it
+# through the walk of the volume.
+if [ -f /etc/layer-time-big ]; then
+    echo "layer-time: c6 clean stop"
+    layer-names data-die clean
+    layer-names status wait
+    echo "layer-time: c6 stop that is not clean"
+    layer-names data-die unclean
+    layer-names status wait
+    echo "layer-time: c6 stop that is not clean, a copy under way"
+    (echo more >> /usr/share/layer-time/copy-me) &
+    copier=$!
+    layer-names data-die unclean 300
+    wait $copier 2>/dev/null
+    layer-names status wait
+    echo "layer-time: c6 done"
+fi

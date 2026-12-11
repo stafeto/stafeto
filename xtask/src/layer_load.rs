@@ -1035,7 +1035,7 @@ mod tests {
     fn the_programs_carry_the_features_of_the_probe_and_the_fault() {
         let sound = programs(None);
         let datafs = sound.iter().find(|p| p.1 == "datafsd").unwrap();
-        assert_eq!(datafs.3, ["wake-stats"]);
+        assert_eq!(datafs.3, ["wake-stats", "probe-restart"]);
         let layerd = sound.iter().find(|p| p.1 == "layerd").unwrap();
         assert_eq!(layerd.3, ["probe-restart", "hold-lines", "probe-lend"]);
         assert!(sound.iter().all(|p| p.0 != "layer-time"));

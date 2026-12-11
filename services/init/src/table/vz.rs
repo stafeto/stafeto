@@ -125,6 +125,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 

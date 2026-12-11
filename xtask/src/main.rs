@@ -1280,6 +1280,13 @@ pub(crate) fn layer_time() -> bool {
     layered_root() && std::env::var("STAFETO_LAYER_TIME").as_deref() == Ok("1")
 }
 
+/// Whether the measurement carries the large layered volume and the part of the script that ends
+/// the data file service and times the next change (`aws image --layered --big-volume`,
+/// `cargo xtask layer-time big`). It needs the measurement.
+pub(crate) fn layer_big() -> bool {
+    layer_time() && std::env::var("STAFETO_LAYER_FILL").as_deref() == Ok("1")
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1332,7 +1339,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "datafsd",
             32 * 1024,
             if timed && layered {
-                &["wake-stats"]
+                &["wake-stats", "probe-restart"]
             } else {
                 &[]
             },
@@ -2637,7 +2644,7 @@ commands:
             under HVF, with --plain on QEMU's emulation without -icount
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
@@ -3188,6 +3195,9 @@ fn main() {
         Some("posix-lock-queue-core") => posix_lifetimes_run(&qemu::VIRT, LifetimeProbe::Fifo),
         Some("posix-lock-ring") => posix_lock_ring_probe(&qemu::VIRT),
         Some("loader-channels") => loader_channels_probe(),
+        Some("posix-poll") if args.get(1).map(String::as_str) == Some("breaks") => {
+            posix_poll_breaks()
+        }
         Some("posix-poll") => posix_poll_probe(),
         Some("layer-probe") => layer_probe::dispatch(&args[1..]),
         Some("posix-fdx") => posix_fdx::probe(&args[1..]),
@@ -3714,7 +3724,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 22] = [
+pub(crate) const DATAFS_BREAKS: [&str; 28] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -3737,6 +3747,12 @@ pub(crate) const DATAFS_BREAKS: [&str; 22] = [
     "break-datafs-pred-insert",
     "break-datafs-pred-error",
     "break-datafs-pred-tail",
+    "break-datafs-step-uncapped",
+    "break-datafs-walk-whole-tree",
+    "break-datafs-statfs-walks",
+    "break-datafs-window-clean-kept",
+    "break-datafs-walking-unanswered",
+    "break-datafs-window-ignored",
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
@@ -6370,11 +6386,37 @@ fn relibc_hello_probe() -> Result<(), String> {
 /// child says the PID the parent's posix_spawn gave and the parent's PID,
 /// and the child that did not load got no process.
 fn posix_poll_probe() -> Result<(), String> {
+    posix_poll_run(&[], false).map(drop)
+}
+
+/// `cargo xtask posix-poll breaks`: the probe on a layer with `break-poll-labelled-timer` (a timed
+/// wait arms its timeout with a labelled copy of the channel and a timer of its own, as before #894)
+/// stops at the row that counts the timers of timed waits.
+fn posix_poll_breaks() -> Result<(), String> {
+    let lines = posix_poll_run(&["break-poll-labelled-timer"], true)?;
+    let caught = lines
+        .iter()
+        .any(|l| l.starts_with("posix-poll: line ") && l.contains("made == 0"));
+    let said = lines
+        .iter()
+        .any(|l| l.contains("a timed wait makes no timer of its own"));
+    if !caught || said {
+        return Err("posix-poll breaks: break-poll-labelled-timer was not caught by the row of the timers of timed waits".to_owned());
+    }
+    println!(
+        "posix-poll breaks: break-poll-labelled-timer is caught by the row of the timers of timed waits"
+    );
+    Ok(())
+}
+
+/// The probe with the features `extra` on the program; with `broken` the run ends at the first
+/// failed row and its lines come back.
+fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    const PROGRAMS: [ImageProgram; 11] = [
+    let programs: [ImageProgram; 11] = [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-poll"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("tty", "tty", TTY_STACK_SIZE, &["quiet-steps"]),
@@ -6387,14 +6429,22 @@ fn posix_poll_probe() -> Result<(), String> {
         ),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
-        ("posix-poll", "posix-poll", POSIX_STACK_SIZE, &[]),
+        ("posix-poll", "posix-poll", POSIX_STACK_SIZE, extra),
         POSIX_PROCS_PROGRAMS[6],
         POSIX_PROCS_PROGRAMS[8],
         POSIX_PROCS_PROGRAMS[9],
     ];
-    let image = build_boot_image("boot-posix-poll.img", &PROGRAMS, BOOT_PROFILE)?;
+    let image = build_boot_image(
+        "boot-posix-poll.img",
+        Box::leak(Box::new(programs)),
+        BOOT_PROFILE,
+    )?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
+    if broken {
+        let output = run_until(cmd, BOOT_TIMEOUT, Some("posix-poll: line "), &kernel.elf)?;
+        return Ok(output.lines);
+    }
     let output = run_until_all(
         cmd,
         BOOT_TIMEOUT,
@@ -6407,12 +6457,25 @@ fn posix_poll_probe() -> Result<(), String> {
         &output,
         "posix-poll: a timed wait with nothing ready sleeps once",
     )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a timed wait makes no timer of its own",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a thread made by pthread_create has its timer, and its timed poll waits its time",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a handler that replaces the timer of a wait leaves the next timed wait whole",
+    )?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
         &output,
         "init: posix-poll ended: exit code 0, not restarted",
     )?;
-    check_watch_steps(&output.lines)
+    check_watch_steps(&output.lines)?;
+    Ok(output.lines)
 }
 
 /// The probe of sockets (tests/posix-sock): AF_UNIX and the loopback, by
@@ -8141,8 +8204,8 @@ const TERM_B: u64 = 20_410;
 
 /// The stack of the main thread of the layer service: the table of its sessions (192 records with
 /// their identities), the table of its descriptions, of its jobs and of its copies live in the
-/// frame of `main`, which 192 KiB no longer holds.
-pub(crate) const LAYERD_STACK_SIZE: u32 = 256 * 1024;
+/// frame of `main`, which 192 KiB no longer holds; the state of the emptying of `work/` in steps made it 288 KiB.
+pub(crate) const LAYERD_STACK_SIZE: u32 = 288 * 1024;
 
 /// The bound on the kernel itself: the longest row of the `B on` line of
 /// `kernel_tests` (icount build) may not pass it. The longest paths at
@@ -11947,6 +12010,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("service-budget", || service_budget::run(&[])),
         job("budget-breaks", budget_hog::breaks),
         job("posix-poll", posix_poll_probe),
+        job("posix-poll breaks", posix_poll_breaks),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -12644,6 +12708,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         list.push(job(&format!("layer-steps break {short}"), move || {
             layer_steps::breaks(&qemu::VIRT, Some(feature))
         }));
+    } // The breaks of the data file service that the gate of the reads of a step catches.
+    for feature in layer_steps::DATAFS_BREAKS {
+        let short = feature.trim_start_matches("break-datafs-");
+        list.push(job(
+            &format!("layer-steps break datafs-{short}"),
+            move || layer_steps::datafs_breaks(&qemu::VIRT, Some(feature)),
+        ));
     }
     // The layer service under three busy loops on two CPUs under MTTCG, against its own quiet
     // phase (stafeto#829). Its four faults are `cargo xtask layer-load breaks`, kept for the
@@ -16178,7 +16249,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "virtio-console",
         "--features",
-        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
+        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,init/break-init-follow-counted,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
         "--package",
         "loader",
         "--package",
@@ -16260,7 +16331,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken,layerd/break-layerd-ready-unnotified,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/switch-period-trace",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken,layerd/break-layerd-ready-unnotified,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/switch-period-trace",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -16384,7 +16455,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -16696,8 +16767,20 @@ mod tests {
             let layerd = list.iter().find(|p| p.1 == "layerd").unwrap();
             assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
             let datafs = list.iter().find(|p| p.1 == "datafsd").unwrap();
-            assert_eq!(datafs.3, ["wake-stats"]);
+            assert_eq!(datafs.3, ["wake-stats", "probe-restart"]);
         }
+        // The large volume, its file to copy up and the marker of the script come with the variable of
+        // the large volume alone.
+        assert!(
+            !super::rootfs::layer_time_files()
+                .iter()
+                .any(|f| f.path == "/usr/share/layer-time/copy-me")
+        );
+        let rootfs = include_str!("rootfs.rs");
+        assert!(rootfs.contains("if crate::layer_big() {\n        files.push(data("));
+        assert!(rootfs.contains("if crate::layer_big() {\n                        files.push(of(\n                            \"/etc/layer-time-big\""));
+        let aws = include_str!("aws.rs");
+        assert!(aws.contains("if crate::layer_big() {"));
         // The image gets the program's file from `layer_time_files` alone, which only the
         // measurement's variable (`layer_time`) adds.
         assert!(

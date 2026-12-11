@@ -157,6 +157,7 @@ pub const BLK: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -422,6 +423,7 @@ pub const BLK_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -504,6 +506,7 @@ pub const DATAFS: Record = Record {
     // within ten minutes on a slow volume walk of EC2, and a storage service marked broken comes back
     // only with a reboot, so it is no more eager than the general window.
     broken_after: Some((6, 2, crate::restart::WINDOW_NS)),
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -621,6 +624,11 @@ pub const LAYERD: Record = Record {
     // before the build, so init's watch does not see a stalled build, and each instance lives more
     // than the 60 s of the general rule, so a persistent cause would restart it for ever.
     broken_after: Some((8, 3, 2 * crate::restart::WINDOW_NS)),
+    // The exit with the code 6 (`layerd::DATA_GONE`): the data file service ended and the layer service
+    // follows it. The end of the data file service is counted for that service, so it is not counted
+    // again for this one (the rule of five failures in a minute would mark both broken at the first
+    // instance of this one that fails by itself); the pause still doubles.
+    follows_exit: Some(6),
     calls_at: 0,
 };
 
@@ -669,6 +677,7 @@ pub const DATA_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -717,6 +726,7 @@ pub const DATAKEY: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -792,6 +802,7 @@ pub const PKGD: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 

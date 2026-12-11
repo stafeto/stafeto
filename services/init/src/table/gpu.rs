@@ -139,6 +139,7 @@ pub const GPU: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 
@@ -172,6 +173,7 @@ const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    follows_exit: None,
     calls_at: 0,
 };
 

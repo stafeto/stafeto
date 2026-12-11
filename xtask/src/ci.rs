@@ -368,6 +368,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("image-gates", 20),
     ("ramfs-cleanup", 29),
     ("posix-poll", 42),
+    ("posix-poll breaks", 16),
     ("posix-fdx", 15),
     ("posix-fdx-steps", 11),
     ("posix-fdx-breaks", 80),
@@ -620,6 +621,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("display-probe 1024x768", 25),
     // Without the copy and the seal the boot is that of `layer-steps nocopy`.
     ("layer-steps break stat-in-request", 170),
+    ("layer-steps break datafs-step-uncapped", 120),
+    ("layer-steps break datafs-walk-whole-tree", 120),
     // Runs in the nightly run (NIGHTLY_BOOTS_WHEN_PRESENT, stafeto/stafeto#772).
     ("comp-probe 1024x768", 75),
     // The probe on the larger screen: no measured median, the weight of the small screen.
@@ -706,6 +709,23 @@ pub enum Kind {
 /// The start of the error that a check of time, rate or lateness returns in a `Timing` probe.
 /// It may stand after a prefix that names the phase (`full-loaded: TIMING: compose max ...`).
 pub const TIMING_MARK: &str = "TIMING: ";
+
+/// The start of what follows `TIMING_MARK` in the error of a run that is invalid for the host's
+/// reasons (stalls of the host that the probe excused cover too much of a phase to judge it): the
+/// job runs again once, and two invalid runs in a row fail the gate as host trouble.
+pub const HOST_MARK: &str = "HOST: ";
+
+/// The result of the second run of a probe whose first run was invalid for the host's reasons: when
+/// the second is invalid too, the failure says host trouble, and a pass or any other failure stands.
+fn two_invalid_runs(first: &str, second: Result<(), String>) -> Result<(), String> {
+    match second {
+        Err(e) if first.contains(HOST_MARK) && e.contains(HOST_MARK) => Err(format!(
+            "host trouble: two invalid runs in a row: {}",
+            first_line(&e)
+        )),
+        other => other,
+    }
+}
 
 /// Whether the error of a probe comes from a check that the pace of the runner decides.
 fn is_timing_error(error: &str) -> bool {
@@ -1120,7 +1140,7 @@ fn second_run(
         return settle(name, quarantine, Err(format!("{first}; {skipped}")));
     }
     println!("{}", retry_line(name, first));
-    let result = again();
+    let result = two_invalid_runs(first, again());
     println!(
         "TIMING-RETRY-RESULT: {name}: {}",
         if result.is_ok() { "passed" } else { "failed" }
@@ -2455,6 +2475,26 @@ mod tests {
         let run = select(all_steps(1), None);
         assert_eq!(run.last().map(|s| s.name.as_str()), Some(S5X_STEP));
         assert!(plan(2).iter().any(|l| l.starts_with(S5X_STEP)));
+    }
+
+    /// Two runs in a row that are invalid for the host's reasons fail the gate as host trouble; a
+    /// second run that passes, or fails for another reason, stands as it is.
+    #[test]
+    fn two_invalid_runs_in_a_row_are_host_trouble() {
+        let invalid =
+            format!("files: {TIMING_MARK}{HOST_MARK}invalid run: the stalls cover 14 of 240");
+        let again = two_invalid_runs(&invalid, Err(invalid.clone())).unwrap_err();
+        assert!(
+            again.starts_with("host trouble: two invalid runs in a row"),
+            "{again}"
+        );
+        assert_eq!(two_invalid_runs(&invalid, Ok(())), Ok(()));
+        let other = format!("{TIMING_MARK}late 2");
+        assert_eq!(
+            two_invalid_runs(&invalid, Err(other.clone())),
+            Err(other.clone())
+        );
+        assert_eq!(two_invalid_runs(&other, Err(invalid.clone())), Err(invalid));
     }
 
     #[test]
