@@ -69,6 +69,47 @@ const SETTLE_LARGE_NS: u64 = 100_000_000;
 const READ_BEFORE_END_NS: u64 = 5_000_000;
 /// The size of the compositor's log of late posts (compositor::frame::LATE_POSTS).
 const LATE_POSTS_SIZE: u64 = 8;
+/// The posts of a phase the client keeps the timing of.
+const PERIODS_MAX: usize = 256;
+
+/// Tells the client's timing of a phase: for each of the wake of its timer, the wait for a buffer
+/// and the time from the expiry of the timer to the POST, the median, the 90th percentile and the
+/// greatest, in microseconds, and how many posts took over a millisecond from the expiry.
+fn tell_timing(phase: Phase, timing: &mut [[u32; 3]]) {
+    if timing.is_empty() {
+        return;
+    }
+    let over = timing.iter().filter(|t| t[2] > 1_000).count();
+    let mut line = [[0u32; 3]; 3];
+    for k in 0..3 {
+        let mut column = [0u32; PERIODS_MAX];
+        for (i, t) in timing.iter().enumerate() {
+            column[i] = t[k];
+        }
+        let column = &mut column[..timing.len()];
+        column.sort_unstable();
+        line[k] = [
+            column[column.len() / 2],
+            column[column.len() * 9 / 10],
+            column[column.len() - 1],
+        ];
+    }
+    rt::println!(
+        "frame-load: client {} wake-us {} {} {} buffer-wait-us {} {} {} timer-to-post-us {} {} {} over-1ms {}",
+        phase.name(),
+        line[0][0],
+        line[0][1],
+        line[0][2],
+        line[1][0],
+        line[1][1],
+        line[1][2],
+        line[2][0],
+        line[2][1],
+        line[2][2],
+        over
+    );
+}
+
 /// The size of the compositor's log of late frames (compositor::frame::LATE_LOG).
 const LATE_LOG_SIZE: u64 = 4;
 const WAIT_NS: u64 = 60_000_000_000;
@@ -648,6 +689,11 @@ impl Env<'_> {
                 continue;
             };
             let (mut posts, mut idle, mut step) = (0u32, 0u32, 0u64);
+            // The client's own timing, per post, in microseconds: from the expiry of its timer to
+            // the thread running (`wake`), the wait for a buffer, and the whole time from the
+            // expiry to the send of the POST. Told as percentiles at the end of the phase.
+            let mut timing = [[0u32; 3]; PERIODS_MAX];
+            let mut told = 0;
             let end = self.schedule.end_of(phase);
             let t0 = self.schedule.start_of(phase);
             loop {
@@ -656,11 +702,13 @@ impl Env<'_> {
                     break;
                 }
                 self.sleep_until(due);
+                let woke = now();
                 // A buffer comes back once the frame that replaced it is shown,
                 // some time into the period: the client waits for it up to the
                 // end of the period and posts at once, as a client that paces
                 // itself by the service's notices does.
                 self.wait_free(&mut free, due + PERIOD_NS);
+                let waited = now();
                 let Some(buffer) = (0..2u32).find(|b| free & (1 << b) != 0) else {
                     idle += 1;
                     step += 1;
@@ -686,10 +734,21 @@ impl Env<'_> {
                     break;
                 };
                 free &= !(1 << buffer);
+                let sent = now();
+                if told < PERIODS_MAX {
+                    let us = |ns: u64| (ns / 1_000).min(u64::from(u32::MAX)) as u32;
+                    timing[told] = [
+                        us(woke.saturating_sub(due)),
+                        us(waited.saturating_sub(woke)),
+                        us(sent.saturating_sub(due)),
+                    ];
+                    told += 1;
+                }
                 Self::post(session, buffer, damage)?;
                 posts += 1;
                 step += 1;
             }
+            tell_timing(phase, &mut timing[..told]);
             rt::println!(
                 "frame-load: draw {} posts {posts} no-free-buffer {idle}",
                 phase.name()
