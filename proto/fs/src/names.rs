@@ -94,8 +94,9 @@
 //! `READ_ONLY_FILESYSTEM`, `BAD_FD`, `INVALID_ARGUMENT`, `NAME_TOO_LONG`, `LOOP`, `NO_SPACE`,
 //! `TOO_MANY_FILES_IN_SYSTEM`), the service answers `COPYING`, `STALE` and, while it builds the
 //! index of its names (the start, the rebuild after a ROLLBACK), the code `BUILDING` of proto_layer
-//! (1321): WAIT with `READY_TICKET`, then send the request again. The other causes of ask-again
-//! keep the code `STARTING` of proto_layer (1318).
+//! (1321): WAIT with `READY_TICKET`, then send the request again. A request that finds the table of
+//! copies up full is answered `COPYING` with `COPY_PLACE_TICKET`, which WAIT holds until a place is
+//! free. The other causes of ask-again keep the code `STARTING` of proto_layer (1318).
 
 use crate::{MAX_PATH, NodeInfo, Redirect};
 use proto_wire::{Header, Reader, Replay, Status, Writer};
@@ -472,6 +473,13 @@ pub fn read_readlink<'a>(mut body: Reader<'a>) -> Result<&'a [u8], Status> {
 /// tickets of the copies (`ticket_of` of the service), and the table of copies has fewer than 255
 /// places, so no copy ever has it.
 pub const READY_TICKET: u64 = 1 << 8 | 255;
+
+/// The ticket of the event COPY PLACE of the layer service: the answer COPYING that a request gets
+/// when the table of copies up is full. A WAIT that names it asks whether a place is free (status 0:
+/// the request goes again) or not (COPYING with this ticket, and the notification the request brings
+/// is kept until a place frees). It is the place 255 with the generation 3 of the tickets of the
+/// copies, which no copy ever has.
+pub const COPY_PLACE_TICKET: u64 = 3 << 8 | 255;
 
 /// The request WAIT after its header.
 pub fn write_wait(ticket: u64, w: &mut Writer) -> Result<(), Status> {

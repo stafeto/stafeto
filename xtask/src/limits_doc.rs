@@ -259,6 +259,10 @@ mod tests {
                     "Jobs the layer service holds at once",
                     layerd::jobs::JOBS as u64,
                 ),
+                (
+                    "Copies up the layer service holds at once",
+                    layerd::copy::PLACES as u64,
+                ),
                 ("Jobs one session holds", layerd::jobs::PER_SESSION as u64),
                 (
                     "Seconds the build of the index may go on with no step that made progress",

@@ -67,6 +67,8 @@ const SETTLE_NS: u64 = 50_000_000;
 /// of the next phase starts 100 ms in (the 240 periods still give 234 frames).
 const SETTLE_LARGE_NS: u64 = 100_000_000;
 const READ_BEFORE_END_NS: u64 = 5_000_000;
+/// The size of the compositor's log of late posts (compositor::frame::LATE_POSTS).
+const LATE_POSTS_SIZE: u64 = 8;
 /// The size of the compositor's log of late frames (compositor::frame::LATE_LOG).
 const LATE_LOG_SIZE: u64 = 4;
 const WAIT_NS: u64 = 60_000_000_000;
@@ -276,7 +278,11 @@ impl Env<'_> {
             // The compositor tells one logged late frame per reading STATS: read
             // once more for each further late frame, so every one is told before
             // the phase line.
-            for _ in 1..u64::from(counters.late).min(LATE_LOG_SIZE) {
+            // The late posts of the windows are told after them, one a reading as well.
+            let late_posts: u64 = reply.windows().iter().map(|w| u64::from(w.late)).sum();
+            let told =
+                u64::from(counters.late).min(LATE_LOG_SIZE) + late_posts.min(LATE_POSTS_SIZE);
+            for _ in 1..told {
                 Self::stats(&display, false)?;
             }
             rt::println!("{}", PhaseLine(phase, &counters));

@@ -141,7 +141,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 fn connect(port: u16) -> Result<TcpStream, String> {
-    let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect: {e}"))?;
+    let stream = crate::fstack_device::connect_forwarded(port, Duration::from_secs(20))
+        .map_err(|e| format!("connect: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|e| format!("timeout: {e}"))?;

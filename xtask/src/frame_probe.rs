@@ -47,7 +47,8 @@
 //! Two checks take the timer's wake-up out of what they judge: the longest time from the start of
 //! a period to the commit may pass its bound by the longest wake-up past the taking
 //! (`compose_limit_us`), and in a phase with no CPU load a late frame whose own part fits a
-//! period is the timer's (`woke_late`). The window's late posts in a phase with no CPU load, and
+//! period is the timer's (`woke_late`); one late post of the window in such a phase is excused by the
+//! service's own late wake in the period before it (`window_excuse`). The window's other late posts, and
 //! every bound in microseconds, still follow the host's pace under `sleep=on`: the probe is
 //! `Timing`.
 //!
@@ -658,6 +659,68 @@ fn host_facts(lines: &[String], phase: Phase) -> String {
     )
 }
 
+/// A line the compositor told for a late post of a window: the period it was judged against, the
+/// lateness, and the frame the service took last before the arrival with the delay of that taking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PostLine {
+    period: u64,
+    late_us: u64,
+    prev_period: u64,
+    prev_take_us: u64,
+}
+
+/// The late-post lines the compositor printed for `phase` (between the line of the phase before
+/// and the line of this one, as `late_lines`).
+fn post_lines(lines: &[String], phase: Phase) -> Vec<PostLine> {
+    let prefix = format!("frame-load: phase {} ", phase.name());
+    let Some(end) = lines.iter().position(|l| l.starts_with(&prefix)) else {
+        return Vec::new();
+    };
+    let start = lines[..end]
+        .iter()
+        .rposition(|l| l.starts_with("frame-load: phase "))
+        .map_or(0, |i| i + 1);
+    lines[start..end]
+        .iter()
+        .filter(|l| l.starts_with("compositor: late post "))
+        .filter_map(|l| {
+            let (own, prev) = l.split_once(" after the frame of period ")?;
+            let prev_words: Vec<&str> = prev.split_whitespace().collect();
+            Some(PostLine {
+                period: field(own, "period")?,
+                late_us: field(own, "late")?,
+                prev_period: prev_words.first()?.parse().ok()?,
+                prev_take_us: prev_words.get(2)?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Whether the window's late post of a phase with no CPU load is the late wake of the service's
+/// own timer, and the words that say so. Excused only when the phase has one late post of the
+/// window and none missed, the service told it, the frame of the period just before it was taken
+/// later than TAKING after its start (the wake was late), and by at least the post's lateness.
+/// The facts are the service's own; the client's are not read.
+fn window_excuse(lines: &[String], phase: Phase, (wlate, wmissed): (u64, u64)) -> Option<String> {
+    if phase.loads().cpu || wlate != 1 || wmissed != 0 {
+        return None;
+    }
+    let posts = post_lines(lines, phase);
+    let [post] = posts.as_slice() else {
+        return None;
+    };
+    if post.prev_period + 1 != post.period
+        || post.prev_take_us <= us(TAKING)
+        || post.prev_take_us < post.late_us
+    {
+        return None;
+    }
+    Some(format!(
+        "the window late 1 (the service's timer woke {} us late for the frame of period {}, the post {} us late in period {}: the host's latency while the CPU idles, excused)",
+        post.prev_take_us, post.prev_period, post.late_us, post.period
+    ))
+}
+
 /// The loops a second the CPU load made in a phase.
 fn loops(lines: &[String], phase: Phase) -> Option<u64> {
     field(
@@ -951,10 +1014,15 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                             ));
                         }
                         if wlate != 0 || wmissed != 0 {
-                            return fail(format!(
-                                "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
-                                host_facts(lines, phase)
-                            ));
+                            match window_excuse(lines, phase, (wlate, wmissed)) {
+                                Some(said) => late_said = format!("{late_said}, {said}"),
+                                None => {
+                                    return fail(format!(
+                                        "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
+                                        host_facts(lines, phase)
+                                    ));
+                                }
+                            }
                         }
                     }
                     if p.compose_max_us > compose_limit_us(&p, bound) {
@@ -1841,6 +1909,91 @@ mod tests {
         );
         // Without the clock of the guest the count is not judged.
         assert!(verdict(&lines, false).is_ok());
+    }
+
+    /// The lines of an idle phase in which the window posted one late post, told by the service
+    /// with the frame of period 7 taken `take` us late before a post `late` us late in period 8.
+    fn idle_late_post(prev_period: u64, take: u64, late: u64) -> Vec<String> {
+        let mut lines = good();
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("frame-load: phase idle "))
+            .unwrap();
+        lines.insert(
+            at,
+            format!(
+                "compositor: late post window 16 post 12 period 8 start 133000 us arrived {} us late {late} us after the frame of period {prev_period} taken {take} us late",
+                133_000 + late
+            ),
+        );
+        let l = lines
+            .iter_mut()
+            .find(|l| l.starts_with("frame-load: window idle "))
+            .unwrap();
+        *l = l
+            .replace("late 0", "late 1")
+            .replace("late-max-us 0", &format!("late-max-us {late}"));
+        lines
+    }
+
+    /// A late post of the window in a phase with no CPU load is excused when the service's timer
+    /// woke late in the period before it, by at least the post's lateness.
+    #[test]
+    fn a_late_window_post_after_a_late_wake_of_the_service_is_excused() {
+        let said = verdict(&idle_late_post(7, 3_200, 592), true)
+            .unwrap()
+            .join("\n");
+        assert!(
+            said.contains("the service's timer woke 3200 us late for the frame of period 7"),
+            "{said}"
+        );
+        assert!(said.contains("the post 592 us late in period 8"), "{said}");
+    }
+
+    #[test]
+    fn a_late_window_post_without_a_late_wake_fails() {
+        let e = verdict(&idle_late_post(7, 40, 20), true).unwrap_err();
+        assert!(
+            e.starts_with("idle: TIMING: the window late 1 missed 0"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_late_window_post_later_than_the_wake_fails() {
+        let e = verdict(&idle_late_post(7, 3_200, 4_000), true).unwrap_err();
+        assert!(
+            e.starts_with("idle: TIMING: the window late 1 missed 0"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_late_window_post_after_a_frame_of_an_earlier_period_fails() {
+        let e = verdict(&idle_late_post(5, 3_200, 592), true).unwrap_err();
+        assert!(
+            e.starts_with("idle: TIMING: the window late 1 missed 0"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_second_late_window_post_fails() {
+        let mut lines = idle_late_post(7, 3_200, 592);
+        let l = lines
+            .iter_mut()
+            .find(|l| l.starts_with("frame-load: window idle "))
+            .unwrap();
+        *l = l.replace("late 1", "late 2");
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(e.starts_with("idle: TIMING: the window late 2"), "{e}");
+    }
+
+    #[test]
+    fn a_late_window_post_the_service_did_not_tell_fails() {
+        let mut lines = idle_late_post(7, 3_200, 592);
+        lines.retain(|l| !l.starts_with("compositor: late post"));
+        assert!(verdict(&lines, true).is_err());
     }
 
     /// A failed time check says how slow the host was in the guest's own numbers: the delay of the

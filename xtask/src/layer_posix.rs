@@ -266,6 +266,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "breaks" => copy_breaks(machine),
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
+        Some("copyfull") if args.len() == 1 => copy_place(machine),
+        Some("copyfull") if args.len() == 2 && args[1] == "breaks" => copy_place_breaks(machine),
         Some("building") if args.len() == 1 => building(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
         Some("statstorm") if args.len() == 1 => statstorm(machine),
@@ -288,7 +290,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -2584,6 +2586,219 @@ pub fn race_lower_files() -> Vec<crate::rootfs::RootFile> {
     files
 }
 
+const PASSED_PLACE: &str = "layer-posix: copy place checks passed";
+
+/// The check of the probe of the full table of copies (`cargo xtask layer-posix copyfull`).
+pub const PLACE_CHECKS: [&str; 1] =
+    ["fourteen writers make the first write to their own file at once"];
+
+const PLACE_BYTES: usize = 1 << 20;
+const PLACE_DISK_BYTES: u64 = 128 << 20;
+/// The window a client asks again for after an answer STARTING (`BUSY_WINDOW_NS` of the client), ms.
+const BUSY_WINDOW_MS: u64 = 6200;
+/// The files of the probe of the full table: one for each process, more than the table holds.
+const PLACE_FILES: [&str; 14] = [
+    "/place/p00",
+    "/place/p01",
+    "/place/p02",
+    "/place/p03",
+    "/place/p04",
+    "/place/p05",
+    "/place/p06",
+    "/place/p07",
+    "/place/p08",
+    "/place/p09",
+    "/place/p10",
+    "/place/p11",
+    "/place/p12",
+    "/place/p13",
+];
+
+/// The lower files of the probe of the full table of copies.
+pub fn place_lower_files() -> Vec<crate::rootfs::RootFile> {
+    let bytes = big(PLACE_BYTES);
+    let mut files = vec![directory("/place")];
+    for path in PLACE_FILES {
+        files.push(pattern_file(path, 0o644, (0, 0), "lp-place", bytes));
+    }
+    files
+}
+
+/// What the probe of the full table says of its writes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PlaceLine {
+    pub writes: u64,
+    pub failed: u64,
+    pub eio: u64,
+    pub longest_ms: u64,
+    pub shortest_ms: u64,
+    /// The waits for a copy that the service held and that ended by its notification, and by the
+    /// recheck of the timer.
+    pub notified: u64,
+    pub timed: u64,
+}
+
+/// The line `layer-posix: copyplace: N writes, F failed (E EIO, O other), longest wait L ms, shortest S
+/// ms, waits ended by the notification A, by the timer B`.
+pub fn place_line(lines: &[String]) -> Option<PlaceLine> {
+    let rest = lines
+        .iter()
+        .find_map(|l| l.split("layer-posix: copyplace: ").nth(1))?;
+    let after = |marker: &str| -> Option<u64> {
+        rest.split(marker)
+            .nth(1)?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    Some(PlaceLine {
+        writes: number_before(rest, " writes")?,
+        failed: number_before(rest, " failed")?,
+        eio: number_before(rest, " EIO")?,
+        longest_ms: number_before(rest, " ms, shortest")?,
+        shortest_ms: after("shortest ")?,
+        notified: after("by the notification ")?,
+        timed: after("by the timer ")?,
+    })
+}
+
+/// What the service says of the waiters it told that a place was free: how many, how many sent
+/// their request again and the worst gap (ms) between the telling and the request, from the last
+/// line `layerd: STARTING answered ...: ... copy place told N, resent M, worst gap G ms`.
+pub fn place_told(lines: &[String]) -> Option<(u64, u64, u64)> {
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("layerd: STARTING answered") && l.contains("copy place told "))?;
+    let rest = line.split("copy place told ").nth(1)?;
+    let told = rest.split(',').next()?.trim().parse().ok()?;
+    let resent = rest
+        .split("resent ")
+        .nth(1)?
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    let gap = rest
+        .split("worst gap ")
+        .nth(1)?
+        .split(' ')
+        .next()?
+        .parse()
+        .ok()?;
+    Some((told, resent, gap))
+}
+
+/// The gap the waiter's resend may take after the service told it, ms.
+const PLACE_GAP_MS: u64 = 300;
+
+fn place_boot(
+    machine: &qemu::Machine,
+    layerd: &'static [&'static str],
+) -> Result<(qemu::Outcome, u64), String> {
+    let disk = small_disk("place", PLACE_DISK_BYTES)?;
+    boot_with(
+        machine,
+        Build {
+            probe: &["phase-copyplace"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+        place_lower_files(),
+        COPY_LIMIT,
+    )
+}
+
+/// The full table of copies: twelve processes and two threads of the probe make the first write to a
+/// file of their own at once (the guest has room for thirteen children only). Twelve copies fit the
+/// table and two requests wait for a place. Every write is done, none fails, the service told the
+/// waiters, and the longest wait is longer than the window that an answer STARTING gives (the copies
+/// of the probe end 7 s late).
+pub fn copy_place(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = place_boot(machine, &["probe-slow-copy"])?;
+    read_checks(&output.lines, &PLACE_CHECKS, PASSED_PLACE)?;
+    let line = place_line(&output.lines)
+        .ok_or_else(|| "the probe did not say how its writes went".to_owned())?;
+    let (told, resent, gap) = place_told(&output.lines)
+        .ok_or_else(|| "the service did not say which waiters it told".to_owned())?;
+    if line.writes != 14 || line.failed != 0 || line.eio != 0 {
+        return Err(format!("layer-posix copyfull: {line:?}"));
+    }
+    if told == 0 {
+        return Err("layer-posix copyfull: the service told no waiting program".to_owned());
+    }
+    if line.longest_ms <= BUSY_WINDOW_MS || line.longest_ms < line.shortest_ms {
+        return Err(format!(
+            "layer-posix copyfull: the longest wait {} ms is not longer than the window of {BUSY_WINDOW_MS} ms",
+            line.longest_ms
+        ));
+    }
+    if line.timed != 0 || line.notified < told {
+        return Err(format!(
+            "layer-posix copyfull: {} waits ended by the notification and {} by the timer, the service told {told}",
+            line.notified, line.timed
+        ));
+    }
+    if resent != told || gap > PLACE_GAP_MS {
+        return Err(format!(
+            "layer-posix copyfull: of {told} waiters told {resent} sent their request again, the worst gap {gap} ms (at most {PLACE_GAP_MS} ms)"
+        ));
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix copyfull on {}: 14 writes, 0 failed, the service told {told} waiting programs and all {resent} sent their request again within {gap} ms (worst), {} waits ended by the notification and none by the timer, longest wait {} ms (window {BUSY_WINDOW_MS} ms), shortest {} ms, in {seconds} s: ok",
+        machine.name, line.notified, line.longest_ms, line.shortest_ms
+    );
+    Ok(())
+}
+
+/// The breaks of the full table of copies: `break-layerd-copy-full-starting` (the old answer
+/// STARTING): the requests that find the table full ask again for the window and then fail with EIO;
+/// `break-layerd-copy-place-unwoken`: the service tells no waiter, so every wait ends by the timer of
+/// the recheck and the resend comes late.
+pub fn copy_place_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let breaks: [(&'static [&'static str], &str); 2] = [
+        (
+            &["probe-slow-copy", "break-layerd-copy-full-starting"],
+            "break-layerd-copy-full-starting",
+        ),
+        (
+            &["probe-slow-copy", "break-layerd-copy-place-unwoken"],
+            "break-layerd-copy-place-unwoken",
+        ),
+    ];
+    for (features, name) in breaks {
+        let (output, seconds) = place_boot(machine, features)?;
+        let line = place_line(&output.lines)
+            .ok_or_else(|| "the probe did not say how its writes went".to_owned())?;
+        let told = place_told(&output.lines);
+        let passed = output.lines.iter().any(|l| l.contains(PASSED_PLACE));
+        let caught = if name == "break-layerd-copy-full-starting" {
+            line.eio != 0 && !passed
+        } else {
+            // No waiter is told: the waits end by the timer, and the service has no telling to
+            // measure a resend against.
+            line.timed != 0 && told.is_none_or(|(told, _, _)| told == 0)
+        };
+        if !caught {
+            return Err(format!(
+                "layer-posix copyfull breaks: {name} did not hold the probe: {line:?}, told {told:?}"
+            ));
+        }
+        println!(
+            "layer-posix copyfull breaks: {name} is caught by the probe ({} of {} writes failed with EIO, {} waits ended by the timer, in {seconds} s)",
+            line.eio, line.writes, line.timed
+        );
+    }
+    Ok(())
+}
+
 /// The lower file of the probe of the full volume: 20 MiB on a volume of 16 MiB.
 pub fn full_lower_files() -> Vec<crate::rootfs::RootFile> {
     vec![
@@ -3121,6 +3336,7 @@ mod tests {
             .chain(&COPY_REREAD_CHECKS)
             .chain(&RACE_CHECKS)
             .chain(&FULL_CHECKS)
+            .chain(&PLACE_CHECKS)
             .chain(&FULL_REREAD_CHECKS)
             .chain(&CUT_CHECKS)
             .chain(&SCRIPT_CHECKS)
@@ -3148,6 +3364,7 @@ mod tests {
                 + COPY_REREAD_CHECKS.len()
                 + RACE_CHECKS.len()
                 + FULL_CHECKS.len()
+                + PLACE_CHECKS.len()
                 + FULL_REREAD_CHECKS.len()
                 + CUT_CHECKS.len()
                 + SCRIPT_CHECKS.len()
@@ -3218,6 +3435,33 @@ mod tests {
             assert!(checks.contains(&check), "{feature}");
             assert!(feature.starts_with("break-layerd-"));
         }
+    }
+
+    #[test]
+    fn the_lines_of_the_full_table_probe_are_read() {
+        let lines = vec![
+            "layerd: STARTING answered 1: build 1 (1 episodes, longest 0 ms)".to_owned(),
+            "layerd: STARTING answered 25: build 1 (1 episodes, longest 0 ms) jobs 24 (1 episodes, longest 13 ms) copy place told 4, resent 4, worst gap 12 ms".to_owned(),
+            "layer-posix: copyplace: 14 writes, 0 failed (0 EIO, 0 other), longest wait 14210 ms, shortest 7101 ms, waits ended by the notification 5, by the timer 0".to_owned(),
+        ];
+        assert_eq!(place_told(&lines), Some((4, 4, 12)));
+        assert_eq!(
+            place_line(&lines),
+            Some(PlaceLine {
+                writes: 14,
+                failed: 0,
+                eio: 0,
+                longest_ms: 14210,
+                shortest_ms: 7101,
+                notified: 5,
+                timed: 0
+            })
+        );
+        let broken = vec![
+            "layer-posix: copyplace: 14 writes, 2 failed (2 EIO, 0 other), longest wait 6300 ms, shortest 7100 ms, waits ended by the notification 0, by the timer 0".to_owned(),
+        ];
+        assert_eq!(place_line(&broken).map(|l| (l.failed, l.eio)), Some((2, 2)));
+        assert_eq!(place_line(&[]), None);
     }
 
     fn copy_lines(read: [u32; 2], two: [u32; 2], last: [u32; 4]) -> Vec<String> {

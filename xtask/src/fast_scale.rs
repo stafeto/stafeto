@@ -213,13 +213,26 @@ fn raise_files() {
 /// next try of its SYN. The forward accepts a connection long before the
 /// guest does (the user network of QEMU gives the guest about 30 a second).
 fn open_more(address: SocketAddr, held: &mut Vec<TcpStream>, more: usize) -> Result<(), String> {
-    for i in 0..more {
-        if i % 200 == 0 {
+    let target = held.len() + more;
+    let mut opened = 0;
+    while held.len() < target {
+        if opened % 200 == 0 {
             say(&format!("{} connections held", held.len()))?;
         }
-        let s = TcpStream::connect_timeout(&address, Duration::from_secs(20))
-            .map_err(|e| format!("{i} of {more} connections opened ({e})"))?;
+        let s = crate::fstack_device::connect_forwarded(address.port(), Duration::from_secs(20))
+            .map_err(|e| format!("{opened} of {more} connections opened ({e})"))?;
         held.push(s);
+        opened += 1;
+        // A host that resets what finds the queue of the forward full (macOS) may do it after the
+        // connection was made: the batch is looked at and the reset ones are made again.
+        if held.len() == target || opened % 50 == 0 {
+            crate::fstack_device::drop_reset(held);
+        }
+        if opened > more + 20 * more.max(100) {
+            return Err(format!(
+                "{opened} connections made for {more}: the host keeps resetting them"
+            ));
+        }
     }
     Ok(())
 }
@@ -556,6 +569,22 @@ fn scenario(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The connections the other end has closed leave the set; those that stand stay.
+    #[test]
+    fn a_closed_connection_leaves_the_held_set() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut held = Vec::new();
+        let mut ends = Vec::new();
+        for _ in 0..3 {
+            held.push(TcpStream::connect(("127.0.0.1", port)).unwrap());
+            ends.push(listener.accept().unwrap().0);
+        }
+        ends.remove(1);
+        crate::fstack_device::drop_reset(&mut held);
+        assert_eq!(held.len(), 2);
+    }
 
     #[test]
     fn the_numbers_of_a_line_of_the_glue_are_read() {
