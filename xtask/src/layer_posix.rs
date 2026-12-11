@@ -267,6 +267,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
         Some("building") if args.len() == 1 => building(machine),
+        Some("walking") if args.len() == 1 => walking(machine),
+        Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
         Some("statstorm") if args.len() == 1 => statstorm(machine),
         Some("statstorm") if args.len() == 2 && args[1] == "breaks" => statstorm_breaks(machine),
@@ -288,7 +290,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1631,6 +1633,119 @@ pub fn read_building(lines: &[String]) -> Result<u32, String> {
     Ok(told)
 }
 
+// --------------------------------------------------------------------------------------- walking
+
+const PASSED_WALKING: &str = "layer-posix: walking checks passed";
+
+/// The check of the walking probe (`cargo xtask layer-posix walking`).
+pub const WALKING_CHECKS: [&str; 1] = [
+    "an open with O_TRUNC waits for the walk of the data file service and a signal ends the wait of another",
+];
+
+const WALKING_PROBE: &[&str] = &["phase-walking"];
+/// The data file service ends on the name `.die` (`probe-restart`).
+const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
+const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// The walk must last at least this long for the signal of the probe to land in the middle of it, ms.
+const WALKING_MIN_MS: u64 = 5_000;
+
+fn walking_disk() -> Result<Disk, String> {
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-layer-posix-walking-{}-{}.img",
+        std::process::id(),
+        seq()
+    )));
+    crate::data_image::make_layer_posix_fill_volume(&disk.0, crate::data_image::DEFAULT_SIZE)?;
+    Ok(disk)
+}
+
+/// The time of the walk the new instance of the data file service made after its end, ms, from its
+/// line `datafs: first walk N blocks used, M reads, T ms`.
+pub fn walking_time(lines: &[String]) -> Result<u64, String> {
+    lines
+        .iter()
+        .filter(|l| l.contains("datafs: first walk "))
+        .filter_map(|l| {
+            l.rsplit(", ")
+                .next()?
+                .strip_suffix(" ms")?
+                .parse::<u64>()
+                .ok()
+        })
+        .next_back()
+        .ok_or_else(|| "the data file service told no walk of its volume".to_owned())
+}
+
+/// `layer-posix walking`: the data file service ends and walks a volume of 106,000 reads; an open with
+/// O_TRUNC of a file of the layer waits and succeeds when the walk ends (the file is empty), and a
+/// signal ends the wait of a thread whose handler has no SA_RESTART with EINTR in the middle of the walk.
+pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        WALKING_LIMIT,
+    )?;
+    read_checks(&output.lines, &WALKING_CHECKS, PASSED_WALKING)?;
+    let walk = walking_time(&output.lines)?;
+    if walk < WALKING_MIN_MS {
+        return Err(format!(
+            "layer-posix walking: the walk took {walk} ms, under {WALKING_MIN_MS} ms: the signal cannot land in the middle of it"
+        ));
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix walking on {}: the walk of the data file service took {walk} ms; an open with O_TRUNC waited for it and the file is empty, a signal ended the wait of a thread without SA_RESTART with EINTR, in {seconds} s: ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `break-posix-walking-no-retry`: the client gives WALKING to the caller, who sees EAGAIN.
+pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_until(
+        machine,
+        Build {
+            probe: Box::leak(
+                vec!["phase-walking", "break-posix-walking-no-retry"].into_boxed_slice(),
+            ),
+            datafs: WALKING_DATAFS,
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        WALKING_LIMIT,
+        &[],
+        ENDS,
+    )?;
+    let mine = mine(&output.lines);
+    let passed = mine.iter().any(|l| *l == &PASSED_WALKING[PREFIX.len()..]);
+    // The row sees EAGAIN (errno 11) of the open that was not asked again.
+    let eagain = output.lines.iter().any(|l| {
+        l.contains("layer-posix: walking: the thread with the handler ended with rc -1 errno 11")
+    });
+    let failed = mine
+        .iter()
+        .any(|l| l.starts_with(&format!("{} FAILED", WALKING_CHECKS[0])));
+    if passed || !failed || !eagain {
+        return Err(format!(
+            "layer-posix walking breaks: break-posix-walking-no-retry is not caught (passed {passed}, failed {failed}, EAGAIN seen {eagain}); the lines: {mine:?}"
+        ));
+    }
+    println!(
+        "layer-posix walking breaks: break-posix-walking-no-retry is caught: the open ended with EAGAIN (in {seconds} s)"
+    );
+    Ok(())
+}
+
 /// `layer-posix building`: a build of the index of 40 s, with threads and signals of programs that
 /// wait for it.
 pub fn building(machine: &qemu::Machine) -> Result<(), String> {
@@ -2905,6 +3020,14 @@ pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_time_of_the_walk_is_read_from_the_line_of_the_data_service() {
+        let lines = vec!["datafs: first walk 197647 blocks used, 97684 reads, 25943 ms".to_owned()];
+        assert_eq!(walking_time(&lines), Ok(25_943));
+        assert!(walking_time(&[]).is_err());
+    }
+
     use super::*;
 
     fn lines(names: &[&str]) -> Vec<String> {
@@ -3127,6 +3250,7 @@ mod tests {
             .chain(&BARE_CHECKS)
             .chain(&RESTART_CHECKS)
             .chain(&BUILDING_CHECKS)
+            .chain(&WALKING_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
             .chain(&ROLLBACK_CHECKS)

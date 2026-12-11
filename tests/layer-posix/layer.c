@@ -51,6 +51,7 @@
 extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
+extern unsigned lp_walking_answers(void);
 extern unsigned lp_retries(void);
 extern unsigned lp_stale_looks(void);
 extern int stafeto_probe_loader_start(unsigned mode);
@@ -3633,6 +3634,135 @@ static int building_first(void) {
 }
 
 
+/* ---------------------------------------------------------------- the walk of the data file service (#904)
+ *
+ * The data file service ends (`layer-names data-die unclean`, the feature `probe-restart` of the
+ * service) and walks its volume, about a hundred thousand reads, while the layer service answers
+ * WALKING to a call that changes the volume. Two threads open files of the layer with O_TRUNC in
+ * that time: the client asks again every 20 ms, and the thread with a handler that has no SA_RESTART
+ * is interrupted by a signal in the middle of the walk. */
+
+static volatile int walking_handled;
+
+static void walking_handler(int sig) {
+    (void)sig;
+    walking_handled++;
+}
+
+struct walking_open {
+    volatile int done;
+    int handler;
+    int rc;
+    int err;
+    long took;
+    const char *path;
+};
+
+static void *walking_open_thread(void *arg) {
+    struct walking_open *w = arg;
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+    if (w->handler) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = walking_handler;
+        sa.sa_flags = 0;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGUSR1, &sa, NULL);
+    }
+    long t0 = mono_ms();
+    int fd = open(w->path, O_WRONLY | O_TRUNC);
+    w->err = fd < 0 ? errno : 0;
+    w->rc = fd < 0 ? -1 : 0;
+    if (fd >= 0) close(fd);
+    w->took = mono_ms() - t0;
+    w->done = 1;
+    return NULL;
+}
+
+static long file_size(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+static int walking_opens(void) {
+    /* /walk-a and /walk-b are files of the layer of the volume, ten bytes each. */
+    LP_CHECK(file_size("/walk-a") == 10 && file_size("/walk-b") == 10);
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    /* The main thread does not take the signal: the thread that waits does. */
+    LP_CHECK(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
+    /* The data file service ends and walks its volume; the helper ends when the new instance has
+     * made its first change, that is when the walk is over. */
+    char *argv[] = {"layer-names", "data-die", "unclean", NULL};
+    pid_t helper = 0;
+    LP_CHECK(posix_spawn(&helper, "/bin/layer-names", NULL, NULL, argv, environ) == 0);
+    /* The end takes effect before the opens: the layer service meets it at its next call, ends and
+     * comes back, and the opens wait for it (BUILDING, then WALKING). */
+    struct timespec pause = {1, 0};
+    nanosleep(&pause, NULL);
+    /* A stat of the layer goes to the data file service: the layer service ends at it and the client
+     * goes on with the new instance once it serves (a call that changes is never sent again after
+     * the end, so the opens that truncate come after). */
+    int primed = -1;
+    for (int i = 0; i < 600 && primed < 0; i++) {
+        struct stat st;
+        primed = stat("/walk-a", &st);
+        if (primed < 0) {
+            struct timespec again = {0, 100000000};
+            nanosleep(&again, NULL);
+        }
+    }
+    printf("layer-posix: walking: the stat went through at %ld ms of the clock\n", mono_ms());
+    LP_CHECK(primed == 0);
+    struct walking_open a = {0, 0, 0, 0, 0, "/walk-a"}, b = {0, 1, 0, 0, 0, "/walk-b"};
+    pthread_t ta, tb;
+    walking_handled = 0;
+    long t0 = mono_ms();
+    LP_CHECK(pthread_create(&ta, NULL, walking_open_thread, &a) == 0);
+    LP_CHECK(pthread_create(&tb, NULL, walking_open_thread, &b) == 0);
+    /* Both are told WALKING again and again (every 20 ms each): the walk is on. */
+    while (lp_walking_answers() < 6 && !(a.done && b.done) && mono_ms() - t0 < 120000) {
+        struct timespec tick = {0, 50000000};
+        nanosleep(&tick, NULL);
+    }
+    long seen_at = mono_ms() - t0;
+    printf("layer-posix: walking: %u answers WALKING after %ld ms\n", lp_walking_answers(), seen_at);
+    /* The signal goes to the thread with the handler in the middle of the walk. */
+    if (!b.done) pthread_kill(tb, SIGUSR1);
+    LP_CHECK(pthread_join(tb, NULL) == 0);
+    long b_done = mono_ms() - t0;
+    LP_CHECK(pthread_join(ta, NULL) == 0);
+    long a_done = mono_ms() - t0;
+    LP_CHECK(wait_ok(helper) == 0);
+    printf("layer-posix: walking: the thread with the handler ended with rc %d errno %d after %ld ms (handler ran %d times); the other opened after %ld ms with rc %d errno %d\n",
+           b.rc, b.err, b_done, walking_handled, a_done, a.rc, a.err);
+    LP_CHECK(lp_walking_answers() >= 6);
+    /* The signal came before the end of the walk: the thread that took it was still waiting. */
+    LP_CHECK(b.rc == -1 && b.err == EINTR);
+    LP_CHECK(walking_handled == 1);
+    LP_CHECK(b_done < a_done);
+    /* The open that waited went through once the walk ended, and the file is empty; the file of the
+     * interrupted open was not touched. */
+    LP_CHECK(a.rc == 0 && a.err == 0);
+    LP_CHECK(file_size("/walk-a") == 0);
+    LP_CHECK(file_size("/walk-b") == 10);
+    return 0;
+}
+
+static int walking_first(void) {
+    run_check("an open with O_TRUNC waits for the walk of the data file service and a signal ends the wait of another", walking_opens);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: walking checks passed\n");
+    return 0;
+}
+
 /* ---------------------------------------------------------------- calls across a restart and a ROLLBACK (#675)
  *
  * Two threads of a running program stat in a loop, one a name of the lower set (answered in the
@@ -3875,6 +4005,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "script") == 0) return script_first();
     if (argc > 1 && strcmp(argv[1], "restart") == 0) return restart_first();
     if (argc > 1 && strcmp(argv[1], "building") == 0) return building_first();
+    if (argc > 1 && strcmp(argv[1], "walking") == 0) return walking_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();

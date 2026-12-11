@@ -272,6 +272,14 @@ fn is_busy(status: u32) -> bool {
     status == crate::data::busy_code()
 }
 
+/// The answers WALKING this process has had from the layer service (the probe of the walk reads it).
+static WALKING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How many times the layer service answered WALKING to this process.
+pub fn walking_answers() -> u32 {
+    WALKING_ANSWERS.load(Ordering::Relaxed)
+}
+
 /// The answers BUILDING this process has had from the layer service.
 static BUILDING_ANSWERS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
@@ -613,9 +621,13 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         }
         // The data file service walks its volume and nothing was done: the same request goes again
         // every 20 ms, with no window; a signal ends the wait where the call may fail with EINTR.
+        // (`break-posix-walking-no-retry` gives the status to the caller: EAGAIN.)
         if pure::again(status, crate::data::busy_code()) == pure::Again::Walking {
-            crate::data::pause_for(20_000_000, !interruptible)?;
-            continue;
+            WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            if !cfg!(feature = "break-posix-walking-no-retry") {
+                crate::data::pause_for(20_000_000, !interruptible)?;
+                continue;
+            }
         }
         if is_busy(status) && busy.wait()? {
             continue;

@@ -19,6 +19,13 @@ pub extern "C" fn lp_wait_ends(event: i32, how: i32) -> u32 {
     if how == 0 { notified } else { timed }
 }
 
+/// The answers WALKING the layer client of this process has had (every one was asked again, 20 ms
+/// later, unless the break `break-posix-walking-no-retry` is on).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_walking_answers() -> u32 {
+    posix_abi::layer::walking_answers()
+}
+
 /// The calls the layer client sent again for a limit of the data file service (a stat, an access or a
 /// readlink that got TOO_MANY_OPEN).
 #[unsafe(no_mangle)]
