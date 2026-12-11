@@ -279,7 +279,7 @@ impl Env<'_> {
             // once more for each further late frame, so every one is told before
             // the phase line.
             // The late posts of the windows are told after them, one a reading as well.
-            let late_posts: u64 = reply.windows().map(|w| u64::from(w.late)).sum();
+            let late_posts: u64 = reply.windows().iter().map(|w| u64::from(w.late)).sum();
             let told =
                 u64::from(counters.late).min(LATE_LOG_SIZE) + late_posts.min(LATE_POSTS_SIZE);
             for _ in 1..told {
