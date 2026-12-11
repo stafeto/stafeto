@@ -757,9 +757,12 @@ pub enum Errno {
     Enametoolong,
     Ebusy,
     Erofs,
+    Eagain,
 }
 
-/// The errno of each status of the service. Where a status becomes EIO the layer does more first:
+/// The errno of each status of the service. WALKING is EAGAIN (POSIX: the call failed for a reason
+/// that passes and may succeed when asked again); the client asks again itself and no program sees
+/// it, unless it surfaces from a path that does not ask again. Where a status becomes EIO the layer does more first:
 /// NOT_BOUND makes it BIND and send the call again once; NO_WINDOW makes it send WINDOW and the part again; STALE marks the descriptor of the
 /// restarted service (EIO for the call, `close` succeeds); NOT_READY, CORRUPT and IS_ROOT are the
 /// service's own failures. FILE_SIZE_LIMIT is EFBIG after the layer's SIGXFSZ; TOO_BIG is EFBIG
@@ -790,7 +793,7 @@ pub const ERRNO: [(u32, Errno); 25] = [
     (IS_ROOT, Errno::Eio),
     (READ_ONLY, Errno::Erofs),
     (NO_WINDOW, Errno::Eio),
-    (WALKING, Errno::Eio),
+    (WALKING, Errno::Eagain),
 ];
 
 /// The errno of a status code of the service, or None for a code that is not the service's.
