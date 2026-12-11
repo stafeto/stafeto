@@ -19,6 +19,26 @@ pub extern "C" fn lp_wait_ends(event: i32, how: i32) -> u32 {
     if how == 0 { notified } else { timed }
 }
 
+/// The ticket and the time (ms of the clock of the system) of the `index`th copy wait that ended by
+/// the timer of the recheck: 1 and the two values written, or 0 when there is none.
+///
+/// # Safety
+/// `ticket` and `ms` point to a `u64` each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_timer_end(index: u32, ticket: *mut u64, ms: *mut u64) -> i32 {
+    match posix_abi::layer::timer_end(index as usize) {
+        Some((t, m)) => {
+            // SAFETY: the caller's pointers.
+            unsafe {
+                *ticket = t;
+                *ms = m;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
 /// The calls the layer client sent again for a limit of the data file service (a stat, an access or a
 /// readlink that got TOO_MANY_OPEN).
 #[unsafe(no_mangle)]

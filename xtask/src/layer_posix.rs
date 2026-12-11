@@ -2046,6 +2046,8 @@ pub fn copy(machine: &qemu::Machine) -> Result<(), String> {
     read_checks(&first.lines, &COPY_CHECKS, PASSED_COPY)?;
     read_work_empty(&first.lines)?;
     read_copy_counts(&first.lines)?;
+    // These boots run on the host's clock (no -icount).
+    timer_endings(&first.lines, false)?;
     qemu::expect_stopped_on(
         &first,
         "init: layer-posix ended: exit code 0, not restarted",
@@ -2084,6 +2086,62 @@ fn copy_disk() -> Result<Disk, String> {
     )));
     crate::data_image::make_layer_posix_volume(&disk.0, COPY_DISK_BYTES)?;
     Ok(disk)
+}
+
+/// How long after the timer of a waiter fired the service may tell the same wait, ms: a stall of the
+/// host (a run without -icount) can delay the step of the service past the 250 ms of the timer.
+pub const TIMER_TELL_MS: u64 = 300;
+
+/// The waits for a copy that ended by the timer of the recheck, judged against the telling of the
+/// service. A run under -icount allows none (the virtual time does not stall: a timer ending is a
+/// lost wake). Without it an ending is allowed when the service told that same wait (the ticket)
+/// no earlier than the timer fired and no later than `TIMER_TELL_MS` after it, since the
+/// notification of a telling that came before the timer would have ended the wait; an ending with
+/// no telling in that time is a lost wake. The resend after the ending succeeded when the probe
+/// went on to its other checks.
+pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
+    let number = |text: &str, marker: &str| -> Option<u64> {
+        text.split(marker)
+            .nth(1)?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let endings: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: a wait for a copy ended by the timer: "))
+        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .collect();
+    let told: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|l| l.contains("layerd: told ") && l.contains(" waiters of ticket "))
+        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .collect();
+    if endings.is_empty() {
+        return Ok(());
+    }
+    if icount {
+        return Err(format!(
+            "layer-posix copy: {} waits for a copy ended by the timer under -icount: a lost wake",
+            endings.len()
+        ));
+    }
+    for (ticket, fired) in &endings {
+        let ok = told
+            .iter()
+            .any(|(t, at)| t == ticket && *at + 1 >= *fired && *at <= *fired + TIMER_TELL_MS);
+        if !ok {
+            return Err(format!(
+                "layer-posix copy: a wait for the copy {ticket} ended by the timer at {fired} ms and the service told it no later than {TIMER_TELL_MS} ms after (it told at {:?} ms): a lost wake",
+                told.iter()
+                    .filter(|(t, _)| t == ticket)
+                    .map(|(_, at)| *at)
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Each break of the copy up, one boot each: the probe must fail and name the checks the break is
@@ -3120,6 +3178,57 @@ pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn timer_lines(ending: Option<(u64, u64)>, tell: Option<(u64, u64)>) -> Vec<String> {
+        let mut v = vec![
+            "layer-posix: held waits for a copy ended by the notification 5, by the timer 1"
+                .to_owned(),
+        ];
+        if let Some((ticket, ms)) = ending {
+            v.push(format!(
+                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms"
+            ));
+        }
+        if let Some((ticket, ms)) = tell {
+            v.push(format!(
+                "layerd: told 1 waiters of ticket {ticket} at {ms} ms of uptime"
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn a_timer_ending_is_allowed_when_the_service_told_that_wait_within_300_ms() {
+        assert_eq!(timer_endings(&timer_lines(None, None), false), Ok(()));
+        // Told 120 ms after the timer: a stall of the host.
+        assert_eq!(
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_120))), false),
+            Ok(())
+        );
+        assert_eq!(
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_300))), false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_timer_ending_with_no_telling_in_300_ms_is_a_lost_wake() {
+        // No telling at all, one for another ticket, one too late, and one before the timer (the
+        // notification of it would have ended the wait).
+        for tell in [None, Some((8, 5_100)), Some((7, 5_301)), Some((7, 4_900))] {
+            let err = timer_endings(&timer_lines(Some((7, 5_000)), tell), false).unwrap_err();
+            assert!(err.contains("lost wake"), "{tell:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn under_icount_any_timer_ending_fails() {
+        assert!(timer_endings(&timer_lines(None, None), true).is_ok());
+        let err =
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_010))), true).unwrap_err();
+        assert!(err.contains("-icount"), "{err}");
+    }
+
     use super::*;
 
     fn lines(names: &[&str]) -> Vec<String> {
