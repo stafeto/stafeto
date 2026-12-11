@@ -8325,13 +8325,65 @@ const OBJ_HOLD_KEEP: u64 = 250;
 const THREADS_READY_MAX: u64 = 3_200;
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for
-/// the handler of a thread on another CPU, in ticks of the counter of HVF (24 MHz: 41.67 ns a tick;
-/// the -icount constants above count 16 ns ticks),
-/// with the target waiting in WFI and with a lower thread on its CPU. The
-/// bound is the largest median of six runs on each machine of `HVF` plus
-/// 10 % (`cargo xtask smp-probe` on a quiet host). The limit of the board
-/// (stage 7) replaces these.
-const S5X_HVF_MAX: [(&str, u64, u64); 2] = [("HVF GICv3", 294, 101), ("HVF GICv2", 340, 216)];
+/// the handler of a thread on another CPU, with the target waiting in WFI and with a lower thread
+/// on its CPU, in nanoseconds: the ticks of the counter the guest prints (`counter N Hz`; on HVF
+/// 24 MHz, 41.67 ns a tick, where the -icount constants above count 16 ns ticks) times the
+/// period of the counter. The bound of the idle row is the largest median of six runs on each
+/// machine of `HVF` plus 10 %. The row of the lower thread has two modes on the M4 Pro (about 53
+/// ticks in eleven of twelve quiet sessions, 113 to 126 in the others): its bound is the largest
+/// of them plus 10 %. The limit of the board (stage 7) replaces these.
+const S5X_HVF_MAX_NS: [(&str, u64, u64); 2] =
+    [("HVF GICv3", 12_250, 5_800), ("HVF GICv2", 14_170, 9_000)];
+/// The one minute load average of the host from which the gate only reports its numbers: the
+/// vCPU threads of the guest then share cores with other work, and the medians of this row
+/// (and of its idle row) are the host's.
+const S5X_SKIP_LOAD: f64 = 4.0;
+
+/// The counter's frequency a row of the test init names: `... of 100 (counter 24000000 Hz)`.
+fn counter_hz(line: &str) -> Option<u64> {
+    line.split("(counter ")
+        .nth(1)?
+        .split(' ')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// `ticks` of a counter of `hz` in nanoseconds.
+fn ticks_ns(ticks: u64, hz: u64) -> u64 {
+    (u128::from(ticks) * 1_000_000_000 / u128::from(hz.max(1))) as u64
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum S5xGate {
+    Within,
+    Past,
+    /// The host's load is too high to judge: the numbers are reported only.
+    Skipped,
+}
+
+/// Judges a median of `ticks` of a counter of `hz` against `limit_ns` on a host of one minute
+/// load average `load` (None where it is not known).
+fn s5x_gate(ticks: u64, hz: u64, limit_ns: u64, load: Option<f64>) -> S5xGate {
+    if load.is_some_and(|l| l >= S5X_SKIP_LOAD) {
+        return S5xGate::Skipped;
+    }
+    if ticks_ns(ticks, hz) > limit_ns {
+        S5xGate::Past
+    } else {
+        S5xGate::Within
+    }
+}
+
+/// The one minute load average of the host.
+fn host_load() -> Option<f64> {
+    unsafe extern "C" {
+        fn getloadavg(loadavg: *mut f64, nelem: i32) -> i32;
+    }
+    let mut load = [0.0f64; 1];
+    // SAFETY: one element is asked for and one is given.
+    (unsafe { getloadavg(load.as_mut_ptr(), 1) } == 1).then_some(load[0])
+}
 const S4_ICOUNT_MAX: u64 = 3_478;
 /// The room above which a guard asks to be lowered (rule 4).
 const NULL_SLACK: u64 = 16;
@@ -14966,7 +15018,8 @@ fn init_tests_in(
         }
         if hvf {
             let (rows, _) = smpmeasure::parse(&o.lines);
-            for (name, idle, lower) in S5X_HVF_MAX {
+            let load = host_load();
+            for (name, idle, lower) in S5X_HVF_MAX_NS {
                 if name != m.name {
                     continue;
                 }
@@ -14978,15 +15031,31 @@ fn init_tests_in(
                         .iter()
                         .find(|r| r.name == row)
                         .ok_or_else(|| format!("the test init printed no row {row:?}"))?;
+                    let hz = o
+                        .lines
+                        .iter()
+                        .find(|l| l.contains(row))
+                        .and_then(|l| counter_hz(l))
+                        .ok_or_else(|| format!("the row {row:?} names no counter frequency"))?;
                     println!(
-                        "{row} on {name}: median {} ticks (limit {limit}), p99 {}, longest {}",
-                        found.median, found.p99, found.longest
+                        "{row} on {name}: median {} ticks = {} ns (limit {limit} ns), p99 {}, longest {}, host load {load:?}",
+                        found.median,
+                        ticks_ns(found.median, hz),
+                        found.p99,
+                        found.longest
                     );
-                    if found.median > limit {
-                        return Err(format!(
-                            "{row} on {name}: median {} ticks is past S5X_HVF_MAX {limit}",
-                            found.median
-                        ));
+                    match s5x_gate(found.median, hz, limit, load) {
+                        S5xGate::Within => {}
+                        S5xGate::Skipped => println!(
+                            "{row} on {name}: the host's load is {load:?} (from {S5X_SKIP_LOAD}): the number is reported and not judged"
+                        ),
+                        S5xGate::Past => {
+                            return Err(format!(
+                                "{row} on {name}: median {} ticks ({} ns) is past S5X_HVF_MAX_NS {limit}",
+                                found.median,
+                                ticks_ns(found.median, hz)
+                            ));
+                        }
                     }
                 }
             }
@@ -16237,6 +16306,36 @@ fn ci_lints() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// The ticks of the counter the guest names become nanoseconds, and the gate judges them
+    /// against a limit in nanoseconds: a counter of 24 MHz gives 41.67 ns a tick.
+    #[test]
+    fn the_s5x_gate_counts_in_nanoseconds_of_the_counter_the_guest_names() {
+        assert_eq!(
+            counter_hz(
+                "smp measure: S5x: median 53 ticks, p99 1, longest 2 of 100 (counter 24000000 Hz)"
+            ),
+            Some(24_000_000)
+        );
+        assert_eq!(ticks_ns(24, 24_000_000), 1_000);
+        assert_eq!(ticks_ns(126, 24_000_000), 5_250);
+        // 53 ticks and 126 ticks on HVF are within 5 800 ns; 140 are not.
+        assert_eq!(s5x_gate(126, 24_000_000, 5_800, Some(1.0)), S5xGate::Within);
+        assert_eq!(s5x_gate(140, 24_000_000, 5_800, Some(1.0)), S5xGate::Past);
+        // The same ticks of a 62.5 MHz counter are 16 ns each.
+        assert_eq!(s5x_gate(140, 62_500_000, 5_800, Some(1.0)), S5xGate::Within);
+    }
+
+    /// A host with a load of S5X_SKIP_LOAD or more reports the number and does not judge it.
+    #[test]
+    fn the_s5x_gate_is_not_judged_on_a_loaded_host() {
+        assert_eq!(
+            s5x_gate(501, 24_000_000, 12_250, Some(4.4)),
+            S5xGate::Skipped
+        );
+        assert_eq!(s5x_gate(501, 24_000_000, 12_250, Some(3.9)), S5xGate::Past);
+        assert_eq!(s5x_gate(501, 24_000_000, 12_250, None), S5xGate::Past);
+    }
+
     #[test]
     fn layered_root_takes_only_0_and_1() {
         assert_eq!(super::parse_layered_root(None), Ok(true));
