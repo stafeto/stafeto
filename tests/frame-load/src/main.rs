@@ -65,6 +65,8 @@ const WAKE_LATE_NS: u64 = 100_000_000;
 const SETTLE_LARGE_NS: u64 = 100_000_000;
 /// The size of the compositor's log of late posts (compositor::frame::LATE_POSTS).
 const LATE_POSTS_SIZE: u64 = 8;
+/// How long before the start it is awaited at the client posts (half a period).
+const POST_LEAD_NS: u64 = PERIOD_NS / 2;
 /// The posts of a phase the client keeps the timing of.
 const PERIODS_MAX: usize = 256;
 
@@ -697,7 +699,12 @@ impl Env<'_> {
                 if due >= end {
                     break;
                 }
-                self.sleep_until(due);
+                // The client posts half a period before the start the service takes it at: the
+                // frame of the period before has been taken and composed by then, and a wake of
+                // the timer that is late by milliseconds (the host's, while the CPU idles) still
+                // brings the post in before the start. The first post of a phase is at its start.
+                let wake_at = if step == 0 { due } else { due - POST_LEAD_NS };
+                self.sleep_until(wake_at);
                 let woke = now();
                 // A buffer comes back once the frame that replaced it is shown,
                 // some time into the period: the client waits for it up to the
@@ -734,9 +741,9 @@ impl Env<'_> {
                 if told < PERIODS_MAX {
                     let us = |ns: u64| (ns / 1_000).min(u64::from(u32::MAX)) as u32;
                     timing[told] = [
-                        us(woke.saturating_sub(due)),
+                        us(woke.saturating_sub(wake_at)),
                         us(waited.saturating_sub(woke)),
-                        us(sent.saturating_sub(due)),
+                        us(sent.saturating_sub(wake_at)),
                     ];
                     told += 1;
                 }
