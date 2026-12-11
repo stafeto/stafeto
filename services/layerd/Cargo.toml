@@ -84,6 +84,10 @@ break-layerd-register-late = []
 # service after a stop that was not clean (`cargo test -p layerd --features
 # break-layerd-work-at-start` fails `the_emptying_of_work_goes_on_through_the_walk_of_the_data_service`).
 break-layerd-work-at-start = []
+# `break-layerd-build-over-work`: the build of the index goes on beside the emptying of `work/`, so
+# the service can serve while a stale name is still there (`cargo test -p layerd --features
+# break-layerd-build-over-work` fails `no_copy_can_make_a_name_in_work_before_the_emptying_ends`).
+break-layerd-build-over-work = []
 # `break-layerd-build-stall-unwatched`: the watch of the build never says the build has stalled, so
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).

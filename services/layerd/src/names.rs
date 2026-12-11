@@ -215,6 +215,10 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// the last try came back WALKING.
     pub work_pending: bool,
     work_walking: bool,
+    /// The data service answered WALKING to a change of the loop's own calls (a change job, the
+    /// commit job, the reaper, the moves of a SQUASH): those steps wait for the next notice and
+    /// the loop does not ask for them again at once (`Core::walk_held`).
+    pub walk_hold: bool,
     wipe: WorkClear,
     /// The emptying ended with this step: the loop tells the line.
     work_done: bool,
@@ -402,6 +406,11 @@ pub(crate) fn from_volume(status: Status) -> Status {
     if crate::volume::is_wait(&status) {
         return status;
     }
+    // The walk of the data service after a stop that was not clean: the step that met it is made
+    // again (`Core::walk_hold`), so the status goes up as it is.
+    if status == Status::Unknown(d::WALKING) {
+        return status;
+    }
     match status {
         Status::Unknown(code) => st(match code {
             d::NO_ENTRY => proto_fs::NO_ENTRY,
@@ -489,6 +498,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             cleared: 0,
             work_pending: false,
             work_walking: false,
+            walk_hold: false,
             wipe: WorkClear::new(),
             work_done: false,
             unnamed_removed: 0,
@@ -901,7 +911,6 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     fn clear_work_step(&mut self) {
         self.volume.walk_waits(false);
         let done = self.work_step();
-        self.volume.walk_waits(true);
         match done {
             Ok(true) => {
                 self.work_pending = false;
@@ -1027,6 +1036,17 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         Ok(false)
     }
 
+    /// A step of the loop's own calls met WALKING: the change that was begun is not made, the step
+    /// is made again when the notice comes (`maintenance`).
+    pub fn walk_held(&mut self) {
+        self.walk_hold = true;
+    }
+
+    /// The reaper has work it can do now (not while the data service walks its volume).
+    pub fn reap_runnable(&self) -> bool {
+        self.reaping() && !self.walk_hold
+    }
+
     /// Whether the last step of the emptying of `work/` came back WALKING: the step is asked for
     /// again at the next notice and not at once.
     pub fn work_paused(&self) -> bool {
@@ -1139,7 +1159,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         if self.work_pending {
             self.clear_work_step();
-            return false;
+            // `break-layerd-build-over-work`: the build goes on beside the emptying of `work/`.
+            if !cfg!(feature = "break-layerd-build-over-work") {
+                return false;
+            }
         }
         if let Some(from) = self.clearing {
             self.clearing = self.index.clear_step(from);

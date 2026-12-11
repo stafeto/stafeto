@@ -476,6 +476,10 @@ fn main(_: u64) -> u64 {
     core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
     data::kind(layerd::calls::PREPARE);
     core.prepare();
+    // From here on a call of the loop to the data service that is answered WALKING comes back (the
+    // start waited for it): a change job, the reaper and the moves take the same step again at the
+    // next notice, so the loop stays free for the heartbeat.
+    layerd::volume::Volume::walk_waits(&mut core.volume, false);
     #[cfg(feature = "steps")]
     data::tell_calls();
     match core.state {
@@ -1364,8 +1368,11 @@ impl Layerd {
             return;
         }
         // The moves of a SQUASH take a step of their own.
-        let others = self.has_jobs() || self.core.reaping();
-        if self.core.squash.phase == layerd::ops::SqPhase::Moving && (self.squash_turn || !others) {
+        let others = self.has_jobs() || self.core.reap_runnable();
+        if self.core.squash.phase == layerd::ops::SqPhase::Moving
+            && !self.core.walk_hold
+            && (self.squash_turn || !others)
+        {
             self.squash_turn = false;
             let began = rt::time::now();
             data::kind(layerd::calls::MOVES);
@@ -1389,7 +1396,7 @@ impl Layerd {
                 }
                 layerd::ops::SquashStep::Wait => {
                     // A change job or a copy is in the way: its end asks again (`kick_squash`).
-                    if self.has_jobs() {
+                    if self.has_jobs() && !self.core.walk_hold {
                         let _ = sys::notify(&self.walk_step, 1);
                     }
                 }
@@ -1418,7 +1425,7 @@ impl Layerd {
             return;
         }
         // The jobs and the reaper take turns: a step is one or the other.
-        if self.core.reaping() && (self.reap_turn || !self.has_jobs()) {
+        if self.core.reap_runnable() && (self.reap_turn || !self.has_jobs()) {
             self.reap_turn = false;
             data::kind(layerd::calls::REAP);
             data::detail(layerd::calls::D_REAP);
@@ -1429,7 +1436,7 @@ impl Layerd {
             if let Some((dead, steps)) = self.core.index.take_compaction() {
                 rt::println!("layerd: arena compacted: {dead} dead bytes in {steps} steps");
             }
-            if more || self.has_jobs() || self.core.reaping() {
+            if (more && !self.core.walk_hold) || self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
             return;
@@ -1448,7 +1455,7 @@ impl Layerd {
             data::kind(layerd::calls::COMMIT);
             data::detail(layerd::calls::D_COMMIT);
             self.commit_job();
-            if self.has_unwaiting_jobs() || self.core.reaping() {
+            if self.has_unwaiting_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
             return;
@@ -1484,7 +1491,7 @@ impl Layerd {
                 self.core.in_job = false;
             }
         }
-        if self.has_unwaiting_jobs() || self.core.reaping() {
+        if self.has_unwaiting_jobs() || self.core.reap_runnable() {
             let _ = sys::notify(&self.walk_step, 1);
         }
     }
@@ -1496,14 +1503,17 @@ impl Layerd {
 
     fn runnable(&self, place: usize) -> bool {
         if place == JOBS {
-            return self.commit && (self.changes[JOBS].holds_lock() || !self.core.change_locked());
+            return self.commit
+                && !self.core.walk_hold
+                && (self.changes[JOBS].holds_lock() || !self.core.change_locked());
         }
         match self.jobs[place].as_ref() {
             None => false,
             // A job that waits for the data thread has nothing to do until it answers.
             Some(job) if job.waits => false,
             Some(job) if matches!(job.stage, Stage::Changing) => {
-                self.changes[place].holds_lock() || !self.core.change_locked()
+                !self.core.walk_hold
+                    && (self.changes[place].holds_lock() || !self.core.change_locked())
             }
             Some(_) => true,
         }
@@ -1512,7 +1522,13 @@ impl Layerd {
     /// A job or the commit job has work that is not the wait for the data thread: the loop asks
     /// itself for the next step while one has, and the answer of the thread asks for it otherwise.
     fn has_unwaiting_jobs(&self) -> bool {
-        self.commit || self.jobs.iter().flatten().any(|j| !j.waits)
+        let held = self.core.walk_hold;
+        (self.commit && !held)
+            || self
+                .jobs
+                .iter()
+                .flatten()
+                .any(|j| !j.waits && !(held && matches!(j.stage, Stage::Changing)))
     }
 
     /// One step of the change job in `place`; the job is answered when its last call is made.
@@ -1534,7 +1550,7 @@ impl Layerd {
         let none = rt::handle::Outgoing::new;
         match stepped {
             ChangeStep::Wait => self.lend_sync(),
-            ChangeStep::More => {}
+            ChangeStep::More | ChangeStep::Walking => {}
             ChangeStep::Done(result) => {
                 let Some(job) = self.jobs[place].take() else {
                     return;
@@ -3050,7 +3066,7 @@ impl Layerd {
         rt::service::step_detail(self.changes[JOBS].detail());
         let mut w = proto_wire::Writer::new();
         match self.core.change_step(&c, &mut self.changes[JOBS], &mut w) {
-            ChangeStep::Wait | ChangeStep::More => {}
+            ChangeStep::Wait | ChangeStep::More | ChangeStep::Walking => {}
             ChangeStep::Done(result) => {
                 let of = self.changes[JOBS].commit_of();
                 // A failure the waiters must hear (the volume is full, an I/O error); a name that
@@ -3756,6 +3772,12 @@ impl Service<0> for Layerd {
             || self.data_lend.pending().is_some()
         {
             self.lend_sync();
+        }
+        // The changes of the loop's own calls that met the walk of the data service are tried again
+        // at this notice.
+        if self.core.walk_hold {
+            self.core.walk_hold = false;
+            let _ = sys::notify(&self.walk_step, 1);
         }
         // A step that emptied `work/` and met the walk of the data service is tried again.
         if self.core.work_paused() {

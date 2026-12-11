@@ -272,7 +272,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     w.plen = at;
                     w.phase = Phase::Open;
                 } else {
-                    if self.volume.unlink(&w.path[..at]).is_err() {
+                    if let Err(e) = self.volume.unlink(&w.path[..at]) {
+                        // The data service walks its volume: the name stays, the step is made again.
+                        if e == proto_wire::Status::Unknown(d::WALKING) {
+                            self.walk_hold = true;
+                            return true;
+                        }
                         w.fails += 1;
                         if w.fails >= RETRIES {
                             w.head_done();
@@ -290,7 +295,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 if w.plen == item_len {
                     w.phase = Phase::Last;
                 } else {
-                    if self.volume.rmdir(&w.path[..w.plen]).is_err() {
+                    if let Err(e) = self.volume.rmdir(&w.path[..w.plen]) {
+                        if e == proto_wire::Status::Unknown(d::WALKING) {
+                            self.walk_hold = true;
+                            return true;
+                        }
                         w.fails += 1;
                         if w.fails >= RETRIES {
                             w.head_done();
@@ -306,10 +315,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
             }
             Phase::Last => {
-                if item_dir {
-                    let _ = self.volume.rmdir(&w.items[0].path[..item_len]);
+                let gone = if item_dir {
+                    self.volume.rmdir(&w.items[0].path[..item_len])
                 } else {
-                    let _ = self.volume.unlink(&w.items[0].path[..item_len]);
+                    self.volume.unlink(&w.items[0].path[..item_len])
+                };
+                if gone == Err(proto_wire::Status::Unknown(d::WALKING)) {
+                    self.walk_hold = true;
+                    return true;
                 }
                 w.head_done();
             }

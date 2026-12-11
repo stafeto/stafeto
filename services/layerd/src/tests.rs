@@ -2120,6 +2120,39 @@ mod building {
         assert_eq!(core.gate(), Ok(()));
     }
 
+    /// The names a copy up or a change job makes in `work/` (`c<place>-<generation>`) start again
+    /// with each instance. No request is served, and so none makes such a name, before the
+    /// emptying of `work/` has ended: the gate answers BUILDING and the build cannot end while the
+    /// emptying is pending, so a stale `c0-1` is gone before the new instance can make one.
+    #[test]
+    fn no_copy_can_make_a_name_in_work_before_the_emptying_ends() {
+        let mut v = volume();
+        v.file("/.layers/work/c0-1", 0o600, 0, b"stale")
+            .file("/.layers/work/c3-2", 0o600, 0, b"stale")
+            .dir("/.layers/work/d", 0o700, 0)
+            .file("/.layers/work/d/c0-1", 0o600, 0, b"stale");
+        // The data service walks: four tries meet WALKING, in the middle of the emptying too.
+        v.walking_for = 4;
+        let mut world = World::new();
+        let mut core = world.core(v);
+        core.prepare();
+        let mut steps = 0;
+        while core.work_pending {
+            assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+            assert_eq!(core.gate_op(), Err(Status::Unknown(proto_layer::STARTING)));
+            assert!(!core.build_step(), "the build ended with work/ not empty");
+            steps += 1;
+            assert!(steps < 200);
+        }
+        assert!(core.volume.children(b"/.layers/work").is_empty());
+        // The build goes on after it, and the gate opens only at its end.
+        while !core.build_step() {
+            assert_eq!(core.gate(), Err(Status::Unknown(proto_layer::BUILDING)));
+        }
+        assert_eq!(core.guard_lower(), Ok(true));
+        assert_eq!(core.gate(), Ok(()));
+    }
+
     #[test]
     fn the_codes_do_not_repeat_and_the_client_has_the_same_building() {
         assert_ne!(proto_layer::BUILDING, proto_layer::STARTING);

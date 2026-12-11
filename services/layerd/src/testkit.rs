@@ -163,7 +163,19 @@ impl FakeVolume {
         self.calls.push(call.into());
         if self.walking_for > 0
             && self.no_wait
-            && matches!(call, "unlink" | "rmdir" | "rename" | "mkdir")
+            && matches!(
+                call,
+                "unlink"
+                    | "rmdir"
+                    | "rename"
+                    | "mkdir"
+                    | "open_numbered"
+                    | "write"
+                    | "fsync"
+                    | "chown"
+                    | "chmod"
+                    | "truncate"
+            )
         {
             self.walking_for -= 1;
             return Err(st(d::WALKING));
@@ -340,6 +352,12 @@ impl Volume for FakeVolume {
 
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
         self.gate(std::format!("open {path:?} {flags} {mode}"))?;
+        // An open that creates is a change of the tree: it meets the walk of the data service.
+        if flags & d::CREATE != 0 && self.walking_for > 0 && self.no_wait {
+            self.calls.push("open".into());
+            self.walking_for -= 1;
+            return Err(st(d::WALKING));
+        }
         self.check("open")?;
         self.open_at(path, flags, mode, None)
     }
