@@ -3160,6 +3160,13 @@ impl Layerd {
             };
             let _ = sys::notify(&notify, 1);
             PLACE_TOLD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // The probe of the copies judges a wait that ended by its timer against this line.
+            #[cfg(feature = "probe-copies")]
+            rt::println!(
+                "layerd: told 1 waiters of ticket {} at {} ms of uptime",
+                proto_fs::names::COPY_PLACE_TICKET,
+                uptime_ms()
+            );
             if let Some(at) = self.told.iter_mut().find(|t| t.is_none()) {
                 *at = Some((owner, now));
             }

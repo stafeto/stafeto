@@ -1903,6 +1903,17 @@ static int signal_with_restart(void) {
 }
 
 /* The numbers of the copies go to a file of the layer for the second boot. */
+/* The copy waits of this process that ended by the timer, one line each (ticket and time), for the
+ * host to find the telling of the service for the same wait. */
+static void print_timer_endings(void) {
+    unsigned long long ticket, ms;
+    for (unsigned i = 0; i < 8; i++) {
+        if (!lp_timer_end(i, &ticket, &ms)) break;
+        printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
+    }
+    fflush(stdout);
+}
+
 static int the_numbers_are_kept(void) {
     char text[NUMBERED * 48];
     size_t at = 0;
@@ -2265,6 +2276,7 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
             place_write(i, &r);
             r.notified = lp_wait_ends(0, 0);
             r.timed = lp_wait_ends(0, 1);
+            print_timer_endings();
             if (write(res[i][1], &r, sizeof r) != (ssize_t)sizeof r) _exit(3);
             _exit(0);
         }
@@ -2302,6 +2314,7 @@ static int fourteen_writers_make_the_first_write_to_their_own_file_at_once(void)
     /* The two threads of this process count in its own table of waits. */
     notified += lp_wait_ends(0, 0);
     timed += lp_wait_ends(0, 1);
+    print_timer_endings();
     /* The service prints its line of the waiters it told at the first request that comes half a
      * second after the last change. */
     nanosleep(&(struct timespec){0, 700000000}, NULL);

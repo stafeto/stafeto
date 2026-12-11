@@ -2890,6 +2890,20 @@ fn place_boot(
     layerd: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let disk = small_disk("place", PLACE_DISK_BYTES)?;
+    // The tellings of the service are logged (`probe-copies`): the host finds the telling of each wait
+    // that ended by its timer.
+    let layerd: &'static [&'static str] = if layerd.contains(&"probe-copies") {
+        layerd
+    } else {
+        Box::leak(
+            layerd
+                .iter()
+                .copied()
+                .chain(["probe-copies"])
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        )
+    };
     boot_with(
         machine,
         Build {
@@ -2927,12 +2941,8 @@ pub fn copy_place(machine: &qemu::Machine) -> Result<(), String> {
             line.longest_ms
         ));
     }
-    if line.timed != 0 || line.notified < told {
-        return Err(format!(
-            "layer-posix copyfull: {} waits ended by the notification and {} by the timer, the service told {told}",
-            line.notified, line.timed
-        ));
-    }
+    // These boots run on the host's clock (no -icount).
+    place_ends(&line, told, &output.lines, false)?;
     if resent != told || gap > PLACE_GAP_MS {
         return Err(format!(
             "layer-posix copyfull: of {told} waiters told {resent} sent their request again, the worst gap {gap} ms (at most {PLACE_GAP_MS} ms)"
@@ -2943,10 +2953,33 @@ pub fn copy_place(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
     println!(
-        "layer-posix copyfull on {}: 14 writes, 0 failed, the service told {told} waiting programs and all {resent} sent their request again within {gap} ms (worst), {} waits ended by the notification and none by the timer, longest wait {} ms (window {BUSY_WINDOW_MS} ms), shortest {} ms, in {seconds} s: ok",
-        machine.name, line.notified, line.longest_ms, line.shortest_ms
+        "layer-posix copyfull on {}: 14 writes, 0 failed, the service told {told} waiting programs and all {resent} sent their request again within {gap} ms (worst), {} waits ended by the notification and {} by the timer (each told by the service at once), longest wait {} ms (window {BUSY_WINDOW_MS} ms), shortest {} ms, in {seconds} s: ok",
+        machine.name, line.notified, line.timed, line.longest_ms, line.shortest_ms
     );
     Ok(())
+}
+
+/// How the waits of the full table of copies ended: every wait that the service told ended by the
+/// notification or by the timer, and each ending by the timer has the telling of the service for the
+/// same ticket at or after the timer and within 300 ms (`timer_endings`: the verdict of `copy`; under
+/// -icount no ending by the timer passes).
+pub fn place_ends(
+    line: &PlaceLine,
+    told: u64,
+    lines: &[String],
+    icount: bool,
+) -> Result<(), String> {
+    if line.notified + line.timed < told {
+        return Err(format!(
+            "layer-posix copyfull: {} waits ended by the notification and {} by the timer, the service told {told}",
+            line.notified, line.timed
+        ));
+    }
+    if line.timed == 0 {
+        return Ok(());
+    }
+    timer_endings(lines, icount)
+        .map_err(|e| e.replace("layer-posix copy:", "layer-posix copyfull:"))
 }
 
 /// The breaks of the full table of copies: `break-layerd-copy-full-starting` (the old answer
@@ -3360,6 +3393,53 @@ mod tests {
             let err = timer_endings(&timer_lines(Some((7, 5_000)), tell), false).unwrap_err();
             assert!(err.contains("lost wake"), "{tell:?}: {err}");
         }
+    }
+
+    fn place_line_of(notified: u64, timed: u64) -> PlaceLine {
+        PlaceLine {
+            writes: 14,
+            failed: 0,
+            eio: 0,
+            longest_ms: 9_000,
+            shortest_ms: 10,
+            notified,
+            timed,
+        }
+    }
+
+    #[test]
+    fn a_wait_of_the_full_table_that_ended_by_the_timer_passes_with_its_telling_within_300_ms() {
+        // The line the probe tells: 15 by the notification, 1 by the timer, the service told 2.
+        let lines = timer_lines(Some((260, 24_657)), Some((260, 24_660)));
+        assert_eq!(place_ends(&place_line_of(15, 1), 2, &lines, false), Ok(()));
+        // No ending by the timer: the counts alone decide.
+        assert_eq!(place_ends(&place_line_of(16, 0), 2, &[], false), Ok(()));
+    }
+
+    #[test]
+    fn a_wait_of_the_full_table_that_ended_by_the_timer_with_no_telling_is_a_lost_wake() {
+        for tell in [
+            None,
+            Some((261, 24_660)),
+            Some((260, 25_000)),
+            Some((260, 24_000)),
+        ] {
+            let lines = timer_lines(Some((260, 24_657)), tell);
+            let err = place_ends(&place_line_of(15, 1), 2, &lines, false).unwrap_err();
+            assert!(
+                err.contains("lost wake") && err.contains("copyfull"),
+                "{tell:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn under_icount_a_wait_of_the_full_table_that_ended_by_the_timer_fails_and_the_counts_must_cover_the_told()
+     {
+        let lines = timer_lines(Some((260, 24_657)), Some((260, 24_660)));
+        assert!(place_ends(&place_line_of(15, 1), 2, &lines, true).is_err());
+        // Fewer waits ended than the service told.
+        assert!(place_ends(&place_line_of(1, 0), 2, &[], false).is_err());
     }
 
     #[test]
