@@ -15,6 +15,18 @@ pub const PERIOD_NS: u64 = 16_666_667;
 /// The length of a phase, in periods and in ns.
 pub const PERIODS: u64 = 240;
 pub const PHASE_NS: u64 = PERIODS * PERIOD_NS;
+/// The counters of a phase start this long after its start and are read this long before its end,
+/// so that a phase counts the frames of the periods between: 240 less the start-up (see
+/// `startup_periods`).
+pub const SETTLE_NS: u64 = 50_000_000;
+pub const READ_BEFORE_END_NS: u64 = 5_000_000;
+
+/// The periods of a phase the counters do not see: the settle at the start and the margin before
+/// the end, in whole periods.
+pub const fn startup_periods() -> u64 {
+    (SETTLE_NS + READ_BEFORE_END_NS) / PERIOD_NS
+}
+
 /// The reference phase of the CPU load: one second, 60 periods.
 pub const HOG_REF_PERIODS: u64 = 60;
 /// Where the first phase starts on the guest's clock (time since boot), in

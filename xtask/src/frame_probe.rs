@@ -47,15 +47,14 @@
 //! Two checks take the timer's wake-up out of what they judge: the longest time from the start of
 //! a period to the commit may pass its bound by the longest wake-up past the taking
 //! (`compose_limit_us`), and in a phase with no CPU load a late frame whose own part fits a
-//! period is the timer's (`woke_late`); one late post of the window in such a phase is excused by the
-//! service's own late wake in the period before it (`window_excuse`). The window's other late posts, and
+//! period is the timer's (`woke_late`). The window's late posts in a phase with no CPU load, and
 //! every bound in microseconds, still follow the host's pace under `sleep=on`: the probe is
 //! `Timing`.
 //!
 //! `counters` runs the image on QEMU's own clock (no -icount) and asks for
 //! the shape of the lines and the counts alone, with no requirement of time.
 
-use crate::ci::TIMING_MARK;
+use crate::ci::{HOST_MARK, TIMING_MARK};
 use crate::frame_image;
 use compositor::frame::{Source, bound};
 use frame_load::phases::{ORDER, PERIODS, Phase};
@@ -659,66 +658,13 @@ fn host_facts(lines: &[String], phase: Phase) -> String {
     )
 }
 
-/// A line the compositor told for a late post of a window: the period it was judged against, the
-/// lateness, and the frame the service took last before the arrival with the delay of that taking.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PostLine {
-    period: u64,
-    late_us: u64,
-    prev_period: u64,
-    prev_take_us: u64,
-}
-
-/// The late-post lines the compositor printed for `phase` (between the line of the phase before
-/// and the line of this one, as `late_lines`).
-fn post_lines(lines: &[String], phase: Phase) -> Vec<PostLine> {
-    let prefix = format!("frame-load: phase {} ", phase.name());
-    let Some(end) = lines.iter().position(|l| l.starts_with(&prefix)) else {
-        return Vec::new();
-    };
-    let start = lines[..end]
-        .iter()
-        .rposition(|l| l.starts_with("frame-load: phase "))
-        .map_or(0, |i| i + 1);
-    lines[start..end]
-        .iter()
-        .filter(|l| l.starts_with("compositor: late post "))
-        .filter_map(|l| {
-            let (own, prev) = l.split_once(" after the frame of period ")?;
-            let prev_words: Vec<&str> = prev.split_whitespace().collect();
-            Some(PostLine {
-                period: field(own, "period")?,
-                late_us: field(own, "late")?,
-                prev_period: prev_words.first()?.parse().ok()?,
-                prev_take_us: prev_words.get(2)?.parse().ok()?,
-            })
-        })
-        .collect()
-}
-
-/// Whether the window's late post of a phase with no CPU load is the late wake of the service's
-/// own timer, and the words that say so. Excused only when the phase has one late post of the
-/// window and none missed, the service told it, the frame of the period just before it was taken
-/// later than TAKING after its start (the wake was late), and by at least the post's lateness.
-/// The facts are the service's own; the client's are not read.
-fn window_excuse(lines: &[String], phase: Phase, (wlate, wmissed): (u64, u64)) -> Option<String> {
-    if phase.loads().cpu || wlate != 1 || wmissed != 0 {
-        return None;
-    }
-    let posts = post_lines(lines, phase);
-    let [post] = posts.as_slice() else {
-        return None;
-    };
-    if post.prev_period + 1 != post.period
-        || post.prev_take_us <= us(TAKING)
-        || post.prev_take_us < post.late_us
-    {
-        return None;
-    }
-    Some(format!(
-        "the window late 1 (the service's timer woke {} us late for the frame of period {}, the post {} us late in period {}: the host's latency while the CPU idles, excused)",
-        post.prev_take_us, post.prev_period, post.late_us, post.period
-    ))
+/// The least margin, in microseconds, between a post's arrival and the start the service takes it
+/// at, in a phase of the small window (negative: a post was late), as the client told it.
+fn margin_min_us(lines: &[String], phase: Phase) -> Option<i64> {
+    let l = line_of(lines, &format!("frame-load: client {} ", phase.name()))?;
+    let mut words = l.split_whitespace();
+    words.find(|w| *w == "margin-min-us")?;
+    words.next()?.parse().ok()
 }
 
 /// The loops a second the CPU load made in a phase.
@@ -884,6 +830,83 @@ fn host_late(
     Ok(true)
 }
 
+/// The share of a phase's periods that excused stalls of the host may cover: more makes the run
+/// invalid for host reasons (`HOST_MARK`), and the job runs again once.
+const STALL_PERCENT_MAX: u64 = 5;
+
+/// The periods the told late frames of a phase cover: the length of each in periods, one at least.
+fn stall_periods(lines: &[String], phase: Phase) -> u64 {
+    late_lines(lines, phase)
+        .iter()
+        .map(|l| (l.frame_us / PERIOD_US).max(1))
+        .sum()
+}
+
+/// The error of a run whose excused stalls cover more than `STALL_PERCENT_MAX` of the periods of
+/// `phase`: the host was too slow to judge the phase either way.
+fn invalid_for_the_host(lines: &[String], phase: Phase) -> Option<String> {
+    let covered = stall_periods(lines, phase);
+    (covered * 100 > PERIODS * STALL_PERCENT_MAX).then(|| {
+        format!(
+            "{TIMING_MARK}{HOST_MARK}invalid run: the stalls of the host excused in {} cover {covered} of {PERIODS} periods (more than {STALL_PERCENT_MAX} %){}",
+            phase.name(),
+            host_facts(lines, phase)
+        )
+    })
+}
+
+/// The least frames a phase may count when the shortfall is the host's: the 240 periods less the
+/// start-up the counters do not see (`startup_periods`), the periods the told late frames cover
+/// (`frame_us / PERIOD_US` each), the window's missed posts and a slack of one. Only when every
+/// frame told is the device's with its take and compose under the bound of the row, as
+/// `host_late` asks; otherwise None. The floor and the periods covered come with it.
+fn frames_floor(
+    lines: &[String],
+    phase: Phase,
+    p: &Phased,
+    wmissed: u64,
+    bound: u64,
+) -> Option<(u64, u64)> {
+    let told = late_lines(lines, phase);
+    if told.is_empty() || told.len() as u64 != p.late {
+        return None;
+    }
+    let limit = us(bound.saturating_sub(KERNEL + DRIVER + STEP));
+    if told
+        .iter()
+        .any(|l| l.cause != "device" || l.take_us + l.compose_us > limit)
+    {
+        return None;
+    }
+    let covered: u64 = told.iter().map(|l| l.frame_us / PERIOD_US).sum();
+    let floor = PERIODS
+        .saturating_sub(frame_load::phases::startup_periods())
+        .saturating_sub(covered)
+        .saturating_sub(wmissed)
+        .saturating_sub(1);
+    Some((floor, covered))
+}
+
+/// The words of a phase's report for a count of frames below `FRAMES_MIN` that the told stalls of
+/// the device explain.
+fn frames_excused_report(
+    lines: &[String],
+    phase: Phase,
+    frames: u64,
+    (floor, covered): (u64, u64),
+    wmissed: u64,
+) -> String {
+    let told: Vec<String> = late_lines(lines, phase)
+        .iter()
+        .map(|l| ms(l.frame_us))
+        .collect();
+    format!(
+        "{frames} frames (the device's stalls, {} ms: emulator main loop; floor {floor} = {PERIODS} - {} start-up - {covered} covered - {wmissed} missed - 1, excused)",
+        told.join(" and "),
+        frame_load::phases::startup_periods()
+    )
+}
+
 /// The words of a phase's report for its late frame, when one is excused.
 fn excused_report(lines: &[String], phase: Phase) -> String {
     let told = late_lines(lines, phase);
@@ -957,11 +980,27 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 // A whole screen of more bands than the period holds (a larger mode than the
                 // default one) makes fewer frames: the phase is a load phase and reports.
                 let whole_screen_over = matches!(row, Row::F(bands) if bands > FULL_BANDS_MAX);
+                let mut frames_said = format!("{} frames", p.frames);
+                let mut frames_excused = false;
                 if !whole_screen_over && !(FRAMES_MIN..=FRAMES_MAX).contains(&p.frames) {
-                    return fail(format!(
-                        "{} frames of 240 periods ({FRAMES_MIN} to {FRAMES_MAX} expected)",
-                        p.frames
-                    ));
+                    let missed = window.map_or(0, |w| w.3);
+                    let floor = (timed && p.frames < FRAMES_MIN)
+                        .then(|| bound_ticks(row))
+                        .flatten()
+                        .and_then(|bound| frames_floor(lines, phase, &p, missed, bound));
+                    match floor {
+                        Some(floor) if p.frames >= floor.0 => {
+                            frames_said =
+                                frames_excused_report(lines, phase, p.frames, floor, missed);
+                            frames_excused = true;
+                        }
+                        _ => {
+                            return fail(format!(
+                                "{} frames of 240 periods ({FRAMES_MIN} to {FRAMES_MAX} expected)",
+                                p.frames
+                            ));
+                        }
+                    }
                 }
                 if p.frames == 0 {
                     return fail("no frame".to_owned());
@@ -1000,9 +1039,14 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 })?;
                 let mut late_said = format!("late {}", p.late);
                 if timed {
-                    if host_late(lines, phase, &p, (wtaken, wlate, wmissed), bound)
-                        .map_err(|e| format!("{name}: {e}"))?
+                    let late_excused = host_late(lines, phase, &p, (wtaken, wlate, wmissed), bound)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                    if (late_excused || frames_excused)
+                        && let Some(invalid) = invalid_for_the_host(lines, phase)
                     {
+                        return fail(invalid);
+                    }
+                    if late_excused {
                         late_said = excused_report(lines, phase);
                     } else {
                         if p.skipped != 0 {
@@ -1014,15 +1058,10 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                             ));
                         }
                         if wlate != 0 || wmissed != 0 {
-                            match window_excuse(lines, phase, (wlate, wmissed)) {
-                                Some(said) => late_said = format!("{late_said}, {said}"),
-                                None => {
-                                    return fail(format!(
-                                        "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
-                                        host_facts(lines, phase)
-                                    ));
-                                }
-                            }
+                            return fail(format!(
+                                "{TIMING_MARK}the window late {wlate} missed {wmissed}{}",
+                                host_facts(lines, phase)
+                            ));
                         }
                     }
                     if p.compose_max_us > compose_limit_us(&p, bound) {
@@ -1043,9 +1082,15 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 } else {
                     String::new()
                 };
+                let margin = if phase.scene() == frame_load::phases::Scene::P {
+                    margin_min_us(lines, phase)
+                        .map(|m| format!(", smallest margin of a post {m} us"))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 said.push(format!(
-                    "frame-probe: {name}: {} frames, {late_said}, skipped {}, compose max {} ms (bound {} ms){hog}",
-                    p.frames,
+                    "frame-probe: {name}: {frames_said}, {late_said}, skipped {}, compose max {} ms (bound {} ms){hog}{margin}",
                     p.skipped,
                     ms(p.compose_max_us),
                     ms(us(bound))
@@ -1878,6 +1923,137 @@ mod tests {
         *l = with.to_owned();
     }
 
+    /// A files phase whose count of frames fell to `frames` while the device stalled: the told
+    /// late frames (`told`: device and total microseconds of each), the window's missed posts.
+    fn files_with_stalls(frames: u64, told: &[(u64, u64)], missed: u64) -> Vec<String> {
+        let lines: Vec<String> = told
+            .iter()
+            .enumerate()
+            .map(|(n, (device, frame))| {
+                format!(
+                    "compositor: late frame period {} take 38 us compose 505 us device {device} us frame {frame} us (the longest: device)",
+                    2_900 + 8 * n
+                )
+            })
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut run = with_late("files", &refs, told.len() as u32, 0);
+        let at = run
+            .iter()
+            .position(|l| l.starts_with("frame-load: phase files "))
+            .unwrap();
+        run[at] = run[at]
+            .replace("frames 240", &format!("frames {frames}"))
+            .replace("releases 240", &format!("releases {frames}"));
+        replace_line(
+            &mut run,
+            "frame-load: window files ",
+            &format!(
+                "frame-load: window files id 1 interval 1 posts {} taken {frames} replaced 0 late 0 missed {missed} late-max-us 0",
+                frames + missed.min(1)
+            ),
+        );
+        replace_line(
+            &mut run,
+            "frame-load: hist files ",
+            &format!(
+                "frame-load: hist files 0 212 26 2 0{} {missed}",
+                " 0".repeat(15)
+            ),
+        );
+        run
+    }
+
+    /// The count of frames of a phase may fall below FRAMES_MIN by what the told stalls of the
+    /// device cover: 240 less the start-up less the periods they cover, the missed posts, one.
+    #[test]
+    fn a_count_of_frames_the_device_stalls_explain_is_excused_with_a_floor() {
+        // The run of the log: stalls of 130.89 and 56.99 ms, two missed, 227 frames.
+        let lines = files_with_stalls(227, &[(130_350, 130_893), (56_437, 56_993)], 2);
+        let said = verdict(&lines, true).unwrap();
+        let line = said
+            .iter()
+            .find(|l| l.starts_with("frame-probe: files: "))
+            .unwrap();
+        assert!(
+            line.contains("227 frames (the device's stalls, 130.89 and 56.99 ms: emulator main loop; floor 224 = 240 - 3 start-up - 10 covered - 2 missed - 1, excused)"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_count_of_frames_below_the_floor_fails() {
+        let lines = files_with_stalls(223, &[(130_350, 130_893), (56_437, 56_993)], 2);
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(e.starts_with("files: 223 frames of 240 periods"), "{e}");
+    }
+
+    #[test]
+    fn a_count_of_frames_with_no_told_stall_fails() {
+        let mut lines = files_with_stalls(227, &[(130_350, 130_893)], 0);
+        lines.retain(|l| !l.starts_with("compositor: late frame"));
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(e.starts_with("files: 227 frames of 240 periods"), "{e}");
+    }
+
+    #[test]
+    fn a_count_of_frames_with_a_compose_over_the_bound_fails() {
+        let mut lines = files_with_stalls(227, &[(130_350, 130_893)], 0);
+        change(
+            &mut lines,
+            "take 38 us compose 505 us",
+            "take 38 us compose 14000 us",
+        );
+        let e = verdict(&lines, true).unwrap_err();
+        assert!(e.starts_with("files: 227 frames of 240 periods"), "{e}");
+    }
+
+    /// Excused stalls that cover more than 5 % of a phase's periods make the run invalid for the
+    /// host (marked, so that ci runs it again once); up to 5 % they pass.
+    #[test]
+    fn stalls_of_the_host_over_a_twentieth_of_a_phase_make_the_run_invalid() {
+        // 12 periods: 200 ms in total, within 5 % of 240.
+        let ok = files_with_stalls(227, &[(100_000, 100_300), (100_000, 100_300)], 0);
+        assert!(verdict(&ok, true).is_ok());
+        // 14 periods: over.
+        let over = files_with_stalls(222, &[(120_000, 120_300), (120_000, 120_300)], 0);
+        let e = verdict(&over, true).unwrap_err();
+        assert!(e.contains(TIMING_MARK) && e.contains(HOST_MARK), "{e}");
+        assert!(e.contains("cover 14 of 240 periods"), "{e}");
+    }
+
+    /// The smallest margin of a post the client told is printed with the phase of the small window,
+    /// negative as told; a phase with no client line prints none.
+    #[test]
+    fn the_smallest_margin_of_a_post_is_printed_per_phase() {
+        let mut lines = good();
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("frame-load: phase idle "))
+            .unwrap();
+        lines.insert(
+            at,
+            "frame-load: client idle wake-us 950 1600 8000 buffer-wait-us 0 0 0 timer-to-post-us 1200 1900 9000 over-1ms 150 margin-min-us 7300".to_owned(),
+        );
+        let said = verdict(&lines, true).unwrap();
+        let idle = said
+            .iter()
+            .find(|l| l.starts_with("frame-probe: idle: "))
+            .unwrap();
+        assert!(
+            idle.ends_with(", smallest margin of a post 7300 us"),
+            "{idle}"
+        );
+        let net = said
+            .iter()
+            .find(|l| l.starts_with("frame-probe: net: "))
+            .unwrap();
+        assert!(!net.contains("margin"), "{net}");
+        assert_eq!(margin_min_us(&lines, Phase::Idle), Some(7_300));
+        lines[at] = lines[at].replace("margin-min-us 7300", "margin-min-us -40");
+        assert_eq!(margin_min_us(&lines, Phase::Idle), Some(-40));
+    }
+
     #[test]
     fn a_good_run_passes_and_reports_each_phase() {
         let said = verdict(&good(), true).unwrap();
@@ -1909,91 +2085,6 @@ mod tests {
         );
         // Without the clock of the guest the count is not judged.
         assert!(verdict(&lines, false).is_ok());
-    }
-
-    /// The lines of an idle phase in which the window posted one late post, told by the service
-    /// with the frame of period 7 taken `take` us late before a post `late` us late in period 8.
-    fn idle_late_post(prev_period: u64, take: u64, late: u64) -> Vec<String> {
-        let mut lines = good();
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with("frame-load: phase idle "))
-            .unwrap();
-        lines.insert(
-            at,
-            format!(
-                "compositor: late post window 16 post 12 period 8 start 133000 us arrived {} us late {late} us after the frame of period {prev_period} taken {take} us late",
-                133_000 + late
-            ),
-        );
-        let l = lines
-            .iter_mut()
-            .find(|l| l.starts_with("frame-load: window idle "))
-            .unwrap();
-        *l = l
-            .replace("late 0", "late 1")
-            .replace("late-max-us 0", &format!("late-max-us {late}"));
-        lines
-    }
-
-    /// A late post of the window in a phase with no CPU load is excused when the service's timer
-    /// woke late in the period before it, by at least the post's lateness.
-    #[test]
-    fn a_late_window_post_after_a_late_wake_of_the_service_is_excused() {
-        let said = verdict(&idle_late_post(7, 3_200, 592), true)
-            .unwrap()
-            .join("\n");
-        assert!(
-            said.contains("the service's timer woke 3200 us late for the frame of period 7"),
-            "{said}"
-        );
-        assert!(said.contains("the post 592 us late in period 8"), "{said}");
-    }
-
-    #[test]
-    fn a_late_window_post_without_a_late_wake_fails() {
-        let e = verdict(&idle_late_post(7, 40, 20), true).unwrap_err();
-        assert!(
-            e.starts_with("idle: TIMING: the window late 1 missed 0"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_late_window_post_later_than_the_wake_fails() {
-        let e = verdict(&idle_late_post(7, 3_200, 4_000), true).unwrap_err();
-        assert!(
-            e.starts_with("idle: TIMING: the window late 1 missed 0"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_late_window_post_after_a_frame_of_an_earlier_period_fails() {
-        let e = verdict(&idle_late_post(5, 3_200, 592), true).unwrap_err();
-        assert!(
-            e.starts_with("idle: TIMING: the window late 1 missed 0"),
-            "{e}"
-        );
-    }
-
-    #[test]
-    fn a_second_late_window_post_fails() {
-        let mut lines = idle_late_post(7, 3_200, 592);
-        let l = lines
-            .iter_mut()
-            .find(|l| l.starts_with("frame-load: window idle "))
-            .unwrap();
-        *l = l.replace("late 1", "late 2");
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(e.starts_with("idle: TIMING: the window late 2"), "{e}");
-    }
-
-    #[test]
-    fn a_late_window_post_the_service_did_not_tell_fails() {
-        let mut lines = idle_late_post(7, 3_200, 592);
-        lines.retain(|l| !l.starts_with("compositor: late post"));
-        assert!(verdict(&lines, true).is_err());
     }
 
     /// A failed time check says how slow the host was in the guest's own numbers: the delay of the
