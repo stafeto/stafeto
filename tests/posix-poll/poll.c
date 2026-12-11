@@ -668,15 +668,21 @@ static int first_timed_wait(void) {
     CHECK(epoll_wait(ep, &out, 1, 30) == 0);
     uint64_t waited = stafeto_poll_sleeps() - before;
     /* A notice that is pending before the timed wait is a hint that wakes the first sleep (the loop
-     * looks again and sleeps on): at most two sleeps, the notice's and the timer's. The thread's own
-     * timer leaves no notice of a session behind it (#894), so none is taken or left over. */
+     * looks again and sleeps on): exactly two sleeps, the notice's and the timer's, and the poll
+     * takes its whole time: with the timer never firing, the notice would end the only sleep and the
+     * poll would return early. The thread's own timer leaves no notice of a session behind it
+     * (#894), so none is taken or left over. */
     CHECK(stafeto_poll_post() == 0);
+    struct timespec began, ended;
     before = stafeto_poll_sleeps();
+    clock_gettime(CLOCK_MONOTONIC, &began);
     CHECK(poll(&item, 1, 30) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &ended);
     uint64_t posted = stafeto_poll_sleeps() - before;
+    long took_ms = (ended.tv_sec - began.tv_sec) * 1000L + (ended.tv_nsec - began.tv_nsec) / 1000000L;
     CHECK(close(ep) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
-    printf("posix-poll: sleeps of a timed wait with a notice pending first: %d\n", (int)posted);
-    CHECK(posted <= 2);
+    printf("posix-poll: sleeps of a timed wait with a notice pending first: %d, %ld ms\n", (int)posted, took_ms);
+    CHECK(posted == 2 && took_ms >= 30);
     printf("posix-poll: sleeps of a timed wait with nothing ready: poll %d, select %d, epoll_wait %d\n", (int)polled,
            (int)selected, (int)waited);
     CHECK(polled == 1 && selected == 1 && waited <= 1);
@@ -805,8 +811,8 @@ int main(int argc, char **argv) {
     CHECK(argc == 6 && lifecycle_resume(argv) == 0);
     CHECK(lower_writer_ready() == 0);
     CHECK(channel_stays_empty() == 0);
-    CHECK(first_timed_wait() == 0);
     CHECK(own_timer_of_a_timed_wait() == 0);
+    CHECK(first_timed_wait() == 0);
     CHECK(every_thread_has_a_timer() == 0);
     CHECK(handler_replaces_the_timer() == 0);
     int result = frontends();
