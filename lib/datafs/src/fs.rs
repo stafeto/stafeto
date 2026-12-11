@@ -486,6 +486,10 @@ pub struct Fs<'a, D: Device> {
     budget_spent: bool,
     /// The deepest directory a walk of `path_attrs_chain` may begin at.
     chain_limit: usize,
+    /// The count of relocations of pairs (`lfs->relocations`) the chains were made under: a chain is
+    /// right only while the count is the same, since a commit that relocates a directory's pair
+    /// succeeds and the chain would keep the pair that no longer holds the directory.
+    chains_at: u32,
 }
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
@@ -560,6 +564,7 @@ impl<'a, D: Device> Fs<'a, D> {
             budget: None,
             budget_spent: false,
             chain_limit: 0,
+            chains_at: 0,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -644,6 +649,7 @@ impl<'a, D: Device> Fs<'a, D> {
     /// calls) the deepest directory the chains know, at most `limit` deep. Clear them after the call.
     fn hints(&mut self, paths: &[&[u8]], limit: impl Fn(usize) -> usize) -> Option<usize> {
         self.unhint();
+        self.check_relocations();
         let mut first = None;
         for (slot, path) in paths.iter().enumerate() {
             let comps = components(path);
@@ -691,6 +697,23 @@ impl<'a, D: Device> Fs<'a, D> {
     #[cfg(test)]
     pub(crate) fn chain_pair(&self, slot: usize, depth: usize) -> Option<DirPair> {
         self.chains[slot].pair(depth).map(DirPair)
+    }
+
+    /// The chains made before a relocation of a pair are forgotten.
+    fn check_relocations(&mut self) {
+        // SAFETY: the state is the one `Fs::new` set up; the function reads a word.
+        let now = unsafe { datafs_relocations(self.state.0.as_ptr().cast()) };
+        if now != self.chains_at {
+            self.clear_chains();
+            self.chains_at = now;
+        }
+    }
+
+    /// How many relocations of pairs the volume has made, for the tests.
+    #[cfg(test)]
+    pub(crate) fn relocations(&self) -> u32 {
+        // SAFETY: as above.
+        unsafe { datafs_relocations(self.state.0.as_ptr().cast()) }
     }
 
     /// Every chain is forgotten (a mount, a format, a failed change).
@@ -1332,6 +1355,7 @@ unsafe extern "C" {
         pair1: u32,
     );
     fn datafs_clear_hints(d: *mut c_void);
+    fn datafs_relocations(d: *const c_void) -> u32;
     fn datafs_hint_hash(bytes: *const c_char, len: u32) -> u32;
     fn datafs_stat_attr(
         d: *mut c_void,
@@ -1503,6 +1527,7 @@ impl<D: Device> Fs<'_, D> {
         bytes: &mut [u8],
         each: usize,
     ) -> Walked {
+        self.check_relocations();
         self.chains[slot].aim(target);
         self.set_budget(Some(budget));
         let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
@@ -1523,6 +1548,7 @@ impl<D: Device> Fs<'_, D> {
         learn: Option<usize>,
     ) -> Walked {
         let comps = components(path);
+        self.check_relocations();
         let start = if let Some(slot) = learn {
             // The hint of the chain being made: its own deepest directory, one component short of
             // the end so that the last entry is walked and recorded.

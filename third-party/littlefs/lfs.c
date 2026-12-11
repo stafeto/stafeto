@@ -2489,6 +2489,9 @@ relocate:
             return LFS_ERR_NOSPC;
         }
 
+        // stafeto: a pair that moves is counted
+        lfs->relocations += 1;
+
         // relocate half of pair
         int err = lfs_alloc(lfs, &dir->pair[1]);
         if (err && (err != LFS_ERR_NOSPC || !tired)) {

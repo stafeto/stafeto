@@ -555,6 +555,11 @@ typedef struct lfs {
     uint8_t nhints;
     uint8_t hint_next;
 
+    // How many times a commit moved the pair of a directory to a new block because a program or an
+    // erase reported LFS_ERR_CORRUPT (a change of stafeto): a pair a caller kept from before is the
+    // pair of nothing when this has changed.
+    uint32_t relocations;
+
     // The map of predecessors (a change of stafeto, see lfs_fs_pred in lfs.c):
     // the cells, how many there are (a power of two) and how many are used, the
     // state (off, valid, invalid), and the pairs that a split or a new

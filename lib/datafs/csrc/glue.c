@@ -885,6 +885,12 @@ void datafs_set_hint(struct datafs *d, uint32_t slot, uint32_t len, uint32_t dep
     d->lfs.hint_next = 0;
 }
 
+// How many times a commit moved the pair of a directory (`lfs->relocations`).
+uint32_t datafs_relocations(const struct datafs *d)
+{
+    return d->lfs.relocations;
+}
+
 void datafs_clear_hints(struct datafs *d)
 {
     d->lfs.nhints = 0;
