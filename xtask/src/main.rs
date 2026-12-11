@@ -8333,7 +8333,7 @@ const S5_ICOUNT_MAX: u64 = 3_063;
 /// measures in up to three runs and judges the lowest median of each row, stopping at the first
 /// run in which both pass. The limits are the largest fast median plus 10 %: 55 + 10 % is 61
 /// ticks (2 550 ns) for the lower thread, 199 + 10 % is 219 ticks (9 150 ns) for the idle row.
-/// GICv2 has no limit yet (printed, not judged) until it is measured on this host. The limit of
+/// GICv2 has no limit yet (its numbers are printed and nothing is judged) until it is measured on this host. The limit of
 /// the board (stage 7) replaces these.
 const S5X_HVF_NS: [(&str, Option<(u64, u64)>); 2] =
     [("HVF GICv3", Some((9_150, 2_550))), ("HVF GICv2", None)];
