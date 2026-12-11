@@ -19,6 +19,8 @@ pub struct Data {
     /// Whether the calls count in `TALLY` (the loop's session does; the threads' own do not).
     #[cfg_attr(not(feature = "steps"), allow(dead_code))]
     counted: bool,
+    /// A call answered WALKING waits for the end of the walk (true) or gives the status back.
+    walk_waits: core::cell::Cell<bool>,
 }
 
 impl Data {
@@ -27,6 +29,7 @@ impl Data {
             session,
             stats: Stats::default(),
             counted: false,
+            walk_waits: core::cell::Cell::new(true),
         }
     }
 
@@ -218,13 +221,16 @@ impl Data {
             };
             buf.len = reply.bytes(&mut buf.bytes).len();
             // The data service walks its volume (the stop before was not clean) and holds back the
-            // calls that change the tree: the call is asked again after a pause. The layer's own
-            // clients wait on their calls to the layer, and no start-up deadline is held by this
-            // loop alone: init's deadline is for the READY of the layer.
+            // calls that change the tree. A caller that asked to wait has the call asked again
+            // after a pause; the step of the loop that clears `work/` takes the status and asks
+            // again in a later step.
             if buf.len >= 4
                 && u32::from_le_bytes([buf.bytes[0], buf.bytes[1], buf.bytes[2], buf.bytes[3]])
                     == p::WALKING
             {
+                if !self.walk_waits.get() {
+                    return Err(Status::Unknown(p::WALKING));
+                }
                 if !announced {
                     announced = true;
                     rt::println!("layerd: the data service walks its volume, the call waits");
@@ -344,6 +350,10 @@ impl Data {
 
 impl Volume for Data {
     type Pass = rt::handle::Handle<rt::handle::Any>;
+
+    fn walk_waits(&mut self, wait: bool) {
+        self.walk_waits.set(wait);
+    }
 
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
         let buf = self.call(|w| p::open(path, flags, mode, w))?;

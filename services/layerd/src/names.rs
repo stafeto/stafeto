@@ -163,6 +163,13 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub copies: crate::copy::Table,
     /// The names `work/` held when the service started: what an earlier instance left.
     pub cleared: u32,
+    /// `work/` is still to be emptied (the first steps of the build do it, so that READY does not
+    /// wait for the data service to walk its volume after a stop that was not clean), and whether
+    /// the last try came back WALKING.
+    pub work_pending: bool,
+    work_walking: bool,
+    /// The emptying ended with this step: the loop tells the line.
+    work_done: bool,
     /// The directories of layers COMPOSITION does not name that the start removed (empty) and
     /// left (not empty).
     pub unnamed_removed: u32,
@@ -432,6 +439,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             writes: crate::change::Writes::default(),
             copies: crate::copy::Table::new(),
             cleared: 0,
+            work_pending: false,
+            work_walking: false,
+            work_done: false,
             unnamed_removed: 0,
             unnamed_kept: 0,
             hash: crate::hashing::Hashing::new(),
@@ -664,7 +674,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
         }
         self.remove_empty_unnamed().map_err(failed)?;
-        self.clear_work().map_err(failed)
+        // `work/` is emptied by the first steps of the build (`clear_work_step`).
+        if cfg!(feature = "break-layerd-work-at-start") {
+            return self.clear_work().map_err(failed);
+        }
+        self.work_pending = true;
+        Ok(())
     }
 
     /// The stack the build reads: the frozen layers, bottom first, and the live one. Deferred
@@ -829,6 +844,39 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         Ok(())
     }
 
+    /// A step that empties `work/` (what an interrupted change left, which no name refers to). The
+    /// data service answers WALKING to the changes while it walks its volume after a stop that was
+    /// not clean: the step then gives the status back, and the loop asks again at its next notice,
+    /// so that the loop is free for the clients and the heartbeat in the meantime. Names removed
+    /// are not removed again: the next try lists what is left.
+    fn clear_work_step(&mut self) {
+        self.volume.walk_waits(false);
+        let done = self.clear_work();
+        self.volume.walk_waits(true);
+        match done {
+            Ok(()) => {
+                self.work_pending = false;
+                self.work_walking = false;
+                self.work_done = true;
+            }
+            Err(Status::Unknown(d::WALKING)) => self.work_walking = true,
+            Err(Status::Unknown(d::NOT_READY)) => self.state = State::NoStore,
+            Err(Status::Unknown(d::NO_SPACE)) => self.state = State::Failed(l::NO_SPACE),
+            Err(_) => self.state = State::Failed(l::IO),
+        }
+    }
+
+    /// Whether the last step of the emptying of `work/` came back WALKING: the step is asked for
+    /// again at the next notice and not at once.
+    pub fn work_paused(&self) -> bool {
+        self.work_pending && self.work_walking
+    }
+
+    /// The emptying of `work/` ended: the number of names it removed, once.
+    pub fn take_work_done(&mut self) -> Option<u32> {
+        core::mem::take(&mut self.work_done).then_some(self.cleared)
+    }
+
     /// Empties `work/`: it holds what an interrupted change left, which no name refers to.
     fn clear_work(&mut self) -> R<()> {
         match self.volume.stat(WORK_DIR) {
@@ -925,6 +973,10 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     pub fn build_step(&mut self) -> bool {
         if self.state != State::Starting {
             return true;
+        }
+        if self.work_pending {
+            self.clear_work_step();
+            return false;
         }
         if let Some(from) = self.clearing {
             self.clearing = self.index.clear_step(from);

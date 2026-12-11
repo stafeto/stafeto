@@ -244,8 +244,44 @@ fn a_start_empties_the_work_directory() {
     let mut core = world.core(v);
     core.prepare();
     assert_eq!(core.state, State::Starting);
+    // The first step of the build empties `work/`.
+    while core.work_pending {
+        core.build_step();
+    }
     assert!(core.volume.children(b"/.layers/work").is_empty());
     assert!(core.volume.nodes.contains_key(b"/.layers/work".as_slice()));
+}
+
+/// The data service answers WALKING while it walks its volume: the step that empties `work/` gives
+/// the status back with nothing lost, asks again, and removes what is left; READY (the end of
+/// `prepare`) did not wait for it.
+#[test]
+fn the_emptying_of_work_goes_on_through_the_walk_of_the_data_service() {
+    let mut v = volume();
+    v.file("/.layers/work/left", 0o600, 0, b"x")
+        .dir("/.layers/work/dir", 0o700, 0)
+        .file("/.layers/work/dir/inner", 0o600, 0, b"y");
+    v.walking_for = 5;
+    let mut world = World::new();
+    let mut core = world.core(v);
+    core.prepare();
+    assert_eq!(core.state, State::Starting);
+    assert!(core.work_pending, "prepare did not wait for the walk");
+    let mut paused = 0;
+    let mut steps = 0;
+    while core.work_pending {
+        core.build_step();
+        if core.work_paused() {
+            paused += 1;
+        }
+        steps += 1;
+        assert!(steps < 100);
+    }
+    assert_eq!(paused, 5, "five tries met the walk");
+    assert!(core.volume.children(b"/.layers/work").is_empty());
+    assert_eq!(core.take_work_done(), Some(3));
+    assert_eq!(core.take_work_done(), None);
+    assert_eq!(core.state, State::Starting);
 }
 
 #[test]
@@ -268,6 +304,9 @@ fn a_start_empties_a_work_directory_of_any_depth_and_of_long_names() {
     let mut core = world.core(v);
     core.prepare();
     assert_eq!(core.state, State::Starting);
+    while core.work_pending {
+        core.build_step();
+    }
     assert!(core.volume.children(b"/.layers/work").is_empty());
     assert!(core.volume.nodes.contains_key(b"/.layers/work".as_slice()));
     assert_eq!(
@@ -1264,6 +1303,9 @@ fn a_step_of_the_build_makes_a_bounded_number_of_calls_to_the_volume() {
     let mut world = World::new();
     let mut core = world.core(v);
     core.prepare();
+    while core.work_pending {
+        core.build_step();
+    }
     let mut steps = 0;
     loop {
         let before = core.volume.calls.len();

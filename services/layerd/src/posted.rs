@@ -158,6 +158,10 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.owner = None;
     }
 
+    fn walk_waits(&mut self, wait: bool) {
+        self.inner.walk_waits(wait);
+    }
+
     fn new_owner(&mut self, owner: usize) {
         self.orders.new_owner(owner);
     }

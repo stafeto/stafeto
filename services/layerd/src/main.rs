@@ -478,14 +478,6 @@ fn main(_: u64) -> u64 {
     core.prepare();
     #[cfg(feature = "steps")]
     data::tell_calls();
-    if core.cleared != 0 {
-        rt::println!(
-            "layerd: work/ held {} names an earlier instance left, removed",
-            core.cleared
-        );
-    } else {
-        rt::println!("layerd: work/ is empty at the start");
-    }
     match core.state {
         State::Starting => rt::println!(
             "layerd: live layer {:02}, building the index",
@@ -620,7 +612,15 @@ fn main(_: u64) -> u64 {
     // build says READY at the end, as before.
     if service.core.state == State::Starting && !cfg!(feature = "break-layerd-register-late") {
         match rt::service::ready(&service.parent) {
-            Ok(()) => service.ready_told = true,
+            Ok(()) => {
+                service.ready_told = true;
+                rt::println!(
+                    "layerd: READY to init {} ms after the start",
+                    (rt::time::ticks_to_ns(rt::time::now())
+                        .saturating_sub(SERVE_START.load(Acquire)))
+                        / 1_000_000
+                );
+            }
             Err(why) => rt::println!("layerd: READY refused: {why:?}"),
         }
     }
@@ -3757,6 +3757,10 @@ impl Service<0> for Layerd {
         {
             self.lend_sync();
         }
+        // A step that emptied `work/` and met the walk of the data service is tried again.
+        if self.core.work_paused() {
+            let _ = sys::notify(&self.step, 1);
+        }
         if !self.ready || self.tail != TAIL_NONE {
             return;
         }
@@ -4008,6 +4012,19 @@ impl Service<0> for Layerd {
         let finished = self.core.build_step();
         #[cfg(feature = "probe-slow-build")]
         slow_build();
+        if let Some(names) = self.core.take_work_done() {
+            if names != 0 {
+                rt::println!(
+                    "layerd: work/ held {names} names an earlier instance left, removed at {} ms of uptime",
+                    uptime_ms()
+                );
+            } else {
+                rt::println!("layerd: work/ is empty at the start");
+            }
+        }
+        // The emptying of `work/` met the walk of the data service: the next try comes with the
+        // next notice (the heartbeat's), and the loop is free in between.
+        let work_paused = self.core.work_paused();
         let build_waits = self.core.take_waiting();
         // A step that waits for the answer of an order made no progress: its answer asks for the next.
         if !build_waits {
@@ -4115,7 +4132,7 @@ impl Service<0> for Layerd {
             // A load with no chunk yet and the raise of the root wait for the worker, which tells
             // the loop (`copies_ended`).
             // A step that waits for the answer of an order is asked for again by that answer.
-            if !self.core.build_waits() && !build_waits {
+            if !self.core.build_waits() && !build_waits && !work_paused {
                 let _ = sys::notify(&self.step, 1);
             }
         }

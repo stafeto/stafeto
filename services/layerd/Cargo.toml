@@ -80,6 +80,10 @@ break-layerd-ready-unnotified = []
 # build longer than the start deadline of init gets the service restarted (`cargo xtask
 # layer-posix building breaks`: init says the service is not ready after 30 s).
 break-layerd-register-late = []
+# `break-layerd-work-at-start`: the start empties `work/` before READY, through the walk of the data
+# service after a stop that was not clean (`cargo test -p layerd --features
+# break-layerd-work-at-start` fails `the_emptying_of_work_goes_on_through_the_walk_of_the_data_service`).
+break-layerd-work-at-start = []
 # `break-layerd-build-stall-unwatched`: the watch of the build never says the build has stalled, so
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
