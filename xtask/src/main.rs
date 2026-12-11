@@ -3195,6 +3195,9 @@ fn main() {
         Some("posix-lock-queue-core") => posix_lifetimes_run(&qemu::VIRT, LifetimeProbe::Fifo),
         Some("posix-lock-ring") => posix_lock_ring_probe(&qemu::VIRT),
         Some("loader-channels") => loader_channels_probe(),
+        Some("posix-poll") if args.get(1).map(String::as_str) == Some("breaks") => {
+            posix_poll_breaks()
+        }
         Some("posix-poll") => posix_poll_probe(),
         Some("layer-probe") => layer_probe::dispatch(&args[1..]),
         Some("posix-fdx") => posix_fdx::probe(&args[1..]),
@@ -6383,11 +6386,37 @@ fn relibc_hello_probe() -> Result<(), String> {
 /// child says the PID the parent's posix_spawn gave and the parent's PID,
 /// and the child that did not load got no process.
 fn posix_poll_probe() -> Result<(), String> {
+    posix_poll_run(&[], false).map(drop)
+}
+
+/// `cargo xtask posix-poll breaks`: the probe on a layer with `break-poll-labelled-timer` (a timed
+/// wait arms its timeout with a labelled copy of the channel and a timer of its own, as before #894)
+/// stops at the row that counts the timers of timed waits.
+fn posix_poll_breaks() -> Result<(), String> {
+    let lines = posix_poll_run(&["break-poll-labelled-timer"], true)?;
+    let caught = lines
+        .iter()
+        .any(|l| l.starts_with("posix-poll: line ") && l.contains("made == 0"));
+    let said = lines
+        .iter()
+        .any(|l| l.contains("a timed wait makes no timer of its own"));
+    if !caught || said {
+        return Err("posix-poll breaks: break-poll-labelled-timer was not caught by the row of the timers of timed waits".to_owned());
+    }
+    println!(
+        "posix-poll breaks: break-poll-labelled-timer is caught by the row of the timers of timed waits"
+    );
+    Ok(())
+}
+
+/// The probe with the features `extra` on the program; with `broken` the run ends at the first
+/// failed row and its lines come back.
+fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    const PROGRAMS: [ImageProgram; 11] = [
+    let programs: [ImageProgram; 11] = [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-poll"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("tty", "tty", TTY_STACK_SIZE, &["quiet-steps"]),
@@ -6400,14 +6429,22 @@ fn posix_poll_probe() -> Result<(), String> {
         ),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
-        ("posix-poll", "posix-poll", POSIX_STACK_SIZE, &[]),
+        ("posix-poll", "posix-poll", POSIX_STACK_SIZE, extra),
         POSIX_PROCS_PROGRAMS[6],
         POSIX_PROCS_PROGRAMS[8],
         POSIX_PROCS_PROGRAMS[9],
     ];
-    let image = build_boot_image("boot-posix-poll.img", &PROGRAMS, BOOT_PROFILE)?;
+    let image = build_boot_image(
+        "boot-posix-poll.img",
+        Box::leak(Box::new(programs)),
+        BOOT_PROFILE,
+    )?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
+    if broken {
+        let output = run_until(cmd, BOOT_TIMEOUT, Some("posix-poll: line "), &kernel.elf)?;
+        return Ok(output.lines);
+    }
     let output = run_until_all(
         cmd,
         BOOT_TIMEOUT,
@@ -6420,12 +6457,25 @@ fn posix_poll_probe() -> Result<(), String> {
         &output,
         "posix-poll: a timed wait with nothing ready sleeps once",
     )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a timed wait makes no timer of its own",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a thread made by pthread_create has its timer, and its timed poll waits its time",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a handler that replaces the timer of a wait leaves the next timed wait whole",
+    )?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
         &output,
         "init: posix-poll ended: exit code 0, not restarted",
     )?;
-    check_watch_steps(&output.lines)
+    check_watch_steps(&output.lines)?;
+    Ok(output.lines)
 }
 
 /// The probe of sockets (tests/posix-sock): AF_UNIX and the loopback, by
@@ -11960,6 +12010,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("service-budget", || service_budget::run(&[])),
         job("budget-breaks", budget_hog::breaks),
         job("posix-poll", posix_poll_probe),
+        job("posix-poll breaks", posix_poll_breaks),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -16404,7 +16455,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer",
         "--target",
         PROGRAM_TARGET,
         "--",

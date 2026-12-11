@@ -895,6 +895,28 @@ static int periodic_sleep(void) {
     return 0;
 }
 
+/* --- S33: a timed poll with nothing ready, 2 ms ------------------------- */
+
+/* The call from the start to the return of a `poll` that times out on an empty pipe, and the
+ * kernel calls it made (arming the timeout is most of them): what a timed wait costs. */
+static struct histogram s33;
+
+static int timed_poll(void) {
+    int ends[2];
+    if (pipe(ends)) { fail("S33 pipe", errno); return 1; }
+    struct pollfd fd = {ends[0], POLLIN, 0};
+    uint64_t calls = rtbench_calls();
+    for (int i = 0; i < 200; i++) {
+        uint64_t t0 = ticks();
+        int result = poll(&fd, 1, 2);
+        uint64_t t1 = ticks();
+        if (result != 0) { fail("S33 poll", result < 0 ? errno : result); return 1; }
+        record(&s33, ticks_ns(t1 - t0));
+    }
+    s33.calls += rtbench_calls() - calls;
+    return close(ends[0]) || close(ends[1]);
+}
+
 /* --- S9: an empty round trip through the loop of a service ------------ */
 
 static struct histogram s9;
@@ -1820,7 +1842,7 @@ static int child(uint64_t entered, char **argv) {
 
 static int one_round(void) {
     return mutex_alone() || wake_idle() || futex_slow() || mutex_rivals() || heap_and_table() || signals() || cancel_async() || route_hold() || inheritance() || create_join() || read_ready()
-            || periodic_sleep() || service_round_trip() || generator() || processes();
+            || periodic_sleep() || timed_poll() || service_round_trip() || generator() || processes();
 }
 
 static void report(void) {
@@ -1880,6 +1902,7 @@ static void report(void) {
     row("s29_pipe_write_to_poll", &s29, 0);
     row("s30_cancel_async_busy_25", &s30, 0);
     row("s32_route_hold_16_pollers", &s32, 0);
+    row("s33_poll_timeout_2ms", &s33, 1);
     row("s31_create", &s31[0], 0);
     row("s31_create_join", &s31[1], 0);
     none("timer_1ms", "POSIX timers come with 5h");

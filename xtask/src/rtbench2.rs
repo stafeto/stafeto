@@ -23,7 +23,7 @@ use crate::{
 
 /// The rows of a run, in its order: each comes once, as numbers or as
 /// `none` with the reason the layer has no such operation yet.
-pub const ROWS: [&str; 61] = [
+pub const ROWS: [&str; 62] = [
     "s1_mutex_alone",
     "s2_futex_wake_idle",
     "s3_mutex_rival_10",
@@ -79,6 +79,7 @@ pub const ROWS: [&str; 61] = [
     "s29_pipe_write_to_poll",
     "s30_cancel_async_busy_25",
     "s32_route_hold_16_pollers",
+    "s33_poll_timeout_2ms",
     "s31_create",
     "s31_create_join",
     "timer_1ms",
