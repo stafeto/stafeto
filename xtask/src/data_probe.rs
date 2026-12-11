@@ -924,6 +924,10 @@ fn fill_on(built: &Built, cpus: usize) -> Result<Filled, String> {
                 .into(),
         );
     }
+    // The boot after a kill walks the volume in steps, and its first STATFS must not walk it.
+    crate::layer_steps::reads_gate(&unclean_boot).map_err(|e| {
+        format!("data-probe fill ({cpus} CPUs, the boot after a stop that was not clean): {e}")
+    })?;
     let unclean_us = qemu::number_after(&unclean_boot, "data-probe: first-write mkdir ")
         .ok_or("no first write in the boot after a stop that was not clean")?;
     println!(

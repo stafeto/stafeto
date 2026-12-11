@@ -10,7 +10,6 @@
 use crate::fs::WalkStep;
 use crate::mem::MemDevice;
 use crate::reads::{READS_CEILING, VOLUME_WALK_STEP_READS};
-use crate::server::Candidate;
 use crate::tests_perm::{ROOT, Rig};
 use proto_data as p;
 use std::vec::Vec;
