@@ -957,6 +957,14 @@ impl<'a, D: Device> Fs<'a, D> {
         for (k, word) in runs[..2 * count].iter_mut().enumerate() {
             *word = u32::from_le_bytes(record[8 + 4 * k..12 + 4 * k].try_into().unwrap_or([0; 4]));
         }
+        // `break-datafs-window-ignored`: the whole volume is free whatever the record says.
+        let (count, mut runs) = if cfg!(feature = "break-datafs-window-ignored") {
+            let mut all = [0u32; 2 * SAVE_RUNS];
+            all[1] = self.blocks() as u32;
+            (1, all)
+        } else {
+            (count, runs)
+        };
         // SAFETY: `runs` holds `count` pairs of words.
         let done = unsafe {
             datafs_window_import(

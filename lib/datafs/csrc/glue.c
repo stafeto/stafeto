@@ -595,7 +595,7 @@ int datafs_walk_step(struct datafs *d, void *ctx)
 }
 
 // The runs of free blocks of the window as (start, length) pairs of words, for saving it: the window
-// must be the whole volume (start 0, as long as the volume). The blocks the allocator has handed out
+// must be the whole volume (as long as it, from any start). The blocks the allocator has handed out
 // (before `next`) are used, and the first `margin` free blocks are left out, so that what the
 // commit that saves the runs takes from the window is not in them. When more runs than `max` are
 // free, the longest `max` or fewer are kept and *truncated is set. Returns the runs, or -1 when the
@@ -605,31 +605,37 @@ static uint32_t window_runs(const struct datafs *d, uint32_t margin, uint32_t mi
 {
     const uint8_t *buf = d->lfs.lookahead.buffer;
     const uint32_t n = d->lfs.block_count;
-    uint32_t skip = margin, count = 0, runs = 0;
-    uint32_t i = d->lfs.lookahead.next;
-    while (i < n) {
-        if (buf[i / 8] & (1U << (i % 8))) {
-            i++;
+    const uint32_t start = d->lfs.lookahead.start;
+    const uint32_t next = d->lfs.lookahead.next;
+    // The index of a block in the window: the allocator hands blocks out in the order of the index,
+    // from `next`, so the blocks before it are used and the first `margin` free ones are kept back.
+    uint32_t limit = next, kept = 0;
+    while (kept < margin && limit < n) {
+        if (!(buf[limit / 8] & (1U << (limit % 8)))) {
+            kept++;
+        }
+        limit++;
+    }
+    uint32_t count = 0, runs = 0, b = 0;
+    while (b < n) {
+        uint32_t idx = (b + n - start) % n;
+        if (idx < limit || (buf[idx / 8] & (1U << (idx % 8)))) {
+            b++;
             continue;
         }
-        uint32_t start = i;
-        while (i < n && !(buf[i / 8] & (1U << (i % 8)))) {
-            i++;
+        uint32_t first = b;
+        while (b < n) {
+            idx = (b + n - start) % n;
+            if (idx < limit || (buf[idx / 8] & (1U << (idx % 8)))) {
+                break;
+            }
+            b++;
         }
-        uint32_t len = i - start;
-        if (skip) {
-            uint32_t cut = skip < len ? skip : len;
-            start += cut;
-            len -= cut;
-            skip -= cut;
-        }
-        if (len == 0) {
-            continue;
-        }
+        uint32_t len = b - first;
         runs++;
         if (len >= min) {
             if (out && count < max) {
-                out[2 * count] = start;
+                out[2 * count] = first;
                 out[2 * count + 1] = len;
             }
             count++;
@@ -642,7 +648,7 @@ static uint32_t window_runs(const struct datafs *d, uint32_t margin, uint32_t mi
 int datafs_window_extents(struct datafs *d, uint32_t *out, uint32_t max, uint32_t margin,
                           uint32_t *truncated)
 {
-    if (d->lfs.lookahead.size != d->lfs.block_count || d->lfs.lookahead.start != 0) {
+    if (d->lfs.lookahead.size != d->lfs.block_count) {
         return -1;
     }
     uint32_t total = 0;

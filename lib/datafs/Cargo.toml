@@ -91,6 +91,8 @@ break-datafs-statfs-walks = []
 # walked (`tests_statfs`).
 break-datafs-window-clean-kept = []
 break-datafs-walking-unanswered = []
+# `break-datafs-window-ignored`: the restored window is the whole volume free, whatever the record holds.
+break-datafs-window-ignored = []
 
 [dependencies]
 littlefs = { path = "../../third-party/littlefs" }

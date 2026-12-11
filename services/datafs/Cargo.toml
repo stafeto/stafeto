@@ -54,6 +54,7 @@ break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
 break-datafs-statfs-walks = ["datafs/break-datafs-statfs-walks"]
 break-datafs-window-clean-kept = ["datafs/break-datafs-window-clean-kept"]
 break-datafs-walking-unanswered = ["datafs/break-datafs-walking-unanswered"]
+break-datafs-window-ignored = ["datafs/break-datafs-window-ignored"]
 # The worker tells how long it takes to wake after a kick of the request thread (`datafs: worker
 # wake mean ... us max ... us over N`, at most once a second), for `cargo xtask layer-load`.
 wake-stats = []

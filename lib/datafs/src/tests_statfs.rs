@@ -118,7 +118,7 @@ fn the_free_count_of_a_walk_in_steps_is_the_free_count_of_a_walk_at_once() {
 /// unmounted; and it is mounted again with no window.
 fn clean_stop_and_mount(rig: &mut Rig) {
     rig.fs.lazy_walk = false;
-    if rig.fs.window_state().2 == 0 {
+    if u64::from(rig.fs.window_state().2) != rig.fs.blocks() {
         rig.fs.walk_begin();
         rig.fs.walk_steps_to_the_end().unwrap();
     }
@@ -257,4 +257,78 @@ fn clean_stop_and_mount_with_truncation(rig: &mut Rig) {
     assert_eq!(restored, crate::fs::Restored::Truncated);
     let (_, free) = statfs(rig);
     assert!(free <= true_free, "{free} free said, {true_free} are");
+}
+
+/// Files of a pattern made and half of them removed, so that the free blocks lie between the used
+/// ones; the window saved at a clean stop and restored at the mount.
+#[test]
+fn a_change_right_after_a_clean_mount_allocates_only_inside_the_saved_free_runs() {
+    let mut rig = volume();
+    let pattern = |n: usize| std::vec![(n % 251) as u8 + 1; p::MAX_WRITE];
+    for n in 0..120 {
+        let h = rig
+            .open(
+                ROOT,
+                std::format!("/d/p{n:03}").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o644,
+            )
+            .unwrap();
+        for _ in 0..4 {
+            rig.write(ROOT, h, &pattern(n)).unwrap();
+        }
+        rig.close(ROOT, h);
+    }
+    for n in (0..120).step_by(2) {
+        rig.call(ROOT, |w| {
+            p::path_call(p::Method::Unlink, std::format!("/d/p{n:03}").as_bytes(), w)
+        })
+        .unwrap();
+    }
+    clean_stop_and_mount(&mut rig);
+    assert_eq!(rig.fs.restore_window().unwrap(), crate::fs::Restored::Whole);
+    // The change goes at once: 80 files of 256 KiB, more than the free runs between the files that
+    // were kept hold at the front of the volume.
+    for n in 0..80 {
+        let h = rig
+            .open(
+                ROOT,
+                std::format!("/d/q{n:03}").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o644,
+            )
+            .unwrap();
+        for _ in 0..4 {
+            rig.write(ROOT, h, &pattern(1000 + n)).unwrap();
+        }
+        rig.close(ROOT, h);
+    }
+    // A block handed out that a kept file uses would show as another content in that file.
+    let check = |rig: &mut Rig, path: String, want: &[u8]| {
+        let h = rig.open(ROOT, path.as_bytes(), p::READ, 0).unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                rig.read(ROOT, h, p::MAX_WRITE as u32).unwrap(),
+                want,
+                "{path}"
+            );
+        }
+        rig.close(ROOT, h);
+    };
+    for n in (1..120).step_by(2) {
+        check(&mut rig, std::format!("/d/p{n:03}"), &pattern(n));
+    }
+    for n in 0..80 {
+        check(&mut rig, std::format!("/d/q{n:03}"), &pattern(1000 + n));
+    }
+    let h = rig.open(ROOT, b"/big", p::READ, 0).unwrap();
+    for _ in 0..(16 * 1024 * 1024 / p::MAX_WRITE) {
+        assert!(
+            rig.read(ROOT, h, p::MAX_WRITE as u32)
+                .unwrap()
+                .iter()
+                .all(|b| *b == 0x41)
+        );
+    }
+    rig.close(ROOT, h);
 }
