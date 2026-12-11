@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 /// The line the measurement ends with (the program `layer-time` ends with `layer-time: done`, and the
 /// script goes on with the steps of C5 to this line).
 pub const END: &str = "layer-time: c5 done";
+/// The line the measurement of the large volume ends with (`layer-time big`): the part C6 follows C5.
+pub const END_BIG: &str = "layer-time: c6 done";
 /// The serial number of the data volume the table of the try-out asks for.
 const DATA_SERIAL: &str = "stafeto-data";
 /// The time the boot and the measurement may take on the host's emulation.
@@ -47,6 +49,14 @@ pub fn report(lines: &[String]) -> Vec<String> {
                 || l.contains("busybox-probe")
                 || l.contains("datafs: worker wake mean ")
                 || l.starts_with("datafs: job ")
+                || l.starts_with("layer-names: data-die")
+                || l.starts_with("datafs: the window")
+                || l.starts_with("datafs: no window")
+                || l.starts_with("datafs: first walk")
+                || l.contains("layerd: work/")
+                || l.contains("layerd: READY to init ")
+                || l.contains("layerd: the data file service went")
+                || l.contains("layerd: the data service walks")
         })
         .cloned()
         .collect()
@@ -156,6 +166,12 @@ pub fn check(lines: &[String]) -> Result<(), String> {
             .iter()
             .filter(|l| l.starts_with(&sent) && l.contains(" sent at "))
             .count();
+        // The part C6 of the large volume waits for the layer service three times more.
+        let c6 = series == "status wait"
+            && lines
+                .iter()
+                .any(|l| l.contains("layer-time: c6 clean stop"));
+        let times = if c6 { times + 3 } else { times };
         if n != times {
             return Err(format!(
                 "{n} series of {series} were sent, {times} were due"
@@ -299,16 +315,23 @@ pub fn timings(lines: &[String]) -> Result<Vec<String>, String> {
 pub fn command(args: &[String]) -> Result<(), String> {
     // `loops N`: the freezes under N busy loops of the shell (the default is none: under the
     // emulation the loops starve the services unless the levels of the services stand above them).
+    let (big, args) = match args {
+        [first, rest @ ..] if first == "big" => (true, rest),
+        _ => (false, args),
+    };
     let loops = match args {
         [] => "0".to_owned(),
         [word, n] if word == "loops" && n.parse::<u32>().is_ok() => n.clone(),
-        _ => return Err("layer-time [loops N]".to_owned()),
+        _ => return Err("layer-time [big] [loops N]".to_owned()),
     };
     // Read where the program list and the files of the image are made.
     // SAFETY: xtask is single-threaded here, before anything is built.
     unsafe {
         std::env::set_var("STAFETO_LAYERED_ROOT", "1");
         std::env::set_var("STAFETO_LAYER_TIME", "1");
+        if big {
+            std::env::set_var("STAFETO_LAYER_FILL", "1");
+        }
         // The number of busy loops of the freezes under load: none by default (the loops are
         // measured on EC2), `loops N` for the try of the levels of the services on the emulation.
         std::env::set_var("STAFETO_LAYER_TIME_LOOPS", &loops);
@@ -361,7 +384,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
     };
     efi::make_disk(&loader, &artifacts, &esp)?;
     let volume = dir.join("data-volume.raw");
-    crate::data_image::make_layer_measure_volume(&volume, crate::data_image::DEFAULT_SIZE)?;
+    if big {
+        crate::data_image::make_layer_measure_fill_volume(
+            &volume,
+            crate::data_image::DEFAULT_SIZE,
+        )?;
+    } else {
+        crate::data_image::make_layer_measure_volume(&volume, crate::data_image::DEFAULT_SIZE)?;
+    }
     let mut cmd = efi::command(&efi::EFI_2G, &firmware, &esp, true, "layer-time")?;
     cmd.arg("-drive").arg(format!(
         "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
@@ -374,12 +404,16 @@ pub fn command(args: &[String]) -> Result<(), String> {
     cmd.args(qemu::net(&[]));
     let began = Instant::now();
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let ended = run.expect_line(END, |l| l.contains(END), WITHIN);
+    let end = if big { END_BIG } else { END };
+    let ended = run.expect_line(end, |l| l.contains(end), WITHIN);
     let output = run.stop();
     crate::symbolize::backtrace(&output.lines, &kernel.elf);
     ended?;
     let mut lines = report(&output.lines);
     check(&output.lines)?;
+    if big {
+        check_big(&output.lines)?;
+    }
     lines.extend(timings(&output.lines)?);
     println!(
         "layer-time: the measurement ran on the image of the try-out on QEMU in {} s; the lines of it:",
@@ -387,6 +421,76 @@ pub fn command(args: &[String]) -> Result<(), String> {
     );
     for l in lines {
         println!("  {l}");
+    }
+    Ok(())
+}
+
+/// The part C6 of the large volume: each end of the data file service has its line of the first
+/// change; the clean end saves the window and the next instance restores it, the other ends are
+/// walked; the end during the copy leaves a name in `work/` that the next layer service clears; and
+/// init does not start the layer service again and again.
+pub fn check_big(lines: &[String]) -> Result<(), String> {
+    let has = |text: &str| lines.iter().any(|l| l.contains(text));
+    for need in [
+        "layer-names: data-die clean first write at ",
+        "layer-names: data-die unclean first write at ",
+        "datafs: the window is saved",
+        "datafs: the window of the last clean stop is the volume's",
+        "datafs: no window of a clean stop: the volume is walked",
+    ] {
+        if !has(need) {
+            return Err(format!("layer-time big: no line {need:?}"));
+        }
+    }
+    let unclean = lines
+        .iter()
+        .filter(|l| l.contains("layer-names: data-die unclean first write at "))
+        .count();
+    if unclean != 2 {
+        return Err(format!(
+            "layer-time big: {unclean} first writes after a stop that was not clean, 2 expected"
+        ));
+    }
+    let held: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("layerd: work/ held "))
+        .collect();
+    if held.is_empty() {
+        return Err(
+            "layer-time big: the layer service found work/ empty after the end during the copy (no line `layerd: work/ held`)"
+                .to_owned(),
+        );
+    }
+    // READY goes to init within 20 s of the start of every instance, through the walk of the data
+    // service included (the start of the instance after the end during the copy clears `work/`
+    // after READY).
+    let readies: Vec<u64> = lines
+        .iter()
+        .filter_map(|l| {
+            let rest = l.split_once("layerd: READY to init ")?.1;
+            rest.split(' ').next()?.parse().ok()
+        })
+        .collect();
+    if readies.len() < 4 {
+        return Err(format!(
+            "layer-time big: {} lines `layerd: READY to init`, one for each start (4 at least)",
+            readies.len()
+        ));
+    }
+    if let Some(late) = readies.iter().find(|ms| **ms > 20_000) {
+        return Err(format!(
+            "layer-time big: the layer service told READY {late} ms after its start, over 20 s"
+        ));
+    }
+    // A layer service that init restarts in a loop leaves many lines of its end.
+    let ended = lines
+        .iter()
+        .filter(|l| l.contains("init: layerd ended"))
+        .count();
+    if ended > 12 {
+        return Err(format!(
+            "layer-time big: init restarted the layer service {ended} times"
+        ));
     }
     Ok(())
 }
@@ -459,6 +563,39 @@ mod tests {
                 .to_owned(),
         );
         v
+    }
+
+    #[test]
+    fn the_part_c6_needs_its_lines_and_two_walked_ends() {
+        let mut v: Vec<String> = [
+            "layer-names: data-die clean first write at 100 ms of uptime, 300 ms after the end, 0 WALKING answers",
+            "layer-names: data-die unclean first write at 200 ms of uptime, 15000 ms after the end, 700 WALKING answers",
+            "layer-names: data-die unclean first write at 300 ms of uptime, 15000 ms after the end, 700 WALKING answers",
+            "datafs: the window is saved",
+            "datafs: the window of the last clean stop is the volume's",
+            "datafs: no window of a clean stop: the volume is walked",
+            "layerd: work/ held 1 names an earlier instance left, removed",
+            "layerd: READY to init 150 ms after the start",
+            "layerd: READY to init 160 ms after the start",
+            "layerd: READY to init 170 ms after the start",
+            "layerd: READY to init 180 ms after the start",
+        ]
+        .iter()
+        .map(|l| (*l).to_owned())
+        .collect();
+        assert!(check_big(&v).is_ok());
+        let kept = v.clone();
+        let mut late = v.clone();
+        late.push("layerd: READY to init 31000 ms after the start".to_owned());
+        assert!(check_big(&late).unwrap_err().contains("over 20 s"));
+        v.retain(|l| !l.contains("work/ held"));
+        assert!(check_big(&v).unwrap_err().contains("work/ empty"));
+        v = kept.clone();
+        v.remove(2);
+        assert!(check_big(&v).unwrap_err().contains("2 expected"));
+        v = kept;
+        v.retain(|l| !l.contains("the window is saved"));
+        assert!(check_big(&v).unwrap_err().contains("no line"));
     }
 
     #[test]

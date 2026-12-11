@@ -16,7 +16,7 @@ use rt::handle::{Channel, Handle};
 const OWN: &[u8] = b"owned bytes of the layer\n";
 
 /// Waits a little: a plain call of relibc.
-fn pause_ms(ms: u32) {
+pub(crate) fn pause_ms(ms: u32) {
     unsafe extern "C" {
         fn usleep(micros: u32) -> core::ffi::c_int;
     }
@@ -40,7 +40,7 @@ fn try_names() -> Option<Handle<Channel>> {
 }
 
 /// The same for the data file service.
-fn try_data() -> Option<Handle<Channel>> {
+pub(crate) fn try_data() -> Option<Handle<Channel>> {
     let root = take_root_once(proto_process::ROOT_DATA)?;
     let mut a = call(
         &root,

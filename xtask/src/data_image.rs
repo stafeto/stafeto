@@ -721,6 +721,94 @@ pub fn make_layer_measure_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, &layer_measure_entries())
 }
 
+/// The number of the entry before the first one of the bulk of the large layered volume.
+const FILL_INO_BASE: u64 = 1_000_000;
+
+/// The profile of the bulk the large layered volume carries in `/fill`: 256 MiB of 2,000 files of
+/// 128 KiB and 512 MiB of 32 files of 16 MiB, so that the walk of the volume after a stop that was
+/// not clean reads about 98,000 blocks. No empty and no listed directories: the volume holds the
+/// 8,192 names of the measurement already, and the service caps pairs and directories.
+pub const LAYER_FILL: Profile = Profile {
+    small_dirs: 20,
+    small_per: 100,
+    small_bytes: 128 << 10,
+    big: 32,
+    big_bytes: 16 << 20,
+    listed: 0,
+    empty: 0,
+};
+
+/// The volume of the measurement of the layered root with `LAYER_FILL` under `/fill` (`/fill/small/d<N>/f<M>`,
+/// `/fill/big/b<N>`), and the window of its free space saved as a clean stop leaves it, so that
+/// the first boot of the image mounts it with no walk.
+pub fn make_layer_measure_fill_volume(path: &Path, size: u64) -> Result<(), String> {
+    use datafs::attr::{ATTR_COUNTER_TYPE, ATTR_TYPE, Attr};
+    make_layer_volume_of(path, size, &layer_measure_entries())?;
+    let mut state = Storage::boxed();
+    let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
+        .map_err(|r| format!("{}: datafs refused the file: {}", path.display(), r.text()))?;
+    // The numbers of the entries of the bulk start where the volume's own stop, and every entry has
+    // its attribute record as the others of the volume do.
+    let mut ino = FILL_INO_BASE;
+    let mut mark = |fs: &mut datafs::Fs<'_, datafs::Window<Quick>>, p: &str, mode: u32| {
+        ino += 1;
+        let record = Attr {
+            uid: 0,
+            gid: 0,
+            mode,
+            ino,
+            atime: POSIX_VOLUME_TIME_NS,
+            mtime: POSIX_VOLUME_TIME_NS,
+            ctime: POSIX_VOLUME_TIME_NS,
+        }
+        .to_bytes();
+        fs.setattr(p.as_bytes(), ATTR_TYPE, &record)
+            .map_err(|e| format!("{p}: setattr {e:?}"))
+    };
+    let dir = |fs: &mut datafs::Fs<'_, datafs::Window<Quick>>, p: &str| {
+        fs.mkdir(p.as_bytes())
+            .map_err(|e| format!("{p}: mkdir {e:?}"))
+    };
+    let profile = LAYER_FILL;
+    for top in ["/fill", "/fill/small", "/fill/big"] {
+        dir(&mut fs, top)?;
+        mark(&mut fs, top, 0o755)?;
+    }
+    for d in 0..profile.small_dirs {
+        let name = format!("/fill/small/d{d}");
+        dir(&mut fs, &name)?;
+        mark(&mut fs, &name, 0o755)?;
+        for f in 0..profile.small_per {
+            let file = format!("{name}/f{f}");
+            put(&mut fs, &file, profile.small_bytes, d * 977 + f)?;
+            mark(&mut fs, &file, 0o644)?;
+        }
+    }
+    for b in 0..profile.big {
+        let file = format!("/fill/big/b{b}");
+        put(&mut fs, &file, profile.big_bytes, b)?;
+        mark(&mut fs, &file, 0o644)?;
+    }
+    fs.setattr(b"/", ATTR_COUNTER_TYPE, &(ino + 100).to_le_bytes())
+        .map_err(|e| format!("/: counter {e:?}"))?;
+    fs.walk_begin();
+    fs.walk_steps_to_the_end()
+        .map_err(|e| format!("{}: walk {e:?}", path.display()))?;
+    if !fs
+        .save_window()
+        .map_err(|e| format!("{}: save window {e:?}", path.display()))?
+    {
+        return Err(format!("{}: the window was not saved", path.display()));
+    }
+    fs.unmount()
+        .map_err(|e| format!("{}: unmount: {e:?}", path.display()))?;
+    fs.into_device()
+        .device
+        .0
+        .flush()
+        .map_err(|_| format!("{}: flush failed", path.display()))
+}
+
 /// The bytes of the file `name` on the data volume of the disk file `path` (the volume is mounted
 /// as the data file service mounts it, and nothing is written to it by the caller).
 pub fn read_volume_file(path: &Path, name: &[u8]) -> Result<Vec<u8>, String> {
@@ -1111,6 +1199,30 @@ mod tests {
 
     fn temp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("stafeto-data-image-{}-{name}", std::process::id()))
+    }
+
+    /// The large layered volume mounts with the window of a clean stop and no walk, holds the bulk
+    /// and the layers of the measurement, and a walk of it reads about 98,000 blocks.
+    #[test]
+    fn the_large_layered_volume_mounts_with_its_saved_window_and_holds_the_bulk() {
+        let path = temp("large-layered.raw");
+        make_layer_measure_fill_volume(&path, DEFAULT_SIZE).unwrap();
+        let mut state = Storage::boxed();
+        let (mut fs, _, _) = volume::open(FileDevice::open(&path).unwrap(), &mut state, SEED)
+            .map_err(|r| r.text().to_owned())
+            .unwrap();
+        assert_eq!(fs.restore_window().unwrap(), datafs::fs::Restored::Whole);
+        assert!(fs.open(b"/fill/big/b31", datafs::Open::READ).is_ok());
+        assert!(fs.open(b"/fill/small/d19/f99", datafs::Open::READ).is_ok());
+        assert!(fs.open(b"/.layers/COMPOSITION", datafs::Open::READ).is_ok());
+        // The true count by a walk: the bulk is about 770 MiB of the 1,023 of the partition.
+        let used = fs.used_blocks().unwrap();
+        assert!(
+            (190_000..250_000).contains(&used),
+            "{used} blocks used on the large volume"
+        );
+        drop(fs);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A volume made offline keeps every directory within `DIR_ENTRIES_MAX`: the builder refuses a

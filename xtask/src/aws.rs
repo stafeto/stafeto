@@ -116,7 +116,7 @@ const PRICE_IPV4: f64 = 0.005;
 const TRY_LIFETIME_HOURS: u64 = 2;
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered] [--dump] [--marks] [--its-int] [--its-align-4k] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
@@ -1900,6 +1900,9 @@ fn image(args: &[String]) -> Result<(), String> {
         unsafe {
             std::env::set_var("STAFETO_LAYERED_ROOT", "1");
             std::env::set_var("STAFETO_LAYER_TIME", "1");
+            if args.iter().any(|a| a == "--big-volume") {
+                std::env::set_var("STAFETO_LAYER_FILL", "1");
+            }
         }
     }
     let its_align = args.iter().any(|a| a == "--its-align-4k");
@@ -1957,7 +1960,12 @@ fn image(args: &[String]) -> Result<(), String> {
     let data_file = s.dir.join("data.raw");
     if layered {
         // The volume of the steps probe: 8,192 names in the live layer, the size of the data volume.
-        data_image::make_layer_measure_volume(&data_file, data_image::DEFAULT_SIZE)?;
+        if crate::layer_big() {
+            // The bulk of `make_filled` under `/fill` and the window of a clean stop saved.
+            data_image::make_layer_measure_fill_volume(&data_file, data_image::DEFAULT_SIZE)?;
+        } else {
+            data_image::make_layer_measure_volume(&data_file, data_image::DEFAULT_SIZE)?;
+        }
     } else {
         data_image::make(&data_file, data_image::DEFAULT_SIZE)?;
     }
