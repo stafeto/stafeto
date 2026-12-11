@@ -209,9 +209,9 @@ const fn programs(crash: bool, statfs_walks: bool) -> [ImageProgram; 5] {
     let datafs: &'static [&'static str] = if crash {
         &["crash"]
     } else if statfs_walks {
-        &["steps", "break-datafs-statfs-walks"]
+        &["steps", "probe-restart", "break-datafs-statfs-walks"]
     } else {
-        &["steps"]
+        &["steps", "probe-restart"]
     };
     [
         ("init", "init", INIT_STACK_SIZE, &["table-data-probe"]),
@@ -270,6 +270,7 @@ fn image(
                 && !name.contains("crash")
                 && !name.contains("fill")
                 && !name.contains("settle")
+                && !name.contains("first-write")
             {
                 "1"
             } else {
@@ -893,11 +894,73 @@ fn fill_on(built: &Built, cpus: usize) -> Result<Filled, String> {
                 .join(", ")
         );
     }
+    // The first write after the mount (the quiet boot and the measuring boot stopped clean, so the
+    // measuring boot had the saved window): after a clean stop it goes at once, after a stop that was
+    // not clean it waits for the walk.
+    need_restored(&measured, "measuring boot")?;
+    let first = image("boot-data-probe-first-write.img", None, "first-write", 0, 0)?;
+    let clean = run_to_line(
+        built,
+        machine(built, &first, &disk.0, false),
+        "clean first-write boot (then killed)",
+        MEASURE_LIMIT,
+        "data-probe: first-write done",
+    )?;
+    need_restored(&clean, "clean first-write boot")?;
+    let clean_us = qemu::number_after(&clean, "data-probe: first-write mkdir ")
+        .ok_or("no first write in the clean boot")?;
+    let unclean_boot = run_to_end_within(
+        built,
+        machine(built, &first, &disk.0, false),
+        "first-write boot after a stop that was not clean",
+        MEASURE_LIMIT,
+    )?;
+    if !unclean_boot
+        .iter()
+        .any(|l| l.contains("datafs: no window of a clean stop: the volume is walked"))
+    {
+        return Err(
+            "data-probe fill: the boot after a kill did not walk the volume (the window of a clean stop was taken as it was)"
+                .into(),
+        );
+    }
+    let unclean_us = qemu::number_after(&unclean_boot, "data-probe: first-write mkdir ")
+        .ok_or("no first write in the boot after a stop that was not clean")?;
+    println!(
+        "data-probe fill ({cpus} CPUs): the first write after the statfs of the mount: {clean_us} us after a clean stop, {unclean_us} us after a stop that was not clean (the walk first)"
+    );
+    if clean_us > FIRST_WRITE_CLEAN_US {
+        return Err(format!(
+            "data-probe fill: the first write after a clean stop took {clean_us} us, over {FIRST_WRITE_CLEAN_US} us: it waited for a walk"
+        ));
+    }
     let checked = fill_checks(&settled, &measured, cpus)?;
     for line in &checked.lines {
         println!("data-probe fill ({cpus} CPUs): {line}");
     }
     Ok(Filled { rate: checked.rate })
+}
+
+/// The first write after a clean stop must not wait for a walk: the call of a mount that restored
+/// the window takes a commit, far under the walk of a full volume.
+const FIRST_WRITE_CLEAN_US: u64 = 2_000_000;
+
+/// The boot restored the window of the clean stop before it, and did not walk the volume.
+fn need_restored(lines: &[String], what: &str) -> Result<(), String> {
+    if !lines
+        .iter()
+        .any(|l| l.contains("datafs: the window of the last clean stop is the volume's"))
+    {
+        return Err(format!(
+            "data-probe fill: the {what} did not restore the window of the clean stop before it"
+        ));
+    }
+    if lines.iter().any(|l| l.contains("datafs: first walk ")) {
+        return Err(format!(
+            "data-probe fill: the {what} walked the volume after a clean stop"
+        ));
+    }
+    Ok(())
 }
 
 /// The seconds the converting boot sleeps: the conversion of 3,260 entries, the quiet of 2 s and the

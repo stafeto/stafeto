@@ -358,9 +358,9 @@ pub struct Server {
     walk: PathWalk,
     /// The walks of the deep paths of the job that runs, in steps (`deep.rs`).
     deep: deep::Deep,
-    /// The walk of the volume in steps is under way: the jobs that change the tree wait for its end
-    /// (`changes_tree`), since a change between two steps could move a block into the part already
-    /// walked.
+    /// The walk of the volume in steps is under way: the requests that change the tree are answered
+    /// WALKING (`changes_tree`), since a change between two steps could move a block into the part
+    /// already walked.
     walking: bool,
     counts: [Counted; COUNT_CACHE],
     counts_hand: usize,
@@ -562,7 +562,7 @@ fn visible(path: &[u8], native: bool) -> Res<()> {
     }
 }
 /// Whether the request may change the tree of the volume (a name, a file, an attribute): the jobs
-/// that do wait while the volume is walked in steps. A read, a listing, a STATFS, a close and the
+/// that do are answered WALKING while the volume is walked in steps. A read, a listing, a STATFS, a close and the
 /// calls on a session or a handle go on.
 pub fn changes_tree(request: &[u8]) -> bool {
     let mut r = Reader::new(request);
@@ -713,8 +713,8 @@ impl Server {
         };
     }
 
-    /// The walk of the volume in steps begins or ends: while it is under way the jobs that change
-    /// the tree are held back by `pick`.
+    /// The walk of the volume in steps begins or ends: while it is under way the requests that change
+    /// the tree are answered WALKING.
     pub fn set_walking(&mut self, on: bool) {
         self.walking = on;
     }
@@ -1193,6 +1193,15 @@ impl Server {
         }
         if self.refused || !fs.is_mounted() {
             return Err(p::code(p::NOT_READY));
+        }
+        // The volume is walked (the stop before was not clean): a change waits for the end of the
+        // walk, since one between two steps could move a block into the part already walked. The
+        // layer asks again after a pause, with no window.
+        if self.walking
+            && changes_tree(request)
+            && !cfg!(feature = "break-datafs-walking-unanswered")
+        {
+            return Err(p::code(p::WALKING));
         }
         let si = self.session(owner)?;
         // Rules 1 and 2: the identity of the session, and the requests an unbound one may make.

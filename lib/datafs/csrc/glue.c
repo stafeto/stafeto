@@ -594,6 +594,92 @@ int datafs_walk_step(struct datafs *d, void *ctx)
     return 1;
 }
 
+// The runs of free blocks of the window as (start, length) pairs of words, for saving it: the window
+// must be the whole volume (start 0, as long as the volume). The blocks the allocator has handed out
+// (before `next`) are used, and the first `margin` free blocks are left out, so that what the
+// commit that saves the runs takes from the window is not in them. When more runs than `max` are
+// free, the longest `max` or fewer are kept and *truncated is set. Returns the runs, or -1 when the
+// window is not the whole volume.
+static uint32_t window_runs(const struct datafs *d, uint32_t margin, uint32_t min, uint32_t *out,
+                            uint32_t max, uint32_t *total)
+{
+    const uint8_t *buf = d->lfs.lookahead.buffer;
+    const uint32_t n = d->lfs.block_count;
+    uint32_t skip = margin, count = 0, runs = 0;
+    uint32_t i = d->lfs.lookahead.next;
+    while (i < n) {
+        if (buf[i / 8] & (1U << (i % 8))) {
+            i++;
+            continue;
+        }
+        uint32_t start = i;
+        while (i < n && !(buf[i / 8] & (1U << (i % 8)))) {
+            i++;
+        }
+        uint32_t len = i - start;
+        if (skip) {
+            uint32_t cut = skip < len ? skip : len;
+            start += cut;
+            len -= cut;
+            skip -= cut;
+        }
+        if (len == 0) {
+            continue;
+        }
+        runs++;
+        if (len >= min) {
+            if (out && count < max) {
+                out[2 * count] = start;
+                out[2 * count + 1] = len;
+            }
+            count++;
+        }
+    }
+    *total = runs;
+    return count;
+}
+
+int datafs_window_extents(struct datafs *d, uint32_t *out, uint32_t max, uint32_t margin,
+                          uint32_t *truncated)
+{
+    if (d->lfs.lookahead.size != d->lfs.block_count || d->lfs.lookahead.start != 0) {
+        return -1;
+    }
+    uint32_t total = 0;
+    uint32_t min = 1;
+    uint32_t count = window_runs(d, margin, min, NULL, 0, &total);
+    while (count > max) {
+        min *= 2;
+        count = window_runs(d, margin, min, NULL, 0, &total);
+    }
+    window_runs(d, margin, min, out, max, &total);
+    *truncated = count != total;
+    return (int)count;
+}
+
+// Installs the runs as the window: every block is used but the runs. Returns 0, or -1 for a run
+// outside the volume.
+int datafs_window_import(struct datafs *d, const uint32_t *runs, uint32_t count)
+{
+    const uint32_t n = d->lfs.block_count;
+    for (uint32_t k = 0; k < count; k++) {
+        if (runs[2 * k] >= n || runs[2 * k + 1] > n - runs[2 * k]) {
+            return -1;
+        }
+    }
+    memset(d->lfs.lookahead.buffer, 0xff, (n + 7) / 8);
+    for (uint32_t k = 0; k < count; k++) {
+        for (uint32_t b = runs[2 * k]; b < runs[2 * k] + runs[2 * k + 1]; b++) {
+            d->lfs.lookahead.buffer[b / 8] &= (uint8_t)~(1U << (b % 8));
+        }
+    }
+    d->lfs.lookahead.start = 0;
+    d->lfs.lookahead.next = 0;
+    d->lfs.lookahead.size = n;
+    d->lfs.lookahead.ckpoint = n;
+    return 0;
+}
+
 // What the walk has found: out[0] whether one is under way, out[1] its pass (0 counts, 1 marks),
 // out[2] the blocks the tree claims so far (the pairs and the lists of the files; all of them when
 // the pass is 1), out[3] the pairs passed.

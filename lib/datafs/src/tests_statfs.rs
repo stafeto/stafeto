@@ -4,7 +4,8 @@
 //! STATFS and the walk of the volume in steps (issue #749). A STATFS never walks the volume itself:
 //! it answers at once, with a count of free blocks that is never above the true one, and the walk
 //! that fills the allocator's window runs in steps of at most 256 device reads that the worker puts
-//! between its jobs. The jobs that change the tree wait for the end of the walk.
+//! between its jobs. The requests that change the tree are answered WALKING until the end of the walk;
+//! a clean stop saves the window, and the next mount needs no walk.
 
 use crate::fs::WalkStep;
 use crate::mem::MemDevice;
@@ -114,42 +115,147 @@ fn the_free_count_of_a_walk_in_steps_is_the_free_count_of_a_walk_at_once() {
     });
 }
 
+/// The service put the volume away as at a clean stop: the walk made, the window saved, the volume
+/// unmounted; and it is mounted again with no window.
+fn clean_stop_and_mount(rig: &mut Rig) {
+    rig.fs.lazy_walk = false;
+    if rig.fs.window_state().2 == 0 {
+        rig.fs.walk_begin();
+        rig.fs.walk_steps_to_the_end().unwrap();
+    }
+    assert!(rig.fs.save_window().unwrap());
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    assert_eq!(rig.fs.window_state().2, 0);
+}
+
 #[test]
-fn the_jobs_that_change_the_tree_wait_while_the_volume_is_walked() {
+fn a_volume_that_was_stopped_clean_is_mounted_with_its_window_and_a_write_needs_no_walk() {
     let mut rig = volume();
-    let req = |build: &dyn Fn(&mut proto_wire::Writer) -> Result<(), proto_wire::Status>| {
-        let mut w = proto_wire::Writer::new();
-        build(&mut w).unwrap();
-        w.as_bytes().to_vec()
+    let before_stop = {
+        rig.fs.walk_begin();
+        rig.fs.walk_steps_to_the_end().unwrap();
+        statfs(&mut rig).1
     };
-    let mkdir = req(&|w| p::mkdir(b"/new", 0o755, w));
-    let stat = req(&|w| p::path_call(p::Method::Stat, b"/d", w));
-    let statfs_request = req(&p::statfs);
-    let create = req(&|w| p::open(b"/c", p::WRITE | p::CREATE, 0o644, w));
-    let read = req(&|w| p::open(b"/big", p::READ, 0, w));
-    let jobs: Vec<Candidate<'_>> = [&mkdir, &stat, &statfs_request, &create, &read]
-        .iter()
-        .enumerate()
-        .map(|(i, r)| Candidate {
-            id: i,
-            ticket: i as u64 + 1,
-            owner: ROOT,
-            queued_at: 0,
-            request: r,
-        })
-        .collect();
-    // Not walking: the oldest goes.
-    assert_eq!(rig.server.pick(&jobs).run, Some(0));
+    clean_stop_and_mount(&mut rig);
+    assert_eq!(rig.fs.restore_window().unwrap(), crate::fs::Restored::Whole);
+    let total = rig.fs.blocks();
+    assert_eq!(
+        rig.fs.window_state().2 as u64,
+        total,
+        "the window is the volume's"
+    );
+    // STATFS answers at once from the saved window: a little under the free count the stop left (the
+    // blocks kept back for the commit of the record), never above the true one.
+    let reads = rig.fs.device().reads;
+    let (_, free) = statfs(&mut rig);
+    assert!(rig.fs.device().reads - reads <= 8);
+    assert!(
+        free <= before_stop && before_stop - free <= 64,
+        "{free} against {before_stop}"
+    );
+    assert!(free <= total - rig.fs.used_blocks().unwrap());
+    // The first change needs no walk: no read beyond the commit and the call itself.
+    let reads = rig.fs.device().reads;
+    rig.mkdir(ROOT, b"/after", 0o755).unwrap();
+    let h = rig
+        .open(ROOT, b"/after/f", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..8 {
+        rig.write(ROOT, h, &std::vec![7u8; p::MAX_WRITE]).unwrap();
+    }
+    rig.close(ROOT, h);
+    assert!(
+        rig.fs.device().reads - reads < READS_CEILING as u64 * 4,
+        "a walk before the write?"
+    );
+    assert_eq!(rig.fs.window_state().2 as u64, total);
+}
+
+#[test]
+fn a_change_between_the_save_and_the_stop_makes_the_next_mount_walk() {
+    let mut rig = volume();
+    clean_stop_and_mount(&mut rig);
+    assert_eq!(rig.fs.restore_window().unwrap(), crate::fs::Restored::Whole);
+    assert!(rig.fs.window_is_clean());
+    // A change after the mount marks the record dirty before it is made.
+    rig.mkdir(ROOT, b"/changed", 0o755).unwrap();
+    assert!(!rig.fs.window_is_clean());
+    // The stop that follows is not clean (nothing saves the window again): the next mount has no window.
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    assert_eq!(rig.fs.restore_window().unwrap(), crate::fs::Restored::No);
+    assert_eq!(rig.fs.window_state().2, 0);
+}
+
+#[test]
+fn a_volume_that_was_not_stopped_clean_is_walked_and_the_requests_that_change_it_are_answered_walking()
+ {
+    let mut rig = volume();
+    // No record at all (a crash before any save).
+    assert_eq!(rig.fs.restore_window().unwrap(), crate::fs::Restored::No);
+    rig.fs.walk_begin();
     rig.server.set_walking(true);
-    let pick = rig.server.pick(&jobs);
-    // The MKDIR and the create are held back; the STAT is the oldest that goes.
-    assert_eq!(pick.run, Some(1));
-    assert_eq!(pick.parked, 0b01001);
-    assert!(crate::server::changes_tree(&mkdir));
-    assert!(crate::server::changes_tree(&create));
-    assert!(!crate::server::changes_tree(&stat));
-    assert!(!crate::server::changes_tree(&statfs_request));
-    assert!(!crate::server::changes_tree(&read));
+    // A change is answered WALKING, a read and a STATFS are served.
+    let busy = rig
+        .call(ROOT, |w| p::mkdir(b"/early", 0o755, w))
+        .unwrap_err();
+    assert_eq!(busy.code(), p::WALKING);
+    let busy = rig
+        .call(ROOT, |w| {
+            p::open(b"/early2", p::WRITE | p::CREATE, 0o644, w)
+        })
+        .unwrap_err();
+    assert_eq!(busy.code(), p::WALKING);
+    assert!(rig.stat(ROOT, b"/d").is_ok());
+    statfs(&mut rig);
+    // The walk ends and the same request goes through.
+    rig.fs.walk_steps_to_the_end().unwrap();
     rig.server.set_walking(false);
-    assert_eq!(rig.server.pick(&jobs).run, Some(0));
+    rig.mkdir(ROOT, b"/early", 0o755).unwrap();
+}
+
+#[test]
+fn a_record_that_kept_only_the_longest_runs_says_so_and_its_free_count_is_low() {
+    let mut rig = volume();
+    // A volume whose free space is in more runs than a record holds: the files made and removed in
+    // turns leave a block free between two used ones.
+    for n in 0..260 {
+        let h = rig
+            .open(
+                ROOT,
+                std::format!("/d/g{n:03}").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o644,
+            )
+            .unwrap();
+        for _ in 0..5 {
+            rig.write(ROOT, h, &std::vec![n as u8; p::MAX_WRITE])
+                .unwrap();
+        }
+        rig.close(ROOT, h);
+    }
+    for n in (0..260).step_by(2) {
+        rig.call(ROOT, |w| {
+            p::path_call(p::Method::Unlink, std::format!("/d/g{n:03}").as_bytes(), w)
+        })
+        .unwrap();
+    }
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    clean_stop_and_mount_with_truncation(&mut rig);
+}
+
+fn clean_stop_and_mount_with_truncation(rig: &mut Rig) {
+    rig.fs.lazy_walk = false;
+    rig.fs.walk_begin();
+    rig.fs.walk_steps_to_the_end().unwrap();
+    let true_free = rig.fs.blocks() - rig.fs.used_blocks().unwrap();
+    assert!(rig.fs.save_window().unwrap());
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    let restored = rig.fs.restore_window().unwrap();
+    assert_eq!(restored, crate::fs::Restored::Truncated);
+    let (_, free) = statfs(rig);
+    assert!(free <= true_free, "{free} free said, {true_free} are");
 }

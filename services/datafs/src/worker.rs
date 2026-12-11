@@ -808,6 +808,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         filled_at_mount: volume
             .as_ref()
             .is_some_and(|fs| u64::from(fs.window_state().2) == fs.blocks()),
+        truncated: false,
     };
     // The walk of the volume in steps: it starts now, for a window that the mount work did not fill,
     // and the jobs that change the tree wait for its end (`Server::set_walking`).
@@ -815,10 +816,29 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     if let Some(fs) = volume.as_mut()
         && u64::from(fs.window_state().2) != fs.blocks()
     {
-        fs.walk_begin();
-        server.set_walking(true);
-        vwalk.begin();
-        idle.first_pending = false;
+        // The record of the last clean stop is the window when it is there: the volume is not walked,
+        // and the first change marks the record dirty. With no record (the stop was not clean) the
+        // volume is walked in steps and the requests that change it are answered WALKING.
+        match fs.restore_window() {
+            Ok(datafs::fs::Restored::Whole) => {
+                rt::println!("datafs: the window of the last clean stop is the volume's");
+                idle.first_pending = false;
+            }
+            Ok(datafs::fs::Restored::Truncated) => {
+                rt::println!(
+                    "datafs: the window of the last clean stop is the volume's, with its longest free runs only"
+                );
+                idle.first_pending = false;
+                idle.truncated = true;
+            }
+            _ => {
+                rt::println!("datafs: no window of a clean stop: the volume is walked");
+                fs.walk_begin();
+                server.set_walking(true);
+                vwalk.begin();
+                idle.first_pending = false;
+            }
+        }
     }
     // What the report of the disk counters said last.
     #[cfg(feature = "count")]
@@ -932,6 +952,18 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         rt::println!(
                             "datafs: probe-restart: the service ends with the exit code 1"
                         );
+                        sys::process_exit(1);
+                    }
+                    // The probe of a clean stop: the volume is put away as at the stop of init (the
+                    // window is saved and the volume unmounted) and the service ends with the exit
+                    // code 1, so that init starts it again.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.die-clean")
+                    {
+                        rt::println!("datafs: probe-restart: the service ends clean");
+                        put_volume(server, fs);
                         sys::process_exit(1);
                     }
                     #[cfg(feature = "steps")]
@@ -1357,6 +1389,9 @@ struct Idle {
     tries: u32,
     /// The window was full when the mount work ended (a directory made at mount filled it).
     filled_at_mount: bool,
+    /// The window is the record of a clean stop that kept the longest runs only: a walk in the quiet
+    /// makes it whole.
+    truncated: bool,
 }
 
 /// Whether a walk in the idle would help: the blocks that removals, truncations and replacing
@@ -1367,7 +1402,8 @@ fn refresh_wanted(fs: &Volume, idle: &Idle) -> bool {
     if idle.refresh_failed || STOPPING.load(Acquire) {
         return false;
     }
-    datafs::idle::refresh_wanted(fs.blocks(), fs.freed_estimate(), fs.window_short())
+    idle.truncated
+        || datafs::idle::refresh_wanted(fs.blocks(), fs.freed_estimate(), fs.window_short())
 }
 
 /// The walk of the volume in steps (`Fs::walk_begin`, `Fs::walk_step`) that starts when the service
@@ -1570,6 +1606,9 @@ fn idle_walk(fs: &mut Volume, idle: &mut Idle, first: bool) {
         Walked::Done { reads, ms } => {
             let tries = idle.tries;
             idle.tries = 0;
+            if !first {
+                idle.truncated = false;
+            }
             let by = AbortedTries(tries);
             if first {
                 idle.first_pending = false;
@@ -1637,9 +1676,20 @@ fn stop_decision() -> Drain {
 /// The stop: closes what is still open, unmounts the volume and makes its writes durable.
 fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
     let Some(fs) = volume.as_mut() else { return };
+    put_volume(server, fs);
+}
+
+/// `put_away` of a volume.
+fn put_volume(server: &mut Server, fs: &mut Volume) {
     let failed = server.close_all(fs);
     if failed > 0 {
         rt::println!("datafs: {failed} files did not close");
+    }
+    // The window goes in the record of the root, marked clean: the next mount does not walk.
+    match fs.save_window() {
+        Ok(true) => rt::println!("datafs: the window is saved"),
+        Ok(false) => rt::println!("datafs: no window to save"),
+        Err(_) => rt::println!("datafs: the window could not be saved"),
     }
     if fs.unmount().is_err() {
         rt::println!("datafs: unmount failed");

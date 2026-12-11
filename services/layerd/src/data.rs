@@ -178,6 +178,9 @@ pub fn method_name(method: u16) -> &'static str {
     }
 }
 
+/// The pause between two asks of a call the data service answers WALKING.
+const WALKING_PAUSE_NS: u64 = 20_000_000;
+
 struct Buf {
     bytes: [u8; abi::MESSAGE_MAX],
     len: usize,
@@ -191,33 +194,74 @@ impl Data {
         let mut w = Writer::new();
         build(&mut w)?;
         let method = u16::from_le_bytes([w.as_bytes()[0], w.as_bytes()[1]]);
-        let sent = rt::time::now();
-        let answer = sys::send(&self.session, w.as_bytes());
-        let waited = rt::time::now().saturating_sub(sent);
-        self.stats.record(method, waited);
-        #[cfg(feature = "steps")]
-        if self.counted {
-            TALLY.call(method, waited);
-        }
-        let reply = match answer {
-            Ok(reply) => reply,
-            Err(abi::Error::PeerClosed) => {
-                rt::println!("layerd: the data file service went, ending for a new instance");
-                sys::process_exit(crate::DATA_GONE)
+        let mut announced = false;
+        loop {
+            let sent = rt::time::now();
+            let answer = sys::send(&self.session, w.as_bytes());
+            let waited = rt::time::now().saturating_sub(sent);
+            self.stats.record(method, waited);
+            #[cfg(feature = "steps")]
+            if self.counted {
+                TALLY.call(method, waited);
             }
-            Err(e) => return Err(Status::Kernel(e)),
-        };
-        let mut buf = Buf {
-            bytes: [0; abi::MESSAGE_MAX],
-            len: 0,
-        };
-        buf.len = reply.bytes(&mut buf.bytes).len();
-        p::reply(&buf.bytes[..buf.len])?;
-        Ok((reply, buf))
+            let reply = match answer {
+                Ok(reply) => reply,
+                Err(abi::Error::PeerClosed) => {
+                    rt::println!("layerd: the data file service went, ending for a new instance");
+                    sys::process_exit(crate::DATA_GONE)
+                }
+                Err(e) => return Err(Status::Kernel(e)),
+            };
+            let mut buf = Buf {
+                bytes: [0; abi::MESSAGE_MAX],
+                len: 0,
+            };
+            buf.len = reply.bytes(&mut buf.bytes).len();
+            // The data service walks its volume (the stop before was not clean) and holds back the
+            // calls that change the tree: the call is asked again after a pause. The layer's own
+            // clients wait on their calls to the layer, and no start-up deadline is held by this
+            // loop alone: init's deadline is for the READY of the layer.
+            if buf.len >= 4
+                && u32::from_le_bytes([buf.bytes[0], buf.bytes[1], buf.bytes[2], buf.bytes[3]])
+                    == p::WALKING
+            {
+                if !announced {
+                    announced = true;
+                    rt::println!("layerd: the data service walks its volume, the call waits");
+                }
+                pause(WALKING_PAUSE_NS);
+                continue;
+            }
+            p::reply(&buf.bytes[..buf.len])?;
+            return Ok((reply, buf));
+        }
     }
 
     fn call(&self, build: impl FnOnce(&mut Writer) -> Result<(), Status>) -> R<Buf> {
         self.exchange(build).map(|(_, buf)| buf)
+    }
+}
+
+/// Waits `ns` nanoseconds on a timer of its own channel (a call that is answered WALKING is asked
+/// again after it). Without a timer the wait is a yield.
+fn pause(ns: u64) {
+    let until = rt::time::ticks_to_ns(rt::time::now()) + ns;
+    let Ok(channel) = sys::channel_create(crate::worker::LEVEL) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, 1) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    if sys::timer_set(&timer, until).is_err() {
+        let _ = sys::yield_now();
+        return;
+    }
+    while !rt::time::reached(until) {
+        if sys::receive(&channel).is_err() {
+            break;
+        }
     }
 }
 

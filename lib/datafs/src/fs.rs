@@ -494,6 +494,9 @@ pub struct Fs<'a, D: Device> {
     /// walk in steps expect; the tests of the walk in steps turn it off.
     #[cfg(test)]
     pub(crate) lazy_walk: bool,
+    /// The record of the window on the volume says it is clean (the window was saved at a clean
+    /// stop and no change has been made since the mount): the first change marks it dirty first.
+    window_clean: bool,
 }
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
@@ -571,6 +574,7 @@ impl<'a, D: Device> Fs<'a, D> {
             chains_at: 0,
             #[cfg(test)]
             lazy_walk: true,
+            window_clean: false,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -748,12 +752,14 @@ impl<'a, D: Device> Fs<'a, D> {
     /// Writes an empty file system over the volume.
     pub fn format(&mut self) -> Res<()> {
         self.clear_chains();
+        self.window_clean = false;
         // SAFETY: the C side works inside `state`, calling back into the device `ctx` names.
         check(self.call(|d, ctx| unsafe { datafs_format(d, ctx) })).map(drop)
     }
 
     pub fn mount(&mut self) -> Res<()> {
         self.clear_chains();
+        self.window_clean = false;
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_mount(d, ctx) }))?;
         self.mounted = true;
@@ -763,6 +769,7 @@ impl<'a, D: Device> Fs<'a, D> {
     /// Closes the volume; the files must be closed first.
     pub fn unmount(&mut self) -> Res<()> {
         self.clear_chains();
+        self.window_clean = false;
         // SAFETY: as above.
         let result = check(self.call(|d, ctx| unsafe { datafs_unmount(d, ctx) }));
         self.mounted = false;
@@ -888,6 +895,115 @@ impl<'a, D: Device> Fs<'a, D> {
         self.blocks().saturating_sub(u64::from(info.claimed))
     }
 
+    /// Saves the allocator's window in the record of the root, at a clean stop: the free runs of the
+    /// window, with the blocks the allocator has handed out used and the next `SAVE_MARGIN` free
+    /// blocks left out (the commit of the record takes its blocks from them), and the mark that
+    /// the volume is clean. The longest `SAVE_RUNS` runs are kept when there are more, and the record
+    /// says so (`Restored::truncated`). False when the window is not the whole volume (a walk is under
+    /// way or none has been made): nothing is saved and the next mount walks.
+    pub fn save_window(&mut self) -> Res<bool> {
+        if self.window_state().2 as u64 != self.blocks() || self.walk_info().active {
+            return Ok(false);
+        }
+        let mut record = [0u8; WINDOW_RECORD];
+        let (mut runs, mut truncated) = ([0u32; 2 * SAVE_RUNS], 0u32);
+        // SAFETY: `runs` holds `SAVE_RUNS` pairs of words; the state is the one `Fs::new` set up.
+        let count = unsafe {
+            datafs_window_extents(
+                self.state.0.as_mut_ptr().cast(),
+                runs.as_mut_ptr(),
+                SAVE_RUNS as u32,
+                SAVE_MARGIN,
+                &mut truncated,
+            )
+        };
+        if count < 0 {
+            return Ok(false);
+        }
+        let count = count as usize;
+        record[0] = WINDOW_VERSION;
+        record[1] = 1;
+        record[2] = u8::from(truncated != 0);
+        record[3..7].copy_from_slice(&(self.blocks() as u32).to_le_bytes());
+        record[7] = count as u8;
+        for (k, word) in runs[..2 * count].iter().enumerate() {
+            record[8 + 4 * k..12 + 4 * k].copy_from_slice(&word.to_le_bytes());
+        }
+        self.raw_setattr(b"/", ATTR_WINDOW, &record[..8 + 8 * count])?;
+        self.window_clean = true;
+        Ok(true)
+    }
+
+    /// Reads the record of the window the last clean stop left, and makes it the window when it is
+    /// clean and fits this volume. `Restored::No` for a volume with no record, one that was not
+    /// stopped clean (the mark is cleared by the first change after a mount) or a record that does
+    /// not fit: the volume is then walked.
+    pub fn restore_window(&mut self) -> Res<Restored> {
+        let mut record = [0u8; WINDOW_RECORD];
+        let n = match self.getattr(b"/", ATTR_WINDOW, &mut record) {
+            Ok(n) => n,
+            Err(Error::NoAttr | Error::NoEntry) => return Ok(Restored::No),
+            Err(e) => return Err(e),
+        };
+        if n < 8 || record[0] != WINDOW_VERSION || record[1] != 1 {
+            return Ok(Restored::No);
+        }
+        let blocks = u32::from_le_bytes(record[3..7].try_into().unwrap_or([0; 4]));
+        let count = usize::from(record[7]);
+        if u64::from(blocks) != self.blocks() || count > SAVE_RUNS || n != 8 + 8 * count {
+            return Ok(Restored::No);
+        }
+        let mut runs = [0u32; 2 * SAVE_RUNS];
+        for (k, word) in runs[..2 * count].iter_mut().enumerate() {
+            *word = u32::from_le_bytes(record[8 + 4 * k..12 + 4 * k].try_into().unwrap_or([0; 4]));
+        }
+        // SAFETY: `runs` holds `count` pairs of words.
+        let done = unsafe {
+            datafs_window_import(
+                self.state.0.as_mut_ptr().cast(),
+                runs.as_ptr(),
+                count as u32,
+            )
+        };
+        if done != 0 {
+            return Ok(Restored::No);
+        }
+        self.window_clean = true;
+        Ok(if record[2] != 0 {
+            Restored::Truncated
+        } else {
+            Restored::Whole
+        })
+    }
+
+    /// The record of the window is marked dirty before the first change after a mount that restored
+    /// it: a stop that is not clean leaves the mark, and the next mount walks.
+    fn ensure_dirty(&mut self) {
+        if cfg!(feature = "break-datafs-window-clean-kept") {
+            return;
+        }
+        if self.window_clean {
+            self.window_clean = false;
+            let _ = self.raw_setattr(b"/", ATTR_WINDOW, &[WINDOW_VERSION, 0]);
+        }
+    }
+
+    /// `setattr` that marks nothing dirty.
+    fn raw_setattr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        let cpath = CPath::new(path)?;
+        let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
+        // SAFETY: as `setattr`.
+        let r = self.call(|d, ctx| unsafe {
+            datafs_setattr(d, ctx, cpath.ptr(), kind, data.as_ptr(), size)
+        });
+        check(r).map(drop)
+    }
+
+    /// Whether the record of the window is clean on the volume now.
+    pub fn window_is_clean(&self) -> bool {
+        self.window_clean
+    }
+
     /// Starts the walk of the volume in steps (`walk_step`) for an empty window. The changes of the
     /// tree wait until it has ended.
     pub fn walk_begin(&mut self) {
@@ -977,6 +1093,9 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn open(&mut self, path: &[u8], flags: Open) -> Res<File> {
+        if flags.writes() {
+            self.ensure_dirty();
+        }
         self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above; the path is a C string that lives through the call.
@@ -1055,6 +1174,7 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn mkdir(&mut self, path: &[u8]) -> Res<()> {
+        self.ensure_dirty();
         self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above.
@@ -1065,6 +1185,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// Removes a file or an empty directory.
     pub fn remove(&mut self, path: &[u8]) -> Res<()> {
+        self.ensure_dirty();
         self.hints(&[path], |c| c - 1);
         let bytes = path;
         let path = CPath::new(path)?;
@@ -1082,6 +1203,7 @@ impl<'a, D: Device> Fs<'a, D> {
     /// Renames, replacing a file or an empty directory at `to` of the same kind. One commit of the
     /// directories, so a cut of the power leaves the old name or the new.
     pub fn rename(&mut self, from: &[u8], to: &[u8]) -> Res<()> {
+        self.ensure_dirty();
         self.hints(&[from, to], |c| c - 1);
         let (from_bytes, to_bytes) = (from, to);
         let (from, to) = (CPath::new(from)?, CPath::new(to)?);
@@ -1177,6 +1299,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// Sets the attribute `kind` of `path` in one commit.
     pub fn setattr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        self.ensure_dirty();
         self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let size = u32::try_from(data.len()).unwrap_or(u32::MAX);
@@ -1189,6 +1312,7 @@ impl<'a, D: Device> Fs<'a, D> {
     }
 
     pub fn removeattr(&mut self, path: &[u8], kind: u8) -> Res<()> {
+        self.ensure_dirty();
         self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         // SAFETY: as above.
@@ -1370,6 +1494,7 @@ impl<D: Device> Fs<'_, D> {
     /// Opens a file with the attribute `kind` in its configuration: littlefs writes it at the
     /// sync of the file.
     pub fn open_with_attr(&mut self, path: &[u8], flags: Open, kind: u8, data: &[u8]) -> Res<File> {
+        self.ensure_dirty();
         self.hints(&[path], |c| c - 1);
         let path = CPath::new(path)?;
         let size = data.len() as u32;
@@ -1433,6 +1558,14 @@ unsafe extern "C" {
         pair1: u32,
     );
     fn datafs_clear_hints(d: *mut c_void);
+    fn datafs_window_extents(
+        d: *mut c_void,
+        out: *mut u32,
+        max: u32,
+        margin: u32,
+        truncated: *mut u32,
+    ) -> c_int;
+    fn datafs_window_import(d: *mut c_void, runs: *const u32, count: u32) -> c_int;
     fn datafs_walk_begin(d: *mut c_void);
     fn datafs_walk_step(d: *mut c_void, ctx: *mut c_void) -> c_int;
     fn datafs_walk_info(d: *const c_void, out: *mut u32);
@@ -1734,6 +1867,26 @@ impl<D: Device> Fs<'_, D> {
             },
         }
     }
+}
+
+/// The attribute of the root that holds the record of the window (`Fs::save_window`).
+pub const ATTR_WINDOW: u8 = 0x72;
+const WINDOW_VERSION: u8 = 1;
+/// The free runs a record holds, and the free blocks left out of them at the save.
+const SAVE_RUNS: usize = 120;
+const SAVE_MARGIN: u32 = 16;
+const WINDOW_RECORD: usize = 8 + 8 * SAVE_RUNS;
+
+/// What `Fs::restore_window` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// No clean record: the volume is walked.
+    No,
+    /// The window is the record's, which holds every free run.
+    Whole,
+    /// The window is the record's, which kept the longest runs only: the free count is low, and a
+    /// walk in the quiet makes it whole.
+    Truncated,
 }
 
 /// How a step of the walk of the volume ended.
