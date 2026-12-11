@@ -15989,7 +15989,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "virtio-console",
         "--features",
-        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
+        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,init/break-init-follow-counted,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
         "--package",
         "loader",
         "--package",

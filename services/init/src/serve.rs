@@ -1742,11 +1742,12 @@ impl Init {
     fn accrue(&mut self, place: usize, now: u64, lived: u64, code: Option<u64>) -> Option<Verdict> {
         let record = &table::table()[place];
         match record.restart {
-            Restart::Always => Some(self.entries[place].failures.failed_with(
+            Restart::Always => Some(self.entries[place].failures.failed_following(
                 now,
                 lived,
                 code,
                 record.broken_after,
+                record.follows_exit,
             )),
             Restart::Never => None,
         }

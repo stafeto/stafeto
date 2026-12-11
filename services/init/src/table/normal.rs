@@ -60,6 +60,7 @@ pub const TABLE: &[Record] = &[
         budgets: super::ramfs::CONSOLE_BUDGETS,
         free: super::ramfs::SERVICE_FREE,
         broken_after: None,
+        follows_exit: None,
         calls_at: 0,
     },
     // No heartbeat: it waits for input and has no periodic work (spec
@@ -92,6 +93,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        follows_exit: None,
         calls_at: 0,
     },
 ];
