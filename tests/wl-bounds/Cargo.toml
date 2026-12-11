@@ -1,0 +1,17 @@
+[package]
+name = "wl-bounds"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The C probe of the bounds of sockets with descriptions: many roots send descriptions nobody reads"
+build = "build.rs"
+
+[[bin]]
+name = "wl-bounds"
+test = false
+bench = false
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }
