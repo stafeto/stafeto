@@ -1128,6 +1128,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             server.prewalk_end(i);
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
+            LIVE_FAILED.store(false, Release);
             if STOPPING.load(Acquire) {
                 STOP_JOBS.fetch_add(1, Release);
             }
@@ -1139,7 +1140,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                } else {
+                } else if !live_slice(server, fs) {
                     tail_slice(server, fs);
                 }
             }
@@ -1166,6 +1167,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             && let Some(fs) = volume.as_mut()
         {
             walk_slice(server, fs, &mut vwalk, &mut idle);
+            continue;
+        }
+        // A walk beside the changes goes on a step at a time while the queue is empty.
+        if let Some(fs) = volume.as_mut()
+            && !STOPPING.load(Acquire)
+            && live_slice(server, fs)
+        {
             continue;
         }
         // The queue is empty (or holds only jobs that wait for a copy): the copy of a tail goes on.
@@ -1306,6 +1314,40 @@ const TAIL_STEP_KIND: u16 = u16::MAX;
 
 /// One step of the copy of a tail (`Server::tail_step`): whether one ran. The steps build measures
 /// it as a stretch of its own and says the longest so far, `datafs: tail step longest N us`.
+/// One step of the walk of the volume beside the changes (#632), at most `VOLUME_WALK_STEP_READS`
+/// reads, between the jobs. The walk begins early: when the window falls below a quarter of the
+/// volume and a walk could give back a good part of the rest. Whether a step ran.
+static LIVE_FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn live_slice(server: &mut Server, fs: &mut Volume) -> bool {
+    use datafs::fs::WalkStep;
+    if server.walking() {
+        return false;
+    }
+    if !fs.walk_is_live() {
+        // A walk that failed is tried again after the next job.
+        if LIVE_FAILED.load(Acquire) {
+            return false;
+        }
+        server.maybe_begin_live_walk(fs);
+        if !fs.walk_is_live() {
+            return false;
+        }
+    }
+    match fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS) {
+        WalkStep::More => {}
+        WalkStep::Done => {
+            let used = fs.blocks().saturating_sub(fs.window_free());
+            rt::println!("datafs: a walk beside the changes ended, {used} blocks used");
+        }
+        WalkStep::Failed(_) => {
+            LIVE_FAILED.store(true, Release);
+            rt::println!("datafs: a walk beside the changes failed: the window stays as it was");
+        }
+    }
+    true
+}
+
 fn tail_slice(server: &mut Server, fs: &mut Volume) -> bool {
     // The copy of a tail takes blocks: it waits for the end of the walk of the volume.
     if server.walking() {
@@ -1709,7 +1751,9 @@ fn put_volume(server: &mut Server, fs: &mut Volume) {
     if failed > 0 {
         rt::println!("datafs: {failed} files did not close");
     }
-    // The window goes in the record of the root, marked clean: the next mount does not walk.
+    // A walk beside the changes ends with no window made: the window in use is the allocator's own
+    // and goes in the record of the root, marked clean: the next mount does not walk.
+    fs.walk_cancel();
     match fs.save_window() {
         Ok(true) => rt::println!("datafs: the window is saved"),
         Ok(false) => rt::println!("datafs: no window to save"),

@@ -497,6 +497,14 @@ pub struct Fs<'a, D: Device> {
     /// The record of the window on the volume says it is clean (the window was saved at a clean
     /// stop and no change has been made since the mount): the first change marks it dirty first.
     window_clean: bool,
+    /// A walk of the volume runs beside the changes (`walk_begin_live`): the window in use stays the
+    /// allocator's until the walk ends, every block handed out is marked in the bits the walk builds,
+    /// and the removals and moves of entries make the walk start its pass again.
+    live_walk: bool,
+    /// The times the live walk met a stale place and started its pass again, and the blocks freed
+    /// when it began (what is freed meanwhile is counted after it).
+    live_rewinds: u32,
+    freed_at_live_begin: u64,
 }
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
@@ -575,6 +583,9 @@ impl<'a, D: Device> Fs<'a, D> {
             #[cfg(test)]
             lazy_walk: true,
             window_clean: false,
+            live_walk: false,
+            live_rewinds: 0,
+            freed_at_live_begin: 0,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -753,6 +764,7 @@ impl<'a, D: Device> Fs<'a, D> {
     pub fn format(&mut self) -> Res<()> {
         self.clear_chains();
         self.window_clean = false;
+        self.live_walk = false;
         // SAFETY: the C side works inside `state`, calling back into the device `ctx` names.
         check(self.call(|d, ctx| unsafe { datafs_format(d, ctx) })).map(drop)
     }
@@ -760,6 +772,7 @@ impl<'a, D: Device> Fs<'a, D> {
     pub fn mount(&mut self) -> Res<()> {
         self.clear_chains();
         self.window_clean = false;
+        self.live_walk = false;
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_mount(d, ctx) }))?;
         self.mounted = true;
@@ -770,6 +783,7 @@ impl<'a, D: Device> Fs<'a, D> {
     pub fn unmount(&mut self) -> Res<()> {
         self.clear_chains();
         self.window_clean = false;
+        self.live_walk = false;
         // SAFETY: as above.
         let result = check(self.call(|d, ctx| unsafe { datafs_unmount(d, ctx) }));
         self.mounted = false;
@@ -822,6 +836,8 @@ impl<'a, D: Device> Fs<'a, D> {
     /// refers to is marked, the others are free. The walk reads, and writes only when it first repairs a half-done operation (a move or an orphan a failed commit left). A walk that ends with an error gives the window it found back, unless it wrote. The estimate of freed blocks
     /// starts again from 0. Make it where no operation is half done (between jobs).
     pub fn walk(&mut self) -> Res<()> {
+        // A walk beside the changes keeps its bits where this one saves the window: it ends.
+        self.walk_cancel();
         self.device.walk_marks(true);
         // SAFETY: as above.
         let done = check(self.call(|d, ctx| unsafe { datafs_walk(d, ctx) }));
@@ -1019,6 +1035,42 @@ impl<'a, D: Device> Fs<'a, D> {
         unsafe { datafs_walk_begin(self.state.0.as_mut_ptr().cast()) };
     }
 
+    /// Starts a walk of the volume beside the changes (#632): the window in use stays the
+    /// allocator's, the jobs go on between the steps (`walk_step`), every block handed out is marked
+    /// in the bits the walk builds, and the window the walk makes replaces the old one when it ends.
+    /// The files that are open must have been synced (`Server::begin_live_walk` does it): their
+    /// blocks are in no entry of the tree yet.
+    pub fn walk_begin_live(&mut self) {
+        self.live_walk = true;
+        self.live_rewinds = 0;
+        self.freed_at_live_begin = self.freed;
+        // SAFETY: the state is the one `Fs::new` set up.
+        unsafe { datafs_walk_begin_live(self.state.0.as_mut_ptr().cast()) };
+    }
+
+    /// Ends a walk that is under way with no window made.
+    pub fn walk_cancel(&mut self) {
+        if self.live_walk || self.walk_info().active {
+            // SAFETY: as above.
+            unsafe { datafs_walk_cancel(self.state.0.as_mut_ptr().cast()) };
+        }
+        self.live_walk = false;
+    }
+
+    /// Whether a walk beside the changes is under way.
+    pub fn walk_is_live(&self) -> bool {
+        self.live_walk && self.walk_info().active
+    }
+
+    /// A removal or a move of an entry: the live walk starts its pass again from the first pair
+    /// (the blocks marked stay marked), since the entries after the removed one took its place.
+    fn walk_entries_moved(&mut self) {
+        if self.live_walk {
+            // SAFETY: as above.
+            unsafe { datafs_walk_rewind(self.state.0.as_mut_ptr().cast()) };
+        }
+    }
+
     /// One step of the walk, reading at most `budget` blocks of the device.
     pub fn walk_step(&mut self, budget: u32) -> WalkStep {
         self.set_budget(Some(budget));
@@ -1026,10 +1078,30 @@ impl<'a, D: Device> Fs<'a, D> {
         let r = self.call(|d, ctx| unsafe { datafs_walk_step(d, ctx) });
         self.budget = None;
         match r {
-            1 => WalkStep::Done,
+            1 => {
+                if self.live_walk {
+                    // What was freed while the walk ran is counted after it: a block freed after the
+                    // walk marked it stays used until the next walk.
+                    self.live_walk = false;
+                    self.freed = self.freed.saturating_sub(self.freed_at_live_begin);
+                }
+                WalkStep::Done
+            }
             0 => WalkStep::More,
             _ if self.budget_spent => WalkStep::More,
-            code => WalkStep::Failed(Error::from_code(code)),
+            // The walk beside the changes met a place a change rewrote under it (a pair gone, a list
+            // that leads nowhere): it starts its pass again, a few times at most.
+            _ if self.live_walk && self.live_rewinds < 16 => {
+                self.live_rewinds += 1;
+                self.walk_entries_moved();
+                WalkStep::More
+            }
+            code => {
+                if self.live_walk {
+                    self.walk_cancel();
+                }
+                WalkStep::Failed(Error::from_code(code))
+            }
         }
     }
 
@@ -1204,6 +1276,7 @@ impl<'a, D: Device> Fs<'a, D> {
         // the chains as they were.
         if r >= 0 {
             self.cut_chains(bytes);
+            self.walk_entries_moved();
         }
         self.after_change(check(r).map(drop))
     }
@@ -1223,6 +1296,7 @@ impl<'a, D: Device> Fs<'a, D> {
         if r >= 0 {
             self.cut_chains(from_bytes);
             self.cut_chains(to_bytes);
+            self.walk_entries_moved();
         }
         self.after_change(check(r).map(drop))
     }
@@ -1575,6 +1649,9 @@ unsafe extern "C" {
     ) -> c_int;
     fn datafs_window_import(d: *mut c_void, runs: *const u32, count: u32) -> c_int;
     fn datafs_walk_begin(d: *mut c_void);
+    fn datafs_walk_begin_live(d: *mut c_void);
+    fn datafs_walk_cancel(d: *mut c_void);
+    fn datafs_walk_rewind(d: *mut c_void);
     fn datafs_walk_step(d: *mut c_void, ctx: *mut c_void) -> c_int;
     fn datafs_walk_info(d: *const c_void, out: *mut u32);
     fn datafs_relocations(d: *const c_void) -> u32;

@@ -83,7 +83,19 @@ fn serve(rig: &mut Rig, mut queue: Vec<Job>) -> Vec<Done> {
         if let Some(i) = run {
             {
                 let job = queue.remove(i);
-                let reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
+                let mut reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
+                // A job told to ask again (WALKING) is asked after the walk beside the changes ends.
+                for _ in 0..4 {
+                    if !matches!(p::reply(reply.as_bytes()), Err(s) if s.code() == p::WALKING) {
+                        break;
+                    }
+                    while rig.server.tail_step(&mut rig.fs) {}
+                    rig.server.begin_live_walk(&mut rig.fs);
+                    if rig.fs.walk_is_live() {
+                        rig.fs.walk_steps_to_the_end().unwrap();
+                    }
+                    reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
+                }
                 let answer =
                     p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec());
                 log.push(Done {

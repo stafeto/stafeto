@@ -697,6 +697,12 @@ static int lfs_alloc(lfs_t *lfs, lfs_block_t *block) {
                 // found a free block
                 *block = (lfs->lookahead.start + lfs->lookahead.next)
                         % lfs->block_count;
+#ifndef LFS_ALLOC_UNMARKED_BREAK
+                // stafeto: a walk of the volume beside the changes does not count this block free
+                if (lfs->alloc_marks) {
+                    lfs->alloc_marks[*block / 8] |= 1U << (*block % 8);
+                }
+#endif
 
                 // eagerly find next free block to maximize how many blocks
                 // lfs_alloc_ckpoint makes available for scanning
@@ -5597,7 +5603,23 @@ void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits) {
     lfs_walk_restart_(walk);
 }
 
+void lfs_walk_rewind(struct lfs_walk *walk) {
+    lfs_walk_restart_(walk);
+    if (walk->pass == 0) {
+        walk->claimed = 0;
+    }
+    walk->done = 0;
+}
+
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
+    // The walk runs beside the changes: the directory it stands in is read again (its entries
+    // may have been written since the last step, the pair itself stays where it is).
+    if (!walk->done && walk->state == 1) {
+        int err = lfs_dir_fetch(lfs, &walk->dir, walk->dir.pair);
+        if (err) {
+            return err;
+        }
+    }
     while (!walk->done) {
         if (walk->state == 0) {
             if (lfs_pair_isnull(walk->tail)) {
@@ -5608,6 +5630,9 @@ int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
                 }
                 walk->done = 1;
                 break;
+            }
+            if (walk->tail[0] >= lfs->block_count || walk->tail[1] >= lfs->block_count) {
+                return LFS_ERR_CORRUPT;
             }
             lfs_mdir_t next;
             int err = lfs_dir_fetch(lfs, &next, walk->tail);
@@ -5680,6 +5705,12 @@ int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
         }
         // the list of a file: the blocks as lfs_ctz_traverse gives them
         while (walk->state == 2) {
+            // the list may have been rewritten since the walk came to it (the walk runs beside the
+            // changes): a pointer that leads nowhere ends the walk of this file, and the caller
+            // starts the walk again
+            if (walk->head >= lfs->block_count) {
+                return LFS_ERR_CORRUPT;
+            }
             lfs_walk_mark(lfs, walk, walk->head);
             if (walk->index == 0) {
                 walk->state = 1;

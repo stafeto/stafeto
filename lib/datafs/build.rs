@@ -84,6 +84,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PRED_MAP_OFF");
     // The breaks of the map of predecessors (`break-datafs-pred-*`): see Cargo.toml.
     for (feature, define) in [
+        ("BREAK_DATAFS_ALLOC_UNMARKED", "LFS_ALLOC_UNMARKED_BREAK"),
         ("BREAK_DATAFS_PRED_RESET", "LFS_PRED_BREAK_RESET"),
         ("BREAK_DATAFS_PRED_ERROR", "LFS_PRED_BREAK_ERROR"),
         ("BREAK_DATAFS_PRED_TAIL", "LFS_PRED_BREAK_TAIL"),
