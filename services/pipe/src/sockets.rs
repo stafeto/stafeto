@@ -371,14 +371,19 @@ impl Sockets {
     }
 
     /// `n` more descriptions of `root` in flight (the room was checked).
-    fn share_add(&mut self, root: u64, n: usize) {
+    /// The root's descriptions in flight now (0 when `n` is 0 or no place is left).
+    fn share_add(&mut self, root: u64, n: usize) -> usize {
         if n == 0 {
-            return;
+            return 0;
         }
         if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
             e.1 += n as u16;
+            usize::from(e.1)
         } else if let Some(e) = self.shares.iter_mut().find(|e| e.1 == 0) {
             *e = (root, n as u16);
+            n
+        } else {
+            0
         }
     }
 
@@ -1232,8 +1237,8 @@ impl Pipes {
             }
         }
         self.sockets.inflight += fds.len();
-        self.sockets.share_add(root, fds.len());
-        counters::in_flight(self.sockets.share(root), self.sockets.inflight);
+        let share = self.sockets.share_add(root, fds.len());
+        counters::in_flight(share, self.sockets.inflight);
         let s = &mut self.sockets.s[p];
         s.anc[usize::from(s.anc_len)] = anc;
         s.anc_len += 1;

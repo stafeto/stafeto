@@ -5,7 +5,8 @@
 //! ended with AGAIN or waited, by the cause, the refusals ETOOMANYREFS and ENOBUFS, and the most
 //! each bound held (descriptions of a session, descriptions in flight of a root and of the
 //! service). Always on: a counter is one increment on a path that already refuses or waits, and a
-//! mark is one compare where a description is held or put in flight. The service prints them only
+//! mark is one compare where a description is held or put in flight (plain loads and stores: the
+//! loop of the service is the one writer). The service prints them only
 //! when it is built with the feature `pipe-counters`, after a step (`Counters::line`).
 
 use core::fmt;
@@ -82,37 +83,53 @@ fn at(cause: Cause) -> usize {
     }
 }
 
+/// One more on `counter`: a plain load and store, as the loop of the service is one thread and the
+/// only writer (a locked read-modify-write would cost a loop of instructions on each).
+fn bump(counter: &AtomicU32) {
+    counter.store(
+        counter.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
+}
+
+/// `value` as the mark when it is greater: a load and a compare, a store only for a new greatest.
+fn raise(mark: &AtomicU32, value: usize) {
+    let value = value as u32;
+    if value > mark.load(Ordering::Relaxed) {
+        mark.store(value, Ordering::Relaxed);
+    }
+}
+
 /// A non-blocking send ended with AGAIN.
 pub fn again(cause: Cause) {
-    with(|c| c.again[at(cause)].fetch_add(1, Ordering::Relaxed));
+    with(|c| bump(&c.again[at(cause)]));
 }
 
 /// A blocking send found no room and waits.
 pub fn parked(cause: Cause) {
-    with(|c| c.parked[at(cause)].fetch_add(1, Ordering::Relaxed));
+    with(|c| bump(&c.parked[at(cause)]));
 }
 
 /// A send with descriptions ended with ETOOMANYREFS.
 pub fn too_many_refs() {
-    with(|c| c.too_many_refs.fetch_add(1, Ordering::Relaxed));
+    with(|c| bump(&c.too_many_refs));
 }
 
 /// A send with descriptions ended with ENOBUFS.
 pub fn no_buffers() {
-    with(|c| c.no_buffers.fetch_add(1, Ordering::Relaxed));
+    with(|c| bump(&c.no_buffers));
 }
 
 /// A session holds `n` descriptions now.
 pub fn held(n: usize) {
-    with(|c| c.held.fetch_max(n as u32, Ordering::Relaxed));
+    with(|c| raise(&c.held, n));
 }
 
 /// A root has `root` descriptions in flight and the service `service`.
 pub fn in_flight(root: usize, service: usize) {
     with(|c| {
-        c.root_flight.fetch_max(root as u32, Ordering::Relaxed);
-        c.service_flight
-            .fetch_max(service as u32, Ordering::Relaxed);
+        raise(&c.root_flight, root);
+        raise(&c.service_flight, service);
     });
 }
 
