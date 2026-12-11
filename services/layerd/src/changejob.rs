@@ -639,6 +639,17 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.commit_of
     }
 
+    /// A job that waits for the lock of the changes and has made no call: when the write of COMPOSITION
+    /// that holds the lock comes back WALKING from the data service, it answers WALKING (its client
+    /// asks again, and a signal ends the wait) and does not wait through the walk.
+    /// (`break-layerd-bounce-keeps-waiters` lets it wait.)
+    pub fn answers_walking_on_bounce(&self) -> bool {
+        !self.locked
+            && !self.lockless
+            && !self.committed
+            && !cfg!(feature = "break-layerd-bounce-keeps-waiters")
+    }
+
     /// Whether the job holds the lock of the changes.
     pub fn holds_lock(&self) -> bool {
         self.locked

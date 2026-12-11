@@ -154,6 +154,8 @@ pub struct Hashing {
     /// The write in flight came back WALKING from the data service and is sent again: the changes
     /// answer WALKING meanwhile, the reads go on (`Core::write_walking`).
     pub walking_write: bool,
+    /// When the write that came back WALKING is sent again (ticks of the loop's clock).
+    pub walk_write_at: u64,
     pub check: Option<CheckRun>,
     /// The root was raised at the start (STATUS_DEGRADED).
     pub degraded: bool,
@@ -188,6 +190,7 @@ impl Hashing {
             committing: false,
             in_flight: None,
             walking_write: false,
+            walk_write_at: 0,
             check: None,
             degraded: false,
             raise: None,

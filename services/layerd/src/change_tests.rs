@@ -6795,3 +6795,121 @@ mod walking_write_tests {
         assert!(!core.hash.walking_write && !core.hash.committing);
     }
 }
+
+mod bounce_tests {
+    use super::*;
+    use crate::commit::Ended;
+    use crate::commit::Kind as Write;
+
+    const AFTER: u64 = 50;
+
+    /// A worker that bounces the write with WALKING twice and then writes it.
+    struct FakeWorker {
+        bounces_left: u32,
+        sent: Vec<(Write, u64)>,
+    }
+
+    impl FakeWorker {
+        /// The order is taken; the code of the end.
+        fn run(&mut self, kind: Write, now: u64) -> u32 {
+            self.sent.push((kind, now));
+            if self.bounces_left > 0 {
+                self.bounces_left -= 1;
+                proto_layer::WALKING
+            } else {
+                0
+            }
+        }
+    }
+
+    fn ended(core: &C<'_>, code: u32) -> Ended {
+        Ended {
+            composition: core.composition,
+            code,
+            committed: code == 0,
+            sync_failed: false,
+            read_only_failed: false,
+        }
+    }
+
+    #[test]
+    fn a_change_job_that_waits_for_the_lock_and_has_done_nothing_answers_walking_on_a_bounce() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        grant(&mut core);
+        // A write of COMPOSITION holds the lock of the changes.
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        assert!(core.write_kind().is_some());
+        let mut waiting = creating_job(&core, 0, "/etc/queued");
+        assert!(matches!(
+            step_job(&mut core, 0, &mut waiting),
+            crate::changejob::ChangeStep::Wait
+        ));
+        assert!(
+            waiting.answers_walking_on_bounce(),
+            "the job waits for the lock and has made no call"
+        );
+        // A job that holds the lock has begun: it does not answer WALKING.
+        core.write_abandoned();
+        let mut running = creating_job(&core, 1, "/etc/running");
+        assert!(matches!(
+            step_job(&mut core, 0, &mut running),
+            crate::changejob::ChangeStep::More
+        ));
+        assert!(running.holds_lock() && !running.answers_walking_on_bounce());
+    }
+
+    #[test]
+    fn the_loop_bounces_and_sends_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        let kind = core.write_kind().expect("a write is wanted");
+        let mut worker = FakeWorker {
+            bounces_left: 2,
+            sent: Vec::new(),
+        };
+        let mut now = 1_000;
+        // The write is out: the jobs wait for it, the changes are not told WALKING.
+        assert!(core.jobs_held() && !core.changes_answer_walking());
+        let code = worker.run(kind, now);
+        assert_eq!(code, proto_layer::WALKING);
+        // First bounce: the reads go on, the changes answer WALKING, the write stays in flight.
+        assert!(core.commit_returned(code, now, AFTER));
+        assert!(!core.jobs_held(), "the jobs that read run");
+        assert!(core.changes_answer_walking());
+        assert_eq!(core.write_in_flight(), Some(kind));
+        assert!(core.hash.committing);
+        // Not before 50 ticks: nothing is sent; at 50, the same write goes out again.
+        now += AFTER - 1;
+        assert_eq!(core.bounce_due(now, AFTER), None);
+        now += 1;
+        let again = core.bounce_due(now, AFTER).expect("the write is due");
+        assert_eq!(again, kind);
+        core.bounce_sent();
+        assert!(!core.changes_answer_walking());
+        // Second bounce, the same again.
+        let code = worker.run(again, now);
+        assert!(core.commit_returned(code, now, AFTER));
+        assert!(core.changes_answer_walking() && !core.jobs_held());
+        now += AFTER;
+        let again = core.bounce_due(now, AFTER).expect("due again");
+        core.bounce_sent();
+        // The third time the worker writes it: the mark and the lock are gone.
+        let code = worker.run(again, now);
+        assert_eq!(code, 0);
+        assert!(!core.commit_returned(code, now, AFTER));
+        let end = ended(&core, code);
+        assert!(core.write_done(&end).is_ok());
+        assert!(!core.hash.committing && !core.hash.walking_write);
+        assert!(!core.jobs_held() && !core.changes_answer_walking());
+        assert!(!core.change_locked(), "the lock of the changes is free");
+        assert_eq!(worker.sent.len(), 3);
+        assert_eq!(
+            worker.sent.iter().map(|(_, at)| *at).collect::<Vec<_>>(),
+            [1_000, 1_050, 1_100]
+        );
+    }
+}
