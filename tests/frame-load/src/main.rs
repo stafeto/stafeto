@@ -31,7 +31,7 @@
 use abi::{Access, MESSAGE_MAX, Rights, Source};
 use core::cell::Cell;
 use frame_load::paint::{self, STRIPE_ROWS};
-use frame_load::phases::{ORDER, PERIOD_NS, Phase, Scene, Schedule};
+use frame_load::phases::{ORDER, PERIOD_NS, Phase, READ_BEFORE_END_NS, SETTLE_NS, Scene, Schedule};
 use frame_load::report::{
     BandsLine, Counters, CpuLine, HistLine, PhaseLine, WindowCounters, WindowLine, loops_per_second,
 };
@@ -58,15 +58,11 @@ const RETRY_NS: u64 = 5_000_000;
 const RETIRE_NS: u64 = 1_000_000_000;
 /// The lateness of a wake-up at a phase start that fails the run.
 const WAKE_LATE_NS: u64 = 100_000_000;
-/// The counters of a phase start this long after its start and are read this
-/// long before its end.
-const SETTLE_NS: u64 = 50_000_000;
 /// The same on a screen of more than the 256 pages the shipped images have: the whole screen of
 /// the scene F is then a frame of several periods, and when its window closes at the boundary
 /// the repaint of the place it leaves (the whole screen, black) can land after 50 ms. The count
 /// of the next phase starts 100 ms in (the 240 periods still give 234 frames).
 const SETTLE_LARGE_NS: u64 = 100_000_000;
-const READ_BEFORE_END_NS: u64 = 5_000_000;
 /// The size of the compositor's log of late posts (compositor::frame::LATE_POSTS).
 const LATE_POSTS_SIZE: u64 = 8;
 /// The posts of a phase the client keeps the timing of.
