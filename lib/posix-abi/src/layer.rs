@@ -642,6 +642,23 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
 /// the probes read these counts: every wait that the service held ends by its notification.
 static WAIT_ENDS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(0) }; 2] }; 2];
 
+/// The ticket and the time (ms of the clock of the system) of the first `TIMER_RING` copy waits that
+/// ended by the timer of the recheck, for the probe that judges them against the service's telling.
+const TIMER_RING: usize = 8;
+static TIMER_ENDS: [[AtomicU64; 2]; TIMER_RING] =
+    [const { [const { AtomicU64::new(0) }; 2] }; TIMER_RING];
+static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// The ticket and the time in milliseconds of the `index`th copy wait that ended by the timer.
+pub fn timer_end(index: usize) -> Option<(u64, u64)> {
+    (index < TIMER_RING && index < TIMER_COUNT.load(Ordering::Acquire) as usize).then(|| {
+        (
+            TIMER_ENDS[index][0].load(Ordering::Relaxed),
+            TIMER_ENDS[index][1].load(Ordering::Relaxed),
+        )
+    })
+}
+
 /// The waits of the kind `event` (false a copy, true READY) that the service held and that ended by
 /// its notification, and those that ended by the timer of the recheck.
 pub fn wait_ends(event: bool) -> (u32, u32) {
@@ -689,6 +706,8 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
     let mut armed = false;
     // The last wake of a held wait: the notification (0) or the timer of the recheck (1).
     let mut last_wake: Option<usize> = None;
+    // The time the last timer wake came (`timer_end`).
+    let mut timer_fired_ms = 0u64;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
         let session = ensure(!interruptible)?;
@@ -744,6 +763,14 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             pure::Waited::Over => {
                 if let Some(how) = last_wake {
                     WAIT_ENDS[usize::from(event)][how].fetch_add(1, Ordering::Relaxed);
+                    if how == 1 && !event {
+                        let at = TIMER_COUNT.load(Ordering::Relaxed) as usize;
+                        if at < TIMER_RING {
+                            TIMER_ENDS[at][0].store(ticket, Ordering::Relaxed);
+                            TIMER_ENDS[at][1].store(timer_fired_ms, Ordering::Relaxed);
+                            TIMER_COUNT.store(at as u32 + 1, Ordering::Release);
+                        }
+                    }
                 }
                 return Ok(());
             }
@@ -799,6 +826,7 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
                     ..
                 }) => {
                     last_wake = Some(1);
+                    timer_fired_ms = rt::time::ticks_to_ns(rt::time::now()) / 1_000_000;
                     break 'notified;
                 }
                 Ok(rt::sys::Received::Notification {

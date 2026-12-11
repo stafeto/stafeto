@@ -3183,9 +3183,20 @@ impl Layerd {
 
     /// The programs that wait for the copy are told, and ask WAIT once more for how it ended.
     fn tell_waiters(&mut self, ticket: u64) {
+        let mut told = 0u32;
         while let Some(notify) = self.waiters.take(ticket) {
             let _ = sys::notify(&notify, 1);
+            told += 1;
         }
+        // The probe of the copies judges a wait that ended by its timer against this line.
+        #[cfg(feature = "probe-copies")]
+        if told != 0 {
+            rt::println!(
+                "layerd: told {told} waiters of ticket {ticket} at {} ms of uptime",
+                uptime_ms()
+            );
+        }
+        let _ = told;
     }
 
     /// One step of the commit job.

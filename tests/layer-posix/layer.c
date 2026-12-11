@@ -52,6 +52,7 @@ extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
 extern unsigned lp_walking_answers(void);
+extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *ms);
 extern unsigned lp_retries(void);
 extern unsigned lp_stale_looks(void);
 extern int stafeto_probe_loader_start(unsigned mode);
@@ -1939,9 +1940,13 @@ static int copy_first(void) {
     {
         unsigned notified = lp_wait_ends(0, 0), timed = lp_wait_ends(0, 1);
         printf("layer-posix: held waits for a copy ended by the notification %u, by the timer %u\n", notified, timed);
-        if (timed != 0) {
-            printf("layer-posix: a wait for a copy ended by the timer FAILED\n");
-            failures++;
+        /* The host judges each ending by the timer against the telling of the service for the same
+         * ticket (a stall of the host may delay the service's step past the 250 ms of the timer):
+         * the lines give it the ticket and the time of each. */
+        for (unsigned i = 0; i < timed && i < 8; i++) {
+            unsigned long long ticket, ms;
+            if (lp_timer_end(i, &ticket, &ms))
+                printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
         }
     }
     if (failures != 0) {
