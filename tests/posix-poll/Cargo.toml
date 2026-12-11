@@ -8,6 +8,9 @@ license = "GPL-3.0-or-later"
 description = "The C probe of bounded readiness watches, poll and select"
 build = "build.rs"
 
+[features]
+break-poll-labelled-timer = ["posix-abi/break-poll-labelled-timer"]
+
 [[bin]]
 name = "posix-poll"
 test = false

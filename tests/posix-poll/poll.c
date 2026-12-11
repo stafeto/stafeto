@@ -31,6 +31,9 @@ uint64_t stafeto_poll_leaks(void);
 uint64_t stafeto_poll_queued(void);
 uint64_t stafeto_poll_sleeps(void);
 int stafeto_poll_post(void);
+uint64_t stafeto_poll_timer_creates(void);
+int stafeto_poll_has_timer(void);
+int stafeto_poll_replace_timer(void);
 #define CHECK(c) do { if (!(c)) { printf("posix-poll: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
 #define IN 1u
 #define OUT 4u
@@ -664,19 +667,130 @@ static int first_timed_wait(void) {
     before = stafeto_poll_sleeps();
     CHECK(epoll_wait(ep, &out, 1, 30) == 0);
     uint64_t waited = stafeto_poll_sleeps() - before;
-    /* A notice that is pending before the timed wait is a wake, and the notice of the timer's session
-     * behind it is taken too: one sleep follows, not one more for the notice left. */
+    /* A notice that is pending before the timed wait is a hint that wakes the first sleep (the loop
+     * looks again and sleeps on): at most two sleeps, the notice's and the timer's. The thread's own
+     * timer leaves no notice of a session behind it (#894), so none is taken or left over. */
     CHECK(stafeto_poll_post() == 0);
     before = stafeto_poll_sleeps();
     CHECK(poll(&item, 1, 30) == 0);
     uint64_t posted = stafeto_poll_sleeps() - before;
     CHECK(close(ep) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
     printf("posix-poll: sleeps of a timed wait with a notice pending first: %d\n", (int)posted);
-    CHECK(posted <= 1);
+    CHECK(posted <= 2);
     printf("posix-poll: sleeps of a timed wait with nothing ready: poll %d, select %d, epoll_wait %d\n", (int)polled,
            (int)selected, (int)waited);
     CHECK(polled == 1 && selected == 1 && waited <= 1);
     printf("posix-poll: a timed wait with nothing ready sleeps once\n");
+    return 0;
+}
+
+
+/* A timed wait arms its timeout on the thread's own timer (#894): no labelled copy of the channel
+ * and no timer made for the wait. The thread has that timer (every thread of the layer does: a
+ * wait without it ends with EINVAL), and a change of its level allows one new timer. */
+static int own_timer_of_a_timed_wait(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    struct pollfd item = {ends[0], POLLIN, 0};
+    CHECK(stafeto_poll_has_timer() == 1);
+    CHECK(poll(&item, 1, 5) == 0);
+    uint64_t before = stafeto_poll_timer_creates();
+    CHECK(poll(&item, 1, 10) == 0);
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(ends[0], &reads);
+    struct timeval timeout = {0, 10000};
+    CHECK(select(ends[0] + 1, &reads, NULL, NULL, &timeout) == 0);
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLIN, .data.fd = ends[0]}, out;
+    CHECK(ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, ends[0], &ev) == 0);
+    CHECK(epoll_wait(ep, &out, 1, 10) == 0);
+    CHECK(poll(&item, 1, 10) == 0);
+    uint64_t made = stafeto_poll_timer_creates() - before;
+    printf("posix-poll: timers made by five timed waits: %d\n", (int)made);
+    CHECK(made == 0);
+    /* A level change makes the timer again at the next wait with a deadline: one for the change. */
+    CHECK(stafeto_poll_level(29) == 0);
+    before = stafeto_poll_timer_creates();
+    for (int i = 0; i < 4; i++) CHECK(poll(&item, 1, 5) == 0);
+    made = stafeto_poll_timer_creates() - before;
+    printf("posix-poll: timers made by four timed waits after a level change: %d\n", (int)made);
+    CHECK(made <= 1);
+    CHECK(stafeto_poll_level(30) == 0);
+    CHECK(close(ep) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: a timed wait makes no timer of its own\n");
+    return 0;
+}
+
+static void *thread_with_a_timer(void *arg) {
+    int *ends = arg;
+    struct pollfd item = {ends[0], POLLIN, 0};
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int has = stafeto_poll_has_timer();
+    int polled = poll(&item, 1, 30);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long ms = (b.tv_sec - a.tv_sec) * 1000L + (b.tv_nsec - a.tv_nsec) / 1000000L;
+    return (void *)(intptr_t)(has == 1 && polled == 0 && ms >= 29 ? 1 : 0);
+}
+
+/* No thread of the layer lacks its timer: a thread made by pthread_create has one and its timed
+ * poll ends by it, after its time (a wait that found none would end with EINVAL at once). */
+static int every_thread_has_a_timer(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    pthread_t thread;
+    void *result = NULL;
+    CHECK(pthread_create(&thread, NULL, thread_with_a_timer, ends) == 0);
+    CHECK(pthread_join(thread, &result) == 0);
+    CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
+    CHECK((intptr_t)result == 1);
+    printf("posix-poll: a thread made by pthread_create has its timer, and its timed poll waits its time\n");
+    return 0;
+}
+
+/* A handler that runs in a timed wait and changes the level of the thread replaces the thread's
+ * timer (the number the wait armed is closed): the wait ends with EINTR, cancels no timer it does
+ * not hold, and the next timed wait runs on the new timer and takes its time. */
+static volatile int handler_replaced;
+static void replace_in_handler(int sig) {
+    (void)sig;
+    handler_replaced = stafeto_poll_replace_timer() == 0;
+}
+static void *signal_later(void *arg) {
+    pthread_t target = *(pthread_t *)arg;
+    struct timespec delay = {0, 30000000L};
+    nanosleep(&delay, NULL);
+    pthread_kill(target, SIGUSR1);
+    return NULL;
+}
+static int handler_replaces_the_timer(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    struct pollfd item = {ends[0], POLLIN, 0};
+    struct sigaction act;
+    memset(&act, 0, sizeof act);
+    act.sa_handler = replace_in_handler;
+    CHECK(sigaction(SIGUSR1, &act, NULL) == 0);
+    pthread_t self = pthread_self(), helper;
+    handler_replaced = 0;
+    CHECK(pthread_create(&helper, NULL, signal_later, &self) == 0);
+    int interrupted = poll(&item, 1, 2000);
+    int error = errno;
+    CHECK(pthread_join(helper, NULL) == 0);
+    CHECK(interrupted == -1 && error == EINTR && handler_replaced == 1);
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    uint64_t before = stafeto_poll_sleeps();
+    CHECK(poll(&item, 1, 40) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long ms = (b.tv_sec - a.tv_sec) * 1000L + (b.tv_nsec - a.tv_nsec) / 1000000L;
+    uint64_t slept = stafeto_poll_sleeps() - before;
+    printf("posix-poll: after the handler replaced the timer: poll %ld ms, %d sleeps\n", ms, (int)slept);
+    CHECK(ms >= 39 && ms < 1500 && slept <= 2);
+    CHECK(stafeto_poll_level(30) == 0);
+    CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: a handler that replaces the timer of a wait leaves the next timed wait whole\n");
     return 0;
 }
 
@@ -692,6 +806,9 @@ int main(int argc, char **argv) {
     CHECK(lower_writer_ready() == 0);
     CHECK(channel_stays_empty() == 0);
     CHECK(first_timed_wait() == 0);
+    CHECK(own_timer_of_a_timed_wait() == 0);
+    CHECK(every_thread_has_a_timer() == 0);
+    CHECK(handler_replaces_the_timer() == 0);
     int result = frontends();
     if (result != 0) return result;
     result = service_watches();

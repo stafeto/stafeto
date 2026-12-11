@@ -368,6 +368,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("image-gates", 20),
     ("ramfs-cleanup", 29),
     ("posix-poll", 42),
+    ("posix-poll breaks", 16),
     ("posix-fdx", 15),
     ("posix-fdx-steps", 11),
     ("posix-fdx-breaks", 80),
