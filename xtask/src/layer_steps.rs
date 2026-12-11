@@ -279,12 +279,28 @@ fn programs(layerd: &'static [&'static str]) -> Vec<ImageProgram> {
     // the loop waits behind it.
     // `STAFETO_PRED_MAP_OFF=1` leaves the map of predecessors of littlefs out, for the figures of the
     // removal and the rename of a directory before it (issue #646).
-    let data: &'static [&'static str] = if std::env::var_os("STAFETO_PRED_MAP_OFF").is_some() {
-        &["steps", "probe-pred-map-off"]
+    let mut data: Vec<&'static str> = if std::env::var_os("STAFETO_PRED_MAP_OFF").is_some() {
+        vec!["steps", "probe-pred-map-off"]
     } else {
-        &["steps"]
+        vec!["steps"]
     };
-    let mut list = layer_names::programs(layerd, data);
+    // The features of the data file service that a break names come in the list of the layer
+    // service with the prefix `datafs/`.
+    let own: Vec<&'static str> = layerd
+        .iter()
+        .filter_map(|f| match f.strip_prefix("datafs/") {
+            Some(name) => {
+                data.push(name);
+                None
+            }
+            None => Some(*f),
+        })
+        .collect();
+    let (own, data): (&'static [&'static str], &'static [&'static str]) = (
+        Box::leak(own.into_boxed_slice()),
+        Box::leak(data.into_boxed_slice()),
+    );
+    let mut list = layer_names::programs(own, data);
     // The RAM file service tells its steps too: the reads of the copy are among them.
     let at = list
         .iter()
@@ -750,6 +766,114 @@ pub fn jobs(lines: &[String]) -> Vec<(String, u64, u32)> {
     out
 }
 
+/// The row of `READS_PER_STEP` of the method the service calls `name` in its lines (`{method:?}`),
+/// or of the steps of the copy of a tail for `Tail`.
+pub fn reads_row(name: &str) -> Option<u32> {
+    if name == "Tail" {
+        return Some(datafs::reads::TAIL_STEP_READS);
+    }
+    datafs::reads::READS_PER_STEP
+        .iter()
+        .find(|(method, _)| format!("{method:?}") == name)
+        .map(|(_, rows)| *rows)
+}
+
+/// The most device reads a step of each method made, from the lines `datafs: job <method> longest
+/// <us> us (<reads> disk reads)` and `datafs: tail step longest <us> us (<reads> disk reads)`
+/// (the steps of a walk of a deep path and the job that follows them are steps of the method).
+/// The service says a line when a step takes longer or reads more than the steps before it.
+pub fn step_reads(lines: &[String]) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for line in lines {
+        let (name, rest) = if let Some(at) = line.find("datafs: job ") {
+            let rest = &line[at + "datafs: job ".len()..];
+            let Some((name, rest)) = rest.split_once(' ') else {
+                continue;
+            };
+            if !rest.starts_with("longest ") {
+                continue;
+            }
+            (name.to_owned(), rest)
+        } else if let Some(at) = line.find("datafs: tail step longest ") {
+            ("Tail".to_owned(), &line[at + "datafs: tail step ".len()..])
+        } else {
+            continue;
+        };
+        let Some(reads) = rest
+            .split(" us (")
+            .nth(1)
+            .and_then(|t| t.split(' ').next())
+            .and_then(|t| t.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        match out.iter_mut().find(|r| r.0 == name) {
+            Some(old) => old.1 = old.1.max(reads),
+            None => out.push((name, reads)),
+        }
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.1));
+    out
+}
+
+/// The gate of the reads of a step (issue #749): the worker of the data file service is one queue,
+/// so a client waits behind the longest step ahead of it, and no step of a method may read more
+/// blocks of the device than its row of `READS_PER_STEP` (256 at the most). The rows read, or the
+/// first step over its row.
+pub fn reads_gate(lines: &[String]) -> Result<Vec<(String, u32, u32)>, String> {
+    let rows = step_reads(lines);
+    if rows.is_empty() {
+        return Err("layer-steps: the data file service told no step with its reads".into());
+    }
+    let mut out = Vec::new();
+    for (name, reads) in rows {
+        let Some(row) = reads_row(&name) else {
+            return Err(format!(
+                "layer-steps: the data file service told a step of {name}, which has no row of READS_PER_STEP"
+            ));
+        };
+        if reads > row {
+            return Err(format!(
+                "layer-steps: a step of {name} in the data file service read {reads} blocks of the device, over its row of {row} (READS_PER_STEP, ceiling {})",
+                datafs::reads::READS_CEILING
+            ));
+        }
+        out.push((name, reads, row));
+    }
+    Ok(out)
+}
+
+/// The most device reads a whole job of each method made over its steps and how many steps it
+/// took, from the lines `datafs: job <method> most <reads> disk reads in <steps> steps` (told
+/// beside the steps, no gate).
+pub fn job_totals(lines: &[String]) -> Vec<(String, u32, u32)> {
+    let mut out: Vec<(String, u32, u32)> = Vec::new();
+    for line in lines {
+        let Some(at) = line.find("datafs: job ") else {
+            continue;
+        };
+        let words: Vec<&str> = line[at + "datafs: job ".len()..]
+            .split_whitespace()
+            .collect();
+        if words.get(1) != Some(&"most") {
+            continue;
+        }
+        let (Some(reads), Some(steps)) = (
+            words.get(2).and_then(|w| w.parse::<u32>().ok()),
+            words.get(6).and_then(|w| w.parse::<u32>().ok()),
+        ) else {
+            continue;
+        };
+        match out.iter_mut().find(|j| j.0 == words[0]) {
+            Some(old) if old.1 >= reads => {}
+            Some(old) => *old = (words[0].to_owned(), reads, steps),
+            None => out.push((words[0].to_owned(), reads, steps)),
+        }
+    }
+    out.sort_by_key(|j| std::cmp::Reverse(j.1));
+    out
+}
+
 /// The rows of `jobs` for the console.
 pub fn jobs_text(lines: &[String]) -> String {
     jobs(lines)
@@ -861,6 +985,21 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     }
     let rows = gate(&output.lines)?;
     ratchet(&output.lines)?;
+    let step_rows = reads_gate(&output.lines)?;
+    println!(
+        "layer-steps: device reads of the longest step of each method of the data file service (the gate holds each to its row of READS_PER_STEP, at most {}): {}; reads of a whole job over its steps (told only): {}",
+        datafs::reads::READS_CEILING,
+        step_rows
+            .iter()
+            .map(|(m, r, row)| format!("{m} {r} of {row}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        job_totals(&output.lines)
+            .iter()
+            .map(|(m, r, s)| format!("{m} {r} in {s} steps"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let read = ram_gate(&output.lines)?;
     let (part_ticks, wait63) = copy_gate(&output.lines)?;
     let (hold, waited) = hold_gate(&output.lines)?;
@@ -913,6 +1052,36 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         crate::data_image::STEPS_LISTED,
         crate::TERM_B * 9 / 10
     );
+    Ok(())
+}
+
+/// The breaks of the data file service that the gate of the reads of a step must catch: a walk of a
+/// deep path with no budget (a step reads the whole path) and the removal of a directory that walks
+/// the whole list of pairs (the volume has no map of predecessors).
+pub const DATAFS_BREAKS: [&str; 2] = ["break-datafs-step-uncapped", "break-datafs-walk-whole-tree"];
+
+/// Each break of `DATAFS_BREAKS` fails `reads_gate`.
+pub fn datafs_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
+    for feature in DATAFS_BREAKS {
+        if only.is_some_and(|f| f != feature) {
+            continue;
+        }
+        let named: &'static str = Box::leak(format!("datafs/{feature}").into_boxed_str());
+        let features: &'static [&'static str] = Box::leak(vec!["steps", named].into_boxed_slice());
+        let (output, seconds) = boot_with(machine, features, false, false)?;
+        match reads_gate(&output.lines) {
+            Err(why) if why.contains("blocks of the device") => {
+                println!(
+                    "layer-steps breaks: {feature} is caught by the gate of the reads of a step ({why}) in {seconds} s"
+                );
+            }
+            other => {
+                return Err(format!(
+                    "layer-steps breaks: {feature} passed the gate of the reads of a step: {other:?}"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1023,7 +1192,7 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             }
         }
     }
-    Ok(())
+    datafs_breaks(machine, only)
 }
 
 /// The probe without the copy (`layer-steps nocopy`): the waits of the loop and the jobs of the
@@ -1085,6 +1254,50 @@ mod tests {
         let long = vec![step(64, 250_000)];
         assert!(gate(&long).is_err());
         assert!(gate(&[]).is_err());
+    }
+
+    #[test]
+    fn a_step_of_the_data_file_service_over_its_row_of_reads_fails_the_gate() {
+        let job = |m: &str, us: u64, reads: u32| {
+            format!("datafs: job {m} longest {us} us ({reads} disk reads)")
+        };
+        let ok = vec![
+            job("Rename", 9000, 192),
+            job("Stat", 700, 131),
+            "datafs: tail step longest 4000 us (71 disk reads)".to_owned(),
+            "datafs: job Rename most 963 disk reads in 7 steps".to_owned(),
+        ];
+        let rows = reads_gate(&ok).unwrap();
+        assert!(rows.contains(&("Rename".to_owned(), 192, 192)));
+        assert!(rows.contains(&("Tail".to_owned(), 71, 72)));
+        assert_eq!(job_totals(&ok), vec![("Rename".to_owned(), 963, 7)]);
+        // A step over the row of its method, a tail step over its row, a step with no row and a run
+        // with no step fail.
+        let over = reads_gate(&[job("Rename", 9000, 664)]).unwrap_err();
+        assert!(over.contains("read 664 blocks of the device") && over.contains("row of 192"));
+        assert!(reads_gate(&[job("Close", 10, 9)]).is_err());
+        assert!(
+            reads_gate(&["datafs: tail step longest 1 us (73 disk reads)".to_owned()]).is_err()
+        );
+        assert!(reads_gate(&[job("Nonesuch", 1, 1)]).is_err());
+        assert!(reads_gate(&[]).is_err());
+        // The most reads of a method count, whatever the order of the lines.
+        let two = reads_gate(&[job("Open", 50, 190), job("Open", 400, 20)]).unwrap();
+        assert_eq!(two, vec![("Open".to_owned(), 190, 192)]);
+    }
+
+    #[test]
+    fn every_method_of_the_protocol_has_a_row_no_row_is_over_the_ceiling_and_the_names_are_read() {
+        for method in datafs::reads::READS_PER_STEP {
+            assert!(method.1 <= datafs::reads::READS_CEILING);
+            assert_eq!(reads_row(&format!("{:?}", method.0)), Some(method.1));
+        }
+        assert_eq!(
+            datafs::reads::READS_PER_STEP.len(),
+            proto_data::METHOD_COUNT
+        );
+        assert_eq!(reads_row("Tail"), Some(datafs::reads::TAIL_STEP_READS));
+        assert_eq!(reads_row("Nonesuch"), None);
     }
 
     #[test]

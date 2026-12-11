@@ -854,6 +854,25 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 let d = &fs.device().device;
                 (d.reads, d.writes)
             });
+            // A job with a path too deep for one step is walked in steps first (`Server::prewalk`,
+            // each under a budget of device reads); after a step the job goes to the end of the
+            // queue, so that the jobs that came meanwhile run between the steps.
+            if job.kind == REQUEST
+                && !STOPPING.load(Acquire)
+                && !proto_data::is_root(job.owner)
+                && let Some(fs) = volume.as_mut()
+                && server.prewalk(fs, job.owner, request, i) == datafs::server::Prewalk::More
+            {
+                #[cfg(feature = "steps")]
+                {
+                    let reads = fs.device().device.reads.saturating_sub(reads_before);
+                    job_step(request, i, began, reads, false);
+                    stretch::end();
+                }
+                job.ticket.store(next_ticket(), Release);
+                stats::job_end();
+                continue;
+            }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
             let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
@@ -1006,7 +1025,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     .as_mut()
                     .map_or(0, |fs| fs.device().device.reads)
                     .saturating_sub(reads_before);
-                longest_job(request, began, reads);
+                job_step(request, i, began, reads, true);
             }
             // The facts of a lapse that jobs waited for, said after the job of the first waiter: the
             // probe of the lease (`cargo xtask data-posix atomic`) judges them.
@@ -1044,6 +1063,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "steps")]
             stretch::end();
             stats::job_end();
+            server.prewalk_end(i);
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
             if STOPPING.load(Acquire) {
@@ -1215,40 +1235,64 @@ fn tail_slice(server: &mut Server, fs: &mut Volume) -> bool {
     #[cfg(feature = "steps")]
     let began = rt::time::now();
     #[cfg(feature = "steps")]
+    let reads_before = fs.device().device.reads;
+    #[cfg(feature = "steps")]
     stretch::begin(TAIL_STEP_KIND);
     let ran = server.tail_step(fs);
     #[cfg(feature = "steps")]
     {
         stretch::end();
-        static LONGEST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        static LONGEST: [core::sync::atomic::AtomicU64; 2] =
+            [const { core::sync::atomic::AtomicU64::new(0) }; 2];
         let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
-        if ran && us > LONGEST.load(Relaxed) {
-            LONGEST.store(us, Relaxed);
-            rt::println!("datafs: tail step longest {us} us");
+        let reads = fs.device().device.reads.saturating_sub(reads_before);
+        if ran && (us > LONGEST[0].load(Relaxed) || reads > LONGEST[1].load(Relaxed)) {
+            LONGEST[0].fetch_max(us, Relaxed);
+            LONGEST[1].fetch_max(reads, Relaxed);
+            rt::println!("datafs: tail step longest {us} us ({reads} disk reads)");
         }
     }
     ran
 }
 
-/// The longest job of each method so far, in microseconds, under the feature `steps` (the probe of
-/// the steps of the loop reads the lines): a job that takes longer than the last of its method says
-/// so, `datafs: job <method> longest <us> us (<reads> disk reads)`. The time is the worker's whole job, disk waits
-/// included, from the pick-up to the reply.
+/// A step of a job in the steps build, in microseconds and device reads (the probe of the steps of
+/// the loop reads the lines): the longest step of each method so far, `datafs: job <method>
+/// longest <us> us (<reads> disk reads)`, said when a step takes longer than the last of its method
+/// or reads more (the gate of the reads of a step, `datafs::reads`), and the most reads a whole job
+/// of the method made over its steps, `datafs: job <method> most <reads> disk reads in <steps>
+/// steps`, said when it grows (told only, no gate). The time is the worker's whole
+/// step, disk waits included, from the pick-up to the reply or to the end of the walk's step.
 #[cfg(feature = "steps")]
-fn longest_job(request: &[u8], began: u64, reads: u64) {
-    static LONGEST: [core::sync::atomic::AtomicU64; 64] =
+fn job_step(request: &[u8], job: usize, began: u64, reads: u64, last: bool) {
+    static LONGEST: [[core::sync::atomic::AtomicU64; 2]; 64] =
+        [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; 64];
+    static MOST: [core::sync::atomic::AtomicU64; 64] =
         [const { core::sync::atomic::AtomicU64::new(0) }; 64];
+    static TOTAL: [[core::sync::atomic::AtomicU64; 2]; JOBS] =
+        [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; JOBS];
     let Some(number) = request.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]])) else {
         return;
     };
     let Some(method) = proto_data::Method::from_number(number) else {
         return;
     };
+    let total = &TOTAL[job % JOBS];
+    total[0].fetch_add(reads, Relaxed);
+    total[1].fetch_add(1, Relaxed);
     let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
-    let slot = &LONGEST[usize::from(number) % LONGEST.len()];
-    if us > slot.load(Relaxed) {
-        slot.store(us, Relaxed);
+    let slot = usize::from(number) % 64;
+    let (time, most) = (&LONGEST[slot][0], &LONGEST[slot][1]);
+    if us > time.load(Relaxed) || reads > most.load(Relaxed) {
+        time.fetch_max(us, Relaxed);
+        most.fetch_max(reads, Relaxed);
         rt::println!("datafs: job {method:?} longest {us} us ({reads} disk reads)");
+    }
+    if last {
+        let (all, steps) = (total[0].swap(0, Relaxed), total[1].swap(0, Relaxed));
+        if all > MOST[slot].load(Relaxed) {
+            MOST[slot].store(all, Relaxed);
+            rt::println!("datafs: job {method:?} most {all} disk reads in {steps} steps");
+        }
     }
 }
 

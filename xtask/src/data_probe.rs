@@ -559,6 +559,18 @@ pub fn probe() -> Result<(), String> {
     );
     let rows = steps_verdict(&written, &lines)?;
     println!("data-probe: steps of the request loop (kind, ticks, whole step): {rows:?}");
+    // The reads of a step of the worker (issue #749): no step may read more blocks of the device
+    // than its row of `datafs::reads::READS_PER_STEP`.
+    let reads_rows = crate::layer_steps::reads_gate(&written)?;
+    println!(
+        "data-probe: device reads of the longest step of each method (gated by READS_PER_STEP, at most {}): {}",
+        datafs::reads::READS_CEILING,
+        reads_rows
+            .iter()
+            .map(|(m, r, row)| format!("{m} {r} of {row}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let stretches = worker_verdict(&written)?;
     println!(
         "data-probe: report, no gate: the worker's longest wall-clock stretch between waits for the disk, in ticks, preemptions included: {stretches:?}; the portion is {WORKER_STRETCH_MAX}, {}",
