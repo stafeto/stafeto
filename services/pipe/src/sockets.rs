@@ -21,6 +21,7 @@
 //! SOCKETS, FDS_MAX or the size of one message.
 
 use super::*;
+use crate::counters::{self, Cause};
 use proto_pipe::ipc::MQ_KIND;
 use proto_pipe::sock::{
     ADDR_INET, ADDR_MAX, ADDR_NONE, ADDR_UNIX, Addr, BACKLOG_MAX, BAD_TYPE, CONNECTED, DGRAM,
@@ -370,14 +371,19 @@ impl Sockets {
     }
 
     /// `n` more descriptions of `root` in flight (the room was checked).
-    fn share_add(&mut self, root: u64, n: usize) {
+    /// The root's descriptions in flight now (0 when `n` is 0 or no place is left).
+    fn share_add(&mut self, root: u64, n: usize) -> usize {
         if n == 0 {
-            return;
+            return 0;
         }
         if let Some(e) = self.shares.iter_mut().find(|e| e.1 != 0 && e.0 == root) {
             e.1 += n as u16;
+            usize::from(e.1)
         } else if let Some(e) = self.shares.iter_mut().find(|e| e.1 == 0) {
             *e = (root, n as u16);
+            n
+        } else {
+            0
         }
     }
 
@@ -1143,13 +1149,16 @@ impl Pipes {
             room.min(bytes.len())
         };
         if n == 0 && !bytes.is_empty() {
-            return if nonblock { Err(AGAIN) } else { Ok(None) };
+            return if nonblock {
+                counters::again(Cause::Ring);
+                Err(AGAIN)
+            } else {
+                counters::parked(Cause::Ring);
+                Ok(None)
+            };
         }
-        if !fds.is_empty() {
-            match self.enqueue_fds(p, root, fds) {
-                Err(AGAIN) if !nonblock => return Ok(None),
-                other => other?,
-            }
+        if !fds.is_empty() && !self.enqueue_counted(p, root, nonblock, fds)? {
+            return Ok(None);
         }
         self.sockets.put(p, &bytes[..n]);
         self.sockets.s[p].tx_total = self.sockets.s[p].tx_total.wrapping_add(n as u32);
@@ -1163,9 +1172,32 @@ impl Pipes {
         Ok(Some(n + usize::from(oob_byte.is_some())))
     }
 
-    /// The message of `fds` for `p`: AGAIN where its list of messages or the
-    /// service's room for descriptions in flight is full, and ETOOMANYREFS where `root`, the root of
-    /// the session that sends, has its share in flight.
+    /// `enqueue_fds` with the AGAIN of a full list counted: Ok(false) when a blocking send waits
+    /// for room, Ok(true) when the message is in.
+    fn enqueue_counted(
+        &mut self,
+        p: usize,
+        root: u64,
+        nonblock: bool,
+        fds: &[u32],
+    ) -> Result<bool, u32> {
+        match self.enqueue_fds(p, root, fds) {
+            Ok(()) => Ok(true),
+            Err(AGAIN) if !nonblock => {
+                counters::parked(Cause::List);
+                Ok(false)
+            }
+            Err(AGAIN) => {
+                counters::again(Cause::List);
+                Err(AGAIN)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The message of `fds` for `p`: AGAIN where its list of messages is full, ETOOMANYREFS where
+    /// `root`, the root of the session that sends, has its share in flight (and for a cycle of
+    /// sockets), and ENOBUFS where the service has no room for descriptions in flight.
     fn enqueue_fds(&mut self, p: usize, root: u64, fds: &[u32]) -> Result<(), u32> {
         // A socket cannot travel in its own message, with descriptions of its
         // own in flight, or to a socket that travels itself: such a cycle
@@ -1184,9 +1216,11 @@ impl Pipes {
         // The share of the sending root first: a root that fills it is told so, and the others
         // still find room in the service.
         if self.sockets.share(root) + fds.len() > INFLIGHT_PER_ROOT {
+            counters::too_many_refs();
             return Err(TOO_MANY_REFS);
         }
         if self.sockets.inflight + fds.len() > INFLIGHT_MAX {
+            counters::no_buffers();
             return Err(NO_BUFFERS);
         }
         let mut anc = Anc {
@@ -1203,7 +1237,8 @@ impl Pipes {
             }
         }
         self.sockets.inflight += fds.len();
-        self.sockets.share_add(root, fds.len());
+        let share = self.sockets.share_add(root, fds.len());
+        counters::in_flight(share, self.sockets.inflight);
         let s = &mut self.sockets.s[p];
         s.anc[usize::from(s.anc_len)] = anc;
         s.anc_len += 1;
@@ -1264,17 +1299,16 @@ impl Pipes {
             return if self.sockets.s[i].domain == INET {
                 Ok(Some(bytes.len()))
             } else if nonblock {
+                counters::again(Cause::Ring);
                 Err(AGAIN)
             } else {
                 // Waits at the receiver, whose reads tell it.
+                counters::parked(Cause::Ring);
                 Ok(None)
             };
         }
-        if !fds.is_empty() {
-            match self.enqueue_fds(t, root, fds) {
-                Err(AGAIN) if !nonblock => return Ok(None),
-                other => other?,
-            }
+        if !fds.is_empty() && !self.enqueue_counted(t, root, nonblock, fds)? {
+            return Ok(None);
         }
         let mut record = [0u8; 4];
         record[..2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
@@ -2511,6 +2545,181 @@ mod tests {
         for end in [c, sock(a)] {
             assert_eq!(p.sock_peercred(&held, end), Ok(Cred::NONE));
         }
+    }
+
+    /// The sends that meet no room are counted by the cause: AGAIN to a non-blocking send and the
+    /// waits of a blocking one, for a full list of messages with descriptions and for a full ring.
+    #[test]
+    fn sends_that_meet_no_room_are_counted_by_the_cause() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        let (a, _b) = p
+            .sock_pair(&mut held, 1, 1, UNIX, STREAM, 0, Cred::NONE)
+            .unwrap();
+        let a = sock(a);
+        let (rd, _wr) = p.create(&mut held, 1, 1, 0).unwrap();
+        let c = counters::read();
+        assert_eq!(
+            (c.again, c.parked, c.too_many_refs, c.no_buffers),
+            ([0; 2], [0; 2], 0, 0)
+        );
+        for _ in 0..ANC_MAX {
+            assert_eq!(
+                p.sock_send(&held, 1, a, DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+                Ok(Some(1))
+            );
+        }
+        // The list is full: AGAIN to a send with DONTWAIT, a wait for one without.
+        assert_eq!(
+            p.sock_send(&held, 1, a, DONTWAIT, &[rd], &Addr::NONE, b"m", &mut w),
+            Err(AGAIN)
+        );
+        assert_eq!(
+            p.sock_send(&held, 1, a, 0, &[rd], &Addr::NONE, b"m", &mut w),
+            Ok(None)
+        );
+        let c = counters::read();
+        assert_eq!((c.again, c.parked), ([1, 0], [1, 0]));
+        // The ring fills with bytes: the same for the ring.
+        let mut sent = 0;
+        let chunk = [0u8; 512];
+        while let Ok(Some(n)) = p.sock_send(&held, 1, a, DONTWAIT, &[], &Addr::NONE, &chunk, &mut w)
+        {
+            sent += n;
+        }
+        assert!(sent >= RING / 2);
+        assert_eq!(
+            p.sock_send(&held, 1, a, 0, &[], &Addr::NONE, &chunk, &mut w),
+            Ok(None)
+        );
+        let c = counters::read();
+        assert_eq!((c.again, c.parked), ([1, 1], [1, 1]));
+        assert_eq!((c.too_many_refs, c.no_buffers), (0, 0));
+    }
+
+    /// ETOOMANYREFS for a root past its share and ENOBUFS for the service past its room have
+    /// counters of their own, and the marks of descriptions in flight stand beside the bounds.
+    #[test]
+    fn the_refusals_of_the_room_in_flight_are_counted_and_the_marks_follow() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut w = Wakes::default();
+        // One socket pair for each root, and eight pipes each root sends again and again.
+        let mut pairs = std::vec::Vec::new();
+        let mut helds = std::vec::Vec::new();
+        for root in 1..=(INFLIGHT_MAX / INFLIGHT_PER_ROOT + 1) as u64 {
+            let mut h = Held::default();
+            let (a, _b) = p
+                .sock_pair(&mut h, root, root, UNIX, STREAM, 0, Cred::NONE)
+                .unwrap();
+            let mut fds = [0u32; FDS_MAX];
+            for fd in &mut fds {
+                *fd = p.create(&mut h, root, root, 0).unwrap().0;
+            }
+            pairs.push((root, sock(a), fds));
+            helds.push(h);
+        }
+        let _ = &mut held;
+        // Four roots fill their share of 32 each: the 128 of the service.
+        for (n, (root, a, fds)) in pairs
+            .iter()
+            .enumerate()
+            .take(INFLIGHT_MAX / INFLIGHT_PER_ROOT)
+        {
+            for _ in 0..INFLIGHT_PER_ROOT / FDS_MAX {
+                assert_eq!(
+                    p.sock_send(
+                        &helds[n],
+                        *root,
+                        *a,
+                        DONTWAIT,
+                        fds,
+                        &Addr::NONE,
+                        b"m",
+                        &mut w
+                    ),
+                    Ok(Some(1))
+                );
+            }
+            // The share is full: ETOOMANYREFS, counted.
+            assert_eq!(
+                p.sock_send(
+                    &helds[n],
+                    *root,
+                    *a,
+                    DONTWAIT,
+                    fds,
+                    &Addr::NONE,
+                    b"m",
+                    &mut w
+                ),
+                Err(TOO_MANY_REFS)
+            );
+        }
+        let c = counters::read();
+        assert_eq!(c.too_many_refs, (INFLIGHT_MAX / INFLIGHT_PER_ROOT) as u32);
+        assert_eq!(
+            (c.root_flight, c.service_flight),
+            (INFLIGHT_PER_ROOT as u32, INFLIGHT_MAX as u32)
+        );
+        // The fifth root has its share but the service is full: ENOBUFS, counted.
+        let n = INFLIGHT_MAX / INFLIGHT_PER_ROOT;
+        let (root, a, fds) = &pairs[n];
+        assert_eq!(
+            p.sock_send(
+                &helds[n],
+                *root,
+                *a,
+                DONTWAIT,
+                fds,
+                &Addr::NONE,
+                b"m",
+                &mut w
+            ),
+            Err(NO_BUFFERS)
+        );
+        assert_eq!(counters::read().no_buffers, 1);
+    }
+
+    /// The most descriptions a session held is kept, and a session that lets go does not lower it.
+    #[test]
+    fn the_most_descriptions_a_session_held_is_kept() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        assert_eq!(counters::read().held, 0);
+        let mut made = std::vec::Vec::new();
+        while let Ok((rd, wr)) = p.create(&mut held, 1, 1, 0) {
+            made.push((rd, wr));
+        }
+        assert_eq!(counters::read().held as usize, HELD_MAX);
+        for (rd, wr) in made {
+            let mut w = Wakes::default();
+            let _ = p.close(&mut held, rd, &mut w);
+            let _ = p.close(&mut held, wr, &mut w);
+        }
+        assert_eq!(held.count(), 0);
+        assert_eq!(counters::read().held as usize, HELD_MAX);
+        assert_eq!(counters::HELD_BOUND, HELD_MAX);
+        assert_eq!(counters::ROOT_BOUND, INFLIGHT_PER_ROOT);
+        assert_eq!(counters::SERVICE_BOUND, INFLIGHT_MAX);
+    }
+
+    #[test]
+    fn the_counters_print_beside_their_bounds() {
+        let c = counters::Snapshot {
+            again: [1, 2],
+            parked: [3, 4],
+            too_many_refs: 5,
+            no_buffers: 6,
+            held: 7,
+            root_flight: 8,
+            service_flight: 9,
+        };
+        assert_eq!(
+            std::format!("{c}"),
+            "pipe-counters: again list 1 ring 2 parked list 3 ring 4 too-many-refs 5 no-buffers 6 held-max 7 of 32 root-in-flight-max 8 of 32 service-in-flight-max 9 of 128"
+        );
     }
 
     #[test]
