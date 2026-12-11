@@ -557,6 +557,7 @@ fn main(_: u64) -> u64 {
         ready: false,
         rebuilding: false,
         commit_at: 0,
+        walk_write_at: 0,
         squash_longest: 0,
         squash_turn: true,
         hold_max: 0,
@@ -912,6 +913,8 @@ struct Layerd {
     /// When the write of COMPOSITION at the copy thread was ordered, and the longest time the lock
     /// of the changes was held for one (ticks).
     commit_at: u64,
+    /// When the write of COMPOSITION that came back WALKING is sent again (50 ms after it came back).
+    walk_write_at: u64,
     squash_longest: u64,
     /// The moves of a SQUASH and the jobs take turns, a step each.
     squash_turn: bool,
@@ -1421,7 +1424,8 @@ impl Layerd {
         // A write of COMPOSITION is at the copy thread: the calls it makes to the data file service
         // are served at a level above the loop, and a step of a job that meets them is longer by
         // what they take. The jobs go on when the write ends (`freeze_ended` asks).
-        if self.core.hash.committing {
+        // (A write that came back WALKING holds back the changes only: the reads go on.)
+        if self.core.hash.committing && !self.core.hash.walking_write {
             return;
         }
         // The jobs and the reaper take turns: a step is one or the other.
@@ -1786,6 +1790,18 @@ impl Layerd {
         let Some(ended) = worker::collect_freeze() else {
             return;
         };
+        // The data service walks its volume and did nothing: the write stays ordered for the changes
+        // that depend on it (they answer WALKING), the thread is free, and the write is sent again 50 ms
+        // later or at the next notice after it.
+        if ended.code == l::WALKING && self.core.hash.committing {
+            drop(ended);
+            self.core.hash.walking_write = true;
+            self.walk_write_at = rt::time::now() + rt::time::ns_to_ticks(50_000_000);
+            if self.has_jobs() {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
+            return;
+        }
         self.note_hold();
         // The hasher waits while a write is ordered or under way: it goes on now.
         hasher::kick();
@@ -3343,6 +3359,11 @@ impl Layerd {
                 // An OPEN that creates or writes is a job whatever the path: its walk is in steps and
                 // the change of the volume is the step that finishes it.
                 let creates = flags & proto_fs::CREATE != 0;
+                // The write of COMPOSITION waits for the walk of the data service: a request that
+                // would change the volume is told to ask again, the reads go on.
+                if self.core.hash.walking_write && (creates || n::open_writes(flags)) {
+                    return st(l::WALKING);
+                }
                 if self.core.partial && (creates || n::open_writes(flags)) {
                     return st(proto_fs::READ_ONLY_FILESYSTEM);
                 }
@@ -3476,6 +3497,9 @@ impl Layerd {
                 let Ok(_asked) = n::Change::read(proto_wire::Reader::new(all)) else {
                     return bad;
                 };
+                if self.core.hash.walking_write {
+                    return st(l::WALKING);
+                }
                 // A change is a job: the table of jobs answers busy (STARTING) when it is full or
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
@@ -3778,6 +3802,18 @@ impl Service<0> for Layerd {
         if self.core.walk_hold {
             self.core.walk_hold = false;
             let _ = sys::notify(&self.walk_step, 1);
+        }
+        // The write of COMPOSITION that came back WALKING is sent again.
+        if self.core.hash.walking_write && rt::time::now() >= self.walk_write_at {
+            self.walk_write_at = rt::time::now() + rt::time::ns_to_ticks(50_000_000);
+            if let Some(kind) = self.core.write_in_flight()
+                && self.send_commit(kind)
+            {
+                self.core.hash.walking_write = false;
+                if let Some(kick) = &self.kick {
+                    let _ = sys::notify(kick, 1);
+                }
+            }
         }
         // A step that emptied `work/` and met the walk of the data service is tried again.
         if self.core.work_paused() {

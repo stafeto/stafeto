@@ -1709,40 +1709,58 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// `break-posix-walking-no-retry`: the client gives WALKING to the caller, who sees EAGAIN.
+/// The breaks of the walking probe: the feature, whether it belongs to the probe (the client) or to the
+/// layer service, and the line the break leaves. `break-posix-walking-no-retry` gives WALKING to the
+/// caller, who sees EAGAIN; `break-layerd-worker-walk-waits` keeps the worker waiting for the walk, so
+/// no job runs and no WALKING reaches the client.
+const WALKING_BREAKS: [(&str, bool, &str); 2] = [
+    (
+        "break-posix-walking-no-retry",
+        true,
+        "layer-posix: walking: the thread with the handler ended with rc -1 errno 11",
+    ),
+    (
+        "break-layerd-worker-walk-waits",
+        false,
+        "layer-posix: walking: 0 answers WALKING",
+    ),
+];
+
+/// Each break of the walking probe, one boot each: the row fails and says what the break leaves.
 pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = boot_until(
-        machine,
-        Build {
-            probe: Box::leak(
-                vec!["phase-walking", "break-posix-walking-no-retry"].into_boxed_slice(),
-            ),
+    for (feature, in_probe, line) in WALKING_BREAKS {
+        let mut with = Build {
+            probe: WALKING_PROBE,
             datafs: WALKING_DATAFS,
             ..Build::default()
-        },
-        &walking_disk()?,
-        Vec::new(),
-        WALKING_LIMIT,
-        &[],
-        ENDS,
-    )?;
-    let mine = mine(&output.lines);
-    let passed = mine.iter().any(|l| *l == &PASSED_WALKING[PREFIX.len()..]);
-    // The row sees EAGAIN (errno 11) of the open that was not asked again.
-    let eagain = output.lines.iter().any(|l| {
-        l.contains("layer-posix: walking: the thread with the handler ended with rc -1 errno 11")
-    });
-    let failed = mine
-        .iter()
-        .any(|l| l.starts_with(&format!("{} FAILED", WALKING_CHECKS[0])));
-    if passed || !failed || !eagain {
-        return Err(format!(
-            "layer-posix walking breaks: break-posix-walking-no-retry is not caught (passed {passed}, failed {failed}, EAGAIN seen {eagain}); the lines: {mine:?}"
-        ));
+        };
+        if in_probe {
+            with.probe = Box::leak(vec!["phase-walking", feature].into_boxed_slice());
+        } else {
+            with.layerd = Box::leak(vec![feature].into_boxed_slice());
+        }
+        let (output, seconds) = boot_until(
+            machine,
+            with,
+            &walking_disk()?,
+            Vec::new(),
+            WALKING_LIMIT,
+            &[],
+            ENDS,
+        )?;
+        let mine = mine(&output.lines);
+        let passed = mine.iter().any(|l| *l == &PASSED_WALKING[PREFIX.len()..]);
+        let failed = mine
+            .iter()
+            .any(|l| l.starts_with(&format!("{} FAILED", WALKING_CHECKS[0])));
+        let seen = output.lines.iter().any(|l| l.contains(line));
+        if passed || !failed || !seen {
+            return Err(format!(
+                "layer-posix walking breaks: {feature} is not caught (passed {passed}, failed {failed}, line {line:?} seen {seen}); the lines: {mine:?}"
+            ));
+        }
+        println!("layer-posix walking breaks: {feature} is caught: {line} (in {seconds} s)");
     }
-    println!(
-        "layer-posix walking breaks: break-posix-walking-no-retry is caught: the open ended with EAGAIN (in {seconds} s)"
-    );
     Ok(())
 }
 

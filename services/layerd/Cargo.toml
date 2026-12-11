@@ -84,6 +84,10 @@ break-layerd-register-late = []
 # service after a stop that was not clean (`cargo test -p layerd --features
 # break-layerd-work-at-start` fails `the_emptying_of_work_goes_on_through_the_walk_of_the_data_service`).
 break-layerd-work-at-start = []
+# `break-layerd-worker-walk-waits`: the write of COMPOSITION of the worker waits for the end of the walk
+# of the data service in its thread, as before: no job runs meanwhile and the guest row of the walk
+# (`cargo xtask layer-posix walking`) sees no answer.
+break-layerd-worker-walk-waits = []
 # `break-layerd-unnamed-at-start`: the start removes the directories of layers no row names before
 # READY, through the walk of the data service (`cargo test -p layerd --features
 # break-layerd-unnamed-at-start` fails `the_removal_of_unnamed_layers_goes_on_through_the_walk`).

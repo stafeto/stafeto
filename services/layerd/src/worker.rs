@@ -441,7 +441,12 @@ extern "C" fn run(_: u64) -> ! {
                 let Some(order) = take_commit() else {
                     continue;
                 };
+                // The write of COMPOSITION does not wait for the walk of the data service: it comes
+                // back with WALKING, the thread is free, and the loop sends the write again
+                // (`break-layerd-worker-walk-waits` keeps the thread waiting).
+                moves.walk_waits(cfg!(feature = "break-layerd-worker-walk-waits"));
                 let ended = freeze::commit(&mut moves, &order);
+                moves.walk_waits(true);
                 finish_commit(ended);
             }
             Turn::Copy => {

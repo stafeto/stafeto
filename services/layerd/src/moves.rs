@@ -25,6 +25,12 @@ pub struct Moves {
 }
 
 impl Moves {
+    /// Whether a call the data service answers WALKING waits for the end of the walk (the default)
+    /// or comes back with the status (the write of COMPOSITION of the worker).
+    pub fn walk_waits(&mut self, wait: bool) {
+        Volume::walk_waits(&mut self.data, wait);
+    }
+
     /// The calls from the raw handles a thread's `start` left: the RAM file service session, the
     /// data file service session, the window's memory and where it is mapped.
     pub fn from_raw(files: u64, data: u64, memory: u64, window: usize) -> Moves {

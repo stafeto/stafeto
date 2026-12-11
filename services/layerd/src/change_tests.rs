@@ -6767,3 +6767,31 @@ mod walk_hold_tests {
         assert!(core.squash.failure.is_none());
     }
 }
+
+mod walking_write_tests {
+    use super::*;
+
+    /// The write of COMPOSITION that meets the walk of the data service ends with the code WALKING of
+    /// the layer service (the loop sends it again) and no longer with IO.
+    #[test]
+    fn a_write_of_composition_that_meets_the_walk_ends_with_walking_and_keeps_its_kind() {
+        assert_eq!(
+            crate::commit::code_of(Status::Unknown(d::WALKING)),
+            proto_layer::WALKING
+        );
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        let kind = core.write_kind().expect("a write is wanted");
+        assert!(core.hash.committing);
+        assert_eq!(core.write_in_flight(), Some(kind));
+        // The loop keeps the write for the changes and sends it again: the kind is still there.
+        core.hash.walking_write = true;
+        assert_eq!(core.write_in_flight(), Some(kind));
+        assert!(core.hash.committing);
+        // The end of the write clears the mark.
+        core.write_abandoned();
+        assert!(!core.hash.walking_write && !core.hash.committing);
+    }
+}
