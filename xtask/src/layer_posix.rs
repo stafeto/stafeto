@@ -3266,6 +3266,7 @@ mod tests {
             CHECKS.len()
                 + RESTART_CHECKS.len()
                 + BUILDING_CHECKS.len()
+                + WALKING_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()
