@@ -49,7 +49,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
  static int lfs_fs_deorphan(lfs_t *lfs, bool powerloss);
  static int lfs_fs_preporphans(lfs_t *lfs, int8_t orphans);
-@@ -1481,8 +1506,78 @@
+@@ -1481,8 +1506,81 @@
  // - 0                  if file is found
  // - LFS_ERR_NOENT      if file or parent is not found
  // - LFS_ERR_NOTDIR     if parent is not a dir
@@ -87,6 +87,9 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +    lfs_size_t size;
 +    lfs_size_t capacity;
 +    lfs_size_t count;
++    // the pair of each directory entered, two blocks a place (may be NULL)
++    lfs_block_t *pairs;
++    lfs_size_t pairs_capacity;
 +};
 +
 +// stafeto: records the entry with the tag just found by lfs_dir_find: dir is the pair that
@@ -130,21 +133,56 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      // we reduce path to a single name if we can find it
      const char *name = *path;
  
-@@ -1496,6 +1591,13 @@
+@@ -1496,6 +1594,35 @@
          return LFS_ERR_INVAL;
      }
  
++    // stafeto: a hint names a directory of the path whose metadata pair is known: the walk
++    // begins there, and the entries before it are not visited again. A hint that does not match
++    // the path is left unused (the walk begins at the root).
++    lfs_size_t level = 0;
++    bool hinted = false;
++    if (lfs->hint_next < lfs->nhints) {
++        const struct lfs_find_hint *h = &lfs->hints[lfs->hint_next++];
++        lfs_size_t total = (lfs_size_t)strlen(name);
++        if (h->len != 0 && total > h->len && name[h->len] == '/'
++                && lfs_crc(0, name, h->len) == h->hash) {
++            dir->tail[0] = h->pair[0];
++            dir->tail[1] = h->pair[1];
++            name += h->len;
++            level = h->depth;
++            hinted = true;
++        }
++    }
++
 +    if (walk) {
-+        int err = lfs_path_walk_visit(lfs, walk, dir, tag);
-+        if (err) {
-+            return err;
++        if (hinted) {
++            walk->count = level + 1;
++        } else {
++            int err = lfs_path_walk_visit(lfs, walk, dir, tag);
++            if (err) {
++                return err;
++            }
 +        }
 +    }
 +
      while (true) {
  nextname:
          // skip slashes if we're a directory
-@@ -1585,11 +1687,24 @@
+@@ -1564,6 +1691,12 @@
+             lfs_pair_fromle32(dir->tail);
+         }
+ 
++        // stafeto: the pair of the directory the walk is about to search
++        if (walk && walk->pairs && level < walk->pairs_capacity) {
++            walk->pairs[2*level] = dir->tail[0];
++            walk->pairs[2*level + 1] = dir->tail[1];
++        }
++
+         // find entry matching name
+         while (true) {
+             tag = lfs_dir_fetchmatch(lfs, dir, dir->tail,
+@@ -1585,11 +1718,25 @@
              }
          }
  
@@ -158,6 +196,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +
          // to next name
          name += namelen;
++        level += 1;
      }
  }
  
@@ -169,7 +208,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  // commit logic
  struct lfs_commit {
      lfs_block_t block;
-@@ -1857,6 +1972,239 @@
+@@ -1857,6 +2004,239 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -409,7 +448,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static int lfs_dir_drop(lfs_t *lfs, lfs_mdir_t *dir, lfs_mdir_t *tail) {
      // steal state
      int err = lfs_dir_getgstate(lfs, tail, &lfs->gdelta);
-@@ -1898,6 +2246,7 @@
+@@ -1898,6 +2278,7 @@
          return res;
      }
  
@@ -417,7 +456,17 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      dir->tail[0] = tail.pair[0];
      dir->tail[1] = tail.pair[1];
      dir->split = true;
-@@ -2232,7 +2581,7 @@
+@@ -2108,6 +2489,9 @@
+             return LFS_ERR_NOSPC;
+         }
+ 
++        // stafeto: a pair that moves is counted
++        lfs->relocations += 1;
++
+         // relocate half of pair
+         int err = lfs_alloc(lfs, &dir->pair[1]);
+         if (err && (err != LFS_ERR_NOSPC || !tired)) {
+@@ -2232,7 +2616,7 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -426,7 +475,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          const lfs_block_t pair[2],
          const struct lfs_mattr *attrs, int attrcount,
          lfs_mdir_t *pdir) {
-@@ -2406,6 +2755,32 @@
+@@ -2406,6 +2790,32 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -459,7 +508,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static int lfs_dir_orphaningcommit(lfs_t *lfs, lfs_mdir_t *dir,
          const struct lfs_mattr *attrs, int attrcount) {
      // check for any inline files that aren't RAM backed and
-@@ -2603,6 +2978,7 @@
+@@ -2603,6 +3013,7 @@
          const struct lfs_mattr *attrs, int attrcount) {
      int orphans = lfs_dir_orphaningcommit(lfs, dir, attrs, attrcount);
      if (orphans < 0) {
@@ -467,7 +516,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          return orphans;
      }
  
-@@ -2612,6 +2988,7 @@
+@@ -2612,6 +3023,7 @@
          // created some
          int err = lfs_fs_deorphan(lfs, false);
          if (err) {
@@ -475,7 +524,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
              return err;
          }
      }
-@@ -2763,6 +3140,28 @@
+@@ -2763,6 +3175,28 @@
      return 0;
  }
  
@@ -504,7 +553,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static int lfs_dir_close_(lfs_t *lfs, lfs_dir_t *dir) {
      // remove from list of mdirs
      lfs_mlist_remove(lfs, (struct lfs_mlist *)dir);
-@@ -2815,6 +3214,33 @@
+@@ -2815,6 +3249,33 @@
      return true;
  }
  
@@ -538,7 +587,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static int lfs_dir_seek_(lfs_t *lfs, lfs_dir_t *dir, lfs_off_t off) {
      // simply walk from head dir
      int err = lfs_dir_rewind_(lfs, dir);
-@@ -2902,7 +3328,7 @@
+@@ -2902,7 +3363,7 @@
                  lfs_npw2(current-target+1) - 1,
                  lfs_ctz(current));
  
@@ -547,7 +596,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                  pcache, rcache, sizeof(head),
                  head, 4*skip, &head, sizeof(head));
          head = lfs_fromle32(head);
-@@ -2918,6 +3344,104 @@
+@@ -2918,6 +3379,104 @@
      return 0;
  }
  
@@ -652,7 +701,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  #ifndef LFS_READONLY
  static int lfs_ctz_extend(lfs_t *lfs,
          lfs_cache_t *pcache, lfs_cache_t *rcache,
-@@ -2954,7 +3478,7 @@
+@@ -2954,7 +3513,7 @@
              if (noff != lfs->cfg->block_size) {
                  for (lfs_off_t i = 0; i < noff; i++) {
                      uint8_t data;
@@ -661,7 +710,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                              NULL, rcache, noff-i,
                              head, i, &data, 1);
                      if (err) {
-@@ -2994,7 +3518,7 @@
+@@ -2994,7 +3553,7 @@
                  }
  
                  if (i != skips-1) {
@@ -670,7 +719,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                              NULL, rcache, sizeof(nhead),
                              nhead, 4*i, &nhead, sizeof(nhead));
                      nhead = lfs_fromle32(nhead);
-@@ -3040,7 +3564,7 @@
+@@ -3040,7 +3599,7 @@
  
          lfs_block_t heads[2];
          int count = 2 - (index & 1);
@@ -679,7 +728,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                  pcache, rcache, count*sizeof(head),
                  head, 0, &heads, count*sizeof(head));
          heads[0] = lfs_fromle32(heads[0]);
-@@ -3085,6 +3609,9 @@
+@@ -3085,6 +3644,9 @@
      file->pos = 0;
      file->off = 0;
      file->cache.buffer = NULL;
@@ -689,7 +738,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
      // allocate entry for file if it doesn't exist
      lfs_stag_t tag = lfs_dir_find(lfs, &file->m, &path, &file->id);
-@@ -3297,7 +3824,7 @@
+@@ -3297,7 +3859,7 @@
                      return err;
                  }
              } else {
@@ -698,7 +747,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                          &file->cache, &lfs->rcache, file->off-i,
                          file->block, i, &data, 1);
                  if (err) {
-@@ -3350,7 +3877,21 @@
+@@ -3350,7 +3912,21 @@
  }
  #endif
  
@@ -720,7 +769,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      if (file->flags & LFS_F_READING) {
          if (!(file->flags & LFS_F_INLINE)) {
              lfs_cache_drop(lfs, &file->cache);
-@@ -3360,7 +3901,8 @@
+@@ -3360,7 +3936,8 @@
  
  #ifndef LFS_READONLY
      if (file->flags & LFS_F_WRITING) {
@@ -730,7 +779,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
          if (!(file->flags & LFS_F_INLINE)) {
              // copy over anything after current branch
-@@ -3372,8 +3914,25 @@
+@@ -3372,8 +3949,25 @@
                  .cache = lfs->rcache,
              };
              lfs_cache_drop(lfs, &lfs->rcache);
@@ -756,7 +805,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                  // copy over a byte at a time, leave it up to caching
                  // to make this efficient
                  uint8_t data;
-@@ -3418,9 +3977,10 @@
+@@ -3418,9 +4012,10 @@
          }
  
          // actual file updates
@@ -768,7 +817,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          file->flags |= LFS_F_DIRTY;
  
          file->pos = pos;
-@@ -3430,6 +3990,35 @@
+@@ -3430,6 +4025,35 @@
      return 0;
  }
  
@@ -804,7 +853,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  #ifndef LFS_READONLY
  static int lfs_file_sync_(lfs_t *lfs, lfs_file_t *file) {
      int err = lfs_file_flush(lfs, file);
-@@ -3515,8 +4104,7 @@
+@@ -3515,8 +4139,7 @@
          if (!(file->flags & LFS_F_READING) ||
                  file->off == lfs->cfg->block_size) {
              if (!(file->flags & LFS_F_INLINE)) {
@@ -814,7 +863,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                          file->pos, &file->block, &file->off);
                  if (err) {
                      return err;
-@@ -3541,7 +4129,7 @@
+@@ -3541,7 +4164,7 @@
                  return err;
              }
          } else {
@@ -823,7 +872,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                      NULL, &file->cache, lfs->cfg->block_size,
                      file->block, file->off, data, diff);
              if (err) {
-@@ -3665,6 +4253,15 @@
+@@ -3665,6 +4288,15 @@
          const void *buffer, lfs_size_t size) {
      LFS_ASSERT((file->flags & LFS_O_WRONLY) == LFS_O_WRONLY);
  
@@ -839,7 +888,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      if (file->flags & LFS_F_READING) {
          // drop any reads
          int err = lfs_file_flush(lfs, file);
-@@ -3707,6 +4304,12 @@
+@@ -3707,6 +4339,12 @@
  
  static lfs_soff_t lfs_file_seek_(lfs_t *lfs, lfs_file_t *file,
          lfs_soff_t off, int whence) {
@@ -852,7 +901,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      // find new pos
      //
      // fortunately for us, littlefs is limited to 31-bit file sizes, so we
-@@ -3761,10 +4364,19 @@
+@@ -3761,10 +4399,19 @@
  static int lfs_file_truncate_(lfs_t *lfs, lfs_file_t *file, lfs_off_t size) {
      LFS_ASSERT((file->flags & LFS_O_WRONLY) == LFS_O_WRONLY);
  
@@ -872,7 +921,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      lfs_off_t pos = file->pos;
      lfs_off_t oldsize = lfs_file_size_(lfs, file);
      if (size < oldsize) {
-@@ -3784,6 +4396,7 @@
+@@ -3784,6 +4431,7 @@
                  return (int)res;
              }
  
@@ -880,7 +929,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
              file->ctz.head = LFS_BLOCK_INLINE;
              file->ctz.size = size;
              file->flags |= LFS_F_DIRTY | LFS_F_READING | LFS_F_INLINE;
-@@ -3810,6 +4423,7 @@
+@@ -3810,6 +4458,7 @@
              // need to set pos/block/off consistently so seeking back to
              // the old position does not get confused
              file->pos = size;
@@ -888,7 +937,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
              file->ctz.head = file->block;
              file->ctz.size = size;
              file->flags |= LFS_F_DIRTY | LFS_F_READING;
-@@ -3842,6 +4456,11 @@
+@@ -3842,6 +4491,11 @@
  
  static lfs_soff_t lfs_file_tell_(lfs_t *lfs, lfs_file_t *file) {
      (void)lfs;
@@ -900,7 +949,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      return file->pos;
  }
  
-@@ -3884,6 +4503,88 @@
+@@ -3884,6 +4538,91 @@
      return lfs_dir_getinfo(lfs, &cwd, lfs_tag_id(tag), info);
  }
  
@@ -945,7 +994,8 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +// middle of the path): the entries that were found before the failure are there.
 +static int lfs_path_attrs_(lfs_t *lfs, const char *path, struct lfs_info *info,
 +        uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
++        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
++        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
 +    struct lfs_path_walk walk = {
 +        .type = type,
 +        .out = out,
@@ -953,6 +1003,8 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +        .size = size,
 +        .capacity = capacity,
 +        .count = 0,
++        .pairs = pairs,
++        .pairs_capacity = pairs_capacity,
 +    };
 +
 +    lfs_mdir_t cwd;
@@ -989,7 +1041,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  #ifndef LFS_READONLY
  static int lfs_remove_(lfs_t *lfs, const char *path) {
      // deorphan if we haven't yet, needed at most once after poweron
-@@ -4362,6 +5063,23 @@
+@@ -4362,6 +5101,23 @@
      lfs->root[1] = LFS_BLOCK_NULL;
      lfs->mlist = NULL;
      lfs->seed = 0;
@@ -1013,7 +1065,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      lfs->gdisk = (lfs_gstate_t){0};
      lfs->gstate = (lfs_gstate_t){0};
      lfs->gdelta = (lfs_gstate_t){0};
-@@ -4494,6 +5212,9 @@
+@@ -4494,6 +5250,9 @@
      }
  
      // scan directory blocks for superblock and any global updates
@@ -1023,7 +1075,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      lfs_mdir_t dir = {.tail = {0, 1}};
      struct lfs_tortoise_t tortoise = {
          .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
-@@ -4628,6 +5349,13 @@
+@@ -4628,6 +5387,13 @@
          if (err) {
              goto cleanup;
          }
@@ -1037,9 +1089,148 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      }
  
      // update littlefs with gstate
-@@ -4802,7 +5530,60 @@
+@@ -4801,8 +5567,199 @@
+     return 0;
  }
  
++// stafeto: the walk of the volume in steps (see struct lfs_walk in lfs.h).
++static void lfs_walk_restart_(struct lfs_walk *walk) {
++    walk->state = 0;
++    walk->tail[0] = 0;
++    walk->tail[1] = 1;
++    walk->id = 0;
++    walk->tortoise.pair[0] = LFS_BLOCK_NULL;
++    walk->tortoise.pair[1] = LFS_BLOCK_NULL;
++    walk->tortoise.i = 1;
++    walk->tortoise.period = 1;
++    walk->pairs = 0;
++}
++
++static void lfs_walk_mark(lfs_t *lfs, struct lfs_walk *walk, lfs_block_t block) {
++    if (block >= lfs->block_count) {
++        return;
++    }
++    if (!(walk->bits[block / 8] & (1U << (block % 8)))) {
++        walk->bits[block / 8] |= 1U << (block % 8);
++        walk->marked += 1;
++    }
++}
++
++void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits) {
++    memset(walk, 0, sizeof(*walk));
++    walk->bits = bits;
++    memset(bits, 0, (lfs->block_count + 7) / 8);
++    lfs_walk_restart_(walk);
++}
++
++int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
++    while (!walk->done) {
++        if (walk->state == 0) {
++            if (lfs_pair_isnull(walk->tail)) {
++                if (walk->pass == 0) {
++                    walk->pass = 1;
++                    lfs_walk_restart_(walk);
++                    continue;
++                }
++                walk->done = 1;
++                break;
++            }
++            lfs_mdir_t next;
++            int err = lfs_dir_fetch(lfs, &next, walk->tail);
++            if (err) {
++                return err;
++            }
++            lfs_mdir_t at = {.tail = {walk->tail[0], walk->tail[1]}};
++            struct lfs_tortoise_t tortoise = {
++                .pair = {walk->tortoise.pair[0], walk->tortoise.pair[1]},
++                .i = walk->tortoise.i,
++                .period = walk->tortoise.period,
++            };
++            if (lfs_tortoise_detectcycles(&at, &tortoise) < 0) {
++                return LFS_ERR_CORRUPT;
++            }
++            walk->tortoise.pair[0] = tortoise.pair[0];
++            walk->tortoise.pair[1] = tortoise.pair[1];
++            walk->tortoise.i = tortoise.i;
++            walk->tortoise.period = tortoise.period;
++            if (walk->pass == 0) {
++                walk->claimed += 2;
++            } else {
++                lfs_walk_mark(lfs, walk, walk->tail[0]);
++                lfs_walk_mark(lfs, walk, walk->tail[1]);
++            }
++            walk->pairs += 1;
++            walk->dir = next;
++            walk->tail[0] = next.tail[0];
++            walk->tail[1] = next.tail[1];
++            walk->id = 0;
++            walk->state = 1;
++        }
++        if (walk->state == 1) {
++            while (walk->id < walk->dir.count) {
++                struct lfs_ctz ctz;
++                lfs_stag_t tag = lfs_dir_get(lfs, &walk->dir,
++                        LFS_MKTAG(0x700, 0x3ff, 0),
++                        LFS_MKTAG(LFS_TYPE_STRUCT, walk->id, sizeof(ctz)), &ctz);
++                if (tag < 0) {
++                    if (tag == LFS_ERR_NOENT) {
++                        walk->id += 1;
++                        continue;
++                    }
++                    return tag;
++                }
++                lfs_ctz_fromle32(&ctz);
++                if (lfs_tag_type3(tag) == LFS_TYPE_CTZSTRUCT && ctz.size != 0) {
++                    lfs_off_t index = lfs_ctz_index(lfs, &(lfs_off_t){ctz.size-1});
++                    if (walk->pass == 0) {
++                        walk->claimed += index + 1;
++                        walk->id += 1;
++                        continue;
++                    }
++                    walk->head = ctz.head;
++                    walk->index = index;
++                    walk->state = 2;
++                    break;
++                }
++                if (walk->pass == 1 && lfs_tag_type3(tag) == LFS_TYPE_DIRSTRUCT) {
++                    for (int i = 0; i < 2; i++) {
++                        lfs_walk_mark(lfs, walk, (&ctz.head)[i]);
++                    }
++                }
++                walk->id += 1;
++            }
++            if (walk->state == 1) {
++                walk->state = 0;
++                continue;
++            }
++        }
++        // the list of a file: the blocks as lfs_ctz_traverse gives them
++        while (walk->state == 2) {
++            lfs_walk_mark(lfs, walk, walk->head);
++            if (walk->index == 0) {
++                walk->state = 1;
++                walk->id += 1;
++                break;
++            }
++            lfs_block_t heads[2];
++            int count = 2 - (walk->index & 1);
++            int err = lfs_bd_read_data(lfs, NULL, &lfs->rcache, count*sizeof(walk->head),
++                    walk->head, 0, &heads, count*sizeof(walk->head));
++            if (err) {
++                return err;
++            }
++            heads[0] = lfs_fromle32(heads[0]);
++            heads[1] = lfs_fromle32(heads[1]);
++            for (int i = 0; i < count-1; i++) {
++                lfs_walk_mark(lfs, walk, heads[i]);
++            }
++            walk->head = heads[count-1];
++            walk->index -= count;
++        }
++    }
++    return 0;
++}
++
  #ifndef LFS_READONLY
 -static int lfs_fs_pred(lfs_t *lfs,
 +#ifdef LFS_PRED_CHECK
@@ -1099,7 +1290,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          const lfs_block_t pair[2], lfs_mdir_t *pdir) {
      // iterate over all directory directory entries
      pdir->tail[0] = 0;
-@@ -4834,6 +5615,46 @@
+@@ -4834,6 +5791,46 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -1146,7 +1337,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  struct lfs_fs_parent_match {
      lfs_t *lfs;
      const lfs_block_t pair[2];
-@@ -4894,6 +5715,200 @@
+@@ -4894,6 +5891,200 @@
  }
  #endif
  
@@ -1347,7 +1538,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static void lfs_fs_prepsuperblock(lfs_t *lfs, bool needssuperblock) {
      lfs->gstate.tag = (lfs->gstate.tag & ~LFS_MKTAG(0, 0, 0x200))
              | (uint32_t)needssuperblock << 9;
-@@ -5010,6 +6025,13 @@
+@@ -5010,6 +6201,13 @@
      // references to full-orphans, effectively hiding them from the deorphan
      // search.
      //
@@ -1361,7 +1552,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      int pass = 0;
      while (pass < 2) {
          // Fix any orphans
-@@ -5028,7 +6050,8 @@
+@@ -5028,7 +6226,8 @@
              if (!pdir.split) {
                  // check if we have a parent
                  lfs_mdir_t parent;
@@ -1371,7 +1562,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                  if (tag < 0 && tag != LFS_ERR_NOENT) {
                      return tag;
                  }
-@@ -5071,6 +6094,7 @@
+@@ -5071,6 +6270,7 @@
                          if (state < 0) {
                              return state;
                          }
@@ -1379,7 +1570,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
                          // did our commit create more orphans?
                          if (state == LFS_OK_ORPHANED) {
-@@ -5105,6 +6129,7 @@
+@@ -5105,6 +6305,7 @@
                      if (state < 0) {
                          return state;
                      }
@@ -1387,7 +1578,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
                      // did our commit create more orphans?
                      if (state == LFS_OK_ORPHANED) {
-@@ -5141,6 +6166,7 @@
+@@ -5141,6 +6342,7 @@
  
      err = lfs_fs_deorphan(lfs, true);
      if (err) {
@@ -1395,7 +1586,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          return err;
      }
  
-@@ -5195,6 +6221,48 @@
+@@ -5195,6 +6397,48 @@
      return size;
  }
  
@@ -1444,7 +1635,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  // explicit garbage collection
  #ifndef LFS_READONLY
  static int lfs_fs_gc_(lfs_t *lfs) {
-@@ -6096,6 +7164,42 @@
+@@ -6096,6 +7340,43 @@
      return err;
  }
  
@@ -1466,7 +1657,8 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +
 +int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
 +        uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
++        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
++        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
 +    int err = LFS_LOCK(lfs->cfg);
 +    if (err) {
 +        return err;
@@ -1477,7 +1669,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +            capacity, (void*)count, (void*)last);
 +
 +    err = lfs_path_attrs_(lfs, path, info, type, out, buffer, size,
-+            capacity, count, last);
++            capacity, count, last, pairs, pairs_capacity);
 +
 +    LFS_TRACE("lfs_path_attrs -> %d", err);
 +    LFS_UNLOCK(lfs->cfg);
@@ -1487,7 +1679,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  lfs_ssize_t lfs_getattr(lfs_t *lfs, const char *path,
          uint8_t type, void *buffer, lfs_size_t size) {
      int err = LFS_LOCK(lfs->cfg);
-@@ -6216,6 +7320,42 @@
+@@ -6216,6 +7497,42 @@
  }
  #endif
  
@@ -1530,7 +1722,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  lfs_ssize_t lfs_file_read(lfs_t *lfs, lfs_file_t *file,
          void *buffer, lfs_size_t size) {
      int err = LFS_LOCK(lfs->cfg);
-@@ -6362,6 +7502,22 @@
+@@ -6362,6 +7679,22 @@
      return err;
  }
  
@@ -1553,7 +1745,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  int lfs_dir_close(lfs_t *lfs, lfs_dir_t *dir) {
      int err = LFS_LOCK(lfs->cfg);
      if (err) {
-@@ -6391,6 +7547,23 @@
+@@ -6391,6 +7724,23 @@
      return err;
  }
  
@@ -1577,7 +1769,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  int lfs_dir_seek(lfs_t *lfs, lfs_dir_t *dir, lfs_off_t off) {
      int err = LFS_LOCK(lfs->cfg);
      if (err) {
-@@ -6462,6 +7635,20 @@
+@@ -6462,6 +7812,20 @@
      return res;
  }
  
@@ -1707,13 +1899,33 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  typedef struct lfs {
      lfs_cache_t rcache;
      lfs_cache_t pcache;
-@@ -465,6 +536,34 @@
+@@ -465,6 +536,54 @@
      lfs_size_t attr_max;
      lfs_size_t inline_max;
  
 +    // Set while a read is for the data of a file, clear for metadata: the read function of
 +    // the configuration may keep metadata blocks only (a change of stafeto).
 +    uint8_t data_read;
++
++    // Where the next walks of a path may begin (a change of stafeto, see lfs_dir_find_): up to
++    // two hints, used in order by the next calls of lfs_dir_find and set and cleared by the caller.
++    struct lfs_find_hint {
++        // the bytes of the path that name the directory (up to the slash that follows them, which is left out), and the
++        // components they hold
++        lfs_size_t len;
++        lfs_size_t depth;
++        // lfs_crc of those bytes
++        uint32_t hash;
++        // the metadata pair of the directory
++        lfs_block_t pair[2];
++    } hints[2];
++    uint8_t nhints;
++    uint8_t hint_next;
++
++    // How many times a commit moved the pair of a directory to a new block because a program or an
++    // erase reported LFS_ERR_CORRUPT (a change of stafeto): a pair a caller kept from before is the
++    // pair of nothing when this has changed.
++    uint32_t relocations;
 +
 +    // The map of predecessors (a change of stafeto, see lfs_fs_pred in lfs.c):
 +    // the cells, how many there are (a power of two) and how many are used, the
@@ -1742,7 +1954,53 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  #ifdef LFS_MIGRATE
      struct lfs1 *lfs1;
  #endif
-@@ -526,6 +625,47 @@
+@@ -520,12 +639,99 @@
+ int lfs_rename(lfs_t *lfs, const char *oldpath, const char *newpath);
+ #endif
+ 
++// The walk of the volume in steps (a change of stafeto)
++//
++// lfs_walk_step goes through the tree as lfs_fs_traverse does, but a call that fails (the device
++// answers an error, as the budget of reads of a step does) leaves the walk where it was and the
++// next call goes on. Pass 0 counts the blocks the lists of the files claim (a list of `n` blocks
++// is known from the size of the file) and 2 for each pair of the list, and reads no block of a
++// file: the used count is exact when it ends. Pass 1 marks every block the tree refers to in
++// `bits` (one bit for each block of the volume). A change of the tree between two calls makes
++// the walk wrong: the caller holds the changes back until it ends.
++struct lfs_walk {
++    uint8_t pass;
++    // 0 at a pair of the list, 1 in the entries of a directory, 2 in the list of a file
++    uint8_t state;
++    uint8_t done;
++    lfs_mdir_t dir;
++    // the pair of the list to fetch next
++    lfs_block_t tail[2];
++    uint16_t id;
++    // the next block of the list of the file, and its index
++    lfs_block_t head;
++    lfs_off_t index;
++    uint8_t *bits;
++    struct {
++        lfs_block_t pair[2];
++        lfs_size_t i;
++        lfs_size_t period;
++    } tortoise;
++    // pairs passed in this pass, blocks claimed (pass 0), blocks newly marked (pass 1)
++    uint32_t pairs;
++    uint32_t claimed;
++    uint32_t marked;
++};
++
++// Starts a walk: `bits` holds (block_count + 7) / 8 bytes, zeroed here.
++void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits);
++
++// Goes on with the walk: 0 when it has ended (`walk->done`), or a negative error code with the
++// walk left at the last whole unit (a pair, an entry, a block of a list).
++int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
++
+ // Find info about a file or directory
+ //
+ // Fills out the info structure, based on the specified file or directory.
  // Returns a negative error code on failure.
  int lfs_stat(lfs_t *lfs, const char *path, struct lfs_info *info);
  
@@ -1773,9 +2031,15 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
 +// for a path with more entries than capacity (*count is capacity then). When the path names a
 +// directory and last is not NULL, last receives the blocks of its metadata pair, which
 +// lfs_dir_open_pair opens with no walk of the path.
++//
++// stafeto: the blocks of the metadata pair of each directory the walk entered (the root first,
++// two blocks each) go to pairs, up to pairs_capacity directories, also when the call fails; a
++// hint (lfs->hints) makes the walk begin at a directory of the path, and then count and pairs
++// start at its place: the entry after the hinted directory has the place depth + 1.
 +int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
 +        uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last);
++        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
++        lfs_block_t *pairs, lfs_size_t pairs_capacity);
 +
 +// Find info about a file or directory and one of its custom attributes
 +//
@@ -1790,7 +2054,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Get a custom attribute
  //
  // Custom attributes are uniquely identified by an 8-bit type and limited
-@@ -607,6 +747,17 @@
+@@ -607,6 +813,17 @@
  // Returns a negative error code on failure.
  int lfs_file_sync(lfs_t *lfs, lfs_file_t *file);
  
@@ -1808,7 +2072,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Read data from file
  //
  // Takes a buffer and size indicating where to store the read data.
-@@ -673,6 +824,13 @@
+@@ -673,6 +890,13 @@
  // Returns a negative error code on failure.
  int lfs_dir_open(lfs_t *lfs, lfs_dir_t *dir, const char *path);
  
@@ -1822,7 +2086,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Close a directory
  //
  // Releases any allocated resources.
-@@ -686,6 +844,21 @@
+@@ -686,6 +910,21 @@
  // or a negative error code on failure.
  int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info);
  
@@ -1844,7 +2108,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Change the position of the directory
  //
  // The new off must be a value previous returned from tell and specifies
-@@ -724,6 +897,15 @@
+@@ -724,6 +963,15 @@
  // Returns the number of allocated blocks, or a negative error code on failure.
  lfs_ssize_t lfs_fs_size(lfs_t *lfs);
  
