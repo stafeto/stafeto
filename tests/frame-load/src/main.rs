@@ -702,8 +702,14 @@ impl Env<'_> {
                 // The client posts half a period before the start the service takes it at: the
                 // frame of the period before has been taken and composed by then, and a wake of
                 // the timer that is late by milliseconds (the host's, while the CPU idles) still
-                // brings the post in before the start. The first post of a phase is at its start.
-                let wake_at = if step == 0 { due } else { due - POST_LEAD_NS };
+                // brings the post in before the start. The first post of a phase is at its start, and
+                // so is every post of a whole-screen scene: its frame and the wait for a buffer decide
+                // when it goes, and an earlier wake only adds to the compositor's frame at level 32.
+                let wake_at = if step == 0 || scene != Scene::P {
+                    due
+                } else {
+                    due - POST_LEAD_NS
+                };
                 self.sleep_until(wake_at);
                 let woke = now();
                 // A buffer comes back once the frame that replaced it is shown,
