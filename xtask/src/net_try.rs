@@ -40,10 +40,10 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::net_ssh::{Client, host_ssh, make_key, run_for};
+use crate::net_ssh::{Client, host_ssh, run_for};
 use crate::qemu::{Forward, Proto};
 use crate::rootfs::{RootFile, Source};
 use crate::{
@@ -95,21 +95,20 @@ const SCAN_RECHECK: Duration = Duration::from_secs(20);
 
 // ---- the key of the probe ----------------------------------------------------------------
 
-/// The public key line `ec2-key` of the image writes: the key of the run (`KEY`), or a fixed one
-/// of the right form where nothing runs.
-static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// The public key line `ec2-key` of the image writes where nothing runs: a fixed one of the right
+/// form (the key of a run is `net_ssh::run_key`'s).
 const PLACEHOLDER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA placeholder";
 
 /// The script that stands for `ec2-key` in the image of the run: it writes the key of the run as
 /// the metadata of an instance would give it (the placeholder while no run has made its key).
 ///
-/// The text depends on `KEY` at the moment of the call and on nothing else: nothing is kept for the
+/// The text depends on the key of the run at the moment of the call and on nothing else: nothing is kept for the
 /// life of the process, because a job that asked for the script before `run_key` made the key (the
 /// image of `layer-cli` is made from the list of this image, `rootfs::layered`) would otherwise fix
 /// the placeholder for `net-try`, which runs in the same process.
 pub fn key_script() -> &'static [u8] {
-    key_script_for(KEY.get().map(String::as_str))
+    key_script_for(crate::net_ssh::run_key_line().as_deref())
 }
 
 /// The script for `key` (None: the placeholder). One text is made for each key and kept, so the
@@ -131,7 +130,7 @@ pub fn key_script_for(key: Option<&str>) -> &'static [u8] {
 }
 
 /// The script of an image that has no login to a key of a run (the probe `layer-cli`): the
-/// placeholder key, whatever `KEY` holds.
+/// placeholder key, whatever the key of the run is.
 pub fn placeholder_key_script() -> &'static [u8] {
     key_script_for(None)
 }
@@ -414,6 +413,49 @@ fn http_get(port: u16) -> Result<(String, Vec<u8>), String> {
     Ok((status, reply[split + 4..].to_vec()))
 }
 
+/// The body of the answer `answer` of an HTTP/1.1 server to a request with `Connection: close`
+/// (a status 200 and a head that ends at the first empty line).
+fn http1_body(answer: &[u8]) -> Result<Vec<u8>, String> {
+    let cut = answer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("the answer has no end of head")?;
+    let head = String::from_utf8_lossy(&answer[..cut]);
+    if !head.starts_with("HTTP/1.1 200") {
+        return Err(format!(
+            "the answer on 443 starts with {:?}",
+            head.lines().next()
+        ));
+    }
+    if head.to_ascii_lowercase().contains("transfer-encoding") {
+        return Err("the answer on 443 is chunked".to_owned());
+    }
+    Ok(answer[cut + 4..].to_vec())
+}
+
+/// `https_get` with `openssl s_client` (TLS 1.3 only, the certificate of the instance is not
+/// checked): the body, and the version HTTP/1.1 the request speaks.
+fn https_get_openssl(port: u16) -> Result<(Vec<u8>, String), String> {
+    let mut child = Command::new("openssl")
+        .args(["s_client", "-quiet", "-tls1_3", "-connect"])
+        .arg(format!("127.0.0.1:{port}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("openssl: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin of openssl")?
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("openssl: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("openssl: {e}"))?;
+    Ok((http1_body(&out.stdout)?, "1.1".to_owned()))
+}
+
 /// A GET of `/` over TLS 1.3 with the host's `curl`, which accepts the certificate of the
 /// instance (it is self-signed): the body and the HTTP version curl negotiated.
 fn https_get(port: u16) -> Result<(Vec<u8>, String), String> {
@@ -429,6 +471,11 @@ fn https_get(port: u16) -> Result<(Vec<u8>, String), String> {
         .arg(format!("https://127.0.0.1:{port}/"))
         .output()
         .map_err(|e| format!("curl: {e}"))?;
+    // Exit status 4 is "not built in": the curl of macOS (SecureTransport) has no TLS 1.3. The
+    // client of OpenSSL, which the other TLS probes use, makes the request.
+    if out.status.code() == Some(4) {
+        return https_get_openssl(port);
+    }
     if !out.status.success() {
         return Err(format!(
             "curl of https://127.0.0.1:{port}/ ended with {}: {}",
@@ -693,7 +740,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     let dir = crate::target_dir().join("net-try");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let good = run_key(&dir)?;
+    let good = crate::net_ssh::run_key()?;
     // Step 0 on the lists, before anything is built.
     for image in [AWS_IMAGE, IMAGE] {
         for line in check_image(image)? {
@@ -976,20 +1023,6 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     persist_cases(&kernel, &dir, &good)
 }
 
-/// The key of the run: made in `dir` once for the process, the public line in the script of the
-/// image. A second call returns the same key.
-fn run_key(dir: &Path) -> Result<PathBuf, String> {
-    static RUN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    if let Some(good) = RUN.get() {
-        return Ok(good.clone());
-    }
-    let (good, line) = make_key(dir, "good")?;
-    KEY.set(line)
-        .map_err(|_| "the key of the run is set twice".to_owned())?;
-    let _ = RUN.set(good.clone());
-    Ok(good)
-}
-
 /// The image of the try-out on QEMU, plain or with the layered root (the parameter makes the list
 /// of programs; no variable of the environment is read or set), checked as `run_probe` checks it.
 fn build_image(layered: bool) -> Result<PathBuf, String> {
@@ -1027,7 +1060,7 @@ fn layered_pkg_probe() -> Result<(), String> {
     let dir = crate::target_dir().join("net-try-layered");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let good = run_key(&dir)?;
+    let good = crate::net_ssh::run_key()?;
     relibc()?;
     busybox_build()?;
     nano_build()?;
@@ -1789,6 +1822,15 @@ fn layered_persist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_body_of_an_http1_answer_is_cut_at_the_head() {
+        let body = http1_body(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab\r\nc").unwrap();
+        assert_eq!(body, b"ab\r\nc");
+        assert!(http1_body(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err());
+        assert!(http1_body(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n").is_err());
+        assert!(http1_body(b"HTTP/1.1 200 OK\r\n").is_err());
+    }
     use crate::packages;
 
     const fn text(path: &'static str, bytes: &'static [u8]) -> RootFile {
