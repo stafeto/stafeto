@@ -151,6 +151,11 @@ pub struct Hashing {
     /// A commit of the loop is at the worker.
     pub committing: bool,
     in_flight: Option<Write>,
+    /// The write in flight came back WALKING from the data service and is sent again: the changes
+    /// answer WALKING meanwhile, the reads go on (`Core::write_walking`).
+    pub walking_write: bool,
+    /// When the write that came back WALKING is sent again (ticks of the loop's clock).
+    pub walk_write_at: u64,
     pub check: Option<CheckRun>,
     /// The root was raised at the start (STATUS_DEGRADED).
     pub degraded: bool,
@@ -184,6 +189,8 @@ impl Hashing {
             seal_cancel: 0,
             committing: false,
             in_flight: None,
+            walking_write: false,
+            walk_write_at: 0,
             check: None,
             degraded: false,
             raise: None,
@@ -601,6 +608,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     pub fn write_done(&mut self, ended: &Ended) -> Result<Write, u32> {
         self.work.unlock(COMMIT_LOCK);
         self.hash.committing = false;
+        self.hash.walking_write = false;
         let kind = self.hash.in_flight.take();
         let Some(kind) = kind else {
             return Err(l::INVALID);
@@ -1047,9 +1055,15 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     /// An order of the loop's own write that did not reach the worker: the lock goes.
+    /// The write in flight, to be sent again after it came back WALKING.
+    pub fn write_in_flight(&self) -> Option<Write> {
+        self.hash.in_flight
+    }
+
     pub fn write_abandoned(&mut self) {
         self.work.unlock(COMMIT_LOCK);
         self.hash.committing = false;
+        self.hash.walking_write = false;
         self.hash.in_flight = None;
     }
 

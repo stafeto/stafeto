@@ -1706,6 +1706,65 @@ mod tests {
             .collect()
     }
 
+    /// The data service walks its volume and answers WALKING to the first call of a move: the step
+    /// returns the status with nothing moved and `sub` as it was, and the same step made again moves
+    /// the name (a directory: makes it, and gives it its owner in the step after).
+    #[test]
+    fn a_move_that_meets_the_walk_of_the_data_service_changes_nothing_and_goes_on_when_asked_again()
+    {
+        for (call, dir, mode) in [
+            ("rename", false, 0o100_644),
+            ("mkdir_numbered", true, 0o040_755),
+        ] {
+            let mut v = FakeVolume::default();
+            crate::volume::Volume::walk_waits(&mut v, false);
+            v.dir("/.layers/00", 0o755, 0).dir("/.layers/01", 0o755, 0);
+            if !dir {
+                v.file("/.layers/00/f", 0o644, 0, b"x");
+            }
+            let line = Line {
+                sum: None,
+                size: 0,
+                mode,
+                uid: 7,
+                gid: 7,
+                path: if dir { b"/d" } else { b"/f" },
+            };
+            let e = Entry {
+                layer: 0,
+                ino: 5,
+                line,
+            };
+            v.walking_at = Some(call);
+            let mut sub = 0;
+            assert_eq!(
+                move_step(&mut v, 1, &e, &mut sub),
+                Err(Status::Unknown(d::WALKING)),
+                "{call}"
+            );
+            assert_eq!(sub, 0);
+            assert!(v.walking_at.is_none(), "{call}: the call was not reached");
+            if dir {
+                assert!(!v.nodes.contains_key(b"/.layers/01/d".as_slice()));
+            } else {
+                assert!(v.nodes.contains_key(b"/.layers/00/f".as_slice()));
+                assert!(!v.nodes.contains_key(b"/.layers/01/f".as_slice()));
+            }
+            // Asked again, the move goes on.
+            let mut steps = 0;
+            while !move_step(&mut v, 1, &e, &mut sub).unwrap() {
+                steps += 1;
+                assert!(steps < 4);
+            }
+            let moved = if dir {
+                "/.layers/01/d"
+            } else {
+                "/.layers/01/f"
+            };
+            assert!(v.nodes.contains_key(moved.as_bytes()), "{call}");
+        }
+    }
+
     #[test]
     fn the_marks_table_is_full_at_its_limit() {
         let mut m = Marks::new();

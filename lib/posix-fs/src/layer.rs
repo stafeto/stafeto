@@ -19,6 +19,10 @@ pub const STARTING: u32 = 1318;
 /// The code of `proto_layer` that says the index is being built: the program waits for the event READY
 /// (`n::READY_TICKET`) and sends its request again. Kept equal to the service's by a test.
 pub const BUILDING: u32 = 1321;
+/// The code of `proto_layer` that says the data file service walks its volume and nothing was done:
+/// the client asks again every 20 ms with no limit of time (a signal ends the wait). Kept equal to
+/// the service's by a test.
+pub const WALKING: u32 = 1322;
 /// The code of `proto_layer` that says the service has no data volume: SESSION answers it, and the
 /// program sends every path of the root to the file service itself. Kept equal to the service's by
 /// a test, as `STARTING` is.
@@ -29,6 +33,7 @@ pub mod errno {
     pub const EPERM: i32 = 1;
     pub const ENOENT: i32 = 2;
     pub const EIO: i32 = 5;
+    pub const EAGAIN: i32 = 11;
     pub const EBADF: i32 = 9;
     pub const EACCES: i32 = 13;
     pub const EBUSY: i32 = 16;
@@ -133,6 +138,8 @@ pub fn errno_of(code: u32) -> i32 {
         proto_fs::BUSY => errno::EBUSY,
         proto_fs::CROSS_DEVICE => errno::EXDEV,
         proto_fs::FILE_TOO_LARGE => errno::EFBIG,
+        // A status the client asks again for; it surfaces only from a call that does not ask again.
+        WALKING => errno::EAGAIN,
         _ => errno::EIO,
     }
 }
@@ -173,6 +180,9 @@ pub enum Again {
     /// The service is busy (STARTING, or no job for the request): pauses that double to 32 ms, for the
     /// window of 6.2 s.
     Pause,
+    /// The data file service walks its volume (WALKING): a pause of 20 ms and the request again,
+    /// with no window; a signal ends the wait where POSIX allows EINTR.
+    Walking,
     /// Not a status that says "ask again".
     No,
 }
@@ -182,6 +192,8 @@ pub enum Again {
 pub fn again(status: u32, busy: u32) -> Again {
     if status == BUILDING {
         Again::ForReady
+    } else if status == WALKING {
+        Again::Walking
     } else if status == STARTING || status == busy {
         Again::Pause
     } else {
@@ -640,6 +652,7 @@ mod tests {
     fn the_codes_the_client_keeps_are_the_services() {
         assert_eq!(STARTING, proto_layer::STARTING);
         assert_eq!(BUILDING, proto_layer::BUILDING);
+        assert_eq!(WALKING, proto_layer::WALKING);
         assert_eq!(NO_STORE, proto_layer::NO_STORE);
     }
 
@@ -914,6 +927,9 @@ mod tests {
     fn building_waits_for_the_event_with_no_window_and_the_other_causes_pause() {
         let busy = 0x8000_0001;
         assert_eq!(again(BUILDING, busy), Again::ForReady);
+        // The data file service walks its volume: ask again every 20 ms with no window.
+        assert_eq!(again(WALKING, busy), Again::Walking);
+        assert_eq!(errno_of(WALKING), errno::EAGAIN);
         assert_eq!(again(STARTING, busy), Again::Pause);
         assert_eq!(again(busy, busy), Again::Pause);
         assert_eq!(again(0, busy), Again::No);

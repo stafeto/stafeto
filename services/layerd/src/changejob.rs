@@ -639,6 +639,17 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.commit_of
     }
 
+    /// A job that waits for the lock of the changes and has made no call: when the write of COMPOSITION
+    /// that holds the lock comes back WALKING from the data service, it answers WALKING (its client
+    /// asks again, and a signal ends the wait) and does not wait through the walk.
+    /// (`break-layerd-bounce-keeps-waiters` lets it wait.)
+    pub fn answers_walking_on_bounce(&self) -> bool {
+        !self.locked
+            && !self.lockless
+            && !self.committed
+            && !cfg!(feature = "break-layerd-bounce-keeps-waiters")
+    }
+
     /// Whether the job holds the lock of the changes.
     pub fn holds_lock(&self) -> bool {
         self.locked
@@ -2839,6 +2850,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// What a failure after the name was made in `work/` leaves: the item is queued for the
     /// reaper, and the failure is the answer.
+    /// An unlink whose failure the stage forgives (the name may not be there), except WALKING: the
+    /// data service walks its volume and nothing was done, so the stage holds and unlinks later.
+    fn unlink_or_hold(&mut self, path: &[u8]) -> Result<(), Stop> {
+        match self.volume.unlink(path) {
+            Err(e)
+                if e == Status::Unknown(d::WALKING)
+                    && !cfg!(feature = "break-layerd-walk-swallowed") =>
+            {
+                Err(Stop::Status(e))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn scrub_fail(&mut self, job: &ChangeJob<V, L>, dir: bool, e: Status) -> Stop {
         let (work, len) = Self::work_path_of(job.work);
         let _ = self.work.push(&work[..len], dir, 0);
@@ -2901,7 +2926,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let Ok(n) = self.leg_leaf_path(job.leg(b), WHITEOUT_PREFIX, &mut path) else {
                     return Ok(Flow::Pure);
                 };
-                let _ = self.volume.unlink(&path[..n]);
+                // The data service walks its volume: the stage stays and the cleanup is made at the
+                // next try (`break-layerd-walk-swallowed` swallows it).
+                self.unlink_or_hold(&path[..n])?;
                 Ok(Flow::CallDone)
             }
             Stage::Opaque => self.stage_opaque(job),
@@ -2939,7 +2966,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let mut path = [0u8; 512];
                 let n = self.leg_vpath(&job.b, job.b.parts.len, true, &mut path)?;
                 // A file over a link: the file of the link is not replaced by the rename.
-                let _ = self.volume.unlink(&path[..n]);
+                self.unlink_or_hold(&path[..n])?;
                 Ok(Flow::CallDone)
             }
             Stage::OpenFile { check } => self.stage_open_file(c, job, check),
@@ -3890,6 +3917,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
                 1 => {
                     if let Err(e) = self.volume.truncate(job.handle, plan.size) {
+                        // The data service walks its volume: the stage stays, with the file open,
+                        // and the truncation is made at the next try.
+                        if e == Status::Unknown(d::WALKING)
+                            && !cfg!(feature = "break-layerd-walk-stored")
+                        {
+                            return Err(Stop::Status(e));
+                        }
                         job.err = Some(e);
                     }
                     job.dsub = 2;

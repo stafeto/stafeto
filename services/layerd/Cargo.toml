@@ -84,6 +84,31 @@ break-layerd-register-late = []
 # service after a stop that was not clean (`cargo test -p layerd --features
 # break-layerd-work-at-start` fails `the_emptying_of_work_goes_on_through_the_walk_of_the_data_service`).
 break-layerd-work-at-start = []
+# `break-layerd-bounce-keeps-waiters`: a change job that waits for the lock does not answer WALKING when
+# the write of COMPOSITION comes back WALKING; `break-layerd-bounce-ignored`: the loop takes the bounce
+# for a failure of the write; `break-layerd-gates-open`: the changes do not answer WALKING during the
+# bounce (`cargo test -p layerd --features ...` fails `the_loop_bounces_and_sends_again`).
+break-layerd-bounce-keeps-waiters = []
+break-layerd-bounce-ignored = []
+break-layerd-gates-open = []
+# `break-layerd-worker-walk-waits`: the write of COMPOSITION of the worker waits for the end of the walk
+# of the data service in its thread, as before: no job runs meanwhile and the guest row of the walk
+# (`cargo xtask layer-posix walking`) sees no answer.
+break-layerd-worker-walk-waits = []
+# `break-layerd-unnamed-at-start`: the start removes the directories of layers no row names before
+# READY, through the walk of the data service (`cargo test -p layerd --features
+# break-layerd-unnamed-at-start` fails `the_removal_of_unnamed_layers_goes_on_through_the_walk`).
+break-layerd-unnamed-at-start = []
+# `break-layerd-walk-open-raw`: an OPEN with TRUNCATE that meets the walk answers the code of the data
+# service as it is (`open_from_volume` answers WALKING of the names otherwise).
+break-layerd-walk-open-raw = []
+# `break-layerd-walk-stored`: a TRUNCATE that meets the walk stores the status in the job and the
+# job answers it, as before; `break-layerd-walk-swallowed`: the unlinks of the stages UnlinkWhiteout
+# and UnlinkOldLink forgive WALKING, as before.
+break-layerd-walk-stored = []
+break-layerd-walk-swallowed = []
+# `break-layerd-move-walk-failed`: the move of a SQUASH that meets the walk fails the squash.
+break-layerd-move-walk-failed = []
 # `break-layerd-build-over-work`: the build of the index goes on beside the emptying of `work/`, so
 # the service can serve while a stale name is still there (`cargo test -p layerd --features
 # break-layerd-build-over-work` fails `no_copy_can_make_a_name_in_work_before_the_emptying_ends`).

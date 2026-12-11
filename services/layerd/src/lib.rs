@@ -17,6 +17,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bounce;
 pub mod buildwatch;
 pub mod calls;
 pub mod change;
