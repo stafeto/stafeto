@@ -35,6 +35,29 @@ pub extern "C" fn stafeto_poll_sleeps() -> u64 {
     posix_abi::wait::probe_sleeps()
 }
 
+/// The timers waits made to arm their timeouts so far.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_poll_timer_creates() -> u64 {
+    posix_abi::wait::probe_timer_creates()
+}
+
+/// Whether the thread's own timer exists (`block.timer` is not 0), which a timed wait needs.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_poll_has_timer() -> i32 {
+    i32::from(posix_abi::probe_has_timer())
+}
+
+/// Replaces the thread's timer through a change of its base level, as a handler may: returns 0
+/// when the timer number changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_poll_replace_timer() -> i32 {
+    if posix_abi::probe_replace_timer() {
+        0
+    } else {
+        -1
+    }
+}
+
 /// The subscriptions dropped with a cleanup that was not confirmed.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_poll_leaks() -> u64 {

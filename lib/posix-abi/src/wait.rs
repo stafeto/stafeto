@@ -46,6 +46,15 @@ static SLEEPS: AtomicU64 = AtomicU64::new(0);
 pub fn probe_sleeps() -> u64 {
     SLEEPS.load(Ordering::Relaxed)
 }
+/// How many timers waits made to arm their timeouts (the thread's own timer is made again when the
+/// level of the thread changes: one then; the break `break-poll-labelled-timer` makes one for each
+/// wait), for the probes.
+static TIMER_CREATES: AtomicU64 = AtomicU64::new(0);
+
+/// The number of timers waits made so far in this process.
+pub fn probe_timer_creates() -> u64 {
+    TIMER_CREATES.load(Ordering::Relaxed)
+}
 /// How many subscriptions were dropped with a cleanup that was not confirmed.
 static LEAKS: AtomicU64 = AtomicU64::new(0);
 
@@ -797,7 +806,6 @@ pub(crate) struct Watching {
     // The subscriptions go before the pins: they are cancelled while the
     // descriptions are still held.
     subscriptions: [Subscription; 8],
-    timer: Option<Handle<Timer>>,
     pins: Pins,
     /// What the snapshot already knows (a descriptor that is not open).
     known: [u32; LIMIT],
@@ -900,7 +908,6 @@ impl Watching {
     /// not): it is made from this constant in its place, then `build`.
     pub(crate) const BLANK: Self = Self {
         subscriptions: [Subscription::BLANK; 8],
-        timer: None,
         pins: Pins::BLANK,
         known: [0; LIMIT],
         ready: [0; LIMIT],
@@ -1043,7 +1050,6 @@ impl Watching {
         self.ready = ready;
         self.len = items.len();
         self.id = id;
-        self.timer = None;
         Ok(())
     }
 
@@ -1110,9 +1116,15 @@ impl Watching {
         let channel =
             Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
         let level = (block.base_level.load(Ordering::Relaxed) as u8).max(1);
+        #[cfg(feature = "break-poll-labelled-timer")]
         let id = self.id;
         self.ready = self.known;
         let len = self.len;
+        // Whether this turn armed the thread's own timer (it is cancelled at the end).
+        #[cfg_attr(feature = "break-poll-labelled-timer", allow(unused_mut))]
+        let mut armed = false;
+        #[cfg(feature = "break-poll-labelled-timer")]
+        let mut broken_timer: Option<Handle<Timer>> = None;
         let outcome = (|| {
             if signals::pending_unblocked() {
                 signals::deliver_now();
@@ -1291,45 +1303,43 @@ impl Watching {
                     (a, b) => a.or(b),
                 };
                 if let Some(until) = sleep_until {
-                    if self.timer.is_none() {
+                    #[cfg(feature = "break-poll-labelled-timer")]
+                    {
+                        // The old path: a labelled copy of the channel and a timer made on it for
+                        // each wait, and the CLIENT_GONE its close leaves taken at once.
                         let label = TAG | id << 4 | 2;
                         let labelled = sys::handle_label(&channel, Rights::RECEIVE, label, level)
                             .map_err(kernel_error)?;
-                        self.timer =
-                            Some(sys::timer_create(&labelled, level).map_err(kernel_error)?);
-                        // The copy goes now, and the CLIENT_GONE of its session is on the channel:
-                        // the first sleep would take it, a turn with nothing ready (#884). It is
-                        // taken here; a notice of another source that comes first is a wake like
-                        // any, and the turn looks again.
+                        let own = sys::timer_create(&labelled, level).map_err(kernel_error)?;
+                        TIMER_CREATES.fetch_add(1, Ordering::Relaxed);
                         drop(labelled);
-                        // A notice that was pending first comes out first: it stays a wake, and
-                        // the second try takes the one of the session (two tries at most: the
-                        // channel holds one notice for each source).
-                        let mut woken = false;
                         for _ in 0..2 {
-                            match crate::fast::try_receive(&channel) {
-                                Ok(sys::Received::Notification {
-                                    source: rt::abi::Source::Session,
-                                    label: l,
-                                    bits: rt::abi::CLIENT_GONE,
-                                    ..
-                                }) if l == label => break,
-                                Ok(_) => woken = true,
-                                Err(_) => break,
+                            if crate::fast::try_receive(&channel).is_err() {
+                                break;
                             }
                         }
-                        if woken {
-                            drop(guard);
-                            for subscription in &mut self.subscriptions {
-                                subscription.fresh = false;
-                            }
-                            if let Some(net) = net.as_deref_mut() {
-                                net.fresh = false;
-                            }
-                            continue;
-                        }
+                        sys::timer_set(&own, until).map_err(kernel_error)?;
+                        broken_timer = Some(own);
                     }
-                    sys::timer_set(self.timer.as_ref().ok_or(EIO)?, until).map_err(kernel_error)?;
+                    #[cfg(not(feature = "break-poll-labelled-timer"))]
+                    {
+                        // The thread's own timer, as sigwait and the sleeps use it, read again at
+                        // each use (a handler that runs in the wait may replace it): no copy of
+                        // the channel, no session to close. Its expiry is a hint like any notice
+                        // of the channel: the loop looks at the descriptors and the time again.
+                        let before = block.timer.load(Ordering::Relaxed);
+                        let timer = posix_sync::wait_timer(block);
+                        if timer == 0 {
+                            drop(guard);
+                            return Err(EINVAL);
+                        }
+                        if timer != before {
+                            TIMER_CREATES.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let timer = Handle::<Timer>::borrowed(rt::abi::Handle(timer));
+                        sys::timer_set(&timer, until).map_err(kernel_error)?;
+                        armed = true;
+                    }
                 }
                 let incoming = crate::fast::receive(&channel);
                 drop(guard);
@@ -1353,8 +1363,16 @@ impl Watching {
         if self.windows {
             windows_release(block);
         }
-        if let Some(timer) = self.timer.as_ref() {
+        #[cfg(feature = "break-poll-labelled-timer")]
+        if let Some(timer) = broken_timer.as_ref() {
             let _ = sys::timer_cancel(timer);
+        }
+        // The thread's own timer is read again: a handler may have replaced it.
+        if armed {
+            let timer = block.timer.load(Ordering::Relaxed);
+            if timer != 0 {
+                let _ = sys::timer_cancel(&Handle::<Timer>::borrowed(rt::abi::Handle(timer)));
+            }
         }
         outcome
     }
@@ -1375,7 +1393,6 @@ impl Watching {
         {
             cleanup_error.get_or_insert(error);
         }
-        self.timer = None;
         // Late wakeups and the CLIENT_GONE of the sessions above stay queued on the
         // thread's channel and each holds a source place; drain them so the places
         // of the next wait are free.
