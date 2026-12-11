@@ -19,11 +19,13 @@
 pub mod admit;
 pub mod attr;
 pub mod binding;
+pub mod chain;
 pub mod fs;
 pub mod gpt;
 pub mod idle;
 #[cfg(any(test, feature = "model"))]
 pub mod mem;
+pub mod reads;
 pub mod roots;
 pub mod server;
 pub mod stop;
@@ -43,6 +45,8 @@ mod tests_open;
 mod tests_perm;
 #[cfg(test)]
 mod tests_pred;
+#[cfg(test)]
+mod tests_reads;
 #[cfg(test)]
 mod tests_scale;
 #[cfg(test)]

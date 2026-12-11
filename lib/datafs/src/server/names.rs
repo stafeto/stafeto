@@ -66,32 +66,50 @@ impl Server {
         } else {
             path.iter().filter(|&&b| b == b'/').count()
         };
-        let (count, status, pair) = fs.path_attrs_pair(
-            path,
-            ATTR_TYPE,
-            &mut self.walk.entries,
-            &mut self.walk.bytes,
-            WALK_EACH,
-        );
+        // A job whose paths were walked in steps (`deep.rs`) finds the entries above the deepest
+        // directory its chain knows in the table of its walk, and the walk begins there.
+        let deep = self.deep_slot(path);
+        let (count, status, pair) = match deep {
+            Some((slot, depth)) => {
+                let walk = &mut self.deep.walks[slot];
+                let w = fs.path_attrs_chain(
+                    path,
+                    ATTR_TYPE,
+                    &mut walk.entries,
+                    &mut walk.bytes,
+                    WALK_EACH,
+                    depth,
+                );
+                (w.count, w.status, w.pair)
+            }
+            None => fs.path_attrs_pair(
+                path,
+                ATTR_TYPE,
+                &mut self.walk.entries,
+                &mut self.walk.bytes,
+                WALK_EACH,
+            ),
+        };
         let id = caller.identity(real);
         // Search on every ancestor the walk reached, before anything is said of what follows.
         for i in 0..count.min(comps) {
-            let kind = volume(self.walk.entries[i].kind())?;
+            let kind = volume(self.table_of(deep).entries[i].kind())?;
             if kind != Kind::Directory {
                 return Err(p::code(p::NOT_DIRECTORY));
             }
-            let entry = self.walk_record(path, i, kind, comps);
+            let entry = Self::walk_record(self.table_of(deep), path, i, kind, comps);
             if !perm::permits(id, &entry.attr.perm(Kind::Directory), perm::EXEC) {
                 return Err(p::code(p::ACCESS));
             }
         }
         let parent = |this: &Self| {
-            (comps > 0 && count >= comps)
-                .then(|| this.walk_record(path, comps - 1, Kind::Directory, comps))
+            (comps > 0 && count >= comps).then(|| {
+                Self::walk_record(this.table_of(deep), path, comps - 1, Kind::Directory, comps)
+            })
         };
         match status {
             Ok(info) => {
-                let entry = self.walk_record(path, comps, info.kind, comps);
+                let entry = Self::walk_record(self.table_of(deep), path, comps, info.kind, comps);
                 Ok(Found {
                     last: Some((info, entry)),
                     parent: parent(self),
@@ -112,11 +130,19 @@ impl Server {
     /// The record of entry `i` of the last walk of `path` (`comps` components). An attribute of
     /// exactly `ATTR_LEN` bytes is trusted; any other length is a record this service does not know
     /// (it comes back zero-padded and would read as user 0), and no attribute is the default.
-    fn walk_record(&self, path: &[u8], i: usize, kind: Kind, comps: usize) -> Record {
+    /// The table a lookup reads its entries from: that of the walk in steps it used, or the server's.
+    fn table_of(&self, deep: Option<(usize, usize)>) -> &PathWalk {
+        match deep {
+            Some((slot, _)) => &self.deep.walks[slot],
+            None => &self.walk,
+        }
+    }
+
+    fn walk_record(table: &PathWalk, path: &[u8], i: usize, kind: Kind, comps: usize) -> Record {
         let prefix = walk_prefix(path, i, comps);
-        let size = self.walk.entries[i].attr_size().unwrap_or(Some(usize::MAX));
+        let size = table.entries[i].attr_size().unwrap_or(Some(usize::MAX));
         let at = i * WALK_EACH;
-        record_of(kind, prefix, size, &self.walk.bytes[at..at + WALK_EACH])
+        record_of(kind, prefix, size, &table.bytes[at..at + WALK_EACH])
     }
 
     /// What the server remembers of the counts of the directories at `path` or under it is dropped:

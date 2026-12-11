@@ -1538,6 +1538,9 @@ struct lfs_path_walk {
     lfs_size_t size;
     lfs_size_t capacity;
     lfs_size_t count;
+    // the pair of each directory entered, two blocks a place (may be NULL)
+    lfs_block_t *pairs;
+    lfs_size_t pairs_capacity;
 };
 
 // stafeto: records the entry with the tag just found by lfs_dir_find: dir is the pair that
@@ -1591,10 +1594,32 @@ static lfs_stag_t lfs_dir_find_(lfs_t *lfs, lfs_mdir_t *dir,
         return LFS_ERR_INVAL;
     }
 
+    // stafeto: a hint names a directory of the path whose metadata pair is known: the walk
+    // begins there, and the entries before it are not visited again. A hint that does not match
+    // the path is left unused (the walk begins at the root).
+    lfs_size_t level = 0;
+    bool hinted = false;
+    if (lfs->hint_next < lfs->nhints) {
+        const struct lfs_find_hint *h = &lfs->hints[lfs->hint_next++];
+        lfs_size_t total = (lfs_size_t)strlen(name);
+        if (h->len != 0 && total > h->len && name[h->len] == '/'
+                && lfs_crc(0, name, h->len) == h->hash) {
+            dir->tail[0] = h->pair[0];
+            dir->tail[1] = h->pair[1];
+            name += h->len;
+            level = h->depth;
+            hinted = true;
+        }
+    }
+
     if (walk) {
-        int err = lfs_path_walk_visit(lfs, walk, dir, tag);
-        if (err) {
-            return err;
+        if (hinted) {
+            walk->count = level + 1;
+        } else {
+            int err = lfs_path_walk_visit(lfs, walk, dir, tag);
+            if (err) {
+                return err;
+            }
         }
     }
 
@@ -1666,6 +1691,12 @@ nextname:
             lfs_pair_fromle32(dir->tail);
         }
 
+        // stafeto: the pair of the directory the walk is about to search
+        if (walk && walk->pairs && level < walk->pairs_capacity) {
+            walk->pairs[2*level] = dir->tail[0];
+            walk->pairs[2*level + 1] = dir->tail[1];
+        }
+
         // find entry matching name
         while (true) {
             tag = lfs_dir_fetchmatch(lfs, dir, dir->tail,
@@ -1697,6 +1728,7 @@ nextname:
 
         // to next name
         name += namelen;
+        level += 1;
     }
 }
 
@@ -4544,7 +4576,8 @@ static int lfs_stat_attr_(lfs_t *lfs, const char *path, struct lfs_info *info,
 // middle of the path): the entries that were found before the failure are there.
 static int lfs_path_attrs_(lfs_t *lfs, const char *path, struct lfs_info *info,
         uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
+        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
     struct lfs_path_walk walk = {
         .type = type,
         .out = out,
@@ -4552,6 +4585,8 @@ static int lfs_path_attrs_(lfs_t *lfs, const char *path, struct lfs_info *info,
         .size = size,
         .capacity = capacity,
         .count = 0,
+        .pairs = pairs,
+        .pairs_capacity = pairs_capacity,
     };
 
     lfs_mdir_t cwd;
@@ -7182,7 +7217,8 @@ int lfs_stat_attr(lfs_t *lfs, const char *path, struct lfs_info *info,
 
 int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
         uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last) {
+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
+        lfs_block_t *pairs, lfs_size_t pairs_capacity) {
     int err = LFS_LOCK(lfs->cfg);
     if (err) {
         return err;
@@ -7193,7 +7229,7 @@ int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
             capacity, (void*)count, (void*)last);
 
     err = lfs_path_attrs_(lfs, path, info, type, out, buffer, size,
-            capacity, count, last);
+            capacity, count, last, pairs, pairs_capacity);
 
     LFS_TRACE("lfs_path_attrs -> %d", err);
     LFS_UNLOCK(lfs->cfg);

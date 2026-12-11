@@ -34,11 +34,13 @@ use proto_data as p;
 use proto_data::Method;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
+mod deep;
 mod lease;
 mod mount;
 mod names;
 mod tail;
 
+pub use deep::Prewalk;
 pub use lease::{CANDIDATES_MAX, Candidate, LEASE_CLIENT_MAX_NS, LEASE_GAP_NS, Lapse, Pick};
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
@@ -316,6 +318,13 @@ struct PathWalk {
     bytes: [u8; WALK_ENTRIES * WALK_EACH],
 }
 
+impl PathWalk {
+    const EMPTY: PathWalk = PathWalk {
+        entries: [PathEntry::EMPTY; WALK_ENTRIES],
+        bytes: [0; WALK_ENTRIES * WALK_EACH],
+    };
+}
+
 /// The places of the table: the root and the most components a path can have.
 const WALK_ENTRIES: usize = 1 + MAX_PATH.div_ceil(2);
 /// The bytes of attribute kept for an entry: the record of 48 bytes, with room to see that an
@@ -347,6 +356,8 @@ pub struct Server {
     descriptions: [Description; DESCRIPTIONS],
     pending: [Option<Pending>; DIRS],
     walk: PathWalk,
+    /// The walks of the deep paths of the job that runs, in steps (`deep.rs`).
+    deep: deep::Deep,
     counts: [Counted; COUNT_CACHE],
     counts_hand: usize,
     /// The count of the metadata pairs of the volume: what the last walk of the list found
@@ -594,10 +605,8 @@ impl Server {
             },
             descriptions: [Description::EMPTY; DESCRIPTIONS],
             pending: [None; DIRS],
-            walk: PathWalk {
-                entries: [PathEntry::EMPTY; WALK_ENTRIES],
-                bytes: [0; WALK_ENTRIES * WALK_EACH],
-            },
+            walk: PathWalk::EMPTY,
+            deep: deep::Deep::new(),
             counts: [Counted {
                 used: false,
                 path: PathBuf::EMPTY,

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The ceiling of the device reads of one step of the worker (issue #749).
+//!
+//! The worker is one queue in arrival order, so a client waits behind the longest step ahead of its
+//! own. A step is bounded by the device reads it makes, which count the same on every machine: 256
+//! reads are about 85 ms at 0.33 ms a read on an EBS gp3 volume. `READS_PER_STEP` is the row of each
+//! method; no row is above `READS_CEILING` and a row never goes up. A method over the ceiling is cut
+//! into resumable steps whose cursor lives in the job, and its row is the measured worst after the
+//! cut.
+
+use proto_data::Method;
+
+/// The most device reads a step of the worker may make.
+pub const READS_CEILING: u32 = 256;
+
+/// The reads a step of each method may make, in the order of `Method::ALL`. A method that walks a
+/// path has the budget of a step of the walk (`WALK_STEP_READS`: the walk of a deep path is cut into
+/// steps, the job runs when the walk is done and finds its directories by the chain); the others are
+/// the longest step measured on the worst shapes (`tests_reads`: a path 240 deep, a directory of
+/// 1,024 entries, 2,048 pairs, a volume of 1,023 MiB, a file of 8 MiB), up to a multiple of 8. A
+/// method that no test measured keeps the ceiling. No row is above `READS_CEILING`, and a row never
+/// goes up.
+pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
+    (Method::Open, WALK_STEP_READS),
+    (Method::Close, 8),
+    (Method::Read, READS_CEILING),
+    (Method::Write, READS_CEILING),
+    (Method::Seek, READS_CEILING),
+    (Method::Fsync, 72),
+    (Method::Truncate, 16),
+    (Method::Stat, WALK_STEP_READS),
+    (Method::Fstat, WALK_STEP_READS),
+    (Method::Mkdir, WALK_STEP_READS),
+    (Method::Unlink, WALK_STEP_READS),
+    (Method::Rmdir, WALK_STEP_READS),
+    (Method::Rename, WALK_STEP_READS),
+    (Method::Readdir, 8),
+    (Method::Rewind, READS_CEILING),
+    (Method::Statfs, READS_CEILING),
+    (Method::Pread, 8),
+    (Method::Pwrite, 16),
+    (Method::Clone, READS_CEILING),
+    (Method::CloneMore, READS_CEILING),
+    (Method::Export, READS_CEILING),
+    (Method::Adopt, READS_CEILING),
+    (Method::GetFlags, READS_CEILING),
+    (Method::SetFlags, READS_CEILING),
+    (Method::Bind, READS_CEILING),
+    (Method::Chmod, WALK_STEP_READS),
+    (Method::Chown, WALK_STEP_READS),
+    (Method::Fchmod, WALK_STEP_READS),
+    (Method::Fchown, WALK_STEP_READS),
+    (Method::Utimens, WALK_STEP_READS),
+    (Method::Futimens, WALK_STEP_READS),
+    (Method::Access, WALK_STEP_READS),
+    (Method::Where, READS_CEILING),
+    (Method::Session, READS_CEILING),
+    (Method::VerifySession, READS_CEILING),
+    (Method::Window, READS_CEILING),
+    (Method::ReadInto, READS_CEILING),
+    (Method::PreadInto, READS_CEILING),
+    (Method::WriteFrom, READS_CEILING),
+    (Method::PwriteFrom, READS_CEILING),
+    (Method::Release, READS_CEILING),
+    (Method::OpenNumbered, WALK_STEP_READS),
+    (Method::MkdirNumbered, WALK_STEP_READS),
+    (Method::ReaddirAttr, READS_CEILING),
+    (Method::Writers, READS_CEILING),
+    (Method::ReadOnly, READS_CEILING),
+    (Method::ReadWrite, READS_CEILING),
+];
+
+/// The reads a step of the copy of a tail may make (`TAIL_SLICE_BLOCKS` blocks, `Server::tail_step`):
+/// the longest measured (71, `tests_reads`), up to a multiple of 8.
+pub const TAIL_STEP_READS: u32 = 72;
+
+/// The row of `method`.
+pub fn reads_per_step(method: Method) -> u32 {
+    READS_PER_STEP[method as usize - 1].1
+}
+
+/// The components from which a path is walked in steps before its job runs (`Server::prewalk`): a
+/// cold walk reads two blocks for each, and the walks of one job (a rename makes two paths) add up.
+pub const DEEP_COMPS: usize = 32;
+
+/// The device reads one step of a walk in steps may make (`Fs::walk_chain`): the ceiling less the
+/// reads the step's own call may add before it checks its budget.
+pub const WALK_STEP_READS: u32 = 192;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_has_every_method_once_in_order_and_no_row_above_the_ceiling() {
+        for (i, (method, rows)) in READS_PER_STEP.iter().enumerate() {
+            assert_eq!(*method, Method::ALL[i]);
+            assert!(*rows <= READS_CEILING, "{method:?}");
+            assert_eq!(reads_per_step(*method), *rows);
+        }
+        const { assert!(WALK_STEP_READS <= READS_CEILING) };
+    }
+
+    #[test]
+    fn a_step_of_a_walk_and_the_walks_of_a_job_fit_the_ceiling() {
+        // Two paths of DEEP_COMPS components at two reads each, and the call of the job itself.
+        const { assert!(2 * 2 * DEEP_COMPS as u32 + 100 <= READS_CEILING) };
+    }
+}

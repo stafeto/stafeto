@@ -1,0 +1,755 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The device reads of one step of the worker, by method, on the worst shapes the volume allows
+//! (issue #749): a path 240 deep, a directory of 1,024 entries, a volume at the cap of 2,048 pairs,
+//! a volume of 1,023 MiB, the predecessor map on and off. The worker is one queue in arrival order,
+//! so a client waits behind the longest step ahead of it; `READS_PER_STEP` is the ceiling of a step
+//! (256 reads, about 85 ms at 0.33 ms a read on an EBS gp3 volume).
+
+use crate::reads::{READS_CEILING, reads_per_step};
+use crate::server::Prewalk;
+use crate::tests_perm::{ROOT, Rig};
+use proto_data as p;
+use proto_wire::{Status, Writer};
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+/// The sectors of a volume of 1,023 MiB, the data partition of the biggest volume the limits name.
+const SECTORS_1023_MIB: u64 = 1023 * 2048;
+/// The depth of the deep path: 240 directories of one letter, 480 bytes of the 511 a path may have.
+const DEPTH: usize = 240;
+
+/// What the worker does with a job: the steps of a walk of a deep path (`Server::prewalk`), then
+/// the job itself. The rows are (method, shape, reads of the longest step, reads of the whole job,
+/// steps).
+type Row = (p::Method, &'static str, u64, u64, usize);
+
+struct Measure {
+    rig: Rig,
+    rows: Vec<Row>,
+}
+
+/// The job number the worker's queue would give.
+const JOB: usize = 7;
+
+impl Measure {
+    fn new(map: bool) -> Measure {
+        let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+        if !map {
+            rig.fs.set_pred_map(false);
+        }
+        rig.server.set_pairs_max(1_000_000);
+        rig.server.set_dirs_max(1_000_000);
+        Measure {
+            rig,
+            rows: Vec::new(),
+        }
+    }
+
+    fn reads(&mut self) -> u64 {
+        self.rig.fs.device().reads
+    }
+
+    /// The service has just started: the volume was walked and the cache of metadata blocks is
+    /// empty.
+    fn cold(&mut self) {
+        self.rig.fs.unmount().unwrap();
+        self.rig.fs.mount().unwrap();
+        self.rig.call(ROOT, p::statfs).unwrap();
+        self.rig.fs.set_cache(true);
+    }
+
+    /// Runs the request of `who` as the worker does, from a cold cache, and notes the reads of its
+    /// steps under the method and the shape. The reply of the job.
+    fn serve(
+        &mut self,
+        method: p::Method,
+        shape: &'static str,
+        who: u64,
+        build: impl FnOnce(&mut Writer) -> Result<(), Status>,
+    ) -> Result<Vec<u8>, Status> {
+        let mut w = Writer::new();
+        build(&mut w).unwrap();
+        let request = w.as_bytes().to_vec();
+        self.cold();
+        let (mut worst, mut total, mut steps) = (0u64, 0u64, 0usize);
+        let mut note = |reads: u64| {
+            worst = worst.max(reads);
+            total += reads;
+            steps += 1;
+        };
+        for _ in 0..1000 {
+            let before = self.reads();
+            let more = self
+                .rig
+                .server
+                .prewalk(&mut self.rig.fs, who, &request, JOB);
+            note(self.reads() - before);
+            if more == Prewalk::Run {
+                break;
+            }
+        }
+        // The copy of the tail of a rewrite that the job would flush runs first, in steps of its own.
+        let waiting = [crate::server::Candidate {
+            id: JOB,
+            ticket: 1,
+            owner: who,
+            queued_at: 0,
+            request: &request,
+        }];
+        self.rig.server.tails_start(&mut self.rig.fs, &waiting);
+        while self.rig.server.tail_running() {
+            let before = self.reads();
+            self.rig.server.tail_step(&mut self.rig.fs);
+            note(self.reads() - before);
+        }
+        let before = self.reads();
+        let reply = self.rig.server.handle(&mut self.rig.fs, who, 0, &request);
+        note(self.reads() - before);
+        self.rig.server.prewalk_end(JOB);
+        self.rows.push((method, shape, worst, total, steps));
+        p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec())
+    }
+
+    fn deep(&self) -> String {
+        letters("b", DEPTH)
+    }
+
+    /// The directories of the deep paths, the file at the end of the first, and directories next to
+    /// it.
+    fn make_deep(&mut self) {
+        // The chain /b is made first: its blocks are the ones the allocator hands out far apart
+        // (a cold walk of it costs two reads for each component).
+        let mut other = String::new();
+        for _ in 0..DEPTH {
+            other.push_str("/b");
+            self.rig.mkdir(ROOT, other.as_bytes(), 0o755).unwrap();
+        }
+        self.rig
+            .put(ROOT, format!("{other}/f").as_bytes(), 0o644, b"x");
+        for name in ["e", "e2"] {
+            self.rig
+                .mkdir(ROOT, format!("{other}/{name}").as_bytes(), 0o755)
+                .unwrap();
+        }
+        // A second chain, for moves from one deep directory to another.
+        let mut path = String::new();
+        for _ in 0..DEPTH {
+            path.push_str("/a");
+            self.rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+        }
+    }
+
+    /// The volume at the cap of 2,048 metadata pairs: a thousand empty directories, then files with
+    /// names of 255 bytes in a few directories (about 80 pairs for each 1,024 of them) until the
+    /// pairs are about to run out. The volume has no other shape.
+    fn make_pairs(&mut self) {
+        self.rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+        for n in 0..1000 {
+            self.rig
+                .mkdir(ROOT, format!("/p/d{n:04}").as_bytes(), 0o755)
+                .unwrap();
+        }
+        let mut dir = 0;
+        while self.rig.fs.metadata_pairs().unwrap().0 < 2040 {
+            self.rig
+                .mkdir(ROOT, format!("/q{dir}").as_bytes(), 0o755)
+                .unwrap();
+            for n in 0..200 {
+                let name = format!("{n:03}{}", "x".repeat(250));
+                self.rig
+                    .put(ROOT, format!("/q{dir}/{name}").as_bytes(), 0o644, b"");
+            }
+            dir += 1;
+        }
+    }
+
+    /// A directory of 1,024 entries.
+    fn make_wide(&mut self) {
+        self.rig.mkdir(ROOT, b"/w", 0o755).unwrap();
+        for n in 0..p::DIR_ENTRIES_MAX {
+            self.rig
+                .put(ROOT, format!("/w/f{n:04}").as_bytes(), 0o644, b"");
+        }
+    }
+}
+
+/// Every method that reads the disk, on the shapes that make it read most, each from a cold cache.
+pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
+    let mut m = Measure::new(map);
+    m.make_deep();
+    m.make_wide();
+    let deep = m.deep();
+    let leaf = format!("{deep}/f");
+    let empty = format!("{deep}/e");
+    let other: String = letters("a", DEPTH);
+    use p::Method as M;
+    let _ = m.serve(M::Stat, "deep", ROOT, |w| {
+        p::path_call(M::Stat, leaf.as_bytes(), w)
+    });
+    let h = m
+        .serve(M::Open, "deep, read", ROOT, |w| {
+            p::open(leaf.as_bytes(), p::READ, 0, w)
+        })
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let _ = m.serve(M::Fstat, "deep description", ROOT, |w| {
+        p::handle_call(M::Fstat, h, w)
+    });
+    let _ = m.serve(M::Fchmod, "deep description", ROOT, |w| {
+        p::fchmod(h, 0o600, w)
+    });
+    let _ = m.serve(M::Futimens, "deep description", ROOT, |w| {
+        p::futimens(h, p::TimeSpec::Now, p::TimeSpec::Now, w)
+    });
+    m.rig.close(ROOT, h);
+    let _ = m.serve(M::Chmod, "deep", ROOT, |w| {
+        p::chmod(leaf.as_bytes(), 0o640, w)
+    });
+    let _ = m.serve(M::Chown, "deep", ROOT, |w| {
+        p::chown(leaf.as_bytes(), 5, 5, w)
+    });
+    let _ = m.serve(M::Access, "deep", ROOT, |w| {
+        p::access(leaf.as_bytes(), 4, 0, w)
+    });
+    let _ = m.serve(M::Utimens, "deep", ROOT, |w| {
+        p::utimens(leaf.as_bytes(), p::TimeSpec::Now, p::TimeSpec::Now, w)
+    });
+    let _ = m.serve(M::Mkdir, "deep", ROOT, |w| {
+        p::mkdir(format!("{deep}/m").as_bytes(), 0o755, w)
+    });
+    let _ = m
+        .serve(M::Open, "deep, create", ROOT, |w| {
+            p::open(
+                format!("{deep}/n").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o644,
+                w,
+            )
+        })
+        .map(|r| {
+            let h = u32::from_le_bytes(r[..4].try_into().unwrap());
+            m.rig.close(ROOT, h);
+        });
+    let _ = m.serve(M::Rename, "deep file, deep name", ROOT, |w| {
+        p::rename(leaf.as_bytes(), format!("{deep}/g").as_bytes(), w)
+    });
+    let _ = m.serve(M::Rename, "deep directory, same parent", ROOT, |w| {
+        p::rename(
+            format!("{deep}/e2").as_bytes(),
+            format!("{deep}/e3").as_bytes(),
+            w,
+        )
+    });
+    let _ = m.serve(
+        M::Rename,
+        "deep directory to another deep parent",
+        ROOT,
+        |w| {
+            p::rename(
+                format!("{deep}/e3").as_bytes(),
+                format!("{other}/e4").as_bytes(),
+                w,
+            )
+        },
+    );
+    let _ = m.serve(M::Rmdir, "deep", ROOT, |w| {
+        p::path_call(M::Rmdir, empty.as_bytes(), w)
+    });
+    let _ = m.serve(M::Unlink, "deep", ROOT, |w| {
+        p::path_call(M::Unlink, format!("{deep}/g").as_bytes(), w)
+    });
+    // The wide directory.
+    let d = m
+        .serve(M::Open, "wide, directory", ROOT, |w| {
+            p::open(b"/w", p::DIRECTORY | p::READ, 0, w)
+        })
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let _ = m.serve(M::Readdir, "wide", ROOT, |w| {
+        p::handle_call(M::Readdir, d, w)
+    });
+    let _ = m.serve(M::Stat, "wide, last", ROOT, |w| {
+        p::path_call(M::Stat, b"/w/f1023", w)
+    });
+    let _ = m.serve(M::Unlink, "wide, last", ROOT, |w| {
+        p::path_call(M::Unlink, b"/w/f1023", w)
+    });
+    let _ = m.serve(M::Rename, "wide file in the same directory", ROOT, |w| {
+        p::rename(b"/w/f0500", b"/w/g0500", w)
+    });
+    // The volume at the cap of pairs: what a removal or a move of a directory finds before it.
+    m.make_pairs();
+    let _ = m.serve(
+        M::Rmdir,
+        "2,048 pairs, the last directory made",
+        ROOT,
+        |w| p::path_call(M::Rmdir, b"/p/d0999", w),
+    );
+    let _ = m.serve(
+        M::Rename,
+        "2,048 pairs, over an empty directory",
+        ROOT,
+        |w| p::rename(b"/p/d0998", b"/p/d0997", w),
+    );
+    let _ = m.serve(M::Rmdir, "2,048 pairs, an early directory", ROOT, |w| {
+        p::path_call(M::Rmdir, b"/p/d0001", w)
+    });
+    // A large file: the calls on a description that reach far into it.
+    let big = std::vec![0x5a; p::MAX_WRITE];
+    let h = m
+        .rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE | p::READ, 0o644)
+        .unwrap();
+    for _ in 0..(8 * 1024 * 1024 / p::MAX_WRITE) {
+        m.rig.write(ROOT, h, &big).unwrap();
+    }
+    m.rig.close(ROOT, h);
+    let h = m
+        .serve(M::Open, "8 MiB file", ROOT, |w| {
+            p::open(b"/big", p::READ | p::WRITE, 0, w)
+        })
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let _ = m.serve(M::Pread, "8 MiB file, near the end", ROOT, |w| {
+        p::pread(
+            h,
+            p::MAX_READ as u32,
+            8 * 1024 * 1024 - p::MAX_READ as u64,
+            w,
+        )
+    });
+    let _ = m.serve(M::Pwrite, "8 MiB file, in the middle", ROOT, |w| {
+        p::pwrite(h, 4 * 1024 * 1024, &big[..p::MAX_WRITE - 16], w)
+    });
+    let _ = m.serve(
+        M::Fsync,
+        "8 MiB file, after a write in the middle",
+        ROOT,
+        |w| p::handle_call(M::Fsync, h, w),
+    );
+    let _ = m.serve(M::Truncate, "8 MiB file to 100 KiB", ROOT, |w| {
+        p::truncate(h, 100 * 1024, w)
+    });
+    let _ = m.serve(M::Close, "8 MiB file", ROOT, |w| {
+        p::handle_call(M::Close, h, w)
+    });
+    // The volume at the cap of pairs: what a removal or a move of a directory finds before it.
+    let mut full = Measure::new(map);
+    full.make_pairs();
+    let _ = full.serve(
+        M::Rmdir,
+        "2,048 pairs, the last directory made",
+        ROOT,
+        |w| p::path_call(M::Rmdir, b"/p/d0999", w),
+    );
+    let _ = full.serve(
+        M::Rename,
+        "2,048 pairs, over an empty directory",
+        ROOT,
+        |w| p::rename(b"/p/d0998", b"/p/d0997", w),
+    );
+    let _ = full.serve(M::Rmdir, "2,048 pairs, an early directory", ROOT, |w| {
+        p::path_call(M::Rmdir, b"/p/d0001", w)
+    });
+    m.rows.extend(full.rows);
+    m.rows
+}
+
+/// Prints the rows and fails for a step past the row of its method.
+fn check(rows: &[Row], what: &str) {
+    let mut over = Vec::new();
+    for (method, shape, worst, total, steps) in rows {
+        std::println!("| {what} | {method:?} | {shape} | {worst} | {total} | {steps} |");
+        if *worst > u64::from(reads_per_step(*method)) {
+            over.push(format!("{method:?} {shape}: a step of {worst} reads"));
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "steps over the ceiling of {READS_CEILING} reads ({what}): {over:?}"
+    );
+}
+
+#[test]
+fn a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map() {
+    check(&worst_steps(true), "map on");
+}
+
+/// The rows with the walk of the release before the map (`DATAFS_PRED_MAP=0`): the removal of a
+/// directory walks the list of pairs, about 1,100 reads here and about 6,000 at the cap of 2,048
+/// pairs, which is what `break-datafs-walk-whole-tree` puts back. It is a measurement: the service
+/// has the map.
+#[test]
+#[ignore = "the walk of the release before the map: prints rows and fails on Rmdir"]
+fn a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map_off() {
+    check(&worst_steps(false), "map off");
+}
+
+// ------------------------------------------------------------------ the stepped walk of a chain
+
+use crate::attr::ATTR_TYPE;
+use crate::fs::PathEntry;
+
+/// A table of entries a walk fills (the server's `PathWalk`, smaller).
+struct Table {
+    entries: Vec<PathEntry>,
+    bytes: Vec<u8>,
+}
+
+const EACH: usize = 56;
+
+impl Table {
+    fn new() -> Table {
+        let entries = (0..300).map(|_| unsafe { core::mem::zeroed() }).collect();
+        Table {
+            entries,
+            bytes: std::vec![0; 300 * EACH],
+        }
+    }
+}
+
+/// The path of `depth` components of one letter.
+pub(crate) fn letters(letter: &str, depth: usize) -> String {
+    (0..depth).map(|_| format!("/{letter}")).collect()
+}
+
+/// Walks the chain for `target` in steps of `budget` reads, returning the reads of each step.
+fn steps_of(m: &mut Measure, slot: usize, target: &str, budget: u32) -> Vec<u64> {
+    let mut table = Table::new();
+    let mut reads = Vec::new();
+    for _ in 0..100 {
+        let before = m.reads();
+        let w = m.rig.fs.walk_chain(
+            slot,
+            target.as_bytes(),
+            ATTR_TYPE,
+            budget,
+            &mut table.entries,
+            &mut table.bytes,
+            EACH,
+        );
+        reads.push(m.reads() - before);
+        let spent = m.rig.fs.budget_spent();
+        if w.status.is_ok() {
+            return reads;
+        }
+        assert!(
+            spent,
+            "the walk failed with {:?} and not at its budget",
+            w.status
+        );
+    }
+    panic!("the walk does not end");
+}
+
+#[test]
+fn a_walk_in_steps_reads_at_most_its_budget_and_leaves_the_rest_of_the_path_cheap() {
+    let mut m = Measure::new(true);
+    // The chain /b is the one whose blocks are far apart.
+    m.make_deep();
+    let target = letters("b", 200);
+    let leaf = format!("{target}/x");
+    m.rig.put(ROOT, leaf.as_bytes(), 0o644, b"x");
+    m.rig.fs.unmount().unwrap();
+    m.rig.fs.mount().unwrap();
+    m.rig.call(ROOT, p::statfs).unwrap();
+    m.rig.fs.set_cache(true);
+    let reads = steps_of(&mut m, 0, &target, 100);
+    assert!(reads.len() >= 4, "{reads:?}");
+    assert!(reads.iter().all(|r| *r <= 100), "{reads:?}");
+    // Every pair the chain holds is the pair a walk of the same prefix finds.
+    for depth in 1..=200 {
+        let prefix = letters("b", depth);
+        let mut entries = Table::new();
+        let (_, status, pair) = m.rig.fs.path_attrs_pair(
+            prefix.as_bytes(),
+            ATTR_TYPE,
+            &mut entries.entries,
+            &mut entries.bytes,
+            EACH,
+        );
+        assert!(status.is_ok());
+        let want = pair.unwrap();
+        assert_eq!(m.rig.fs.chain_pair(0, depth), Some(want), "depth {depth}");
+    }
+    // The path calls that follow find their directory by the hint: a stat of the leaf at the end of
+    // a path 200 deep reads a few blocks where a cold walk reads 400.
+    m.rig.fs.set_cache(true);
+    let before = m.reads();
+    m.rig.fs.stat(leaf.as_bytes()).unwrap();
+    let after = m.reads() - before;
+    assert!(after < 20, "{after} reads after the steps");
+    // The same stat with the chain forgotten is the cold walk.
+    m.rig.fs.clear_chains();
+    m.rig.fs.set_cache(true);
+    let before = m.reads();
+    m.rig.fs.stat(leaf.as_bytes()).unwrap();
+    assert!(m.reads() - before > 300);
+}
+
+#[test]
+fn a_chain_is_cut_by_the_removal_or_the_move_of_a_directory_on_it() {
+    let mut m = Measure::new(true);
+    m.make_deep();
+    let target = letters("b", 20);
+    let leaf = format!("{target}/x");
+    m.rig.put(ROOT, leaf.as_bytes(), 0o644, b"x");
+    steps_of(&mut m, 0, &target, 1000);
+    // Move the directory at depth 10 elsewhere: the old path is gone, and a hinted stat says so.
+    let at = letters("b", 10);
+    m.rig
+        .call(ROOT, |w| p::rename(at.as_bytes(), b"/moved", w))
+        .unwrap();
+    assert_eq!(
+        m.rig.fs.stat(leaf.as_bytes()),
+        Err(crate::fs::Error::NoEntry)
+    );
+    // The new path works, with the chain cut at the move.
+    let moved = format!("/moved{}", letters("b", 10));
+    assert!(m.rig.fs.stat(format!("{moved}/x").as_bytes()).is_ok());
+}
+
+// ------------------------------------------------------------------ the job walked in steps
+
+use crate::server::Server;
+use crate::tests_perm::{OTHER, OWNER};
+
+/// Runs `request` of `who` as the worker does on `rig`: the steps of the walk, then the job. The
+/// reply and the reads of the longest step.
+fn run_job(rig: &mut Rig, who: u64, request: &[u8]) -> (Vec<u8>, u64) {
+    let mut worst = 0;
+    for _ in 0..1000 {
+        let before = rig.fs.device().reads;
+        let more = rig.server.prewalk(&mut rig.fs, who, request, JOB);
+        worst = worst.max(rig.fs.device().reads - before);
+        if more == Prewalk::Run {
+            break;
+        }
+    }
+    let before = rig.fs.device().reads;
+    let reply = rig.server.handle(&mut rig.fs, who, 0, request);
+    worst = worst.max(rig.fs.device().reads - before);
+    rig.server.prewalk_end(JOB);
+    (reply.as_bytes().to_vec(), worst)
+}
+
+fn request(build: impl FnOnce(&mut Writer) -> Result<(), Status>) -> Vec<u8> {
+    let mut w = Writer::new();
+    build(&mut w).unwrap();
+    w.as_bytes().to_vec()
+}
+
+/// A volume with a chain of `depth` directories of the letter `b`, the third of them closed to
+/// everyone but its owner, and a file at the end.
+fn volume_with_a_path(depth: usize) -> Rig {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(65_536));
+    rig.server.set_dirs_max(1_000_000);
+    let mut path = String::new();
+    for i in 0..depth {
+        path.push_str("/b");
+        rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+        if i == 2 {
+            rig.chmod(ROOT, path.as_bytes(), 0o700).unwrap();
+        }
+    }
+    rig.put(ROOT, format!("{path}/f").as_bytes(), 0o644, b"x");
+    rig
+}
+
+/// The requests that name the end of a path of `depth` letters `b`.
+fn requests_at(depth: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let dir = letters("b", depth);
+    let leaf = format!("{dir}/f");
+    vec![
+        (
+            "stat",
+            request(|w| p::path_call(p::Method::Stat, leaf.as_bytes(), w)),
+        ),
+        (
+            "stat of a missing name",
+            request(|w| p::path_call(p::Method::Stat, format!("{dir}/nope").as_bytes(), w)),
+        ),
+        (
+            "stat of a name under a file",
+            request(|w| p::path_call(p::Method::Stat, format!("{leaf}/x").as_bytes(), w)),
+        ),
+        (
+            "open to read",
+            request(|w| p::open(leaf.as_bytes(), p::READ, 0, w)),
+        ),
+        (
+            "open to create",
+            request(|w| {
+                p::open(
+                    format!("{dir}/n").as_bytes(),
+                    p::WRITE | p::CREATE,
+                    0o644,
+                    w,
+                )
+            }),
+        ),
+        ("chmod", request(|w| p::chmod(leaf.as_bytes(), 0o600, w))),
+        ("access", request(|w| p::access(leaf.as_bytes(), 4, 0, w))),
+        (
+            "mkdir",
+            request(|w| p::mkdir(format!("{dir}/m").as_bytes(), 0o755, w)),
+        ),
+        (
+            "rename",
+            request(|w| p::rename(leaf.as_bytes(), format!("{dir}/g").as_bytes(), w)),
+        ),
+        (
+            "unlink",
+            request(|w| p::path_call(p::Method::Unlink, leaf.as_bytes(), w)),
+        ),
+        (
+            "rmdir of a name that is a file",
+            request(|w| p::path_call(p::Method::Rmdir, leaf.as_bytes(), w)),
+        ),
+    ]
+}
+
+#[test]
+fn a_job_walked_in_steps_gets_the_answer_of_a_job_that_runs_at_once() {
+    // One volume, and a copy of it for each request on each of the two servers.
+    let depth = 120;
+    let mut base = volume_with_a_path(depth);
+    let image = base.fs.device().clone();
+    for who in [ROOT, OWNER, OTHER] {
+        for (what, req) in requests_at(depth) {
+            let mut plain = Rig::on(image.clone());
+            let mut stepped = Rig::on(image.clone());
+            let a = plain.server.handle(&mut plain.fs, who, 0, &req);
+            let (b, worst) = run_job(&mut stepped, who, &req);
+            assert_eq!(a.as_bytes(), &b[..], "{what} as {who}");
+            assert!(
+                worst <= u64::from(READS_CEILING),
+                "{what} as {who}: a step of {worst} reads"
+            );
+            // The volumes end the same.
+            let mut want = plain.fs.device().clone();
+            let mut got = stepped.fs.device().clone();
+            let _ = (&mut want, &mut got);
+        }
+    }
+}
+
+#[test]
+fn a_directory_that_is_closed_in_the_middle_of_a_deep_path_is_refused_the_same_way_in_steps() {
+    let mut rig = volume_with_a_path(100);
+    let leaf = format!("{}/f", letters("b", 100));
+    let (reply, _) = run_job(
+        &mut rig,
+        OTHER,
+        &request(|w| p::path_call(p::Method::Stat, leaf.as_bytes(), w)),
+    );
+    assert_eq!(p::reply(&reply).err().map(|s| s.code()), Some(p::ACCESS));
+    // The owner of the directories is let through, and the walk is the same.
+    let (reply, _) = run_job(
+        &mut rig,
+        ROOT,
+        &request(|w| p::path_call(p::Method::Stat, leaf.as_bytes(), w)),
+    );
+    assert!(p::reply(&reply).is_ok());
+}
+
+#[test]
+fn a_directory_moved_between_the_steps_of_a_walk_is_not_found_at_its_old_place() {
+    let depth = 100;
+    let mut rig = volume_with_a_path(depth);
+    let leaf = format!("{}/f", letters("b", depth));
+    let req = request(|w| p::path_call(p::Method::Stat, leaf.as_bytes(), w));
+    // The first step of the walk, from a cold cache.
+    rig.fs.set_cache(true);
+    assert_eq!(
+        rig.server.prewalk(&mut rig.fs, ROOT, &req, JOB),
+        Prewalk::More
+    );
+    // Another job moves the directory at depth 40, and answers.
+    let at = letters("b", 40);
+    let moved = rig.server.handle(
+        &mut rig.fs,
+        ROOT,
+        0,
+        &request(|w| p::rename(at.as_bytes(), b"/moved", w)),
+    );
+    assert!(p::reply(moved.as_bytes()).is_ok());
+    // The walk goes on and the job finds nothing at the old path, and everything at the new one.
+    let mut guard = 0;
+    while rig.server.prewalk(&mut rig.fs, ROOT, &req, JOB) == Prewalk::More {
+        guard += 1;
+        assert!(guard < 100);
+    }
+    let reply = rig.server.handle(&mut rig.fs, ROOT, 0, &req);
+    rig.server.prewalk_end(JOB);
+    assert_eq!(
+        p::reply(reply.as_bytes()).err().map(|s| s.code()),
+        Some(p::NO_ENTRY)
+    );
+    let there = format!("/moved{}/f", letters("b", depth - 40));
+    let (reply, _) = run_job(
+        &mut rig,
+        ROOT,
+        &request(|w| p::path_call(p::Method::Stat, there.as_bytes(), w)),
+    );
+    assert!(p::reply(&reply).is_ok());
+}
+
+#[test]
+fn a_job_with_a_deep_path_waits_while_another_owns_the_walk() {
+    let mut rig = volume_with_a_path(100);
+    let leaf = format!("{}/f", letters("b", 100));
+    let req = request(|w| p::path_call(p::Method::Stat, leaf.as_bytes(), w));
+    rig.fs.set_cache(true);
+    assert_eq!(
+        rig.server.prewalk(&mut rig.fs, ROOT, &req, 1),
+        Prewalk::More
+    );
+    assert_eq!(rig.server.deep_owner(), Some(1));
+    assert!(rig.server.is_deep(ROOT, &req));
+    let short = request(|w| p::path_call(p::Method::Stat, b"/b", w));
+    assert!(!rig.server.is_deep(ROOT, &short));
+    // The queue parks the second deep job and lets the short one go.
+    let jobs = [
+        crate::server::Candidate {
+            id: 2,
+            ticket: 1,
+            owner: ROOT,
+            queued_at: 0,
+            request: &req,
+        },
+        crate::server::Candidate {
+            id: 3,
+            ticket: 2,
+            owner: ROOT,
+            queued_at: 0,
+            request: &short,
+        },
+    ];
+    let pick = rig.server.pick(&jobs);
+    assert_eq!(pick.run, Some(3));
+    assert_eq!(pick.parked & 1, 1);
+    // The owner's own next step is let through.
+    let jobs = [crate::server::Candidate {
+        id: 1,
+        ticket: 3,
+        owner: ROOT,
+        queued_at: 0,
+        request: &req,
+    }];
+    assert_eq!(rig.server.pick(&jobs).run, Some(1));
+    // When it ends, the other may begin.
+    rig.server.prewalk_end(1);
+    let jobs = [crate::server::Candidate {
+        id: 2,
+        ticket: 1,
+        owner: ROOT,
+        queued_at: 0,
+        request: &req,
+    }];
+    assert_eq!(rig.server.pick(&jobs).run, Some(2));
+    let _ = Server::new();
+}

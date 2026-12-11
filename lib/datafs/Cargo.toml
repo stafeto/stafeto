@@ -76,6 +76,12 @@ break-datafs-pred-reset = []
 break-datafs-pred-insert = []
 break-datafs-pred-error = []
 break-datafs-pred-tail = []
+# The reads of a step of the worker (issue #749, `tests_reads`): `break-datafs-step-uncapped` gives the
+# steps of a walk of a deep path no budget of reads, so that one step walks the whole path;
+# `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a
+# directory walks the whole list of pairs in one step.
+break-datafs-step-uncapped = []
+break-datafs-walk-whole-tree = ["pred-map-off"]
 
 [dependencies]
 littlefs = { path = "../../third-party/littlefs" }

@@ -863,6 +863,41 @@ int datafs_opendir_pair(struct datafs *d, void *ctx, uint32_t pair0, uint32_t pa
     return LFS_ERR_NOMEM;
 }
 
+// Where the next walks of a path begin (`struct lfs_find_hint`): the hint `slot` (0 or 1, in the
+// order of the lfs_dir_find calls of the next operation) names the directory that the first `len`
+// bytes of its path give, `depth` components deep, whose metadata pair is `pair0` and `pair1`.
+// `hash` is `datafs_hint_hash` of those bytes. A hint that does not match the path of its call is
+// left unused. The caller clears the hints after the call.
+void datafs_set_hint(struct datafs *d, uint32_t slot, uint32_t len, uint32_t depth, uint32_t hash,
+                     uint32_t pair0, uint32_t pair1)
+{
+    if (slot > 1) {
+        return;
+    }
+    d->lfs.hints[slot].len = len;
+    d->lfs.hints[slot].depth = depth;
+    d->lfs.hints[slot].hash = hash;
+    d->lfs.hints[slot].pair[0] = pair0;
+    d->lfs.hints[slot].pair[1] = pair1;
+    if (d->lfs.nhints <= slot) {
+        d->lfs.nhints = (uint8_t)(slot + 1);
+    }
+    d->lfs.hint_next = 0;
+}
+
+void datafs_clear_hints(struct datafs *d)
+{
+    d->lfs.nhints = 0;
+    d->lfs.hint_next = 0;
+    d->lfs.hints[0].len = 0;
+    d->lfs.hints[1].len = 0;
+}
+
+uint32_t datafs_hint_hash(const char *bytes, uint32_t len)
+{
+    return lfs_crc(0, bytes, len);
+}
+
 int datafs_opendir(struct datafs *d, void *ctx, const char *path)
 {
     d->ctx = ctx;
@@ -1028,7 +1063,8 @@ int datafs_stat_attr(struct datafs *d, void *ctx, const char *path, uint8_t *typ
 // names a directory, `pair` receives the two blocks of its metadata pair, else NO_BLOCK in both.
 int datafs_path_attrs(struct datafs *d, void *ctx, const char *path, uint8_t *type, uint32_t *size,
                       char *name, uint8_t attr, struct lfs_path_attr *out, uint8_t *buffer,
-                      uint32_t each, uint32_t capacity, uint32_t *count, uint32_t *pair)
+                      uint32_t each, uint32_t capacity, uint32_t *count, uint32_t *pair,
+                      uint32_t *pairs, uint32_t pairs_capacity)
 {
     struct lfs_info info;
     lfs_size_t filled = 0;
@@ -1036,7 +1072,8 @@ int datafs_path_attrs(struct datafs *d, void *ctx, const char *path, uint8_t *ty
     d->ctx = ctx;
     pair[0] = NO_BLOCK;
     pair[1] = NO_BLOCK;
-    int err = lfs_path_attrs(&d->lfs, path, &info, attr, out, buffer, each, capacity, &filled, pair);
+    int err = lfs_path_attrs(&d->lfs, path, &info, attr, out, buffer, each, capacity, &filled, pair,
+                             pairs, pairs_capacity);
     *count = filled;
     if (err < 0) {
         return err;

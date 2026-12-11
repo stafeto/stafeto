@@ -540,6 +540,21 @@ typedef struct lfs {
     // the configuration may keep metadata blocks only (a change of stafeto).
     uint8_t data_read;
 
+    // Where the next walks of a path may begin (a change of stafeto, see lfs_dir_find_): up to
+    // two hints, used in order by the next calls of lfs_dir_find and set and cleared by the caller.
+    struct lfs_find_hint {
+        // the bytes of the path that name the directory (up to the slash that follows them, which is left out), and the
+        // components they hold
+        lfs_size_t len;
+        lfs_size_t depth;
+        // lfs_crc of those bytes
+        uint32_t hash;
+        // the metadata pair of the directory
+        lfs_block_t pair[2];
+    } hints[2];
+    uint8_t nhints;
+    uint8_t hint_next;
+
     // The map of predecessors (a change of stafeto, see lfs_fs_pred in lfs.c):
     // the cells, how many there are (a power of two) and how many are used, the
     // state (off, valid, invalid), and the pairs that a split or a new
@@ -652,9 +667,15 @@ struct lfs_path_attr {
 // for a path with more entries than capacity (*count is capacity then). When the path names a
 // directory and last is not NULL, last receives the blocks of its metadata pair, which
 // lfs_dir_open_pair opens with no walk of the path.
+//
+// stafeto: the blocks of the metadata pair of each directory the walk entered (the root first,
+// two blocks each) go to pairs, up to pairs_capacity directories, also when the call fails; a
+// hint (lfs->hints) makes the walk begin at a directory of the path, and then count and pairs
+// start at its place: the entry after the hinted directory has the place depth + 1.
 int lfs_path_attrs(lfs_t *lfs, const char *path, struct lfs_info *info,
         uint8_t type, struct lfs_path_attr *out, void *buffer, lfs_size_t size,
-        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last);
+        lfs_size_t capacity, lfs_size_t *count, lfs_block_t *last,
+        lfs_block_t *pairs, lfs_size_t pairs_capacity);
 
 // Find info about a file or directory and one of its custom attributes
 //
