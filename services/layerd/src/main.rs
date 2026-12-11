@@ -4009,6 +4009,11 @@ impl Service<0> for Layerd {
         let started = rt::time::now();
         self.core.volume.inner.stats.begin_step();
         self.core.volume.level = datathread::build_level();
+        // The steps that empty `work/` call the data service as the start did (at most two calls a
+        // step): they count under the kind of the start.
+        if self.core.work_pending {
+            data::kind(layerd::calls::PREPARE);
+        }
         let finished = self.core.build_step();
         #[cfg(feature = "probe-slow-build")]
         slow_build();

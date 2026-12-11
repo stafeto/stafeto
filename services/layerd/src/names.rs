@@ -62,6 +62,53 @@ const PATH_MAX: usize = d::MAX_PATH;
 const NAME_MAX: usize = d::NAME_MAX;
 const BATCH: usize = 8;
 
+/// Where the emptying of `work/` stands: each phase makes at most two calls to the data service.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkPhase {
+    Stat,
+    /// The list of the moves of a SQUASH that was cut steps out of `work/`.
+    Aside,
+    /// The listing of the directory at `path` is to be opened, listed, and its names removed one
+    /// at a time.
+    Open,
+    List,
+    Next,
+    /// The directory at `path` has no name left: it is removed and the walk goes up.
+    Rmdir,
+    Restore,
+}
+
+/// The state of the emptying of `work/` in steps (`Core::clear_work_step`).
+struct WorkClear {
+    phase: WorkPhase,
+    path: [u8; PATH_MAX],
+    len: usize,
+    handle: u32,
+    names: [[u8; NAME_MAX]; BATCH],
+    lens: [usize; BATCH],
+    kinds: [u32; BATCH],
+    count: usize,
+    at: usize,
+    kept: bool,
+}
+
+impl WorkClear {
+    const fn new() -> WorkClear {
+        WorkClear {
+            phase: WorkPhase::Stat,
+            path: [0; PATH_MAX],
+            len: 0,
+            handle: 0,
+            names: [[0; NAME_MAX]; BATCH],
+            lens: [0; BATCH],
+            kinds: [0; BATCH],
+            count: 0,
+            at: 0,
+            kept: false,
+        }
+    }
+}
+
 /// Where the service stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -168,6 +215,7 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// the last try came back WALKING.
     pub work_pending: bool,
     work_walking: bool,
+    wipe: WorkClear,
     /// The emptying ended with this step: the loop tells the line.
     work_done: bool,
     /// The directories of layers COMPOSITION does not name that the start removed (empty) and
@@ -441,6 +489,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             cleared: 0,
             work_pending: false,
             work_walking: false,
+            wipe: WorkClear::new(),
             work_done: false,
             unnamed_removed: 0,
             unnamed_kept: 0,
@@ -851,19 +900,131 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// are not removed again: the next try lists what is left.
     fn clear_work_step(&mut self) {
         self.volume.walk_waits(false);
-        let done = self.clear_work();
+        let done = self.work_step();
         self.volume.walk_waits(true);
         match done {
-            Ok(()) => {
+            Ok(true) => {
                 self.work_pending = false;
                 self.work_walking = false;
                 self.work_done = true;
             }
+            Ok(false) => self.work_walking = false,
             Err(Status::Unknown(d::WALKING)) => self.work_walking = true,
             Err(Status::Unknown(d::NOT_READY)) => self.state = State::NoStore,
             Err(Status::Unknown(d::NO_SPACE)) => self.state = State::Failed(l::NO_SPACE),
             Err(_) => self.state = State::Failed(l::IO),
         }
+    }
+
+    /// One phase of the emptying: true when `work/` is empty. A phase that fails leaves the state
+    /// where it was, so that asking again repeats it.
+    fn work_step(&mut self) -> R<bool> {
+        let aside: &[u8] = b"/.layers/q.keep";
+        match self.wipe.phase {
+            WorkPhase::Stat => match self.volume.stat(WORK_DIR) {
+                Ok(_) => self.wipe.phase = WorkPhase::Aside,
+                Err(Status::Unknown(d::NO_ENTRY)) => {
+                    self.volume.mkdir(WORK_DIR, 0o700)?;
+                    return Ok(true);
+                }
+                Err(e) => return Err(e),
+            },
+            WorkPhase::Aside => {
+                if let Some(t) = self.composition.squash_target() {
+                    let q = crate::squash::q_path(t.number);
+                    match self.volume.rename(&q, aside) {
+                        Ok(()) => self.wipe.kept = true,
+                        Err(Status::Unknown(d::NO_ENTRY)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                self.wipe.path[..WORK_DIR.len()].copy_from_slice(WORK_DIR);
+                self.wipe.len = WORK_DIR.len();
+                self.wipe.phase = WorkPhase::Open;
+            }
+            WorkPhase::Open => {
+                self.wipe.handle = self.volume.open(
+                    &self.wipe.path[..self.wipe.len],
+                    d::READ | d::DIRECTORY,
+                    0,
+                )?;
+                self.wipe.phase = WorkPhase::List;
+            }
+            WorkPhase::List => {
+                let mut names = [[0u8; NAME_MAX]; BATCH];
+                let mut lens = [0usize; BATCH];
+                let mut kinds = [0u32; BATCH];
+                let mut count = 0;
+                let more = self
+                    .volume
+                    .read_dir(self.wipe.handle, &mut |_, kind, name| {
+                        if name == b"." || name == b".." || count == BATCH || name.len() > NAME_MAX
+                        {
+                            return;
+                        }
+                        names[count][..name.len()].copy_from_slice(name);
+                        lens[count] = name.len();
+                        kinds[count] = kind;
+                        count += 1;
+                    });
+                let _ = self.volume.close(self.wipe.handle);
+                more?;
+                self.wipe.names = names;
+                self.wipe.lens = lens;
+                self.wipe.kinds = kinds;
+                self.wipe.count = count;
+                self.wipe.at = 0;
+                self.wipe.phase = if count > 0 {
+                    WorkPhase::Next
+                } else if self.wipe.len == WORK_DIR.len() {
+                    WorkPhase::Restore
+                } else {
+                    WorkPhase::Rmdir
+                };
+            }
+            WorkPhase::Next => {
+                let (len, i) = (self.wipe.len, self.wipe.at);
+                let end = len + 1 + self.wipe.lens[i];
+                if end > PATH_MAX {
+                    return Err(st(d::NAME_TOO_LONG));
+                }
+                self.wipe.path[len] = b'/';
+                let name = self.wipe.names[i];
+                self.wipe.path[len + 1..end].copy_from_slice(&name[..self.wipe.lens[i]]);
+                if self.wipe.kinds[i] == d::KIND_DIRECTORY {
+                    self.wipe.len = end;
+                    self.wipe.phase = WorkPhase::Open;
+                } else {
+                    self.volume.unlink(&self.wipe.path[..end])?;
+                    self.cleared += 1;
+                    self.wipe.at += 1;
+                    if self.wipe.at == self.wipe.count {
+                        self.wipe.phase = WorkPhase::Open;
+                    }
+                }
+            }
+            WorkPhase::Rmdir => {
+                self.volume.rmdir(&self.wipe.path[..self.wipe.len])?;
+                self.cleared += 1;
+                while self.wipe.path[self.wipe.len - 1] != b'/' {
+                    self.wipe.len -= 1;
+                }
+                self.wipe.len -= 1;
+                self.wipe.phase = WorkPhase::Open;
+            }
+            WorkPhase::Restore => {
+                if self.wipe.kept {
+                    let t = self.composition.squash_target();
+                    if let Some(t) = t {
+                        self.volume
+                            .rename(aside, &crate::squash::q_path(t.number))?;
+                    }
+                    self.wipe.kept = false;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the last step of the emptying of `work/` came back WALKING: the step is asked for
@@ -877,7 +1038,9 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         core::mem::take(&mut self.work_done).then_some(self.cleared)
     }
 
-    /// Empties `work/`: it holds what an interrupted change left, which no name refers to.
+    /// Empties `work/` in one call (the break `break-layerd-work-at-start`): it holds what an
+    /// interrupted change left, which no name refers to.
+    #[cfg_attr(not(feature = "break-layerd-work-at-start"), allow(dead_code))]
     fn clear_work(&mut self) -> R<()> {
         match self.volume.stat(WORK_DIR) {
             Ok(_) => {}
