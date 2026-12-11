@@ -194,6 +194,9 @@ const IMAGES: &str = "boot images";
 const OS_TEST_OBJECTS: &str = "os-test objects";
 const OPEN_POSIX_OBJECTS: &str = "Open POSIX objects";
 
+/// The name of the last step of a run: the S5x rows of HVF, judged alone.
+const S5X_STEP: &str = "S5x on HVF";
+
 /// What every boot needs built.
 const BOOT_NEEDS: [&str; 5] = [RELIBC, BASE, ADDONS, KERNELS, IMAGES];
 /// What a guest probe needs: the dynamic programs of tests/posix-so run in
@@ -1601,6 +1604,9 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             )
         }));
     }
+    // The S5x rows of HVF: the last step of the run, alone, after every other guest has ended (the
+    // medians are the host's while others load it). A host with no HVF has nothing to judge.
+    steps.push(step("budgets", S5X_STEP, &BOOT_NEEDS, super::s5x_last_step));
     steps
 }
 
@@ -1812,6 +1818,12 @@ fn plan(njobs: usize) -> Vec<String> {
             ));
         }
     }
+    lines.push(format!(
+        "{S5X_STEP}: the last step of a run (group budgets), alone: up to {} runs, waits up to {} s for a load under {}",
+        super::S5X_RUNS,
+        super::S5X_WAIT_STEPS as u64 * super::S5X_WAIT_STEP.as_secs(),
+        super::S5X_MAX_LOAD
+    ));
     lines.push(format!("nightly-breaks: {}", NIGHTLY_BREAKS.join(", ")));
     for part in 0..NIGHTLY_DATAFS_PARTS {
         lines.push(format!(
@@ -1873,6 +1885,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     jobs::keep_going(true);
+    // The S5x rows of HVF are judged in the last step, alone.
+    super::s5x_defer();
     // The host test fails on these; a run on an old branch names them in its log.
     for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
         println!("== quarantine: {problem}");
@@ -2427,6 +2441,20 @@ mod tests {
                 "{name} is not listed"
             );
         }
+    }
+
+    /// The S5x rows of HVF are judged by the last step of a run, alone: no step follows it and no
+    /// other step has its name or its group's last place, and the plan shows it.
+    #[test]
+    fn the_s5x_step_is_last_and_alone() {
+        let steps = all_steps(1);
+        let last = steps.last().expect("steps");
+        assert_eq!(last.name, S5X_STEP);
+        assert_eq!(steps.iter().filter(|s| s.name == S5X_STEP).count(), 1);
+        // A run with no group runs it, and it is the last of those.
+        let run = select(all_steps(1), None);
+        assert_eq!(run.last().map(|s| s.name.as_str()), Some(S5X_STEP));
+        assert!(plan(2).iter().any(|l| l.starts_with(S5X_STEP)));
     }
 
     #[test]

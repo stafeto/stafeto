@@ -3010,6 +3010,7 @@ fn main() {
         }
         Some("smp-boot") => smp_boots(),
         Some("smp-probe") => smp_probes(args.get(1)),
+        Some("s5x-hvf") => s5x_last_step(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
         Some("smp-window") => smp_window(),
@@ -8464,6 +8465,30 @@ fn host_load() -> Option<f64> {
     (unsafe { getloadavg(load.as_mut_ptr(), 1) } == 1).then_some(load[0])
 }
 
+/// Set by a run of ci: the S5x rows of HVF are printed where the test init runs (the kernel group's
+/// `smp 4 asid` among others) and judged in the last step of the run, alone (`s5x_last_step`),
+/// where no other guest loads the host.
+static S5X_DEFERRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn s5x_defer() {
+    S5X_DEFERRED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The last step of `cargo xtask ci`: the test init on four CPUs on HVF, with the S5x rows judged
+/// (the lowest of up to three runs, the wait for the load, unjudged fails). A host without HVF has
+/// nothing to judge.
+pub fn s5x_last_step() -> Result<(), String> {
+    if let Err(why) = hvf_host() {
+        println!("S5x on HVF: skipped: {why}");
+        return Ok(());
+    }
+    S5X_DEFERRED.store(false, std::sync::atomic::Ordering::SeqCst);
+    for m in [&qemu::HVF_V3, &qemu::HVF_V2] {
+        init_tests_on(m, false, SMP_CPUS)?;
+    }
+    Ok(())
+}
+
 /// The S5x gate of a machine of HVF after its first run of the test init: `rerun` makes another.
 fn s5x_hvf(
     name: &str,
@@ -8474,6 +8499,13 @@ fn s5x_hvf(
         return Ok(());
     };
     let first = s5x_run(first)?;
+    if S5X_DEFERRED.load(std::sync::atomic::Ordering::SeqCst) {
+        println!(
+            "S5x on {name}: idle {} ticks, lower thread {} ticks at {} Hz; judged in the last step of the run",
+            first.idle, first.lower, first.hz
+        );
+        return Ok(());
+    }
     let outcome = s5x_step(
         limits,
         first,
