@@ -1684,11 +1684,43 @@ static int restart_current_directory(void) {
     return 0;
 }
 
+/* The first write after the service ended: the time from the end to the first mkdir that answers
+ * (a new instance of the service takes its few seconds; the walk of the volume adds to it only
+ * after a stop that was not clean). `name` is the request that ends the service. */
+static unsigned long long now_ms(void);
+
+static int restart_first_write(const char *name, const char *dir) {
+    int dead = open(name, O_WRONLY | O_TRUNC);
+    if (dead >= 0) {
+        printf("posix-data: the service did not end\n");
+        return 20;
+    }
+    unsigned long long began = now_ms();
+    int made = -1;
+    for (int i = 0; i < 4000 && made != 0; i++) {
+        made = mkdir(dir, 0755);
+        if (made != 0) pause_ms(50);
+    }
+    DATA_CHECK(made == 0);
+    printf("posix-data: restart first write after %s in %llu ms\n", name, now_ms() - began);
+    return 0;
+}
+
+static int restart_first_write_clean(void) {
+    return restart_first_write("/data/.die-clean", "/data/after-clean");
+}
+
+static int restart_first_write_unclean(void) {
+    return restart_first_write("/data/.die", "/data/after-unclean");
+}
+
 static int restart_run(void) {
     run_check("stale descriptor EIO", restart_stale_descriptor);
     run_check("close of a stale descriptor", restart_close_of_a_stale_descriptor);
     run_check("open after restart", restart_open_after);
     run_check("current directory reopened", restart_current_directory);
+    run_check("first write after a clean stop", restart_first_write_clean);
+    run_check("first write after a stop that was not clean", restart_first_write_unclean);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

@@ -76,6 +76,23 @@ break-datafs-pred-reset = []
 break-datafs-pred-insert = []
 break-datafs-pred-error = []
 break-datafs-pred-tail = []
+# The reads of a step of the worker (issue #749, `tests_reads`): `break-datafs-step-uncapped` gives the
+# steps of a walk of a deep path no budget of reads, so that one step walks the whole path;
+# `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a
+# directory walks the whole list of pairs in one step.
+break-datafs-step-uncapped = []
+break-datafs-walk-whole-tree = ["pred-map-off"]
+# `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
+# empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).
+break-datafs-statfs-walks = []
+# `break-datafs-window-clean-kept`: the first change after a mount that restored the window does not
+# clear the mark of the record, so a stop that is not clean is taken for a clean one;
+# `break-datafs-walking-unanswered`: the requests that change the tree are served while the volume is
+# walked (`tests_statfs`).
+break-datafs-window-clean-kept = []
+break-datafs-walking-unanswered = []
+# `break-datafs-window-ignored`: the restored window is the whole volume free, whatever the record holds.
+break-datafs-window-ignored = []
 
 [dependencies]
 littlefs = { path = "../../third-party/littlefs" }

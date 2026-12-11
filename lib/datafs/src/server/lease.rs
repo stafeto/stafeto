@@ -701,6 +701,13 @@ impl Server {
         for i in 0..n {
             wants[i] = self.wants(jobs[i].owner, jobs[i].request);
             held[i] = self.held_back(&wants[i]);
+            // A job with a deep path waits while another owns the chains of the walks in steps.
+            if !held[i]
+                && self.deep_owner().is_some_and(|j| j != jobs[i].id)
+                && self.is_deep(jobs[i].owner, jobs[i].request)
+            {
+                held[i] = true;
+            }
             if held[i] {
                 parked |= 1 << i;
             }

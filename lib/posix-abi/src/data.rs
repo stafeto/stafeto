@@ -460,6 +460,9 @@ impl Busy {
 }
 
 /// The status of a reply for a request the service has no job for (WouldBlock).
+/// The pause between two asks of a call the service answers WALKING.
+const WALKING_PAUSE_NS: i64 = 20_000_000;
+
 pub(crate) fn busy_code() -> u32 {
     Status::Kernel(Error::WouldBlock).code()
 }
@@ -710,6 +713,13 @@ fn call_held(
         if status == busy_code() && tries < BUSY_TRIES {
             tries += 1;
             pause_for(1_000_000, firm).map_err(Failed::local)?;
+            continue;
+        }
+        // The service walks its volume after a stop that was not clean, and holds back the calls
+        // that change the tree: the call waits for the end of the walk with no limit of time. A
+        // signal ends the wait where the call may fail with EINTR.
+        if status == p::WALKING {
+            pause_for(WALKING_PAUSE_NS, firm).map_err(Failed::local)?;
             continue;
         }
         // The limit of the process's file size: the layer sends SIGXFSZ for it once the locks are
@@ -1408,7 +1418,7 @@ fn send_window(session: rt::abi::Handle) -> datawin::Sent {
         let mut buffer = [0; MESSAGE_MAX];
         match Reader::new(reply.bytes(&mut buffer)).u32() {
             Ok(0) => return datawin::Sent::Accepted,
-            Ok(status) if status == busy_code() && tries < BUSY_TRIES => {
+            Ok(status) if status == p::WALKING || (status == busy_code() && tries < BUSY_TRIES) => {
                 tries += 1;
                 if pause().is_err() {
                     return datawin::Sent::Failed;
@@ -1871,7 +1881,7 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
             .map_err(|_| EIO)?;
         match status {
             0 => return reply.handles.take::<Channel>(0).map_err(|_| EIO),
-            s if s == busy_code() && tries < BUSY_TRIES => {
+            s if s == p::WALKING || (s == busy_code() && tries < BUSY_TRIES) => {
                 tries += 1;
                 pause()?;
             }
@@ -1912,7 +1922,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
         // A refusal for a limit the caller can lift gives the pass back in the reply.
         let back = reply.handles.take::<Channel>(0);
         match back {
-            Ok(back) if status == busy_code() && tries < BUSY_TRIES => {
+            Ok(back) if status == p::WALKING || (status == busy_code() && tries < BUSY_TRIES) => {
                 tries += 1;
                 pass = back;
                 pause()?;
@@ -2186,7 +2196,7 @@ fn send_clone(
                 let session = reply.handles.take::<Channel>(0).map_err(|_| EIO)?;
                 return Ok((Some(session), birth));
             }
-            s if s == busy_code() && tries < BUSY_TRIES => {
+            s if s == p::WALKING || (s == busy_code() && tries < BUSY_TRIES) => {
                 tries += 1;
                 pause()?;
             }

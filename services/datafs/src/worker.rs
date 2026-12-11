@@ -808,7 +808,38 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         filled_at_mount: volume
             .as_ref()
             .is_some_and(|fs| u64::from(fs.window_state().2) == fs.blocks()),
+        truncated: false,
     };
+    // The walk of the volume in steps: it starts now, for a window that the mount work did not fill,
+    // and the jobs that change the tree wait for its end (`Server::set_walking`).
+    let mut vwalk = VolumeWalk::new();
+    if let Some(fs) = volume.as_mut()
+        && u64::from(fs.window_state().2) != fs.blocks()
+    {
+        // The record of the last clean stop is the window when it is there: the volume is not walked,
+        // and the first change marks the record dirty. With no record (the stop was not clean) the
+        // volume is walked in steps and the requests that change it are answered WALKING.
+        match fs.restore_window() {
+            Ok(datafs::fs::Restored::Whole) => {
+                rt::println!("datafs: the window of the last clean stop is the volume's");
+                idle.first_pending = false;
+            }
+            Ok(datafs::fs::Restored::Truncated) => {
+                rt::println!(
+                    "datafs: the window of the last clean stop is the volume's, with its longest free runs only"
+                );
+                idle.first_pending = false;
+                idle.truncated = true;
+            }
+            _ => {
+                rt::println!("datafs: no window of a clean stop: the volume is walked");
+                fs.walk_begin();
+                server.set_walking(true);
+                vwalk.begin();
+                idle.first_pending = false;
+            }
+        }
+    }
     // What the report of the disk counters said last.
     #[cfg(feature = "count")]
     let mut said = (0u64, 0u64, 0u64);
@@ -854,6 +885,25 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 let d = &fs.device().device;
                 (d.reads, d.writes)
             });
+            // A job with a path too deep for one step is walked in steps first (`Server::prewalk`,
+            // each under a budget of device reads); after a step the job goes to the end of the
+            // queue, so that the jobs that came meanwhile run between the steps.
+            if job.kind == REQUEST
+                && !STOPPING.load(Acquire)
+                && !proto_data::is_root(job.owner)
+                && let Some(fs) = volume.as_mut()
+                && server.prewalk(fs, job.owner, request, i) == datafs::server::Prewalk::More
+            {
+                #[cfg(feature = "steps")]
+                {
+                    let reads = fs.device().device.reads.saturating_sub(reads_before);
+                    job_step(request, i, began, reads, false);
+                    stretch::end();
+                }
+                job.ticket.store(next_ticket(), Release);
+                stats::job_end();
+                continue;
+            }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
             let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
@@ -902,6 +952,18 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         rt::println!(
                             "datafs: probe-restart: the service ends with the exit code 1"
                         );
+                        sys::process_exit(1);
+                    }
+                    // The probe of a clean stop: the volume is put away as at the stop of init (the
+                    // window is saved and the volume unmounted) and the service ends with the exit
+                    // code 1, so that init starts it again.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.die-clean")
+                    {
+                        rt::println!("datafs: probe-restart: the service ends clean");
+                        put_volume(server, fs);
                         sys::process_exit(1);
                     }
                     #[cfg(feature = "steps")]
@@ -1006,7 +1068,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     .as_mut()
                     .map_or(0, |fs| fs.device().device.reads)
                     .saturating_sub(reads_before);
-                longest_job(request, began, reads);
+                job_step(request, i, began, reads, true);
             }
             // The facts of a lapse that jobs waited for, said after the job of the first waiter: the
             // probe of the lease (`cargo xtask data-posix atomic`) judges them.
@@ -1044,6 +1106,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "steps")]
             stretch::end();
             stats::job_end();
+            server.prewalk_end(i);
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
             if STOPPING.load(Acquire) {
@@ -1055,7 +1118,11 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             if let Some(fs) = volume.as_mut()
                 && !STOPPING.load(Acquire)
             {
-                tail_slice(server, fs);
+                if vwalk.active {
+                    walk_slice(server, fs, &mut vwalk, &mut idle);
+                } else {
+                    tail_slice(server, fs);
+                }
             }
         }
         // Jobs that wait for a lease run when it lapses: the worker wakes at the first expiry.
@@ -1072,6 +1139,15 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             loop {
                 let _ = sys::receive(&kicks);
             }
+        }
+        // The volume is walked first, a step at a time: nothing that changes the tree goes before the
+        // end of the walk (the jobs that do wait, and so do the copies of tails, the orphans and the
+        // conversion).
+        if vwalk.active
+            && let Some(fs) = volume.as_mut()
+        {
+            walk_slice(server, fs, &mut vwalk, &mut idle);
+            continue;
         }
         // The queue is empty (or holds only jobs that wait for a copy): the copy of a tail goes on.
         if let Some(fs) = volume.as_mut()
@@ -1212,43 +1288,71 @@ const TAIL_STEP_KIND: u16 = u16::MAX;
 /// One step of the copy of a tail (`Server::tail_step`): whether one ran. The steps build measures
 /// it as a stretch of its own and says the longest so far, `datafs: tail step longest N us`.
 fn tail_slice(server: &mut Server, fs: &mut Volume) -> bool {
+    // The copy of a tail takes blocks: it waits for the end of the walk of the volume.
+    if server.walking() {
+        return false;
+    }
     #[cfg(feature = "steps")]
     let began = rt::time::now();
+    #[cfg(feature = "steps")]
+    let reads_before = fs.device().device.reads;
     #[cfg(feature = "steps")]
     stretch::begin(TAIL_STEP_KIND);
     let ran = server.tail_step(fs);
     #[cfg(feature = "steps")]
     {
         stretch::end();
-        static LONGEST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        static LONGEST: [core::sync::atomic::AtomicU64; 2] =
+            [const { core::sync::atomic::AtomicU64::new(0) }; 2];
         let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
-        if ran && us > LONGEST.load(Relaxed) {
-            LONGEST.store(us, Relaxed);
-            rt::println!("datafs: tail step longest {us} us");
+        let reads = fs.device().device.reads.saturating_sub(reads_before);
+        if ran && (us > LONGEST[0].load(Relaxed) || reads > LONGEST[1].load(Relaxed)) {
+            LONGEST[0].fetch_max(us, Relaxed);
+            LONGEST[1].fetch_max(reads, Relaxed);
+            rt::println!("datafs: tail step longest {us} us ({reads} disk reads)");
         }
     }
     ran
 }
 
-/// The longest job of each method so far, in microseconds, under the feature `steps` (the probe of
-/// the steps of the loop reads the lines): a job that takes longer than the last of its method says
-/// so, `datafs: job <method> longest <us> us (<reads> disk reads)`. The time is the worker's whole job, disk waits
-/// included, from the pick-up to the reply.
+/// A step of a job in the steps build, in microseconds and device reads (the probe of the steps of
+/// the loop reads the lines): the longest step of each method so far, `datafs: job <method>
+/// longest <us> us (<reads> disk reads)`, said when a step takes longer than the last of its method
+/// or reads more (the gate of the reads of a step, `datafs::reads`), and the most reads a whole job
+/// of the method made over its steps, `datafs: job <method> most <reads> disk reads in <steps>
+/// steps`, said when it grows (told only, no gate). The time is the worker's whole
+/// step, disk waits included, from the pick-up to the reply or to the end of the walk's step.
 #[cfg(feature = "steps")]
-fn longest_job(request: &[u8], began: u64, reads: u64) {
-    static LONGEST: [core::sync::atomic::AtomicU64; 64] =
+fn job_step(request: &[u8], job: usize, began: u64, reads: u64, last: bool) {
+    static LONGEST: [[core::sync::atomic::AtomicU64; 2]; 64] =
+        [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; 64];
+    static MOST: [core::sync::atomic::AtomicU64; 64] =
         [const { core::sync::atomic::AtomicU64::new(0) }; 64];
+    static TOTAL: [[core::sync::atomic::AtomicU64; 2]; JOBS] =
+        [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; JOBS];
     let Some(number) = request.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]])) else {
         return;
     };
     let Some(method) = proto_data::Method::from_number(number) else {
         return;
     };
+    let total = &TOTAL[job % JOBS];
+    total[0].fetch_add(reads, Relaxed);
+    total[1].fetch_add(1, Relaxed);
     let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
-    let slot = &LONGEST[usize::from(number) % LONGEST.len()];
-    if us > slot.load(Relaxed) {
-        slot.store(us, Relaxed);
+    let slot = usize::from(number) % 64;
+    let (time, most) = (&LONGEST[slot][0], &LONGEST[slot][1]);
+    if us > time.load(Relaxed) || reads > most.load(Relaxed) {
+        time.fetch_max(us, Relaxed);
+        most.fetch_max(reads, Relaxed);
         rt::println!("datafs: job {method:?} longest {us} us ({reads} disk reads)");
+    }
+    if last {
+        let (all, steps) = (total[0].swap(0, Relaxed), total[1].swap(0, Relaxed));
+        if all > MOST[slot].load(Relaxed) {
+            MOST[slot].store(all, Relaxed);
+            rt::println!("datafs: job {method:?} most {all} disk reads in {steps} steps");
+        }
     }
 }
 
@@ -1285,6 +1389,9 @@ struct Idle {
     tries: u32,
     /// The window was full when the mount work ended (a directory made at mount filled it).
     filled_at_mount: bool,
+    /// The window is the record of a clean stop that kept the longest runs only: a walk in the quiet
+    /// makes it whole.
+    truncated: bool,
 }
 
 /// Whether a walk in the idle would help: the blocks that removals, truncations and replacing
@@ -1295,7 +1402,116 @@ fn refresh_wanted(fs: &Volume, idle: &Idle) -> bool {
     if idle.refresh_failed || STOPPING.load(Acquire) {
         return false;
     }
-    datafs::idle::refresh_wanted(fs.blocks(), fs.freed_estimate(), fs.window_short())
+    idle.truncated
+        || datafs::idle::refresh_wanted(fs.blocks(), fs.freed_estimate(), fs.window_short())
+}
+
+/// The walk of the volume in steps (`Fs::walk_begin`, `Fs::walk_step`) that starts when the service
+/// does: the totals for its line.
+struct VolumeWalk {
+    active: bool,
+    reads: u64,
+    steps: u32,
+    began: u64,
+    /// The budget's counters and the wait for the disk when the walk began (the steps build).
+    #[cfg(feature = "steps")]
+    ran: (u64, u64),
+    #[cfg(feature = "steps")]
+    waited: u64,
+}
+
+impl VolumeWalk {
+    const fn new() -> Self {
+        VolumeWalk {
+            active: false,
+            reads: 0,
+            steps: 0,
+            began: 0,
+            #[cfg(feature = "steps")]
+            ran: (0, 0),
+            #[cfg(feature = "steps")]
+            waited: 0,
+        }
+    }
+
+    fn begin(&mut self) {
+        self.active = true;
+        self.began = rt::time::ticks_to_ns(rt::time::now());
+        #[cfg(feature = "steps")]
+        {
+            self.ran = work_ran();
+            self.waited = WAITED.load(Relaxed);
+        }
+    }
+}
+
+/// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
+/// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
+/// walk of the idle time (`idle_walk`) makes the first walk as it did before.
+fn walk_slice(server: &mut Server, fs: &mut Volume, w: &mut VolumeWalk, idle: &mut Idle) {
+    use datafs::fs::WalkStep;
+    #[cfg(feature = "steps")]
+    let began = rt::time::now();
+    let reads_before = fs.device().device.reads;
+    let step = fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS);
+    let reads = fs.device().device.reads.saturating_sub(reads_before);
+    w.reads += reads;
+    w.steps += 1;
+    #[cfg(feature = "steps")]
+    {
+        static LONGEST: [core::sync::atomic::AtomicU64; 2] =
+            [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+        let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
+        if us > LONGEST[0].load(Relaxed) || reads > LONGEST[1].load(Relaxed) {
+            LONGEST[0].fetch_max(us, Relaxed);
+            LONGEST[1].fetch_max(reads, Relaxed);
+            rt::println!("datafs: job Walk longest {us} us ({reads} disk reads)");
+        }
+    }
+    let ms = rt::time::ticks_to_ns(rt::time::now()).saturating_sub(w.began) / 1_000_000;
+    match step {
+        WalkStep::More => {}
+        WalkStep::Done => {
+            w.active = false;
+            server.set_walking(false);
+            let used = fs.blocks().saturating_sub(fs.window_free());
+            rt::println!("datafs: the first walk was made in {} steps", w.steps);
+            #[cfg(feature = "steps")]
+            {
+                // What the walk did besides wait for the disk, and the CPU the worker took in it
+                // against the time it lasted (the lines of the probe of the volume, as for a walk
+                // at once).
+                let wall = ms * 1000;
+                let wait =
+                    rt::time::ticks_to_ns(WAITED.load(Relaxed).saturating_sub(w.waited)) / 1000;
+                rt::println!(
+                    "datafs: walk own work {} us of {wall} us, {wait} us in disk reads",
+                    wall.saturating_sub(wait)
+                );
+                if WORK_BUDGET.load(Acquire) != 0 {
+                    let (after, overruns_after) = work_ran();
+                    let cpu = rt::time::ticks_to_ns(after.saturating_sub(w.ran.0)) / 1000;
+                    rt::println!(
+                        "datafs: walk cpu {cpu} us of {wall} us, {} overruns",
+                        overruns_after.saturating_sub(w.ran.1)
+                    );
+                }
+            }
+            rt::println!(
+                "datafs: first walk {used} blocks used, {} reads, {ms} ms",
+                w.reads
+            );
+        }
+        WalkStep::Failed(_) => {
+            w.active = false;
+            server.set_walking(false);
+            idle.first_pending = true;
+            rt::println!(
+                "datafs: the walk of the volume in steps failed after {} reads, {ms} ms",
+                w.reads
+            );
+        }
+    }
 }
 
 /// How a walk ended.
@@ -1390,6 +1606,9 @@ fn idle_walk(fs: &mut Volume, idle: &mut Idle, first: bool) {
         Walked::Done { reads, ms } => {
             let tries = idle.tries;
             idle.tries = 0;
+            if !first {
+                idle.truncated = false;
+            }
             let by = AbortedTries(tries);
             if first {
                 idle.first_pending = false;
@@ -1457,9 +1676,20 @@ fn stop_decision() -> Drain {
 /// The stop: closes what is still open, unmounts the volume and makes its writes durable.
 fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
     let Some(fs) = volume.as_mut() else { return };
+    put_volume(server, fs);
+}
+
+/// `put_away` of a volume.
+fn put_volume(server: &mut Server, fs: &mut Volume) {
     let failed = server.close_all(fs);
     if failed > 0 {
         rt::println!("datafs: {failed} files did not close");
+    }
+    // The window goes in the record of the root, marked clean: the next mount does not walk.
+    match fs.save_window() {
+        Ok(true) => rt::println!("datafs: the window is saved"),
+        Ok(false) => rt::println!("datafs: no window to save"),
+        Err(_) => rt::println!("datafs: the window could not be saved"),
     }
     if fs.unmount().is_err() {
         rt::println!("datafs: unmount failed");

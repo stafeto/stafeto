@@ -81,6 +81,10 @@ struct datafs {
     // The host tests only: the program call (counted from the call that set it, 1 is the next) that
     // answers with a bad block (LFS_ERR_CORRUPT), once; 0 is none.
     uint32_t bad_prog;
+    // The walk of the volume in steps (datafs_walk_begin and datafs_walk_step): the walk, whether
+    // one is under way, and the bits it marks (the scratch of the window until the walk ends).
+    struct lfs_walk walk;
+    uint8_t walk_active;
     lfs_dir_t dir[DATAFS_DIRS];
     uint8_t dir_used[DATAFS_DIRS];
     // The cache of metadata blocks: the block each slot holds, the time of its last use (0 for an
@@ -557,9 +561,146 @@ int datafs_walk(struct datafs *d, void *ctx)
     return err;
 }
 
+// Starts the walk of the volume in steps, for a window that is empty: pass 0 counts the blocks the
+// tree claims, pass 1 marks them in the scratch of the window, and the window is the volume's when
+// the last step ends. Changes of the tree must wait for the end.
+void datafs_walk_begin(struct datafs *d)
+{
+    lfs_walk_begin(&d->lfs, &d->walk, d->lookahead_kept);
+    d->walk_active = 1;
+}
+
+// One step: 1 when the walk has ended (the window is made), 0 when more is to do, or a negative
+// error (a device that failed: the budget of a step ends it so, and the next call goes on).
+int datafs_walk_step(struct datafs *d, void *ctx)
+{
+    d->ctx = ctx;
+    if (!d->walk_active) {
+        return 1;
+    }
+    int err = lfs_walk_step(&d->lfs, &d->walk);
+    if (err) {
+        // no cache labelled with a block it did not load
+        d->lfs.rcache.block = NO_BLOCK;
+        return err;
+    }
+    // The window is the whole volume: the bits of the walk.
+    memcpy(d->lfs.lookahead.buffer, d->lookahead_kept, (d->lfs.block_count + 7) / 8);
+    d->lfs.lookahead.start = 0;
+    d->lfs.lookahead.next = 0;
+    d->lfs.lookahead.size = d->lfs.block_count;
+    d->lfs.lookahead.ckpoint = d->lfs.block_count;
+    d->walk_active = 0;
+    return 1;
+}
+
+// The runs of free blocks of the window as (start, length) pairs of words, for saving it: the window
+// must be the whole volume (as long as it, from any start). The blocks the allocator has handed out
+// (before `next`) are used, and the first `margin` free blocks are left out, so that what the
+// commit that saves the runs takes from the window is not in them. When more runs than `max` are
+// free, the longest `max` or fewer are kept and *truncated is set. Returns the runs, or -1 when the
+// window is not the whole volume.
+static uint32_t window_runs(const struct datafs *d, uint32_t margin, uint32_t min, uint32_t *out,
+                            uint32_t max, uint32_t *total)
+{
+    const uint8_t *buf = d->lfs.lookahead.buffer;
+    const uint32_t n = d->lfs.block_count;
+    const uint32_t start = d->lfs.lookahead.start;
+    const uint32_t next = d->lfs.lookahead.next;
+    // The index of a block in the window: the allocator hands blocks out in the order of the index,
+    // from `next`, so the blocks before it are used and the first `margin` free ones are kept back.
+    uint32_t limit = next, kept = 0;
+    while (kept < margin && limit < n) {
+        if (!(buf[limit / 8] & (1U << (limit % 8)))) {
+            kept++;
+        }
+        limit++;
+    }
+    uint32_t count = 0, runs = 0, b = 0;
+    while (b < n) {
+        uint32_t idx = (b + n - start) % n;
+        if (idx < limit || (buf[idx / 8] & (1U << (idx % 8)))) {
+            b++;
+            continue;
+        }
+        uint32_t first = b;
+        while (b < n) {
+            idx = (b + n - start) % n;
+            if (idx < limit || (buf[idx / 8] & (1U << (idx % 8)))) {
+                break;
+            }
+            b++;
+        }
+        uint32_t len = b - first;
+        runs++;
+        if (len >= min) {
+            if (out && count < max) {
+                out[2 * count] = first;
+                out[2 * count + 1] = len;
+            }
+            count++;
+        }
+    }
+    *total = runs;
+    return count;
+}
+
+int datafs_window_extents(struct datafs *d, uint32_t *out, uint32_t max, uint32_t margin,
+                          uint32_t *truncated)
+{
+    if (d->lfs.lookahead.size != d->lfs.block_count) {
+        return -1;
+    }
+    uint32_t total = 0;
+    uint32_t min = 1;
+    uint32_t count = window_runs(d, margin, min, NULL, 0, &total);
+    while (count > max) {
+        min *= 2;
+        count = window_runs(d, margin, min, NULL, 0, &total);
+    }
+    window_runs(d, margin, min, out, max, &total);
+    *truncated = count != total;
+    return (int)count;
+}
+
+// Installs the runs as the window: every block is used but the runs. Returns 0, or -1 for a run
+// outside the volume.
+int datafs_window_import(struct datafs *d, const uint32_t *runs, uint32_t count)
+{
+    const uint32_t n = d->lfs.block_count;
+    for (uint32_t k = 0; k < count; k++) {
+        if (runs[2 * k] >= n || runs[2 * k + 1] > n - runs[2 * k]) {
+            return -1;
+        }
+    }
+    memset(d->lfs.lookahead.buffer, 0xff, (n + 7) / 8);
+    for (uint32_t k = 0; k < count; k++) {
+        for (uint32_t b = runs[2 * k]; b < runs[2 * k] + runs[2 * k + 1]; b++) {
+            d->lfs.lookahead.buffer[b / 8] &= (uint8_t)~(1U << (b % 8));
+        }
+    }
+    d->lfs.lookahead.start = 0;
+    d->lfs.lookahead.next = 0;
+    d->lfs.lookahead.size = n;
+    d->lfs.lookahead.ckpoint = n;
+    return 0;
+}
+
+// What the walk has found: out[0] whether one is under way, out[1] its pass (0 counts, 1 marks),
+// out[2] the blocks the tree claims so far (the pairs and the lists of the files; all of them when
+// the pass is 1), out[3] the pairs passed.
+void datafs_walk_info(const struct datafs *d, uint32_t *out)
+{
+    out[0] = d->walk_active;
+    out[1] = d->walk.pass;
+    out[2] = d->walk.claimed;
+    out[3] = d->walk.pairs;
+}
+
 int datafs_format(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    d->walk_active = 0;
     mc_clear(d);
     return lfs_format(&d->lfs, &d->cfg);
 }
@@ -571,6 +712,7 @@ int datafs_format(struct datafs *d, void *ctx)
 int datafs_mount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    d->walk_active = 0;
     mc_clear(d);
     int err = lfs_mount(&d->lfs, &d->cfg);
     if (err < 0) {
@@ -863,6 +1005,47 @@ int datafs_opendir_pair(struct datafs *d, void *ctx, uint32_t pair0, uint32_t pa
     return LFS_ERR_NOMEM;
 }
 
+// Where the next walks of a path begin (`struct lfs_find_hint`): the hint `slot` (0 or 1, in the
+// order of the lfs_dir_find calls of the next operation) names the directory that the first `len`
+// bytes of its path give, `depth` components deep, whose metadata pair is `pair0` and `pair1`.
+// `hash` is `datafs_hint_hash` of those bytes. A hint that does not match the path of its call is
+// left unused. The caller clears the hints after the call.
+void datafs_set_hint(struct datafs *d, uint32_t slot, uint32_t len, uint32_t depth, uint32_t hash,
+                     uint32_t pair0, uint32_t pair1)
+{
+    if (slot > 1) {
+        return;
+    }
+    d->lfs.hints[slot].len = len;
+    d->lfs.hints[slot].depth = depth;
+    d->lfs.hints[slot].hash = hash;
+    d->lfs.hints[slot].pair[0] = pair0;
+    d->lfs.hints[slot].pair[1] = pair1;
+    if (d->lfs.nhints <= slot) {
+        d->lfs.nhints = (uint8_t)(slot + 1);
+    }
+    d->lfs.hint_next = 0;
+}
+
+// How many times a commit moved the pair of a directory (`lfs->relocations`).
+uint32_t datafs_relocations(const struct datafs *d)
+{
+    return d->lfs.relocations;
+}
+
+void datafs_clear_hints(struct datafs *d)
+{
+    d->lfs.nhints = 0;
+    d->lfs.hint_next = 0;
+    d->lfs.hints[0].len = 0;
+    d->lfs.hints[1].len = 0;
+}
+
+uint32_t datafs_hint_hash(const char *bytes, uint32_t len)
+{
+    return lfs_crc(0, bytes, len);
+}
+
 int datafs_opendir(struct datafs *d, void *ctx, const char *path)
 {
     d->ctx = ctx;
@@ -1028,7 +1211,8 @@ int datafs_stat_attr(struct datafs *d, void *ctx, const char *path, uint8_t *typ
 // names a directory, `pair` receives the two blocks of its metadata pair, else NO_BLOCK in both.
 int datafs_path_attrs(struct datafs *d, void *ctx, const char *path, uint8_t *type, uint32_t *size,
                       char *name, uint8_t attr, struct lfs_path_attr *out, uint8_t *buffer,
-                      uint32_t each, uint32_t capacity, uint32_t *count, uint32_t *pair)
+                      uint32_t each, uint32_t capacity, uint32_t *count, uint32_t *pair,
+                      uint32_t *pairs, uint32_t pairs_capacity)
 {
     struct lfs_info info;
     lfs_size_t filled = 0;
@@ -1036,7 +1220,8 @@ int datafs_path_attrs(struct datafs *d, void *ctx, const char *path, uint8_t *ty
     d->ctx = ctx;
     pair[0] = NO_BLOCK;
     pair[1] = NO_BLOCK;
-    int err = lfs_path_attrs(&d->lfs, path, &info, attr, out, buffer, each, capacity, &filled, pair);
+    int err = lfs_path_attrs(&d->lfs, path, &info, attr, out, buffer, each, capacity, &filled, pair,
+                             pairs, pairs_capacity);
     *count = filled;
     if (err < 0) {
         return err;
