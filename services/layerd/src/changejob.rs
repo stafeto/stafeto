@@ -2666,7 +2666,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             job.nstages = 0;
         } else {
             if !self.copies.room() {
-                return fail(starting::code(Cause::Copies));
+                // The table is full: the program waits for a place as for a copy (COPYING with the
+                // ticket of the event COPY PLACE, WAIT) and sends its request again. The break
+                // `break-layerd-copy-full-starting` answers STARTING, whose window is 6.2 s.
+                if cfg!(feature = "break-layerd-copy-full-starting") {
+                    return fail(starting::code(Cause::Copies));
+                }
+                job.ticket = crate::copy::Event::CopyPlace.ticket();
+                job.nstages = 0;
+                Self::begin_commit(job);
+                return Ok(None);
             }
             job.copy_kind = kind;
             job.copy_stat = ls;
