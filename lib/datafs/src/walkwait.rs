@@ -290,7 +290,7 @@ mod tests {
         /// The waiter is neither held for good nor lost: it was answered 0 (not stored or taken
         /// back), or it is told, or it is held while the flag is still up.
         fn stranded(&self) -> bool {
-            self.pending.load(Ordering::SeqCst) == false && !self.table.is_empty()
+            !self.pending.load(Ordering::SeqCst) && !self.table.is_empty()
         }
     }
 
