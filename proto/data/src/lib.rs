@@ -854,10 +854,12 @@ pub enum Method {
     Writers = 45,
     ReadOnly = 46,
     ReadWrite = 47,
+    /// Series 0.9: the wait for the end of a walk (`WALK_TICKET`).
+    Wait = 48,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 47;
+pub const METHOD_COUNT: usize = 48;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -908,6 +910,7 @@ impl Method {
         Method::Writers,
         Method::ReadOnly,
         Method::ReadWrite,
+        Method::Wait,
     ];
 
     pub const fn number(self) -> u16 {
@@ -984,7 +987,9 @@ impl Method {
             | Method::PreadInto
             | Method::Release
             | Method::ReaddirAttr
-            | Method::Writers => Replay::Read,
+            | Method::Writers
+            // The wait for the end of a walk changes nothing.
+            | Method::Wait => Replay::Read,
         }
     }
 }
@@ -1041,7 +1046,8 @@ impl Method {
             | Method::Window
             | Method::Release
             | Method::OpenNumbered
-            | Method::MkdirNumbered => false,
+            | Method::MkdirNumbered
+            | Method::Wait => false,
         }
     }
 }
@@ -1218,6 +1224,26 @@ pub fn truncate(handle: u32, size: u64, w: &mut Writer) -> Result<(), Status> {
 pub fn path_call(method: Method, path: &[u8], w: &mut Writer) -> Result<(), Status> {
     start(method, w)?;
     w.bytes(path)
+}
+
+/// The ticket of the event END OF WALK of the data file service: a WAIT that names it asks whether
+/// the walk of the volume (after a stop that was not clean, or the walk beside the changes) is over
+/// (status 0: the request goes again) or goes on (WALKING, and the notification the request brings
+/// is kept until the walk ends). The service has this one event only; any other ticket is INVALID.
+pub const WALK_TICKET: u64 = 1 << 8 | 255;
+
+/// The request WAIT: the ticket, and the handle the request brings (a copy of the caller's channel,
+/// labelled with the ticket and bit 62, with the right to notify).
+pub fn wait(ticket: u64, w: &mut Writer) -> Result<(), Status> {
+    start(Method::Wait, w)?;
+    w.u64(ticket)
+}
+
+/// The ticket of a WAIT.
+pub fn read_wait(mut body: Reader<'_>) -> Result<u64, Status> {
+    let ticket = body.u64()?;
+    body.finish()?;
+    Ok(ticket)
 }
 
 pub fn mkdir(path: &[u8], mode: u32, w: &mut Writer) -> Result<(), Status> {
@@ -2077,7 +2103,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(48), None);
+        assert_eq!(Method::from_number(49), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -2091,10 +2117,11 @@ mod tests {
             (Method::Writers, 45),
             (Method::ReadOnly, 46),
             (Method::ReadWrite, 47),
+            (Method::Wait, 48),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 47);
+        assert_eq!(METHOD_COUNT, 48);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2955,6 +2982,7 @@ mod tests {
             Method::Writers,
             Method::ReadOnly,
             Method::ReadWrite,
+            Method::Wait,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));
@@ -3012,6 +3040,7 @@ mod tests {
         (Method::Writers, Replay::Read),
         (Method::ReadOnly, Replay::Change),
         (Method::ReadWrite, Replay::Change),
+        (Method::Wait, Replay::Read),
     ];
 
     #[test]
