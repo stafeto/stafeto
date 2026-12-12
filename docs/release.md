@@ -4,7 +4,7 @@ A release is a tag `v<version>` on a commit of `main`. From the series 0.8 the f
 
 ## The package host
 
-Every image names the official repository of its series in `/etc/pkg/official`, and the release tools read the same place. The one setting is the file `packages/host.txt`: a single line with the address of the host with no slash at the end, `https://stafeto.github.io/packages` until the owner names the domain. The address of a series is `<host>/<series>/aarch64`. `xtask/src/pkg.rs` (`host()` and `official_address()`) and `tools/pkg_host.py` (used by `tools/dist.py` and `tools/pages.py`) read the file, and a host test fails when another place of the tree holds the address of the pages. When the domain is known, the change is one line, `https://pkg.<domain>`, in the request that sets the version of the series that first has it (0.8.0). An image names the host it was built with, and the index names every file by a relative path, so a move of the host with the DNS record alone needs no new signature of a record.
+Every image names the official repository of its series in `/etc/pkg/official`, and the release tools read the same place. The one setting is the file `packages/host.txt`: a single line with the address of the host with no slash at the end, `https://pkg.stafeto.org` (Cloudflare R2, bucket `stafeto-packages`, set up as `docs/release-local.md` says). The address of a series is `<host>/<series>/aarch64`. `xtask/src/pkg.rs` (`host()` and `official_address()`) and `tools/pkg_host.py` (used by `tools/dist.py` and `tools/pages.py`) read the file, and a host test fails when another place of the tree holds the address of the pages. The host names `pkg.stafeto.org` from the series 0.8 on; an older series keeps the address its images carry. An image names the host it was built with, and the index names every file by a relative path, so a move of the host with the DNS record alone needs no new signature of a record.
 
 ## How a release goes
 
@@ -31,7 +31,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
        sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
 
    They are in `/var/stafeto-build/out/v0.8.0/dist` (the files of "What the release holds").
-7. When the cache is clear, a few minutes after the upload, check what clients see:
+7. When the index cache has run out (the index and its signature are uploaded with `Cache-Control: max-age=300`, so five minutes after the upload), check what clients see:
 
        /usr/local/libexec/stafeto-xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
 

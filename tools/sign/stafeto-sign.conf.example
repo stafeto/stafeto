@@ -2,11 +2,13 @@
 # mode 0644 (the signer refuses a file that another user can write). The file is
 # read by a shell: one NAME=value per line.
 
-# The host name the images carry, without a scheme: pkg.<domain>.
+# The host name the images carry, without a scheme: pkg.stafeto.org.
 PKG_HOST=
-# Outputs BucketName and DistributionId of the stack package-host.yaml.
+# The bucket of the host: stafeto-packages on Cloudflare R2 (docs/release-local.md).
 PKG_BUCKET=
-PKG_DISTRIBUTION=
+# The S3 API of R2: https://<account id>.r2.cloudflarestorage.com, with the account id of the Cloudflare
+# account (no trailing slash). Leave it empty for the S3 of AWS.
+PKG_S3_ENDPOINT=
 
 # The SHA-256 of the pinned xtask (/usr/local/libexec/stafeto-xtask, owner root). Empty
 # until the owner pins one; the signer refuses to run while it is empty, so the plist
@@ -20,4 +22,5 @@ XTASK_SHA256=
 #AWS=/usr/local/bin/aws
 # The profile of the access key of the publisher in /var/stafeto-sign/.aws/.
 #AWS_PROFILE_NAME=stafeto-publish
-#AWS_REGION=eu-central-1
+# "auto" for R2 (the default when PKG_S3_ENDPOINT is set), eu-central-1 for the S3 of AWS.
+#AWS_REGION=auto
