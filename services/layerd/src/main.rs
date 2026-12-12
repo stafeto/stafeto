@@ -3147,7 +3147,7 @@ impl Layerd {
     /// Whether the changes answer WALKING: a write of COMPOSITION came back WALKING and waits for its
     /// new try, or a call of the loop met the walk and waits for the next notice.
     fn walk_goes_on(&self) -> bool {
-        self.core.changes_answer_walking() || self.core.walk_hold
+        self.core.hash.walk_on || self.core.changes_answer_walking() || self.core.walk_hold
     }
 
     /// The walk is over (the changes are answered again): the programs that were answered WALKING and
