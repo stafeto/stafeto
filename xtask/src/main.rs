@@ -14884,6 +14884,62 @@ const IDLE_IRQ_LINE: &str = "idle poll  an interrupt was pending at the end of t
 /// kernel that reads ISR_EL1 every turn: it arrives in the last turn.
 const IDLE_IRQ_NOISE: usize = 2;
 
+/// The line of the probe kernel at the end of the watch: the quiet windows it judged and those that
+/// met a stall of the host between the last look at the interrupt and the look after the window
+/// (`kcore::idlepoll::SPAN_MAX`), which count for nothing.
+const IDLE_WINDOWS_PREFIX: &str = "idle poll  windows judged ";
+/// The most of the judged windows that may be stalls, in percent: past it a kernel that lengthens
+/// every window would hide behind the filter, and the host is too loaded to judge.
+const IDLE_STALL_PERCENT: u64 = 5;
+
+/// The windows judged and the windows stalled, from the line the probe kernel prints at the end of
+/// the watch.
+fn window_counts(lines: &[String]) -> Option<(u64, u64)> {
+    let rest = lines
+        .iter()
+        .find_map(|l| l.strip_prefix(IDLE_WINDOWS_PREFIX))?;
+    let (judged, stalled) = rest.split_once(", stalled ")?;
+    Some((judged.trim().parse().ok()?, stalled.trim().parse().ok()?))
+}
+
+/// The guard of the filter: more than `IDLE_STALL_PERCENT` of the windows filtered as stalls (with
+/// more than `IDLE_IRQ_NOISE` of them, since a run on a quiet host judges a few dozen windows), or no
+/// window judged, fails the run (marked as a timing failure, which runs again alone), so that a
+/// bug that lengthens every window cannot go unseen behind it.
+fn check_stalls(judged: u64, stalled: u64) -> Result<(), String> {
+    if judged == 0 {
+        return Err(format!(
+            "{}the probe kernel judged no window of the poll",
+            ci::TIMING_MARK
+        ));
+    }
+    if stalled > IDLE_IRQ_NOISE as u64 && stalled * 100 > judged * IDLE_STALL_PERCENT {
+        return Err(format!(
+            "{}{stalled} of {judged} windows of the poll met a stall of the host between the looks (limit {IDLE_STALL_PERCENT} percent): the run judges nothing",
+            ci::TIMING_MARK
+        ));
+    }
+    Ok(())
+}
+
+/// The count of the stalls of a run of a probe kernel, printed on its own line; with `guard` the
+/// share of them is checked too (the run of the sound kernel, where the filter is the whole
+/// gate: the run of a kernel with a break proves itself by its late windows, hundreds against a
+/// limit of two, and its windows are longer, so its share of stalls says nothing).
+fn report_stalls(lines: &[String], guard: bool) -> Result<(), String> {
+    let Some((judged, stalled)) = window_counts(lines) else {
+        return Err("the probe kernel printed no line of the windows it judged".into());
+    };
+    println!(
+        "smp idle bell: {stalled} of {judged} windows of the poll met a stall of the host (not counted)"
+    );
+    if guard {
+        check_stalls(judged, stalled)
+    } else {
+        Ok(())
+    }
+}
+
 /// The windows that ended with an interrupt pending while the test of the
 /// pairs and the interrupt ran (the probe kernel prints the line from the arm of the pairs to the end of the interrupt test).
 fn late_windows(lines: &[String]) -> usize {
@@ -14935,6 +14991,7 @@ fn smp_idle_bell() -> Result<(), String> {
     println!(
         "smp idle bell: the kernel without the look at ISR_EL1 is caught: {late} windows of the pairs and the rounds ended with an interrupt pending"
     );
+    report_stalls(&o.lines, false)?;
     Ok(())
 }
 
@@ -15239,6 +15296,7 @@ fn init_tests_in(
                     "{late} windows of the poll of the probe kernel ended with an interrupt pending"
                 ));
             }
+            report_stalls(&o.lines, true)?;
         }
         if variant == Variant::WindowProbe {
             // CPU 1 came 20 ms late to its quiescent point: the suspension
@@ -16754,9 +16812,6 @@ mod tests {
         );
     }
 
-    /// The features `probe-restart` and `hold-lines` of the layer service and the program
-    /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
-    /// default), the plain one and the images of the try-out and of the probes have none of them.
     /// The probe that kills instances of the layer service in a row (`probe-die-first-request`)
     /// lives in one module of the service behind its feature, and the file `/.probe/die-count` it
     /// reads and writes is named nowhere else: a shipped image has neither the code nor the file.
@@ -16799,6 +16854,41 @@ mod tests {
         }
     }
 
+    /// The filter of the stalls in the test of the poll: the line of the probe kernel gives the
+    /// windows judged and stalled, the stall line of a window that did not count is no late window,
+    /// and more than 5 percent of stalls (or no window) fails the run.
+    #[test]
+    fn the_stalled_windows_are_filtered_and_their_share_is_guarded() {
+        let lines: Vec<String> = [
+            "idle poll  an interrupt was pending at the end of the window",
+            "idle poll  a stall of 20000 ticks lay before the look: not counted",
+            "idle poll  a stall of 90000 ticks lay before the look: not counted",
+            "idle poll  windows judged 3000, stalled 120",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Only the line of a window with no stall counts against the kernel.
+        assert_eq!(super::late_windows(&lines), 1);
+        assert_eq!(super::window_counts(&lines), Some((3000, 120)));
+        assert_eq!(super::window_counts(&lines[..3]), None);
+        // 5 percent is the limit: 150 of 3000 passes, 151 fails, and no window fails.
+        assert!(super::check_stalls(3000, 150).is_ok());
+        let over = super::check_stalls(3000, 151).unwrap_err();
+        assert!(
+            over.contains("151 of 3000") && over.starts_with(super::ci::TIMING_MARK),
+            "{over}"
+        );
+        assert!(super::check_stalls(0, 0).is_err());
+        // A quiet host judges few windows: two stalls among 23 pass, three fail (13 percent).
+        assert!(super::check_stalls(23, 2).is_ok());
+        assert!(super::check_stalls(23, 3).is_err());
+        // A kernel that lengthens every window shows as all stalls.
+        assert!(super::check_stalls(3000, 3000).is_err());
+    }
+
+    /// The features `probe-restart` and `hold-lines` of the layer service and the program
+    /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
+    /// default), the plain one and the images of the try-out and of the probes have none of them.
     #[test]
     fn the_features_and_the_program_of_the_measurement_stay_out_of_other_images() {
         let check = |programs: &[super::ImageProgram], which: &str| {
