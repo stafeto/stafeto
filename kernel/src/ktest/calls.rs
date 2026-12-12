@@ -11357,7 +11357,7 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
             if crate::budget::entry_deadline(b).is_some_and(|d| d <= now) {
                 *own += 1;
             }
-            // The replenishment of a firing reads the test's time, not the counter.
+            // The replenishment of a firing reads the time of the test.
             sched::REPLENISH_AT.store(now, core::sync::atomic::Ordering::Relaxed);
             timers::fire_at(LEVEL, now);
             sched::REPLENISH_AT.store(0, core::sync::atomic::Ordering::Relaxed);
