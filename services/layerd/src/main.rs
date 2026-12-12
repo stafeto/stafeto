@@ -3515,6 +3515,16 @@ impl Layerd {
                         "layerd: probe-restart: the service ends with the exit code 1 at {} ms of uptime",
                         uptime_ms()
                     );
+                    // The service stands for a while before it ends, so that a request that reaches it
+                    // meanwhile is lost with it: the window of the probe `restartloop` made wide
+                    // (`probe-die-slow`, #916).
+                    #[cfg(feature = "probe-die-slow")]
+                    {
+                        let until = rt::time::now() + rt::time::ns_to_ticks(40_000_000);
+                        while rt::time::now() < until {
+                            core::hint::spin_loop();
+                        }
+                    }
                     sys::process_exit(1);
                 }
                 // An OPEN that creates or writes is a job whatever the path: its walk is in steps and

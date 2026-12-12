@@ -1463,11 +1463,21 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
 /// `layer-posix restartloop`: threads of a running program stat in a loop while the layer service
 /// ends and comes back and while a ROLLBACK rebuilds the index of 8,192 names.
 pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
+    // STAFETO_RESTARTLOOP_TRACE: the layer client says why a call failed (#916).
+    let traced = std::env::var_os("STAFETO_RESTARTLOOP_TRACE").is_some();
     let (output, seconds) = boot_with(
         machine,
         Build {
-            probe: &["phase-restartloop"],
-            layerd: &["probe-restart"],
+            probe: if traced {
+                &["phase-restartloop", "restartloop-trace"]
+            } else {
+                &["phase-restartloop"]
+            },
+            layerd: if std::env::var_os("STAFETO_RESTARTLOOP_SLOWDIE").is_some() {
+                &["probe-restart", "probe-die-slow"]
+            } else {
+                &["probe-restart"]
+            },
             ..Build::default()
         },
         &building_disk()?,
@@ -1479,6 +1489,7 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
         l.contains("layer-posix: restartloop")
             || l.contains("layerd: index of")
             || l.contains("init: layerd ended")
+            || (traced && l.contains("posix-abi: layer"))
     }) {
         println!("{l}");
     }

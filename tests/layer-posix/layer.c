@@ -3917,6 +3917,10 @@ static int walking_first(void) {
 #define LOOP_THREADS 2
 static const char *loop_name[LOOP_THREADS] = {"/bin/layer-posix", "/etc"};
 static volatile int loop_stop;
+/* The times (ms of the clock of the guest) of the two ends of the service and of the ROLLBACK, for the
+ * line that tells a failed call (#916). */
+static volatile long loop_die[2];
+static volatile long loop_rollback_at;
 static volatile int loop_pause;
 static volatile long loop_ok[LOOP_THREADS];
 static volatile long loop_errors[LOOP_THREADS];
@@ -3935,14 +3939,19 @@ static void *loop_stat(void *arg) {
         }
         long t0 = mono_ms();
         int rc = stat(loop_name[at], &st);
+        int err = errno;
         long t1 = mono_ms();
         if (rc == 0) {
             if (loop_ok[at] == 0) loop_first_at[at] = t1;
             loop_ok[at]++;
         } else {
             loop_errors[at]++;
-            loop_errno[at] = errno;
-            if (errno == EIO) loop_eio[at]++;
+            loop_errno[at] = err;
+            if (err == EIO) loop_eio[at]++;
+            /* The call that failed: which, when, and where it stands against the ends of the service. */
+            printf("layer-posix: restartloop: FAILED CALL %ld of the %s thread (%s): errno %d, sent at %ld ms, answered at %ld ms (%ld ms), die 1 at %ld ms, die 2 at %ld ms, rollback at %ld ms; sent %ld ms after die 1, %ld ms after die 2\n",
+                   loop_ok[at] + loop_errors[at], at == 0 ? "lower name" : "layer name", loop_name[at], err, t0, t1, t1 - t0,
+                   loop_die[0], loop_die[1], loop_rollback_at, t0 - loop_die[0], t0 - loop_die[1]);
         }
         if (t1 - t0 > loop_longest[at]) loop_longest[at] = t1 - t0;
         struct timespec p = {0, 2000000};
@@ -4006,6 +4015,7 @@ static int restartloop_first(void) {
     /* The restart: the open of `.die` ends the service; the call itself fails. */
     loop_reset();
     long die = mono_ms();
+    loop_die[0] = die;
     (void)open("/etc/.die", O_RDONLY);
     printf("layer-posix: restartloop: die sent at %ld ms\n", die);
     /* The service that came back is at its build, and the threads wait for it with a notification
@@ -4013,6 +4023,7 @@ static int restartloop_first(void) {
      * of the two calls ends two instances), and the waiting threads must go on with the one after. */
     struct timespec second = {1, 0};
     nanosleep(&second, NULL);
+    loop_die[1] = mono_ms();
     (void)open("/etc/.die", O_RDONLY);
     /* Wait for both loops to be answered by the new instance. */
     for (int tries = 0; tries < 9000; tries++) {
@@ -4036,6 +4047,7 @@ static int restartloop_first(void) {
     /* The ROLLBACK to the lowest layer: the index is built again. */
     loop_reset();
     long r0 = mono_ms();
+    loop_rollback_at = r0;
     int code = run_helper("rollback", "0", NULL);
     long took = mono_ms() - r0;
     printf("layer-posix: restartloop: rollback helper ended with %d\n", code);
