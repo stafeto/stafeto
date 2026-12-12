@@ -739,19 +739,21 @@ impl Service<0> for Datafs {
         if STOPPING.load(Acquire) {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
+        // The method is looked up once: the list of methods is searched in order.
+        let method = Method::from_number(r.method());
         // ADOPT first: a refusal for want of a job gives the pass back.
-        if Method::from_number(r.method()) == Some(Method::Adopt) {
+        if method == Some(Method::Adopt) {
             return self.adopt(r);
         }
         // VERIFY_SESSION needs no disk and no table of the volume: the kernel says whether the
         // offered handle is a session of this service.
-        if Method::from_number(r.method()) == Some(Method::VerifySession) {
+        if method == Some(Method::VerifySession) {
             return self.verify_session(r);
         }
         let owner = r.label();
         // WAIT for the end of a walk is answered here, with no job: it brings the notification the
         // service keeps until the walk is over.
-        if Method::from_number(r.method()) == Some(Method::Wait) {
+        if method == Some(Method::Wait) {
             return self.walk_wait(r, owner);
         }
         // A part of a call that holds a lease takes a job outside the shares.
@@ -760,13 +762,13 @@ impl Service<0> for Datafs {
         });
         // WINDOW brings the memory object of the session's cells. It goes to the worker, which owns
         // it from here (it keeps it or closes it), in the `aux` of the job.
-        if Method::from_number(r.method()) == Some(Method::Window) {
+        if method == Some(Method::Window) {
             return self.window(r, owner);
         }
         let job = self.job_for(owner, holder);
         // Every SESSION arrives with the one root label and shares its jobs: over the share the
         // request waits its turn, and busy answers only a full queue.
-        if Method::from_number(r.method()) == Some(Method::Session) && proto_data::is_root(owner) {
+        if method == Some(Method::Session) && proto_data::is_root(owner) {
             match admit::wait_plan(job.is_some(), self.waiting.len()) {
                 Wait::Run => {}
                 Wait::Defer => return self.wait(r, owner),
@@ -777,7 +779,7 @@ impl Service<0> for Datafs {
             return Answer::Status(busy());
         };
         // The calls that bring or make a handle are the request thread's: a kernel call each, no disk.
-        let (aux, handle) = match Method::from_number(r.method()) {
+        let (aux, handle) = match method {
             Some(Method::Clone) => match self.make(Rights::SEND | Rights::TRANSFER, false) {
                 Ok(made) => (made.0, (Some((Held::Made, made.1)), None)),
                 Err(e) => return Answer::Status(e),
