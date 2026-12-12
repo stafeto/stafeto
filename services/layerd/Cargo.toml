@@ -83,6 +83,9 @@ break-layerd-change-resent = []
 # `break-layerd-walk-spin`: a job held for the walk of the data file service is asked again at the
 # next notice, whatever the wait the change thread made (#910), so the loop spins during a walk.
 break-layerd-walk-spin = []
+# `break-layerd-walk-blocks`: the loop holds one step for 80 ms of the clock while the data file
+# service walks its volume (the row of the cold walk of `layer-posix walking` catches it).
+break-layerd-walk-blocks = []
 # `probe-slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
 # seconds, `cargo xtask layer-restart probe-slow-build`).
 probe-slow-build = []

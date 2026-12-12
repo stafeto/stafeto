@@ -117,6 +117,14 @@ static SERVE_START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 /// kept for the measurements (the feature `steps`).
 #[cfg(feature = "steps")]
 static LONGEST_WALL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The steps of the loop while the data file service walks its volume (the window of the cold
+/// walk, #910): the end of the last step, the steps, the longest wall time of one, and the longest
+/// gap between the ends of two; the period of the heartbeat of init, ns.
+#[cfg(feature = "steps")]
+static WALK_WINDOW: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+#[cfg(feature = "steps")]
+static HEARTBEAT_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Under the feature `steps`, a line when the CPU the loop's budget has charged has grown by 1 ms
 /// since the last line: `layerd: serve ran <us> us in <ms> ms since the start`. The share the loop
@@ -752,6 +760,11 @@ fn main(_: u64) -> u64 {
     }
     // The first step of the build, or READY at once for a service that has nothing to build.
     let _ = sys::notify(&service.step, 1);
+    #[cfg(feature = "steps")]
+    HEARTBEAT_NS.store(
+        args.map_or(0, |a| a.period_ns),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     let config = Config {
         issued: 0,
         heartbeat: Some(Heartbeat {
@@ -4301,6 +4314,28 @@ impl Service<0> for Layerd {
     #[cfg(feature = "steps")]
     fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
         LONGEST_WALL.fetch_max(sample.wall, core::sync::atomic::Ordering::Relaxed);
+        // The window of the walk of the data file service.
+        {
+            use core::sync::atomic::Ordering::Relaxed;
+            let end = rt::time::now();
+            if self.walk_goes_on() {
+                let last = WALK_WINDOW[0].swap(end, Relaxed);
+                if last != 0 {
+                    WALK_WINDOW[3].fetch_max(end.saturating_sub(last), Relaxed);
+                }
+                WALK_WINDOW[1].fetch_add(1, Relaxed);
+                WALK_WINDOW[2].fetch_max(sample.wall, Relaxed);
+            } else if WALK_WINDOW[0].swap(0, Relaxed) != 0 {
+                let us = |t: u64| rt::time::ticks_to_ns(t) / 1000;
+                rt::println!(
+                    "layerd: walk window: {} steps, the longest {} us of wall time, the longest gap between two steps {} us, heartbeat period {} us",
+                    WALK_WINDOW[1].swap(0, Relaxed),
+                    us(WALK_WINDOW[2].swap(0, Relaxed)),
+                    us(WALK_WINDOW[3].swap(0, Relaxed)),
+                    HEARTBEAT_NS.load(Relaxed) / 1000
+                );
+            }
+        }
         // The steps of the rename stage of a change job (the detail 3000 and the number of the
         // step of the stage): the longest of each is told when it grows, for the measurement of
         // the rename over a directory (#910).
@@ -4412,6 +4447,15 @@ impl Service<0> for Layerd {
     }
 
     fn notification(&mut self, notice: Notice) {
+        #[cfg(feature = "break-layerd-walk-blocks")]
+        if self.walk_goes_on() {
+            static BLOCKED: core::sync::atomic::AtomicBool =
+                core::sync::atomic::AtomicBool::new(false);
+            if !BLOCKED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                let from = rt::time::now();
+                while rt::time::ticks_to_ns(rt::time::now().saturating_sub(from)) < 80_000_000 {}
+            }
+        }
         self.tell_stamps();
         // The data file service ended its walk: the changes that were held go on.
         if notice.label == LABEL_WALKEND {
