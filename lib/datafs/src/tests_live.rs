@@ -230,4 +230,53 @@ fn the_walk_begins_early_when_the_window_falls_below_a_quarter() {
         assert!(steps < 10_000);
     }
     assert!(rig.fs.window_free() * 4 >= rig.fs.blocks());
+    // The walk found what there was: the next one waits for more to gain.
+    assert!(rig.fs.walk_gain() < rig.fs.blocks() / 32);
+}
+
+#[test]
+fn a_full_volume_answers_no_space_and_does_not_walk_again_and_again() {
+    let mut rig = Rig::new();
+    let _ = fill_volume(&mut rig, "/d");
+    let h = rig
+        .open(ROOT, b"/more", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    let chunk = pattern(3, 900);
+    let (mut at, mut worst) = (0u64, 0u64);
+    let mut ended = false;
+    for _ in 0..2000 {
+        let mut tries = 0;
+        loop {
+            match raw(&mut rig, |w| p::pwrite(h, at, &chunk, w)) {
+                Ok(_) => {
+                    at += 900;
+                    break;
+                }
+                Err(s) if s.code() == p::NO_SPACE => {
+                    ended = true;
+                    break;
+                }
+                Err(s) if s.code() == p::WALKING => {
+                    tries += 1;
+                    assert!(tries < 6, "the writes wait for walks that find nothing");
+                    while rig.fs.walk_is_live() {
+                        worst = worst.max(step(&mut rig).1);
+                    }
+                    if !rig.fs.walk_is_live() && tries > 1 {
+                        continue;
+                    }
+                    rig.server.begin_live_walk(&mut rig.fs);
+                    while rig.fs.walk_is_live() {
+                        worst = worst.max(step(&mut rig).1);
+                    }
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    assert!(ended, "no NO_SPACE on a full volume");
+    assert!(worst <= u64::from(VOLUME_WALK_STEP_READS));
 }

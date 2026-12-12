@@ -392,6 +392,9 @@ pub struct Server {
     /// The leases on files (`lease.rs`) and the monotonic clock of the worker, in nanoseconds.
     leases: [lease::Lease; p::LEASES],
     mono: u64,
+    /// What began the last walk beside the changes, and the gain, the blocks free in the window and
+    /// the shortfall at that moment, for the service's log.
+    pub begin_note: (&'static str, u64, u64, u64),
     /// The walks of requests since the start, for the tests.
     #[cfg(test)]
     pub(crate) walks: u32,
@@ -677,6 +680,7 @@ impl Server {
             orphan_seq: 0,
             leases: [lease::Lease::EMPTY; p::LEASES],
             mono: 0,
+            begin_note: ("", 0, 0, 0),
             #[cfg(test)]
             walks: 0,
             job_queued: 0,
@@ -1201,6 +1205,7 @@ impl Server {
         // the changes starts (it runs a step between the jobs) and the request that needs a block
         // is asked again. The reads go on.
         if (needs_blocks(request) || changes_tree(request)) && self.window_blocked(fs) {
+            self.begin_note = ("gate", fs.walk_gain(), fs.window_free(), 0);
             self.begin_live_walk(fs);
             return Err(p::code(p::WALKING));
         }
@@ -2139,11 +2144,12 @@ impl Server {
     /// changes, a step between the jobs of the worker (`begin_live_walk`), so a job never walks the
     /// volume. Whether a walk was started.
     fn walk_for<D: Device>(&mut self, fs: &mut Fs<'_, D>, shortfall: u64) -> Res<bool> {
-        if fs.walk_gain() < shortfall {
+        if fs.walk_gain() < fs.live_gain_after() + shortfall {
             return Ok(false);
         }
         // A walk could find that many blocks: it runs beside the changes, a step between the jobs
         // (`begin_live_walk`), and the request is told to ask again, or takes what room there is.
+        self.begin_note = ("request", fs.walk_gain(), fs.window_free(), shortfall);
         self.begin_live_walk(fs);
         Ok(true)
     }
@@ -2159,7 +2165,12 @@ impl Server {
         // given back, a commit may split a pair): the window holds enough for one when it is not
         // below that reserve, and a job never meets the end of the window in the middle.
         let reserve = (fs.blocks() / 8).clamp(2, 16);
-        fs.window_state().2 != 0 && fs.window_free() < reserve && fs.walk_gain() > 0
+        // A walk that ended and found nothing leaves its gain as the floor: another one is worth it
+        // when the gain has grown by the reserve, so a full volume answers NO_SPACE and does not
+        // walk again and again.
+        fs.window_state().2 != 0
+            && fs.window_free() < reserve
+            && fs.walk_gain() >= fs.live_gain_after() + reserve
     }
 
     /// Starts the walk beside the changes when none runs: the files that are open and written are
@@ -2207,7 +2218,9 @@ impl Server {
             return;
         }
         let blocks = fs.blocks();
-        if fs.window_free() * 4 < blocks && fs.walk_gain() >= (blocks / 32).max(64) {
+        let threshold = (blocks / 16).max(64);
+        if fs.window_free() * 4 < blocks && fs.walk_gain() >= fs.live_gain_after() + threshold {
+            self.begin_note = ("early", fs.walk_gain(), fs.window_free(), 0);
             self.begin_live_walk(fs);
         }
     }

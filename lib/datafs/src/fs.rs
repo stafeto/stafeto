@@ -505,6 +505,13 @@ pub struct Fs<'a, D: Device> {
     /// when it began (what is freed meanwhile is counted after it).
     live_rewinds: u32,
     freed_at_live_begin: u64,
+    /// What a walk could gain when the last walk beside the changes ended: the next one waits until
+    /// the gain has grown by the threshold of an early start from there.
+    live_gain_after: u64,
+    /// The blocks free in the window when it was last made whole (a walk, a restore): what the
+    /// allocator has handed out since is the difference, which `next` cannot say (it also counts the
+    /// used blocks it skipped).
+    free_at_window: Option<u64>,
 }
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
@@ -586,6 +593,8 @@ impl<'a, D: Device> Fs<'a, D> {
             live_walk: false,
             live_rewinds: 0,
             freed_at_live_begin: 0,
+            live_gain_after: 0,
+            free_at_window: None,
         };
         // The host tests check the map of predecessors against a walk after every commit when asked
         // (`DATAFS_PRED_CHECK=1 cargo test -p datafs`): the check adds device reads, so the tests that
@@ -765,6 +774,7 @@ impl<'a, D: Device> Fs<'a, D> {
         self.clear_chains();
         self.window_clean = false;
         self.live_walk = false;
+        self.free_at_window = None;
         // SAFETY: the C side works inside `state`, calling back into the device `ctx` names.
         check(self.call(|d, ctx| unsafe { datafs_format(d, ctx) })).map(drop)
     }
@@ -773,6 +783,7 @@ impl<'a, D: Device> Fs<'a, D> {
         self.clear_chains();
         self.window_clean = false;
         self.live_walk = false;
+        self.free_at_window = None;
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_mount(d, ctx) }))?;
         self.mounted = true;
@@ -784,6 +795,7 @@ impl<'a, D: Device> Fs<'a, D> {
         self.clear_chains();
         self.window_clean = false;
         self.live_walk = false;
+        self.free_at_window = None;
         // SAFETY: as above.
         let result = check(self.call(|d, ctx| unsafe { datafs_unmount(d, ctx) }));
         self.mounted = false;
@@ -844,6 +856,8 @@ impl<'a, D: Device> Fs<'a, D> {
         self.device.walk_marks(false);
         done?;
         self.freed = 0;
+        self.live_gain_after = 0;
+        self.free_at_window = Some(self.window_free());
         Ok(())
     }
 
@@ -993,6 +1007,7 @@ impl<'a, D: Device> Fs<'a, D> {
             return Ok(Restored::No);
         }
         self.window_clean = true;
+        self.free_at_window = Some(self.window_free());
         Ok(if record[2] != 0 {
             Restored::Truncated
         } else {
@@ -1057,6 +1072,11 @@ impl<'a, D: Device> Fs<'a, D> {
         self.live_walk = false;
     }
 
+    /// What a walk could gain when the last walk beside the changes ended.
+    pub fn live_gain_after(&self) -> u64 {
+        self.live_gain_after
+    }
+
     /// Whether a walk beside the changes is under way.
     pub fn walk_is_live(&self) -> bool {
         self.live_walk && self.walk_info().active
@@ -1084,6 +1104,11 @@ impl<'a, D: Device> Fs<'a, D> {
                     // walk marked it stays used until the next walk.
                     self.live_walk = false;
                     self.freed = self.freed.saturating_sub(self.freed_at_live_begin);
+                    self.free_at_window = Some(self.window_free());
+                    self.live_gain_after = self.walk_gain();
+                } else {
+                    self.live_gain_after = 0;
+                    self.free_at_window = Some(self.window_free());
                 }
                 WalkStep::Done
             }
@@ -1141,7 +1166,11 @@ impl<'a, D: Device> Fs<'a, D> {
             return 0;
         }
         let (_, next, size) = self.window_state();
-        2 * u64::from(next) + self.freed + self.blocks().saturating_sub(u64::from(size))
+        let handed = match self.free_at_window {
+            Some(free) => free.saturating_sub(self.window_free()),
+            None => u64::from(next),
+        };
+        2 * handed + self.freed + self.blocks().saturating_sub(u64::from(size))
     }
 
     /// The window is filled and holds less than the volume: the allocator walked in the middle of a

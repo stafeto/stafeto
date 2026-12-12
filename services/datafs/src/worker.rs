@@ -1140,8 +1140,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                } else if !live_slice(server, fs) {
-                    tail_slice(server, fs);
+                } else if !tail_slice(server, fs) {
+                    live_slice(server, fs, true);
                 }
             }
         }
@@ -1169,16 +1169,18 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             walk_slice(server, fs, &mut vwalk, &mut idle);
             continue;
         }
-        // A walk beside the changes goes on a step at a time while the queue is empty.
-        if let Some(fs) = volume.as_mut()
-            && !STOPPING.load(Acquire)
-            && live_slice(server, fs)
-        {
-            continue;
-        }
         // The queue is empty (or holds only jobs that wait for a copy): the copy of a tail goes on.
         if let Some(fs) = volume.as_mut()
             && tail_slice(server, fs)
+        {
+            continue;
+        }
+        // A walk beside the changes goes on a step at a time while the queue is empty, after the
+        // work that has to be done (the tails, the conversion and the orphans take their turns).
+        if let Some(fs) = volume.as_mut()
+            && !STOPPING.load(Acquire)
+            && !server.conversion_pending()
+            && live_slice(server, fs, false)
         {
             continue;
         }
@@ -1317,11 +1319,20 @@ const TAIL_STEP_KIND: u16 = u16::MAX;
 /// One step of the walk of the volume beside the changes (#632), at most `VOLUME_WALK_STEP_READS`
 /// reads, between the jobs. The walk begins early: when the window falls below a quarter of the
 /// volume and a walk could give back a good part of the rest. Whether a step ran.
+static LIVE_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static LIVE_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static LIVE_FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-fn live_slice(server: &mut Server, fs: &mut Volume) -> bool {
+fn live_slice(server: &mut Server, fs: &mut Volume, paced: bool) -> bool {
     use datafs::fs::WalkStep;
-    if server.walking() {
+    if server.walking() || server.conversion_pending() {
+        return false;
+    }
+    // Between jobs that follow each other a step runs after at most a fifth of the time: the next
+    // waits four times as long as the last lasted, so the jobs wait for one step at a time and the
+    // walk takes a fifth of the worker. A step in a quiet moment has no such wait.
+    let now = rt::time::ticks_to_ns(rt::time::now());
+    if paced && now < LIVE_NEXT.load(Acquire) {
         return false;
     }
     if !fs.walk_is_live() {
@@ -1334,11 +1345,27 @@ fn live_slice(server: &mut Server, fs: &mut Volume) -> bool {
             return false;
         }
     }
-    match fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS) {
+    if LIVE_STEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 0 {
+        let (why, gain, free, short) = server.begin_note;
+        rt::println!(
+            "datafs: a walk beside the changes began ({why}): gain {gain}, {free} free in the window, shortfall {short}"
+        );
+    }
+    let began = now;
+    let step = fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS);
+    let ended = rt::time::ticks_to_ns(rt::time::now());
+    LIVE_NEXT.store(ended + 4 * ended.saturating_sub(began), Release);
+    match step {
         WalkStep::More => {}
         WalkStep::Done => {
             let used = fs.blocks().saturating_sub(fs.window_free());
-            rt::println!("datafs: a walk beside the changes ended, {used} blocks used");
+            rt::println!(
+                "datafs: a walk beside the changes ended after {} steps, {used} blocks used, gain {} freed {} window {:?}",
+                LIVE_STEPS.swap(0, core::sync::atomic::Ordering::Relaxed),
+                fs.walk_gain(),
+                fs.freed_estimate(),
+                fs.window_state()
+            );
         }
         WalkStep::Failed(_) => {
             LIVE_FAILED.store(true, Release);
