@@ -4692,6 +4692,9 @@ fn write_elf_image(
         if *file == "ramfs" {
             disasm::ram_main_frame(elf, &objdump)?;
         }
+        if *file == "layerd" {
+            disasm::layerd_main_frame(elf, &objdump)?;
+        }
         relibc |= links_relibc(&std::fs::read(elf).map_err(|e| why(e.to_string()))?);
         dynamic |= names_interpreter(&std::fs::read(elf).map_err(|e| why(e.to_string()))?);
         ready |= std::fs::read(elf)
@@ -8204,10 +8207,13 @@ const VOUCH_TICKS_MAX: u64 = 8_000;
 /// print their numbers.
 const TERM_B: u64 = 20_410;
 
-/// The stack of the main thread of the layer service: the table of its sessions (192 records with
-/// their identities), the table of its descriptions, of its jobs and of its copies live in the
-/// frame of `main`, which 192 KiB no longer holds; the state of the emptying of `work/` in steps made it 288 KiB.
-pub(crate) const LAYERD_STACK_SIZE: u32 = 288 * 1024;
+/// The stack of the main thread of the layer service. The frame of `main` holds the table of its
+/// sessions (192 records with their identities), the tables of its descriptions, of its jobs and
+/// of its copies, and not the `Core`, which stands in a static (#905): the frame is about 97 KiB
+/// where it was 199 KiB with two copies of the `Core`. The stack holds the frame at its ceiling
+/// (`disasm::LAYERD_FRAME_MAX`, which every image build checks) and the room for the calls below
+/// it (`disasm::LAYERD_BELOW_MAIN`); a test holds the sum.
+pub(crate) const LAYERD_STACK_SIZE: u32 = 256 * 1024;
 
 /// The bound on the kernel itself: the longest row of the `B on` line of
 /// `kernel_tests` (icount build) may not pass it. The longest paths at
