@@ -269,6 +269,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copyfull") if args.len() == 1 => copy_place(machine),
         Some("copyfull") if args.len() == 2 && args[1] == "breaks" => copy_place_breaks(machine),
         Some("building") if args.len() == 1 => building(machine),
+        Some("walking") if args.len() == 1 => walking(machine),
+        Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
         Some("statstorm") if args.len() == 1 => statstorm(machine),
         Some("statstorm") if args.len() == 2 && args[1] == "breaks" => statstorm_breaks(machine),
@@ -290,7 +292,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1633,6 +1635,137 @@ pub fn read_building(lines: &[String]) -> Result<u32, String> {
     Ok(told)
 }
 
+// --------------------------------------------------------------------------------------- walking
+
+const PASSED_WALKING: &str = "layer-posix: walking checks passed";
+
+/// The check of the walking probe (`cargo xtask layer-posix walking`).
+pub const WALKING_CHECKS: [&str; 1] = [
+    "an open with O_TRUNC waits for the walk of the data file service and a signal ends the wait of another",
+];
+
+const WALKING_PROBE: &[&str] = &["phase-walking"];
+/// The data file service ends on the name `.die` (`probe-restart`).
+const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
+const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+/// The walk must last at least this long for the signal of the probe to land in the middle of it, ms.
+const WALKING_MIN_MS: u64 = 5_000;
+
+fn walking_disk() -> Result<Disk, String> {
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-layer-posix-walking-{}-{}.img",
+        std::process::id(),
+        seq()
+    )));
+    crate::data_image::make_layer_posix_fill_volume(&disk.0, crate::data_image::DEFAULT_SIZE)?;
+    Ok(disk)
+}
+
+/// The time of the walk the new instance of the data file service made after its end, ms, from its
+/// line `datafs: first walk N blocks used, M reads, T ms`.
+pub fn walking_time(lines: &[String]) -> Result<u64, String> {
+    lines
+        .iter()
+        .filter(|l| l.contains("datafs: first walk "))
+        .filter_map(|l| {
+            l.rsplit(", ")
+                .next()?
+                .strip_suffix(" ms")?
+                .parse::<u64>()
+                .ok()
+        })
+        .next_back()
+        .ok_or_else(|| "the data file service told no walk of its volume".to_owned())
+}
+
+/// `layer-posix walking`: the data file service ends and walks a volume of 106,000 reads; an open with
+/// O_TRUNC of a file of the layer waits and succeeds when the walk ends (the file is empty), and a
+/// signal ends the wait of a thread whose handler has no SA_RESTART with EINTR in the middle of the walk.
+pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        WALKING_LIMIT,
+    )?;
+    read_checks(&output.lines, &WALKING_CHECKS, PASSED_WALKING)?;
+    let walk = walking_time(&output.lines)?;
+    if walk < WALKING_MIN_MS {
+        return Err(format!(
+            "layer-posix walking: the walk took {walk} ms, under {WALKING_MIN_MS} ms: the signal cannot land in the middle of it"
+        ));
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix walking on {}: the walk of the data file service took {walk} ms; an open with O_TRUNC waited for it and the file is empty, a signal ended the wait of a thread without SA_RESTART with EINTR, in {seconds} s: ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// The breaks of the walking probe: the feature, whether it belongs to the probe (the client) or to the
+/// layer service, and the line the break leaves. `break-posix-walking-no-retry` gives WALKING to the
+/// caller, who sees EAGAIN; `break-layerd-worker-walk-waits` keeps the worker waiting for the walk, so
+/// no job runs and no WALKING reaches the client.
+const WALKING_BREAKS: [(&str, bool, &str); 2] = [
+    (
+        "break-posix-walking-no-retry",
+        true,
+        "layer-posix: walking: the thread with the handler ended with rc -1 errno 11",
+    ),
+    (
+        "break-layerd-worker-walk-waits",
+        false,
+        "layer-posix: walking: 0 answers WALKING",
+    ),
+];
+
+/// Each break of the walking probe, one boot each: the row fails and says what the break leaves.
+pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, in_probe, line) in WALKING_BREAKS {
+        let mut with = Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            ..Build::default()
+        };
+        if in_probe {
+            with.probe = Box::leak(vec!["phase-walking", feature].into_boxed_slice());
+        } else {
+            with.layerd = Box::leak(vec![feature].into_boxed_slice());
+        }
+        let (output, seconds) = boot_until(
+            machine,
+            with,
+            &walking_disk()?,
+            Vec::new(),
+            WALKING_LIMIT,
+            &[],
+            ENDS,
+        )?;
+        let mine = mine(&output.lines);
+        let passed = mine.iter().any(|l| *l == &PASSED_WALKING[PREFIX.len()..]);
+        let failed = mine
+            .iter()
+            .any(|l| l.starts_with(&format!("{} FAILED", WALKING_CHECKS[0])));
+        let seen = output.lines.iter().any(|l| l.contains(line));
+        if passed || !failed || !seen {
+            return Err(format!(
+                "layer-posix walking breaks: {feature} is not caught (passed {passed}, failed {failed}, line {line:?} seen {seen}); the lines: {mine:?}"
+            ));
+        }
+        println!("layer-posix walking breaks: {feature} is caught: {line} (in {seconds} s)");
+    }
+    Ok(())
+}
+
 /// `layer-posix building`: a build of the index of 40 s, with threads and signals of programs that
 /// wait for it.
 pub fn building(machine: &qemu::Machine) -> Result<(), String> {
@@ -2046,6 +2179,8 @@ pub fn copy(machine: &qemu::Machine) -> Result<(), String> {
     read_checks(&first.lines, &COPY_CHECKS, PASSED_COPY)?;
     read_work_empty(&first.lines)?;
     read_copy_counts(&first.lines)?;
+    // These boots run on the host's clock (no -icount).
+    timer_endings(&first.lines, false)?;
     qemu::expect_stopped_on(
         &first,
         "init: layer-posix ended: exit code 0, not restarted",
@@ -2084,6 +2219,62 @@ fn copy_disk() -> Result<Disk, String> {
     )));
     crate::data_image::make_layer_posix_volume(&disk.0, COPY_DISK_BYTES)?;
     Ok(disk)
+}
+
+/// How long after the timer of a waiter fired the service may tell the same wait, ms: a stall of the
+/// host (a run without -icount) can delay the step of the service past the 250 ms of the timer.
+pub const TIMER_TELL_MS: u64 = 300;
+
+/// The waits for a copy that ended by the timer of the recheck, judged against the telling of the
+/// service. A run under -icount allows none (the virtual time does not stall: a timer ending is a
+/// lost wake). Without it an ending is allowed when the service told that same wait (the ticket)
+/// no earlier than the timer fired and no later than `TIMER_TELL_MS` after it, since the
+/// notification of a telling that came before the timer would have ended the wait; an ending with
+/// no telling in that time is a lost wake. The resend after the ending succeeded when the probe
+/// went on to its other checks.
+pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
+    let number = |text: &str, marker: &str| -> Option<u64> {
+        text.split(marker)
+            .nth(1)?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let endings: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: a wait for a copy ended by the timer: "))
+        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .collect();
+    let told: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|l| l.contains("layerd: told ") && l.contains(" waiters of ticket "))
+        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .collect();
+    if endings.is_empty() {
+        return Ok(());
+    }
+    if icount {
+        return Err(format!(
+            "layer-posix copy: {} waits for a copy ended by the timer under -icount: a lost wake",
+            endings.len()
+        ));
+    }
+    for (ticket, fired) in &endings {
+        let ok = told
+            .iter()
+            .any(|(t, at)| t == ticket && *at + 1 >= *fired && *at <= *fired + TIMER_TELL_MS);
+        if !ok {
+            return Err(format!(
+                "layer-posix copy: a wait for the copy {ticket} ended by the timer at {fired} ms and the service told it no later than {TIMER_TELL_MS} ms after (it told at {:?} ms): a lost wake",
+                told.iter()
+                    .filter(|(t, _)| t == ticket)
+                    .map(|(_, at)| *at)
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Each break of the copy up, one boot each: the probe must fail and name the checks the break is
@@ -2699,6 +2890,20 @@ fn place_boot(
     layerd: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let disk = small_disk("place", PLACE_DISK_BYTES)?;
+    // The tellings of the service are logged (`probe-copies`): the host finds the telling of each wait
+    // that ended by its timer.
+    let layerd: &'static [&'static str] = if layerd.contains(&"probe-copies") {
+        layerd
+    } else {
+        Box::leak(
+            layerd
+                .iter()
+                .copied()
+                .chain(["probe-copies"])
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        )
+    };
     boot_with(
         machine,
         Build {
@@ -2736,12 +2941,8 @@ pub fn copy_place(machine: &qemu::Machine) -> Result<(), String> {
             line.longest_ms
         ));
     }
-    if line.timed != 0 || line.notified < told {
-        return Err(format!(
-            "layer-posix copyfull: {} waits ended by the notification and {} by the timer, the service told {told}",
-            line.notified, line.timed
-        ));
-    }
+    // These boots run on the host's clock (no -icount).
+    place_ends(&line, told, &output.lines, false)?;
     if resent != told || gap > PLACE_GAP_MS {
         return Err(format!(
             "layer-posix copyfull: of {told} waiters told {resent} sent their request again, the worst gap {gap} ms (at most {PLACE_GAP_MS} ms)"
@@ -2752,10 +2953,33 @@ pub fn copy_place(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
     println!(
-        "layer-posix copyfull on {}: 14 writes, 0 failed, the service told {told} waiting programs and all {resent} sent their request again within {gap} ms (worst), {} waits ended by the notification and none by the timer, longest wait {} ms (window {BUSY_WINDOW_MS} ms), shortest {} ms, in {seconds} s: ok",
-        machine.name, line.notified, line.longest_ms, line.shortest_ms
+        "layer-posix copyfull on {}: 14 writes, 0 failed, the service told {told} waiting programs and all {resent} sent their request again within {gap} ms (worst), {} waits ended by the notification and {} by the timer (each told by the service at once), longest wait {} ms (window {BUSY_WINDOW_MS} ms), shortest {} ms, in {seconds} s: ok",
+        machine.name, line.notified, line.timed, line.longest_ms, line.shortest_ms
     );
     Ok(())
+}
+
+/// How the waits of the full table of copies ended: every wait that the service told ended by the
+/// notification or by the timer, and each ending by the timer has the telling of the service for the
+/// same ticket at or after the timer and within 300 ms (`timer_endings`: the verdict of `copy`; under
+/// -icount no ending by the timer passes).
+pub fn place_ends(
+    line: &PlaceLine,
+    told: u64,
+    lines: &[String],
+    icount: bool,
+) -> Result<(), String> {
+    if line.notified + line.timed < told {
+        return Err(format!(
+            "layer-posix copyfull: {} waits ended by the notification and {} by the timer, the service told {told}",
+            line.notified, line.timed
+        ));
+    }
+    if line.timed == 0 {
+        return Ok(());
+    }
+    timer_endings(lines, icount)
+        .map_err(|e| e.replace("layer-posix copy:", "layer-posix copyfull:"))
 }
 
 /// The breaks of the full table of copies: `break-layerd-copy-full-starting` (the old answer
@@ -3122,6 +3346,110 @@ pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_time_of_the_walk_is_read_from_the_line_of_the_data_service() {
+        let lines = vec!["datafs: first walk 197647 blocks used, 97684 reads, 25943 ms".to_owned()];
+        assert_eq!(walking_time(&lines), Ok(25_943));
+        assert!(walking_time(&[]).is_err());
+    }
+
+    fn timer_lines(ending: Option<(u64, u64)>, tell: Option<(u64, u64)>) -> Vec<String> {
+        let mut v = vec![
+            "layer-posix: held waits for a copy ended by the notification 5, by the timer 1"
+                .to_owned(),
+        ];
+        if let Some((ticket, ms)) = ending {
+            v.push(format!(
+                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms"
+            ));
+        }
+        if let Some((ticket, ms)) = tell {
+            v.push(format!(
+                "layerd: told 1 waiters of ticket {ticket} at {ms} ms of uptime"
+            ));
+        }
+        v
+    }
+
+    #[test]
+    fn a_timer_ending_is_allowed_when_the_service_told_that_wait_within_300_ms() {
+        assert_eq!(timer_endings(&timer_lines(None, None), false), Ok(()));
+        // Told 120 ms after the timer: a stall of the host.
+        assert_eq!(
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_120))), false),
+            Ok(())
+        );
+        assert_eq!(
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_300))), false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_timer_ending_with_no_telling_in_300_ms_is_a_lost_wake() {
+        // No telling at all, one for another ticket, one too late, and one before the timer (the
+        // notification of it would have ended the wait).
+        for tell in [None, Some((8, 5_100)), Some((7, 5_301)), Some((7, 4_900))] {
+            let err = timer_endings(&timer_lines(Some((7, 5_000)), tell), false).unwrap_err();
+            assert!(err.contains("lost wake"), "{tell:?}: {err}");
+        }
+    }
+
+    fn place_line_of(notified: u64, timed: u64) -> PlaceLine {
+        PlaceLine {
+            writes: 14,
+            failed: 0,
+            eio: 0,
+            longest_ms: 9_000,
+            shortest_ms: 10,
+            notified,
+            timed,
+        }
+    }
+
+    #[test]
+    fn a_wait_of_the_full_table_that_ended_by_the_timer_passes_with_its_telling_within_300_ms() {
+        // The line the probe tells: 15 by the notification, 1 by the timer, the service told 2.
+        let lines = timer_lines(Some((260, 24_657)), Some((260, 24_660)));
+        assert_eq!(place_ends(&place_line_of(15, 1), 2, &lines, false), Ok(()));
+        // No ending by the timer: the counts alone decide.
+        assert_eq!(place_ends(&place_line_of(16, 0), 2, &[], false), Ok(()));
+    }
+
+    #[test]
+    fn a_wait_of_the_full_table_that_ended_by_the_timer_with_no_telling_is_a_lost_wake() {
+        for tell in [
+            None,
+            Some((261, 24_660)),
+            Some((260, 25_000)),
+            Some((260, 24_000)),
+        ] {
+            let lines = timer_lines(Some((260, 24_657)), tell);
+            let err = place_ends(&place_line_of(15, 1), 2, &lines, false).unwrap_err();
+            assert!(
+                err.contains("lost wake") && err.contains("copyfull"),
+                "{tell:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn under_icount_a_wait_of_the_full_table_that_ended_by_the_timer_fails_and_the_counts_must_cover_the_told()
+     {
+        let lines = timer_lines(Some((260, 24_657)), Some((260, 24_660)));
+        assert!(place_ends(&place_line_of(15, 1), 2, &lines, true).is_err());
+        // Fewer waits ended than the service told.
+        assert!(place_ends(&place_line_of(1, 0), 2, &[], false).is_err());
+    }
+
+    #[test]
+    fn under_icount_any_timer_ending_fails() {
+        assert!(timer_endings(&timer_lines(None, None), true).is_ok());
+        let err =
+            timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_010))), true).unwrap_err();
+        assert!(err.contains("-icount"), "{err}");
+    }
+
     fn lines(names: &[&str]) -> Vec<String> {
         let mut v = vec![
             "layerd: root registered with the process service".to_owned(),
@@ -3343,6 +3671,7 @@ mod tests {
             .chain(&BARE_CHECKS)
             .chain(&RESTART_CHECKS)
             .chain(&BUILDING_CHECKS)
+            .chain(&WALKING_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
             .chain(&ROLLBACK_CHECKS)
@@ -3358,6 +3687,7 @@ mod tests {
             CHECKS.len()
                 + RESTART_CHECKS.len()
                 + BUILDING_CHECKS.len()
+                + WALKING_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()

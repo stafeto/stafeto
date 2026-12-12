@@ -560,9 +560,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             .then(|| self.squash.pend_path[..self.squash.cur.len].to_vec())
     }
 
-    fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
+    pub(crate) fn squash_failure(&mut self, e: proto_wire::Status) -> SquashStep {
         // The data service walks its volume: the move is made again at the next notice.
-        if e == proto_wire::Status::Unknown(proto_data::WALKING) {
+        if e == proto_wire::Status::Unknown(proto_data::WALKING)
+            && !cfg!(feature = "break-layerd-move-walk-failed")
+        {
             self.walk_hold = true;
             return SquashStep::Wait;
         }

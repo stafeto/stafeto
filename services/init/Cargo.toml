@@ -136,6 +136,8 @@ table-posix-fdx = []
 # The pair probe of libwayland (xtask wl-pair): the pools of the client from memfd, and from files.
 table-wl-pair = []
 table-wl-pair-file = []
+# The stress probe of the bounds of sockets with descriptions (xtask wl-pair stress).
+table-wl-stress = []
 # The C probe of sockets (xtask posix-sock).
 table-posix-sock = []
 # The C probe of message queues, semaphores and shared memory (xtask posix-ipc).

@@ -65,6 +65,10 @@ const BATCH: usize = 8;
 /// Where the emptying of `work/` stands: each phase makes at most two calls to the data service.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WorkPhase {
+    /// The listing of `/.layers` for the directories of layers that COMPOSITION does not name.
+    Unnamed,
+    /// The removal of the next of them (one call a step).
+    UnnamedRm,
     Stat,
     /// The list of the moves of a SQUASH that was cut steps out of `work/`.
     Aside,
@@ -90,12 +94,15 @@ struct WorkClear {
     count: usize,
     at: usize,
     kept: bool,
+    /// The layers no row names (found by the listing) and the next number to look at.
+    unnamed: [bool; 100],
+    next: u8,
 }
 
 impl WorkClear {
     const fn new() -> WorkClear {
         WorkClear {
-            phase: WorkPhase::Stat,
+            phase: WorkPhase::Unnamed,
             path: [0; PATH_MAX],
             len: 0,
             handle: 0,
@@ -105,6 +112,8 @@ impl WorkClear {
             count: 0,
             at: 0,
             kept: false,
+            unnamed: [false; 100],
+            next: 0,
         }
     }
 }
@@ -398,6 +407,17 @@ impl Walked {
     pub fn trailing(&self) -> bool {
         self.trailing
     }
+}
+
+/// `from_volume` for the OPEN of a file for a program: the status WALKING of the data service (it did
+/// nothing, since an open with TRUNCATE is a change) is answered `proto_layer::WALKING` on purpose,
+/// and the client asks again every 20 ms with no limit of time.
+/// `break-layerd-walk-open-raw` lets the code of the data service through as it was.
+pub(crate) fn open_from_volume(status: Status) -> Status {
+    if status == Status::Unknown(d::WALKING) && !cfg!(feature = "break-layerd-walk-open-raw") {
+        return st(l::WALKING);
+    }
+    from_volume(status)
 }
 
 /// The mapping of a status of the volume to the status of the names.
@@ -732,7 +752,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                     .map_err(failed)?;
             }
         }
-        self.remove_empty_unnamed().map_err(failed)?;
+        // The directories of layers no row names, and `work/`, are emptied
+        // by the first steps of the build (`clear_work_step`)
+        if cfg!(feature = "break-layerd-unnamed-at-start") {
+            self.remove_empty_unnamed().map_err(failed)?;
+        }
         // `work/` is emptied by the first steps of the build (`clear_work_step`).
         if cfg!(feature = "break-layerd-work-at-start") {
             return self.clear_work().map_err(failed);
@@ -866,6 +890,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// A directory of a layer that COMPOSITION does not name is what a FREEZE left when it was cut
     /// before its commit: it is removed when it is empty, and a line is printed when it is not (a
     /// directory of the volume that holds files is never deleted without a row of COMPOSITION).
+    #[cfg_attr(not(feature = "break-layerd-unnamed-at-start"), allow(dead_code))]
     fn remove_empty_unnamed(&mut self) -> R<()> {
         // One listing of `/.layers`: the directories with a two-digit name that no row names.
         let mut unnamed = [false; 100];
@@ -930,6 +955,49 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     fn work_step(&mut self) -> R<bool> {
         let aside: &[u8] = b"/.layers/q.keep";
         match self.wipe.phase {
+            WorkPhase::Unnamed => {
+                let mut unnamed = [false; 100];
+                let h = self.volume.open(LAYERS_DIR, d::READ | d::DIRECTORY, 0)?;
+                let composition = self.composition;
+                let listed = loop {
+                    let more = self.volume.read_dir(h, &mut |_, kind, name| {
+                        if let [a @ b'0'..=b'9', b @ b'0'..=b'9'] = name
+                            && kind == d::KIND_DIRECTORY
+                        {
+                            let n = (a - b'0') * 10 + (b - b'0');
+                            if composition.layer(n).is_none() {
+                                unnamed[usize::from(n)] = true;
+                            }
+                        }
+                    });
+                    match more {
+                        Ok(true) => {}
+                        Ok(false) => break Ok(()),
+                        Err(e) => break Err(e),
+                    }
+                };
+                let _ = self.volume.close(h);
+                listed?;
+                self.wipe.unnamed = unnamed;
+                self.wipe.next = 0;
+                self.wipe.phase = WorkPhase::UnnamedRm;
+            }
+            WorkPhase::UnnamedRm => {
+                // The numbers no row names are the ones to remove: the others cost no step.
+                while self.wipe.next < 100 && !self.wipe.unnamed[usize::from(self.wipe.next)] {
+                    self.wipe.next += 1;
+                }
+                if self.wipe.next >= 100 {
+                    self.wipe.phase = WorkPhase::Stat;
+                } else {
+                    match self.volume.rmdir(&layer_root(self.wipe.next)) {
+                        Ok(()) => self.unnamed_removed += 1,
+                        Err(Status::Unknown(d::NOT_EMPTY)) => self.unnamed_kept += 1,
+                        Err(e) => return Err(e),
+                    }
+                    self.wipe.next += 1;
+                }
+            }
             WorkPhase::Stat => match self.volume.stat(WORK_DIR) {
                 Ok(_) => self.wipe.phase = WorkPhase::Aside,
                 Err(Status::Unknown(d::NO_ENTRY)) => {
@@ -1780,7 +1848,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let handle = self
             .volume
             .open(path, Self::wire_flags(flags), 0)
-            .map_err(from_volume)
+            .map_err(open_from_volume)
             .map_err(|e| self.moving(e))?;
         self.open_pass(handle, w)
     }
@@ -1894,10 +1962,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
             OpenPhase::Open => {
                 self.freeze_refuses(cont.flags)?;
+                // WALKING is answered as it is (`open_from_volume`): the data service did nothing, so
+                // no description is open and none needs a close; the client asks again.
                 cont.handle = self
                     .volume
                     .open(path, Self::wire_flags(cont.flags), 0)
-                    .map_err(from_volume)
+                    .map_err(open_from_volume)
                     .map_err(|e| self.moving(e))?;
                 cont.phase = OpenPhase::Export;
                 Ok(None)
