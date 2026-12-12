@@ -525,6 +525,8 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 /// rename a file do not ask again.
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
+    // When the last wait for the end of a walk ended (the guard against a loop, `walk_wait`).
+    let mut last_walk_wait: Option<u64> = None;
     let mut reborn = false;
     // An operation that has no EINTR in POSIX waits for the service to its end, whatever handler
     // runs: the window bounds the waits of the root and of STARTING, and the watch of init over
@@ -619,13 +621,15 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             bind(session)?;
             continue;
         }
-        // The data file service walks its volume and nothing was done: the same request goes again
-        // every 20 ms, with no window; a signal ends the wait where the call may fail with EINTR.
-        // (`break-posix-walking-no-retry` gives the status to the caller: EAGAIN.)
+        // The data file service walks its volume and nothing was done: the call waits for the end of
+        // the walk with WAIT (one request for the wait, the service tells it), with no window; a
+        // signal ends the wait where the call may fail with EINTR, and a service that has no such
+        // wait is asked every 20 ms. (`break-posix-walking-no-retry` gives the status to the
+        // caller: EAGAIN.)
         if pure::again(status, crate::data::busy_code()) == pure::Again::Walking {
             WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-walking-no-retry") {
-                crate::data::pause_for(20_000_000, !interruptible)?;
+                crate::data::walk_wait(&mut last_walk_wait, interruptible, KIND_WALK_LAYER)?;
                 continue;
             }
         }
@@ -640,7 +644,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
 /// READY) and by the last wake before the answer: 0 the notification of the service, 1 the timer of
 /// the recheck. A lost notification is hidden by the recheck (the waiter finds the end by itself), so
 /// the probes read these counts: every wait that the service held ends by its notification.
-static WAIT_ENDS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(0) }; 2] }; 2];
+static WAIT_ENDS: [[AtomicU32; 2]; 4] = [const { [const { AtomicU32::new(0) }; 2] }; 4];
 
 /// The ticket and the time (ms of the clock of the system) of the first `TIMER_RING` copy waits that
 /// ended by the timer of the recheck, for the probe that judges them against the service's telling.
@@ -662,7 +666,18 @@ pub fn timer_end(index: usize) -> Option<(u64, u64)> {
 /// The waits of the kind `event` (false a copy, true READY) that the service held and that ended by
 /// its notification, and those that ended by the timer of the recheck.
 pub fn wait_ends(event: bool) -> (u32, u32) {
-    let kind = &WAIT_ENDS[usize::from(event)];
+    wait_ends_of(usize::from(event))
+}
+
+/// The waits for the end of a walk (of the layer service, or of the data file service) that the
+/// service held and that ended by its notification, and those that ended by the timer.
+pub fn walk_wait_ends() -> (u32, u32) {
+    let (a, b) = (wait_ends_of(2), wait_ends_of(3));
+    (a.0 + b.0, a.1 + b.1)
+}
+
+fn wait_ends_of(index: usize) -> (u32, u32) {
+    let kind = &WAIT_ENDS[index];
     (
         kind[0].load(Ordering::Relaxed),
         kind[1].load(Ordering::Relaxed),
@@ -702,11 +717,53 @@ fn wait_copy(ticket: u64, interruptible: bool) -> Result<(), i32> {
     wait_event(ticket, interruptible, false)
 }
 
+/// The service a WAIT goes to, and what the kinds of it differ in: the session, the BIND, the end of the
+/// session, the request and the plan for its answer. The layer service and the data file service
+/// have the same wait for the end of a walk.
+pub(crate) struct WaitTarget {
+    pub ensure: fn(bool) -> Result<rt::abi::Handle, i32>,
+    pub bind: fn(rt::abi::Handle) -> Result<(), i32>,
+    pub forget: fn(rt::abi::Handle),
+    pub build: fn(u64, &mut Writer) -> Result<(), proto_wire::Status>,
+}
+
+const LAYER_TARGET: WaitTarget = WaitTarget {
+    ensure,
+    bind,
+    forget,
+    build: n::write_wait,
+};
+
+/// The kinds of wait: a copy, the event READY, the end of a walk of the layer service, the end of a
+/// walk of the data file service.
+pub(crate) const KIND_WALK_LAYER: usize = 2;
+pub(crate) const KIND_WALK_DATA: usize = 3;
+
+/// The wait for the end of a walk of the layer service: 0 and the caller sends its request again.
+pub(crate) fn wait_walk_layer(interruptible: bool) -> Result<(), i32> {
+    wait_on(
+        &LAYER_TARGET,
+        n::WALK_TICKET,
+        interruptible,
+        KIND_WALK_LAYER,
+    )
+}
+
 /// The wait of `wait_copy`, for a copy (`event` false) or for the event READY of the service
 /// (`event` true: the ticket is `n::READY_TICKET`, BUILDING is the answer that holds the
 /// notification, and a STARTING answer, a table with no place for the waiter, is paused on and asked
 /// again with no window, since the build ends in its own time).
 fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> {
+    wait_on(&LAYER_TARGET, ticket, interruptible, usize::from(event))
+}
+
+/// `wait_event` for any of the kinds and the service (`WaitTarget`).
+pub(crate) fn wait_on(
+    target: &WaitTarget,
+    ticket: u64,
+    interruptible: bool,
+    kind: usize,
+) -> Result<(), i32> {
     let block = crate::threads::own_block();
     let _outer = crate::long::OuterRestart::enter(&block.flags);
     let channel =
@@ -725,10 +782,10 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
     let mut timer_fired_ms = 0u64;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
-        let session = ensure(!interruptible)?;
+        let session = (target.ensure)(!interruptible)?;
         let service = Handle::<Channel>::borrowed(session);
         let mut w = Writer::new();
-        n::write_wait(ticket, &mut w).map_err(|_| EIO)?;
+        (target.build)(ticket, &mut w).map_err(|_| EIO)?;
         let sent = if armed {
             rt::sys::send(&service, w.as_bytes())
         } else {
@@ -755,7 +812,7 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             }
             Err(Error::PeerClosed) => {
                 why!("the session closed during a WAIT: the service went");
-                forget(session);
+                (target.forget)(session);
                 // The tickets of the new instance start again and could match another copy, so the
                 // request that said COPYING goes again (the caller sends it) with no WAIT.
                 return Ok(());
@@ -769,16 +826,17 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
         let Ok(status) = Reader::new(reply.bytes(&mut buffer)).u32() else {
             return Err(EIO);
         };
-        let plan = if event {
-            pure::waited_ready(status, crate::data::busy_code())
-        } else {
-            pure::waited(status, crate::data::busy_code())
+        let plan = match kind {
+            0 => pure::waited(status, crate::data::busy_code()),
+            1 => pure::waited_ready(status, crate::data::busy_code()),
+            KIND_WALK_LAYER => pure::waited_walk(status, crate::data::busy_code(), pure::WALKING),
+            _ => pure::waited_walk(status, crate::data::busy_code(), proto_data::WALKING),
         };
         match plan {
             pure::Waited::Over => {
                 if let Some(how) = last_wake {
-                    WAIT_ENDS[usize::from(event)][how].fetch_add(1, Ordering::Relaxed);
-                    if how == 1 && !event {
+                    WAIT_ENDS[kind][how].fetch_add(1, Ordering::Relaxed);
+                    if how == 1 && kind == 0 {
                         let at = TIMER_COUNT.load(Ordering::Relaxed) as usize;
                         if at < TIMER_RING {
                             TIMER_ENDS[at][0].store(ticket, Ordering::Relaxed);
@@ -792,7 +850,7 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             pure::Waited::Going => armed = true,
             pure::Waited::Bind if !bound => {
                 bound = true;
-                bind(session)?;
+                (target.bind)(session)?;
                 continue;
             }
             pure::Waited::Bind => return Err(EIO),

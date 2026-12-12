@@ -203,13 +203,25 @@ fn steps_verdict(
     Ok(rows)
 }
 
-const fn programs(crash: bool, statfs_walks: bool) -> [ImageProgram; 5] {
+/// The breaks of the service the boots of `fill breaks` may carry: none, or the feature of the datafsd
+/// build.
+const FILL_BREAKS: [&str; 3] = [
+    "break-datafs-statfs-walks",
+    "break-datafs-walk-wake-lost",
+    "break-datafs-walk-wait-never-holds",
+];
+
+const fn programs(crash: bool, extra: Option<usize>) -> [ImageProgram; 5] {
     // The crash runs stop the machine at a sector and count nothing else; the others print the
     // longest step of each kind of the request loop (rt's step-stats).
     let datafs: &'static [&'static str] = if crash {
         &["crash"]
-    } else if statfs_walks {
-        &["steps", "probe-restart", "break-datafs-statfs-walks"]
+    } else if let Some(k) = extra {
+        match k {
+            0 => &["steps", "probe-restart", FILL_BREAKS[0]],
+            1 => &["steps", "probe-restart", FILL_BREAKS[1]],
+            _ => &["steps", "probe-restart", FILL_BREAKS[2]],
+        }
     } else {
         &["steps", "probe-restart"]
     };
@@ -221,11 +233,16 @@ const fn programs(crash: bool, statfs_walks: bool) -> [ImageProgram; 5] {
         ("data-probe", "data-probe", DATA_PROBE_STACK_SIZE, &[]),
     ]
 }
-pub const PROGRAMS: [ImageProgram; 5] = programs(false, false);
-const PROGRAMS_CRASH: [ImageProgram; 5] = programs(true, false);
-/// The service with the break `break-datafs-statfs-walks` (`data-probe fill breaks`).
-const PROGRAMS_STATFS_WALKS: [ImageProgram; 5] = programs(false, true);
-static STATFS_BREAK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const PROGRAMS: [ImageProgram; 5] = programs(false, None);
+const PROGRAMS_CRASH: [ImageProgram; 5] = programs(true, None);
+/// The service with each break of `FILL_BREAKS` (`data-probe fill breaks`).
+const PROGRAMS_BROKEN: [[ImageProgram; 5]; 3] = [
+    programs(false, Some(0)),
+    programs(false, Some(1)),
+    programs(false, Some(2)),
+];
+/// The break the boots carry: 0 none, k the feature `FILL_BREAKS[k - 1]`.
+static FILL_BREAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The disk of a run: named by the process and the variant, removed at the end.
 struct Disk(PathBuf);
@@ -280,8 +297,8 @@ fn image(
     ];
     let programs: &'static [ImageProgram] = if crash_at.is_some() {
         &PROGRAMS_CRASH
-    } else if STATFS_BREAK.load(std::sync::atomic::Ordering::Relaxed) {
-        &PROGRAMS_STATFS_WALKS
+    } else if let k @ 1.. = FILL_BREAK.load(std::sync::atomic::Ordering::Relaxed) {
+        &PROGRAMS_BROKEN[k - 1]
     } else {
         &PROGRAMS
     };
@@ -750,26 +767,38 @@ pub fn fill() -> Result<(), String> {
     Ok(())
 }
 
-/// `data-probe fill breaks`: the service with `break-datafs-statfs-walks` makes the first STATFS at
-/// READY walk the volume inside its request, and the gate of the reads of a step must fail on it.
+/// `data-probe fill breaks`: the service with each break of `FILL_BREAKS`, one run each. With
+/// `break-datafs-statfs-walks` the first STATFS at READY walks the volume inside its request, and the gate
+/// of the reads of a step must fail on it. With `break-datafs-walk-wake-lost` the service does not tell
+/// the waiters when the walk ends, and with `break-datafs-walk-wait-never-holds` it answers WAIT 0 at
+/// once: the row of the wait for the walk must fail on both.
 pub fn fill_breaks() -> Result<(), String> {
-    STATFS_BREAK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let built = Built {
-        kernel: build(Variant::Normal)?,
-    };
-    let caught = qemu::on_cpus(1, || fill_on(&built, 1).map(|_| ()));
-    STATFS_BREAK.store(false, std::sync::atomic::Ordering::Relaxed);
-    match caught {
-        Err(why) if why.contains("blocks of the device") && why.contains("Statfs") => {
-            println!(
-                "data-probe fill breaks: break-datafs-statfs-walks is caught by the gate of the reads of a step ({why})"
-            );
-            Ok(())
-        }
-        other => Err(format!(
-            "data-probe fill breaks: break-datafs-statfs-walks passed the gate: {other:?}"
-        )),
+    for (k, feature) in FILL_BREAKS.iter().enumerate() {
+        FILL_BREAK.store(k + 1, std::sync::atomic::Ordering::Relaxed);
+        let built = Built {
+            kernel: build(Variant::Normal)?,
+        };
+        let caught = qemu::on_cpus(1, || fill_on(&built, 1).map(|_| ()));
+        FILL_BREAK.store(0, std::sync::atomic::Ordering::Relaxed);
+        let caught_by = match (k, &caught) {
+            (0, Err(why)) if why.contains("blocks of the device") && why.contains("Statfs") => {
+                "the gate of the reads of a step"
+            }
+            (1 | 2, Err(why)) if why.contains("the wait for the walk of") => {
+                "the row of the wait for the walk"
+            }
+            _ => {
+                return Err(format!(
+                    "data-probe fill breaks: {feature} passed the gate: {caught:?}"
+                ));
+            }
+        };
+        println!(
+            "data-probe fill breaks: {feature} is caught by {caught_by} ({})",
+            caught.err().unwrap_or_default()
+        );
     }
+    Ok(())
 }
 
 /// What a run on `cpus` CPUs found.
@@ -930,6 +959,8 @@ fn fill_on(built: &Built, cpus: usize) -> Result<Filled, String> {
     })?;
     let unclean_us = qemu::number_after(&unclean_boot, "data-probe: first-write mkdir ")
         .ok_or("no first write in the boot after a stop that was not clean")?;
+    let waited = walk_wait_row(&unclean_boot)?;
+    println!("data-probe fill ({cpus} CPUs): {waited}");
     println!(
         "data-probe fill ({cpus} CPUs): the first write after the statfs of the mount: {clean_us} us after a clean stop, {unclean_us} us after a stop that was not clean (the walk first)"
     );
@@ -943,6 +974,45 @@ fn fill_on(built: &Built, cpus: usize) -> Result<Filled, String> {
         println!("data-probe fill ({cpus} CPUs): {line}");
     }
     Ok(Filled { rate: checked.rate })
+}
+
+/// The row of the wait for the end of the walk (#902): the client of the boot after a kill sent one
+/// request that was answered WALKING and then WAITs, one at first and one for each recheck of 250 ms
+/// (no request every 20 ms: that would be 50 a second), and the service told it when the walk ended.
+fn walk_wait_row(lines: &[String]) -> Result<String, String> {
+    let line = lines
+        .iter()
+        .find(|l| l.contains("data-probe: first-write waited: "))
+        .ok_or("data-probe fill: the boot after a kill told no line of its wait for the walk")?;
+    let n = |after: &str| -> Result<u64, String> {
+        qemu::number_after(std::slice::from_ref(line), after)
+            .ok_or_else(|| format!("data-probe fill: no number after {after:?} in {line:?}"))
+    };
+    let answers = n("first-write waited: ")?;
+    let waits = n(" answers WALKING, ")?;
+    let told = n(" WAITs, ")?;
+    let timed = n(" told by the service, ")?;
+    let walk_ms = lines
+        .iter()
+        .filter(|l| l.contains("datafs: first walk "))
+        .filter_map(|l| {
+            l.rsplit(", ")
+                .next()?
+                .strip_suffix(" ms")?
+                .parse::<u64>()
+                .ok()
+        })
+        .next_back()
+        .ok_or("data-probe fill: the boot after a kill told no walk")?;
+    let bound = walk_ms / 250 + 4;
+    if answers > 2 || waits > bound || told == 0 || timed != 0 {
+        return Err(format!(
+            "data-probe fill: the wait for the walk of {walk_ms} ms took {answers} answers WALKING and {waits} WAITs (at most 2 and {bound}), {told} told by the service, {timed} ended by the timer"
+        ));
+    }
+    Ok(format!(
+        "the wait for the walk of {walk_ms} ms: {answers} answers WALKING, {waits} WAITs (at most {bound}), {told} told by the service, {timed} ended by the timer: ok"
+    ))
 }
 
 /// The first write after a clean stop must not wait for a walk: the call of a mount that restored

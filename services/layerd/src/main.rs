@@ -3111,6 +3111,24 @@ impl Layerd {
                     }
                 }
             }
+            copy::Event::Walk => {
+                let waiter = if r.handles.len() == 1 {
+                    let Ok(handle) = r.handles.take::<Channel>(0) else {
+                        return Answer::Status(Status::Kernel(abi::Error::WrongType));
+                    };
+                    Some(handle)
+                } else {
+                    None
+                };
+                let walking = self.walk_goes_on();
+                match copy::wait_walk(&mut self.waiters, walking, label, r.level(), waiter) {
+                    copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
+                    copy::ReadyWait::Held => st(l::WALKING),
+                    copy::ReadyWait::Full(_) => {
+                        st(layerd::starting::code(layerd::starting::Cause::Copies))
+                    }
+                }
+            }
             copy::Event::CopyPlace => {
                 let waiter = if r.handles.len() == 1 {
                     let Ok(handle) = r.handles.take::<Channel>(0) else {
@@ -3132,6 +3150,30 @@ impl Layerd {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether the changes answer WALKING: a write of COMPOSITION came back WALKING and waits for its
+    /// new try, or a call of the loop met the walk and waits for the next notice.
+    fn walk_goes_on(&self) -> bool {
+        self.core.hash.walk_on || self.core.changes_answer_walking() || self.core.walk_hold
+    }
+
+    /// The walk is over (the changes are answered again): the programs that were answered WALKING and
+    /// wait for the end are told, and send their request again. The break
+    /// `break-layerd-walk-unnotified` tells nobody.
+    fn tell_walk(&mut self) {
+        if cfg!(feature = "break-layerd-walk-unnotified") {
+            return;
+        }
+        let walking = self.walk_goes_on();
+        let mut told = 0;
+        while let Some(notify) = copy::take_walk(&mut self.waiters, walking) {
+            let _ = sys::notify(&notify, 1);
+            told += 1;
+        }
+        if told != 0 {
+            rt::println!("layerd: the end of the walk told to {told} waiting programs");
         }
     }
 
@@ -3964,6 +4006,7 @@ impl Service<0> for Layerd {
             );
             sys::process_exit(BUILD_STALLED);
         }
+        self.tell_walk();
         // A change of level the kernel refused is made again in every step while it is pending
         // (`rt::lend`): no add or remove may be left to trigger it.
         if self.worker_lend.pending().is_some()

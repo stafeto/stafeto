@@ -173,6 +173,7 @@ fn main(_: u64) -> u64 {
         carried: [const { None }; JOBS],
         forgotten: Forgotten::new(),
         waiting: Fifo::new(),
+        walkers: datafs::walkwait::Waiters::new(),
         made: 0,
         ready: false,
         since: 0,
@@ -295,6 +296,8 @@ struct Datafs {
     forgotten: Forgotten<FORGOTTEN>,
     /// The SESSION requests of the root channel that wait for a job, first in, first out.
     waiting: Fifo<Waiting, { admit::WAITING_MAX }>,
+    /// The notifications of the clients that wait for the end of a walk (`datafs::walkwait`).
+    walkers: datafs::walkwait::Waiters<Handle<Channel>, { datafs::walkwait::WAITERS }>,
     /// The sessions and clones of process trees made and not yet closed: the last places of the
     /// table stay for the native clients (`admit::may_make`).
     made: usize,
@@ -567,6 +570,54 @@ impl Datafs {
         }
     }
 
+    /// WAIT with `WALK_TICKET`: 0 when no walk is on (the client sends its request again), WALKING
+    /// while it is, with the copy of the client's channel held for the end. A table with no place for
+    /// the client answers WALKING with nothing held: it asks again after a pause, as before.
+    fn walk_wait(&mut self, r: &mut Request<'_>, owner: u64) -> Answer {
+        let mut body = proto_wire::Reader::new(r.bytes());
+        let ticket = proto_wire::Header::read(&mut body)
+            .and_then(|_| proto_data::read_wait(body))
+            .ok();
+        if ticket != Some(proto_data::WALK_TICKET) {
+            return Answer::Status(proto_data::code(proto_data::INVALID));
+        }
+        if r.handles.len() > 1 {
+            return Answer::Status(Status::BadSize);
+        }
+        let brought = if r.handles.len() == 1 {
+            match r.handles.take::<Channel>(0) {
+                Ok(h) => Some(h),
+                Err(_) => return Answer::Status(proto_data::code(proto_data::BAD_HANDLE)),
+            }
+        } else {
+            None
+        };
+        let walking = match datafs::walkwait::wait(&mut self.walkers, &WALK_PENDING, owner, brought)
+        {
+            datafs::walkwait::Plan::Over(_) => false,
+            datafs::walkwait::Plan::Held | datafs::walkwait::Plan::Full(_) => true,
+        };
+        let code = if walking { proto_data::WALKING } else { 0 };
+        if r.reply().u32(code).is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
+    /// The walk is over (the worker cleared the flag and woke this thread): every client held is told.
+    fn tell_walkers(&mut self) {
+        if WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        while let Some(held) = self.walkers.take() {
+            // `break-datafs-walk-wake-lost`: the service drops the copy and tells nobody, so the
+            // clients end their waits by the recheck timer.
+            if !cfg!(feature = "break-datafs-walk-wake-lost") {
+                let _ = sys::notify(&held, 1);
+            }
+        }
+    }
+
     /// Sends the reply of every finished job and frees it.
     /// At most `SETTLE_AT_ONCE` replies go in one step, so that a step stays short whatever the worker
     /// has finished; when more are done, the service tells itself again and the rest follow.
@@ -688,29 +739,36 @@ impl Service<0> for Datafs {
         if STOPPING.load(Acquire) {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
+        // The method is looked up once: the list of methods is searched in order.
+        let method = Method::from_number(r.method());
         // ADOPT first: a refusal for want of a job gives the pass back.
-        if Method::from_number(r.method()) == Some(Method::Adopt) {
+        if method == Some(Method::Adopt) {
             return self.adopt(r);
         }
         // VERIFY_SESSION needs no disk and no table of the volume: the kernel says whether the
         // offered handle is a session of this service.
-        if Method::from_number(r.method()) == Some(Method::VerifySession) {
+        if method == Some(Method::VerifySession) {
             return self.verify_session(r);
         }
         let owner = r.label();
+        // WAIT for the end of a walk is answered here, with no job: it brings the notification the
+        // service keeps until the walk is over.
+        if method == Some(Method::Wait) {
+            return self.walk_wait(r, owner);
+        }
         // A part of a call that holds a lease takes a job outside the shares.
         let holder = admit::holder_part(r.bytes(), |number| {
             LIVE_LEASES.iter().any(|l| l.load(Acquire) == number)
         });
         // WINDOW brings the memory object of the session's cells. It goes to the worker, which owns
         // it from here (it keeps it or closes it), in the `aux` of the job.
-        if Method::from_number(r.method()) == Some(Method::Window) {
+        if method == Some(Method::Window) {
             return self.window(r, owner);
         }
         let job = self.job_for(owner, holder);
         // Every SESSION arrives with the one root label and shares its jobs: over the share the
         // request waits its turn, and busy answers only a full queue.
-        if Method::from_number(r.method()) == Some(Method::Session) && proto_data::is_root(owner) {
+        if method == Some(Method::Session) && proto_data::is_root(owner) {
             match admit::wait_plan(job.is_some(), self.waiting.len()) {
                 Wait::Run => {}
                 Wait::Defer => return self.wait(r, owner),
@@ -721,7 +779,7 @@ impl Service<0> for Datafs {
             return Answer::Status(busy());
         };
         // The calls that bring or make a handle are the request thread's: a kernel call each, no disk.
-        let (aux, handle) = match Method::from_number(r.method()) {
+        let (aux, handle) = match method {
             Some(Method::Clone) => match self.make(Rights::SEND | Rights::TRANSFER, false) {
                 Ok(made) => (made.0, (Some((Held::Made, made.1)), None)),
                 Err(e) => return Answer::Status(e),
@@ -750,6 +808,7 @@ impl Service<0> for Datafs {
 
     fn gone(&mut self, s: &mut Session<(), 0>) {
         let label = s.label();
+        self.walkers.forget_owner(label);
         // A job of the session still in flight finishes with no one to tell.
         for i in 0..JOBS {
             let mine = state(i).load(Acquire) != FREE
@@ -812,6 +871,7 @@ impl Service<0> for Datafs {
                 }
             }
             self.settle();
+            self.tell_walkers();
             // The worker put the volume away and every reply it made has gone: the service ends.
             if UNMOUNTED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
                 rt::println!("datafs: stopped, {} jobs finished", STOP_JOBS.load(Acquire));

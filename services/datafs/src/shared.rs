@@ -101,6 +101,10 @@ pub fn state(i: usize) -> &'static AtomicU8 {
     unsafe { &(*job(i)).state }
 }
 
+/// A walk of the volume is on, or owed to a client that was told WALKING: the worker sets it before
+/// the reply that says WALKING goes out and clears it first when the walk is over, and only then
+/// wakes the request thread (`datafs::walkwait`).
+pub static WALK_PENDING: AtomicBool = AtomicBool::new(false);
 /// True until the worker has opened the volume or given up.
 pub static STARTING: AtomicBool = AtomicBool::new(true);
 /// The volume is mounted: requests may be served.

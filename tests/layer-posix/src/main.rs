@@ -26,6 +26,14 @@ pub extern "C" fn lp_walking_answers() -> u32 {
     posix_abi::layer::walking_answers()
 }
 
+/// The waits for the end of a walk that the service held and that ended by its notification (`how`
+/// 0) or by the timer of the recheck (`how` 1).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_walk_wait_ends(how: i32) -> u32 {
+    let (notified, timed) = posix_abi::layer::walk_wait_ends();
+    if how == 0 { notified } else { timed }
+}
+
 /// The ticket and the time (ms of the clock of the system) of the `index`th copy wait that ended by
 /// the timer of the recheck: 1 and the two values written, or 0 when there is none.
 ///

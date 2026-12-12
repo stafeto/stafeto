@@ -154,6 +154,10 @@ pub struct Hashing {
     /// The write in flight came back WALKING from the data service and is sent again: the changes
     /// answer WALKING meanwhile, the reads go on (`Core::write_walking`).
     pub walking_write: bool,
+    /// The walk of the data service holds a write of COMPOSITION from the first answer WALKING until a
+    /// write ends otherwise (`walking_write` goes down in between, each time the write is sent
+    /// again): what the programs that wait for the end of the walk look at.
+    pub walk_on: bool,
     /// When the write that came back WALKING is sent again (ticks of the loop's clock).
     pub walk_write_at: u64,
     pub check: Option<CheckRun>,
@@ -190,6 +194,7 @@ impl Hashing {
             committing: false,
             in_flight: None,
             walking_write: false,
+            walk_on: false,
             walk_write_at: 0,
             check: None,
             degraded: false,
@@ -609,6 +614,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.work.unlock(COMMIT_LOCK);
         self.hash.committing = false;
         self.hash.walking_write = false;
+        self.hash.walk_on = false;
         let kind = self.hash.in_flight.take();
         let Some(kind) = kind else {
             return Err(l::INVALID);
@@ -1064,6 +1070,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.work.unlock(COMMIT_LOCK);
         self.hash.committing = false;
         self.hash.walking_write = false;
+        self.hash.walk_on = false;
         self.hash.in_flight = None;
     }
 
