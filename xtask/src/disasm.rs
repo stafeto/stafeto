@@ -73,15 +73,46 @@ pub fn ram_main_frame(elf: &Path, objdump: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn immediate(text: &str) -> Result<usize, String> {
+/// The frame of the layer service's `main`: the tables of its sessions and jobs and the copies of
+/// its `Core` once made it 203,616 bytes, which its stack had to hold (#905). The ceiling is the
+/// frame of the one `Core` in a static and 5 KiB.
+pub fn layerd_main_frame(elf: &Path, objdump: &Path) -> Result<(), String> {
+    let frame = check_main_frame(&disassemble(elf, objdump)?, "layerd", LAYERD_FRAME_MAX)?;
+    let stack = crate::LAYERD_STACK_SIZE as usize;
+    if frame + LAYERD_BELOW_MAIN > stack {
+        return Err(format!(
+            "the stack of layerd ({stack} bytes) does not hold its frame ({frame}) and {LAYERD_BELOW_MAIN} for the calls below it"
+        ));
+    }
+    println!("layerd main frame: {frame} bytes (limit {LAYERD_FRAME_MAX})");
+    Ok(())
+}
+
+/// The most the frame of the layer service's `main` may be, in bytes. The stack of the service
+/// (`LAYERD_STACK_SIZE`) holds this and `LAYERD_BELOW_MAIN`.
+pub const LAYERD_FRAME_MAX: usize = 102 * 1024;
+
+/// What the stack of the layer service keeps for the calls below `main`: the 64 KiB frame of
+/// `touch_stack` and the deepest path of a request (the stack of 288 KiB held 91 KiB of them
+/// beside a frame of 199 KiB).
+pub const LAYERD_BELOW_MAIN: usize = 96 * 1024;
+
+fn immediate(text: &str, what: &str) -> Result<usize, String> {
     let text = text.trim().strip_prefix('#').unwrap_or(text.trim());
     let (digits, base) = text
         .strip_prefix("0x")
         .map_or((text, 10), |digits| (digits, 16));
-    usize::from_str_radix(digits, base).map_err(|_| format!("unknown RAM frame immediate: {text}"))
+    usize::from_str_radix(digits, base)
+        .map_err(|_| format!("unknown {what} frame immediate: {text}"))
 }
 
 fn check_ram_main_frame(text: &str) -> Result<usize, String> {
+    check_main_frame(text, "RAM", 8192)
+}
+
+/// The frame of `__rt_main` in the disassembly `text`: the registers it saves, the stack probe
+/// (every page of it) and the rest; an error above `limit` bytes. `what` names the service.
+fn check_main_frame(text: &str, what: &str, limit: usize) -> Result<usize, String> {
     let (mut active, mut found, mut frame) = (false, false, 0);
     let mut probe = None;
     for line in text.lines() {
@@ -104,11 +135,11 @@ fn check_ram_main_frame(text: &str) -> Result<usize, String> {
             .trim();
         let parts: Vec<_> = operands.split(',').map(str::trim).collect();
         if mnemonic == "sub" && parts.len() >= 3 && parts[1] == "sp" {
-            let value = immediate(parts[2])?;
+            let value = immediate(parts[2], what)?;
             let shift = match parts.get(3).copied() {
                 None => 1,
                 Some("lsl #12") => 4096,
-                Some(other) => return Err(format!("unknown RAM frame shift: {other}")),
+                Some(other) => return Err(format!("unknown {what} frame shift: {other}")),
             };
             if parts[0] == "sp" {
                 frame += value * shift;
@@ -116,30 +147,30 @@ fn check_ram_main_frame(text: &str) -> Result<usize, String> {
                 && shift == 4096
                 && (probe.replace(value).is_some() || value == 0)
             {
-                return Err("unknown RAM main stack probe".into());
+                return Err(format!("unknown {what} main stack probe"));
             }
         }
         if matches!(mnemonic, "stp" | "str")
             && let Some((_, suffix)) = operands.split_once("[sp, #-")
             && let Some((amount, _)) = suffix.split_once("]!")
         {
-            frame += immediate(amount)?;
+            frame += immediate(amount, what)?;
         }
         if matches!(mnemonic, "add" | "mov" | "and")
             && parts.first().copied() == Some("sp")
             && (mnemonic != "add" || parts.get(2).is_none_or(|part| !part.starts_with('#')))
         {
-            return Err("dynamic RAM main stack adjustment".into());
+            return Err(format!("dynamic {what} main stack adjustment"));
         }
     }
     if !found {
-        return Err("RAM main symbol missing".into());
+        return Err(format!("{what} main symbol missing"));
     }
     if let Some(pages) = probe {
         frame += (pages - 1) * 4096;
     }
-    if frame > 8192 {
-        return Err(format!("RAM main frame {frame} exceeds 8192 bytes"));
+    if frame > limit {
+        return Err(format!("{what} main frame {frame} exceeds {limit} bytes"));
     }
     Ok(frame)
 }
@@ -666,6 +697,18 @@ mod tests {
             Err("RAM main frame 22656 exceeds 8192 bytes".into())
         );
         assert!(super::check_ram_main_frame("0000000000200000 <other>:\n").is_err());
+        // The layer service: the frame of the build with one Core in a static, and the one that
+        // grew past the ceiling.
+        let layerd = "0000000000243478 <__rt_main>:\n243478: \tstp\tx29, x30, [sp, #-0x60]!\n24347c: \tstp\tx28, x27, [sp, #0x10]\n243490: \tsub\tx9, sp, #0x18, lsl #12\n243494: \tsub\tsp, sp, #0x1, lsl #12\n243498: \tcmp\tsp, x9\n24349c: \tstr\txzr, [sp]\n2434a0: \tb.ne\t0x243494 <__rt_main+0x1c>\n2434a4: \tsub\tsp, sp, #0x310\n";
+        assert_eq!(
+            super::check_main_frame(layerd, "layerd", super::LAYERD_FRAME_MAX),
+            Ok(99_184)
+        );
+        let grown = layerd.replace("#0x18, lsl #12", "#0x1a, lsl #12");
+        assert_eq!(
+            super::check_main_frame(&grown, "layerd", super::LAYERD_FRAME_MAX),
+            Err("layerd main frame 107376 exceeds 104448 bytes".into())
+        );
         assert!(
             super::check_ram_main_frame(
                 "0000000000200000 <__rt_main>:\n200000: \tsub\tsp, sp, x9\n"
@@ -674,6 +717,19 @@ mod tests {
         );
     }
     use super::*;
+
+    /// The stack of the layer service holds the ceiling of the frame of its `main` and the room
+    /// for the calls below it.
+    #[test]
+    fn the_stack_of_the_layer_service_holds_its_frame_and_the_room_below_it() {
+        assert!(
+            crate::LAYERD_STACK_SIZE as usize >= LAYERD_FRAME_MAX + LAYERD_BELOW_MAIN,
+            "{} < {} + {}",
+            crate::LAYERD_STACK_SIZE,
+            LAYERD_FRAME_MAX,
+            LAYERD_BELOW_MAIN
+        );
+    }
 
     /// A disassembly of the six functions `check_smp_order` reads, with
     /// the lines of `broken` replaced by the text given for them.
