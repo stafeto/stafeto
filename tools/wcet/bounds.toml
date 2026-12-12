@@ -924,7 +924,13 @@ why = "the halt after a call that never returns (wfe, b): a stop of the kernel, 
 function = "kernel::timer::post_fired"
 at = "0x48"
 bound = 8
-why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8"
+why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8; this offset (0x48) is the loop of the production kernel"
+
+[[loop]]
+function = "kernel::timer::post_fired"
+at = "0x50"
+bound = 8
+why = "the same loop in the build of the kernel tests (feature ktest), where the firing of a budget counts itself: eight bytes further, so this offset (0x50) belongs to that build and 0x48 to the production kernel"
 
 [[loop]]
 function = "kernel::timer::fire_at"
