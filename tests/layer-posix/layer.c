@@ -51,6 +51,8 @@
 extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
+extern unsigned lp_recheck_waits(void);
+extern unsigned lp_recheck_armed(void);
 extern unsigned lp_walking_answers(void);
 extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *ms);
 extern unsigned lp_retries(void);
@@ -3975,6 +3977,16 @@ static void loop_wait_answered(void) {
     }
 }
 
+static int recheck_armed_in_every_wait(const char *when) {
+    unsigned waits = lp_recheck_waits(), armed = lp_recheck_armed();
+    printf("layer-posix: restartloop: the recheck was armed in %u of %u waits %s\n", armed, waits, when);
+    if (waits == 0 || armed != waits) {
+        printf("layer-posix: restartloop: the recheck of a held wait was left out (%u armed of %u)\n", armed, waits);
+        return 0;
+    }
+    return 1;
+}
+
 static int restartloop_first(void) {
     pthread_t id[LOOP_THREADS];
     loop_stop = 0;
@@ -3987,6 +3999,10 @@ static int restartloop_first(void) {
     struct timespec rest = {2, 0};
     nanosleep(&rest, NULL);
     printf("layer-posix: restartloop: the first instance answers, %ld and %ld calls\n", loop_ok[0], loop_ok[1]);
+    /* The threads waited for the first build with a notification the service held: every such wait
+     * sets the timer of the recheck, which is what finds a service that ended under the wait. The
+     * count does not depend on the timing of the restart that follows. */
+    if (!recheck_armed_in_every_wait("after the first build")) return 20;
     /* The restart: the open of `.die` ends the service; the call itself fails. */
     loop_reset();
     long die = mono_ms();
@@ -4027,6 +4043,7 @@ static int restartloop_first(void) {
     loop_stop = 1;
     for (long k = 0; k < LOOP_THREADS; k++) pthread_join(id[k], NULL);
     loop_tell("rollback", took);
+    if (!recheck_armed_in_every_wait("at the end")) return 20;
     long rollback_errors = loop_errors[0] + loop_errors[1];
     long rollback_eio = loop_eio[0] + loop_eio[1];
     if (code != 0 || restart_errors != 0 || rollback_errors != 0) {

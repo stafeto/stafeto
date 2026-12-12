@@ -669,6 +669,21 @@ pub fn wait_ends(event: bool) -> (u32, u32) {
     )
 }
 
+/// The waits of a held notification that came to the point of asking again later (`waits`) and the
+/// timers of the recheck that were set there (`armed`). The two are equal unless the break
+/// `break-posix-wait-no-recheck` leaves the timer out, so a probe that asserts the equality catches
+/// that break whatever the timing of a restart.
+static RECHECK_WAITS: AtomicU32 = AtomicU32::new(0);
+static RECHECK_ARMED: AtomicU32 = AtomicU32::new(0);
+
+/// The counts of `RECHECK_WAITS` and `RECHECK_ARMED`.
+pub fn recheck_counts() -> (u32, u32) {
+    (
+        RECHECK_WAITS.load(Ordering::Relaxed),
+        RECHECK_ARMED.load(Ordering::Relaxed),
+    )
+}
+
 /// How long a thread waits for the notification of the service before it asks again: the service
 /// may have ended with the thread's copy of its channel, and no notification would ever come.
 const WAIT_RECHECK_NS: u64 = 250_000_000;
@@ -811,11 +826,13 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             let timer = Handle::<rt::handle::Timer>::borrowed(rt::abi::Handle(
                 block.timer.load(Ordering::Relaxed),
             ));
+            RECHECK_WAITS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-wait-no-recheck") {
                 let _ = rt::sys::timer_set(
                     &timer,
                     crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS),
                 );
+                RECHECK_ARMED.fetch_add(1, Ordering::Relaxed);
             }
             let got = crate::fast::receive(&channel);
             let _ = rt::sys::timer_cancel(&timer);
