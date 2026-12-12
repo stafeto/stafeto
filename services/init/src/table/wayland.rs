@@ -45,3 +45,24 @@ pub const WL_PAIR_FILE_TABLE: &[Record] = &[
     WL_PAIR_TABLE[7],
     WL_PAIR_TABLE[8],
 ];
+
+/// The stress probe of the bounds of sockets with descriptions (xtask wl-pair stress): the hub is
+/// the one program init starts, and it starts its clients from the boot image's file
+/// `/bin/wl-bounds` with posix_spawn, so that they are of its root, which has the share of
+/// descriptions in flight for them all. The services are those of the pair probe.
+pub const WL_STRESS_TABLE: &[Record] = &[
+    WL_PAIR_TABLE[0],
+    WL_PAIR_TABLE[1],
+    WL_PAIR_TABLE[2],
+    WL_PAIR_TABLE[3],
+    WL_PAIR_TABLE[4],
+    WL_PAIR_TABLE[5],
+    Record {
+        name: "wl-bounds",
+        program: "wl-bounds",
+        args: b"wl-bounds\0hub\0",
+        ..WL_PAIR_TABLE[6]
+    },
+    WL_PAIR_TABLE[7],
+    WL_PAIR_TABLE[8],
+];

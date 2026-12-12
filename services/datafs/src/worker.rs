@@ -1536,12 +1536,34 @@ impl VolumeWalk {
 /// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
 /// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
 /// walk of the idle time (`idle_walk`) makes the first walk as it did before.
+/// 30 ms of waiting on a timer of its own (`probe-slow-walk`).
+#[cfg(feature = "probe-slow-walk")]
+fn slow_walk_pause() {
+    let until = rt::time::ticks_to_ns(rt::time::now()) + 30_000_000;
+    let Ok(channel) = sys::channel_create(level()) else {
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, level()) else {
+        return;
+    };
+    if sys::timer_set(&timer, until).is_err() {
+        return;
+    }
+    while rt::time::ticks_to_ns(rt::time::now()) < until {
+        if sys::receive(&channel).is_err() {
+            break;
+        }
+    }
+}
+
 fn walk_slice(server: &mut Server, fs: &mut Volume, w: &mut VolumeWalk, idle: &mut Idle) {
     use datafs::fs::WalkStep;
     #[cfg(feature = "steps")]
     let began = rt::time::now();
     let reads_before = fs.device().device.reads;
     let step = fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS);
+    #[cfg(feature = "probe-slow-walk")]
+    slow_walk_pause();
     let reads = fs.device().device.reads.saturating_sub(reads_before);
     w.reads += reads;
     w.steps += 1;

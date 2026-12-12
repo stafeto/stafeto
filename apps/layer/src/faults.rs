@@ -42,6 +42,7 @@ pub fn code_name(code: u32) -> &'static str {
         l::NO_BUFFER => "NO_BUFFER",
         l::WRITERS => "WRITERS",
         l::BUILDING => "STARTING",
+        l::WALKING => "WALKING",
         _ => "UNKNOWN",
     }
 }
@@ -70,6 +71,9 @@ fn explanation(code: u32) -> &'static str {
         }
         l::DAMAGED => "the layers of the volume are damaged beyond what the start could raise",
         l::STARTING => "the layer service is still building its index, try again",
+        l::WALKING => {
+            "the data volume is being checked after a stop that was not clean and changes wait for it; nothing was done, try again in a while (a volume of 1 GiB takes about 70 s)"
+        }
         l::IN_USE => "a process tree uses the layer",
         l::TOO_LONG => "a path is longer than the layers hold",
         _ => "the layer service refused the request",
@@ -172,6 +176,9 @@ mod tests {
         assert!(refusal("freeze", l::NO_STORE).contains("NO_STORE: "));
         assert!(refusal("check", l::DAMAGED).contains("DAMAGED: "));
         assert!(refusal("status", l::STARTING).contains("STARTING: "));
+        assert!(
+            refusal("freeze", l::WALKING).contains("WALKING: the data volume is being checked")
+        );
         assert!(refusal("freeze", l::NOT_FROZEN).contains("NOT_FROZEN: "));
         assert!(refusal("freeze", l::NOT_ALLOWED).contains("NOT_ALLOWED: "));
         // The refusal that waits for the operator names its cause.

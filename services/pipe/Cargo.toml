@@ -31,6 +31,10 @@ break-eventfd-no-sequence = []
 steps = ["rt/step-stats"]
 # Buffer maxima until the measurement client reads its snapshot.
 quiet-steps = ["steps"]
+# The counters of the sockets with descriptions (the sends that met EAGAIN, ETOOMANYREFS, ENOBUFS and
+# the most each bound held), printed after the step of a session that ended (xtask wl-pair): for the
+# probes of the bounds, off in every image.
+pipe-counters = ["quiet-steps"]
 # The thread's own time and its kernel part over each WatchStart of more than
 # 16 elements, read with two calls into the kernel that lengthen the step:
 # for a diagnostic run only, off in every image.

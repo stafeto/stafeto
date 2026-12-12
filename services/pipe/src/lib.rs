@@ -16,6 +16,7 @@
 
 pub mod admissions;
 pub mod carry;
+pub mod counters;
 pub mod event;
 pub mod ipc;
 pub mod memfd;
@@ -157,6 +158,7 @@ impl Held {
         } else {
             self.bits |= 1 << description;
         }
+        counters::held(self.count());
     }
 
     fn remove(&mut self, description: usize) {

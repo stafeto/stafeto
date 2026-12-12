@@ -238,9 +238,14 @@ pub const WRITERS: u32 = 1320;
 /// The requests of `proto_layer` itself (`layer status`, the operations of the command) are
 /// answered STARTING while the index is built, as before.
 pub const BUILDING: u32 = 1321;
+/// The data file service walks its volume after a stop that was not clean and holds back the call
+/// that would change it: nothing was done, and the client asks again (every 20 ms, with no limit of
+/// time; a signal ends the wait where the call may fail with EINTR), as it does for the same status
+/// of the data file service (`proto_data::WALKING`).
+pub const WALKING: u32 = 1322;
 
 /// Every code of the service, for the check that none repeats.
-pub const CODES: [u32; 21] = [
+pub const CODES: [u32; 22] = [
     NOT_ALLOWED,
     BUSY,
     NOT_FOUND,
@@ -262,6 +267,7 @@ pub const CODES: [u32; 21] = [
     NO_BUFFER,
     WRITERS,
     BUILDING,
+    WALKING,
 ];
 
 pub const fn code(code: u32) -> Status {

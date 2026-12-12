@@ -2326,6 +2326,8 @@ impl Service<0> for PipeService {
 
     fn gone(&mut self, s: &mut Session<Client, 0>) {
         rt::service::step_own();
+        #[cfg(feature = "pipe-counters")]
+        steps_parts::line_due();
         self.abandon(s);
         let ipc = self.pipes.ipc_gone(s.label());
         if self.pipes.gone(&mut s.data.held) || ipc {
@@ -2337,6 +2339,8 @@ impl Service<0> for PipeService {
     /// the descriptions it was born with are let go of in steps.
     fn closed(&mut self, label: u64) {
         rt::service::step_own();
+        #[cfg(feature = "pipe-counters")]
+        steps_parts::line_due();
         let birth = self
             .clones
             .place_of(label)
@@ -2472,8 +2476,24 @@ mod steps_parts {
         TURN[2].store(waiting as u64, Ordering::Relaxed);
     }
 
+    /// A session ended: the line of the counters goes out after this step (feature
+    /// `pipe-counters`; `xtask wl-pair` reads the last one).
+    #[cfg(feature = "pipe-counters")]
+    pub fn line_due() {
+        LINE_DUE.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "pipe-counters")]
+    static LINE_DUE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
     /// Runs after each step (`rt::service::step_after`).
     pub fn after() {
+        // The counters of the sockets with descriptions, after the step of the session that ended,
+        // where the print is no part of a step.
+        #[cfg(feature = "pipe-counters")]
+        if LINE_DUE.swap(false, Ordering::Relaxed) {
+            rt::println!("{}", pipe::counters::read());
+        }
         let ticks = TURN[0].swap(0, Ordering::Relaxed);
         if ticks > LONGEST_TURN.load(Ordering::Relaxed) {
             LONGEST_TURN.store(ticks, Ordering::Relaxed);

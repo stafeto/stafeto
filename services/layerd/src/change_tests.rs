@@ -6562,3 +6562,354 @@ mod ops_tests {
         assert!(node(&core, "/.layers/00/etc/a").is_some());
     }
 }
+
+// ------------------------------------------------------------------- the walk of the data service
+
+/// The changes of the loop's own calls that meet the walk of the data service (#904): each call that
+/// could meet it keeps its stage and is made again, or answers WALKING on purpose.
+mod walk_hold_tests {
+    use super::*;
+    use crate::changejob::ChangeStep;
+
+    /// The job of a change run to its end with the volume answering WALKING once at the call named
+    /// `call` (the loop's calls do not wait): the result, and the steps that came back `Walking`.
+    fn held(
+        core: &mut C<'_>,
+        op: ChangeOp,
+        a: u64,
+        first: &str,
+        second: &str,
+        call: &'static str,
+    ) -> (Result<(), Status>, u32) {
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_at = Some(call);
+        let mut job = J::new();
+        job.start(0, op, a, 0, first.as_bytes(), second.as_bytes())
+            .unwrap();
+        let mut walked = 0;
+        for _ in 0..1000 {
+            match core.change_step(&c, &mut job, &mut Writer::new()) {
+                ChangeStep::Walking => {
+                    walked += 1;
+                    assert!(core.walk_hold);
+                    core.walk_hold = false;
+                }
+                ChangeStep::More => {}
+                ChangeStep::Wait => panic!("the lock is free"),
+                ChangeStep::Done(r) => {
+                    while core.reap_step() {}
+                    return (r.map(drop), walked);
+                }
+            }
+        }
+        panic!("the job did not end");
+    }
+
+    #[test]
+    fn an_open_with_truncate_that_meets_the_walk_is_answered_walking_and_asked_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_for = 1;
+        let first = open(&mut core, 0, f::WRITE_ONLY | f::TRUNCATE, "/etc/own.conf");
+        assert_eq!(first.err(), Some(st(proto_layer::WALKING)));
+        // Nothing was done: no description is open for the file, and the same request goes through.
+        let again = open(&mut core, 0, f::WRITE_ONLY | f::TRUNCATE, "/etc/own.conf");
+        assert!(again.unwrap().1.is_some());
+    }
+
+    #[test]
+    fn the_open_of_a_job_that_meets_the_walk_answers_walking_and_leaves_no_description() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.in_job = true;
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let mut tries = 0;
+        let mut answers = Vec::new();
+        loop {
+            core.volume.walking_for = u32::from(tries == 0);
+            let walked = core.walk(&c, b"/etc/own.conf", false, true);
+            let mut w = Writer::new();
+            let mut done = core.open_walked(
+                &c,
+                f::WRITE_ONLY | f::TRUNCATE,
+                Some(walked),
+                true,
+                b"",
+                &mut w,
+            );
+            while let Ok(Done::Continue(cont)) = done {
+                done = core.open_continue(&c, cont, &mut w);
+            }
+            answers.push(done.is_ok());
+            tries += 1;
+            if answers[answers.len() - 1] || tries > 3 {
+                break;
+            }
+            assert_eq!(done.err(), Some(st(proto_layer::WALKING)));
+            // The description counter of the writers is back at its start: a FREEZE would not wait.
+            assert_eq!(core.open_writers, 0);
+        }
+        assert_eq!(answers, [false, true]);
+    }
+
+    #[test]
+    fn a_truncate_that_meets_the_walk_keeps_its_stage_and_truncates_at_the_next_try() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let (result, walked) = held(
+            &mut core,
+            ChangeOp::Truncate,
+            2,
+            "/etc/own.conf",
+            "",
+            "truncate",
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(walked, 1);
+        assert_eq!(
+            node(&core, "/.layers/00/etc/own.conf").unwrap().data.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn the_unlink_of_a_mark_that_meets_the_walk_is_made_at_the_next_try() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        // A lower name removed leaves a mark; a file renamed over the name drops the mark.
+        unlink(&mut core, 0, "/etc/passwd").unwrap();
+        assert!(node(&core, "/.layers/00/etc/.wh.passwd").is_some());
+        let (result, walked) = held(
+            &mut core,
+            ChangeOp::Rename,
+            0,
+            "/etc/own.conf",
+            "/etc/passwd",
+            "unlink",
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(walked, 1, "the unlink of the mark met the walk once");
+        assert!(
+            node(&core, "/.layers/00/etc/.wh.passwd").is_none(),
+            "the mark is gone"
+        );
+    }
+
+    #[test]
+    fn the_unlink_of_the_file_of_an_old_link_that_meets_the_walk_is_made_at_the_next_try() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        symlink(&mut core, 0, "/shared/ln", "rootfile").unwrap();
+        rename(&mut core, 0, "/shared/ln", "/shared/rootfile").unwrap();
+        open(&mut core, 0, creating(f::WRITE_ONLY, 0o600), "/shared/f").unwrap();
+        let (result, walked) = held(
+            &mut core,
+            ChangeOp::Rename,
+            0,
+            "/shared/f",
+            "/shared/rootfile",
+            "unlink",
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(walked, 1);
+        assert!(node(&core, "/.layers/00/shared/.wh..wh.lnk.rootfile").is_none());
+    }
+
+    #[test]
+    fn the_removal_of_unnamed_layers_goes_on_through_the_walk() {
+        let mut v = volume();
+        v.dir("/.layers/05", 0o755, 0)
+            .dir("/.layers/06", 0o755, 0)
+            .file("/.layers/06/keep", 0o644, 0, b"k");
+        v.walking_for = 3;
+        let mut world = World::new();
+        let mut core = world.core(v);
+        core.prepare();
+        assert!(core.work_pending, "the start did not wait for the walk");
+        assert!(
+            node(&core, "/.layers/05").is_some(),
+            "nothing removed at the start"
+        );
+        let mut paused = 0;
+        let mut steps = 0;
+        while core.work_pending {
+            core.build_step();
+            if core.work_paused() {
+                paused += 1;
+            }
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert!(paused >= 1);
+        assert!(node(&core, "/.layers/05").is_none());
+        assert!(node(&core, "/.layers/06/keep").is_some());
+        assert_eq!((core.unnamed_removed, core.unnamed_kept), (1, 1));
+    }
+
+    #[test]
+    fn the_move_of_a_squash_that_meets_the_walk_holds_the_squash_and_does_not_fail_it() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let step = core.squash_failure(Status::Unknown(d::WALKING));
+        assert!(matches!(step, crate::ops::SquashStep::Wait));
+        assert!(core.walk_hold);
+        assert!(core.squash.failure.is_none());
+    }
+}
+
+mod walking_write_tests {
+    use super::*;
+
+    /// The write of COMPOSITION that meets the walk of the data service ends with the code WALKING of
+    /// the layer service (the loop sends it again) and no longer with IO.
+    #[test]
+    fn a_write_of_composition_that_meets_the_walk_ends_with_walking_and_keeps_its_kind() {
+        assert_eq!(
+            crate::commit::code_of(Status::Unknown(d::WALKING)),
+            proto_layer::WALKING
+        );
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        let kind = core.write_kind().expect("a write is wanted");
+        assert!(core.hash.committing);
+        assert_eq!(core.write_in_flight(), Some(kind));
+        // The loop keeps the write for the changes and sends it again: the kind is still there.
+        core.hash.walking_write = true;
+        assert_eq!(core.write_in_flight(), Some(kind));
+        assert!(core.hash.committing);
+        // The end of the write clears the mark.
+        core.write_abandoned();
+        assert!(!core.hash.walking_write && !core.hash.committing);
+    }
+}
+
+mod bounce_tests {
+    use super::*;
+    use crate::commit::Ended;
+    use crate::commit::Kind as Write;
+
+    const AFTER: u64 = 50;
+
+    /// A worker that bounces the write with WALKING twice and then writes it.
+    struct FakeWorker {
+        bounces_left: u32,
+        sent: Vec<(Write, u64)>,
+    }
+
+    impl FakeWorker {
+        /// The order is taken; the code of the end.
+        fn run(&mut self, kind: Write, now: u64) -> u32 {
+            self.sent.push((kind, now));
+            if self.bounces_left > 0 {
+                self.bounces_left -= 1;
+                proto_layer::WALKING
+            } else {
+                0
+            }
+        }
+    }
+
+    fn ended(core: &C<'_>, code: u32) -> Ended {
+        Ended {
+            composition: core.composition,
+            code,
+            committed: code == 0,
+            sync_failed: false,
+            read_only_failed: false,
+        }
+    }
+
+    #[test]
+    fn a_change_job_that_waits_for_the_lock_and_has_done_nothing_answers_walking_on_a_bounce() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        grant(&mut core);
+        // A write of COMPOSITION holds the lock of the changes.
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        assert!(core.write_kind().is_some());
+        let mut waiting = creating_job(&core, 0, "/etc/queued");
+        assert!(matches!(
+            step_job(&mut core, 0, &mut waiting),
+            crate::changejob::ChangeStep::Wait
+        ));
+        assert!(
+            waiting.answers_walking_on_bounce(),
+            "the job waits for the lock and has made no call"
+        );
+        // A job that holds the lock has begun: it does not answer WALKING.
+        core.write_abandoned();
+        let mut running = creating_job(&core, 1, "/etc/running");
+        assert!(matches!(
+            step_job(&mut core, 0, &mut running),
+            crate::changejob::ChangeStep::More
+        ));
+        assert!(running.holds_lock() && !running.answers_walking_on_bounce());
+    }
+
+    #[test]
+    fn the_loop_bounces_and_sends_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        core.hash.ino_wanted = Some(core.composition.ino + 64);
+        let kind = core.write_kind().expect("a write is wanted");
+        let mut worker = FakeWorker {
+            bounces_left: 2,
+            sent: Vec::new(),
+        };
+        let mut now = 1_000;
+        // The write is out: the jobs wait for it, the changes are not told WALKING.
+        assert!(core.jobs_held() && !core.changes_answer_walking());
+        let code = worker.run(kind, now);
+        assert_eq!(code, proto_layer::WALKING);
+        // First bounce: the reads go on, the changes answer WALKING, the write stays in flight.
+        assert!(core.commit_returned(code, now, AFTER));
+        assert!(!core.jobs_held(), "the jobs that read run");
+        assert!(core.changes_answer_walking());
+        assert_eq!(core.write_in_flight(), Some(kind));
+        assert!(core.hash.committing);
+        // Not before 50 ticks: nothing is sent; at 50, the same write goes out again.
+        now += AFTER - 1;
+        assert_eq!(core.bounce_due(now, AFTER), None);
+        now += 1;
+        let again = core.bounce_due(now, AFTER).expect("the write is due");
+        assert_eq!(again, kind);
+        core.bounce_sent();
+        assert!(!core.changes_answer_walking());
+        // Second bounce, the same again.
+        let code = worker.run(again, now);
+        assert!(core.commit_returned(code, now, AFTER));
+        assert!(core.changes_answer_walking() && !core.jobs_held());
+        now += AFTER;
+        let again = core.bounce_due(now, AFTER).expect("due again");
+        core.bounce_sent();
+        // The third time the worker writes it: the mark and the lock are gone.
+        let code = worker.run(again, now);
+        assert_eq!(code, 0);
+        assert!(!core.commit_returned(code, now, AFTER));
+        let end = ended(&core, code);
+        assert!(core.write_done(&end).is_ok());
+        assert!(!core.hash.committing && !core.hash.walking_write);
+        assert!(!core.jobs_held() && !core.changes_answer_walking());
+        assert!(!core.change_locked(), "the lock of the changes is free");
+        assert_eq!(worker.sent.len(), 3);
+        assert_eq!(
+            worker.sent.iter().map(|(_, at)| *at).collect::<Vec<_>>(),
+            [1_000, 1_050, 1_100]
+        );
+    }
+}

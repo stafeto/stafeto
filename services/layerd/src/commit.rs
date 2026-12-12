@@ -82,6 +82,8 @@ pub fn code_of(status: Status) -> u32 {
     match status {
         Status::Unknown(c) if c == d::NO_SPACE => l::NO_SPACE,
         Status::Unknown(c) if c == l::BAD_RANGE => l::BAD_RANGE,
+        // The data service walks its volume and did nothing: the write is sent again.
+        Status::Unknown(c) if c == d::WALKING => l::WALKING,
         _ => l::IO,
     }
 }

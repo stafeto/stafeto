@@ -742,8 +742,25 @@ pub const LAYER_FILL: Profile = Profile {
 /// `/fill/big/b<N>`), and the window of its free space saved as a clean stop leaves it, so that
 /// the first boot of the image mounts it with no walk.
 pub fn make_layer_measure_fill_volume(path: &Path, size: u64) -> Result<(), String> {
-    use datafs::attr::{ATTR_COUNTER_TYPE, ATTR_TYPE, Attr};
     make_layer_volume_of(path, size, &layer_measure_entries())?;
+    add_fill_and_save_window(path)
+}
+
+/// The volume of the POSIX probe of the layered root with `LAYER_FILL` under `/fill` and the window
+/// saved: the walk of it after a stop that was not clean takes seconds (`layer-posix walking`).
+pub fn make_layer_posix_fill_volume(path: &Path, size: u64) -> Result<(), String> {
+    // Two files of ten bytes in the live layer, which the probe truncates during the walk.
+    let mut entries: Vec<LayerEntry> = LAYER_POSIX_VOLUME_ENTRIES.to_vec();
+    for name in ["/.layers/00/walk-a", "/.layers/00/walk-b"] {
+        entries.push(LayerEntry::file(name, 0o644, 0, 0, b"0123456789"));
+    }
+    make_layer_volume_of(path, size, &entries)?;
+    add_fill_and_save_window(path)
+}
+
+/// Puts `LAYER_FILL` under `/fill` on the volume at `path`, walks it and saves its window.
+fn add_fill_and_save_window(path: &Path) -> Result<(), String> {
+    use datafs::attr::{ATTR_COUNTER_TYPE, ATTR_TYPE, Attr};
     let mut state = Storage::boxed();
     let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
         .map_err(|r| format!("{}: datafs refused the file: {}", path.display(), r.text()))?;
