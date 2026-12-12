@@ -1013,6 +1013,25 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks, the longest wait of a write for its thread {waited} ticks (at most {HOLD_MAX_TICKS})"
     );
+    // The longest step of the loop in wall time until READY (the layer service tells it with the
+    // line of the build; told, no gate: a gate of 50 ms stands on the cold walk).
+    let walls: Vec<u64> = output
+        .lines
+        .iter()
+        .filter_map(|l| {
+            l.split_once("layerd: the longest step of the loop until READY took ")?
+                .1
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    println!(
+        "layer-steps: the longest step of the loop until READY took {} us of wall time ({} lines)",
+        walls.iter().max().copied().unwrap_or(0),
+        walls.len()
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(

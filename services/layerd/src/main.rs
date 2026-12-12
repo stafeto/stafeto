@@ -113,6 +113,10 @@ const OWN: u64 = 1 << 63;
 /// build), and the time (ns) the loop began.
 static SERVE_BUDGET: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static SERVE_START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// The longest wall time of a step of the loop so far (ticks, less its waits for other services),
+/// kept for the measurements (the feature `steps`).
+#[cfg(feature = "steps")]
+static LONGEST_WALL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Under the feature `steps`, a line when the CPU the loop's budget has charged has grown by 1 ms
 /// since the last line: `layerd: serve ran <us> us in <ms> ms since the start`. The share the loop
@@ -4294,6 +4298,11 @@ impl Service<0> for Layerd {
     // second (#910), and the client does not wait for it.
     const OWES_REPLY: bool = false;
 
+    #[cfg(feature = "steps")]
+    fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
+        LONGEST_WALL.fetch_max(sample.wall, core::sync::atomic::Ordering::Relaxed);
+    }
+
     fn between_requests(&mut self) {
         starting_line(false);
     }
@@ -4538,6 +4547,11 @@ impl Service<0> for Layerd {
                         r.up
                     );
                 }
+                #[cfg(feature = "steps")]
+                rt::println!(
+                    "layerd: the longest step of the loop until READY took {} us of wall time",
+                    rt::time::ticks_to_ns(LONGEST_WALL.load(Acquire)) / 1000
+                );
                 self.tail = TAIL_CALLS;
                 let _ = sys::notify(&self.step, 1);
                 return;
