@@ -1008,6 +1008,17 @@ pub fn start(t: NonNull<Thread>) -> Result<(), Error> {
     Ok(())
 }
 
+/// `start` at a time given, for the kernel tests that keep their own clock.
+#[cfg(feature = "ktest")]
+pub fn start_at(t: NonNull<Thread>, now: u64) -> Result<(), Error> {
+    // SAFETY: the caller holds a reference to the thread.
+    let p = unsafe { t.as_ref() }.process;
+    process::check_alive(p)?;
+    sched::start_at(t, now)?;
+    process::thread_started(p).expect("a live process takes a thread");
+    Ok(())
+}
+
 /// thread_exit: the running thread `t` ends. Its buffer goes, it leaves
 /// the scheduler, with the kernel's reference, and its process's list of
 /// threads that have not ended; as the last started thread of its process

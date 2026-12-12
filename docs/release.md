@@ -1,12 +1,68 @@
 # Releases
 
-A release is a tag `v<version>` on a commit of `main`. The tag starts
-`.github/workflows/release.yml`, which builds everything on clean machines and
-leaves draft GitHub releases. The owner reads the drafts and publishes them.
-Publishing the release of `stafeto/stafeto` is the approval that starts
-`.github/workflows/publish-packages.yml`, which publishes the packages.
+A release is a tag `v<version>` on a commit of `main`. From the series 0.8 the files are built, signed and published on the owner's Mac by one program, `tools/sign/stafeto-sign`, as `docs/release-local.md` says; this page is the procedure of each release. The chain of GitHub Actions of the earlier releases (`.github/workflows/release.yml` and `publish-packages.yml`) is described further down, under "The chain of GitHub Actions"; it stays in the tree for the time the workflows run again and is not the gate.
+
+## The package host
+
+Every image names the official repository of its series in `/etc/pkg/official`, and the release tools read the same place. The one setting is the file `packages/host.txt`: a single line with the address of the host with no slash at the end, `https://pkg.stafeto.org` (Cloudflare R2, bucket `stafeto-packages`, set up as `docs/release-local.md` says). The address of a series is `<host>/<series>/aarch64`. `xtask/src/pkg.rs` (`host()` and `official_address()`) and `tools/pkg_host.py` (used by `tools/dist.py` and `tools/pages.py`) read the file, and a host test fails when another place of the tree holds the address of the pages. The host names `pkg.stafeto.org` from the series 0.8 on; an older series keeps the address its images carry. An image names the host it was built with, and the index names every file by a relative path, so a move of the host with the DNS record alone needs no new signature of a record.
 
 ## How a release goes
+
+1. Set the version in one place: `version` under `[workspace.package]` in the root `Cargo.toml`, run `cargo update --workspace` to refresh `Cargo.lock`, and for a version without a suffix run `cargo xtask abi --freeze` too (see "Series and ABI"). The version is a commit of its own, after the notes and the documents.
+2. Merge the change to `main` with the full local `cargo xtask ci` green on the commit that is to be tagged, and keep its log.
+3. Set the tag on the commit and keep it local until the files are signed:
+
+       git tag -a v0.8.0 -m "stafeto 0.8.0"
+
+4. Build, sign and upload with the signer (`docs/release-local.md`). It makes a clean worktree of the tag, runs `release-build` (the check of the ABI fingerprint, the packages carried from the signed index of the series when it is published and built otherwise, both boot images, the kernel and the stage of `tools/dist.py`), then `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It refuses an unknown tag, a tag whose `Cargo.toml` names another version, a worktree with changes and an `INDEX` of another series, makes the archives, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and puts the archives into the bucket of the releases under `v<version>/`. The build may run for up to two hours:
+
+       tools/sign/stafeto-sign release v0.8.0
+
+   The files of the build stay in `~/scratchpad/stafeto-release/v0.8.0/input` and the archives in `~/scratchpad/stafeto-release/v0.8.0/dist` (the files of "What the release holds").
+5. When the index cache has run out (the index and its signature are uploaded with `Cache-Control: max-age=300`, so five minutes after the upload), check what clients see:
+
+       cargo xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
+
+6. The owner publishes the archives and the notes (the release of `stafeto/stafeto` on GitHub, as far as GitHub lets it: "What stays on GitHub"). The text of the notes comes from `tools/release-notes.py`, which takes the summary of `docs/releases/<version>.md`. Push the tag when the release is published.
+7. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
+8. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
+
+The weekly signature of every series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
+
+## Before the tag
+
+Do these in this order, and set no tag before every line holds. The version bump is a commit of its own, so the checks of the commit to be tagged come after it.
+
+1. The version commit of step 1 above is on `main`, and every field of the notes `docs/releases/<version>.md` that stands in square brackets is filled (the AMI, the root of the public image, the host, the notices and sources). The words "not tagged yet" and "in preparation" are gone from the notes and from the README. The notes say which root the public AWS image has.
+2. The state of the older series is what the notes and the README say on the day of the tag: the pages of the series, the dates of the indexes, and the series that "Support of series" has dropped.
+3. `packages/host.txt` has the host the images are to name.
+4. The full local `cargo xtask ci` is green on the commit to be tagged.
+5. `README.md`, `docs/status.md` and the notes say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`): the kernel size and the number of system calls against the tree, the commands and links the documents quote, the table of the documents and the map of directories of the README, and the wording of real time and of speed. The reader checks the rest by hand: every measurement with its machine and date against its report, the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
+6. The dry run below has passed.
+
+## The dry run
+
+The dry run makes a throwaway root and release key in a temporary directory, signs a demonstration repository, signs it again, shows that a changed index is refused, and deletes the directory:
+
+    tools/sign/stafeto-sign --dry-run resign
+    tools/sign/stafeto-sign --dry-run release v0.8.0
+
+The first prints `resign <series> serial 2 ...` and ends with "refused a changed copy of it". The second prints the commands a release would run and runs none of them. Set no tag before both have passed.
+
+## What stays on GitHub
+
+While the organization is flagged, what GitHub shows to the public is limited, and this page does not rely on it:
+
+- The release of `stafeto/stafeto` and its pages can be seen by the owner alone. The owner publishes the archives of step 6 there when the page can be opened, and otherwise keeps `~/scratchpad/stafeto-release/<tag>/dist` and the notes as the record.
+- The index of the series 0.7 stays on the pages of GitHub (`stafeto/packages`, the branch `gh-pages`). The signer signs it again from its anchor each week ("The weekly signature" of `docs/release-local.md`), and the owner pushes the new `INDEX` and `INDEX.sig` of the series to the branch whenever GitHub accepts the push. When it does not, the index of 0.7 runs out 30 days after its last signature and `pkg update` of the images of 0.7.0 fails; nothing in the tree can remove that.
+- The branch `release-0.N`, the tag and `packages/published-serial.txt` are git operations on the repository and wait for GitHub when it refuses a push.
+- The images of the series 0.8 name the host of `packages/host.txt`, so the series 0.8 does not depend on the pages of GitHub once the domain is set.
+
+## The chain of GitHub Actions
+
+The three sections that follow describe the earlier chain: a tag started `release.yml`, which built everything on clean machines and left draft releases, and publishing the release of `stafeto/stafeto` started `publish-packages.yml`. They are accurate for the workflows as they are in the tree and apply when the organization's Actions run again; the tests of `xtask/src/workflows.rs` hold their text. The sections from "What the release holds" on are common to both chains unless they say a workflow, a secret or an environment, which belong to the earlier one.
+
+## How a release goes with GitHub Actions
 
 1. Set the version in one place: `version` under `[workspace.package]` in the
    root `Cargo.toml`. `uname -r` of the shell, the kernel crate and the file
@@ -67,7 +123,7 @@ Publishing the release of `stafeto/stafeto` is the approval that starts
 `cargo xtask dist` runs the same code on a developer machine with the
 development key and writes the files to `target/dist/`.
 
-## Before the tag
+## Before the tag with GitHub Actions
 
 Do these in this order, and set no tag before every line holds. The version bump is a commit of its own, so the checks of the commit to be tagged come after it.
 
@@ -79,7 +135,7 @@ Do these in this order, and set no tag before every line holds. The version bump
 6. Set the tag. After the run publishes the release: cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`; the missing line stopped the run of 0.6.1). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
 7. The public image: build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), then make it public and close the previous public image.
 
-## The dry run
+## The dry run with GitHub Actions
 
 Start `release.yml` by hand from `main`:
 
@@ -243,8 +299,7 @@ signature all follow it.
      of the artifact except `pkg/` with package files, `src/` and `carried.txt`
      before the key is written. It signs the packages again
      (`pkg-sign`), writes the index (`repo --from --official --serial-after
-     https://stafeto.github.io/packages/<series>/aarch64 --storage
-     v<series>-pkgs.<k>-aarch64`: the serial is that of the index on the pages plus
+     https://stafeto.github.io/packages/<series>/aarch64 --storage`: the serial is that of the index on the pages plus
      one), removes the key, checks the repository with the roots of the tree
      (`repo --check --official`) and packs the files (`release-pack
      --packages-only`).

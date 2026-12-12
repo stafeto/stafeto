@@ -560,6 +560,11 @@ typedef struct lfs {
     // pair of nothing when this has changed.
     uint32_t relocations;
 
+    // While a walk of the volume runs beside the changes (lfs_walk_step), the bits it builds:
+    // every block lfs_alloc hands out is marked in them (a change of stafeto), so that a block
+    // given out after the walk began is never counted free by it. NULL when no such walk runs.
+    uint8_t *alloc_marks;
+
     // The map of predecessors (a change of stafeto, see lfs_fs_pred in lfs.c):
     // the cells, how many there are (a power of two) and how many are used, the
     // state (off, valid, invalid), and the pairs that a split or a new
@@ -670,6 +675,8 @@ struct lfs_walk {
     uint32_t pairs;
     uint32_t claimed;
     uint32_t marked;
+    // the blocks claimed when the walk came to the directory it is in (pass 0)
+    uint32_t claimed_dir;
 };
 
 // Starts a walk: `bits` holds (block_count + 7) / 8 bytes, zeroed here.
@@ -678,6 +685,19 @@ void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits);
 // Goes on with the walk: 0 when it has ended (`walk->done`), or a negative error code with the
 // walk left at the last whole unit (a pair, an entry, a block of a list).
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
+
+// Starts the pass the walk is in again from the first pair, keeping the bits marked: a change that
+// removes or moves an entry (an unlink, a rename) may have put one the walk has not come to into a
+// place it has passed. The blocks marked stay marked.
+void lfs_walk_rewind(struct lfs_walk *walk);
+
+// The walk goes through the entries of the directory it is in again (the marks stay).
+void lfs_walk_rewind_dir(struct lfs_walk *walk);
+
+// lfs_remove, for a volume with a walk beside the changes: the entries that follow the removed one in
+// its directory take lower ids, and the walk's place in that directory moves with them, so that it
+// misses no entry. Pass walk NULL when none runs.
+int lfs_walk_remove(lfs_t *lfs, struct lfs_walk *walk, const char *path);
 
 // Find info about a file or directory
 //

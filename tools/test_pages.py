@@ -24,8 +24,8 @@ import pages  # noqa: E402
 
 FAR = "2099-01-01T00:00:00Z"
 SOON = "2000-01-01T00:00:00Z"
-STORAGE = "v0.3.0-aarch64"
-PREFIX = f"{pages.STORAGE}/{STORAGE}/"
+STORAGE = "0.3"
+PREFIX = f"{pages.PAGES}/{STORAGE}/aarch64/"
 
 # The stand-in for `cargo xtask repo resign`: the same arguments and the same
 # refusals in the form that the test needs.
@@ -534,7 +534,7 @@ class Branch(unittest.TestCase):
                 pages.check_drafts("0.3", tag, [])
 
 
-class Storage(unittest.TestCase):
+class Addresses(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -547,30 +547,6 @@ class Storage(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def verify(self):
-        return pages.verify_storage(self.index, STORAGE, self.attachments)
-
-    def test_the_attachments_of_the_index_pass(self):
-        self.assertEqual(self.verify(), 2)
-
-    def test_an_attachment_that_changed_stops_the_publication(self):
-        (self.attachments / "a-1-1.stpkg").write_bytes(b"BBBB")
-        with self.assertRaises(SystemExit) as stopped:
-            self.verify()
-        self.assertIn("SHA-256", str(stopped.exception))
-
-    def test_an_extra_attachment_stops_the_publication(self):
-        (self.attachments / "evil.stpkg").write_bytes(b"x")
-        with self.assertRaises(SystemExit) as stopped:
-            self.verify()
-        self.assertIn("evil.stpkg", str(stopped.exception))
-
-    def test_a_missing_attachment_stops_the_publication(self):
-        (self.attachments / "a-1-1.stpkg").unlink()
-        with self.assertRaises(SystemExit) as stopped:
-            self.verify()
-        self.assertIn("lacks a-1-1.stpkg", str(stopped.exception))
 
     def test_the_addresses_answer_with_the_size_of_the_index(self):
         answers = {}

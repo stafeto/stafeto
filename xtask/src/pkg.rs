@@ -91,10 +91,19 @@ pub fn series() -> String {
     v.split('.').take(2).collect::<Vec<_>>().join(".")
 }
 
+/// The host of the official packages, from the one setting every place reads
+/// (`packages/host.txt`; `tools/pkg_host.py` reads the same file). Naming the domain of the
+/// release is a change of that line.
+pub fn host() -> &'static str {
+    include_str!("../../packages/host.txt")
+        .trim()
+        .trim_end_matches('/')
+}
+
 /// The address of the official repository an image of a release names in
 /// `/etc/pkg/official`.
 pub fn official_address() -> String {
-    format!("https://stafeto.github.io/packages/{}/aarch64", series())
+    format!("{}/{}/aarch64", host(), series())
 }
 
 /// The time of the tables of the packages and the sources of the archives:
@@ -1407,5 +1416,93 @@ mod tests {
     #[test]
     fn the_series_is_the_minor_part() {
         assert_eq!(series().matches('.').count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The name of the pages of GitHub, built so that this file does not hold it whole.
+    const PAGES: &str = concat!("stafeto.", "github.io");
+
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    files(&path, out);
+                }
+            } else if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("rs" | "py" | "sh" | "toml")
+            ) {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn the_official_address_is_the_host_setting_and_the_series() {
+        let setting = std::fs::read_to_string(crate::root().join("packages/host.txt")).unwrap();
+        assert_eq!(setting.lines().count(), 1, "one line: {setting:?}");
+        assert!(host().starts_with("https://"), "{}", host());
+        assert!(!host().ends_with('/'), "{}", host());
+        assert_eq!(
+            official_address(),
+            format!("{}/{}/aarch64", host(), series())
+        );
+    }
+
+    #[test]
+    fn no_place_but_the_setting_names_the_host_of_the_pages() {
+        // Fixtures and quoted text that name the pages by their own address: the old index
+        // entries of `repo` and the input of the parser of `pkg`, and comments of a check script.
+        const FIXTURES: &[&str] = &[
+            "xtask/src/repo.rs",
+            "apps/pkg/src/config.rs",
+            "tools/aws/try-check.sh",
+        ];
+        let root = crate::root();
+        let mut all = Vec::new();
+        for dir in ["xtask/src", "tools", "apps", "services", "lib", "tests"] {
+            files(&root.join(dir), &mut all);
+        }
+        let mut hard = Vec::new();
+        for path in all {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if FIXTURES.contains(&rel.as_str()) {
+                continue;
+            }
+            if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(PAGES)) {
+                hard.push(rel);
+            }
+        }
+        assert!(
+            hard.is_empty(),
+            "these files hold the address of the pages of GitHub and do not read packages/host.txt: {hard:?}"
+        );
+        // The Python tools read the same file.
+        for tool in ["tools/dist.py", "tools/pages.py"] {
+            let text = std::fs::read_to_string(root.join(tool)).unwrap();
+            assert!(
+                text.contains("pkg_host()"),
+                "{tool} does not read the setting"
+            );
+        }
+        assert!(
+            std::fs::read_to_string(root.join("tools/pkg_host.py"))
+                .unwrap()
+                .contains("host.txt")
+        );
     }
 }

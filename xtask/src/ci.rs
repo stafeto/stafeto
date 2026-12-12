@@ -530,6 +530,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix statstorm breaks", 20),
     ("layer-posix restartloop", 40),
     ("layer-posix restartloop breaks", 200),
+    ("layer-posix diechain", 40),
+    ("layer-posix diechain breaks", 40),
+    ("layer-posix poison", 30),
+    ("layer-posix poison breaks", 30),
     ("layer-posix copy", 79),
     ("layer-posix copy breaks", 213),
     ("layer-posix copy race", 42),
@@ -1338,6 +1342,9 @@ fn only(list: Vec<jobs::Job>, names: &[String]) -> Vec<jobs::Job> {
         .collect()
 }
 
+/// The step of the group `host` that runs the Python tests of `tools/`.
+const TOOLS_TESTS: &str = "tools tests";
+
 fn all_steps(njobs: usize) -> Vec<Step> {
     let mut steps = Vec::new();
     // What the other groups need, built once.
@@ -1450,6 +1457,19 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::disasm::check_counter_read_sites(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    // The Python tests of the tools (`tools/test_*.py`): the release tools, the build scripts and
+    // the checks of their inputs. Those that read the sysroot of relibc run when it is built.
+    steps.push(step("host", TOOLS_TESTS, &[RELIBC], || {
+        super::run_cmd(Command::new("python3").current_dir(super::root()).args([
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tools",
+            "-p",
+            "test_*.py",
+        ]))
+    }));
     steps.push(step("host", "no Cyrillic", &[], || {
         super::cyrillic::check(&super::root())
     }));
@@ -2513,6 +2533,38 @@ mod tests {
         assert!(text.contains("skipped because of build"));
         assert!(text.contains("build: broken"));
         assert!(!text.contains("more"));
+    }
+
+    #[test]
+    fn the_python_tests_of_the_tools_run_in_the_host_group() {
+        let steps = all_steps(1);
+        let step = steps
+            .iter()
+            .find(|s| s.name == TOOLS_TESTS)
+            .expect("a step of the Python tests of the tools");
+        assert_eq!(step.group, "host");
+        assert!(
+            select(all_steps(1), Some("host"))
+                .iter()
+                .any(|s| s.name == TOOLS_TESTS)
+        );
+        // The discovery takes the files `test_*.py` of `tools/`: a test file under another name
+        // would run nowhere.
+        let mut found = 0;
+        for entry in std::fs::read_dir(super::super::root().join("tools")).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".py").unwrap_or("");
+            if name.ends_with(".py")
+                && (stem.starts_with("test") || stem.ends_with("_test") || stem.ends_with("_tests"))
+            {
+                assert!(
+                    name.starts_with("test_"),
+                    "{name} is not found by the discovery"
+                );
+                found += 1;
+            }
+        }
+        assert!(found > 0);
     }
 
     #[test]

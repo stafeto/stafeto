@@ -39,8 +39,9 @@ pub struct Options {
     pub previous: Option<String>,
     /// A directory of package files to write an index for, without a build.
     pub from: Option<PathBuf>,
-    /// The release of the storage new files are stored in (`v0.3.0-aarch64`).
-    pub storage: Option<String>,
+    /// `--from` names the new files by their address on the package host, next to the index
+    /// (`pkg::official_address()/<name>`).
+    pub storage: bool,
     /// `--from` names every file, a carried one too, by its relative path in
     /// the directory (series 0.8 and later); the host of the files is then
     /// the directory of the index and moves without a new signature.
@@ -76,7 +77,7 @@ impl Default for Options {
             dir: None,
             previous: None,
             from: None,
-            storage: None,
+            storage: false,
             relative: false,
             serial_given: false,
             serial_after: None,
@@ -97,6 +98,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
             && flag != "--check"
             && flag != "--official"
             && flag != "--relative"
+            && flag != "--storage"
             && flag != "--with-official";
         let value = if wants_value {
             i += 1;
@@ -109,7 +111,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
         match flag {
             "--previous" => o.previous = Some(value),
             "--from" => o.from = Some(value.into()),
-            "--storage" => o.storage = Some(value),
+            "--storage" => o.storage = true,
             "--remote" => o.remote = Some(value),
             "--serial-after" => o.serial_after = Some(value),
             "--serial" => {
@@ -364,9 +366,43 @@ pub fn read_carried(
     Ok(out)
 }
 
-/// The address of a file of the new packages in the storage of a release.
-fn stored(storage: &str, name: &str) -> String {
-    format!("https://github.com/stafeto/packages/releases/download/{storage}/{name}")
+/// The address of a file of the new packages: on the package host, in the directory of the
+/// series of the build, next to its INDEX.
+fn stored(name: &str) -> String {
+    format!("{}/{name}", crate::pkg::official_address())
+}
+
+/// The address a carried package gets in the index of this build. The first releases stored
+/// their files in the storage releases on GitHub
+/// (`https://github.com/stafeto/packages/releases/download/v0.5.1-aarch64/<name>`, or
+/// `v0.5-pkgs.1-aarch64` for a release of packages only); every file lives on the package host now,
+/// at `<host>/<series>/aarch64/<name>`, the series being the first two numbers of the tag. An
+/// address on the host stays. Any other address is refused.
+pub fn carried_address(address: &str) -> Result<String, String> {
+    const STORAGE: &str = "https://github.com/stafeto/packages/releases/download/";
+    let host = crate::pkg::host();
+    if address.starts_with(&format!("{host}/")) {
+        return Ok(address.to_string());
+    }
+    let refuse = || {
+        format!(
+            "the address {address:?} of a carried package is neither on {host} nor in a storage release of stafeto/packages (`{STORAGE}v<X.Y.Z>-aarch64/<name>`)"
+        )
+    };
+    let rest = address.strip_prefix(STORAGE).ok_or_else(refuse)?;
+    let (tag, name) = rest.split_once('/').ok_or_else(refuse)?;
+    if name.is_empty() || name.contains('/') {
+        return Err(refuse());
+    }
+    let core = tag
+        .strip_prefix('v')
+        .and_then(|t| t.strip_suffix("-aarch64"))
+        .ok_or_else(refuse)?;
+    let mut numbers = core.split(['.', '-']).map(|part| part.parse::<u64>().ok());
+    let (Some(Some(major)), Some(Some(minor))) = (numbers.next(), numbers.next()) else {
+        return Err(refuse());
+    };
+    Ok(format!("{host}/{major}.{minor}/aarch64/{name}"))
 }
 
 /// The whole of `repo` for the packages built: the directory.
@@ -465,9 +501,12 @@ pub fn from_files(dir: &Path, o: &Options) -> Result<usize, String> {
     if names.is_empty() {
         return Err(format!("{}: no .stpkg file", dir.display()));
     }
-    let place = |name: &str| match &o.storage {
-        Some(storage) => stored(storage, name),
-        None => name.to_string(),
+    let place = |name: &str| {
+        if o.storage {
+            stored(name)
+        } else {
+            name.to_string()
+        }
     };
     let mut rows = Vec::new();
     for name in &names {
@@ -491,11 +530,20 @@ pub fn from_files(dir: &Path, o: &Options) -> Result<usize, String> {
                     source.clone()
                 },
             ),
+            // With `--storage` (the index of a release) a carried file moves to the package host;
+            // without it the addresses stay as the previous index had them.
+            Some((address, source)) if o.storage => (
+                carried_address(address)?,
+                source.as_deref().map(carried_address).transpose()?,
+            ),
             Some((address, source)) => (address.clone(), source.clone()),
             None => {
-                let source = have_archive.then(|| match &o.storage {
-                    Some(storage) => stored(storage, &format!("{stem}-src.tar.xz")),
-                    None => archive,
+                let source = have_archive.then(|| {
+                    if o.storage {
+                        stored(&format!("{stem}-src.tar.xz"))
+                    } else {
+                        archive
+                    }
                 });
                 (place(name), source)
             }
@@ -799,10 +847,10 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
     if o.from.is_some() && !o.serial_given {
         return Err("--from wants --serial: an index with a number a device has seen is refused as a rollback".into());
     }
-    if o.storage.is_some() && o.from.is_none() {
+    if o.storage && o.from.is_none() {
         return Err("--storage goes with --from".into());
     }
-    if o.relative && (o.from.is_none() || o.storage.is_some()) {
+    if o.relative && (o.from.is_none() || o.storage) {
         return Err("--relative goes with --from and without --storage".into());
     }
     if let Some(dir) = &o.from {
@@ -1128,13 +1176,13 @@ mod tests {
     }
 
     #[test]
-    fn an_index_from_files_names_the_storage_and_keeps_carried_addresses() {
+    fn an_index_from_files_names_the_new_files_on_the_package_host() {
         let (dir, _) = repository("from");
         std::fs::remove_file(dir.join("INDEX")).unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/demo-1.0-1-src.tar.xz"), b"s").unwrap();
         let o = Options {
-            storage: Some("v0.3.0-aarch64".into()),
+            storage: true,
             serial: 9,
             ..Options::default()
         };
@@ -1143,7 +1191,7 @@ mod tests {
         let index = Index::parse(&text).unwrap();
         assert_eq!(index.header.serial, 9);
         let entries: Vec<Entry<'_>> = index.entries().collect();
-        let base = "https://github.com/stafeto/packages/releases/download/v0.3.0-aarch64";
+        let base = crate::pkg::official_address();
         assert_eq!(entries[0].name, "demo");
         assert_eq!(entries[0].file, format!("{base}/demo-1.0-1.stpkg"));
         assert_eq!(
@@ -1173,20 +1221,14 @@ mod tests {
                 .unwrap()
                 .contains("file demo-1.0-1.stpkg")
         );
-        // A carried file keeps the address of the index it came from.
-        std::fs::write(
-            dir.join(CARRIED),
-            "demo-1.0-1.stpkg\thttps://stafeto.github.io/packages/0.2/aarch64/demo-1.0-1.stpkg\t-\n",
-        )
-        .unwrap();
+        // A carried file on the host keeps the address of the index it came from.
+        let kept = format!("{}/0.2/aarch64/demo-1.0-1.stpkg", crate::pkg::host());
+        std::fs::write(dir.join(CARRIED), format!("demo-1.0-1.stpkg\t{kept}\t-\n")).unwrap();
         from_files(&dir, &o).unwrap();
         let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
         let index = Index::parse(&text).unwrap();
         let entry = index.entries().next().unwrap();
-        assert_eq!(
-            entry.file,
-            "https://stafeto.github.io/packages/0.2/aarch64/demo-1.0-1.stpkg"
-        );
+        assert_eq!(entry.file, kept);
         assert_eq!(entry.source, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1204,7 +1246,7 @@ mod tests {
         );
         let bad = |v: &[&str]| run(&parse_options(&args(v)).unwrap()).unwrap_err();
         assert!(bad(&["--from", "x", "--check"]).contains("--from"));
-        assert!(bad(&["--storage", "x"]).contains("--from"));
+        assert!(bad(&["--storage"]).contains("--from"));
         assert!(bad(&["--from", "x"]).contains("--serial"));
         assert!(parse_options(&args(&["--perturb", "x"])).is_err());
         assert!(bad(&["--official", "--root", "r.pub"]).contains("--official"));
@@ -1319,22 +1361,82 @@ mod tests {
     }
 
     #[test]
+    fn a_carried_address_moves_from_the_github_storage_to_the_package_host() {
+        let host = crate::pkg::host();
+        let github = "https://github.com/stafeto/packages/releases/download";
+        assert_eq!(
+            carried_address(&format!("{github}/v0.5.1-aarch64/busybox-1.37-1.stpkg")).unwrap(),
+            format!("{host}/0.5/aarch64/busybox-1.37-1.stpkg")
+        );
+        assert_eq!(
+            carried_address(&format!("{github}/v0.7.0-pre.2-aarch64/a-1-1-src.tar.xz")).unwrap(),
+            format!("{host}/0.7/aarch64/a-1-1-src.tar.xz")
+        );
+        assert_eq!(
+            carried_address(&format!("{github}/v0.5-pkgs.1-aarch64/nano-1-2.stpkg")).unwrap(),
+            format!("{host}/0.5/aarch64/nano-1-2.stpkg")
+        );
+        // An address on the host stays.
+        let on_host = format!("{host}/0.6/aarch64/x-1-1.stpkg");
+        assert_eq!(carried_address(&on_host).unwrap(), on_host);
+    }
+
+    #[test]
+    fn a_foreign_carried_address_is_refused_with_its_name() {
+        for address in [
+            "https://example.org/v0.5.1-aarch64/a.stpkg",
+            "https://github.com/stafeto/packages/releases/download/latest/a.stpkg",
+            "https://github.com/stafeto/packages/releases/download/v0.5.1-aarch64/",
+            "https://github.com/stafeto/other/releases/download/v0.5.1-aarch64/a.stpkg",
+            "a.stpkg",
+        ] {
+            let error = carried_address(address).unwrap_err();
+            assert!(
+                error.contains(address) && error.contains("carried"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_files_moves_the_carried_addresses_of_the_previous_index() {
+        let (dir, _) = repository("moved");
+        std::fs::remove_file(dir.join("INDEX")).unwrap();
+        let github = "https://github.com/stafeto/packages/releases/download/v0.5.1-aarch64";
+        std::fs::write(
+            dir.join(CARRIED),
+            format!("demo-1.0-1.stpkg\t{github}/demo-1.0-1.stpkg\t-\n"),
+        )
+        .unwrap();
+        let o = Options {
+            storage: true,
+            serial: 9,
+            ..Options::default()
+        };
+        from_files(&dir, &o).unwrap();
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        assert!(text.contains(&format!(
+            "file {}/0.5/aarch64/demo-1.0-1.stpkg",
+            crate::pkg::host()
+        )));
+        assert!(!text.contains("github.com"));
+        std::fs::write(
+            dir.join(CARRIED),
+            "demo-1.0-1.stpkg\thttps://example.org/demo-1.0-1.stpkg\t-\n",
+        )
+        .unwrap();
+        let error = from_files(&dir, &o).unwrap_err();
+        assert!(error.contains("example.org"), "{error}");
+    }
+
+    #[test]
     fn relative_goes_with_from_and_without_a_storage() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(parse_options(&args(&["--relative"])).unwrap().relative);
         let bad = |v: &[&str]| run(&parse_options(&args(v)).unwrap()).unwrap_err();
         assert!(bad(&["--relative"]).contains("--from"));
         assert!(
-            bad(&[
-                "--from",
-                "x",
-                "--serial",
-                "1",
-                "--relative",
-                "--storage",
-                "s"
-            ])
-            .contains("--storage")
+            bad(&["--from", "x", "--serial", "1", "--relative", "--storage"]).contains("--storage")
         );
     }
 

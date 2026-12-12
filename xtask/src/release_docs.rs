@@ -380,4 +380,173 @@ mod tests {
             "README.md does not link {notes}"
         );
     }
+
+    /// The section of `docs/release.md` that starts at the heading `## <title>`, up to the next one.
+    fn release_section(title: &str) -> String {
+        let text = text_of("docs/release.md");
+        let head = format!("\n## {title}\n");
+        let at = text
+            .find(&head)
+            .unwrap_or_else(|| panic!("docs/release.md has no section {title:?}"));
+        let rest = &text[at + head.len()..];
+        rest[..rest.find("\n## ").unwrap_or(rest.len())].to_owned()
+    }
+
+    #[test]
+    fn the_procedure_of_a_release_names_the_local_chain_in_order() {
+        let section = release_section("How a release goes");
+        // The commands of the chain, each after the one before it.
+        let steps = [
+            "cargo xtask abi --freeze",
+            "git tag -a",
+            "stafeto-sign release",
+            "repo --check --official --remote",
+            "release-0.N",
+            "published-serial.txt",
+            "AMI",
+        ];
+        let mut from = 0;
+        for step in steps {
+            let at = section[from..].find(step).unwrap_or_else(|| {
+                panic!("`How a release goes` lacks {step:?} after offset {from}")
+            });
+            from += at + step.len();
+        }
+        // The programs of the chain are files of the tree, and the page of the owner's setup names them.
+        // The program of the chain is a file of the tree, and the page of the owner's setup names it.
+        for tool in [
+            "tools/sign/stafeto-sign",
+            "tools/sign/org.stafeto.resign.plist",
+        ] {
+            assert!(crate::root().join(tool).is_file(), "{tool}");
+            assert!(text_of("docs/release-local.md").contains(tool), "{tool}");
+        }
+        // The programs of the earlier design (hidden users, a mirror, a pinned xtask) are gone.
+        for gone in [
+            "tools/sign/stafeto-build",
+            "tools/sign/make-signer.sh",
+            "tools/sign/sudoers.example",
+        ] {
+            assert!(!crate::root().join(gone).exists(), "{gone}");
+        }
+        let guide = text_of("docs/release-local.md");
+        assert!(guide.contains("stafeto-sign check"));
+        for word in [
+            "_stafetosign",
+            "_stafetobuild",
+            "NOPASSWD",
+            "XTASK_SHA256",
+            "make-signer",
+        ] {
+            assert!(!guide.contains(word), "{word}");
+        }
+        // The dry run of the procedure is the one the setup page has.
+        let dry = release_section("The dry run");
+        assert!(dry.contains("tools/sign/stafeto-sign --dry-run release"));
+        assert!(text_of("docs/release-local.md").contains("stafeto-sign --dry-run release"));
+    }
+
+    /// The part of `stafeto-sign` that reads the key file, run by bash on files of the test.
+    fn parse_key(text: &str) -> (bool, String) {
+        let script =
+            std::fs::read_to_string(crate::root().join("tools/sign/stafeto-sign")).unwrap();
+        let begin = script.find("# BEGIN r2-key-parser").unwrap();
+        let end = script.find("# END r2-key-parser").unwrap();
+        let file = std::env::temp_dir().join(format!("stafeto-r2-key-{}", std::process::id()));
+        std::fs::write(&file, text).unwrap();
+        let program = format!(
+            "set -eu\ndie() {{ echo \"$*\" >&2; exit 1; }}\n{}\nparse_r2_key '{}'\necho \"$R2_ID:$R2_SECRET\"\n",
+            &script[begin..end],
+            file.display()
+        );
+        let out = std::process::Command::new("bash")
+            .args(["-c", &program])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let text = String::from_utf8_lossy(if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        })
+        .trim()
+        .to_string();
+        (out.status.success(), text)
+    }
+
+    #[test]
+    fn the_signer_reads_the_key_file_of_two_lines_and_refuses_the_others() {
+        let ok = parse_key("AWS_ACCESS_KEY_ID=abc123\nAWS_SECRET_ACCESS_KEY=s3cr/et+key=\n");
+        assert_eq!(ok, (true, "abc123:s3cr/et+key=".to_string()));
+        // The order of the lines does not matter.
+        assert!(parse_key("AWS_SECRET_ACCESS_KEY=b\nAWS_ACCESS_KEY_ID=a\n").0);
+        for bad in [
+            "AWS_ACCESS_KEY_ID=a\n",
+            "AWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a\nAWS_ACCESS_KEY_ID=c\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a b\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a\nAWS_SECRET_ACCESS_KEY=$(id)\n",
+        ] {
+            let (ok, message) = parse_key(bad);
+            assert!(!ok, "{bad:?}");
+            // The refusal names no value of the key.
+            assert!(!message.contains("$(id)"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_signer_has_no_profile_and_runs_as_the_owner_from_a_worktree() {
+        let script = text_of("tools/sign/stafeto-sign");
+        let example = text_of("tools/sign/stafeto-sign.conf.example");
+        let page = text_of("docs/release-local.md");
+        let plist = text_of("tools/sign/org.stafeto.resign.plist");
+        assert!(script.contains("R2_KEY_FILE=$HOME/.config/cloudflare-agent/releases-r2"));
+        assert!(script.contains("RELEASE_KEY=$HOME/.config/stafeto/release-key"));
+        assert!(script.contains("CONF=${STAFETO_SIGN_CONF:-$HOME/.config/stafeto/sign.conf}"));
+        assert!(script.contains("AWS_CONFIG_FILE=/dev/null"));
+        assert!(script.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null"));
+        assert!(script.contains("RELEASES_BUCKET=stafeto-releases"));
+        assert!(script.contains("worktree add"));
+        assert!(!script.contains("AWS_PROFILE="));
+        assert!(!script.contains("XTASK_SHA256"));
+        assert!(!script.contains("root_only"));
+        assert!(example.contains("R2_KEY_FILE") && example.contains("RELEASE_KEY"));
+        assert!(!page.contains("aws configure"));
+        assert!(page.contains("~/.config/cloudflare-agent/releases-r2"));
+        assert!(page.contains("~/.config/stafeto/release-key"));
+        // The safeguards of the release are in the script, in the order of the upload.
+        assert!(script.contains("repo --check --official"));
+        assert!(script.contains("the tag $tag is not in $SRC_REPO"));
+        assert!(script.contains("has changes"));
+        assert!(script.contains("the INDEX names series"));
+        let files_first = script.find("--exclude INDEX --exclude INDEX.sig").unwrap();
+        let index_last = script
+            .find("for name in revoked revoked.sig INDEX.sig INDEX")
+            .unwrap();
+        assert!(files_first < index_last);
+        // The weekly job is a LaunchAgent of the owner's user.
+        assert!(plist.contains("__HOME__/.local/libexec/stafeto-sign"));
+        assert!(!plist.contains("UserName") && !plist.contains("LaunchDaemons"));
+        assert!(page.contains("~/Library/LaunchAgents"));
+        // The script is valid bash.
+        let status = std::process::Command::new("bash")
+            .args(["-n", "tools/sign/stafeto-sign"])
+            .current_dir(crate::root())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn the_procedure_names_the_one_setting_of_the_package_host() {
+        let section = release_section("The package host");
+        assert!(section.contains("packages/host.txt"));
+        assert!(section.contains("tools/pkg_host.py"));
+        let setting = text_of("packages/host.txt");
+        assert!(
+            section.contains(setting.trim()),
+            "the page names the address of the setting"
+        );
+    }
 }

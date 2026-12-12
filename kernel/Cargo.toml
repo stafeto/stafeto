@@ -126,7 +126,7 @@ idle-poll = []
 no-idle-poll = []
 # The poll with a window of 1 ms and the line xtask looks for when a window
 # ends with an interrupt pending (xtask smp-idle-bell).
-idle-probe = ["idle-poll"]
+idle-probe = ["idle-poll", "kcore/idle-probe"]
 # The probe kernel with one deliberate break each: the sender reads POLLING
 # and writes BELL in two steps with a wait between them, the bell ends the poll
 # with no drain of the queues, and the poll does not read ISR_EL1.

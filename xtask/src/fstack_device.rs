@@ -665,11 +665,26 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0);
         let port = listener.local_addr().unwrap().port();
+        // The server answers every connection it can and goes on until the clients are done: a
+        // connection that a client dropped (the host reset it and the client asked again) fails
+        // its write with BrokenPipe, which the server leaves alone, since the client's second
+        // connection is the one that needs the page.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
         let server = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
-            let mut served = 0;
-            while served < 4 {
-                let (mut stream, _) = listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(e) => panic!("accept: {e}"),
+                };
+                // An accepted connection takes the mode of the listener on some hosts.
+                stream.set_nonblocking(false).unwrap();
                 let mut request = [0u8; 64];
                 if stream.read(&mut request).unwrap_or(0) == 0 {
                     continue;
@@ -679,17 +694,18 @@ mod tests {
                 )
                 .into_bytes();
                 page.extend((0..PAGE_BYTES).map(page_byte));
-                stream.write_all(&page).unwrap();
-                served += 1;
+                let _ = stream.write_all(&page);
             }
         });
         let clients: Vec<_> = (0..4)
             .map(|_| std::thread::spawn(move || fetch(port, PAGE_BYTES)))
             .collect();
-        for client in clients {
-            client.join().unwrap().expect("a page");
-        }
+        let pages: Vec<_> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
         server.join().unwrap();
+        for page in pages {
+            page.expect("a page");
+        }
     }
 
     /// The image has the table of both devices with the larger quotas, the

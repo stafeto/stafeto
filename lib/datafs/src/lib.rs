@@ -40,6 +40,8 @@ mod tests_entry_attr;
 #[cfg(test)]
 mod tests_lease;
 #[cfg(test)]
+mod tests_live;
+#[cfg(test)]
 mod tests_open;
 #[cfg(test)]
 mod tests_perm;

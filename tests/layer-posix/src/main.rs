@@ -66,3 +66,24 @@ pub extern "C" fn lp_stale_looks() -> u32 {
 pub extern "C" fn lp_session() -> i32 {
     i32::from(posix_abi::layer::session().is_some())
 }
+
+/// The next call that routes a path of the layer raises SIGUSR1 in its own thread, inside the call and
+/// outside any wait (the feature `probe-signal-in-route`; no more than a call of nothing without it).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_arm_signal_in_route() {
+    #[cfg(feature = "probe-signal-in-route")]
+    posix_abi::layer::arm_signal_in_route();
+}
+
+/// The waits that came to set the timer of the recheck.
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_recheck_waits() -> u32 {
+    posix_abi::layer::recheck_counts().0
+}
+
+/// The timers of the recheck that were set (fewer than the waits only under the break
+/// `break-posix-wait-no-recheck`).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_recheck_armed() -> u32 {
+    posix_abi::layer::recheck_counts().1
+}

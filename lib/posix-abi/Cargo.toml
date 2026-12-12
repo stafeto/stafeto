@@ -84,6 +84,13 @@ break-windows-hint-always = []
 # Deliberate breakage (cargo test -p posix-fs, and the restart probe): see posix-fs.
 break-session-swept-once = ["posix-fs/break-session-swept-once"]
 break-gone-since = ["posix-fs/break-gone-since"]
+# Deliberate breakage (cargo xtask layer-posix building breaks): every scope of an operation that a handler
+# without SA_RESTART ends clears the bit, as the first version did (posix-thread).
+break-outer-restart-nested-clears = ["posix-thread/break-outer-restart-nested-clears"]
+# The probe of the row `building`: the first path of a call raises SIGUSR1 in its own thread when armed.
+probe-signal-in-route = []
+break-posix-one-resend = ["posix-fs/break-posix-one-resend"]
+break-posix-poison-resend = ["posix-fs/break-posix-poison-resend"]
 break-session-description-look = ["posix-fs/break-session-description-look"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.

@@ -20,6 +20,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dist  # noqa: E402
+from pkg_host import pkg_host  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -220,7 +221,7 @@ class Pack(unittest.TestCase):
     def test_the_readme_tells_a_pre_release_from_a_release(self):
         self.assertIn("may not exist yet", dist.release_words("0.3.0-pre.1")[1])
         self.assertNotIn("pre-release", " ".join(dist.release_words("0.3.0")))
-        self.assertIn("packages/0.3/aarch64", dist.release_words("0.3.0")[1])
+        self.assertIn(f"{pkg_host()}/0.3/aarch64", dist.release_words("0.3.0")[1])
         self.pack()
         with tarfile.open(self.out / "stafeto-1.2.3-aarch64-virt-base.tar.xz") as tar:
             text = tar.extractfile("stafeto-1.2.3-aarch64-virt-base/README.md").read().decode()

@@ -10111,6 +10111,20 @@ fn running_at(p: NonNull<Process>, level: u8) -> Result<NonNull<Thread>, &'stati
     Ok(t)
 }
 
+/// How far ahead of the counter a test that keeps a clock of its own sets it: past every event
+/// the timer's interrupt could fire in the test's time.
+const SYNTH_AHEAD: u64 = 62_500_000;
+
+/// The scheduler picks `t` to run at `now` of the test's own clock.
+fn pick_at(t: NonNull<Thread>, now: u64) -> Result<(), &'static str> {
+    // SAFETY: the scheduler's threads are alive.
+    let picked = sched::locked(|k| unsafe { k.s.pick(now, None) });
+    check(
+        matches!(picked, kcore::sched::Decision::Run(r) if r == t),
+        "the thread that was to run did not",
+    )
+}
+
 /// The scheduler picks `t` to run.
 fn pick(t: NonNull<Thread>) -> Result<(), &'static str> {
     // SAFETY: the scheduler's threads are alive.
@@ -11284,11 +11298,18 @@ pub fn budget_create_checks_its_place_for_overruns(_: &Boot) -> Result<(), &'sta
 pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 10;
     const LABEL: u64 = 0x51;
+    // The test keeps a clock of its own, one second ahead of the counter. The budget's chunks, the
+    // overrun and the replenishment are all dated on it, so a stall of the host between two steps
+    // changes nothing (the sporadic server's due times are relative to the chunk's own time), and
+    // no event of the budget stands in the real past, where the timer's interrupt would fire it.
+    let base = timer::now() + SYNTH_AHEAD;
     let c = Caller::new()?;
     let counts = (channel::in_use(), crate::budget::in_use());
     let mut made: [Option<NonNull<Thread>>; 2] = [None; 2];
     let mut budget = None;
     let mut channel_made = None;
+    // The firings the test made itself, for the account at a failure.
+    let mut own_firings = 0u32;
     let result = (|| {
         let ch = channel::create(c.process, LEVEL).map_err(|_| "no channel")?;
         channel_made = Some(ch);
@@ -11310,11 +11331,11 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
         .map_err(|_| "no budget")?;
         budget = Some(b);
         crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
-        thread::start(rcv).map_err(|_| "a thread did not start")?;
-        pick(rcv)?;
+        thread::start_at(rcv, base).map_err(|_| "a thread did not start")?;
+        pick_at(rcv, base)?;
         channel::receive(rcv, ch, true).map_err(|_| "the receiver did not wait")?;
-        thread::start(t).map_err(|_| "a thread did not start")?;
-        pick(t)?;
+        thread::start_at(t, base).map_err(|_| "a thread did not start")?;
+        pick_at(t, base)?;
         let words = |t: NonNull<Thread>| {
             // SAFETY: the test holds the thread.
             let x = unsafe { &t.as_ref().regs.x };
@@ -11330,9 +11351,20 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
             // SAFETY: as above.
             unsafe { t.as_ref() }.sched.is_demoted()
         };
+        // Fires the level at `now` of the test's clock, and counts the firing of the budget's event
+        // when it was due.
+        let fire = |now: u64, own: &mut u32| {
+            if crate::budget::entry_deadline(b).is_some_and(|d| d <= now) {
+                *own += 1;
+            }
+            // The replenishment of a firing reads the time of the test.
+            sched::REPLENISH_AT.store(now, core::sync::atomic::Ordering::Relaxed);
+            timers::fire_at(LEVEL, now);
+            sched::REPLENISH_AT.store(0, core::sync::atomic::Ordering::Relaxed);
+        };
         // Within its budget: no overrun, no notification.
         clear(rcv);
-        timers::fire_at(LEVEL, timer::now());
+        fire(base, &mut own_firings);
         check(
             words(rcv).count == 0 && !demoted(t),
             "a thread within its budget posted",
@@ -11345,9 +11377,11 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
             // The place's slot stands at the `low` of the budget.
             level: 1,
         };
+        // The test's now: the thread was picked at `base`.
+        let mut now = base;
         for period in 0..2 {
             // The thread runs past its budget at a time of the test's own.
-            let at = timer::now() + 4 * SERVER_C;
+            let at = now + 4 * SERVER_C;
             // SAFETY: the scheduler's threads are alive.
             sched::locked(|k| unsafe { k.s.tick(at) });
             check(demoted(t), "the budget did not run out")?;
@@ -11355,7 +11389,7 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
                 crate::budget::entry_deadline(b).is_some_and(|d| d <= at),
                 "an overrun did not ask for its event at once",
             )?;
-            timers::fire_at(LEVEL, at);
+            fire(at, &mut own_firings);
             check(
                 words(rcv) == notice(1),
                 "an overrun did not post one notification to the place",
@@ -11373,27 +11407,36 @@ pub fn an_overrun_posts_one_notification_for_each_period(_: &Boot) -> Result<(),
                 "the replenishment stood no later than the overrun",
             )?;
             clear(rcv);
-            timers::fire_at(LEVEL, at);
+            fire(at, &mut own_firings);
             check(
                 words(rcv).count == 0,
                 "a second firing posted the overrun again",
             )?;
             // The next period: the replenishment comes, the receiver waits
             // again, and the thread runs.
-            pick(rcv)?;
+            pick_at(rcv, at)?;
             channel::receive(rcv, ch, true).map_err(|_| "the receiver did not wait")?;
-            while timer::now() < deadline {
-                core::hint::spin_loop();
-            }
-            timers::fire_at(LEVEL, deadline);
+            fire(deadline, &mut own_firings);
             check(
                 !demoted(t) && words(rcv).count == 0,
                 "the replenishment did not bring the thread back, or it posted",
             )?;
-            pick(t)?;
+            pick_at(t, deadline)?;
+            now = deadline;
         }
         Ok(())
     })();
+    if result.is_err()
+        && let Some(b) = budget
+    {
+        // At a failure: whether the event of the budget fired beyond the firings the test made (the
+        // timer's interrupt in real time), and how many replenishments it brought.
+        let (fired, replenished) = crate::budget::fire_counts(b);
+        kprintln!(
+            "an overrun test failed: the event of the budget fired {fired} times ({own_firings} by the test, {} outside it), {replenished} replenishments of the thread",
+            fired.saturating_sub(own_firings)
+        );
+    }
     for t in made.into_iter().flatten() {
         // SAFETY: the test's references go, the kernel's first.
         unsafe {

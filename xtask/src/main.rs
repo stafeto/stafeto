@@ -1544,6 +1544,9 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// and the runners of ci take twice that, with 1.6 in hand: 180 s; the
 /// pthread probe takes 11 s an image, and gets three times its limit on one.
 const PROCS_SMP_TIMEOUT: Duration = Duration::from_secs(180);
+/// The limit of one CPU: a guard against a hang, not a measure. The probe takes 33 to 39 s on a quiet
+/// host and 60 s and more under the load of a full `ci` (#920).
+const PROCS_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn boot_timeout() -> Duration {
     if qemu::cpus() > 1 {
@@ -2556,7 +2559,7 @@ commands:
   repo      build the package files and a signed repository of them in target/repo
             (`--check` checks one; `--no-sources` skips the source archives; `--dir D` puts it
             in another directory, which must be empty or new, or under target/; `--previous INDEX`
-            carries; `--from DIR [--storage NAME | --relative]` writes the index of the files of DIR without a
+            carries; `--from DIR [--storage | --relative]` writes the index of the files of DIR without a
             build (`--relative` names every file by its path in DIR); `repo demo` makes a one-package
             repository for the dry run of tools/sign/stafeto-sign; `--check --official` checks with the roots of keys/; `--check --with-official` trusts
             the development root and those roots)
@@ -3725,7 +3728,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 28] = [
+pub(crate) const DATAFS_BREAKS: [&str; 29] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -3754,6 +3757,7 @@ pub(crate) const DATAFS_BREAKS: [&str; 28] = [
     "break-datafs-window-clean-kept",
     "break-datafs-walking-unanswered",
     "break-datafs-window-ignored",
+    "break-datafs-alloc-unmarked",
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
@@ -4690,6 +4694,9 @@ fn write_elf_image(
         }
         if *file == "ramfs" {
             disasm::ram_main_frame(elf, &objdump)?;
+        }
+        if *file == "layerd" {
+            disasm::layerd_main_frame(elf, &objdump)?;
         }
         relibc |= links_relibc(&std::fs::read(elf).map_err(|e| why(e.to_string()))?);
         dynamic |= names_interpreter(&std::fs::read(elf).map_err(|e| why(e.to_string()))?);
@@ -8048,7 +8055,7 @@ fn posix_procs_prebuilt(
             if qemu::cpus() > 1 {
                 PROCS_SMP_TIMEOUT
             } else {
-                Duration::from_secs(60)
+                PROCS_TIMEOUT
             },
         )
         .and_then(|line| {
@@ -8203,10 +8210,13 @@ const VOUCH_TICKS_MAX: u64 = 8_000;
 /// print their numbers.
 const TERM_B: u64 = 20_410;
 
-/// The stack of the main thread of the layer service: the table of its sessions (192 records with
-/// their identities), the table of its descriptions, of its jobs and of its copies live in the
-/// frame of `main`, which 192 KiB no longer holds; the state of the emptying of `work/` in steps made it 288 KiB.
-pub(crate) const LAYERD_STACK_SIZE: u32 = 288 * 1024;
+/// The stack of the main thread of the layer service. The frame of `main` holds the table of its
+/// sessions (192 records with their identities), the tables of its descriptions, of its jobs and
+/// of its copies, and not the `Core`, which stands in a static (#905): the frame is about 97 KiB
+/// where it was 199 KiB with two copies of the `Core`. The stack holds the frame at its ceiling
+/// (`disasm::LAYERD_FRAME_MAX`, which every image build checks) and the room for the calls below
+/// it (`disasm::LAYERD_BELOW_MAIN`); a test holds the sum.
+pub(crate) const LAYERD_STACK_SIZE: u32 = 256 * 1024;
 
 /// The bound on the kernel itself: the longest row of the `B on` line of
 /// `kernel_tests` (icount build) may not pass it. The longest paths at
@@ -12428,6 +12438,20 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix restartloop breaks", || {
             layer_posix::restartloop_breaks(&qemu::VIRT)
         }),
+        // Three instances of the layer service in a row end at their first request, under two
+        // threads that stat (#916); and the break that sends a read request again once.
+        job("layer-posix diechain", || {
+            layer_posix::diechain(&qemu::VIRT)
+        }),
+        job("layer-posix diechain breaks", || {
+            layer_posix::diechain_breaks(&qemu::VIRT)
+        }),
+        // A request that ends the service every time: four instances end, then EIO, and init marks
+        // nothing broken (#916); and the break with no limit.
+        job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
+        job("layer-posix poison breaks", || {
+            layer_posix::poison_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.
@@ -14860,6 +14884,62 @@ const IDLE_IRQ_LINE: &str = "idle poll  an interrupt was pending at the end of t
 /// kernel that reads ISR_EL1 every turn: it arrives in the last turn.
 const IDLE_IRQ_NOISE: usize = 2;
 
+/// The line of the probe kernel at the end of the watch: the quiet windows it judged and those that
+/// met a stall of the host between the last look at the interrupt and the look after the window
+/// (`kcore::idlepoll::SPAN_MAX`), which count for nothing.
+const IDLE_WINDOWS_PREFIX: &str = "idle poll  windows judged ";
+/// The most of the judged windows that may be stalls, in percent: past it a kernel that lengthens
+/// every window would hide behind the filter, and the host is too loaded to judge.
+const IDLE_STALL_PERCENT: u64 = 5;
+
+/// The windows judged and the windows stalled, from the line the probe kernel prints at the end of
+/// the watch.
+fn window_counts(lines: &[String]) -> Option<(u64, u64)> {
+    let rest = lines
+        .iter()
+        .find_map(|l| l.strip_prefix(IDLE_WINDOWS_PREFIX))?;
+    let (judged, stalled) = rest.split_once(", stalled ")?;
+    Some((judged.trim().parse().ok()?, stalled.trim().parse().ok()?))
+}
+
+/// The guard of the filter: more than `IDLE_STALL_PERCENT` of the windows filtered as stalls (with
+/// more than `IDLE_IRQ_NOISE` of them, since a run on a quiet host judges a few dozen windows), or no
+/// window judged, fails the run (marked as a timing failure, which runs again alone), so that a
+/// bug that lengthens every window cannot go unseen behind it.
+fn check_stalls(judged: u64, stalled: u64) -> Result<(), String> {
+    if judged == 0 {
+        return Err(format!(
+            "{}the probe kernel judged no window of the poll",
+            ci::TIMING_MARK
+        ));
+    }
+    if stalled > IDLE_IRQ_NOISE as u64 && stalled * 100 > judged * IDLE_STALL_PERCENT {
+        return Err(format!(
+            "{}{stalled} of {judged} windows of the poll met a stall of the host between the looks (limit {IDLE_STALL_PERCENT} percent): the run judges nothing",
+            ci::TIMING_MARK
+        ));
+    }
+    Ok(())
+}
+
+/// The count of the stalls of a run of a probe kernel, printed on its own line; with `guard` the
+/// share of them is checked too (the run of the sound kernel, where the filter is the whole
+/// gate: the run of a kernel with a break proves itself by its late windows, hundreds against a
+/// limit of two, and its windows are longer, so its share of stalls says nothing).
+fn report_stalls(lines: &[String], guard: bool) -> Result<(), String> {
+    let Some((judged, stalled)) = window_counts(lines) else {
+        return Err("the probe kernel printed no line of the windows it judged".into());
+    };
+    println!(
+        "smp idle bell: {stalled} of {judged} windows of the poll met a stall of the host (not counted)"
+    );
+    if guard {
+        check_stalls(judged, stalled)
+    } else {
+        Ok(())
+    }
+}
+
 /// The windows that ended with an interrupt pending while the test of the
 /// pairs and the interrupt ran (the probe kernel prints the line from the arm of the pairs to the end of the interrupt test).
 fn late_windows(lines: &[String]) -> usize {
@@ -14911,6 +14991,7 @@ fn smp_idle_bell() -> Result<(), String> {
     println!(
         "smp idle bell: the kernel without the look at ISR_EL1 is caught: {late} windows of the pairs and the rounds ended with an interrupt pending"
     );
+    report_stalls(&o.lines, false)?;
     Ok(())
 }
 
@@ -15215,6 +15296,7 @@ fn init_tests_in(
                     "{late} windows of the poll of the probe kernel ended with an interrupt pending"
                 ));
             }
+            report_stalls(&o.lines, true)?;
         }
         if variant == Variant::WindowProbe {
             // CPU 1 came 20 ms late to its quiescent point: the suspension
@@ -16333,7 +16415,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
+        "virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -16730,6 +16812,80 @@ mod tests {
         );
     }
 
+    /// The probe that kills instances of the layer service in a row (`probe-die-first-request`)
+    /// lives in one module of the service behind its feature, and the file `/.probe/die-count` it
+    /// reads and writes is named nowhere else: a shipped image has neither the code nor the file.
+    #[test]
+    fn the_probe_that_kills_instances_in_a_row_stays_out_of_shipped_images() {
+        let root = super::root();
+        let lib = std::fs::read_to_string(root.join("services/layerd/src/lib.rs")).unwrap();
+        assert!(
+            lib.contains("#[cfg(any(feature = \"probe-die-first-request\", feature = \"probe-poison\"))]\npub mod probedie;"),
+            "the module is not behind its feature"
+        );
+        let mut named_in = Vec::new();
+        for entry in std::fs::read_dir(root.join("services/layerd/src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains(".probe/die-count")
+            {
+                named_in.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        assert_eq!(named_in, ["probedie.rs"]);
+        // The uses in the service are behind the feature too.
+        let main = std::fs::read_to_string(root.join("services/layerd/src/main.rs")).unwrap();
+        for (use_site, feature) in [
+            ("probedie::arm", "probe-die-first-request"),
+            ("probedie::names_trigger", "probe-die-first-request"),
+            ("probedie::names_poison", "probe-poison"),
+        ] {
+            let at = main.find(use_site).unwrap();
+            assert!(
+                main[..at]
+                    .lines()
+                    .rev()
+                    .take(8)
+                    .any(|l| l.contains(feature)),
+                "{use_site} is not behind the feature"
+            );
+        }
+    }
+
+    /// The filter of the stalls in the test of the poll: the line of the probe kernel gives the
+    /// windows judged and stalled, the stall line of a window that did not count is no late window,
+    /// and more than 5 percent of stalls (or no window) fails the run.
+    #[test]
+    fn the_stalled_windows_are_filtered_and_their_share_is_guarded() {
+        let lines: Vec<String> = [
+            "idle poll  an interrupt was pending at the end of the window",
+            "idle poll  a stall of 20000 ticks lay before the look: not counted",
+            "idle poll  a stall of 90000 ticks lay before the look: not counted",
+            "idle poll  windows judged 3000, stalled 120",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Only the line of a window with no stall counts against the kernel.
+        assert_eq!(super::late_windows(&lines), 1);
+        assert_eq!(super::window_counts(&lines), Some((3000, 120)));
+        assert_eq!(super::window_counts(&lines[..3]), None);
+        // 5 percent is the limit: 150 of 3000 passes, 151 fails, and no window fails.
+        assert!(super::check_stalls(3000, 150).is_ok());
+        let over = super::check_stalls(3000, 151).unwrap_err();
+        assert!(
+            over.contains("151 of 3000") && over.starts_with(super::ci::TIMING_MARK),
+            "{over}"
+        );
+        assert!(super::check_stalls(0, 0).is_err());
+        // A quiet host judges few windows: two stalls among 23 pass, three fail (13 percent).
+        assert!(super::check_stalls(23, 2).is_ok());
+        assert!(super::check_stalls(23, 3).is_err());
+        // A kernel that lengthens every window shows as all stalls.
+        assert!(super::check_stalls(3000, 3000).is_err());
+    }
+
     /// The features `probe-restart` and `hold-lines` of the layer service and the program
     /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
     /// default), the plain one and the images of the try-out and of the probes have none of them.
@@ -16747,9 +16903,13 @@ mod tests {
                 assert!(p.3.is_empty(), "{which}: {} has {:?}", p.1, p.3);
             }
             assert!(
-                programs
-                    .iter()
-                    .all(|p| !p.3.contains(&"hold-lines") && !p.3.contains(&"probe-restart")),
+                programs.iter().all(|p| {
+                    !p.3.contains(&"hold-lines")
+                        && !p.3.contains(&"probe-restart")
+                        && !p.3.contains(&"probe-die-first-request")
+                        && !p.3.contains(&"probe-die-slow")
+                        && !p.3.contains(&"probe-poison")
+                }),
                 "{which}: a feature of the measurement"
             );
         };

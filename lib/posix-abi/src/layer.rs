@@ -118,12 +118,26 @@ const WIDE: usize = crate::names::MAX_PATH + 1;
 
 /// An absolute path of the layered root made plain, with the slash of its end noted: what the
 /// service gets.
-#[derive(Clone)]
 pub struct Abs {
     bytes: [u8; WIDE],
     len: usize,
     /// The path named a directory with a slash at its end.
     pub trailing_slash: bool,
+    /// The scope of the call (`route` opens it): the handlers that run from the first look at the
+    /// path to the end of the call are the call's, in every wait between (`long::OuterRestart`).
+    scope: Option<crate::long::OuterRestart>,
+}
+
+impl Clone for Abs {
+    /// A copy of the path with no scope of its own: the scope belongs to the original.
+    fn clone(&self) -> Abs {
+        Abs {
+            bytes: self.bytes,
+            len: self.len,
+            trailing_slash: self.trailing_slash,
+            scope: None,
+        }
+    }
 }
 
 impl Abs {
@@ -139,6 +153,7 @@ impl Abs {
             bytes: [0; WIDE],
             len: path.len(),
             trailing_slash,
+            scope: None,
         };
         out.bytes[..path.len()].copy_from_slice(path);
         Some(out)
@@ -507,8 +522,9 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
 }
 
 /// One request to the session, and its reply: AUTHENTICATING binds and asks once more, a busy or
-/// starting service is asked again, a service that went drops the session (EIO, after one more
-/// try for a request that only reads: `proto_wire::Replay`). A reply of status
+/// starting service is asked again, a service that went drops the session (EIO, once the resends of a
+/// request that only reads, each to the next instance, have spent their window of 6.2 s from the
+/// first close: `proto_wire::Replay`, `posix_fs::session::resend_after_closed`). A reply of status
 /// 0 or REDIRECT comes back whole; any other status is its errno.
 fn call(request: &[u8]) -> Result<Got, i32> {
     call_with(request, true)
@@ -525,7 +541,17 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 /// rename a file do not ask again.
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
-    let mut reborn = false;
+    // The time of the first close of a session of this call (the service went): a request that only
+    // reads is sent to each new instance until `RESEND_WINDOW_NS` have passed since then.
+    let mut first_closed: Option<u64> = None;
+    // The session that was open when the call began (0 for none): its death does not count against the
+    // call, the deaths of the sessions the call took after it do (`FRESH_DEATHS_MAX`).
+    let at_start = if take {
+        session().map_or(0, |raw| raw.0)
+    } else {
+        0
+    };
+    let mut fresh_deaths = 0u32;
     // An operation that has no EINTR in POSIX waits for the service to its end, whatever handler
     // runs: the window bounds the waits of the root and of STARTING, and the watch of init over
     // the build bounds the wait for READY.
@@ -554,21 +580,44 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             Err(Error::PeerClosed) => {
                 why!("the session closed: the service went");
                 forget(session);
-                // A request that only reads goes on at once with a session of the new instance (a
-                // call on a description of the old one is told STALE there, EIO). A request that
+                // A request that only reads goes on with a session of the new instance, and again
+                // with the one after it when that one ends too (a service that restarts in a row:
+                // init's pauses grow 100, 200, 400, 800 ms), until `RESEND_WINDOW_NS` have passed
+                // since the first close of this call; the session of the next instance is waited
+                // for in `ensure`, and a signal ends the pause before the resend. A call on a
+                // description of the old instance is told STALE there, EIO. A request that
                 // changes is not sent again: the old instance may have carried it out before it
                 // went, and a second execution would answer EEXIST or ENOENT for the first one's
                 // work, or change twice. The call fails with EIO and the next one takes a session
                 // of the new instance.
-                if take && !reborn {
-                    if !n::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
-                        why!("the service went with a changing request: not sent again, EIO");
-                        return Err(EIO);
-                    }
-                    reborn = true;
-                    continue;
+                if !take {
+                    return Err(EIO);
                 }
-                return Err(EIO);
+                if !n::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
+                    why!("the service went with a changing request: not sent again, EIO");
+                    return Err(EIO);
+                }
+                if posix_fs::session::session_is_fresh(at_start, session.0) {
+                    fresh_deaths += 1;
+                }
+                let Some(first) = posix_fs::session::resend_after_closed(
+                    first_closed,
+                    crate::threads::sleep::now_ns(),
+                    fresh_deaths,
+                ) else {
+                    why!(
+                        "the session closed again past the limit of the resends ({fresh_deaths} fresh deaths): EIO"
+                    );
+                    return Err(EIO);
+                };
+                first_closed = Some(first);
+                if let Some(errno) = posix_fs::session::resend_pause_ends_call(
+                    crate::data::pause_for(1_000_000, firm),
+                ) {
+                    why!("a signal ended the pause before the request was sent again");
+                    return Err(errno);
+                }
+                continue;
             }
             Err(error) => {
                 why!("request not sent to the session: {error:?}");
@@ -666,6 +715,21 @@ pub fn wait_ends(event: bool) -> (u32, u32) {
     (
         kind[0].load(Ordering::Relaxed),
         kind[1].load(Ordering::Relaxed),
+    )
+}
+
+/// The waits of a held notification that came to the point of asking again later (`waits`) and the
+/// timers of the recheck that were set there (`armed`). The two are equal unless the break
+/// `break-posix-wait-no-recheck` leaves the timer out, so a probe that asserts the equality catches
+/// that break whatever the timing of a restart.
+static RECHECK_WAITS: AtomicU32 = AtomicU32::new(0);
+static RECHECK_ARMED: AtomicU32 = AtomicU32::new(0);
+
+/// The counts of `RECHECK_WAITS` and `RECHECK_ARMED`.
+pub fn recheck_counts() -> (u32, u32) {
+    (
+        RECHECK_WAITS.load(Ordering::Relaxed),
+        RECHECK_ARMED.load(Ordering::Relaxed),
     )
 }
 
@@ -811,11 +875,13 @@ fn wait_event(ticket: u64, interruptible: bool, event: bool) -> Result<(), i32> 
             let timer = Handle::<rt::handle::Timer>::borrowed(rt::abi::Handle(
                 block.timer.load(Ordering::Relaxed),
             ));
+            RECHECK_WAITS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-wait-no-recheck") {
                 let _ = rt::sys::timer_set(
                     &timer,
                     crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS),
                 );
+                RECHECK_ARMED.fetch_add(1, Ordering::Relaxed);
             }
             let got = crate::fast::receive(&channel);
             let _ = rt::sys::timer_cancel(&timer);
@@ -898,9 +964,19 @@ fn base_path(dirfd: c_int) -> Result<Option<pure::DirPath>, i32> {
 /// the pass-through names. None for any other path, in a build with no layer service too.
 pub fn route(dirfd: c_int, path: &[u8]) -> Result<Option<Abs>, i32> {
     core::hint::black_box(&stafeto_layer_client);
-    let Some(abs) = belonging(dirfd, path)? else {
+    // The outermost scope of the call opens before anything of it can wait: a handler without
+    // SA_RESTART that runs in the walk of the path, in the wait for a session or between two waits
+    // of the call that follows ends the call with EINTR at its next wait. The scope goes with the
+    // path to the caller (`Abs`) and ends when the caller is done with it.
+    let scope = crate::long::OuterRestart::enter(&crate::threads::own_block().flags);
+    let Some(mut abs) = belonging(dirfd, path)? else {
         return Ok(None);
     };
+    #[cfg(feature = "probe-signal-in-route")]
+    if SIGNAL_IN_ROUTE.swap(false, Ordering::AcqRel) {
+        // The probe `layer-posix building`: a handler runs inside the call, outside any wait.
+        let _ = crate::signals::raise(crate::constants::SIGUSR1);
+    }
     // The first path of a process takes its session now, so that an image with no layer service
     // (ABSENT) sends the path on to the file service at once, with no wait and no failed call.
     // The buffers of the walk above are gone by now: the main stack of a program is 64 KiB.
@@ -911,7 +987,19 @@ pub fn route(dirfd: c_int, path: &[u8]) -> Result<Option<Abs>, i32> {
             Err(Taking::Errno(errno)) => return Err(errno),
         }
     }
+    abs.scope = Some(scope);
     Ok(Some(abs))
+}
+
+/// The probe of a handler that runs inside a call of the layer, between its waits (`probe-signal-in-route`):
+/// the next `route` that finds a path of the layer raises SIGUSR1 in its own thread.
+#[cfg(feature = "probe-signal-in-route")]
+static SIGNAL_IN_ROUTE: AtomicBool = AtomicBool::new(false);
+
+/// Arms the probe `probe-signal-in-route`.
+#[cfg(feature = "probe-signal-in-route")]
+pub fn arm_signal_in_route() {
+    SIGNAL_IN_ROUTE.store(true, Ordering::Release);
 }
 
 /// The path as a path of the layered root, when it belongs there (`route` before the session).

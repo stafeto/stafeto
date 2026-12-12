@@ -28,6 +28,9 @@ import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+from pkg_host import pkg_host  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pkgdesc  # noqa: E402
 
@@ -291,11 +294,11 @@ def release_words(version: str) -> tuple[str, str]:
     if "-" in version:
         return (f"A pre-release of stafeto {version}.",
                 f"A pre-release: the interfaces and the image layout can change, and the repository of the "
-                f"series {series} (https://stafeto.github.io/packages/{series}/aarch64) may not exist yet, "
+                f"series {series} ({pkg_host()}/{series}/aarch64) may not exist yet, "
                 "so `pkg install` can say that it cannot reach it.")
     return (f"stafeto {version}.",
             f"Series {series}: the packages of the series run on every system of the series, and `pkg` "
-            f"takes them from https://stafeto.github.io/packages/{series}/aarch64.")
+            f"takes them from {pkg_host()}/{series}/aarch64.")
 
 
 def index_entries(index: Path) -> dict[str, tuple[str, str]]:
