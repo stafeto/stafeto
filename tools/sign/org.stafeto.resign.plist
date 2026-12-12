@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The weekly signature again of the package indexes (docs/release-local.md).
+  Installed as /Library/LaunchDaemons/org.stafeto.resign.plist, owner root:wheel,
+  mode 0644. It runs as the hidden user that owns the release key. A run missed
+  while the Mac sleeps is made after it wakes; a Mac that is off on Monday runs
+  the job at the next start.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.stafeto.resign</string>
+    <key>UserName</key>
+    <string>_stafetosign</string>
+    <key>GroupName</key>
+    <string>_stafetosign</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/libexec/stafeto-sign</string>
+        <string>resign</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/var/stafeto-sign</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>/var/stafeto-sign</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key>
+        <integer>1</integer>
+        <key>Hour</key>
+        <integer>5</integer>
+        <key>Minute</key>
+        <integer>17</integer>
+    </dict>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>/var/stafeto-sign/log/resign.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/stafeto-sign/log/resign.log</string>
+</dict>
+</plist>

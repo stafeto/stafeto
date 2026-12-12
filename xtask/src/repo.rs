@@ -41,6 +41,10 @@ pub struct Options {
     pub from: Option<PathBuf>,
     /// The release of the storage new files are stored in (`v0.3.0-aarch64`).
     pub storage: Option<String>,
+    /// `--from` names every file, a carried one too, by its relative path in
+    /// the directory (series 0.8 and later); the host of the files is then
+    /// the directory of the index and moves without a new signature.
+    pub relative: bool,
     /// The serial is that of the index published at this address, plus one.
     pub serial_after: Option<String>,
     /// `--serial` was given.
@@ -73,6 +77,7 @@ impl Default for Options {
             previous: None,
             from: None,
             storage: None,
+            relative: false,
             serial_given: false,
             serial_after: None,
             remote: None,
@@ -91,6 +96,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
         let wants_value = flag != "--no-sources"
             && flag != "--check"
             && flag != "--official"
+            && flag != "--relative"
             && flag != "--with-official";
         let value = if wants_value {
             i += 1;
@@ -123,6 +129,7 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
                 }
             }
             "--no-sources" => o.sources = false,
+            "--relative" => o.relative = true,
             "--key" => o.key = Some(value.into()),
             "--cert" => o.cert = Some(value.into()),
             "--root" => o.root = Some(value.into()),
@@ -186,6 +193,12 @@ fn prepare(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// The public key of a root, from its `.pub` file.
+fn read_root(path: &Path) -> Result<Key, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    pkgfmt::keyfile::parse_public(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// One entry of the index with the text it borrows from.
 struct Row {
     name: String,
@@ -246,7 +259,10 @@ fn write_repository(dir: &Path, rows: &[Row], o: &Options) -> Result<(), String>
         signing.key,
         signing.certificate,
     );
-    let (roots, direct) = keys::trust_of(&signing, &tree)?;
+    let (roots, direct) = match &o.root {
+        Some(path) if o.from.is_some() => (vec![read_root(path)?], Vec::new()),
+        _ => keys::trust_of(&signing, &tree)?,
+    };
     pkgfmt::trust::verify(
         &block,
         Kind::Index,
@@ -459,12 +475,25 @@ pub fn from_files(dir: &Path, o: &Options) -> Result<usize, String> {
         let file = PackageFile::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
         let m = &file.meta;
         let list = |v: &str| (v != "-").then(|| v.to_string());
+        let stem = name.trim_end_matches(".stpkg");
+        let archive = format!("src/{stem}-src.tar.xz");
+        let have_archive = dir.join(&archive).is_file();
         let (file_field, source) = match carried.get(name) {
+            // A relative index names the file of a carried package by its own
+            // name: the build keeps a copy of the file next to the index. The
+            // source archive is named by its path when the copy is there too,
+            // and keeps the address it had otherwise.
+            Some((_, source)) if o.relative => (
+                name.clone(),
+                if have_archive {
+                    Some(archive)
+                } else {
+                    source.clone()
+                },
+            ),
             Some((address, source)) => (address.clone(), source.clone()),
             None => {
-                let stem = name.trim_end_matches(".stpkg");
-                let archive = format!("src/{stem}-src.tar.xz");
-                let source = dir.join(&archive).is_file().then(|| match &o.storage {
+                let source = have_archive.then(|| match &o.storage {
                     Some(storage) => stored(storage, &format!("{stem}-src.tar.xz")),
                     None => archive,
                 });
@@ -601,7 +630,11 @@ fn check_remote(base: &str, dir: &Path, roots: &[Key]) -> Result<usize, String> 
     let get = |address: String, name: &str| -> Result<(), String> {
         let bytes =
             crate::carry::fetch(&address)?.ok_or_else(|| format!("{address}: not found"))?;
-        std::fs::write(dir.join(name), bytes).map_err(|e| format!("{name}: {e}"))
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{name}: {e}"))?;
+        }
+        std::fs::write(path, bytes).map_err(|e| format!("{name}: {e}"))
     };
     for name in ["INDEX", "INDEX.sig", "revoked", "revoked.sig"] {
         get(crate::carry::address_of(base, name), name)?;
@@ -609,7 +642,12 @@ fn check_remote(base: &str, dir: &Path, roots: &[Key]) -> Result<usize, String> 
     let text = std::fs::read_to_string(dir.join("INDEX")).map_err(|e| format!("INDEX: {e}"))?;
     let index = Index::parse(&text).map_err(|e| format!("INDEX: {e}"))?;
     for e in index.entries() {
-        let local = e.file.rsplit('/').next().unwrap_or(e.file);
+        // A full address is kept by its last name, a relative path as it is.
+        let local = if e.file.starts_with("https://") {
+            e.file.rsplit('/').next().unwrap_or(e.file)
+        } else {
+            e.file
+        };
         get(crate::carry::address_of(base, e.file), local)?;
     }
     check_with(dir, roots, false)
@@ -620,7 +658,119 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("resign") {
         return crate::resign::command(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("demo") {
+        return demo_command(&args[1..]);
+    }
     run(&parse_options(args)?).map(drop)
+}
+
+/// `cargo xtask repo demo --out DIR --key K.key --cert K.cert --root R.pub --serial N`: a
+/// repository of one package that is made here and signed with the key given,
+/// for the dry run of `tools/sign/stafeto-sign`. The index names its file by
+/// a relative path and verifies with the root given. Nothing of a build is
+/// read, and no official root takes part.
+pub fn demo_command(args: &[String]) -> Result<(), String> {
+    use pkgfmt::container::write::{Content, Item, container, sign};
+    use pkgfmt::meta::Meta;
+    let usage =
+        "usage: cargo xtask repo demo --out DIR --key K.key --cert K.cert --root R.pub --serial N";
+    let (mut out, mut key, mut cert, mut root, mut serial) = (None, None, None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let value = args
+            .get(i + 1)
+            .cloned()
+            .ok_or_else(|| format!("{} wants a value\n{usage}", args[i]))?;
+        match args[i].as_str() {
+            "--out" => out = Some(PathBuf::from(value)),
+            "--key" => key = Some(PathBuf::from(value)),
+            "--cert" => cert = Some(PathBuf::from(value)),
+            "--root" => root = Some(PathBuf::from(value)),
+            "--serial" => {
+                serial = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| format!("--serial {value}: not a number"))?,
+                )
+            }
+            other => return Err(format!("{other}: unknown argument\n{usage}")),
+        }
+        i += 2;
+    }
+    let (out, key, cert, root, serial) = (
+        out.ok_or(usage)?,
+        key.ok_or(usage)?,
+        cert.ok_or(usage)?,
+        root.ok_or(usage)?,
+        serial.ok_or(usage)?,
+    );
+    let tree = crate::root();
+    let signing = keys::signing(Some(&key), Some(&cert), &tree)?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let hex = "ab".repeat(32);
+    let dir_item = |path| Item {
+        path,
+        mode: 0o040755,
+        content: Content::Directory,
+    };
+    let items = [
+        dir_item("/usr"),
+        dir_item("/usr/share"),
+        dir_item("/usr/share/licenses"),
+        dir_item("/usr/share/licenses/demo"),
+        Item {
+            path: "/usr/share/licenses/demo/LICENSE",
+            mode: 0o100644,
+            content: Content::Data(b"licence"),
+        },
+        Item {
+            path: "/usr/share/licenses/demo/SOURCE",
+            mode: 0o100644,
+            content: Content::Data(b"source"),
+        },
+    ];
+    let series = pkg::series();
+    let meta = Meta {
+        name: "demo",
+        version: "1.0",
+        release: "1",
+        arch: "aarch64",
+        series: &series,
+        license: "MIT",
+        depends: "-",
+        provides: "-",
+        needs: "-",
+        summary: "A demonstration",
+        url: "https://example.org/demo.tar.gz",
+        sha256: &hex,
+        recipe: &hex,
+        commit: &"c".repeat(40),
+        relibc: "-",
+        size: 0,
+    };
+    let package = sign(
+        container(&meta, &items, 0).map_err(|e| format!("demo package: {e}"))?,
+        &signing.seed,
+        signing.key,
+        signing.certificate,
+        now(),
+    )
+    .map_err(|e| format!("demo package: {e}"))?;
+    std::fs::write(out.join("demo-1.0-1.stpkg"), package)
+        .map_err(|e| format!("demo-1.0-1.stpkg: {e}"))?;
+    let o = Options {
+        serial,
+        key: Some(key),
+        cert: Some(cert),
+        root: Some(root),
+        from: Some(out.clone()),
+        relative: true,
+        sources: false,
+        ..Options::default()
+    };
+    from_files(&out, &o)?;
+    println!("repo demo: serial {serial} in {}", out.display());
+    Ok(())
 }
 
 pub fn run(o: &Options) -> Result<PathBuf, String> {
@@ -651,6 +801,9 @@ pub fn run(o: &Options) -> Result<PathBuf, String> {
     }
     if o.storage.is_some() && o.from.is_none() {
         return Err("--storage goes with --from".into());
+    }
+    if o.relative && (o.from.is_none() || o.storage.is_some()) {
+        return Err("--relative goes with --from and without --storage".into());
     }
     if let Some(dir) = &o.from {
         let n = from_files(dir, o)?;
@@ -1102,5 +1255,223 @@ mod tests {
         let o = parse_options(&["--check".into(), "--remote".into(), "x".into()]).unwrap();
         assert_eq!(o.remote.as_deref(), Some("x"));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A throwaway root, release key and certificate in a new directory.
+    fn test_keys(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("stafeto-demo-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tree = crate::root();
+        keys::generate(keys::Role::Root, "t-root", &dir, &tree).unwrap();
+        keys::generate(keys::Role::Release, "t-release", &dir, &tree).unwrap();
+        let (cert, _) = keys::certify(
+            &keys::Certify {
+                root_key: dir.join("t-root.key"),
+                key: dir.join("t-release.pub"),
+                purposes: PURPOSE_PACKAGES,
+                from: now() / DAY * DAY,
+                days: 100,
+                out: None,
+            },
+            &tree,
+        )
+        .unwrap();
+        (dir.join("t-root.pub"), dir.join("t-release.key"), cert, dir)
+    }
+
+    #[test]
+    fn a_relative_index_names_every_file_by_its_path_and_old_indexes_stay_readable() {
+        let (dir, _) = repository("relative");
+        std::fs::remove_file(dir.join("INDEX")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join(CARRIED), "demo-1.0-1.stpkg\thttps://h.example/p/demo-1.0-1.stpkg\thttps://h.example/p/demo-1.0-1-src.tar.xz\n").unwrap();
+        let o = Options {
+            relative: true,
+            serial: 3,
+            ..Options::default()
+        };
+        // A carried package: its own name, its source address while no archive is there.
+        from_files(&dir, &o).unwrap();
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        let entry = Index::parse(&text).unwrap().entries().next().unwrap();
+        assert_eq!(entry.file, "demo-1.0-1.stpkg");
+        assert_eq!(
+            entry.source,
+            Some("https://h.example/p/demo-1.0-1-src.tar.xz")
+        );
+        // The archive next to the index is named by its path.
+        std::fs::write(dir.join("src/demo-1.0-1-src.tar.xz"), b"s").unwrap();
+        from_files(&dir, &o).unwrap();
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        let entry = Index::parse(&text).unwrap().entries().next().unwrap();
+        assert_eq!(entry.source, Some("src/demo-1.0-1-src.tar.xz"));
+        // The old form of the index reads as before, and the relative one passes the check.
+        std::fs::write(
+            dir.join(CARRIED),
+            "demo-1.0-1.stpkg\thttps://h.example/p/demo-1.0-1.stpkg\t-\n",
+        )
+        .unwrap();
+        from_files(&dir, &Options::default()).unwrap();
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        let entry = Index::parse(&text).unwrap().entries().next().unwrap();
+        assert_eq!(entry.file, "https://h.example/p/demo-1.0-1.stpkg");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn relative_goes_with_from_and_without_a_storage() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(parse_options(&args(&["--relative"])).unwrap().relative);
+        let bad = |v: &[&str]| run(&parse_options(&args(v)).unwrap()).unwrap_err();
+        assert!(bad(&["--relative"]).contains("--from"));
+        assert!(
+            bad(&[
+                "--from",
+                "x",
+                "--serial",
+                "1",
+                "--relative",
+                "--storage",
+                "s"
+            ])
+            .contains("--storage")
+        );
+    }
+
+    #[test]
+    fn the_demo_repository_verifies_with_its_own_root_and_signs_again() {
+        let (root, key, cert, dir) = test_keys("demo");
+        let out = dir.join("repo");
+        demo_command(&[
+            "--out".into(),
+            out.display().to_string(),
+            "--key".into(),
+            key.display().to_string(),
+            "--cert".into(),
+            cert.display().to_string(),
+            "--root".into(),
+            root.display().to_string(),
+            "--serial".into(),
+            "4".into(),
+        ])
+        .unwrap();
+        let text = std::fs::read_to_string(out.join("INDEX")).unwrap();
+        let index = Index::parse(&text).unwrap();
+        assert_eq!(index.header.serial, 4);
+        assert_eq!(index.entries().next().unwrap().file, "demo-1.0-1.stpkg");
+        // The official roots do not vouch for it, so the check with them refuses it.
+        assert!(check(&out, &keys::official_roots().unwrap()).is_err());
+        let own = read_root(&root).unwrap();
+        let block = Block::parse(&std::fs::read(out.join("INDEX.sig")).unwrap()).unwrap();
+        assert!(
+            pkgfmt::trust::verify(
+                &block,
+                Kind::Index,
+                &sha::sha256(text.as_bytes()),
+                text.len() as u64,
+                &Trust {
+                    roots: &[own],
+                    direct: &[]
+                },
+                &[]
+            )
+            .is_ok()
+        );
+        // `repo resign --root` signs the demonstration again for the same root.
+        let signed = dir.join("signed");
+        let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (index, anchor) = (out.join("INDEX"), out.join("INDEX"));
+        let mut args = a(&[
+            "--index",
+            index.to_str().unwrap(),
+            "--anchor",
+            anchor.to_str().unwrap(),
+        ]);
+        args.extend(a(&["--serial", "5", "--out", signed.to_str().unwrap()]));
+        args.extend(a(&[
+            "--key",
+            key.to_str().unwrap(),
+            "--cert",
+            cert.to_str().unwrap(),
+        ]));
+        args.extend(a(&["--root", root.to_str().unwrap()]));
+        crate::resign::command(&args).unwrap();
+        let again = std::fs::read_to_string(signed.join("INDEX")).unwrap();
+        assert_eq!(Index::parse(&again).unwrap().header.serial, 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_check_over_the_network_keeps_relative_paths_and_refuses_a_path_that_leaves() {
+        let (dir, root) = repository("subdir");
+        // The same repository with its package one directory down.
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        std::fs::rename(
+            dir.join("demo-1.0-1.stpkg"),
+            dir.join("files/demo-1.0-1.stpkg"),
+        )
+        .unwrap();
+        let sign_index = |file: &str| {
+            let package = std::fs::read(dir.join("files/demo-1.0-1.stpkg")).unwrap();
+            let cert = Certificate::issue(
+                &ROOT,
+                root.name,
+                n("t-release"),
+                sig::public_key(&RELEASE),
+                PURPOSE_PACKAGES,
+                0,
+                4_000_000_000,
+            );
+            let hex = "ab".repeat(32);
+            let digest = sha_hex(&package);
+            let header = Header {
+                repository: "stafeto",
+                series: "0.2",
+                arch: "aarch64",
+                serial: 1,
+                expires: 5000,
+            };
+            let entry = Entry {
+                name: "demo",
+                version: "1.0-1",
+                provides: None,
+                depends: None,
+                needs: None,
+                license: "MIT",
+                size: package.len() as u64,
+                sha256: &digest,
+                recipe: &hex,
+                file,
+                source: None,
+                summary: "A demonstration",
+            };
+            let text = index::write(&header, &[entry]);
+            (text, cert)
+        };
+        let (text, cert) = sign_index("files/demo-1.0-1.stpkg");
+        let text = text.unwrap();
+        let block = Block::sign(
+            &RELEASE,
+            Kind::Index,
+            text.len() as u64,
+            sha::sha256(text.as_bytes()),
+            1000,
+            n("t-release"),
+            Some(cert.to_bytes()),
+        );
+        std::fs::write(dir.join("INDEX"), &text).unwrap();
+        std::fs::write(dir.join("INDEX.sig"), block.to_bytes()).unwrap();
+        let work = dir.join("work");
+        assert_eq!(
+            check_remote(dir.to_str().unwrap(), &work, &[root]).unwrap(),
+            1
+        );
+        assert!(work.join("files/demo-1.0-1.stpkg").is_file());
+        // A name that climbs out of the directory is refused.
+        let climbing = text.replace("files/demo-1.0-1.stpkg", "../demo-1.0-1.stpkg");
+        std::fs::write(dir.join("INDEX"), climbing).unwrap();
+        // (the parser of the index refuses it)
+        assert!(check_remote(dir.to_str().unwrap(), &work, &[]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,0 +1,242 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Host of the stafeto packages: a private S3 bucket, a CloudFront distribution
+  that reads it through an origin access control, the DNS names of the host and
+  an IAM user that may only write to the bucket and clear the cache.
+
+# Deploy in eu-central-1, after package-host-cert.yaml is done in us-east-1
+# (the owner does; nothing here is deployed by a script of the tree):
+#   aws cloudformation deploy --region eu-central-1 --stack-name stafeto-package-host \
+#     --template-file tools/aws/package-host.yaml --capabilities CAPABILITY_NAMED_IAM \
+#     --parameter-overrides DomainName=<PKG_HOST> HostedZoneId=<ZONE_ID> \
+#     CertificateArn=<ARN OF THE CERTIFICATE STACK>
+# The access key of the publisher is not made here (a key in a stack output is
+# kept in the stack). The owner makes it once with `aws iam create-access-key
+# --user-name stafeto-package-publisher` and stores it for the signer user
+# (docs/release-local.md).
+#
+# The images name `https://<DomainName>/<series>/aarch64`; the files lie in the
+# bucket under `<series>/aarch64/`. The bucket grants CloudFront `s3:ListBucket`
+# as well as `s3:GetObject`, so that a missing file answers 404 and not 403
+# (`repo --serial-after` takes 404 for "series not published yet").
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Host name of the packages (pkg.<domain>), the same as in the certificate stack.
+    AllowedPattern: "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$"
+  CertificateArn:
+    Type: String
+    Description: Certificate of DomainName in us-east-1 (output of package-host-cert.yaml).
+    AllowedPattern: "^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[a-f0-9-]+$"
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Route 53 zone of the domain. When given, the stack makes the records A, AAAA and CAA of the host; empty when the DNS is kept elsewhere (the owner then points the name at the distribution).
+  PriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues: [PriceClass_100, PriceClass_200, PriceClass_All]
+  OldVersionDays:
+    Type: Number
+    Default: 90
+    MinValue: 1
+    Description: Days an overwritten or deleted version of a file stays in the bucket.
+
+Conditions:
+  ZoneGiven: !Not [!Equals [!Ref HostedZoneId, ""]]
+
+Resources:
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref OldVersionDays
+          - Id: unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 3
+      Tags:
+        - Key: project
+          Value: stafeto
+
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt Bucket.Arn
+              - !Sub "${Bucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+          - Sid: ReadFromTheDistribution
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: "s3:GetObject"
+            Resource: !Sub "${Bucket.Arn}/*"
+            Condition:
+              StringEquals:
+                "AWS:SourceArn": !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          - Sid: ListForTheAnswer404
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: "s3:ListBucket"
+            Resource: !GetAtt Bucket.Arn
+            Condition:
+              StringEquals:
+                "AWS:SourceArn": !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-oac"
+        Description: Signed reads of the package bucket
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: stafeto packages
+        Aliases:
+          - !Ref DomainName
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: !Ref PriceClass
+        Origins:
+          - Id: packages
+            DomainName: !GetAtt Bucket.RegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+        DefaultCacheBehavior:
+          TargetOriginId: packages
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: false
+          # Managed policy CachingOptimized: the headers Cache-Control of the
+          # files decide (the index lives 300 s, the package files a year).
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+
+  RecordA:
+    Type: AWS::Route53::RecordSet
+    Condition: ZoneGiven
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  RecordAAAA:
+    Type: AWS::Route53::RecordSet
+    Condition: ZoneGiven
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+
+  RecordCaa:
+    Type: AWS::Route53::RecordSet
+    Condition: ZoneGiven
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: CAA
+      TTL: "3600"
+      ResourceRecords:
+        - '0 issue "amazon.com"'
+        - '0 issue "amazontrust.com"'
+        - '0 issue "awstrust.com"'
+        - '0 issue "amazonaws.com"'
+
+  Publisher:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: stafeto-package-publisher
+      Tags:
+        - Key: project
+          Value: stafeto
+
+  PublisherPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: write-packages-and-clear-the-cache
+      Users:
+        - !Ref Publisher
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Write, and read back what sync compares; no delete of any kind.
+          - Sid: WriteTheBucket
+            Effect: Allow
+            Action:
+              - "s3:PutObject"
+              - "s3:GetObject"
+              - "s3:AbortMultipartUpload"
+            Resource: !Sub "${Bucket.Arn}/*"
+          - Sid: ListTheBucket
+            Effect: Allow
+            Action: "s3:ListBucket"
+            Resource: !GetAtt Bucket.Arn
+          - Sid: ClearTheCache
+            Effect: Allow
+            Action: "cloudfront:CreateInvalidation"
+            Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+
+Outputs:
+  BucketName:
+    Description: PKG_BUCKET of the settings of the signer.
+    Value: !Ref Bucket
+  DistributionId:
+    Description: PKG_DISTRIBUTION of the settings of the signer.
+    Value: !Ref Distribution
+  DistributionDomainName:
+    Description: The name to point DomainName at when the DNS is kept outside Route 53 (CNAME).
+    Value: !GetAtt Distribution.DomainName
+  PublisherUserName:
+    Description: The IAM user whose access key the signer uses.
+    Value: !Ref Publisher
