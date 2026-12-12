@@ -538,6 +538,10 @@ fn main(_: u64) -> u64 {
     core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
     data::kind(layerd::calls::PREPARE);
     core.prepare();
+    // The probe of the instances that end in a row: this instance ends at its first request that
+    // names `.die-first` when the counter on the volume says so.
+    #[cfg(feature = "probe-die-first-request")]
+    let die_first = layerd::probedie::arm(&mut core.volume);
     // From here on a call of the loop to the data service that is answered WALKING comes back (the
     // start waited for it): a change job, the reaper and the moves take the same step again at the
     // next notice, so the loop stays free for the heartbeat.
@@ -609,6 +613,8 @@ fn main(_: u64) -> u64 {
         copy_seen: (0, 0, 0, 0),
         #[cfg(feature = "probe-restart")]
         die_after: [false; JOBS],
+        #[cfg(feature = "probe-die-first-request")]
+        die_first,
         waiters: Waiters::new(),
         told: [None; copy::WAITERS],
         reap_turn: false,
@@ -957,6 +963,9 @@ struct Layerd {
     /// the change is carried out, before it answers (`probe-restart`).
     #[cfg(feature = "probe-restart")]
     die_after: [bool; JOBS],
+    /// This instance ends at its first request that names `.die-first` (`probe-die-first-request`).
+    #[cfg(feature = "probe-die-first-request")]
+    die_first: bool,
     /// The notifications of the programs that wait for a copy (WAIT with a handle).
     waiters: Waiters<Handle<Channel>, { copy::WAITERS }>,
     /// The waiters told that a place is free, with the session and the time (ns) they were told.
@@ -3505,6 +3514,34 @@ impl Layerd {
             .and_then(|rec| rec.binding.bound().copied());
         let needs = |who: &Option<Vouched>| who.ok_or_else(|| Answer::Status(unbound()));
         let body = r.body();
+        #[cfg(feature = "probe-die-first-request")]
+        let triggered = {
+            let mut all = r.body();
+            let left = all.left();
+            layerd::probedie::names_trigger(all.bytes(left).unwrap_or(&[]))
+        };
+        #[cfg(feature = "probe-die-first-request")]
+        if self.die_first && triggered {
+            rt::println!(
+                "layerd: probe-die-first-request: the service ends at its first request, at {} ms of uptime",
+                uptime_ms()
+            );
+            sys::process_exit(1);
+        }
+        #[cfg(feature = "probe-poison")]
+        let poisoned = {
+            let mut all = r.body();
+            let left = all.left();
+            layerd::probedie::names_poison(all.bytes(left).unwrap_or(&[]))
+        };
+        #[cfg(feature = "probe-poison")]
+        if poisoned {
+            rt::println!(
+                "layerd: probe-poison: the service ends while it serves a request that names .poison, at {} ms of uptime",
+                uptime_ms()
+            );
+            sys::process_exit(1);
+        }
         let bad = Answer::Status(Status::BadSize);
         match method {
             NameMethod::Bind => self.bind(place, r),
@@ -3524,6 +3561,16 @@ impl Layerd {
                         "layerd: probe-restart: the service ends with the exit code 1 at {} ms of uptime",
                         uptime_ms()
                     );
+                    // The service stands for a while before it ends, so that a request that reaches it
+                    // meanwhile is lost with it: the window of the probe `restartloop` made wide
+                    // (`probe-die-slow`, #916).
+                    #[cfg(feature = "probe-die-slow")]
+                    {
+                        let until = rt::time::now() + rt::time::ns_to_ticks(40_000_000);
+                        while rt::time::now() < until {
+                            core::hint::spin_loop();
+                        }
+                    }
                     sys::process_exit(1);
                 }
                 // An OPEN that creates or writes is a job whatever the path: its walk is in steps and

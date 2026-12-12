@@ -27,7 +27,7 @@ the keyboard. Wait for the prompt, then try `uname -a`, `pkg list`,
 `pkg install` keeps the packages on the disk `store.img`, a sparse file of
 512 MiB that `run.sh` makes next to itself at the first run. What you install
 stays there between runs. `./run.sh --fresh-store` starts with a new empty
-disk. The index of the packages comes from `https://stafeto.github.io/packages/`
+disk. The index of the packages comes from `https://pkg.stafeto.org/`
 over the network of the machine (user-mode networking of QEMU).
 
 ## What is inside

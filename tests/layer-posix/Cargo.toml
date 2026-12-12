@@ -22,6 +22,12 @@ break-restart-eintr = ["posix-crt/break-restart-eintr"]
 break-restart-no-firm = ["posix-crt/break-restart-no-firm"]
 break-session-swept-once = ["posix-crt/break-session-swept-once"]
 break-gone-since = ["posix-crt/break-gone-since"]
+break-posix-one-resend = ["posix-crt/break-posix-one-resend"]
+break-posix-poison-resend = ["posix-crt/break-posix-poison-resend"]
+# The row of the request that ends the service every time (`cargo xtask layer-posix poison`).
+phase-poison = []
+# The row of the chain of instances that end at their first request (`cargo xtask layer-posix diechain`).
+phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
@@ -34,6 +40,9 @@ phase-statstorm = []
 # Calls of a running program across a restart of the layer service and a ROLLBACK that rebuilds the
 # index of 8,192 names (`cargo xtask layer-posix restartloop`).
 phase-restartloop = []
+# The lines of the layer client that say why a call failed, for the probe above
+# (`STAFETO_RESTARTLOOP_TRACE=1 cargo xtask layer-posix restartloop`).
+restartloop-trace = ["posix-crt/trace"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): a client holds the window of 6.2 s
 # for the answer BUILDING too, so its call ends with EIO in the middle of a long build.
 break-posix-build-window = ["posix-crt/break-posix-build-window"]

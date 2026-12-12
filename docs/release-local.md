@@ -1,10 +1,9 @@
 # Signing and publishing a release on the owner's Mac
 
-From series 0.8 the release key lives on the owner's Mac, and the packages are served from an S3
-bucket behind CloudFront. This page lists what the owner installs and runs, in order. The design
-and the reasons are in the plan `tasks/2026-12-12-local-release-plan.md` of the design notes.
-`<PKG_HOST>` is the host name the images carry (`pkg.<domain>`), `<ZONE_ID>` the Route 53 zone of
-the domain when the DNS is kept there.
+From series 0.8 the release key lives on the owner's Mac, and the packages are served from a bucket
+of Cloudflare R2 at `https://pkg.stafeto.org`. This page lists what the owner installs and runs, in
+order. The design and the reasons are in the plan `tasks/2026-12-12-local-release-plan.md` of the
+design notes. `<PKG_HOST>` is the host name the images carry (`pkg.stafeto.org`).
 
 What is in the tree:
 
@@ -15,10 +14,10 @@ What is in the tree:
 | `tools/sign/stafeto-build` | the builder: `xtask <ref>`, `release <tag>`, `pack <tag>` |
 | `tools/sign/stafeto-sign.conf.example`, `stafeto-build.conf.example` | the settings of the two |
 | `tools/sign/org.stafeto.resign.plist` | the weekly job of launchd |
-| `tools/aws/package-host-cert.yaml` | the certificate of the host (CloudFormation, us-east-1) |
-| `tools/aws/package-host.yaml` | the bucket, the distribution, the DNS records, the publisher (eu-central-1) |
+| `tools/aws/package-host-cert.yaml`, `tools/aws/package-host.yaml` | the host on S3 and CloudFront as CloudFormation templates: an unused alternative, kept in the tree (the host is R2, step 5) |
 
-Nothing here makes a key or an AWS resource by itself. Every command below is run by the owner.
+Nothing here makes a key, a Cloudflare resource or an AWS resource by itself. Every command below is
+run by the owner.
 
 ## What the model protects
 
@@ -90,7 +89,7 @@ Install the programs and the settings (root owns all of them, nobody else may wr
     sudo install -o root -g wheel -m 0755 tools/sign/stafeto-build /usr/local/libexec/stafeto-build
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-sign.conf.example /usr/local/etc/stafeto-sign.conf
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-build.conf.example /usr/local/etc/stafeto-build.conf
-    sudoedit /usr/local/etc/stafeto-sign.conf     # PKG_HOST now, PKG_BUCKET and PKG_DISTRIBUTION after step 5
+    sudoedit /usr/local/etc/stafeto-sign.conf     # PKG_HOST now, PKG_BUCKET and PKG_S3_ENDPOINT after step 5
 
 The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
 `aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
@@ -197,43 +196,70 @@ the plan names it `stafeto-release-2027`. The signer user needs no tree for this
    script. The signer stops with a message when the file `<name>.key` is missing, when its mode is
    not 600, or when the certificate would end within 35 days.
 
-## 5. The package host (CloudFormation)
+## 5. The package host (Cloudflare R2)
 
-The certificate must live in us-east-1 (CloudFront reads it there), the bucket in eu-central-1, so
-there are two stacks. With the domain in Route 53 the validation records and the host records are
-made by the stacks:
+The host is a bucket of Cloudflare R2 served at `https://pkg.stafeto.org`. The owner does these
+steps in the Cloudflare dashboard, in a browser:
 
-    aws cloudformation deploy --region us-east-1 --stack-name stafeto-package-host-cert \
-        --template-file tools/aws/package-host-cert.yaml \
-        --parameter-overrides DomainName=<PKG_HOST> HostedZoneId=<ZONE_ID>
-    aws cloudformation describe-stacks --region us-east-1 --stack-name stafeto-package-host-cert \
-        --query 'Stacks[0].Outputs'
+1. The account and the domain `stafeto.org`: turn on two-factor authentication for the account,
+   lock the domain at the registrar (registrar lock), and turn on DNSSEC for the zone (the DS record
+   goes to the registrar).
+2. Activate R2 for the account (it asks for a payment method; the use here is far under the free
+   quota).
+3. Create the bucket `stafeto-packages` with the location hint EEUR (Eastern Europe). Leave the public
+   `r2.dev` address off.
+4. On the bucket, Settings, Custom Domains: add `pkg.stafeto.org`. Cloudflare makes the DNS record
+   itself, and the bucket is served only through that name.
+5. R2, Manage API Tokens: create a token with the permission Object Read & Write, limited to the one
+   bucket `stafeto-packages`. Note the account id (the host part of the S3 address
+   `https://<account id>.r2.cloudflarestorage.com` that the page shows), the Access Key ID and the
+   Secret Access Key (shown once).
 
-    aws cloudformation deploy --region eu-central-1 --stack-name stafeto-package-host \
-        --template-file tools/aws/package-host.yaml --capabilities CAPABILITY_NAMED_IAM \
-        --parameter-overrides DomainName=<PKG_HOST> HostedZoneId=<ZONE_ID> CertificateArn=<CertificateArn>
-    aws cloudformation describe-stacks --region eu-central-1 --stack-name stafeto-package-host \
-        --query 'Stacks[0].Outputs'
+The keys go straight into the profile of the signer user, typed by the owner, so that no agent and no
+file of any other user ever holds them:
 
-With the DNS kept outside Route 53, leave `HostedZoneId` empty: the first stack waits until the
-CNAME that ACM shows for the certificate is added at the DNS host, and after the second stack the
-owner points `<PKG_HOST>` (CNAME) at the output `DistributionDomainName`. Add the CAA records that
-allow `amazon.com`, `amazontrust.com`, `awstrust.com` and `amazonaws.com` there too.
+    sudo -u _stafetosign -H /usr/local/bin/aws configure --profile stafeto-publish
 
-Put the outputs `BucketName` and `DistributionId` into `/usr/local/etc/stafeto-sign.conf`
-(`PKG_BUCKET`, `PKG_DISTRIBUTION`).
+It asks for the Access Key ID and the Secret Access Key; answer `auto` for the region and leave the
+output format empty. Never log in with `wrangler` or `flarectl` as the owner's own user: their login
+is kept in that user's home directory, which agents can read. The token above is all the tooling
+needs, and the signer is the only place it lives.
 
-The publisher is an IAM user that can write to the bucket (put, read, list, no delete) and create
-invalidations of this distribution, and nothing else. Make its access key once, straight into the
-file of the signer user, so that the secret is never shown:
+Put the account id into `/usr/local/etc/stafeto-sign.conf`:
 
-    aws iam create-access-key --user-name stafeto-package-publisher --output json \
-      | python3 -c 'import json,sys; k=json.load(sys.stdin)["AccessKey"]; print("[stafeto-publish]\naws_access_key_id = %s\naws_secret_access_key = %s" % (k["AccessKeyId"], k["SecretAccessKey"]))' \
-      | sudo -u _stafetosign -H tee /var/stafeto-sign/.aws/credentials >/dev/null
-    sudo -u _stafetosign -H sh -c 'chmod 600 /var/stafeto-sign/.aws/credentials; printf "[profile stafeto-publish]\nregion = eu-central-1\n" > /var/stafeto-sign/.aws/config'
+    PKG_BUCKET=stafeto-packages
+    PKG_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
 
-Change the key every year with the certificate (`aws iam create-access-key`, then
-`aws iam delete-access-key` for the old one).
+(`PKG_HOST=pkg.stafeto.org`; the region is `auto` whenever the endpoint is set, and the profile is
+`stafeto-publish`.) The signer sends every call of the aws CLI to that endpoint. It clears no cache:
+the index, its signature and `revoked` are uploaded with `Cache-Control: max-age=300`, which is how
+long a client or the edge may hold an old one, and the package files are uploaded as immutable.
+
+The first upload is tried by the owner alone, because newer versions of the aws CLI send checksum
+headers that R2 may refuse. As the signer user, with a small file:
+
+    echo test > /tmp/stafeto-r2-test
+    sudo -u _stafetosign -H /usr/local/bin/aws s3 cp /tmp/stafeto-r2-test \
+        s3://stafeto-packages/r2-test --endpoint-url https://<account id>.r2.cloudflarestorage.com
+    curl -sS https://pkg.stafeto.org/r2-test
+    sudo -u _stafetosign -H /usr/local/bin/aws s3 rm s3://stafeto-packages/r2-test \
+        --endpoint-url https://<account id>.r2.cloudflarestorage.com
+
+If the upload fails with an error about a checksum or a header (`XAmzContentSHA256Mismatch`,
+`Unsupported header`), tell the CLI to compute checksums only when the operation requires them, in
+the profile, and try again:
+
+    sudo -u _stafetosign -H /usr/local/bin/aws configure set request_checksum_calculation when_required --profile stafeto-publish
+    sudo -u _stafetosign -H /usr/local/bin/aws configure set response_checksum_validation when_required --profile stafeto-publish
+
+(The token cannot delete if it was made without that permission: Object Read & Write includes it. A
+narrower token can leave the test object; it is a few bytes.) Change the token every year with the
+certificate: make a new one, type it into the profile, delete the old one in the dashboard.
+
+The CloudFormation templates `tools/aws/package-host-cert.yaml` and `tools/aws/package-host.yaml`
+describe the same host on S3 behind CloudFront, with an IAM publisher. They are an unused
+alternative; nothing above deploys them, and `PKG_S3_ENDPOINT` left empty makes the signer use the
+S3 of AWS with the bucket they make.
 
 ## 6. The weekly signature
 
@@ -278,15 +304,15 @@ series; until then the job says `no series holds an anchor`.
    directory of the build user (it refuses a file that another user owns or can write, and any
    link), and runs `release-check`, `pkg-sign`, `image-repack` (both images), `repo --from --official
    --relative --serial-after`, and `repo --check --official`. It keeps the signed copy of the index
-   as the anchor, uploads the package files first and then `revoked`, `INDEX.sig` and `INDEX`, and
-   clears the cache for the index paths. The signed files stay in
+   as the anchor, uploads the package files first and then `revoked`, `INDEX.sig` and `INDEX` (the index files with
+   `Cache-Control: max-age=300`). The signed files stay in
    `/Users/Shared/stafeto-release/v0.8.0/signed`.
 4. Make the archives from the signed files, as the build user:
 
         sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
 
    They are in `/var/stafeto-build/out/v0.8.0/dist` for the owner to publish.
-5. When the cache is clear (a few minutes) check what clients will see:
+5. When the index cache has run out (five minutes) check what clients will see:
 
         /usr/local/libexec/stafeto-xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
 

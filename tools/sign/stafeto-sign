@@ -53,8 +53,11 @@ AWS=/usr/local/bin/aws
 ARCH=aarch64
 PKG_HOST=
 PKG_BUCKET=
-PKG_DISTRIBUTION=
-AWS_REGION=eu-central-1
+# The S3 API of the host: https://<account id>.r2.cloudflarestorage.com for Cloudflare R2. Empty
+# means the S3 of AWS (the region below, or eu-central-1).
+PKG_S3_ENDPOINT=
+# Empty: "auto" with an endpoint (R2), eu-central-1 without one.
+AWS_REGION=
 AWS_PROFILE_NAME=stafeto-publish
 # The files of a signed release for the person to publish.
 OUT_DIR=/Users/Shared/stafeto-release
@@ -97,7 +100,13 @@ if [ "$DRY" = 0 ]; then
     [ "$(id -un)" = "$SIGN_USER" ] || die "run it as $SIGN_USER (sudo -u $SIGN_USER $0 ...)"
     [ -n "$PKG_HOST" ] || die "PKG_HOST is not set in $CONF"
     [ -n "$PKG_BUCKET" ] || die "PKG_BUCKET is not set in $CONF"
-    [ -n "$PKG_DISTRIBUTION" ] || die "PKG_DISTRIBUTION is not set in $CONF"
+    case "$PKG_S3_ENDPOINT" in
+        ""|https://*[!/]) ;;
+        *) die "PKG_S3_ENDPOINT in $CONF must be an https:// address with no trailing slash" ;;
+    esac
+    if [ -z "$AWS_REGION" ]; then
+        if [ -n "$PKG_S3_ENDPOINT" ]; then AWS_REGION=auto; else AWS_REGION=eu-central-1; fi
+    fi
     root_only "$CERT_DIR"
     root_only "$AWS"
     # The program that runs is the file the check resolved, not the link.
@@ -205,13 +214,15 @@ put() {
         mkdir -p "$(dirname "$FAKE_HOST/$remote")"
         cp "$file" "$FAKE_HOST/$remote"
     else
-        "$AWS" s3 cp --only-show-errors --cache-control "$cache" "$file" "s3://$PKG_BUCKET/$remote"
+        s3 cp --only-show-errors --cache-control "$cache" "$file" "s3://$PKG_BUCKET/$remote"
     fi
 }
 
-invalidate() {
-    [ "$DRY" = 1 ] && return 0
-    "$AWS" cloudfront create-invalidation --output none --distribution-id "$PKG_DISTRIBUTION" --paths "$@"
+# The aws CLI against the host: the endpoint of R2 when one is set, the S3 of AWS otherwise. There is no
+# cache to clear: the index and its signature carry "Cache-Control: max-age=300" (`put`), which is how
+# long a client or the edge may hold an old one; the files of a package are immutable.
+s3() {
+    "$AWS" ${PKG_S3_ENDPOINT:+--endpoint-url "$PKG_S3_ENDPOINT"} s3 "$@"
 }
 
 # The index and the signature the host serves for a series, into a directory.
@@ -260,7 +271,7 @@ do_resign() {
     done
     [ "$found" = 1 ] || log "resign: no series holds an anchor, nothing to sign"
     # Only series that were signed are laid on the host.
-    local list="" d
+    local d
     for d in "$out"/*/; do
         [ -f "${d}INDEX.sig" ] || continue
         series=$(basename "$d")
@@ -270,10 +281,7 @@ do_resign() {
             put "$TREE/keys/revoked" "$series/$ARCH/revoked" "max-age=300"
             put "$TREE/keys/revoked.sig" "$series/$ARCH/revoked.sig" "max-age=300"
         fi
-        list="$list /$series/$ARCH/INDEX /$series/$ARCH/INDEX.sig /$series/$ARCH/revoked /$series/$ARCH/revoked.sig"
     done
-    # shellcheck disable=SC2086
-    [ -z "$list" ] || invalidate $list
     [ "$DRY" = 1 ] || echo "$COMMIT" > "$STATE/last-commit"
     return $failed
 }
@@ -334,7 +342,7 @@ do_release() {
     xstep repo --from "$pkg" --official --key "$KEY" --cert "$CERT" --relative \
         --serial-after "$BASE_URL/$series/$ARCH"
     if [ "$DRY" = 1 ]; then
-        log "would check that the INDEX header names series $series, run repo --check --official, copy the signed directory to $OUT_DIR/$tag/signed and the anchor to $STATE/anchors/$series, upload $pkg to s3://<bucket>/$series/$ARCH/ (files first, INDEX.sig and INDEX last) and clear the cache"
+        log "would check that the INDEX header names series $series, run repo --check --official, copy the signed directory to $OUT_DIR/$tag/signed and the anchor to $STATE/anchors/$series, upload $pkg to s3://<bucket>/$series/$ARCH/ (files first, INDEX.sig and INDEX last, both with Cache-Control max-age=300)"
         return 0
     fi
     # The pinned xtask is the one of this series, or the index would say another.
@@ -351,17 +359,16 @@ do_release() {
     cp "$pkg/INDEX" "$pkg/INDEX.sig" "$OUT_DIR/anchors/$series/"
     chmod -R a+rX "$OUT_DIR"
     # The files first; the index that names them goes last.
-    "$AWS" s3 sync --only-show-errors --cache-control "max-age=31536000, immutable" "$pkg" "s3://$PKG_BUCKET/$series/$ARCH/" \
+    s3 sync --only-show-errors --cache-control "max-age=31536000, immutable" "$pkg" "s3://$PKG_BUCKET/$series/$ARCH/" \
         --exclude INDEX --exclude INDEX.sig --exclude revoked --exclude revoked.sig --exclude carried.txt
     local name
     for name in revoked revoked.sig INDEX.sig INDEX; do
         put "$pkg/$name" "$series/$ARCH/$name" "max-age=300"
     done
-    invalidate "/$series/$ARCH/INDEX" "/$series/$ARCH/INDEX.sig" "/$series/$ARCH/revoked" "/$series/$ARCH/revoked.sig"
     echo "$COMMIT" > "$STATE/last-commit"
     log "release $tag: serial $(header_field "$pkg/INDEX" serial) is on the host; signed files in $out/signed"
     log "next: sudo -u $BUILD_USER /usr/local/libexec/stafeto-build pack $tag"
-    log "after the cache is cleared: xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
+    log "after the index cache has run out (5 minutes): xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
 }
 
 # --- dry run ---------------------------------------------------------------------

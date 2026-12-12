@@ -12435,6 +12435,20 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix restartloop breaks", || {
             layer_posix::restartloop_breaks(&qemu::VIRT)
         }),
+        // Three instances of the layer service in a row end at their first request, under two
+        // threads that stat (#916); and the break that sends a read request again once.
+        job("layer-posix diechain", || {
+            layer_posix::diechain(&qemu::VIRT)
+        }),
+        job("layer-posix diechain breaks", || {
+            layer_posix::diechain_breaks(&qemu::VIRT)
+        }),
+        // A request that ends the service every time: four instances end, then EIO, and init marks
+        // nothing broken (#916); and the break with no limit.
+        job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
+        job("layer-posix poison breaks", || {
+            layer_posix::poison_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.
@@ -16740,6 +16754,48 @@ mod tests {
     /// The features `probe-restart` and `hold-lines` of the layer service and the program
     /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
     /// default), the plain one and the images of the try-out and of the probes have none of them.
+    /// The probe that kills instances of the layer service in a row (`probe-die-first-request`)
+    /// lives in one module of the service behind its feature, and the file `/.probe/die-count` it
+    /// reads and writes is named nowhere else: a shipped image has neither the code nor the file.
+    #[test]
+    fn the_probe_that_kills_instances_in_a_row_stays_out_of_shipped_images() {
+        let root = super::root();
+        let lib = std::fs::read_to_string(root.join("services/layerd/src/lib.rs")).unwrap();
+        assert!(
+            lib.contains("#[cfg(any(feature = \"probe-die-first-request\", feature = \"probe-poison\"))]\npub mod probedie;"),
+            "the module is not behind its feature"
+        );
+        let mut named_in = Vec::new();
+        for entry in std::fs::read_dir(root.join("services/layerd/src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains(".probe/die-count")
+            {
+                named_in.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        assert_eq!(named_in, ["probedie.rs"]);
+        // The uses in the service are behind the feature too.
+        let main = std::fs::read_to_string(root.join("services/layerd/src/main.rs")).unwrap();
+        for (use_site, feature) in [
+            ("probedie::arm", "probe-die-first-request"),
+            ("probedie::names_trigger", "probe-die-first-request"),
+            ("probedie::names_poison", "probe-poison"),
+        ] {
+            let at = main.find(use_site).unwrap();
+            assert!(
+                main[..at]
+                    .lines()
+                    .rev()
+                    .take(8)
+                    .any(|l| l.contains(feature)),
+                "{use_site} is not behind the feature"
+            );
+        }
+    }
+
     #[test]
     fn the_features_and_the_program_of_the_measurement_stay_out_of_other_images() {
         let check = |programs: &[super::ImageProgram], which: &str| {
@@ -16754,9 +16810,13 @@ mod tests {
                 assert!(p.3.is_empty(), "{which}: {} has {:?}", p.1, p.3);
             }
             assert!(
-                programs
-                    .iter()
-                    .all(|p| !p.3.contains(&"hold-lines") && !p.3.contains(&"probe-restart")),
+                programs.iter().all(|p| {
+                    !p.3.contains(&"hold-lines")
+                        && !p.3.contains(&"probe-restart")
+                        && !p.3.contains(&"probe-die-first-request")
+                        && !p.3.contains(&"probe-die-slow")
+                        && !p.3.contains(&"probe-poison")
+                }),
                 "{which}: a feature of the measurement"
             );
         };
