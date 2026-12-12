@@ -121,8 +121,8 @@ static LONGEST_WALL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU
 /// walk, #910): the end of the last step, the steps, the longest wall time of one, and the longest
 /// gap between the ends of two; the period of the heartbeat of init, ns.
 #[cfg(feature = "steps")]
-static WALK_WINDOW: [core::sync::atomic::AtomicU64; 4] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+static WALK_WINDOW: [core::sync::atomic::AtomicU64; 5] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 5];
 #[cfg(feature = "steps")]
 static HEARTBEAT_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -633,6 +633,8 @@ fn main(_: u64) -> u64 {
         order_kicked: false,
         holding: false,
         jobs: [const { None }; JOBS],
+        #[cfg(feature = "steps")]
+        job_clock: [(0, 0); JOBS],
         next_job: 0,
         changes,
         commit: false,
@@ -969,6 +971,10 @@ struct Layerd {
     /// next step, which starts the order.
     holding: bool,
     jobs: [Option<Job>; JOBS],
+    /// When each job of the table began and how many steps it took (the feature `steps`, for the
+    /// measurement of a STAT in the walk of the data file service, #910).
+    #[cfg(feature = "steps")]
+    job_clock: [(u64, u32); JOBS],
     next_job: usize,
     changes: &'static mut [Change; JOBS + 1],
     /// The commit job (the last of `changes`) has a copy to make visible.
@@ -1454,6 +1460,10 @@ impl Layerd {
             kind,
             stage,
         });
+        #[cfg(feature = "steps")]
+        {
+            self.job_clock[place] = (rt::time::now(), 0);
+        }
         let _ = sys::notify(&self.walk_step, 1);
         Some(Answer::Deferred)
     }
@@ -1649,6 +1659,21 @@ impl Layerd {
                 self.core.in_job = true;
                 self.jobs[place] = self.advance(place, job);
                 self.core.in_job = false;
+                #[cfg(feature = "steps")]
+                if place < JOBS {
+                    let (born, steps) = &mut self.job_clock[place];
+                    *steps += 1;
+                    if self.jobs[place].is_none() && *born != 0 {
+                        let ms = rt::time::ticks_to_ns(rt::time::now().saturating_sub(*born))
+                            / 1_000_000;
+                        if ms >= 200 {
+                            rt::println!(
+                                "layerd: a job of the loop at place {place} took {ms} ms in {steps} steps"
+                            );
+                        }
+                        *born = 0;
+                    }
+                }
             }
         }
         if self.has_unwaiting_jobs() || self.core.reap_runnable() {
@@ -4320,19 +4345,24 @@ impl Service<0> for Layerd {
             let end = rt::time::now();
             if self.walk_goes_on() {
                 let last = WALK_WINDOW[0].swap(end, Relaxed);
-                if last != 0 {
+                if last == 0 {
+                    WALK_WINDOW[4].store(end, Relaxed);
+                } else {
                     WALK_WINDOW[3].fetch_max(end.saturating_sub(last), Relaxed);
                 }
                 WALK_WINDOW[1].fetch_add(1, Relaxed);
                 WALK_WINDOW[2].fetch_max(sample.wall, Relaxed);
-            } else if WALK_WINDOW[0].swap(0, Relaxed) != 0 {
+            } else if let last = WALK_WINDOW[0].swap(0, Relaxed)
+                && last != 0
+            {
                 let us = |t: u64| rt::time::ticks_to_ns(t) / 1000;
                 rt::println!(
-                    "layerd: walk window: {} steps, the longest {} us of wall time, the longest gap between two steps {} us, heartbeat period {} us",
+                    "layerd: walk window: {} steps, the longest {} us of wall time, the longest gap between two steps {} us, heartbeat period {} us, over {} us",
                     WALK_WINDOW[1].swap(0, Relaxed),
                     us(WALK_WINDOW[2].swap(0, Relaxed)),
                     us(WALK_WINDOW[3].swap(0, Relaxed)),
-                    HEARTBEAT_NS.load(Relaxed) / 1000
+                    HEARTBEAT_NS.load(Relaxed) / 1000,
+                    us(last.saturating_sub(WALK_WINDOW[4].load(Relaxed)))
                 );
             }
         }
@@ -4447,6 +4477,10 @@ impl Service<0> for Layerd {
     }
 
     fn notification(&mut self, notice: Notice) {
+        #[cfg(feature = "break-layerd-walk-chatter")]
+        if self.walk_goes_on() {
+            let _ = sys::notify(&self.walk_step, 1);
+        }
         #[cfg(feature = "break-layerd-walk-blocks")]
         if self.walk_goes_on() {
             static BLOCKED: core::sync::atomic::AtomicBool =

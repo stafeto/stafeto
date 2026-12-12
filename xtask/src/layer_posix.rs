@@ -1658,6 +1658,8 @@ const WALKING_PROBE: &[&str] = &["phase-walking"];
 const WALKING_LAYERD: &[&str] = &["steps"];
 /// The longest step of the loop through the walk, wall time, at most (us).
 const WALK_STEP_MAX_US: u64 = 50_000;
+/// The steps of the loop in a second of the walk, at most.
+const WALK_STEPS_PER_SECOND: u64 = 200;
 /// The data file service ends on the name `.die` (`probe-restart`).
 const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
 const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1732,11 +1734,11 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The window of the walk in the steps of the loop, from the line `layerd: walk window: N steps, the
-/// longest A us of wall time, the longest gap between two steps G us, heartbeat period H us`: the
+/// longest A us of wall time, the longest gap between two steps G us, heartbeat period H us, over T us`: the
 /// steps, the longest step, the longest gap and the period. The longest step is at most
 /// `WALK_STEP_MAX_US`, and a step came in each period of the heartbeat.
 pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
-    let mut best: Option<(u64, u64, u64, u64)> = None;
+    let mut best: Option<(u64, u64, u64, u64, u64)> = None;
     for l in lines {
         let Some(rest) = l.split_once("layerd: walk window: ").map(|p| p.1) else {
             continue;
@@ -1745,13 +1747,13 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
             .split(|c: char| !c.is_ascii_digit())
             .filter_map(|w| w.parse().ok())
             .collect();
-        if let [steps, longest, gap, period] = nums[..]
+        if let [steps, longest, gap, period, over] = nums[..]
             && best.is_none_or(|b| steps > b.0)
         {
-            best = Some((steps, longest, gap, period));
+            best = Some((steps, longest, gap, period, over));
         }
     }
-    let (steps, longest, gap, period) =
+    let (steps, longest, gap, period, over) =
         best.ok_or("layer-posix walking: the layer service told no window of the walk")?;
     if steps == 0 {
         return Err("layer-posix walking: no step of the loop in the walk".into());
@@ -1764,6 +1766,13 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
     if period != 0 && gap > period {
         return Err(format!(
             "layer-posix walking: the loop made no step for {gap} us in the walk, over the heartbeat period of {period} us"
+        ));
+    }
+    // A loop that spins in the walk (a job asked again at each notice) takes thousands of steps a
+    // second; the heartbeat and the answers take a few tens.
+    if over > 0 && steps.saturating_mul(1_000_000) / over > WALK_STEPS_PER_SECOND {
+        return Err(format!(
+            "layer-posix walking: the loop took {steps} steps in {over} us of the walk, over {WALK_STEPS_PER_SECOND} steps a second"
         ));
     }
     Ok((steps, longest, gap, period))
@@ -1855,6 +1864,33 @@ pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
         other => {
             return Err(format!(
                 "layer-posix walking breaks: break-layerd-walk-blocks is not caught: {other:?}"
+            ));
+        }
+    }
+    // The loop asks for a step at every step: the steps come by thousands in a second.
+    let (output, seconds) = boot_until(
+        machine,
+        Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            layerd: &["steps", "break-layerd-walk-chatter"],
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        std::time::Duration::from_secs(150),
+        &[],
+        ENDS,
+    )?;
+    match walk_window(&output.lines) {
+        // The loop that asks for a step at every step starves the walk, which then never ends in
+        // the time of the row: no window is told, or the window has the steps a second.
+        Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => println!(
+            "layer-posix walking breaks: break-layerd-walk-chatter is caught: {e} (in {seconds} s)"
+        ),
+        other => {
+            return Err(format!(
+                "layer-posix walking breaks: break-layerd-walk-chatter is not caught: {other:?}"
             ));
         }
     }

@@ -86,6 +86,10 @@ break-layerd-walk-spin = []
 # `break-layerd-walk-blocks`: the loop holds one step for 80 ms of the clock while the data file
 # service walks its volume (the row of the cold walk of `layer-posix walking` catches it).
 break-layerd-walk-blocks = []
+# `break-layerd-walk-chatter`: the loop asks for a step of its own at every step while the data file
+# service walks its volume (the row of the cold walk of `layer-posix walking` counts the steps a
+# second and catches it).
+break-layerd-walk-chatter = []
 # `probe-slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
 # seconds, `cargo xtask layer-restart probe-slow-build`).
 probe-slow-build = []
