@@ -1205,14 +1205,17 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// What the walk in steps has found.
     pub fn walk_info(&self) -> WalkInfo {
-        let mut out = [0u32; 4];
-        // SAFETY: the function writes four words.
+        let mut out = [0u32; 7];
+        // SAFETY: the function writes seven words.
         unsafe { datafs_walk_info(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
         WalkInfo {
             active: out[0] != 0,
             pass: out[1],
             claimed: out[2],
             pairs: out[3],
+            state: out[4],
+            id: out[5],
+            count: out[6],
         }
     }
 
@@ -2086,6 +2089,12 @@ pub struct WalkInfo {
     pub claimed: u32,
     /// The pairs of the list passed in the pass.
     pub pairs: u32,
+    /// Where the walk stands: 0 at a pair of the list, 1 in the entries of a directory, 2 in the
+    /// list of a file; and the entry it will take next in the pair.
+    pub state: u32,
+    pub id: u32,
+    /// The entries of the pair the walk stands in.
+    pub count: u32,
 }
 
 /// What a walk of a path (`Fs::path_attrs_chain`, `Fs::walk_chain`) found.

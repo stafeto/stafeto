@@ -740,6 +740,9 @@ void datafs_walk_info(const struct datafs *d, uint32_t *out)
     out[1] = d->walk.pass;
     out[2] = d->walk.claimed;
     out[3] = d->walk.pairs;
+    out[4] = d->walk.state;
+    out[5] = d->walk.id;
+    out[6] = d->walk.dir.count;
 }
 
 int datafs_format(struct datafs *d, void *ctx)

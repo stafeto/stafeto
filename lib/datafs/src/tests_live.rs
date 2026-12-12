@@ -460,3 +460,136 @@ fn inside_the_reserve_removals_and_the_services_own_writes_go_on_and_growing_wri
         "{answer:?}"
     );
 }
+
+/// Steps the walk (a read at a time) until it stands in the entries of the directory pair number
+/// `pair` of its list with its place at `id` or later; the walk must be in its second pass.
+fn reach(rig: &mut Rig, pair: u32, id: u32) {
+    for _ in 0..5_000 {
+        let i = rig.fs.walk_info();
+        if i.pass == 1 && i.state != 0 && i.pairs == pair && i.id >= id {
+            return;
+        }
+        assert!(
+            rig.fs.walk_is_live(),
+            "the walk ended before pair {pair} id {id}"
+        );
+        rig.server.live_step(&mut rig.fs, 1);
+    }
+    panic!("never reached pair {pair} id {id}");
+}
+
+fn unlink(rig: &mut Rig, name: &str) {
+    rig.ok(ROOT, |w| {
+        p::path_call(p::Method::Unlink, name.as_bytes(), w)
+    });
+}
+
+#[test]
+fn a_removal_shifts_the_walks_place_only_in_the_pair_it_stands_in_and_below_its_place() {
+    // Same pair, below the place: the place moves down by one. Another directory, one the walk has
+    // not reached, and the root it has passed: the place stays.
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/a", 0o777).unwrap();
+    rig.mkdir(ROOT, b"/b", 0o777).unwrap();
+    for k in 0..10 {
+        put_big(&mut rig, format!("/a/f{k}").as_bytes(), &pattern(k, 9000));
+        put_big(&mut rig, format!("/b/f{k}").as_bytes(), &pattern(k, 9000));
+    }
+    put_big(&mut rig, b"/r", &pattern(50, 9000));
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    // A new directory goes into the list right after the root: the list is the root, /b, /a, the
+    // orphans' directory, and /b is the second pair.
+    reach(&mut rig, 2, 5);
+    let id = rig.fs.walk_info().id;
+    unlink(&mut rig, "/a/f0");
+    assert_eq!(
+        rig.fs.walk_info().id,
+        id,
+        "a directory the walk has not reached"
+    );
+    unlink(&mut rig, "/r");
+    assert_eq!(
+        rig.fs.walk_info().id,
+        id,
+        "the root, which the walk has passed"
+    );
+    unlink(&mut rig, "/b/f9");
+    assert_eq!(rig.fs.walk_info().id, id, "the same pair, above the place");
+    unlink(&mut rig, "/b/f0");
+    assert_eq!(
+        rig.fs.walk_info().id,
+        id - 1,
+        "the same pair, below the place"
+    );
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    let _ = fill_volume(&mut rig, "/c");
+    for k in 1..9 {
+        assert!(
+            read_all(&mut rig, &format!("/b/f{k}")) == pattern(k, 9000),
+            "/b/f{k}"
+        );
+    }
+}
+
+/// A directory of `n` files with long names, which spans two pairs.
+fn split_dir(rig: &mut Rig, n: usize) {
+    rig.mkdir(ROOT, b"/s", 0o777).unwrap();
+    for k in 0..n {
+        let name = format!("/s/{}{k:03}", "n".repeat(200));
+        put_big(rig, name.as_bytes(), &pattern(k, 9000));
+    }
+}
+
+#[test]
+fn a_removal_in_the_other_half_of_a_split_directory_leaves_the_walks_place_alone() {
+    const N: usize = 40;
+    let mut rig = Rig::new();
+    split_dir(&mut rig, N);
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    // The directory made last is the second pair of the list; its first pair holds `first` entries.
+    reach(&mut rig, 2, 0);
+    let first = rig.fs.walk_info().count;
+    assert!(
+        first >= 4 && (first as usize) < N - 6,
+        "the first pair holds {first} entries"
+    );
+    reach(&mut rig, 2, first - 1);
+    let id = rig.fs.walk_info().id;
+    // An entry of the second pair has a small id there, below the place of the walk.
+    let victim = format!("/s/{}{:03}", "n".repeat(200), first + 2);
+    unlink(&mut rig, &victim);
+    assert_eq!(rig.fs.walk_info().id, id, "the other half of the directory");
+    let below = format!("/s/{}{:03}", "n".repeat(200), 1);
+    unlink(&mut rig, &below);
+    assert_eq!(rig.fs.walk_info().id, id - 1, "this half, below the place");
+}
+
+#[test]
+fn syncing_an_open_file_240_deep_stays_within_a_step_of_reads() {
+    let mut rig = Rig::new();
+    let mut dir = String::new();
+    for _ in 0..240 {
+        dir.push_str("/x");
+        rig.mkdir(ROOT, dir.as_bytes(), 0o777).unwrap();
+    }
+    let path = format!("{dir}/f");
+    let h = rig
+        .open(ROOT, path.as_bytes(), p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    rig.write(ROOT, h, &pattern(1, 900)).unwrap();
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    assert!(rig.fs.walk_prepared());
+    let before = rig.fs.device().reads;
+    rig.server.live_step(&mut rig.fs, VOLUME_WALK_STEP_READS);
+    let reads = rig.fs.device().reads - before;
+    assert!(
+        !rig.fs.walk_prepared(),
+        "the one file is synced in the first step"
+    );
+    assert!(
+        reads <= u64::from(VOLUME_WALK_STEP_READS),
+        "{reads} reads for the sync"
+    );
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    rig.close(ROOT, h);
+}

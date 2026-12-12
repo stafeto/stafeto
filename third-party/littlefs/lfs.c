@@ -5633,7 +5633,7 @@ int lfs_walk_remove(lfs_t *lfs, struct lfs_walk *walk, const char *path) {
     }
     if (lost) {
         lfs_walk_rewind(walk);
-    } else if (pair[0] != LFS_BLOCK_NULL && lfs_pair_cmp(pair, walk->dir.pair) == 0
+    } else if (pair[0] != LFS_BLOCK_NULL && lfs_pair_issync(pair, walk->dir.pair)
             && (id < walk->id || (walk->state == 2 && id == walk->id))) {
         walk->id -= 1;
     }
