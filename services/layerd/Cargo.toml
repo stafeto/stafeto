@@ -69,6 +69,18 @@ break-layerd-data-no-check = []
 # and of the open and stat jobs itself, as before slice 3, so the ratchet of `cargo xtask layer-steps`
 # (build steps and open and stat job steps to 0 calls) fails.
 break-layerd-data-in-loop = []
+# `break-layerd-change-in-loop`: the change jobs and the commit job make their calls in the loop, as
+# before the change thread (#910), so the ratchet of `cargo xtask layer-steps` (kinds 73 and 74 to 0
+# calls) fails. `break-layerd-reap-in-loop` does the same for the reaper (kind 71).
+break-layerd-change-in-loop = []
+break-layerd-reap-in-loop = []
+# `break-layerd-change-resent`: a change whose answer is for another order is sent again (a new order)
+# and not an error, so a step that went another way changes the volume twice
+# (`cargo test -p layerd --features break-layerd-change-resent` fails the tests of `posted`).
+break-layerd-change-resent = []
+# `break-layerd-walk-spin`: a job held for the walk of the data file service is asked again at the
+# next notice, whatever the wait the change thread made (#910), so the loop spins during a walk.
+break-layerd-walk-spin = []
 # `probe-slow-build`: each step of the build of the index takes 8 ms more (the probe of a build of tens of
 # seconds, `cargo xtask layer-restart probe-slow-build`).
 probe-slow-build = []

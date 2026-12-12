@@ -228,6 +228,13 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// commit job, the reaper, the moves of a SQUASH): those steps wait for the next notice and
     /// the loop does not ask for them again at once (`Core::walk_held`).
     pub walk_hold: bool,
+    /// The hold is kept until the data file service tells the end of its walk: the change thread
+    /// has sent WAIT for it (#910), and the notification `LABEL_WALKEND` clears the hold. Without
+    /// a thread the hold is cleared at the next notice, as before.
+    pub walk_wait: bool,
+    /// The reaper has an order at the change thread and waits for its answer (`LABEL_DATA` clears
+    /// it).
+    pub reap_waits: bool,
     wipe: WorkClear,
     /// The emptying ended with this step: the loop tells the line.
     work_done: bool,
@@ -252,6 +259,11 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// (`posted`): the loop turns it on once the thread runs. The tests of the volume with no
     /// thread leave it off (`test-wait` turns it on over a volume that answers WAIT once).
     pub posting: bool,
+    /// The calls of the step of a change job in hand are orders of the change thread (`posted`,
+    /// #910): the loop turns it on around the step of a job when the thread runs, and the tests of
+    /// the volume with no thread leave it off (`test-wait` turns it on over a volume that answers
+    /// WAIT once).
+    pub posting_changes: bool,
     /// The place of the table of orders the next step of a job posts to (`orders`).
     pub post_place: usize,
     /// The OPENs for writing of the jobs that have gone as far as asking the data file service for
@@ -519,6 +531,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             work_pending: false,
             work_walking: false,
             walk_hold: false,
+            walk_wait: false,
+            reap_waits: false,
             wipe: WorkClear::new(),
             work_done: false,
             unnamed_removed: 0,
@@ -531,6 +545,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             restarts: 0,
             chain_below: None,
             posting: cfg!(feature = "test-wait"),
+            posting_changes: cfg!(feature = "test-wait"),
             post_place: 0,
             in_job: false,
             open_writers: 0,
@@ -1112,7 +1127,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The reaper has work it can do now (not while the data service walks its volume).
     pub fn reap_runnable(&self) -> bool {
-        self.reaping() && !self.walk_hold
+        self.reaping() && !self.walk_hold && !self.reap_waits
     }
 
     /// Whether the last step of the emptying of `work/` came back WALKING: the step is asked for

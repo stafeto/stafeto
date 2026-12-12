@@ -205,6 +205,15 @@ extern "C" fn run(_: u64) -> ! {
             }
             Err(e) => (failed(e, &mut answer), 0),
         };
+        // A change the data file service holds back for its walk: the thread asks it to tell the
+        // loop when the walk ends, so that the loop holds the job without asking again at every
+        // notice.
+        if n >= 4
+            && u32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]])
+                == proto_data::WALKING
+        {
+            walk_end_wait(&session);
+        }
         ORDERS.finish(place, &answer[..n], handle);
         #[cfg(feature = "steps")]
         FINISHED_AT.store(rt::time::now(), Release);
@@ -216,6 +225,77 @@ extern "C" fn run(_: u64) -> ! {
             cost.record(took, rt::time::now().saturating_sub(began));
         }
         let _ = sys::notify(&done, 1);
+    }
+}
+
+/// WAIT at the data file service for the end of its walk, with a copy of the loop's channel labelled
+/// `LABEL_WALKEND` for it to notify (it answers at once: 0 when no walk is on, WALKING while it is and
+/// the copy is held). A walk that is over, a service that does not know WAIT (series 0.8) or any other
+/// trouble tells the loop itself, after a pause of 20 ms in the last two cases, so that the loop
+/// asks again, never at once.
+fn walk_end_wait(session: &Handle<Channel>) {
+    let channel = Handle::<Channel>::borrowed(abi::Handle(crate::CHANNEL.load(Acquire)));
+    let level = levels::LAYERD.level;
+    let copy = || {
+        sys::handle_label(
+            &channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            crate::LABEL_WALKEND,
+            level,
+        )
+    };
+    let tell = |pause_first: bool| {
+        if pause_first {
+            pause(20_000_000);
+        }
+        if let Ok(copy) = copy() {
+            let _ = sys::notify(&copy, 1);
+        }
+    };
+    let mut request = proto_wire::Writer::new();
+    if proto_data::wait(proto_data::WALK_TICKET, &mut request).is_err() {
+        return tell(true);
+    }
+    let Ok(held) = copy() else {
+        return tell(true);
+    };
+    let Ok(reply) = sys::send_handles(session, request.as_bytes(), [held.erase()]) else {
+        return tell(true);
+    };
+    let mut bytes = [0u8; abi::MESSAGE_MAX];
+    let status = reply
+        .bytes(&mut bytes)
+        .get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    match status {
+        // The walk is over already: the loop is told now (the copy was not kept).
+        Some(0) => tell(false),
+        // Held: the data file service tells the loop.
+        Some(s) if s == proto_data::WALKING => {}
+        _ => tell(true),
+    }
+}
+
+/// A pause of `ns` nanoseconds on a timer of a channel of its own.
+fn pause(ns: u64) {
+    let level = levels::LAYERD.level;
+    let Ok(channel) = sys::channel_create(level) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, level) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    let until = rt::time::ticks_to_ns(rt::time::now()) + ns;
+    if sys::timer_set(&timer, until).is_err() {
+        let _ = sys::yield_now();
+        return;
+    }
+    while !rt::time::reached(until) {
+        if sys::receive(&channel).is_err() {
+            break;
+        }
     }
 }
 

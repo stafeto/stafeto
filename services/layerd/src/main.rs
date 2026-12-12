@@ -95,6 +95,9 @@ const LABEL_COPY: u64 = 0x6c61_7967_0003;
 const LABEL_ORDER: u64 = 0x6c61_7967_0004;
 /// The notification of the data thread: an answer to an order is there.
 const LABEL_DATA: u64 = 0x6c61_7967_0005;
+/// The notification the data file service gives when its walk ends (the change thread asked with
+/// WAIT, #910): the loop's channel labelled so, as the copies of READY.
+pub const LABEL_WALKEND: u64 = 0x6c61_7967_0006;
 
 /// The volume of the loop: the data file service by its own calls, and by the orders of the data
 /// thread for the reads of the build and of the jobs that open and stat.
@@ -605,6 +608,7 @@ fn main(_: u64) -> u64 {
         next_job: 0,
         changes,
         commit: false,
+        commit_waits: false,
         kick,
         ops: rt::service::LongOps::new(),
         freeze_op: None,
@@ -933,6 +937,8 @@ struct Layerd {
     changes: &'static mut [Change; JOBS + 1],
     /// The commit job (the last of `changes`) has a copy to make visible.
     commit: bool,
+    /// The commit job has an order at the change thread and waits for its answer.
+    commit_waits: bool,
     /// The kick of the worker thread (None with no data volume: the thread does not start).
     kick: Option<Handle<Channel>>,
     /// The long operations (FREEZE), the one that is under way (its session and key) and how it
@@ -1529,7 +1535,11 @@ impl Layerd {
             self.reap_turn = false;
             data::kind(layerd::calls::REAP);
             data::detail(layerd::calls::D_REAP);
+            self.core.posting_changes =
+                changethread::running() && !cfg!(feature = "break-layerd-reap-in-loop");
+            self.core.volume.level = levels::LAYERD.level;
             let more = self.core.reap_step();
+            self.core.posting_changes = false;
             #[cfg(feature = "steps")]
             rt::service::step_detail(1300 + u64::from(self.core.index.last_work));
             #[cfg(feature = "steps")]
@@ -1604,6 +1614,7 @@ impl Layerd {
     fn runnable(&self, place: usize) -> bool {
         if place == JOBS {
             return self.commit
+                && !self.commit_waits
                 && !self.core.walk_hold
                 && (self.changes[JOBS].holds_lock() || !self.core.change_locked());
         }
@@ -1623,7 +1634,7 @@ impl Layerd {
     /// itself for the next step while one has, and the answer of the thread asks for it otherwise.
     fn has_unwaiting_jobs(&self) -> bool {
         let held = self.core.walk_hold;
-        (self.commit && !held)
+        (self.commit && !held && !self.commit_waits)
             || self
                 .jobs
                 .iter()
@@ -1646,11 +1657,25 @@ impl Layerd {
         };
         let mut w = proto_wire::Writer::new();
         self.core.copies_held = held;
+        // The orders of the step are for the level of the request of the job.
+        self.core.volume.level = job.level;
+        // The calls of the step are orders of the change thread when it runs (the break
+        // `break-layerd-change-in-loop` keeps them in the loop).
+        self.core.posting_changes =
+            changethread::running() && !cfg!(feature = "break-layerd-change-in-loop");
         let stepped = self.core.change_step(&c, &mut self.changes[place], &mut w);
+        self.core.posting_changes = false;
         let none = rt::handle::Outgoing::new;
         match stepped {
             ChangeStep::Wait => self.lend_sync(),
             ChangeStep::More | ChangeStep::Walking => {}
+            // The order is at the change thread: the job waits for its answer (the notification of
+            // the thread clears the mark, `LABEL_DATA`).
+            ChangeStep::Posted => {
+                if let Some(job) = self.jobs[place].as_mut() {
+                    job.waits = true;
+                }
+            }
             ChangeStep::Done(result) => {
                 let Some(job) = self.jobs[place].take() else {
                     return;
@@ -3339,8 +3364,16 @@ impl Layerd {
         #[cfg(feature = "steps")]
         rt::service::step_detail(self.changes[JOBS].detail());
         let mut w = proto_wire::Writer::new();
-        match self.core.change_step(&c, &mut self.changes[JOBS], &mut w) {
+        // The commit lends the level of the service's loop: no client waits for it.
+        self.core.volume.level = levels::LAYERD.level;
+        self.core.posting_changes =
+            changethread::running() && !cfg!(feature = "break-layerd-change-in-loop");
+        let stepped = self.core.change_step(&c, &mut self.changes[JOBS], &mut w);
+        self.core.posting_changes = false;
+        match stepped {
             ChangeStep::Wait | ChangeStep::More | ChangeStep::Walking => {}
+            // The commit job waits for the answer of the change thread.
+            ChangeStep::Posted => self.commit_waits = true,
             ChangeStep::Done(result) => {
                 let of = self.changes[JOBS].commit_of();
                 // A failure the waiters must hear (the volume is full, an I/O error); a name that
@@ -4064,7 +4097,8 @@ impl Service<0> for Layerd {
         }
         // The changes of the loop's own calls that met the walk of the data service are tried again
         // at this notice.
-        if self.core.walk_hold {
+        if self.core.walk_hold && (!self.core.walk_wait || cfg!(feature = "break-layerd-walk-spin"))
+        {
             self.core.walk_hold = false;
             let _ = sys::notify(&self.walk_step, 1);
         }
@@ -4165,6 +4199,14 @@ impl Service<0> for Layerd {
     }
 
     fn notification(&mut self, notice: Notice) {
+        // The data file service ended its walk: the changes that were held go on.
+        if notice.label == LABEL_WALKEND {
+            self.core.walk_wait = false;
+            self.core.walk_hold = false;
+            self.tell_walk();
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         if notice.label == LABEL_DATA {
             // An answer of the data thread is there: the jobs that waited for it and the build go on.
             #[cfg(feature = "steps")]
@@ -4184,6 +4226,8 @@ impl Service<0> for Layerd {
                     );
                 }
             }
+            self.commit_waits = false;
+            self.core.reap_waits = false;
             for job in self.jobs.iter_mut().flatten() {
                 job.waits = false;
             }
@@ -4196,7 +4240,16 @@ impl Service<0> for Layerd {
                     i == layerd::orders::BUILD && self.core.state == State::Starting
                 }
             });
-            self.core.volume.sweep(|place| owned[place]);
+            let commit = self.commit;
+            self.core
+                .volume
+                .sweep_both(&|place| owned[place], &|place| {
+                    if place < JOBS {
+                        self.jobs[place].is_some()
+                    } else {
+                        place == JOBS && commit
+                    }
+                });
             self.core.drain_closes();
             if self.jobs.iter().any(Option::is_some) {
                 let _ = sys::notify(&self.walk_step, 1);

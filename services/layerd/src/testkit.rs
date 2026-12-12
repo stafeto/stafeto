@@ -333,6 +333,12 @@ impl FakeVolume {
             self.waited = None;
             return Ok(());
         }
+        // A step that makes two calls and asks for them again in the same order never passes the
+        // first one a second time: a bug of the job, which would send the first call twice.
+        assert!(
+            self.waits_given < 50_000,
+            "a step waits for ever, the last call {call}"
+        );
         self.waited = Some(call);
         self.waits_given += 1;
         if let Some(mut between) = self.between.take() {
@@ -353,6 +359,10 @@ impl Volume for FakeVolume {
         self.posting = true;
     }
 
+    fn post_begin_changes(&mut self, _owner: usize) {
+        self.posting = true;
+    }
+
     fn post_end(&mut self) {
         self.posting = false;
     }
@@ -370,6 +380,7 @@ impl Volume for FakeVolume {
     }
 
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {
+        self.gate(std::format!("open_numbered {path:?} {flags} {mode} {ino}"))?;
         self.check("open_numbered")?;
         if self.nodes.contains_key(path) {
             return Err(st(d::EXISTS));
@@ -378,6 +389,7 @@ impl Volume for FakeVolume {
     }
 
     fn truncate(&mut self, handle: u32, size: u64) -> R<()> {
+        self.gate(std::format!("truncate {handle} {size}"))?;
         self.check("truncate")?;
         let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
         self.nodes
@@ -389,12 +401,14 @@ impl Volume for FakeVolume {
     }
 
     fn chmod(&mut self, path: &[u8], mode: u32) -> R<()> {
+        self.gate(std::format!("chmod {path:?} {mode}"))?;
         self.check("chmod")?;
         self.nodes.get_mut(path).ok_or(st(d::NO_ENTRY))?.mode = mode;
         Ok(())
     }
 
     fn chown(&mut self, path: &[u8], uid: u32, gid: u32) -> R<()> {
+        self.gate(std::format!("chown {path:?} {uid} {gid}"))?;
         self.check("chown")?;
         let n = self.nodes.get_mut(path).ok_or(st(d::NO_ENTRY))?;
         if uid != d::UID_KEEP {
@@ -411,6 +425,7 @@ impl Volume for FakeVolume {
     }
 
     fn utimens(&mut self, path: &[u8], atime: i64, mtime: i64) -> R<()> {
+        self.gate(std::format!("utimens {path:?} {atime} {mtime}"))?;
         self.check("utimens")?;
         self.nodes.get_mut(path).ok_or(st(d::NO_ENTRY))?.times = (atime, mtime);
         Ok(())
@@ -459,6 +474,7 @@ impl Volume for FakeVolume {
     }
 
     fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize> {
+        self.gate(std::format!("read {handle} {}", out.len()))?;
         self.check("read")?;
         let (path, pos) = self.handles.get_mut(&handle).ok_or(st(d::BAD_HANDLE))?;
         let data = &self.nodes[path.as_slice()].data;
@@ -469,6 +485,7 @@ impl Volume for FakeVolume {
     }
 
     fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize> {
+        self.gate(std::format!("write {handle} {bytes:?}"))?;
         self.check("write")?;
         let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
         self.nodes
@@ -479,7 +496,8 @@ impl Volume for FakeVolume {
         Ok(bytes.len())
     }
 
-    fn fsync(&mut self, _: u32) -> R<()> {
+    fn fsync(&mut self, handle: u32) -> R<()> {
+        self.gate(std::format!("fsync {handle}"))?;
         self.check("fsync")
     }
 
@@ -490,16 +508,19 @@ impl Volume for FakeVolume {
     }
 
     fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()> {
+        self.gate(std::format!("mkdir {path:?} {mode}"))?;
         self.check("mkdir")?;
         self.mkdir_at(path, mode, None)
     }
 
     fn mkdir_numbered(&mut self, path: &[u8], mode: u32, ino: u64) -> R<()> {
+        self.gate(std::format!("mkdir_numbered {path:?} {mode} {ino}"))?;
         self.check("mkdir_numbered")?;
         self.mkdir_at(path, mode, Some(ino))
     }
 
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
+        self.gate(std::format!("rename {from:?} {to:?}"))?;
         self.check("rename")?;
         let node = self.nodes.get(from).cloned().ok_or(st(d::NO_ENTRY))?;
         if let Some(over) = self.nodes.get(to) {
@@ -534,6 +555,7 @@ impl Volume for FakeVolume {
     }
 
     fn unlink(&mut self, path: &[u8]) -> R<()> {
+        self.gate(std::format!("unlink {path:?}"))?;
         self.check("unlink")?;
         if self.nodes.get(path).is_some_and(|n| n.dir) {
             return Err(st(d::IS_DIRECTORY));
@@ -542,6 +564,7 @@ impl Volume for FakeVolume {
     }
 
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
+        self.gate(std::format!("rmdir {path:?}"))?;
         self.check("rmdir")?;
         if !self.children(path).is_empty() {
             return Err(st(d::NOT_EMPTY));
@@ -550,6 +573,7 @@ impl Volume for FakeVolume {
     }
 
     fn read_dir(&mut self, handle: u32, visit: Visit<'_>) -> R<bool> {
+        self.gate(std::format!("read_dir {handle}"))?;
         self.check("read_dir")?;
         let batch = self.batch;
         let (path, pos) = self

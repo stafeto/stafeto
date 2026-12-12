@@ -120,6 +120,16 @@ impl<'a, V: Volume> Posted<'a, V> {
                 self.dropped += 1;
             }
             ENDED => {
+                // The break `break-layerd-change-resent` sends the change again when the answer is
+                // another's, so a step that went another way changes the volume twice.
+                if cfg!(feature = "break-layerd-change-resent") && !orders.matches(place, request) {
+                    orders.free(place);
+                    if orders.post(place, self.level, false, request) == Post::Posted {
+                        self.posted += 1;
+                        kick();
+                    }
+                    return Err(wait());
+                }
                 let same = orders.matches(place, request);
                 let answer = orders.answer(place).map(|(b, _)| b);
                 let done = match answer {
@@ -216,6 +226,16 @@ impl<'a, V: Volume> Posted<'a, V> {
     /// those of an owner that is not the present one. They are dropped, and a description a
     /// successful OPEN opened is closed. The loop calls it when a thread has answered.
     pub fn sweep(&mut self, owned: impl Fn(usize) -> bool) {
+        self.sweep_both(&owned, &owned);
+    }
+
+    /// `sweep` with the owners of the places of each table: the places of the change thread are the
+    /// jobs', the commit job's (the place of the build) and the reaper's.
+    pub fn sweep_both(
+        &mut self,
+        owned_reads: &dyn Fn(usize) -> bool,
+        owned_changes: &dyn Fn(usize) -> bool,
+    ) {
         let mut tables = [(self.orders, self.kick), (self.orders, self.kick)];
         if let Some(changes) = self.changes {
             tables[1] = changes;
@@ -225,7 +245,12 @@ impl<'a, V: Volume> Posted<'a, V> {
                 break;
             }
             for place in 0..crate::orders::PLACES {
-                if orders.state(place) == ENDED && (orders.orphaned(place) || !owned(place)) {
+                let owned = if k == 0 {
+                    owned_reads(place)
+                } else {
+                    owned_changes(place)
+                };
+                if orders.state(place) == ENDED && (orders.orphaned(place) || !owned) {
                     self.drop_answer_in(orders, kick, place);
                 }
             }
@@ -300,6 +325,14 @@ impl<V: Volume> Volume for Posted<'_, V> {
         let Some(place) = self.owner else {
             return self.inner.close(handle);
         };
+        // The close of a change job is a change with an answer (the last flush of a written file
+        // may fail), sent once like the others.
+        if self.changing() {
+            return self.change(
+                |w| p::handle_call(Method::Close, handle, w),
+                |a| p::reply(a).map(drop),
+            );
+        }
         // The place holds nothing of this step: an answer nobody took goes first.
         let (orders, kick) = self.table();
         if orders.state(place) == ENDED {
@@ -490,6 +523,20 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.inner.rmdir(path)
     }
     fn read_dir(&mut self, handle: u32, visit: Visit<'_>) -> R<bool> {
+        if self.changing() {
+            // A listing moves the cursor of the description: sent once, like a change.
+            return self.change(
+                |w| p::handle_call(Method::Readdir, handle, w),
+                |answer| {
+                    let r = p::reply(answer)?;
+                    let mut entries = p::read_dir_reply(r)?;
+                    while let Some(e) = entries.next_entry()? {
+                        visit(e.ino, e.kind, e.name);
+                    }
+                    Ok(entries.more)
+                },
+            );
+        }
         self.stray();
         self.inner.read_dir(handle, visit)
     }
