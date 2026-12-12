@@ -927,6 +927,12 @@ bound = 8
 why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8"
 
 [[loop]]
+function = "kernel::timer::post_fired"
+at = "0x50"
+bound = 8
+why = "the same loop in the kernel tests' build, where the firing of a budget counts itself: eight bytes further"
+
+[[loop]]
 function = "kernel::timer::fire_at"
 at = "0x64"
 bound = 9
