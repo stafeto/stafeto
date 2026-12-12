@@ -1,0 +1,366 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+#
+# The signer of the package repository (docs/release-local.md). It runs as the
+# hidden user `_stafetosign`, which owns the release key; it is installed as
+# /usr/local/libexec/stafeto-sign, owned by root and writable by nobody else.
+#
+#   stafeto-sign resign
+#       Signs again, for each series that holds an anchor, the index the host
+#       serves: a new serial and a new term, the records as they were. The key
+#       signs nothing that is not the anchored records, so the action is safe
+#       without a person (the weekly launchd job runs it).
+#   stafeto-sign release <tag> --input DIR
+#       The signing job of .github/workflows/release.yml: the files of a release
+#       that `cargo xtask release-build` made (DIR) are checked, signed, packed,
+#       uploaded and anchored. A person starts it.
+#   stafeto-sign --dry-run resign | release <tag>
+#       A throwaway root, key and host in a temporary directory, deleted at the
+#       end. `resign` runs for real against a demonstration repository and then
+#       against a changed copy of it (which it must refuse); `release` checks its
+#       arguments and prints the commands it would run. No real key is read, no
+#       network is used.
+#
+# xtask reads the key from a path (`--key`) and prints no key material; this
+# script prints names of files and numbers.
+set -euo pipefail
+umask 077
+
+SELF_DIR=$(cd "$(dirname "$0")" && pwd)
+CONF=${STAFETO_SIGN_CONF:-/usr/local/etc/stafeto-sign.conf}
+
+# --- the settings: defaults, then the file of root, then nothing else ---------
+SIGN_USER=_stafetosign
+SIGN_HOME=/var/stafeto-sign
+REPO_URL=https://github.com/stafeto/stafeto.git
+REPO_REF=main
+ARCH=aarch64
+# The host of the packages (for example pkg.<domain>), the bucket behind it, the
+# distribution in front of it: the owner sets them in the file of settings.
+PKG_HOST=
+PKG_BUCKET=
+PKG_DISTRIBUTION=
+AWS_REGION=eu-central-1
+AWS_PROFILE_NAME=stafeto-publish
+# The files of a signed release for the person to publish.
+OUT_DIR=/Users/Shared/stafeto-release
+MIN_CERT_DAYS=35
+
+DRY=0
+case "${1:-}" in
+    --dry-run) DRY=1; shift ;;
+esac
+ACTION=${1:-}
+[ $# -gt 0 ] && shift
+
+die() { echo "stafeto-sign: $*" >&2; exit 1; }
+log() { echo "stafeto-sign: $*"; }
+
+if [ "$DRY" = 0 ]; then
+    [ -f "$CONF" ] || die "$CONF is missing"
+    # The file is sourced as code: only root may have written it.
+    owner=$(stat -f '%u' "$CONF")
+    mode=$(stat -f '%Lp' "$CONF")
+    [ "$owner" = 0 ] || die "$CONF is not owned by root"
+    case "$mode" in *[2367]?|*?[2367]) die "$CONF is writable by others (mode $mode)" ;; esac
+    # shellcheck disable=SC1090
+    . "$CONF"
+    [ "$(id -un)" = "$SIGN_USER" ] || die "run it as $SIGN_USER (sudo -u $SIGN_USER $0 ...)"
+    [ -n "$PKG_HOST" ] || die "PKG_HOST is not set in $CONF"
+    [ -n "$PKG_BUCKET" ] || die "PKG_BUCKET is not set in $CONF"
+    [ -n "$PKG_DISTRIBUTION" ] || die "PKG_DISTRIBUTION is not set in $CONF"
+    export HOME=$SIGN_HOME
+    export PATH="$SIGN_HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    export AWS_SHARED_CREDENTIALS_FILE="$SIGN_HOME/.aws/credentials"
+    export AWS_CONFIG_FILE="$SIGN_HOME/.aws/config"
+    export AWS_PROFILE="$AWS_PROFILE_NAME" AWS_DEFAULT_REGION="$AWS_REGION"
+    KEY_DIR=$SIGN_HOME/keys
+    STATE=$SIGN_HOME/state
+    WORK=$SIGN_HOME/work
+    TREE=$WORK/stafeto
+    BASE_URL=https://$PKG_HOST
+    FAKE_HOST=
+    ROOT_PUB=
+else
+    SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stafeto-sign-dry.XXXXXX")
+    trap 'rm -rf "$SCRATCH"' EXIT
+    KEY_DIR=$SCRATCH/keys
+    STATE=$SCRATCH/state
+    WORK=$SCRATCH/work
+    TREE=${STAFETO_SIGN_TREE:-$(cd "$SELF_DIR/../.." && pwd)}
+    FAKE_HOST=$SCRATCH/host
+    BASE_URL=file://$FAKE_HOST
+    ROOT_PUB=$KEY_DIR/stafeto-dry-root.pub
+    mkdir -p "$KEY_DIR" "$STATE" "$WORK" "$FAKE_HOST"
+fi
+
+# --- helpers --------------------------------------------------------------------
+
+lock() {
+    mkdir -p "$STATE"
+    mkdir "$STATE/lock" 2>/dev/null || die "another run holds $STATE/lock"
+    trap 'rmdir "$STATE/lock" 2>/dev/null; [ "$DRY" = 1 ] && rm -rf "$SCRATCH"' EXIT
+}
+
+# The series of a version or a tag: 0.8.0 -> 0.8.
+series_of() { echo "${1#v}" | cut -d. -f1,2; }
+
+header_field() { sed -n "s/^$2 //p" "$1" | head -1; }
+
+xtask() { (cd "$TREE" && cargo run --locked -q -p xtask -- "$@"); }
+
+# The newest certificate of keys/ names the key (the rule of release.yml).
+pick_key() {
+    if [ "$DRY" = 1 ]; then
+        KEY_NAME=stafeto-dry-release-1
+        KEY=$KEY_DIR/$KEY_NAME.key
+        CERT=$KEY_DIR/$KEY_NAME.cert
+        return
+    fi
+    local cert
+    cert=$(ls "$TREE"/keys/*.cert | sort | tail -1)
+    KEY_NAME=$(basename "$cert" .cert)
+    CERT=$cert
+    KEY=$KEY_DIR/$KEY_NAME.key
+    [ -f "$KEY" ] || die "the key $KEY_NAME.key is not in $KEY_DIR"
+    local m u
+    m=$(stat -f '%Lp' "$KEY"); u=$(stat -f '%Su' "$KEY")
+    [ "$m" = 600 ] || die "$KEY_NAME.key has mode $m (600 expected)"
+    [ "$u" = "$SIGN_USER" ] || die "$KEY_NAME.key belongs to $u"
+}
+
+# The tree at a ref of the repository, built before any use of the key.
+prepare_tree() {
+    local ref=$1
+    if [ "$DRY" = 1 ]; then
+        log "dry run: the tree $TREE as it is"
+        (cd "$TREE" && cargo build --locked -q -p xtask)
+        return
+    fi
+    mkdir -p "$WORK"
+    if [ ! -d "$TREE/.git" ]; then
+        git clone --quiet "$REPO_URL" "$TREE"
+    fi
+    (cd "$TREE" && git fetch --quiet --tags --force origin && git checkout --quiet --detach "$ref" && git clean -fdxq -e target)
+    local head
+    head=$(cd "$TREE" && git rev-parse HEAD)
+    log "tree at $ref: ${head:0:12}"
+    (cd "$TREE" && rustup toolchain install >/dev/null 2>&1 && cargo build --locked -q -p xtask)
+    COMMIT=$head
+}
+
+# The tree moves forward only: a rewritten history is not built with the key.
+check_forward() {
+    local last="$STATE/last-commit"
+    if [ -f "$last" ]; then
+        local old
+        old=$(cat "$last")
+        (cd "$TREE" && git merge-base --is-ancestor "$old" "$COMMIT") \
+            || die "${COMMIT:0:12} does not descend from ${old:0:12}, the commit built last"
+    fi
+}
+
+# Puts a file on the host: the bucket, or the directory that plays it in a dry run.
+put() {
+    local file=$1 remote=$2 cache=$3
+    if [ "$DRY" = 1 ]; then
+        mkdir -p "$(dirname "$FAKE_HOST/$remote")"
+        cp "$file" "$FAKE_HOST/$remote"
+    else
+        aws s3 cp --only-show-errors --cache-control "$cache" "$file" "s3://$PKG_BUCKET/$remote"
+    fi
+}
+
+invalidate() {
+    [ "$DRY" = 1 ] && return 0
+    aws cloudfront create-invalidation --output none --distribution-id "$PKG_DISTRIBUTION" --paths "$@"
+}
+
+# The index and the signature the host serves for a series, into a directory.
+fetch_live() {
+    local series=$1 into=$2 name
+    mkdir -p "$into"
+    for name in INDEX INDEX.sig; do
+        if [ "$DRY" = 1 ]; then
+            cp "$FAKE_HOST/$series/$ARCH/$name" "$into/$name"
+        else
+            curl -fsS -q --proto '=https' --tlsv1.2 --max-time 120 -o "$into/$name" "$BASE_URL/$series/$ARCH/$name"
+        fi
+    done
+}
+
+# --- resign ----------------------------------------------------------------------
+
+do_resign() {
+    lock
+    prepare_tree "origin/$REPO_REF"
+    [ "$DRY" = 1 ] || check_forward
+    pick_key
+    local out=$STATE/resign-out failed=0 series anchor_dir live
+    rm -rf "$out"; mkdir -p "$out"
+    local found=0
+    for anchor_dir in "$STATE"/anchors/*/; do
+        [ -f "${anchor_dir}INDEX" ] || continue
+        found=1
+        series=$(basename "$anchor_dir")
+        live=$out/$series/live
+        if ! fetch_live "$series" "$live"; then
+            log "resign $series refused: the host does not serve its index"; failed=1; continue
+        fi
+        local serial
+        serial=$(( $(header_field "$live/INDEX" serial) + 1 ))
+        if xtask repo resign --index "$live/INDEX" --sig "$live/INDEX.sig" \
+                --anchor "${anchor_dir}INDEX" --serial "$serial" --out "$out/$series" \
+                --key "$KEY" --cert "$CERT" --min-certificate-days "$MIN_CERT_DAYS" \
+                ${ROOT_PUB:+--root "$ROOT_PUB"} >"$out/$series/xtask.log" 2>&1; then
+            log "resign $series serial $serial expires $(header_field "$out/$series/INDEX" expires)"
+        else
+            log "resign $series refused: $(tail -1 "$out/$series/xtask.log")"; failed=1
+        fi
+    done
+    [ "$found" = 1 ] || log "resign: no series holds an anchor, nothing to sign"
+    # Only series that were signed are laid on the host.
+    local list=""
+    for d in "$out"/*/; do
+        [ -f "${d}INDEX.sig" ] || continue
+        series=$(basename "$d")
+        put "${d}INDEX" "$series/$ARCH/INDEX" "max-age=300"
+        put "${d}INDEX.sig" "$series/$ARCH/INDEX.sig" "max-age=300"
+        if [ -f "$TREE/keys/revoked" ] && [ "$DRY" = 0 ]; then
+            put "$TREE/keys/revoked" "$series/$ARCH/revoked" "max-age=300"
+            put "$TREE/keys/revoked.sig" "$series/$ARCH/revoked.sig" "max-age=300"
+        fi
+        list="$list /$series/$ARCH/INDEX /$series/$ARCH/INDEX.sig /$series/$ARCH/revoked /$series/$ARCH/revoked.sig"
+    done
+    # shellcheck disable=SC2086
+    [ -z "$list" ] || invalidate $list
+    [ "$DRY" = 1 ] || echo "$COMMIT" > "$STATE/last-commit"
+    return $failed
+}
+
+# --- release ---------------------------------------------------------------------
+
+# A step of the release: run, or in a dry run only said.
+step() {
+    if [ "$DRY" = 1 ]; then
+        echo "stafeto-sign: would run: $*"
+    else
+        "$@"
+    fi
+}
+
+do_release() {
+    local tag=${1:-} input=""
+    [ -n "$tag" ] || die "usage: stafeto-sign release <tag> --input DIR"
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --input) input=${2:-}; shift 2 || die "--input wants a directory" ;;
+            *) die "$1: unknown argument" ;;
+        esac
+    done
+    echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "the tag must be v<major>.<minor>.<patch>, with no suffix"
+    [ -n "$input" ] && [ -d "$input" ] || die "--input DIR wants the directory that release-build made (target/stafeto-release)"
+    local series version
+    series=$(series_of "$tag"); version=${tag#v}
+    local major=${series%.*} minor=${series#*.}
+    { [ "$major" -gt 0 ] || [ "$minor" -ge 8 ]; } || die "the local chain publishes series 0.8 and later"
+    lock
+    prepare_tree "refs/tags/$tag"
+    local tree_version
+    tree_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TREE/Cargo.toml" | head -1)
+    if [ "$DRY" = 1 ]; then
+        log "dry run: the tree is $tree_version, the tag names $version; the check against the tag is skipped"
+    else
+        [ "$tree_version" = "$version" ] || die "the tag $tag names $version and Cargo.toml says $tree_version"
+    fi
+    pick_key
+    log "release $tag with the key $KEY_NAME"
+    local target=$TREE/target/stafeto-release pkg
+    pkg=$target/pkg
+    step rm -rf "$target"
+    step cp -R "$input" "$target"
+    step_x() { step cargo run --locked -q -p xtask -- "$@"; }
+    cd "$TREE"
+    step_x release-check
+    step_x pkg-sign --key "$KEY" --cert "$CERT" --dir "$pkg"
+    step_x image-repack "$target/boot-base.img" --packages "$pkg"
+    step_x image-repack "$target/boot-full.img" --packages "$pkg"
+    step_x repo --from "$pkg" --official --key "$KEY" --cert "$CERT" --relative \
+        --serial-after "$BASE_URL/$series/$ARCH"
+    step_x repo --check --official --dir "$pkg"
+    step_x release-pack
+    local out=$OUT_DIR/$tag
+    if [ "$DRY" = 1 ]; then
+        log "would copy target/dist and the signed index into $out and the anchor into $STATE/anchors/$series"
+        log "would upload $pkg to s3://<bucket>/$series/$ARCH/ (files first, INDEX.sig and INDEX last) and invalidate the index paths"
+        return 0
+    fi
+    rm -rf "$out"; mkdir -p "$out"
+    cp -R target/dist "$out/dist"
+    chmod -R a+rX "$out"
+    mkdir -p "$STATE/anchors/$series"
+    cp "$pkg/INDEX" "$pkg/INDEX.sig" "$STATE/anchors/$series/"
+    # A public copy of the anchor: the next build carries its packages from it
+    # (`cargo xtask release-build --previous $OUT_DIR/anchors/<series>`).
+    mkdir -p "$OUT_DIR/anchors/$series"
+    cp "$pkg/INDEX" "$pkg/INDEX.sig" "$OUT_DIR/anchors/$series/"
+    chmod -R a+rX "$OUT_DIR/anchors"
+    # The files first; the index that names them goes last.
+    aws s3 sync --only-show-errors --cache-control "max-age=31536000, immutable" "$pkg" "s3://$PKG_BUCKET/$series/$ARCH/" \
+        --exclude INDEX --exclude INDEX.sig --exclude revoked --exclude revoked.sig --exclude carried.txt
+    for name in revoked revoked.sig INDEX.sig INDEX; do
+        put "$pkg/$name" "$series/$ARCH/$name" "max-age=300"
+    done
+    invalidate "/$series/$ARCH/INDEX" "/$series/$ARCH/INDEX.sig" "/$series/$ARCH/revoked" "/$series/$ARCH/revoked.sig"
+    echo "$COMMIT" > "$STATE/last-commit"
+    log "release $tag: serial $(header_field "$pkg/INDEX" serial), files for the release page in $out/dist"
+    log "after the cache is cleared: cargo xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
+}
+
+# --- dry run ---------------------------------------------------------------------
+
+make_test_keys() {
+    xtask keys root stafeto-dry-root --dir "$KEY_DIR" >/dev/null
+    xtask keys release stafeto-dry-release-1 --dir "$KEY_DIR" >/dev/null
+    xtask keys certify --root "$KEY_DIR/stafeto-dry-root.key" --key "$KEY_DIR/stafeto-dry-release-1.pub" \
+        --purpose packages --out "$KEY_DIR/stafeto-dry-release-1.cert" >/dev/null
+}
+
+dry_resign() {
+    (cd "$TREE" && cargo build --locked -q -p xtask)
+    make_test_keys
+    local series
+    series=$(series_of "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TREE/Cargo.toml" | head -1)")
+    xtask repo demo --out "$FAKE_HOST/$series/$ARCH" --key "$KEY_DIR/stafeto-dry-release-1.key" \
+        --cert "$KEY_DIR/stafeto-dry-release-1.cert" --root "$ROOT_PUB" --serial 1 >/dev/null
+    mkdir -p "$STATE/anchors/$series"
+    cp "$FAKE_HOST/$series/$ARCH/INDEX" "$FAKE_HOST/$series/$ARCH/INDEX.sig" "$STATE/anchors/$series/"
+    log "dry run: the host holds serial $(header_field "$FAKE_HOST/$series/$ARCH/INDEX" serial) of $series"
+    do_resign
+    local now
+    now=$(header_field "$FAKE_HOST/$series/$ARCH/INDEX" serial)
+    [ "$now" = 2 ] || die "dry run failed: the host serves serial $now after the resign, 2 expected"
+    # An index of the host that was changed after it was signed must be refused.
+    sed 's/^summary .*/summary changed/' "$FAKE_HOST/$series/$ARCH/INDEX" > "$SCRATCH/changed"
+    cp "$SCRATCH/changed" "$FAKE_HOST/$series/$ARCH/INDEX"
+    rmdir "$STATE/lock"
+    if do_resign; then die "dry run failed: a changed record was signed"; fi
+    log "dry run: resign signed the anchored index and refused a changed copy of it"
+}
+
+# --- main ------------------------------------------------------------------------
+
+case "$ACTION" in
+    resign)
+        if [ "$DRY" = 1 ]; then dry_resign; else do_resign; fi ;;
+    release)
+        if [ "$DRY" = 1 ]; then
+            (cd "$TREE" && cargo build --locked -q -p xtask)
+            make_test_keys
+            mkdir -p "$SCRATCH/input"
+        fi
+        if [ "$DRY" = 1 ]; then do_release "${1:-}" --input "$SCRATCH/input"; else do_release "$@"; fi ;;
+    *) die "usage: stafeto-sign [--dry-run] resign | release <tag> --input DIR" ;;
+esac

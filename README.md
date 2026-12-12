@@ -106,6 +106,7 @@ cargo xtask help         # every command
 | [docs/deqp.md](docs/deqp.md) | The dEQP test framework of VK-GL-CTS on stafeto: how it is built, the platform, the runner in batches, the baseline of the same Mesa on Linux, the departures and the deqp-smoke job |
 | [docs/packages.md](docs/packages.md) | how third-party programs are packaged |
 | [docs/release.md](docs/release.md) | versions, how a release is made, the support of series and the public AWS image |
+| [docs/release-local.md](docs/release-local.md) | signing and publishing a release on the owner's Mac, the package host on S3 and CloudFront |
 | [docs/releases/](docs/releases) | the notes of each release; [0.7.0](docs/releases/0.7.0.md) is the newest, with its known problems |
 | [docs/compositor.md](docs/compositor.md) | the composition service: windows, buffers, the frame clock, damage and the limits |
 | [docs/lvgl.md](docs/lvgl.md) | text and widgets: LVGL and FreeType in the windows of C programs |
