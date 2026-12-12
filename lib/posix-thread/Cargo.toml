@@ -11,4 +11,9 @@ description = "The thread control block of the Rust POSIX layer in relibc's layo
 test = false
 bench = false
 
+[features]
+# Deliberate breakage (cargo xtask layer-posix building breaks, cargo test -p posix-thread --features
+# break-outer-restart-nested-clears): every scope of `restart` clears the bit, as the first version did.
+break-outer-restart-nested-clears = []
+
 [dependencies]
