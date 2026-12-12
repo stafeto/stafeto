@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use posix_thread::flag;
-use posix_thread::restart::{abandon, ending, enter, leave};
+use posix_thread::restart::{abandon, ending, enter, leave, resume, suspend};
 
 fn set_by_handler(flags: &AtomicU32) {
     flags.fetch_or(flag::NO_RESTART, Ordering::SeqCst);
@@ -127,5 +127,26 @@ fn a_live_scope_that_ends_after_a_jump_leaves_the_depth_at_zero() {
     let live = enter(&flags);
     abandon(&flags);
     leave(&flags, live);
+    assert_eq!(flags.load(Ordering::SeqCst) & flag::RESTART_MASK, 0);
+}
+
+/// A handler without SA_RESTART runs inside a wait, sets the bit, and reads: its read is an
+/// operation of its own, begins clean, and the bit of the interrupted wait is back after it.
+#[test]
+#[cfg(not(feature = "break-outer-restart-nested-clears"))]
+fn the_calls_of_a_handler_are_operations_of_their_own() {
+    let flags = AtomicU32::new(0);
+    let wait = enter(&flags);
+    set_by_handler(&flags);
+    let depth = suspend(&flags);
+    let read = enter(&flags);
+    assert!(!ending(&flags), "the read of the handler begins clean");
+    leave(&flags, read);
+    resume(&flags, depth);
+    assert!(
+        ending(&flags),
+        "the interrupted wait still sees its handler"
+    );
+    leave(&flags, wait);
     assert_eq!(flags.load(Ordering::SeqCst) & flag::RESTART_MASK, 0);
 }
