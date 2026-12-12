@@ -419,6 +419,18 @@ mod tests {
             assert!(crate::root().join(tool).is_file(), "{tool}");
             assert!(text_of("docs/release-local.md").contains(tool), "{tool}");
         }
+        // The two narrow sudo rules and the `check` action are in the tree and on the setup page.
+        let sudoers = text_of("tools/sign/sudoers.example");
+        let guide = text_of("docs/release-local.md");
+        for rule in [
+            "sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign",
+            "sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build",
+        ] {
+            assert!(sudoers.contains(rule), "{rule}");
+            assert!(guide.contains(rule), "{rule}");
+        }
+        assert!(guide.contains("stafeto-sign check"));
+        assert!(guide.contains("--profile stafeto-publish --region auto"));
         // The dry run of the procedure is the one the setup page has.
         let dry = release_section("The dry run");
         assert!(dry.contains("tools/sign/stafeto-sign --dry-run release"));

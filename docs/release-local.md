@@ -10,7 +10,8 @@ What is in the tree:
 | File | Purpose |
 |---|---|
 | `tools/sign/make-signer.sh` | makes the hidden users `_stafetosign` and `_stafetobuild`, their directories and the mirror |
-| `tools/sign/stafeto-sign` | the signer: `resign` and `release <tag>` |
+| `tools/sign/stafeto-sign` | the signer: `resign`, `release <tag>` and `check` |
+| `tools/sign/sudoers.example` | the two sudo rules of the coordinator |
 | `tools/sign/stafeto-build` | the builder: `xtask <ref>`, `release <tag>`, `pack <tag>` |
 | `tools/sign/stafeto-sign.conf.example`, `stafeto-build.conf.example` | the settings of the two |
 | `tools/sign/org.stafeto.resign.plist` | the weekly job of launchd |
@@ -21,10 +22,14 @@ run by the owner.
 
 ## What the model protects
 
-Agents run as the owner's user (`sergey`). They have no sudo, and the owner never adds a
-`NOPASSWD` rule for `sergey` (no rule for these scripts and none for `ALL`): a rule like that gives the
-agents the key and the right to sign what they like. Everything that touches the key or what is
-signed has to be out of reach of `sergey`:
+Agents run as the owner's user (`sergey`). They have no general sudo. The owner adds
+two narrow `NOPASSWD` rules for `sergey` (`tools/sign/sudoers.example`, installed with
+`sudo visudo -f /etc/sudoers.d/stafeto`), one for each root-owned script and its hidden user, and none for `ALL`.
+With them the coordinator agent runs the whole chain unattended: agents run only the two root-owned
+scripts, as `_stafetosign` and `_stafetobuild`, and the key stays a file of `_stafetosign` that
+`sergey` cannot read. The risk the owner accepts: code that is merged to `main` can be built and
+signed by an agent, because the scripts sign what the mirror holds. Everything that touches the key
+or what is signed stays out of reach of `sergey`:
 
 - The release key is a file of `_stafetosign` (mode 0600, home 0700).
 - The signer is a script and a settings file that root owns, and one `xtask` binary that root
@@ -91,8 +96,21 @@ Install the programs and the settings (root owns all of them, nobody else may wr
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-build.conf.example /usr/local/etc/stafeto-build.conf
     sudoedit /usr/local/etc/stafeto-sign.conf     # PKG_HOST now, PKG_BUCKET and PKG_S3_ENDPOINT after step 5
 
-The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
-`aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
+The AWS CLI: the signer needs the official installer package (`AWSCLIV2.pkg` of AWS), which puts a
+root-owned `aws` in `/usr/local/bin`. The signer refuses Homebrew's `/opt/homebrew/bin/aws`.
+
+The sudo rules of the coordinator (the name `sergey` is the user the agents run as; check it in the
+file before saving):
+
+    sudo visudo -f /etc/sudoers.d/stafeto
+
+with the two lines of `tools/sign/sudoers.example`:
+
+    sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign
+    sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build
+
+The coordinator then runs `sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign check|resign|release <tag>`
+and `sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build release <tag>|pack <tag>|xtask <ref>`.
 
 The toolchain of the build user (once, with the network on):
 
@@ -240,10 +258,19 @@ headers that R2 may refuse. As the signer user, with a small file:
 
     echo test > /tmp/stafeto-r2-test
     sudo -u _stafetosign -H /usr/local/bin/aws s3 cp /tmp/stafeto-r2-test \
-        s3://stafeto-packages/r2-test --endpoint-url https://<account id>.r2.cloudflarestorage.com
+        s3://stafeto-packages/r2-test --endpoint-url https://<account id>.r2.cloudflarestorage.com \
+        --profile stafeto-publish --region auto
     curl -sS https://pkg.stafeto.org/r2-test
     sudo -u _stafetosign -H /usr/local/bin/aws s3 rm s3://stafeto-packages/r2-test \
-        --endpoint-url https://<account id>.r2.cloudflarestorage.com
+        --endpoint-url https://<account id>.r2.cloudflarestorage.com \
+        --profile stafeto-publish --region auto
+
+The action `check` of the signer repeats this path with the settings of the signer and prints no
+key: it tests that the profile `stafeto-publish` exists, that `PKG_S3_ENDPOINT` is set, uploads a
+small object, fetches it from the package host, and removes it. It exits non-zero on any failure.
+Run it after the profile is made, and again after any change of the token or the settings:
+
+    sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign check
 
 If the upload fails with an error about a checksum or a header (`XAmzContentSHA256Mismatch`,
 `Unsupported header`), tell the CLI to compute checksums only when the operation requires them, in
@@ -292,13 +319,13 @@ series; until then the job says `no series holds an anchor`.
 2. Build the release files as the build user. It clones the tag from the mirror and builds in its
    own home:
 
-        sudo -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
+        sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
 
    The files are left in `/var/stafeto-build/out/v0.8.0/input`. For a later release of a published
    series the builder carries the packages of the anchor copy in `/Users/Shared/stafeto-release/anchors/<series>`.
-3. Sign and upload (Touch ID for sudo):
+3. Sign and upload:
 
-        sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
+        sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
 
    The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the
    directory of the build user (it refuses a file that another user owns or can write, and any
@@ -309,7 +336,7 @@ series; until then the job says `no series holds an anchor`.
    `/Users/Shared/stafeto-release/v0.8.0/signed`.
 4. Make the archives from the signed files, as the build user:
 
-        sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
+        sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
 
    They are in `/var/stafeto-build/out/v0.8.0/dist` for the owner to publish.
 5. When the index cache has run out (five minutes) check what clients will see:
