@@ -1,27 +1,29 @@
-# Settings of the signer: installed as /usr/local/etc/stafeto-sign.conf, owner root,
-# mode 0644 (the signer refuses a file that another user can write). The file is
-# read by a shell: one NAME=value per line.
+# Settings of the signer: copy to ~/.config/stafeto/sign.conf (mode 0600). The file is read by a
+# shell: one NAME=value per line. Every line but PKG_S3_ENDPOINT is optional; the values below are
+# the defaults.
 
-# The host name the images carry, without a scheme: pkg.stafeto.org.
-PKG_HOST=
-# The bucket of the host: stafeto-packages on Cloudflare R2 (docs/release-local.md).
-PKG_BUCKET=
-# The S3 API of R2: https://<account id>.r2.cloudflarestorage.com, with the account id of the Cloudflare
-# account (no trailing slash). Leave it empty for the S3 of AWS.
+# The S3 API of R2: https://<account id>.r2.cloudflarestorage.com, with the account id of the
+# Cloudflare account (no trailing slash). Leave it empty for the S3 of AWS.
 PKG_S3_ENDPOINT=
 
-# The SHA-256 of the pinned xtask (/usr/local/libexec/stafeto-xtask, owner root). Empty
-# until the owner pins one; the signer refuses to run while it is empty, so the plist
-# does no harm before step 3 of docs/release-local.md.
-XTASK_SHA256=
-# The commit that xtask was built from (a note for the owner; the signer does not read it).
-#XTASK_COMMIT=
-# The certificates of the release keys, copied here by root; the newest names the key.
-#CERT_DIR=/usr/local/etc/stafeto-sign.d
-# The AWS CLI of the official package (root-owned), never a copy under /opt/homebrew.
-#AWS=/usr/local/bin/aws
-# The key of the host: a file of root (mode 0640, group _stafetosign) with the two lines
-# AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=... One key serves both buckets.
-#R2_KEY_FILE=/usr/local/etc/stafeto/r2-key
+# The host the images carry (no scheme), and its two buckets.
+#PKG_HOST=pkg.stafeto.org
+#PKG_BUCKET=stafeto-packages
+#RELEASES_BUCKET=stafeto-releases
+
+# The key of the host: two lines, AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=..., in a file that
+# only you can read (mode 0600). One key serves both buckets.
+#R2_KEY_FILE=~/.config/cloudflare-agent/releases-r2
+
+# The release key (a file, mode 0600, never printed) and its certificate. Empty: the newest
+# keys/*.cert of the tree that is signed.
+#RELEASE_KEY=~/.config/stafeto/release-key
+#RELEASE_CERT=
+
+# The checkout the worktrees of a release come from, and where they and the state live.
+#SRC_REPO=~/stafeto
+#WORK_ROOT=~/scratchpad/stafeto-release
+#STATE=~/.local/state/stafeto-sign
+
 # "auto" for R2 (the default when PKG_S3_ENDPOINT is set), eu-central-1 for the S3 of AWS.
 #AWS_REGION=auto

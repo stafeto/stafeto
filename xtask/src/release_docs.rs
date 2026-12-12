@@ -399,9 +399,7 @@ mod tests {
         let steps = [
             "cargo xtask abi --freeze",
             "git tag -a",
-            "stafeto-build release",
             "stafeto-sign release",
-            "stafeto-build pack",
             "repo --check --official --remote",
             "release-0.N",
             "published-serial.txt",
@@ -415,22 +413,33 @@ mod tests {
             from += at + step.len();
         }
         // The programs of the chain are files of the tree, and the page of the owner's setup names them.
-        for tool in ["tools/sign/stafeto-build", "tools/sign/stafeto-sign"] {
+        // The program of the chain is a file of the tree, and the page of the owner's setup names it.
+        for tool in [
+            "tools/sign/stafeto-sign",
+            "tools/sign/org.stafeto.resign.plist",
+        ] {
             assert!(crate::root().join(tool).is_file(), "{tool}");
             assert!(text_of("docs/release-local.md").contains(tool), "{tool}");
         }
-        // The two narrow sudo rules and the `check` action are in the tree and on the setup page.
-        let sudoers = text_of("tools/sign/sudoers.example");
-        let guide = text_of("docs/release-local.md");
-        for rule in [
-            "sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign",
-            "sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build",
+        // The programs of the earlier design (hidden users, a mirror, a pinned xtask) are gone.
+        for gone in [
+            "tools/sign/stafeto-build",
+            "tools/sign/make-signer.sh",
+            "tools/sign/sudoers.example",
         ] {
-            assert!(sudoers.contains(rule), "{rule}");
-            assert!(guide.contains(rule), "{rule}");
+            assert!(!crate::root().join(gone).exists(), "{gone}");
         }
+        let guide = text_of("docs/release-local.md");
         assert!(guide.contains("stafeto-sign check"));
-        assert!(guide.contains("/usr/local/etc/stafeto/r2-key"));
+        for word in [
+            "_stafetosign",
+            "_stafetobuild",
+            "NOPASSWD",
+            "XTASK_SHA256",
+            "make-signer",
+        ] {
+            assert!(!guide.contains(word), "{word}");
+        }
         // The dry run of the procedure is the one the setup page has.
         let dry = release_section("The dry run");
         assert!(dry.contains("tools/sign/stafeto-sign --dry-run release"));
@@ -487,29 +496,39 @@ mod tests {
     }
 
     #[test]
-    fn the_signer_has_no_profile_and_the_setup_page_has_one_key_file() {
+    fn the_signer_has_no_profile_and_runs_as_the_owner_from_a_worktree() {
         let script = text_of("tools/sign/stafeto-sign");
         let example = text_of("tools/sign/stafeto-sign.conf.example");
         let page = text_of("docs/release-local.md");
-        assert!(script.contains("R2_KEY_FILE=/usr/local/etc/stafeto/r2-key"));
+        let plist = text_of("tools/sign/org.stafeto.resign.plist");
+        assert!(script.contains("R2_KEY_FILE=$HOME/.config/cloudflare-agent/releases-r2"));
+        assert!(script.contains("RELEASE_KEY=$HOME/.config/stafeto/release-key"));
+        assert!(script.contains("CONF=${STAFETO_SIGN_CONF:-$HOME/.config/stafeto/sign.conf}"));
         assert!(script.contains("AWS_CONFIG_FILE=/dev/null"));
         assert!(script.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null"));
+        assert!(script.contains("RELEASES_BUCKET=stafeto-releases"));
+        assert!(script.contains("worktree add"));
         assert!(!script.contains("AWS_PROFILE="));
-        assert!(!script.contains("AWS_PROFILE_NAME"));
-        assert!(example.contains("R2_KEY_FILE"));
-        assert!(!example.contains("AWS_PROFILE_NAME"));
+        assert!(!script.contains("XTASK_SHA256"));
+        assert!(!script.contains("root_only"));
+        assert!(example.contains("R2_KEY_FILE") && example.contains("RELEASE_KEY"));
         assert!(!page.contains("aws configure"));
-        assert!(page.contains("/usr/local/etc/stafeto/r2-key"));
-        assert!(page.contains("stafeto-sign check"));
-        assert!(script.contains("check)"));
-        // `check` runs with an empty pin and says so; resign and release refuse. Both programs leave
-        // the directory they were started in.
-        assert!(script.contains("the xtask pin is not set"));
-        assert!(script.contains("elif [ \"$ACTION\" = check ]"));
-        assert!(script.contains("no xtask is pinned"));
-        for tool in ["tools/sign/stafeto-sign", "tools/sign/stafeto-build"] {
-            assert!(text_of(tool).contains("\ncd /\n"), "{tool}");
-        }
+        assert!(page.contains("~/.config/cloudflare-agent/releases-r2"));
+        assert!(page.contains("~/.config/stafeto/release-key"));
+        // The safeguards of the release are in the script, in the order of the upload.
+        assert!(script.contains("repo --check --official"));
+        assert!(script.contains("the tag $tag is not in $SRC_REPO"));
+        assert!(script.contains("has changes"));
+        assert!(script.contains("the INDEX names series"));
+        let files_first = script.find("--exclude INDEX --exclude INDEX.sig").unwrap();
+        let index_last = script
+            .find("for name in revoked revoked.sig INDEX.sig INDEX")
+            .unwrap();
+        assert!(files_first < index_last);
+        // The weekly job is a LaunchAgent of the owner's user.
+        assert!(plist.contains("__HOME__/.local/libexec/stafeto-sign"));
+        assert!(!plist.contains("UserName") && !plist.contains("LaunchDaemons"));
+        assert!(page.contains("~/Library/LaunchAgents"));
         // The script is valid bash.
         let status = std::process::Command::new("bash")
             .args(["-n", "tools/sign/stafeto-sign"])
