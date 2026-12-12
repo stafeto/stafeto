@@ -58,6 +58,9 @@ pub struct Wants {
     /// The highest level of the orders of the data thread that are posted or at the thread (the
     /// level of the request each is for; the build and the service's own work have none).
     pub data: u8,
+    /// The same for the orders of the change thread (#910): the level of the request each is for,
+    /// 33 for the commit and the reaper.
+    pub changes: u8,
 }
 
 impl Wants {

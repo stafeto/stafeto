@@ -44,6 +44,12 @@ pub trait Volume {
     fn post_begin(&mut self, owner: Owner) {
         let _ = owner;
     }
+    /// The calls that follow, until `post_end`, are orders of the change thread for `owner`: the
+    /// changes among them are sent once, and the step stays in its stage until the thread has
+    /// answered (`posted`). A volume that makes its calls itself does nothing.
+    fn post_begin_changes(&mut self, owner: Owner) {
+        let _ = owner;
+    }
     /// The calls go back to the caller's own thread.
     fn post_end(&mut self) {}
     /// Whether a call the data service answers WALKING waits for the end of its walk (the default)

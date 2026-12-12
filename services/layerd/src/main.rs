@@ -37,6 +37,7 @@
 #![no_std]
 #![no_main]
 
+mod changethread;
 mod data;
 mod datathread;
 mod hasher;
@@ -350,6 +351,7 @@ fn main(_: u64) -> u64 {
     let work = rt::budget::take(&mut s, WORK_BUDGET);
     let copy = rt::budget::take(&mut s, worker::BUDGET);
     let data_budget = rt::budget::take(&mut s, datathread::BUDGET);
+    let changes_budget = rt::budget::take(&mut s, changethread::BUDGET);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(files) = rt::fs::Files::connect(&s.parent) else {
@@ -470,6 +472,29 @@ fn main(_: u64) -> u64 {
             rt::println!("layerd: no thread for the orders: {why}");
             return NOT_CONNECTED;
         }
+        // The change thread: a fifth session, so that a read of the data thread runs between the
+        // steps of a long change; its answers tell the loop with the same notification.
+        let Ok(changes_data) = rt::service::connect(&s.parent, "datafs") else {
+            rt::println!("layerd: no fifth session with the data file service for the changes");
+            return NOT_CONNECTED;
+        };
+        let Ok(changes_answered) = sys::handle_label(
+            &channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            LABEL_DATA,
+            level,
+        ) else {
+            return NOT_REGISTERED;
+        };
+        if let Err(why) = changethread::start(changethread::Start {
+            process: &s.process,
+            data: changes_data,
+            done: changes_answered,
+            budget: changes_budget,
+        }) {
+            rt::println!("layerd: no thread for the changes: {why}");
+            return NOT_CONNECTED;
+        }
     }
     PARENT.store(s.parent.raw().0, Release);
     CHANNEL.store(channel.raw().0, Release);
@@ -528,7 +553,8 @@ fn main(_: u64) -> u64 {
                 data::Data::of_loop(session),
                 &datathread::ORDERS,
                 datathread::kick,
-            ),
+            )
+            .with_changes(&changethread::ORDERS, changethread::kick),
             lower::Ram::new(files),
             epoch,
         ))
@@ -595,7 +621,9 @@ fn main(_: u64) -> u64 {
         hasher_held: layerd::lent::Held::new(),
         data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
         data_held: layerd::lent::Held::new(),
-        lent_now: ([0; layerd::lent::REASONS], 0, 0),
+        changes_lend: rt::lend::Lend::new(changethread::base(), levels::LAYERD.ceiling),
+        changes_held: layerd::lent::Held::new(),
+        lent_now: ([0; layerd::lent::REASONS], 0, 0, 0),
         #[cfg(feature = "steps")]
         data_late: 0,
         #[cfg(feature = "steps")]
@@ -645,7 +673,8 @@ fn main(_: u64) -> u64 {
     assert!(
         worker::verify(&service.worker_lend)
             && hasher::verify(&service.hasher_lend)
-            && datathread::verify(&service.data_lend),
+            && datathread::verify(&service.data_lend)
+            && changethread::verify(&service.changes_lend),
         "layerd: a thread of the service does not stand at the base its lend assumes"
     );
     // The loop is this thread: it works under its budget from here on, and a budget the kernel
@@ -669,6 +698,9 @@ fn main(_: u64) -> u64 {
         }
         if let Some(thread) = datathread::thread() {
             lend_cost("the data thread", &thread, datathread::base());
+        }
+        if let Some(thread) = changethread::thread() {
+            lend_cost("the change thread", &thread, changethread::base());
         }
     }
     // READY goes to init before the build: the calls of the start are done (the volume is read, the
@@ -928,8 +960,10 @@ struct Layerd {
     hasher_held: layerd::lent::Held<1>,
     data_lend: rt::lend::Lend,
     data_held: layerd::lent::Held<1>,
+    changes_lend: rt::lend::Lend,
+    changes_held: layerd::lent::Held<1>,
     /// The levels the reasons lent at the last look (`lend_sync`).
-    lent_now: ([u8; layerd::lent::REASONS], u8, u8),
+    lent_now: ([u8; layerd::lent::REASONS], u8, u8, u8),
     #[cfg(feature = "steps")]
     data_late: u64,
     #[cfg(feature = "steps")]
@@ -1720,13 +1754,15 @@ impl Layerd {
             wants.order = self.order_level();
         }
         wants.data = datathread::ORDERS.highest_level();
+        wants.changes = changethread::ORDERS.highest_level();
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
-        let now = (wants.worker(), wants.hasher(), wants.data);
+        let now = (wants.worker(), wants.hasher(), wants.data, wants.changes);
         if now == self.lent_now
             && self.worker_lend.pending().is_none()
             && self.hasher_lend.pending().is_none()
             && self.data_lend.pending().is_none()
+            && self.changes_lend.pending().is_none()
         {
             return;
         }
@@ -1746,13 +1782,23 @@ impl Layerd {
             layerd::lent::Step::Add(level) => drop(data.add(level)),
             layerd::lent::Step::Remove(level) => drop(data.remove(level)),
         });
-        let before =
-            self.worker_lend.changes() + self.hasher_lend.changes() + self.data_lend.changes();
+        let changes_lend = &mut self.changes_lend;
+        self.changes_held.sync([wants.changes], |step| match step {
+            layerd::lent::Step::Add(level) => drop(changes_lend.add(level)),
+            layerd::lent::Step::Remove(level) => drop(changes_lend.remove(level)),
+        });
+        let before = self.worker_lend.changes()
+            + self.hasher_lend.changes()
+            + self.data_lend.changes()
+            + self.changes_lend.changes();
         worker::lend(&mut self.worker_lend);
         hasher::lend(&mut self.hasher_lend);
         datathread::lend(&mut self.data_lend);
-        let changes =
-            self.worker_lend.changes() + self.hasher_lend.changes() + self.data_lend.changes();
+        changethread::lend(&mut self.changes_lend);
+        let changes = self.worker_lend.changes()
+            + self.hasher_lend.changes()
+            + self.data_lend.changes()
+            + self.changes_lend.changes();
         if changes != before && cfg!(feature = "hold-lines") {
             rt::println!(
                 "layerd: lend changed the level {changes} times so far, the worker at {}, the hasher at {}, at {} ms of uptime",
@@ -4012,6 +4058,7 @@ impl Service<0> for Layerd {
         if self.worker_lend.pending().is_some()
             || self.hasher_lend.pending().is_some()
             || self.data_lend.pending().is_some()
+            || self.changes_lend.pending().is_some()
         {
             self.lend_sync();
         }

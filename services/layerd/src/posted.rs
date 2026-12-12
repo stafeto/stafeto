@@ -34,6 +34,15 @@ pub struct Posted<'a, V: Volume> {
     pub level: u8,
     /// Wakes the data thread after a posting.
     kick: fn(),
+    /// The table of the change thread and its kick (#910), when the loop has one; with it the
+    /// calls between `post_begin_changes` and `post_end` are orders of that thread, the changes
+    /// among them, each sent once.
+    changes: Option<(&'a Orders, fn())>,
+    /// The calls go to the change thread (`post_begin_changes`).
+    in_changes: bool,
+    /// The answers of changes that did not belong to the call that took them: a bug, never an order
+    /// sent again.
+    pub mismatched: u32,
     /// The calls of a method that does not post, made while posting.
     pub strays: u32,
     /// The orders posted, the answers taken, and the answers dropped for another order.
@@ -50,11 +59,20 @@ impl<'a, V: Volume> Posted<'a, V> {
             owner: None,
             level: 0,
             kick,
+            changes: None,
+            in_changes: false,
+            mismatched: 0,
             strays: 0,
             posted: 0,
             taken: 0,
             dropped: 0,
         }
+    }
+
+    /// The loop has a change thread: its table and its kick.
+    pub fn with_changes(mut self, orders: &'a Orders, kick: fn()) -> Posted<'a, V> {
+        self.changes = Some((orders, kick));
+        self
     }
 
     fn stray(&mut self) {
@@ -63,23 +81,85 @@ impl<'a, V: Volume> Posted<'a, V> {
         }
     }
 
+    /// The table the calls of the step go to, and its kick.
+    fn table(&self) -> (&'a Orders, fn()) {
+        match self.changes {
+            Some(changes) if self.in_changes => changes,
+            _ => (self.orders, self.kick),
+        }
+    }
+
+    /// Whether the changes of the step are orders of the change thread.
+    fn changing(&self) -> bool {
+        self.owner.is_some() && self.in_changes && self.changes.is_some()
+    }
+
+    /// The answer of the change `request` of the owner's place, decoded by `decode`; `wait()` while
+    /// it is not there. A change is sent once: the order is posted when the place is free, and the
+    /// answer is taken when the thread has written it, whatever else the step did meanwhile; the
+    /// body of the order is compared with the request only to find a step that went another way,
+    /// which is an error of the job (the change was made or not, and sending another would change
+    /// the volume twice), never a new order. A step that makes more than one change must remember
+    /// in its job how far it came: asked again it would post the first change again.
+    fn change<T>(
+        &mut self,
+        build: impl FnOnce(&mut Writer) -> Result<(), Status>,
+        decode: impl FnOnce(&[u8]) -> R<T>,
+    ) -> R<T> {
+        let (bytes, len) = request(build)?;
+        let request = &bytes[..len];
+        let Some(place) = self.owner else {
+            return Err(Status::BadSize);
+        };
+        let (orders, kick) = self.table();
+        match orders.state(place) {
+            FREE => {}
+            ENDED if orders.orphaned(place) => {
+                // The answer of an owner that is gone: no one's.
+                orders.free(place);
+                self.dropped += 1;
+            }
+            ENDED => {
+                let same = orders.matches(place, request);
+                let answer = orders.answer(place).map(|(b, _)| b);
+                let done = match answer {
+                    Some(answer) if same => decode(answer),
+                    _ => {
+                        self.mismatched += 1;
+                        Err(Status::Unknown(p::IO))
+                    }
+                };
+                orders.free(place);
+                self.taken += 1;
+                return done;
+            }
+            _ => return Err(wait()),
+        }
+        if orders.post(place, self.level, false, request) == Post::Posted {
+            self.posted += 1;
+            kick();
+        }
+        Err(wait())
+    }
+
     /// The answer of the order `request` of the owner's place, decoded by `decode`; `wait()` while
     /// it is not there.
     fn read<T>(&mut self, request: &[u8], decode: impl FnOnce(&[u8], u64, &mut V) -> R<T>) -> R<T> {
         let Some(place) = self.owner else {
             return Err(Status::BadSize);
         };
-        match self.orders.state(place) {
+        let (orders, kick) = self.table();
+        match orders.state(place) {
             FREE => {}
             // The break `break-layerd-data-no-check` takes the answer of whatever order the place
             // holds, with no look at the method and the bytes.
             ENDED
                 if cfg!(feature = "break-layerd-data-no-check")
-                    || self.orders.matches(place, request) =>
+                    || orders.matches(place, request) =>
             {
-                let (bytes, handle) = self.orders.answer(place).ok_or_else(wait)?;
+                let (bytes, handle) = orders.answer(place).ok_or_else(wait)?;
                 let done = decode(bytes, handle, &mut self.inner);
-                self.orders.free(place);
+                orders.free(place);
                 self.taken += 1;
                 return done;
             }
@@ -88,9 +168,9 @@ impl<'a, V: Volume> Posted<'a, V> {
             }
             _ => return Err(wait()),
         }
-        if self.orders.post(place, self.level, false, request) == Post::Posted {
+        if orders.post(place, self.level, false, request) == Post::Posted {
             self.posted += 1;
-            (self.kick)();
+            kick();
         }
         Err(wait())
     }
@@ -99,38 +179,55 @@ impl<'a, V: Volume> Posted<'a, V> {
     /// closed: the pass of an EXPORT (adopting it closes it when it drops), and the description a
     /// successful OPEN opened (a CLOSE goes out as an order with no reply).
     fn drop_answer(&mut self, place: usize) {
+        let (orders, kick) = self.table();
+        self.drop_answer_in(orders, kick, place);
+    }
+
+    fn drop_answer_in(&mut self, orders: &Orders, kick: fn(), place: usize) {
         let mut close = None;
         if let (Some((answer, handle)), Some(request)) =
-            (self.orders.answer(place), self.orders.request_of(place))
+            (orders.answer(place), orders.request_of(place))
         {
             if handle != 0 {
                 drop(self.inner.adopt_pass(handle));
             } else if request.len() >= 2
-                && u16::from_le_bytes([request[0], request[1]]) == Method::Open as u16
+                && matches!(
+                    Method::from_number(u16::from_le_bytes([request[0], request[1]])),
+                    Some(Method::Open | Method::OpenNumbered)
+                )
                 && let Ok(mut r) = p::reply(answer)
                 && let Ok(opened) = r.u32()
             {
                 close = Some(opened);
             }
         }
-        self.orders.free(place);
+        orders.free(place);
         self.dropped += 1;
         if let Some(handle) = close
             && let Ok((bytes, len)) = request(|w| p::handle_call(Method::Close, handle, w))
-            && self.orders.post(place, 0, true, &bytes[..len]) == Post::Posted
+            && orders.post(place, 0, true, &bytes[..len]) == Post::Posted
         {
             self.posted += 1;
-            (self.kick)();
+            kick();
         }
     }
 
     /// The answers that nobody will take: those of a place whose owner went (`owned` says no), and
     /// those of an owner that is not the present one. They are dropped, and a description a
-    /// successful OPEN opened is closed. The loop calls it when the data thread has answered.
+    /// successful OPEN opened is closed. The loop calls it when a thread has answered.
     pub fn sweep(&mut self, owned: impl Fn(usize) -> bool) {
-        for place in 0..crate::orders::PLACES {
-            if self.orders.state(place) == ENDED && (self.orders.orphaned(place) || !owned(place)) {
-                self.drop_answer(place);
+        let mut tables = [(self.orders, self.kick), (self.orders, self.kick)];
+        if let Some(changes) = self.changes {
+            tables[1] = changes;
+        }
+        for (k, (orders, kick)) in tables.into_iter().enumerate() {
+            if k == 1 && self.changes.is_none() {
+                break;
+            }
+            for place in 0..crate::orders::PLACES {
+                if orders.state(place) == ENDED && (orders.orphaned(place) || !owned(place)) {
+                    self.drop_answer_in(orders, kick, place);
+                }
             }
         }
     }
@@ -152,10 +249,17 @@ impl<V: Volume> Volume for Posted<'_, V> {
 
     fn post_begin(&mut self, owner: usize) {
         self.owner = Some(owner);
+        self.in_changes = false;
+    }
+
+    fn post_begin_changes(&mut self, owner: usize) {
+        self.owner = Some(owner);
+        self.in_changes = self.changes.is_some();
     }
 
     fn post_end(&mut self) {
         self.owner = None;
+        self.in_changes = false;
     }
 
     fn walk_waits(&mut self, wait: bool) {
@@ -164,6 +268,9 @@ impl<V: Volume> Volume for Posted<'_, V> {
 
     fn new_owner(&mut self, owner: usize) {
         self.orders.new_owner(owner);
+        if let Some((orders, _)) = self.changes {
+            orders.new_owner(owner);
+        }
     }
 
     fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
@@ -194,14 +301,15 @@ impl<V: Volume> Volume for Posted<'_, V> {
             return self.inner.close(handle);
         };
         // The place holds nothing of this step: an answer nobody took goes first.
-        if self.orders.state(place) == ENDED {
+        let (orders, kick) = self.table();
+        if orders.state(place) == ENDED {
             self.drop_answer(place);
         }
         let (bytes, len) = request(|w| p::handle_call(Method::Close, handle, w))?;
-        match self.orders.post(place, self.level, true, &bytes[..len]) {
+        match orders.post(place, self.level, true, &bytes[..len]) {
             Post::Posted => {
                 self.posted += 1;
-                (self.kick)();
+                kick();
                 Ok(())
             }
             Post::Busy => Err(wait()),
@@ -238,46 +346,111 @@ impl<V: Volume> Volume for Posted<'_, V> {
     }
 
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {
+        if self.changing() {
+            return self.change(
+                |w| p::open_numbered(path, flags, mode, ino, w),
+                |answer| p::reply(answer)?.u32(),
+            );
+        }
         self.stray();
         self.inner.open_numbered(path, flags, mode, ino)
     }
     fn truncate(&mut self, handle: u32, size: u64) -> R<()> {
+        if self.changing() {
+            return self.change(|w| p::truncate(handle, size, w), |a| p::reply(a).map(drop));
+        }
         self.stray();
         self.inner.truncate(handle, size)
     }
     fn chmod(&mut self, path: &[u8], mode: u32) -> R<()> {
+        if self.changing() {
+            return self.change(|w| p::chmod(path, mode, w), |a| p::reply(a).map(drop));
+        }
         self.stray();
         self.inner.chmod(path, mode)
     }
     fn chown(&mut self, path: &[u8], uid: u32, gid: u32) -> R<()> {
+        if self.changing() {
+            return self.change(|w| p::chown(path, uid, gid, w), |a| p::reply(a).map(drop));
+        }
         self.stray();
         self.inner.chown(path, uid, gid)
     }
     fn utimens(&mut self, path: &[u8], atime: i64, mtime: i64) -> R<()> {
+        if self.changing() {
+            return self.change(
+                |w| {
+                    p::utimens(
+                        path,
+                        p::TimeSpec::from_word(atime)?,
+                        p::TimeSpec::from_word(mtime)?,
+                        w,
+                    )
+                },
+                |a| p::reply(a).map(drop),
+            );
+        }
         self.stray();
         self.inner.utimens(path, atime, mtime)
     }
     fn read(&mut self, handle: u32, out: &mut [u8]) -> R<usize> {
+        if self.changing() {
+            let max = out.len();
+            let count = max.min(p::MAX_READ) as u32;
+            let (bytes, len) = request(|w| p::read(handle, count, w))?;
+            return self.read(&bytes[..len], |answer, _, _| {
+                let mut r = p::reply(answer)?;
+                let n = r.u32()? as usize;
+                let data = r.bytes(n)?;
+                let take = n.min(max);
+                out[..take].copy_from_slice(&data[..take]);
+                Ok(take)
+            });
+        }
         self.stray();
         self.inner.read(handle, out)
     }
     fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize> {
+        if self.changing() {
+            return self.change(
+                |w| p::write(handle, bytes, w),
+                |answer| Ok(p::reply(answer)?.u32()? as usize),
+            );
+        }
         self.stray();
         self.inner.write(handle, bytes)
     }
     fn fsync(&mut self, handle: u32) -> R<()> {
+        if self.changing() {
+            return self.change(
+                |w| p::handle_call(Method::Fsync, handle, w),
+                |a| p::reply(a).map(drop),
+            );
+        }
         self.stray();
         self.inner.fsync(handle)
     }
     fn mkdir(&mut self, path: &[u8], mode: u32) -> R<()> {
+        if self.changing() {
+            return self.change(|w| p::mkdir(path, mode, w), |a| p::reply(a).map(drop));
+        }
         self.stray();
         self.inner.mkdir(path, mode)
     }
     fn mkdir_numbered(&mut self, path: &[u8], mode: u32, ino: u64) -> R<()> {
+        if self.changing() {
+            return self.change(
+                |w| p::mkdir_numbered(path, mode, ino, w),
+                |a| p::reply(a).map(drop),
+            );
+        }
         self.stray();
         self.inner.mkdir_numbered(path, mode, ino)
     }
     fn rename(&mut self, from: &[u8], to: &[u8]) -> R<()> {
+        if self.changing() {
+            return self.change(|w| p::rename(from, to, w), |a| p::reply(a).map(drop));
+        }
         self.stray();
         self.inner.rename(from, to)
     }
@@ -297,10 +470,22 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.inner.cut(point)
     }
     fn unlink(&mut self, path: &[u8]) -> R<()> {
+        if self.changing() {
+            return self.change(
+                |w| p::path_call(Method::Unlink, path, w),
+                |a| p::reply(a).map(drop),
+            );
+        }
         self.stray();
         self.inner.unlink(path)
     }
     fn rmdir(&mut self, path: &[u8]) -> R<()> {
+        if self.changing() {
+            return self.change(
+                |w| p::path_call(Method::Rmdir, path, w),
+                |a| p::reply(a).map(drop),
+            );
+        }
         self.stray();
         self.inner.rmdir(path)
     }
@@ -453,5 +638,103 @@ mod tests {
         assert_eq!(v.strays, 2);
         assert_eq!(t.state(1), FREE);
         assert_eq!(TAKEN, 2);
+    }
+
+    /// A change thread's table next to the data thread's, as the loop has them.
+    fn tables() -> (Orders, Orders) {
+        (Orders::new(), Orders::new())
+    }
+
+    fn status_answer(t: &Orders, code: u32) -> Vec<u8> {
+        let mut out = [0u8; BYTES];
+        let (place, len, _) = t.take(&mut out).expect("an order is posted");
+        t.finish(place, &code.to_le_bytes(), 0);
+        out[..len].to_vec()
+    }
+
+    #[test]
+    fn a_change_is_sent_once_and_its_answer_is_applied_in_a_later_step() {
+        let (reads, changes) = tables();
+        let mut v = Posted::new(FakeVolume::default(), &reads, kick).with_changes(&changes, kick);
+        v.post_begin_changes(3);
+        assert_eq!(v.rename(b"/a", b"/b"), Err(wait()));
+        assert_eq!(changes.state(3), POSTED);
+        assert_eq!(reads.busy(), 0);
+        // Asked again before the thread has the order, and while it has it: nothing is sent twice.
+        assert_eq!(v.rename(b"/a", b"/b"), Err(wait()));
+        let sent = status_answer(&changes, 0);
+        assert!(sent.windows(2).any(|w| w == b"/a"));
+        assert_eq!(v.posted, 1);
+        // The answer is the step's: the rename is done, and the place is free for the next call.
+        assert_eq!(v.rename(b"/a", b"/b"), Ok(()));
+        assert_eq!(changes.state(3), FREE);
+        assert_eq!((v.posted, v.taken, v.strays, v.mismatched), (1, 1, 0, 0));
+    }
+
+    #[test]
+    fn a_change_that_met_the_walk_gives_the_status_back_and_is_sent_again_by_the_next_call() {
+        let (reads, changes) = tables();
+        let mut v = Posted::new(FakeVolume::default(), &reads, kick).with_changes(&changes, kick);
+        v.post_begin_changes(0);
+        assert_eq!(v.unlink(b"/x"), Err(wait()));
+        status_answer(&changes, proto_data::WALKING);
+        assert_eq!(v.unlink(b"/x"), Err(Status::Unknown(proto_data::WALKING)));
+        assert_eq!(changes.state(0), FREE);
+        // The job holds its stage and asks again after the walk: that is a new order.
+        assert_eq!(v.unlink(b"/x"), Err(wait()));
+        assert_eq!(v.posted, 2);
+        status_answer(&changes, 0);
+        assert_eq!(v.unlink(b"/x"), Ok(()));
+    }
+
+    #[test]
+    fn an_answer_to_another_change_is_an_error_and_never_a_new_order() {
+        let (reads, changes) = tables();
+        let mut v = Posted::new(FakeVolume::default(), &reads, kick).with_changes(&changes, kick);
+        v.post_begin_changes(1);
+        assert_eq!(v.rmdir(b"/d"), Err(wait()));
+        status_answer(&changes, 0);
+        // The step went another way: the change was made or not, and another is not sent.
+        assert_eq!(v.rmdir(b"/e"), Err(Status::Unknown(p::IO)));
+        assert_eq!((v.mismatched, v.posted), (1, 1));
+        assert_eq!(changes.state(1), FREE);
+    }
+
+    #[test]
+    fn the_reads_of_a_change_job_go_to_the_change_thread_and_the_others_to_the_data_thread() {
+        let (reads, changes) = tables();
+        let mut v = Posted::new(FakeVolume::default(), &reads, kick).with_changes(&changes, kick);
+        v.post_begin_changes(2);
+        assert_eq!(v.stat(b"/a"), Err(wait()));
+        assert_eq!((changes.state(2), reads.state(2)), (POSTED, FREE));
+        serve(&changes, &stat_answer(), 0);
+        assert!(v.stat(b"/a").is_ok());
+        v.post_end();
+        v.post_begin(2);
+        assert_eq!(v.stat(b"/a"), Err(wait()));
+        assert_eq!((changes.state(2), reads.state(2)), (FREE, POSTED));
+        // In the reads' mode a change is a stray.
+        let _ = v.rename(b"/a", b"/b");
+        assert_eq!(v.strays, 1);
+    }
+
+    #[test]
+    fn an_answer_of_a_change_whose_owner_went_is_dropped_and_a_description_it_opened_is_closed() {
+        let (reads, changes) = tables();
+        let mut v = Posted::new(FakeVolume::default(), &reads, kick).with_changes(&changes, kick);
+        v.post_begin_changes(4);
+        assert_eq!(v.open_numbered(b"/n", 0, 0o644, 9), Err(wait()));
+        serve(&changes, &6u32.to_le_bytes(), 0);
+        v.post_end();
+        v.new_owner(4);
+        v.sweep(|_| true);
+        // The order of the old owner went, and its open file is closed by an order with no reply.
+        assert_eq!(v.dropped, 1);
+        assert_eq!(changes.state(4), POSTED);
+        let closed = serve(&changes, b"", 0);
+        assert_eq!(
+            u16::from_le_bytes([closed[0], closed[1]]),
+            Method::Close as u16
+        );
     }
 }
