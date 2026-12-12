@@ -31,8 +31,9 @@ signed has to be out of reach of `sergey`:
 - The signer is a script and a settings file that root owns, and one `xtask` binary that root
   owns (the pin, below). The signer builds nothing and runs no cargo, no build script, no
   rustup, no Python of the tree. Its `PATH` is the system tools, and the AWS CLI is the official
-  root-owned package in `/usr/local/bin` (the signer refuses a CLI that root does not own, so a
-  Homebrew copy that `sergey` can change does not serve).
+  root-owned package in `/usr/local/bin` (the signer refuses a CLI, a file it resolves to or a
+  directory above it that root does not own alone, so a Homebrew copy that `sergey` can change
+  does not serve).
 - The tree comes out of a git mirror that root owns (`/var/stafeto-mirror/stafeto.git`), as files
   that `xtask` reads. For the weekly signature the signer takes only `keys/` and the three files
   that mark a workspace; the certificate it signs with is a file of root in
@@ -105,15 +106,22 @@ build reports). Install any that macOS lacks under `/usr/local` as root and list
 
 ### The mirror
 
-The tree reaches the two users only through the mirror, and root owns it. Update it after you
-have read what changed (`git log` in your checkout since the last update; agents merge into
+The tree reaches the two users only through the mirror, and root owns it. Root never runs git
+against `/Users/sergey/stafeto`: the repository there has a `.git/config` that agents can write,
+and git run as root over such a repository can execute what that file names. The owner makes a
+bundle (a plain data file) as `sergey`, and root fetches from the bundle. Update the mirror after
+you have read what changed (`git log` in your checkout since the last update; agents merge into
 `main` there):
 
-    sudo git -C /var/stafeto-mirror/stafeto.git -c safe.directory='*' fetch --prune --no-tags \
-        /Users/sergey/stafeto '+refs/heads/main:refs/heads/main' '+refs/tags/v*:refs/tags/v*'
+    git -C ~/stafeto bundle create /Users/Shared/stafeto-main.bundle main 'v*'
+    git -C ~/stafeto bundle verify /Users/Shared/stafeto-main.bundle
+    sudo git -C /var/stafeto-mirror/stafeto.git fetch --prune --no-tags \
+        /Users/Shared/stafeto-main.bundle '+refs/heads/main:refs/heads/main' '+refs/tags/v*:refs/tags/v*'
+    rm /Users/Shared/stafeto-main.bundle
 
-A fetch only copies objects and runs no code of the tree. The signer reads `refs/heads/main` of the
-mirror for the weekly signature and the tag for a release.
+The fetch copies
+objects from a file and runs no code of the tree. The signer reads `refs/heads/main` of the mirror
+for the weekly signature and the tag for a release.
 
 ## 3. The pinned xtask
 
@@ -124,14 +132,26 @@ the commit you trust, read what changed since the last pin, install it and recor
     git -C /var/stafeto-mirror/stafeto.git diff --stat <last pinned commit> v0.8.0 -- xtask lib Cargo.lock
     sudo install -o root -g wheel -m 0755 /var/stafeto-build/out/xtask-refs_tags_v0.8.0/xtask /usr/local/libexec/stafeto-xtask
     sudo shasum -a 256 /usr/local/libexec/stafeto-xtask
+
+Keep `XTASK_SHA256` empty for now. Run the signer once for real, with the user switch, to see
+that it starts as `_stafetosign`, reads the settings of root and passes the ownership checks:
+
+    sudo -u _stafetosign /usr/local/libexec/stafeto-sign resign
+
+The expected answer is `no xtask is pinned: XTASK_SHA256 is empty ...`, after every other check
+(the settings file, the host names, `/usr/local/etc/stafeto-sign.d` and the AWS CLI are owned by
+root, with no directory above them writable by others). Any other message is a fault to cure
+first: a path that is not owned by root, a missing setting, or a user switch that does not work.
+Only then set the pin:
+
     sudoedit /usr/local/etc/stafeto-sign.conf     # XTASK_SHA256=<the hash>
 
 A release of a new series needs a new pin first, because the series is part of the binary
 (the signer stops with a message when the index it made names another series). The weekly job
 runs with the pin of the newest release.
 
-**Do not install the plist (step 6) before this step is done.** The signer refuses to run while
-`XTASK_SHA256` is empty, and the plist does nothing before the pin; leave it that way.
+**Do not install the plist (step 6) before this step is done, trial run included.** The signer
+refuses to run while `XTASK_SHA256` is empty, and the plist does nothing before the pin.
 
 ## 4. The key, in one session without a network
 
@@ -285,6 +305,6 @@ record alone; no signed record changes.
   a merged commit runs there. The user holds no key and writes nothing the signer reads except
   `out/`, and the owner reads the diff of the tag before the build; the signed result is checked by
   `release-check` and `repo --check`, but the content of an image or a package is the build's.
-- The git of `/usr/bin` refuses a repository that another user owns unless `safe.directory` is set;
-  the scripts set it for the mirror. The two users run it as themselves, which is untested here
-  (the dry run reads the checkout as its own user).
+- The git of `/usr/bin` refuses a repository that another user owns unless `safe.directory` names it;
+  the scripts name the mirror (root-owned, which no agent can write) and nothing else. The two users
+  run it as themselves, which is untested here (the dry run reads the checkout as its own user).

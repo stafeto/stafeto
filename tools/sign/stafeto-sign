@@ -70,12 +70,23 @@ ACTION=${1:-}
 die() { echo "stafeto-sign: $*" >&2; exit 1; }
 log() { echo "stafeto-sign: $*"; }
 
-# A file that only root may have written (a directory too).
+# A path that only root may have written: the path as given (a link too), the file it
+# resolves to and every directory above that file, none of them writable by others.
 root_only() {
-    local owner mode
-    owner=$(stat -f '%u' "$1"); mode=$(stat -f '%Lp' "$1")
-    [ "$owner" = 0 ] || die "$1 is not owned by root"
-    case "$mode" in *[2367]?|*?[2367]) die "$1 is writable by others (mode $mode)" ;; esac
+    local p real owner mode
+    real=$(realpath "$1") || die "$1 does not resolve"
+    for p in "$1" "$real"; do
+        owner=$(stat -f '%u' "$p"); mode=$(stat -f '%Lp' "$p")
+        [ "$owner" = 0 ] || die "$p is not owned by root"
+        case "$mode" in *[2367]?|*?[2367]) die "$p is writable by others (mode $mode)" ;; esac
+    done
+    p=$real
+    while [ "$p" != / ]; do
+        p=$(dirname "$p")
+        owner=$(stat -f '%u' "$p"); mode=$(stat -f '%Lp' "$p")
+        [ "$owner" = 0 ] || die "$p is not owned by root"
+        case "$mode" in *[2367]?|*?[2367]) die "$p is writable by others (mode $mode)" ;; esac
+    done
 }
 
 if [ "$DRY" = 0 ]; then
@@ -84,11 +95,16 @@ if [ "$DRY" = 0 ]; then
     # shellcheck disable=SC1090
     . "$CONF"
     [ "$(id -un)" = "$SIGN_USER" ] || die "run it as $SIGN_USER (sudo -u $SIGN_USER $0 ...)"
-    [ -n "$XTASK_SHA256" ] || die "no xtask is pinned: XTASK_SHA256 is empty in $CONF (docs/release-local.md, step 3)"
     [ -n "$PKG_HOST" ] || die "PKG_HOST is not set in $CONF"
     [ -n "$PKG_BUCKET" ] || die "PKG_BUCKET is not set in $CONF"
     [ -n "$PKG_DISTRIBUTION" ] || die "PKG_DISTRIBUTION is not set in $CONF"
-    root_only "$XTASK"; root_only "$CERT_DIR"; root_only "$AWS"
+    root_only "$CERT_DIR"
+    root_only "$AWS"
+    # The program that runs is the file the check resolved, not the link.
+    AWS=$(realpath "$AWS")
+    # Last, so that a trial run with the pin empty has passed every other check.
+    [ -n "$XTASK_SHA256" ] || die "no xtask is pinned: XTASK_SHA256 is empty in $CONF (docs/release-local.md, step 3)"
+    root_only "$XTASK"
     export HOME=$SIGN_HOME
     export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
     export AWS_SHARED_CREDENTIALS_FILE="$SIGN_HOME/.aws/credentials"
@@ -128,7 +144,7 @@ series_of() { echo "${1#v}" | cut -d. -f1,2; }
 header_field() { sed -n "s/^$2 //p" "$1" | head -1; }
 sha256_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-mirror_git() { git -c safe.directory='*' --git-dir="$MIRROR" "$@"; }
+mirror_git() { git -c safe.directory="$MIRROR" --git-dir="$MIRROR" "$@"; }
 
 # The pinned xtask: the owner's file is copied to a private place, the copy is
 # hashed, and the copy runs. A change of the owner's file after the check does

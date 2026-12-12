@@ -47,7 +47,7 @@ OUT=$BUILD_HOME/out
 checkout() {
     local ref=$1
     mkdir -p "$WORK"
-    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$MIRROR"
     if [ ! -d "$TREE/.git" ]; then
         git clone --quiet "$MIRROR" "$TREE"
     fi
