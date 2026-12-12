@@ -3515,11 +3515,13 @@ impl Layerd {
         let needs = |who: &Option<Vouched>| who.ok_or_else(|| Answer::Status(unbound()));
         let body = r.body();
         #[cfg(feature = "probe-die-first-request")]
-        if self.die_first && {
+        let triggered = {
             let mut all = r.body();
             let left = all.left();
             layerd::probedie::names_trigger(all.bytes(left).unwrap_or(&[]))
-        } {
+        };
+        #[cfg(feature = "probe-die-first-request")]
+        if self.die_first && triggered {
             rt::println!(
                 "layerd: probe-die-first-request: the service ends at its first request, at {} ms of uptime",
                 uptime_ms()
@@ -3527,11 +3529,13 @@ impl Layerd {
             sys::process_exit(1);
         }
         #[cfg(feature = "probe-poison")]
-        if {
+        let poisoned = {
             let mut all = r.body();
             let left = all.left();
             layerd::probedie::names_poison(all.bytes(left).unwrap_or(&[]))
-        } {
+        };
+        #[cfg(feature = "probe-poison")]
+        if poisoned {
             rt::println!(
                 "layerd: probe-poison: the service ends while it serves a request that names .poison, at {} ms of uptime",
                 uptime_ms()
