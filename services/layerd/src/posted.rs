@@ -43,6 +43,15 @@ pub struct Posted<'a, V: Volume> {
     /// The answers of changes that did not belong to the call that took them: a bug, never an order
     /// sent again.
     pub mismatched: u32,
+    /// The highest level of the orders the loop posted since `take_posted_levels`, for the data
+    /// thread and the change thread: the loop knows it without a look at the tables, which the
+    /// threads write (a read of a line another CPU wrote costs more than the rest of the step's
+    /// lend).
+    posted_level: [u8; 2],
+    /// The places of the change thread's table whose owner changed (a job took the place): the
+    /// generation of the table is raised when the place posts, so a step that makes no change touches
+    /// the table the thread writes not at all.
+    owner_changed: [bool; crate::orders::PLACES],
     /// The calls of a method that does not post, made while posting.
     pub strays: u32,
     /// The orders posted, the answers taken, and the answers dropped for another order.
@@ -62,6 +71,8 @@ impl<'a, V: Volume> Posted<'a, V> {
             changes: None,
             in_changes: false,
             mismatched: 0,
+            posted_level: [0; 2],
+            owner_changed: [false; crate::orders::PLACES],
             strays: 0,
             posted: 0,
             taken: 0,
@@ -79,6 +90,16 @@ impl<'a, V: Volume> Posted<'a, V> {
         if self.owner.is_some() {
             self.strays += 1;
         }
+    }
+
+    /// The highest levels posted since the last call, for the lend; they start again from 0.
+    pub fn take_posted_levels(&mut self) -> [u8; 2] {
+        core::mem::take(&mut self.posted_level)
+    }
+
+    fn note_level(&mut self) {
+        let k = usize::from(self.in_changes && self.changes.is_some());
+        self.posted_level[k] = self.posted_level[k].max(self.level);
     }
 
     /// The table the calls of the step go to, and its kick.
@@ -110,6 +131,10 @@ impl<'a, V: Volume> Posted<'a, V> {
             return Err(Status::BadSize);
         };
         let (orders, kick) = self.table();
+        // A job took the place since the last order: what an earlier owner left is no longer its.
+        if core::mem::take(&mut self.owner_changed[place]) {
+            orders.new_owner(place);
+        }
         match orders.state(place) {
             FREE => {}
             ENDED if orders.orphaned(place) => {
@@ -118,6 +143,7 @@ impl<'a, V: Volume> Posted<'a, V> {
                 self.dropped += 1;
             }
             ENDED => {
+                let t_take = crate::stamps::begin();
                 // The tests look at the body of the order, and a step that went another way is an
                 // error of the job (the service does not build the request again for it: the
                 // jobs are checked by the tests that answer `wait()` once to every call).
@@ -154,16 +180,22 @@ impl<'a, V: Volume> Posted<'a, V> {
                 };
                 orders.free(place);
                 self.taken += 1;
+                crate::stamps::end(crate::stamps::TAKE, t_take);
                 return done;
             }
             _ => return Err(wait()),
         }
+        let t_build = crate::stamps::begin();
         let mut w = Writer::new();
         build(&mut w)?;
+        crate::stamps::end(crate::stamps::BUILD, t_build);
+        let t_post = crate::stamps::begin();
         if orders.post(place, self.level, false, w.as_bytes()) == Post::Posted {
             self.posted += 1;
+            self.note_level();
             kick();
         }
+        crate::stamps::end(crate::stamps::POST, t_post);
         Err(wait())
     }
 
@@ -174,6 +206,10 @@ impl<'a, V: Volume> Posted<'a, V> {
             return Err(Status::BadSize);
         };
         let (orders, kick) = self.table();
+        if self.in_changes && core::mem::take(&mut self.owner_changed[place]) {
+            orders.new_owner(place);
+        }
+        let t_take = crate::stamps::begin();
         match orders.state(place) {
             FREE => {}
             // The break `break-layerd-data-no-check` takes the answer of whatever order the place
@@ -186,6 +222,7 @@ impl<'a, V: Volume> Posted<'a, V> {
                 let done = decode(bytes, handle, &mut self.inner);
                 orders.free(place);
                 self.taken += 1;
+                crate::stamps::end(crate::stamps::TAKE, t_take);
                 return done;
             }
             ENDED => {
@@ -193,10 +230,13 @@ impl<'a, V: Volume> Posted<'a, V> {
             }
             _ => return Err(wait()),
         }
+        let t_post = crate::stamps::begin();
         if orders.post(place, self.level, false, request) == Post::Posted {
             self.posted += 1;
+            self.note_level();
             kick();
         }
+        crate::stamps::end(crate::stamps::POST, t_post);
         Err(wait())
     }
 
@@ -251,6 +291,15 @@ impl<'a, V: Volume> Posted<'a, V> {
         owned_reads: &dyn Fn(usize) -> bool,
         owned_changes: &dyn Fn(usize) -> bool,
     ) {
+        // The places a job took since the last order of the change thread: their old answers are
+        // no one's.
+        if let Some((orders, _)) = self.changes {
+            for place in 0..crate::orders::JOBS {
+                if core::mem::take(&mut self.owner_changed[place]) {
+                    orders.new_owner(place);
+                }
+            }
+        }
         let mut tables = [(self.orders, self.kick), (self.orders, self.kick)];
         if let Some(changes) = self.changes {
             tables[1] = changes;
@@ -310,10 +359,8 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.orders.new_owner(owner);
         // The build's place is the commit job's in the table of the change thread: only a job of the
         // table of jobs takes a place there.
-        if owner < crate::orders::JOBS
-            && let Some((orders, _)) = self.changes
-        {
-            orders.new_owner(owner);
+        if owner < crate::orders::JOBS && self.changes.is_some() {
+            self.owner_changed[owner] = true;
         }
     }
 

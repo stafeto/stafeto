@@ -344,6 +344,7 @@ fn main(_: u64) -> u64 {
     // READY of this one).
     SERVE_START.store(rt::time::ticks_to_ns(rt::time::now()), Release);
     layerd::starting::set_clock(|| rt::time::ticks_to_ns(rt::time::now()));
+    layerd::stamps::set_clock(rt::time::now);
     let Ok(mut s) = rt::startup() else {
         return NO_START_DATA;
     };
@@ -609,6 +610,7 @@ fn main(_: u64) -> u64 {
         changes,
         commit: false,
         commit_waits: false,
+        walk_waiters: 0,
         kick,
         ops: rt::service::LongOps::new(),
         freeze_op: None,
@@ -626,6 +628,8 @@ fn main(_: u64) -> u64 {
         data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
         data_held: layerd::lent::Held::new(),
         changes_lend: rt::lend::Lend::new(changethread::base(), levels::LAYERD.ceiling),
+        data_sticky: 0,
+        changes_sticky: 0,
         changes_held: layerd::lent::Held::new(),
         lent_now: ([0; layerd::lent::REASONS], 0, 0, 0),
         #[cfg(feature = "steps")]
@@ -939,6 +943,9 @@ struct Layerd {
     commit: bool,
     /// The commit job has an order at the change thread and waits for its answer.
     commit_waits: bool,
+    /// The programs held for the end of the walk (an upper bound: a session that goes drops its own
+    /// without this count), so a step with none looks at nothing.
+    walk_waiters: u32,
     /// The kick of the worker thread (None with no data volume: the thread does not start).
     kick: Option<Handle<Channel>>,
     /// The long operations (FREEZE), the one that is under way (its session and key) and how it
@@ -967,6 +974,9 @@ struct Layerd {
     data_lend: rt::lend::Lend,
     data_held: layerd::lent::Held<1>,
     changes_lend: rt::lend::Lend,
+    /// The highest level the data thread and the change thread were lent since the last beat.
+    data_sticky: u8,
+    changes_sticky: u8,
     changes_held: layerd::lent::Held<1>,
     /// The levels the reasons lent at the last look (`lend_sync`).
     lent_now: ([u8; layerd::lent::REASONS], u8, u8, u8),
@@ -1763,26 +1773,51 @@ impl Layerd {
     /// it did not, `remove` when it goes, and the thread is given a new level only when the
     /// highest changes.
     fn lend_sync(&mut self) {
+        let t_lend = layerd::stamps::begin();
+        self.lend_sync_inner();
+        layerd::stamps::end(layerd::stamps::LEND, t_lend);
+    }
+
+    fn lend_sync_inner(&mut self) {
+        let t_wants = layerd::stamps::begin();
+        let t_a = layerd::stamps::begin();
         let mut wants = layerd::lent::Wants {
             copy: self.waiters.highest_copy_level(),
             commit_busy: worker::commit_busy(),
             ..layerd::lent::Wants::default()
         };
+        layerd::stamps::end(0, t_a);
+        let t_b = layerd::stamps::begin();
         wants.ops = self.ops_level();
+        layerd::stamps::end(1, t_b);
+        let t_c = layerd::stamps::begin();
         wants.change_waits = self.core.copies.full()
             || self.core.hash.ino_wanted.is_some()
             || self.change_waits_for_a_write();
         if wants.change_waits {
             wants.jobs = self.jobs_level();
         }
+        layerd::stamps::end(2, t_c);
+        let t_d = layerd::stamps::begin();
         if self.order_waits_for_the_worker() {
             wants.order = self.order_level();
         }
-        wants.data = datathread::ORDERS.highest_level();
-        wants.changes = changethread::ORDERS.highest_level();
+        layerd::stamps::end(4, t_d);
+        let t_e = layerd::stamps::begin();
+        // The level of a thread that served orders stays at the highest of them until the beat of
+        // the service (`maintenance`): the change of a level is a call of the kernel (some thousand
+        // ticks), and the orders of one request after another ask the same level again and again.
+        // An idle thread at a high level takes no time.
+        let posted = self.core.volume.take_posted_levels();
+        self.data_sticky = self.data_sticky.max(posted[0]);
+        self.changes_sticky = self.changes_sticky.max(posted[1]);
+        wants.data = self.data_sticky;
+        wants.changes = self.changes_sticky;
+        layerd::stamps::end(5, t_e);
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
         let now = (wants.worker(), wants.hasher(), wants.data, wants.changes);
+        layerd::stamps::end(7, t_wants);
         if now == self.lent_now
             && self.worker_lend.pending().is_none()
             && self.hasher_lend.pending().is_none()
@@ -1792,6 +1827,7 @@ impl Layerd {
             return;
         }
         self.lent_now = now;
+        let t_sync = layerd::stamps::begin();
         let worker = &mut self.worker_lend;
         self.worker_held.sync(wants.worker(), |step| match step {
             layerd::lent::Step::Add(level) => drop(worker.add(level)),
@@ -1816,10 +1852,13 @@ impl Layerd {
             + self.hasher_lend.changes()
             + self.data_lend.changes()
             + self.changes_lend.changes();
+        layerd::stamps::end(8, t_sync);
+        let t_apply = layerd::stamps::begin();
         worker::lend(&mut self.worker_lend);
         hasher::lend(&mut self.hasher_lend);
         datathread::lend(&mut self.data_lend);
         changethread::lend(&mut self.changes_lend);
+        layerd::stamps::end(9, t_apply);
         let changes = self.worker_lend.changes()
             + self.hasher_lend.changes()
             + self.data_lend.changes()
@@ -3194,7 +3233,10 @@ impl Layerd {
                 let walking = self.walk_goes_on();
                 match copy::wait_walk(&mut self.waiters, walking, label, r.level(), waiter) {
                     copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
-                    copy::ReadyWait::Held => st(l::WALKING),
+                    copy::ReadyWait::Held => {
+                        self.walk_waiters += 1;
+                        st(l::WALKING)
+                    }
                     copy::ReadyWait::Full(_) => {
                         st(layerd::starting::code(layerd::starting::Cause::Copies))
                     }
@@ -3224,6 +3266,28 @@ impl Layerd {
         }
     }
 
+    /// The sections of the step that ended, when it was long (the measurement of #910).
+    fn tell_stamps(&mut self) {
+        #[cfg(feature = "stamps")]
+        {
+            let s = layerd::stamps::take();
+            let sum: usize = s.iter().sum();
+            if sum >= 1500 {
+                rt::println!(
+                    "layerd: STAMPS wants {}: ordertables {} sync {} apply {} tell {} | place_for {} start_request {} defer_at {}",
+                    s[7],
+                    s[5],
+                    s[8],
+                    s[9],
+                    s[6],
+                    s[10],
+                    s[11],
+                    s[12]
+                );
+            }
+        }
+    }
+
     /// Whether the changes answer WALKING: a write of COMPOSITION came back WALKING and waits for its
     /// new try, or a call of the loop met the walk and waits for the next notice.
     fn walk_goes_on(&self) -> bool {
@@ -3234,7 +3298,7 @@ impl Layerd {
     /// wait for the end are told, and send their request again. The break
     /// `break-layerd-walk-unnotified` tells nobody.
     fn tell_walk(&mut self) {
-        if cfg!(feature = "break-layerd-walk-unnotified") {
+        if cfg!(feature = "break-layerd-walk-unnotified") || self.walk_waiters == 0 {
             return;
         }
         let walking = self.walk_goes_on();
@@ -3245,6 +3309,9 @@ impl Layerd {
         }
         if told != 0 {
             rt::println!("layerd: the end of the walk told to {told} waiting programs");
+        }
+        if !walking {
+            self.walk_waiters = 0;
         }
     }
 
@@ -3794,18 +3861,25 @@ impl Layerd {
                 // A change is a job: the table of jobs answers busy (STARTING) when it is full or
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
+                let t_place = layerd::stamps::begin();
                 let place = match self.place_for(label) {
                     Ok(place) => place,
                     Err(answer) => return answer,
                 };
+                layerd::stamps::end(10, t_place);
+                let t_start = layerd::stamps::begin();
                 if let Err(status) = self.changes[place].start_request(place as u8, all) {
                     return Answer::Status(status);
                 }
+                layerd::stamps::end(11, t_start);
                 #[cfg(feature = "probe-restart")]
                 {
                     self.die_after[place] = _asked.first.ends_with(b"/.die-after");
                 }
-                self.defer_at(r, place, who, label, JobKind::Change, Stage::Changing)
+                let t_defer = layerd::stamps::begin();
+                let answer = self.defer_at(r, place, who, label, JobKind::Change, Stage::Changing);
+                layerd::stamps::end(12, t_defer);
+                answer
             }
             NameMethod::Wait => {
                 if let Err(a) = needs(&who) {
@@ -4031,6 +4105,7 @@ impl Service<0> for Layerd {
     }
 
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+        self.tell_stamps();
         starting_line(false);
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
         // The levels the threads are lent change where the state they come from changes (an
@@ -4074,6 +4149,14 @@ impl Service<0> for Layerd {
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
     fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // The beat: the threads that served orders go back to their base level.
+        if notice.source == abi::Source::Timer
+            && (self.data_sticky != 0 || self.changes_sticky != 0)
+        {
+            self.data_sticky = 0;
+            self.changes_sticky = 0;
+            self.lend_sync();
+        }
         // The build is watched: READY went to init before it, so nobody else notices a build that
         // never ends, and its waiters have no window.
         let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
@@ -4085,7 +4168,9 @@ impl Service<0> for Layerd {
             );
             sys::process_exit(BUILD_STALLED);
         }
+        let t_tell = layerd::stamps::begin();
         self.tell_walk();
+        layerd::stamps::end(layerd::stamps::TELL, t_tell);
         // A change of level the kernel refused is made again in every step while it is pending
         // (`rt::lend`): no add or remove may be left to trigger it.
         if self.worker_lend.pending().is_some()
@@ -4199,6 +4284,7 @@ impl Service<0> for Layerd {
     }
 
     fn notification(&mut self, notice: Notice) {
+        self.tell_stamps();
         // The data file service ended its walk: the changes that were held go on.
         if notice.label == LABEL_WALKEND {
             self.core.walk_wait = false;

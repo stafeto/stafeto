@@ -31,6 +31,8 @@ bench = false
 # the longest step grows with the layer (`cargo xtask layer-steps breaks`).
 [features]
 steps = ["rt/step-stats"]
+# `stamps`: the sections of the longest steps of the loop in ticks (#910).
+stamps = ["steps"]
 probe-restart = []
 # `hold-lines`: a line for each commit of COMPOSITION (`layerd: commit <kind> held the lock <us> us,
 # waited <us> us for the thread, at <ms> ms of uptime`) and the uptime on the lines `layer NN sealed`

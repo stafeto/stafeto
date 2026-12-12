@@ -51,6 +51,7 @@ pub mod seal;
 pub mod sealwait;
 pub mod sessions;
 pub mod squash;
+pub mod stamps;
 pub mod starting;
 pub mod turns;
 pub mod verity;
