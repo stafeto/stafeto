@@ -34,6 +34,9 @@ phase-statstorm = []
 # Calls of a running program across a restart of the layer service and a ROLLBACK that rebuilds the
 # index of 8,192 names (`cargo xtask layer-posix restartloop`).
 phase-restartloop = []
+# The lines of the layer client that say why a call failed, for the probe above
+# (`STAFETO_RESTARTLOOP_TRACE=1 cargo xtask layer-posix restartloop`).
+restartloop-trace = ["posix-crt/trace"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): a client holds the window of 6.2 s
 # for the answer BUILDING too, so its call ends with EIO in the middle of a long build.
 break-posix-build-window = ["posix-crt/break-posix-build-window"]
