@@ -75,7 +75,7 @@ make_user "$BUILD" "$BUILD_HOME" "$BUILD_ID"
 
 # The signer: the home and what lives in it; the keys are readable by the user alone.
 run install -d -o "$SIGN" -g "$SIGN" -m 0700 "$SIGN_HOME"
-for d in keys state work log .aws; do
+for d in keys state work log; do
     run install -d -o "$SIGN" -g "$SIGN" -m 0700 "$SIGN_HOME/$d"
 done
 # The builder: its home can be passed through (the signer reads out/), nothing in it

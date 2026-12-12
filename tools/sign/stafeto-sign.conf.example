@@ -20,7 +20,8 @@ XTASK_SHA256=
 #CERT_DIR=/usr/local/etc/stafeto-sign.d
 # The AWS CLI of the official package (root-owned), never a copy under /opt/homebrew.
 #AWS=/usr/local/bin/aws
-# The profile of the access key of the publisher in /var/stafeto-sign/.aws/.
-#AWS_PROFILE_NAME=stafeto-publish
+# The key of the host: a file of root (mode 0640, group _stafetosign) with the two lines
+# AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=... One key serves both buckets.
+#R2_KEY_FILE=/usr/local/etc/stafeto/r2-key
 # "auto" for R2 (the default when PKG_S3_ENDPOINT is set), eu-central-1 for the S3 of AWS.
 #AWS_REGION=auto

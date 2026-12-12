@@ -79,7 +79,7 @@ What stays with the owner: what he fetches into the mirror and what he pins. A d
     sudo tools/sign/make-signer.sh
 
 The users have no password and no shell and are hidden. `_stafetosign` has the home
-`/var/stafeto-sign` (`keys`, `state`, `work`, `log`, `.aws`, all 0700). `_stafetobuild` has
+`/var/stafeto-sign` (`keys`, `state`, `work`, `log`, all 0700). `_stafetobuild` has
 `/var/stafeto-build` (`work` is 0700, `out` is world-readable so that the signer can read it).
 `/Users/Shared/stafeto-release` holds the signed files and the public copies of the anchors.
 
@@ -90,6 +90,15 @@ Install the programs and the settings (root owns all of them, nobody else may wr
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-sign.conf.example /usr/local/etc/stafeto-sign.conf
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-build.conf.example /usr/local/etc/stafeto-build.conf
     sudoedit /usr/local/etc/stafeto-sign.conf     # PKG_HOST now, PKG_BUCKET and PKG_S3_ENDPOINT after step 5
+    sudo install -d -o root -g wheel -m 0755 /usr/local/etc/stafeto
+
+The owner's part of this step is three things: install the programs (above), copy the one key
+file (step 5, after the bucket exists) and add two sudo rules. The rules let `sergey` start each program
+as its own user and ask for Touch ID each time (no `NOPASSWD`, see the top of this page). Write them
+with `sudo visudo -f /etc/sudoers.d/stafeto`:
+
+    sergey ALL = (_stafetosign) /usr/local/libexec/stafeto-sign *
+    sergey ALL = (_stafetobuild) /usr/local/libexec/stafeto-build *
 
 The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
 `aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
@@ -215,46 +224,42 @@ steps in the Cloudflare dashboard, in a browser:
    `https://<account id>.r2.cloudflarestorage.com` that the page shows), the Access Key ID and the
    Secret Access Key (shown once).
 
-The keys go straight into the profile of the signer user, typed by the owner, so that no agent and no
-file of any other user ever holds them:
+Copy the key into the one file that the signer reads (step 2 puts the directory there). Type it
+yourself, so that no agent and no file of any other user ever holds it:
 
-    sudo -u _stafetosign -H /usr/local/bin/aws configure --profile stafeto-publish
+    sudo install -d -o root -g wheel -m 0755 /usr/local/etc/stafeto
+    sudoedit /usr/local/etc/stafeto/r2-key        # AWS_ACCESS_KEY_ID=... and AWS_SECRET_ACCESS_KEY=...
+    sudo chown root:_stafetosign /usr/local/etc/stafeto/r2-key
+    sudo chmod 0640 /usr/local/etc/stafeto/r2-key
 
-It asks for the Access Key ID and the Secret Access Key; answer `auto` for the region and leave the
-output format empty. Never log in with `wrangler` or `flarectl` as the owner's own user: their login
-is kept in that user's home directory, which agents can read. The token above is all the tooling
-needs, and the signer is the only place it lives.
+One key serves both buckets (`stafeto-packages` and `stafeto-releases`): make the token with the
+permission Object Read & Write on both. Never log in with `wrangler` or `flarectl` as the owner's own
+user: their login is kept in that user's home directory, which agents can read. The token above is all
+the tooling needs, and this file is the only place it lives.
 
 Put the account id into `/usr/local/etc/stafeto-sign.conf`:
 
     PKG_BUCKET=stafeto-packages
     PKG_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
 
-(`PKG_HOST=pkg.stafeto.org`; the region is `auto` whenever the endpoint is set, and the profile is
-`stafeto-publish`.) The signer sends every call of the aws CLI to that endpoint. It clears no cache:
+(`PKG_HOST=pkg.stafeto.org`; the region is `auto` whenever the endpoint is set, and `R2_KEY_FILE`
+names the key file, `/usr/local/etc/stafeto/r2-key` by default.) The signer sends every call of the aws CLI to that endpoint. It clears no cache:
 the index, its signature and `revoked` are uploaded with `Cache-Control: max-age=300`, which is how
 long a client or the edge may hold an old one, and the package files are uploaded as immutable.
 
-The first upload is tried by the owner alone, because newer versions of the aws CLI send checksum
-headers that R2 may refuse. As the signer user, with a small file:
+The signer tests the file and an upload itself. As the owner, with Touch ID for sudo:
 
-    echo test > /tmp/stafeto-r2-test
-    sudo -u _stafetosign -H /usr/local/bin/aws s3 cp /tmp/stafeto-r2-test \
-        s3://stafeto-packages/r2-test --endpoint-url https://<account id>.r2.cloudflarestorage.com
-    curl -sS https://pkg.stafeto.org/r2-test
-    sudo -u _stafetosign -H /usr/local/bin/aws s3 rm s3://stafeto-packages/r2-test \
-        --endpoint-url https://<account id>.r2.cloudflarestorage.com
+    sudo -u _stafetosign /usr/local/libexec/stafeto-sign check
 
-If the upload fails with an error about a checksum or a header (`XAmzContentSHA256Mismatch`,
-`Unsupported header`), tell the CLI to compute checksums only when the operation requires them, in
-the profile, and try again:
-
-    sudo -u _stafetosign -H /usr/local/bin/aws configure set request_checksum_calculation when_required --profile stafeto-publish
-    sudo -u _stafetosign -H /usr/local/bin/aws configure set response_checksum_validation when_required --profile stafeto-publish
+It checks the settings and the key file (root owns it and the directories above it, group
+`_stafetosign`, mode 0640), uploads a small object to `check/` in the bucket, reads it back from
+`https://pkg.stafeto.org` and removes it. The CLI is told to compute checksums only when an operation
+requires them, which R2 needs. The signer passes the key to `aws` through its environment, with
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` set to `/dev/null`, so no profile is read.
 
 (The token cannot delete if it was made without that permission: Object Read & Write includes it. A
 narrower token can leave the test object; it is a few bytes.) Change the token every year with the
-certificate: make a new one, type it into the profile, delete the old one in the dashboard.
+certificate: make a new one, put it into the key file, run `check`, delete the old one in the dashboard.
 
 The CloudFormation templates `tools/aws/package-host-cert.yaml` and `tools/aws/package-host.yaml`
 describe the same host on S3 behind CloudFront, with an IAM publisher. They are an unused

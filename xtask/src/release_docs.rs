@@ -425,6 +425,80 @@ mod tests {
         assert!(text_of("docs/release-local.md").contains("stafeto-sign --dry-run release"));
     }
 
+    /// The part of `stafeto-sign` that reads the key file, run by bash on files of the test.
+    fn parse_key(text: &str) -> (bool, String) {
+        let script =
+            std::fs::read_to_string(crate::root().join("tools/sign/stafeto-sign")).unwrap();
+        let begin = script.find("# BEGIN r2-key-parser").unwrap();
+        let end = script.find("# END r2-key-parser").unwrap();
+        let file = std::env::temp_dir().join(format!("stafeto-r2-key-{}", std::process::id()));
+        std::fs::write(&file, text).unwrap();
+        let program = format!(
+            "set -eu\ndie() {{ echo \"$*\" >&2; exit 1; }}\n{}\nparse_r2_key '{}'\necho \"$R2_ID:$R2_SECRET\"\n",
+            &script[begin..end],
+            file.display()
+        );
+        let out = std::process::Command::new("bash")
+            .args(["-c", &program])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let text = String::from_utf8_lossy(if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        })
+        .trim()
+        .to_string();
+        (out.status.success(), text)
+    }
+
+    #[test]
+    fn the_signer_reads_the_key_file_of_two_lines_and_refuses_the_others() {
+        let ok = parse_key("AWS_ACCESS_KEY_ID=abc123\nAWS_SECRET_ACCESS_KEY=s3cr/et+key=\n");
+        assert_eq!(ok, (true, "abc123:s3cr/et+key=".to_string()));
+        // The order of the lines does not matter.
+        assert!(parse_key("AWS_SECRET_ACCESS_KEY=b\nAWS_ACCESS_KEY_ID=a\n").0);
+        for bad in [
+            "AWS_ACCESS_KEY_ID=a\n",
+            "AWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a\nAWS_ACCESS_KEY_ID=c\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a b\nAWS_SECRET_ACCESS_KEY=b\n",
+            "AWS_ACCESS_KEY_ID=a\nAWS_SECRET_ACCESS_KEY=$(id)\n",
+        ] {
+            let (ok, message) = parse_key(bad);
+            assert!(!ok, "{bad:?}");
+            // The refusal names no value of the key.
+            assert!(!message.contains("$(id)"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_signer_has_no_profile_and_the_setup_page_has_one_key_file() {
+        let script = text_of("tools/sign/stafeto-sign");
+        let example = text_of("tools/sign/stafeto-sign.conf.example");
+        let page = text_of("docs/release-local.md");
+        assert!(script.contains("R2_KEY_FILE=/usr/local/etc/stafeto/r2-key"));
+        assert!(script.contains("AWS_CONFIG_FILE=/dev/null"));
+        assert!(script.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null"));
+        assert!(!script.contains("AWS_PROFILE="));
+        assert!(!script.contains("AWS_PROFILE_NAME"));
+        assert!(example.contains("R2_KEY_FILE"));
+        assert!(!example.contains("AWS_PROFILE_NAME"));
+        assert!(!page.contains("aws configure"));
+        assert!(page.contains("/usr/local/etc/stafeto/r2-key"));
+        assert!(page.contains("stafeto-sign check"));
+        assert!(script.contains("check)"));
+        // The script is valid bash.
+        let status = std::process::Command::new("bash")
+            .args(["-n", "tools/sign/stafeto-sign"])
+            .current_dir(crate::root())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     fn the_procedure_names_the_one_setting_of_the_package_host() {
         let section = release_section("The package host");
