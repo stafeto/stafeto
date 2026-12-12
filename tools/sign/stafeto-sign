@@ -23,9 +23,11 @@
 #       Signs the files `stafeto-build release <tag>` left, keeps the anchor,
 #       uploads. A person starts it.
 #   stafeto-sign check
-#       Tests the settings, the key file of the host and one upload (written, read back from the
-#       public name and removed). Starts no signature.
-#   stafeto-sign --dry-run resign | release <tag>
+#       Verifies the upload path without touching a release: the key file of the host
+#       is in order, PKG_S3_ENDPOINT is set, a small test object goes to the bucket, the
+#       package host serves it, and it is removed. Exit status 0 only when every step
+#       passed. Prints names and results, no key material.
+#   stafeto-sign --dry-run resign | release <tag> | check
 #       A throwaway root, key and host in a temporary directory, deleted at the
 #       end. `resign` runs against a demonstration repository, then against a
 #       changed copy of it, then with a changed xtask; both changes must be
@@ -263,20 +265,6 @@ load_r2_key() {
     parse_r2_key "$R2_KEY_FILE"
 }
 
-# `check`: the settings, the key file and one upload, read back from the public name and removed.
-do_check() {
-    local probe="$SCRATCH_CHECK/probe" remote="check/stafeto-check-$$" back
-    mkdir -p "$SCRATCH_CHECK"
-    echo "stafeto-check $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$probe"
-    log "the key file $R2_KEY_FILE is in order (owner root, group $SIGN_USER, mode 0640)"
-    put "$probe" "$remote" "no-store"
-    back=$(curl -fsS -q --proto '=https' --tlsv1.2 --max-time 60 "$BASE_URL/$remote") \
-        || { s3 rm --only-show-errors "s3://$PKG_BUCKET/$remote" || true; die "the upload is not served at $BASE_URL/$remote"; }
-    s3 rm --only-show-errors "s3://$PKG_BUCKET/$remote" || die "the test object could not be removed"
-    [ "$back" = "$(cat "$probe")" ] || die "the host served other bytes than were uploaded"
-    log "check: an upload to $PKG_BUCKET was served at $BASE_URL and removed"
-}
-
 # The index and the signature the host serves for a series, into a directory.
 fetch_live() {
     local series=$1 into=$2 name
@@ -423,6 +411,46 @@ do_release() {
     log "after the index cache has run out (5 minutes): xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
 }
 
+# --- check -----------------------------------------------------------------------
+
+do_check() {
+    local failed=0 key body got
+    if [ "$DRY" = 1 ]; then
+        log "dry run: would check the key file $R2_KEY_FILE, PKG_S3_ENDPOINT, upload, public fetch and removal of a test object"
+        return 0
+    fi
+    # The key file was read and its owner, group and mode were checked before any action runs.
+    log "check: the key file $R2_KEY_FILE is in order (owner root, group $SIGN_USER, mode 0640)"
+    if [ -n "$PKG_S3_ENDPOINT" ]; then
+        log "check: PKG_S3_ENDPOINT is set"
+    else
+        log "check FAILED: PKG_S3_ENDPOINT is empty"; failed=1
+    fi
+    mkdir -p "$WORK"
+    key=check/stafeto-check-$$-$(date +%s)
+    body=$WORK/check-object
+    echo "stafeto-check $key" > "$body"
+    if s3 cp --only-show-errors --cache-control "max-age=0" "$body" "s3://$PKG_BUCKET/$key" >/dev/null 2>"$WORK/check-err"; then
+        log "check: the upload of $key succeeded"
+        got=$(curl -fsS -q --proto '=https' --tlsv1.2 --max-time 60 "$BASE_URL/$key" 2>/dev/null || true)
+        if [ "$got" = "stafeto-check $key" ]; then
+            log "check: $BASE_URL/$key serves the object"
+        else
+            log "check FAILED: $BASE_URL/$key does not serve the object"; failed=1
+        fi
+        if s3 rm --only-show-errors "s3://$PKG_BUCKET/$key" >/dev/null 2>"$WORK/check-err"; then
+            log "check: the test object is removed"
+        else
+            log "check FAILED: the removal of $key failed: $(tail -1 "$WORK/check-err")"; failed=1
+        fi
+    else
+        log "check FAILED: the upload failed: $(tail -1 "$WORK/check-err")"; failed=1
+    fi
+    rm -f "$body" "$WORK/check-err"
+    [ "$failed" = 0 ] && log "check: all steps passed"
+    return $failed
+}
+
 # --- dry run ---------------------------------------------------------------------
 
 dry_setup() {
@@ -479,9 +507,6 @@ case "$ACTION" in
         if [ "$DRY" = 1 ]; then dry_setup; fi
         do_release "${1:-}" ;;
     check)
-        [ "$DRY" = 0 ] || die "check needs the real settings and key (no --dry-run)"
-        SCRATCH_CHECK=$(mktemp -d "$WORK/check.XXXXXX")
-        trap 'rm -rf "$SCRATCH_CHECK"' EXIT
         do_check ;;
     *) die "usage: stafeto-sign [--dry-run] resign | release <tag> | check" ;;
 esac

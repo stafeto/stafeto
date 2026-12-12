@@ -10,7 +10,8 @@ What is in the tree:
 | File | Purpose |
 |---|---|
 | `tools/sign/make-signer.sh` | makes the hidden users `_stafetosign` and `_stafetobuild`, their directories and the mirror |
-| `tools/sign/stafeto-sign` | the signer: `resign` and `release <tag>` |
+| `tools/sign/stafeto-sign` | the signer: `resign`, `release <tag>` and `check` |
+| `tools/sign/sudoers.example` | the two sudo rules of the coordinator |
 | `tools/sign/stafeto-build` | the builder: `xtask <ref>`, `release <tag>`, `pack <tag>` |
 | `tools/sign/stafeto-sign.conf.example`, `stafeto-build.conf.example` | the settings of the two |
 | `tools/sign/org.stafeto.resign.plist` | the weekly job of launchd |
@@ -21,10 +22,14 @@ run by the owner.
 
 ## What the model protects
 
-Agents run as the owner's user (`sergey`). They have no general sudo. They have two narrow
-`NOPASSWD` rules (step 2), one for each of two root-owned programs, each as its own hidden user. The
-rules give them the programs and nothing else: the signing key stays unreadable to `sergey`, and
-everything that touches the key or what is signed is out of reach of `sergey`:
+Agents run as the owner's user (`sergey`). They have no general sudo. The owner adds
+two narrow `NOPASSWD` rules for `sergey` (`tools/sign/sudoers.example`, installed with
+`sudo visudo -f /etc/sudoers.d/stafeto`), one for each root-owned script and its hidden user, and none for `ALL`.
+With them the coordinator agent runs the whole chain unattended: agents run only the two root-owned
+scripts, as `_stafetosign` and `_stafetobuild`, and the key stays a file of `_stafetosign` that
+`sergey` cannot read. The risk the owner accepts: code that is merged to `main` can be built and
+signed by an agent, because the scripts sign what the mirror holds. Everything that touches the key
+or what is signed stays out of reach of `sergey`:
 
 - The release key is a file of `_stafetosign` (mode 0600, home 0700).
 - The signer is a script and a settings file that root owns, and one `xtask` binary that root
@@ -106,8 +111,21 @@ user name if the agents run as another user):
     sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign
     sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build
 
-The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
-`aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
+The AWS CLI: the signer needs the official installer package (`AWSCLIV2.pkg` of AWS), which puts a
+root-owned `aws` in `/usr/local/bin`. The signer refuses Homebrew's `/opt/homebrew/bin/aws`.
+
+The sudo rules of the coordinator (the name `sergey` is the user the agents run as; check it in the
+file before saving):
+
+    sudo visudo -f /etc/sudoers.d/stafeto
+
+with the two lines of `tools/sign/sudoers.example`:
+
+    sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign
+    sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build
+
+The coordinator then runs `sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign check|resign|release <tag>`
+and `sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build release <tag>|pack <tag>|xtask <ref>`.
 
 The toolchain of the build user (once, with the network on):
 
@@ -255,7 +273,7 @@ long a client or the edge may hold an old one, and the package files are uploade
 
 The signer tests the file and an upload itself:
 
-    sudo -u _stafetosign /usr/local/libexec/stafeto-sign check
+    sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign check
 
 It checks the settings and the key file (root owns it and the directories above it, group
 `_stafetosign`, mode 0640), uploads a small object to `check/` in the bucket, reads it back from
@@ -303,13 +321,13 @@ series; until then the job says `no series holds an anchor`.
 2. Build the release files as the build user. It clones the tag from the mirror and builds in its
    own home:
 
-        sudo -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
+        sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
 
    The files are left in `/var/stafeto-build/out/v0.8.0/input`. For a later release of a published
    series the builder carries the packages of the anchor copy in `/Users/Shared/stafeto-release/anchors/<series>`.
 3. Sign and upload:
 
-        sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
+        sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
 
    The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the
    directory of the build user (it refuses a file that another user owns or can write, and any
@@ -320,7 +338,7 @@ series; until then the job says `no series holds an anchor`.
    `/Users/Shared/stafeto-release/v0.8.0/signed`.
 4. Make the archives from the signed files, as the build user:
 
-        sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
+        sudo -n -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
 
    They are in `/var/stafeto-build/out/v0.8.0/dist` for the owner to publish.
 5. When the index cache has run out (five minutes) check what clients will see:
