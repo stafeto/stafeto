@@ -78,13 +78,20 @@ pub mod flag {
     /// router and the senders of a signal to one thread tell its channel when one comes
     /// (`posix_abi::signalfd`). A sigwait sets SIGNAL_WAIT for the same two paths.
     pub const SIGNAL_POLL: u32 = 1 << 17;
+    /// The depth of the scopes of `restart` (an operation that a handler without SA_RESTART ends):
+    /// four bits, the most that a scope counts is RESTART_MAX.
+    pub const RESTART_SHIFT: u32 = 18;
+    pub const RESTART_ONE: u32 = 1 << RESTART_SHIFT;
+    pub const RESTART_MASK: u32 = 0xf << RESTART_SHIFT;
+    pub const RESTART_MAX: u32 = 0xf;
     /// The depth of the critical sections: a section adds DEPTH_ONE.
-    pub const DEPTH_SHIFT: u32 = 18;
+    pub const DEPTH_SHIFT: u32 = 22;
     pub const DEPTH_ONE: u32 = 1 << DEPTH_SHIFT;
 }
 
 /// Independent fields of the resident scope word.
 pub mod levels;
+pub mod restart;
 pub mod scope;
 
 /// The block of the POSIX layer for one thread: relibc's `os_specific`:

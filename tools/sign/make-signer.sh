@@ -10,6 +10,9 @@
 #   sudo tools/sign/make-signer.sh            # makes the user and the directories
 #   tools/sign/make-signer.sh --print         # only lists the commands, changes nothing
 #
+# --print also lists the last step, which the owner runs after the script: the two sudo rules
+# of tools/sign/sudoers.example.
+#
 # The users have no password and no login shell, are hidden from the login window and
 # can be reached only through `sudo -u <user>` and launchd. Read the commands
 # with --print before running them.
@@ -92,3 +95,7 @@ run git init --bare --quiet "$MIRROR_DIR/stafeto.git"
 run install -d -o root -g wheel -m 0755 /usr/local/libexec /usr/local/etc /usr/local/etc/stafeto-sign.d
 
 [ "$PRINT" = 1 ] || echo "make-signer: users $SIGN (id $SIGN_ID) and $BUILD (id $BUILD_ID), mirror $MIRROR_DIR/stafeto.git"
+if [ "$PRINT" = 1 ]; then
+    echo "# then, once the two scripts are installed (docs/release-local.md, step 2):"
+    echo "sudo visudo -f /etc/sudoers.d/stafeto    # the two rules of tools/sign/sudoers.example, with the owner's user name"
+fi

@@ -2480,6 +2480,8 @@ unsafe fn deliver_signal(
                 unsafe { core::mem::transmute(handler as usize) };
             drop(preparation.take());
             let place = handler_place(action.flags, native, entered);
+            // The calls of the handler are operations of their own (`posix_thread::restart`).
+            let depth = posix_thread::restart::suspend(&block.flags);
             crate::altstack::run(place, || {
                 if entered {
                     unsafe { upcall::enable() }.expect("nested signal entry");
@@ -2495,6 +2497,7 @@ unsafe fn deliver_signal(
                     upcall::mask().expect("signal handler mask restoration");
                 }
             });
+            posix_thread::restart::resume(&block.flags, depth);
             preparation = Some(SignalPreparation::begin(entered));
             block.handled.fetch_add(1, Ordering::SeqCst);
             // The callback may edit the return context. Preserve private native
@@ -2509,6 +2512,8 @@ unsafe fn deliver_signal(
                 unsafe { core::mem::transmute(handler as usize) };
             drop(preparation.take());
             let place = handler_place(action.flags, native, entered);
+            // The calls of the handler are operations of their own (`posix_thread::restart`).
+            let depth = posix_thread::restart::suspend(&block.flags);
             crate::altstack::run(place, || {
                 if entered {
                     unsafe { upcall::enable() }.expect("nested signal entry");
@@ -2524,6 +2529,7 @@ unsafe fn deliver_signal(
                     upcall::mask().expect("signal handler mask restoration");
                 }
             });
+            posix_thread::restart::resume(&block.flags, depth);
             preparation = Some(SignalPreparation::begin(entered));
             block.handled.fetch_add(1, Ordering::SeqCst);
         }

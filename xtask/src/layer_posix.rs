@@ -1743,7 +1743,8 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
 const PASSED_BUILDING: &str = "layer-posix: building checks passed";
 
 /// The checks of the building probe (`cargo xtask layer-posix building`), in the order it runs them.
-pub const BUILDING_CHECKS: [&str; 2] = [
+pub const BUILDING_CHECKS: [&str; 3] = [
+    "a handler inside a call before its first wait ends the call with EINTR",
     "a program blocked on the build is interrupted by a signal as the rules say",
     "twelve threads wait for the build with no EIO and past the window",
 ];
@@ -1752,7 +1753,12 @@ pub const BUILDING_CHECKS: [&str; 2] = [
 /// the layer service, and what catches it. The first is a failure of a check of the probe, the second
 /// is init's line that the layer service is not ready after 30 s (READY said at the end of the build), and the
 /// third tells nobody that the build is over, which the line of the service shows.
-pub const BUILDING_BREAKS: [(&str, bool, &str); 3] = [
+pub const BUILDING_BREAKS: [(&str, bool, &str); 4] = [
+    (
+        "break-outer-restart-nested-clears",
+        true,
+        "a handler inside a call before its first wait ends the call with EINTR",
+    ),
     (
         "break-posix-build-window",
         true,
@@ -1765,7 +1771,7 @@ pub const BUILDING_BREAKS: [(&str, bool, &str); 3] = [
 /// The layer service builds the 8,192 names slowly (`probe-slow-build`, about 40 s), so the build outlasts
 /// the window of 6.2 s of the clients and the start deadline of init of 30 s.
 const BUILDING_LAYERD: &[&str] = &["probe-slow-build"];
-const BUILDING_PROBE: &[&str] = &["phase-building"];
+const BUILDING_PROBE: &[&str] = &["phase-building", "probe-signal-in-route"];
 /// The longest a boot of the building probe may take: the slow build, the checks and the end.
 const BUILDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(420);
 /// The longest a boot of a break may take.
@@ -2006,7 +2012,9 @@ pub fn building_breaks(machine: &qemu::Machine) -> Result<(), String> {
             ..Build::default()
         };
         if in_probe {
-            with.probe = Box::leak(vec!["phase-building", feature].into_boxed_slice());
+            with.probe = Box::leak(
+                vec!["phase-building", "probe-signal-in-route", feature].into_boxed_slice(),
+            );
         } else {
             with.layerd = Box::leak(vec!["probe-slow-build", list[0]].into_boxed_slice());
         }
