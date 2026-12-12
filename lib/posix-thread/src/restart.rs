@@ -83,6 +83,20 @@ pub fn abandon(flags: &AtomicU32) {
     flags.fetch_and(!flag::RESTART_MASK, Ordering::SeqCst);
 }
 
+/// A handler runs inside the operation it interrupted, but the calls it makes are operations of
+/// their own: the handler's first scope clears the bit and puts it back, as every outermost scope
+/// does. `suspend` sets the depth to 0 before the handler and gives back the depth to restore.
+pub fn suspend(flags: &AtomicU32) -> u32 {
+    flags.fetch_and(!flag::RESTART_MASK, Ordering::SeqCst) & flag::RESTART_MASK
+}
+
+/// Puts back the depth that `suspend` took, after the handler.
+pub fn resume(flags: &AtomicU32, depth: u32) {
+    let _ = flags.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+        Some((old & !flag::RESTART_MASK) | depth)
+    });
+}
+
 /// Whether a wait that ends with EINTR on a handler without SA_RESTART ends now.
 pub fn ending(flags: &AtomicU32) -> bool {
     flags.load(Ordering::SeqCst) & flag::NO_RESTART != 0
