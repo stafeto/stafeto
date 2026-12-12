@@ -65,6 +65,7 @@ mod tests_window;
 mod tests_writers;
 pub mod volume;
 pub mod vouching;
+pub mod walkwait;
 pub mod watch;
 
 pub use fs::{Dir, Entry, Error, File, Fs, Info, Kind, Open, PathEntry, Storage, Whence};
