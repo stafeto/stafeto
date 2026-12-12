@@ -21,10 +21,10 @@ run by the owner.
 
 ## What the model protects
 
-Agents run as the owner's user (`sergey`). They have no sudo, and the owner never adds a
-`NOPASSWD` rule for `sergey` (no rule for these scripts and none for `ALL`): a rule like that gives the
-agents the key and the right to sign what they like. Everything that touches the key or what is
-signed has to be out of reach of `sergey`:
+Agents run as the owner's user (`sergey`). They have no general sudo. They have two narrow
+`NOPASSWD` rules (step 2), one for each of two root-owned programs, each as its own hidden user. The
+rules give them the programs and nothing else: the signing key stays unreadable to `sergey`, and
+everything that touches the key or what is signed is out of reach of `sergey`:
 
 - The release key is a file of `_stafetosign` (mode 0600, home 0700).
 - The signer is a script and a settings file that root owns, and one `xtask` binary that root
@@ -94,11 +94,17 @@ Install the programs and the settings (root owns all of them, nobody else may wr
 
 The owner's part of this step is three things: install the programs (above), copy the one key
 file (step 5, after the bucket exists) and add two sudo rules. The rules let `sergey` start each program
-as its own user and ask for Touch ID each time (no `NOPASSWD`, see the top of this page). Write them
-with `sudo visudo -f /etc/sudoers.d/stafeto`:
+as its own hidden user, with no password. Each rule names one root-owned program: `sergey` may run
+only `stafeto-sign` as `_stafetosign` and only `stafeto-build` as `_stafetobuild`, with any arguments
+the programs accept, and nothing else. The rules do not open the home of either user, so the key of
+the release stays unreadable to `sergey`. Install the file `tools/sign/sudoers.example` (change the
+user name if the agents run as another user):
 
-    sergey ALL = (_stafetosign) /usr/local/libexec/stafeto-sign *
-    sergey ALL = (_stafetobuild) /usr/local/libexec/stafeto-build *
+    sudo install -o root -g wheel -m 0440 tools/sign/sudoers.example /etc/sudoers.d/stafeto
+    sudo visudo -c
+
+    sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign
+    sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build
 
 The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
 `aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
@@ -247,7 +253,7 @@ names the key file, `/usr/local/etc/stafeto/r2-key` by default.) The signer send
 the index, its signature and `revoked` are uploaded with `Cache-Control: max-age=300`, which is how
 long a client or the edge may hold an old one, and the package files are uploaded as immutable.
 
-The signer tests the file and an upload itself. As the owner, with Touch ID for sudo:
+The signer tests the file and an upload itself:
 
     sudo -u _stafetosign /usr/local/libexec/stafeto-sign check
 
@@ -301,7 +307,7 @@ series; until then the job says `no series holds an anchor`.
 
    The files are left in `/var/stafeto-build/out/v0.8.0/input`. For a later release of a published
    series the builder carries the packages of the anchor copy in `/Users/Shared/stafeto-release/anchors/<series>`.
-3. Sign and upload (Touch ID for sudo):
+3. Sign and upload:
 
         sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
 

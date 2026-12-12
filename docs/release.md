@@ -21,7 +21,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
        sudo -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
 
    The files are left in `/var/stafeto-build/out/v0.8.0/input`. It may run for up to two hours.
-5. Sign and upload with Touch ID for `sudo`. The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the directory of the build user, refuses a file that another user owns or can write and any link, and runs `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It keeps the signed copy of the index as the anchor of the series, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and clears the cache of the index paths:
+5. Sign and upload with `sudo -u _stafetosign` (the narrow rule of `docs/release-local.md`). The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the directory of the build user, refuses a file that another user owns or can write and any link, and runs `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It keeps the signed copy of the index as the anchor of the series, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and clears the cache of the index paths:
 
        sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
 
