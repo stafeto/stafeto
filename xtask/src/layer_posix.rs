@@ -1232,6 +1232,9 @@ pub fn stall_breaks(machine: &qemu::Machine) -> Result<(), String> {
 
 const PASSED_RESTARTLOOP: &str = "layer-posix: restartloop checks passed";
 
+/// The line of the probe that finds fewer timers of the recheck than held waits.
+const RECHECK_LEFT_OUT: &str = "the recheck of a held wait was left out";
+
 /// One line of the loop probe: the kind (`restart` or `rollback`), the name (`lower name` or `layer
 /// name`), the calls answered and failed, the longest wait and the reference time (the time from the
 /// die to the first answer, or the time the rollback took), all in ms.
@@ -1400,7 +1403,9 @@ pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
 const PASSED_STATSTORM: &str = "layer-posix: statstorm checks passed";
 
 /// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
-/// waits for ever when the service ends under it, so the probe does not end in its time.
+/// waits for ever when the service ends under it, so the probe does not end in its time when the
+/// restart hits a waiting thread; the count of the timers of the recheck against the held waits
+/// fails the probe in every run.
 pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
     // The recheck left out: the probe does not end. The own check that never gives way: the ROLLBACK
     // waits for the check and keeps the jobs out, so a stat of a layer name ends with EIO and the
@@ -1437,7 +1442,10 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
             .any(|l| l.contains("the check of the layers gave way to a rollback"));
         let name = probe_break.or(layerd_break).unwrap_or("");
         let caught = if probe_break.is_some() {
-            !passed && output.timed_out
+            // The row asserts the count of the timers of the recheck, so the break fails it in
+            // every run; the probe that never ends is the other way it can be caught.
+            !passed
+                && (output.timed_out || output.lines.iter().any(|l| l.contains(RECHECK_LEFT_OUT)))
         } else {
             !passed && !gave_way
         };

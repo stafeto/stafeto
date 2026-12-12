@@ -380,4 +380,60 @@ mod tests {
             "README.md does not link {notes}"
         );
     }
+
+    /// The section of `docs/release.md` that starts at the heading `## <title>`, up to the next one.
+    fn release_section(title: &str) -> String {
+        let text = text_of("docs/release.md");
+        let head = format!("\n## {title}\n");
+        let at = text
+            .find(&head)
+            .unwrap_or_else(|| panic!("docs/release.md has no section {title:?}"));
+        let rest = &text[at + head.len()..];
+        rest[..rest.find("\n## ").unwrap_or(rest.len())].to_owned()
+    }
+
+    #[test]
+    fn the_procedure_of_a_release_names_the_local_chain_in_order() {
+        let section = release_section("How a release goes");
+        // The commands of the chain, each after the one before it.
+        let steps = [
+            "cargo xtask abi --freeze",
+            "git tag -a",
+            "stafeto-build release",
+            "stafeto-sign release",
+            "stafeto-build pack",
+            "repo --check --official --remote",
+            "release-0.N",
+            "published-serial.txt",
+            "AMI",
+        ];
+        let mut from = 0;
+        for step in steps {
+            let at = section[from..].find(step).unwrap_or_else(|| {
+                panic!("`How a release goes` lacks {step:?} after offset {from}")
+            });
+            from += at + step.len();
+        }
+        // The programs of the chain are files of the tree, and the page of the owner's setup names them.
+        for tool in ["tools/sign/stafeto-build", "tools/sign/stafeto-sign"] {
+            assert!(crate::root().join(tool).is_file(), "{tool}");
+            assert!(text_of("docs/release-local.md").contains(tool), "{tool}");
+        }
+        // The dry run of the procedure is the one the setup page has.
+        let dry = release_section("The dry run");
+        assert!(dry.contains("tools/sign/stafeto-sign --dry-run release"));
+        assert!(text_of("docs/release-local.md").contains("stafeto-sign --dry-run release"));
+    }
+
+    #[test]
+    fn the_procedure_names_the_one_setting_of_the_package_host() {
+        let section = release_section("The package host");
+        assert!(section.contains("packages/host.txt"));
+        assert!(section.contains("tools/pkg_host.py"));
+        let setting = text_of("packages/host.txt");
+        assert!(
+            section.contains(setting.trim()),
+            "the page names the address of the setting"
+        );
+    }
 }

@@ -66,3 +66,16 @@ pub extern "C" fn lp_stale_looks() -> u32 {
 pub extern "C" fn lp_session() -> i32 {
     i32::from(posix_abi::layer::session().is_some())
 }
+
+/// The waits that came to set the timer of the recheck.
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_recheck_waits() -> u32 {
+    posix_abi::layer::recheck_counts().0
+}
+
+/// The timers of the recheck that were set (fewer than the waits only under the break
+/// `break-posix-wait-no-recheck`).
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_recheck_armed() -> u32 {
+    posix_abi::layer::recheck_counts().1
+}

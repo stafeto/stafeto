@@ -53,7 +53,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-PAGES = "https://stafeto.github.io/packages"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+from pkg_host import pkg_host  # noqa: E402
+
+PAGES = pkg_host()
 STORAGE = "https://github.com/stafeto/packages/releases/download"
 RELEASES = "https://github.com/stafeto/stafeto/releases/download"
 ARCH = "aarch64"

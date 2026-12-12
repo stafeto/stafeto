@@ -4040,11 +4040,7 @@ mod tests {
         for image in ["boot-base.img", "boot-full.img", "boot-aws.img"] {
             assert_eq!(
                 bytes(image, "/etc/pkg/official").unwrap(),
-                format!(
-                    "stafeto https://stafeto.github.io/packages/{}/aarch64\n",
-                    crate::pkg::series()
-                )
-                .into_bytes(),
+                format!("stafeto {}\n", crate::pkg::official_address()).into_bytes(),
                 "{image}"
             );
             assert_eq!(
