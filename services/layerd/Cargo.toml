@@ -32,6 +32,10 @@ bench = false
 [features]
 steps = ["rt/step-stats"]
 probe-restart = []
+# `probe-die-first-request`: an instance whose counter in `/.probe/die-count` of the data volume is
+# below 3 adds one and ends at its first request that names `.die-first` (`cargo xtask layer-posix
+# diechain`; see `probedie.rs`).
+probe-die-first-request = []
 # `probe-die-slow`: the end of `probe-restart` waits 40 ms, so that a request that reaches the service
 # meanwhile is lost with it (`STAFETO_RESTARTLOOP_SLOWDIE=1 cargo xtask layer-posix restartloop`).
 probe-die-slow = ["probe-restart"]

@@ -507,8 +507,9 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
 }
 
 /// One request to the session, and its reply: AUTHENTICATING binds and asks once more, a busy or
-/// starting service is asked again, a service that went drops the session (EIO, after one more
-/// try for a request that only reads: `proto_wire::Replay`). A reply of status
+/// starting service is asked again, a service that went drops the session (EIO, once the resends of a
+/// request that only reads, each to the next instance, have spent their window of 6.2 s from the
+/// first close: `proto_wire::Replay`, `posix_fs::session::resend_after_closed`). A reply of status
 /// 0 or REDIRECT comes back whole; any other status is its errno.
 fn call(request: &[u8]) -> Result<Got, i32> {
     call_with(request, true)
@@ -525,7 +526,9 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 /// rename a file do not ask again.
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
     let mut bound = false;
-    let mut reborn = false;
+    // The time of the first close of a session of this call (the service went): a request that only
+    // reads is sent to each new instance until `RESEND_WINDOW_NS` have passed since then.
+    let mut first_closed: Option<u64> = None;
     // An operation that has no EINTR in POSIX waits for the service to its end, whatever handler
     // runs: the window bounds the waits of the root and of STARTING, and the watch of init over
     // the build bounds the wait for READY.
@@ -554,21 +557,38 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             Err(Error::PeerClosed) => {
                 why!("the session closed: the service went");
                 forget(session);
-                // A request that only reads goes on at once with a session of the new instance (a
-                // call on a description of the old one is told STALE there, EIO). A request that
+                // A request that only reads goes on with a session of the new instance, and again
+                // with the one after it when that one ends too (a service that restarts in a row:
+                // init's pauses grow 100, 200, 400, 800 ms), until `RESEND_WINDOW_NS` have passed
+                // since the first close of this call; the session of the next instance is waited
+                // for in `ensure`, and a signal ends the pause before the resend. A call on a
+                // description of the old instance is told STALE there, EIO. A request that
                 // changes is not sent again: the old instance may have carried it out before it
                 // went, and a second execution would answer EEXIST or ENOENT for the first one's
                 // work, or change twice. The call fails with EIO and the next one takes a session
                 // of the new instance.
-                if take && !reborn {
-                    if !n::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
-                        why!("the service went with a changing request: not sent again, EIO");
-                        return Err(EIO);
-                    }
-                    reborn = true;
-                    continue;
+                if !take {
+                    return Err(EIO);
                 }
-                return Err(EIO);
+                if !n::replay_of(request).may_resend() && !cfg!(feature = "break-resend-all") {
+                    why!("the service went with a changing request: not sent again, EIO");
+                    return Err(EIO);
+                }
+                let Some(first) = posix_fs::session::resend_after_closed(
+                    first_closed,
+                    crate::threads::sleep::now_ns(),
+                ) else {
+                    why!("the session closed again after the window of the resends: EIO");
+                    return Err(EIO);
+                };
+                first_closed = Some(first);
+                if let Some(errno) = posix_fs::session::resend_pause_ends_call(
+                    crate::data::pause_for(1_000_000, firm),
+                ) {
+                    why!("a signal ended the pause before the request was sent again");
+                    return Err(errno);
+                }
+                continue;
             }
             Err(error) => {
                 why!("request not sent to the session: {error:?}");

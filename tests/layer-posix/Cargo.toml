@@ -22,6 +22,9 @@ break-restart-eintr = ["posix-crt/break-restart-eintr"]
 break-restart-no-firm = ["posix-crt/break-restart-no-firm"]
 break-session-swept-once = ["posix-crt/break-session-swept-once"]
 break-gone-since = ["posix-crt/break-gone-since"]
+break-posix-one-resend = ["posix-crt/break-posix-one-resend"]
+# The row of the chain of instances that end at their first request (`cargo xtask layer-posix diechain`).
+phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).

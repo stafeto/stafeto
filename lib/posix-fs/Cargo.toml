@@ -22,6 +22,9 @@ break-session-description-look = []
 # Deliberate breakage (cargo test -p posix-fs --features break-gone-since): every call that finds
 # the root of a service dead waits a whole window of its own.
 break-gone-since = []
+# Deliberate breakage (cargo test -p posix-fs --features break-posix-one-resend, and the row `diechain` of
+# the layer probe): a read request is sent again once after its session closed, whatever time is left.
+break-posix-one-resend = []
 
 [dependencies]
 entries = { path = "../entries" }

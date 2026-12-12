@@ -4012,19 +4012,24 @@ static int restartloop_first(void) {
      * sets the timer of the recheck, which is what finds a service that ended under the wait. The
      * count does not depend on the timing of the restart that follows. */
     if (!recheck_armed_in_every_wait("after the first build")) return 20;
-    /* The restart: the open of `.die` ends the service; the call itself fails. */
+    /* The restart: the open of `.die` for writing ends the service (a call that changes is not sent
+     * again, so each open ends one instance); the call itself fails. The second open takes the session
+     * of the instance that came back and ends it too, as the one open did when the client sent a
+     * read request to the next instance once. */
     loop_reset();
     long die = mono_ms();
     loop_die[0] = die;
-    (void)open("/etc/.die", O_RDONLY);
+    (void)open("/etc/.die", O_WRONLY | O_TRUNC);
+    (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     printf("layer-posix: restartloop: die sent at %ld ms\n", die);
     /* The service that came back is at its build, and the threads wait for it with a notification
-     * the service holds: it ends again (the open of `.die` is sent again to the next instance, so each
-     * of the two calls ends two instances), and the waiting threads must go on with the one after. */
+     * the service holds: it ends again (two opens of `.die` end two instances), and the waiting
+     * threads must go on with the one after. */
     struct timespec second = {1, 0};
     nanosleep(&second, NULL);
     loop_die[1] = mono_ms();
-    (void)open("/etc/.die", O_RDONLY);
+    (void)open("/etc/.die", O_WRONLY | O_TRUNC);
+    (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     /* Wait for both loops to be answered by the new instance. */
     for (int tries = 0; tries < 9000; tries++) {
         if (loop_ok[0] > 0 && loop_ok[1] > 0) break;
@@ -4141,12 +4146,73 @@ static int statstorm_first(void) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- instances that end in a row (#916)
+ *
+ * The layer service of this probe has the feature probe-die-first-request: three instances in a row
+ * end at their first request that names `.die-first`. Two threads stat that name (the answer is ENOENT)
+ * across the three deaths: a call that only reads is sent to each new instance until the window of its
+ * first close is spent, so no call ends with EIO. */
+
+#define CHAIN_THREADS 2
+static volatile int chain_stop;
+static volatile long chain_ok[CHAIN_THREADS];
+static volatile long chain_eio[CHAIN_THREADS];
+static volatile long chain_other[CHAIN_THREADS];
+static volatile long chain_longest[CHAIN_THREADS];
+
+static void *chain_stat(void *arg) {
+    long at = (long)(intptr_t)arg;
+    struct stat st;
+    while (!chain_stop) {
+        long t0 = mono_ms();
+        int rc = stat("/etc/.die-first", &st);
+        int err = errno;
+        long t1 = mono_ms();
+        if (rc == -1 && err == ENOENT) {
+            chain_ok[at]++;
+        } else {
+            if (err == EIO) chain_eio[at]++;
+            else chain_other[at]++;
+            printf("layer-posix: diechain: FAILED CALL %ld of thread %ld: rc %d, errno %d, sent at %ld ms, answered at %ld ms (%ld ms)\n",
+                   chain_ok[at] + chain_eio[at] + chain_other[at], at, rc, err, t0, t1, t1 - t0);
+        }
+        if (t1 - t0 > chain_longest[at]) chain_longest[at] = t1 - t0;
+        struct timespec p = {0, 2000000};
+        nanosleep(&p, NULL);
+    }
+    return NULL;
+}
+
+static int diechain_first(void) {
+    pthread_t id[CHAIN_THREADS];
+    chain_stop = 0;
+    for (long k = 0; k < CHAIN_THREADS; k++) {
+        LP_CHECK(pthread_create(&id[k], NULL, chain_stat, (void *)(intptr_t)k) == 0);
+    }
+    /* Until each thread has had 20 answers (the instance after the three that end answers them), at
+     * most 60 s. */
+    for (int tries = 0; tries < 3000; tries++) {
+        if (chain_ok[0] >= 20 && chain_ok[1] >= 20) break;
+        struct timespec p = {0, 20000000};
+        nanosleep(&p, NULL);
+    }
+    chain_stop = 1;
+    for (long k = 0; k < CHAIN_THREADS; k++) pthread_join(id[k], NULL);
+    long ok = chain_ok[0] + chain_ok[1], eio = chain_eio[0] + chain_eio[1], other = chain_other[0] + chain_other[1];
+    long longest = chain_longest[0] > chain_longest[1] ? chain_longest[0] : chain_longest[1];
+    printf("layer-posix: diechain: %ld answered, %ld failed with EIO, %ld with another errno, longest call %ld ms\n", ok, eio, other, longest);
+    if (eio != 0 || other != 0 || chain_ok[0] < 20 || chain_ok[1] < 20) return 20;
+    printf("layer-posix: diechain checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     /* The building probe runs in the process init started: a program started from the layered
      * root would wait for the build before its first instruction. */
     if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
     if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
     if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
+    if (strcmp(LAYER_POSIX_MODE, "diechain") == 0) return diechain_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ);

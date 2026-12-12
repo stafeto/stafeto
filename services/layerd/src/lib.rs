@@ -43,6 +43,8 @@ pub mod names;
 pub mod ops;
 pub mod orders;
 pub mod posted;
+#[cfg(feature = "probe-die-first-request")]
+pub mod probedie;
 pub mod queue;
 pub mod reaper;
 pub mod remove;

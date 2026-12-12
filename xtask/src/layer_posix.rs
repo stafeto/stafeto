@@ -272,6 +272,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("walking") if args.len() == 1 => walking(machine),
         Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("diechain") if args.len() == 1 => diechain(machine),
+        Some("diechain") if args.len() == 2 && args[1] == "breaks" => diechain_breaks(machine),
         Some("statstorm") if args.len() == 1 => statstorm(machine),
         Some("statstorm") if args.len() == 2 && args[1] == "breaks" => statstorm_breaks(machine),
         Some("restartloop") if args.len() == 2 && args[1] == "five" => {
@@ -292,7 +294,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1401,6 +1403,79 @@ pub fn statstorm_breaks(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 const PASSED_STATSTORM: &str = "layer-posix: statstorm checks passed";
+
+const PASSED_DIECHAIN: &str = "layer-posix: diechain checks passed";
+
+/// The lines of the layer service that ends at its first request (`probe-die-first-request`).
+const DIE_LINE: &str = "layerd: probe-die-first-request: the service ends";
+
+/// `layer-posix diechain`: two threads of a running program stat a name while three instances of the
+/// layer service in a row end at their first request that names it; no call may end with EIO, since a
+/// call that only reads is sent to each new instance until the window of its first close is spent.
+pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-diechain"],
+            layerd: &["probe-die-first-request"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: diechain") || l.contains(DIE_LINE))
+    {
+        println!("{l}");
+    }
+    let died = output.lines.iter().filter(|l| l.contains(DIE_LINE)).count();
+    if died != 3 {
+        return Err(format!(
+            "layer-posix diechain: {died} instances ended at their first request, 3 were due"
+        ));
+    }
+    if !output.lines.iter().any(|l| l.contains(PASSED_DIECHAIN)) {
+        return Err("layer-posix diechain: a call failed, see the lines".to_owned());
+    }
+    println!(
+        "layer-posix diechain on {}: no call failed across three instances that ended at their first request (in {seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix diechain breaks`: the first version of the client sent a read request again once
+/// (`break-posix-one-resend`), so the second instance that ends under a call gives it EIO.
+pub fn diechain_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-diechain", "break-posix-one-resend"],
+            layerd: &["probe-die-first-request"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    let failed = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: diechain: FAILED CALL") && l.contains("errno 5"))
+        .count();
+    if failed == 0 || output.lines.iter().any(|l| l.contains(PASSED_DIECHAIN)) {
+        return Err(format!(
+            "layer-posix diechain breaks: break-posix-one-resend did not fail the row ({failed} calls with EIO)"
+        ));
+    }
+    println!(
+        "layer-posix diechain breaks: break-posix-one-resend is caught by {failed} calls that ended with EIO (in {seconds} s)"
+    );
+    Ok(())
+}
 
 /// `layer-posix restartloop breaks`: a thread that never asks again after the first answer BUILDING
 /// waits for ever when the service ends under it, so the probe does not end in its time when the
