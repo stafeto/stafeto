@@ -143,6 +143,10 @@ cargo xtask help         # every command
 | `docs/` | documentation |
 | `notes/` | design notes of individual parts |
 
+## Security
+
+To report a vulnerability, read [SECURITY.md](SECURITY.md): write to security@stafeto.org and keep the report private until a fix ships.
+
 ## License
 
 The kernel, `karch`, `kboot`, `kcore`, services, drivers, the shell, `xtask`, the tests,
