@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use posix_thread::flag;
-use posix_thread::restart::{ending, enter, leave};
+use posix_thread::restart::{abandon, ending, enter, leave};
 
 fn set_by_handler(flags: &AtomicU32) {
     flags.fetch_or(flag::NO_RESTART, Ordering::SeqCst);
@@ -101,4 +101,31 @@ fn the_first_version_loses_a_handler_between_two_waits() {
     assert!(!ending(&flags), "the inner scope cleared the bit");
     leave(&flags, inner);
     leave(&flags, outer);
+}
+
+/// A jump out of a call leaves its scope open: the next calls must not count as inner ones, or the
+/// bit of an old handler would end a call that no handler touched (#920, posix-tty).
+#[test]
+#[cfg(not(feature = "break-outer-restart-nested-clears"))]
+fn a_jump_out_of_a_scope_does_not_make_later_scopes_inner() {
+    let flags = AtomicU32::new(0);
+    let leaked = enter(&flags);
+    // The jump never runs the end of the scope: `leaked` is simply not left.
+    let _ = leaked;
+    set_by_handler(&flags);
+    abandon(&flags);
+    let next = enter(&flags);
+    assert!(!ending(&flags), "the next call began clean");
+    leave(&flags, next);
+    assert_eq!(flags.load(Ordering::SeqCst) & flag::RESTART_MASK, 0);
+}
+
+/// A scope that a jump did not leave ends after the jump has set the depth to 0: no underflow.
+#[test]
+fn a_live_scope_that_ends_after_a_jump_leaves_the_depth_at_zero() {
+    let flags = AtomicU32::new(0);
+    let live = enter(&flags);
+    abandon(&flags);
+    leave(&flags, live);
+    assert_eq!(flags.load(Ordering::SeqCst) & flag::RESTART_MASK, 0);
 }

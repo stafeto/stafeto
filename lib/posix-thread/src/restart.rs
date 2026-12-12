@@ -64,11 +64,23 @@ pub fn enter(flags: &AtomicU32) -> Saved {
 /// Ends the scope `saved` came from.
 pub fn leave(flags: &AtomicU32, saved: Saved) {
     if saved.counted {
-        flags.fetch_sub(flag::RESTART_ONE, Ordering::SeqCst);
+        // A jump that left scopes (`abandon`) has set the depth to 0: a scope that is still live
+        // then leaves nothing to count down.
+        let _ = flags.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+            (old & flag::RESTART_MASK != 0).then(|| old - flag::RESTART_ONE)
+        });
     }
     if saved.restore != 0 {
         flags.fetch_or(saved.restore, Ordering::SeqCst);
     }
+}
+
+/// A jump out of calls (siglongjmp, relibc's `longjmp`) never runs the end of their scopes: the
+/// depth that they left would make every later scope of the thread an inner one, and the bit of
+/// an old handler would end a call that no handler touched. The jump sets the depth to 0; a scope
+/// that the jump did not leave then counts as the outermost one for the calls after it.
+pub fn abandon(flags: &AtomicU32) {
+    flags.fetch_and(!flag::RESTART_MASK, Ordering::SeqCst);
 }
 
 /// Whether a wait that ends with EINTR on a handler without SA_RESTART ends now.
