@@ -345,6 +345,21 @@ fn main(_: u64) -> u64 {
     SERVE_START.store(rt::time::ticks_to_ns(rt::time::now()), Release);
     layerd::starting::set_clock(|| rt::time::ticks_to_ns(rt::time::now()));
     layerd::stamps::set_clock(rt::time::now);
+    layerd::stamps::set_cpu(|| {
+        static OWN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let mut raw = OWN.load(core::sync::atomic::Ordering::Relaxed);
+        if raw == 0 {
+            match sys::self_thread() {
+                Ok(h) => {
+                    raw = h.into_raw().0;
+                    OWN.store(raw, core::sync::atomic::Ordering::Relaxed);
+                }
+                Err(_) => return 0,
+            }
+        }
+        let own = rt::handle::Handle::<rt::handle::Thread>::borrowed(abi::Handle(raw));
+        sys::thread_ran(&own).unwrap_or(0)
+    });
     let Ok(mut s) = rt::startup() else {
         return NO_START_DATA;
     };
@@ -3347,9 +3362,8 @@ impl Layerd {
         layerd::stamps::end(19, t_w5);
     }
 
-    /// The sections of the step that ended, when it was long (the measurement of #910).
     fn request_body(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
-        starting_line(false);
+        let t_head = layerd::stamps::begin();
         self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
         // The levels the threads are lent change where the state they come from changes (an
         // order, a job, a waiter, a check: each calls `lend_sync` itself) and in the steps of the
@@ -3383,12 +3397,14 @@ impl Layerd {
                 if m != NameMethod::Wait {
                     self.note_resend(r.label());
                 }
+                layerd::stamps::end(layerd::stamps::HEAD, t_head);
                 self.names(m, r.label(), r)
             }
             None => Answer::Status(Status::UnknownMethod),
         }
     }
 
+    /// The sections of the step that ended, when it was long (the measurement of #910).
     fn tell_stamps(&mut self) {
         #[cfg(feature = "stamps")]
         {
@@ -3402,35 +3418,42 @@ impl Layerd {
                     let t = st::begin();
                     st::end(st::EMPTY, t);
                 }
-                let s = st::take();
+                let (w, r) = st::take();
                 rt::println!(
-                    "layerd: STAMPS an empty pair costs {} ticks on the mean",
-                    s[0] / 64
+                    "layerd: STAMPS an empty pair costs {} ticks of the clock and {} of the CPU on the mean",
+                    w[0] / 64,
+                    r[0] / 64
                 );
             }
-            let s = st::take();
-            let handler = s[st::PLACE] + s[st::START] + s[st::DEFER];
-            if handler + s[st::ORDER] + s[st::MAINT] >= 2500 {
+            let (w, r) = st::take();
+            // Each section as clock/CPU ticks; a step with a section of 5,000 ticks or more is told.
+            if w.iter().take(20).any(|&x| x >= 5000) && w[st::REQ] > 0 {
                 rt::println!(
-                    "layerd: STAMPS place_for {} start_request {} defer_at {} (r.defer {} owner {} job {} notify {}) order_step {} maintenance {} (lend {} tell {} watch {} bounce {} kick_orders {} check {} hash_pump {}) request {} pre {}",
-                    s[st::PLACE],
-                    s[st::START],
-                    s[st::DEFER],
-                    s[st::RDEFER],
-                    s[st::OWNER],
-                    s[st::JOB],
-                    s[st::NOTIFY],
-                    s[st::ORDER],
-                    s[st::MAINT],
-                    s[st::LEND],
-                    s[st::TELL],
-                    s[15],
-                    s[16],
-                    s[17],
-                    s[18],
-                    s[19],
-                    s[st::REQ],
-                    s[st::PRE]
+                    "layerd: STAMPS(clock/cpu) place_for {}/{} start_request {}/{} defer_at {}/{} (r.defer {}/{} owner {}/{} job {}/{} notify {}/{}) pre {}/{} head {}/{} slot {}/{} look {}/{} request {}/{}",
+                    w[st::PLACE],
+                    r[st::PLACE],
+                    w[st::START],
+                    r[st::START],
+                    w[st::DEFER],
+                    r[st::DEFER],
+                    w[st::RDEFER],
+                    r[st::RDEFER],
+                    w[st::OWNER],
+                    r[st::OWNER],
+                    w[st::JOB],
+                    r[st::JOB],
+                    w[st::NOTIFY],
+                    r[st::NOTIFY],
+                    w[st::PRE],
+                    r[st::PRE],
+                    w[st::HEAD],
+                    r[st::HEAD],
+                    w[st::SLOT],
+                    r[st::SLOT],
+                    w[st::LOOK],
+                    r[st::LOOK],
+                    w[st::REQ],
+                    r[st::REQ]
                 );
             }
         }
@@ -3829,10 +3852,14 @@ impl Layerd {
     /// The names. `who` is None for an unbound session, which may use only what a description it
     /// holds allows.
     fn names(&mut self, method: NameMethod, label: u64, r: &mut Request<'_>) -> Answer {
+        let t_slot = layerd::stamps::begin();
         let Some(place) = self.slot_of(label) else {
             return st(proto_fs::AUTHENTICATING);
         };
+        layerd::stamps::end(layerd::stamps::SLOT, t_slot);
+        let t_look = layerd::stamps::begin();
         self.look(place);
+        layerd::stamps::end(layerd::stamps::LOOK, t_look);
         if let Some(rec) = self.sessions[place].as_mut() {
             rec.started = true;
         }
@@ -4239,6 +4266,14 @@ impl Service<0> for Layerd {
     /// The version of the names; the methods of proto_layer have their own (`version_of`).
     const VERSION: u16 = proto_fs::VERSION;
     const METHODS: &'static [u16] = METHODS;
+    // The line of the answers STARTING goes to the console after the reply: a print of 6,000 to
+    // 16,000 ticks is no part of the step of the request that happened to be the first after half a
+    // second (#910), and the client does not wait for it.
+    const OWES_REPLY: bool = false;
+
+    fn between_requests(&mut self) {
+        starting_line(false);
+    }
     type Data = ();
     const RESERVED: usize = 1;
 
