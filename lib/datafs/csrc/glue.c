@@ -85,6 +85,9 @@ struct datafs {
     // one is under way, and the bits it marks (the scratch of the window until the walk ends).
     struct lfs_walk walk;
     uint8_t walk_active;
+    // The walk runs beside the changes: the window stays in use and every block handed out is
+    // marked in the bits of the walk (lfs.alloc_marks).
+    uint8_t walk_live;
     lfs_dir_t dir[DATAFS_DIRS];
     uint8_t dir_used[DATAFS_DIRS];
     // The cache of metadata blocks: the block each slot holds, the time of its last use (0 for an
@@ -568,6 +571,46 @@ void datafs_walk_begin(struct datafs *d)
 {
     lfs_walk_begin(&d->lfs, &d->walk, d->lookahead_kept);
     d->walk_active = 1;
+    d->walk_live = 0;
+}
+
+// Starts the walk beside the changes: the window in use stays the allocator's until the walk ends,
+// and every block the allocator hands out meanwhile is marked in the bits the walk builds, so the
+// window the walk makes cannot hand it out again.
+void datafs_walk_begin_live(struct datafs *d)
+{
+    lfs_walk_begin(&d->lfs, &d->walk, d->lookahead_kept);
+    d->walk_active = 1;
+    d->walk_live = 1;
+#ifndef LFS_ALLOC_UNMARKED_BREAK
+    d->lfs.alloc_marks = d->lookahead_kept;
+#else
+    d->lfs.alloc_marks = NULL;
+#endif
+}
+
+// Ends a walk that is under way with no window made.
+void datafs_walk_cancel(struct datafs *d)
+{
+    d->lfs.alloc_marks = NULL;
+    d->walk_active = 0;
+    d->walk_live = 0;
+}
+
+// A removal or a move of an entry: the walk comes to its first pair again (the blocks it marked,
+// and the blocks handed out, stay marked).
+void datafs_walk_rewind_dir(struct datafs *d)
+{
+    if (d->walk_active && d->walk_live) {
+        lfs_walk_rewind_dir(&d->walk);
+    }
+}
+
+void datafs_walk_rewind(struct datafs *d)
+{
+    if (d->walk_active && d->walk_live) {
+        lfs_walk_rewind(&d->walk);
+    }
 }
 
 // One step: 1 when the walk has ended (the window is made), 0 when more is to do, or a negative
@@ -591,6 +634,8 @@ int datafs_walk_step(struct datafs *d, void *ctx)
     d->lfs.lookahead.size = d->lfs.block_count;
     d->lfs.lookahead.ckpoint = d->lfs.block_count;
     d->walk_active = 0;
+    d->walk_live = 0;
+    d->lfs.alloc_marks = NULL;
     return 1;
 }
 
@@ -695,12 +740,17 @@ void datafs_walk_info(const struct datafs *d, uint32_t *out)
     out[1] = d->walk.pass;
     out[2] = d->walk.claimed;
     out[3] = d->walk.pairs;
+    out[4] = d->walk.state;
+    out[5] = d->walk.id;
+    out[6] = d->walk.dir.count;
 }
 
 int datafs_format(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
     d->walk_active = 0;
+    d->walk_live = 0;
+    d->lfs.alloc_marks = NULL;
     mc_clear(d);
     return lfs_format(&d->lfs, &d->cfg);
 }
@@ -713,6 +763,8 @@ int datafs_mount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
     d->walk_active = 0;
+    d->walk_live = 0;
+    d->lfs.alloc_marks = NULL;
     mc_clear(d);
     int err = lfs_mount(&d->lfs, &d->cfg);
     if (err < 0) {
@@ -732,6 +784,9 @@ int datafs_mount(struct datafs *d, void *ctx)
 int datafs_unmount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
+    d->walk_active = 0;
+    d->walk_live = 0;
+    d->lfs.alloc_marks = NULL;
     return lfs_unmount(&d->lfs);
 }
 
@@ -957,6 +1012,9 @@ int datafs_mkdir(struct datafs *d, void *ctx, const char *path)
 int datafs_remove(struct datafs *d, void *ctx, const char *path)
 {
     d->ctx = ctx;
+    if (d->walk_active && d->walk_live) {
+        return lfs_walk_remove(&d->lfs, &d->walk, path);
+    }
     return lfs_remove(&d->lfs, path);
 }
 

@@ -392,11 +392,11 @@ pub struct Server {
     /// The leases on files (`lease.rs`) and the monotonic clock of the worker, in nanoseconds.
     leases: [lease::Lease; p::LEASES],
     mono: u64,
-    /// The walks a request makes (`walk_for`) take at most a fifth of the worker's time: after a
-    /// walk the next one waits four times as long as the job that made it lasted. `walk_began` is
-    /// the clock at the start of the job that walked, until the next job sets the clock.
-    walk_after: u64,
-    walk_began: Option<u64>,
+    /// The nodes the walk beside the changes still has to sync before its traversal starts.
+    prep_mask: u64,
+    /// What began the last walk beside the changes, and the gain, the blocks free in the window and
+    /// the shortfall at that moment, for the service's log.
+    pub begin_note: (&'static str, u64, u64, u64),
     /// The walks of requests since the start, for the tests.
     #[cfg(test)]
     pub(crate) walks: u32,
@@ -597,6 +597,34 @@ pub fn changes_tree(request: &[u8]) -> bool {
     }
 }
 
+/// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
+pub const PREP_FILES_PER_STEP: usize = 4;
+
+/// Whether the request makes a file grow or a name: the writes, the truncations, the new
+/// directories and the files made or truncated at the open. A rename or a removal is none of them.
+pub fn grows(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return false;
+    };
+    match Method::from_number(header.method) {
+        Some(
+            Method::Write
+            | Method::Pwrite
+            | Method::WriteFrom
+            | Method::PwriteFrom
+            | Method::Truncate
+            | Method::Mkdir
+            | Method::MkdirNumbered
+            | Method::OpenNumbered,
+        ) => true,
+        Some(Method::Open) => r
+            .u32()
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        _ => false,
+    }
+}
+
 /// Whether the request may take blocks from the allocator: a write, a new directory, a file made or
 /// grown, a rename (which may split a directory). With an empty window such a request walks the
 /// whole volume to find its blocks; while the service stops, the worker answers it with the stop
@@ -682,8 +710,8 @@ impl Server {
             orphan_seq: 0,
             leases: [lease::Lease::EMPTY; p::LEASES],
             mono: 0,
-            walk_after: 0,
-            walk_began: None,
+            prep_mask: 0,
+            begin_note: ("", 0, 0, 0),
             #[cfg(test)]
             walks: 0,
             job_queued: 0,
@@ -1157,8 +1185,9 @@ impl Server {
         match done {
             Ok(()) => w,
             Err(status) => {
+                let code = status.code();
                 let mut w = Writer::new();
-                let _ = w.u32(status.code());
+                let _ = w.u32(code);
                 w
             }
         }
@@ -1213,6 +1242,23 @@ impl Server {
         // made one read it would see nobody, never the superuser.
         let caller = who.unwrap_or(Caller::NOBODY);
         let native = self.sessions[si].binding == Binding::Service;
+        // The window of the allocator holds too few free blocks and a walk could find some: the walk
+        // beside the changes starts (it runs a step between the jobs) and the request is asked
+        // again. The reads go on. Inside the reserve only the writes that grow a file or make a
+        // name wait (the service's own, such as the layer service's COMPOSITION, and the removals,
+        // renames and attribute changes use it, so that a nearly full volume can give space back);
+        // those wait only when the window holds nothing at all.
+        if (needs_blocks(request) || changes_tree(request))
+            && self.window_blocked(fs, grows(request) && !native)
+        {
+            self.begin_note = ("gate", fs.walk_gain(), fs.window_free(), 0);
+            self.begin_live_walk(fs);
+            return Err(p::code(p::WALKING));
+        }
+        // A rename after the walk has restarted its pass twice for renames waits for its end.
+        if method == Method::Rename && fs.walk_rename_blocked() {
+            return Err(p::code(p::WALKING));
+        }
         let mut path = [0u8; MAX_PATH];
         match method {
             Method::Open => {
@@ -1386,15 +1432,12 @@ impl Server {
                 }
                 if size > current {
                     // Growing is blocks: the reserve and the room apply as to a write.
-                    let mut room = self.room_bytes(fs, &caller)?;
-                    if size - current > room
-                        && self.walk_for(fs, blocks_of(size - current - room))?
-                    {
-                        // As in a write: walk before answering NO_SPACE.
-                        room = self.room_bytes(fs, &caller)?;
-                    }
+                    let room = self.room_bytes(fs, &caller)?;
                     if size - current > room {
-                        return Err(p::code(p::NO_SPACE));
+                        // As in a write: a walk that could find the room runs beside the changes
+                        // and the call is asked again; none that could is NO_SPACE.
+                        let walks = self.walk_for(fs, blocks_of(size - current - room))?;
+                        return Err(p::code(if walks { p::WALKING } else { p::NO_SPACE }));
                     }
                 }
                 if self.nodes[ni].broken {
@@ -2136,21 +2179,140 @@ impl Server {
         Ok(usable * BLOCK as u64)
     }
 
-    /// Walks the tree to fill the allocator's window again when a request is `shortfall` blocks
-    /// short of room, and the walk could find that many (`Fs::walk_gain`) and the last walk of a
-    /// request is far enough behind (the duty cycle of `walk_after`). Whether it walked. A walk that
-    /// the stop notice ended is an IO status.
+    /// Starts the walk that fills the allocator's window again when a request is `shortfall` blocks
+    /// short of room and the walk could find that many (`Fs::walk_gain`). The walk runs beside the
+    /// changes, a step between the jobs of the worker (`begin_live_walk`), so a job never walks the
+    /// volume. Whether a walk was started.
     fn walk_for<D: Device>(&mut self, fs: &mut Fs<'_, D>, shortfall: u64) -> Res<bool> {
-        if fs.walk_gain() < shortfall || self.mono < self.walk_after {
+        if fs.walk_gain() < fs.live_gain_after() + shortfall {
             return Ok(false);
         }
-        self.walk_began = Some(self.mono);
+        // A walk could find that many blocks: it runs beside the changes, a step between the jobs
+        // (`begin_live_walk`), and the request is told to ask again, or takes what room there is.
+        self.begin_note = ("request", fs.walk_gain(), fs.window_free(), shortfall);
+        self.begin_live_walk(fs);
+        Ok(true)
+    }
+
+    /// The window of the allocator holds no free block, and a walk could find some: a request that
+    /// takes a block cannot be served from the window, and littlefs would walk the volume inside
+    /// the job to fill it again.
+    fn window_blocked<D: Device>(&self, fs: &Fs<'_, D>, inside_reserve: bool) -> bool {
+        if self.walking || (fs.walk_info().active && !fs.walk_is_live()) {
+            return false;
+        }
+        // A job takes a few blocks at once (a rewrite makes the new copy before the old one is
+        // given back, a commit may split a pair): the window holds enough for one when it is not
+        // below that reserve, and a job never meets the end of the window in the middle.
+        let reserve = (fs.blocks() / 8).clamp(2, 16);
+        let limit = if inside_reserve { reserve } else { 1 };
+        // A walk that ended and found nothing leaves its gain as the floor: another one is worth it
+        // when the gain has grown by the reserve, so a full volume answers NO_SPACE and does not
+        // walk again and again.
+        fs.window_state().2 != 0
+            && fs.window_free() < limit
+            && fs.walk_gain() >= fs.live_gain_after() + reserve
+    }
+
+    /// Starts the walk beside the changes when none runs: the files that are open and written are
+    /// synced first (their blocks are in no entry of the tree yet, and the walk could not count them),
+    /// and no file may stand in the middle of the copy of a tail. Whether a walk runs now.
+    pub fn begin_live_walk<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> bool {
+        if fs.walk_is_live() {
+            return true;
+        }
+        if self.walking || fs.walk_info().active || fs.window_state().2 == 0 || !fs.is_mounted() {
+            return false;
+        }
+        // A handle that may hold a tail starts its copy (no lease on it); a copy that runs is
+        // finished by the steps between the jobs, and the walk begins after it.
+        for ni in 0..self.nodes.len() {
+            if self.nodes[ni].used && self.nodes[ni].tail == tail::Tail::Maybe {
+                self.tail_begin_unleased(fs, ni);
+            }
+        }
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.used && !matches!(n.tail, tail::Tail::None))
+        {
+            return false;
+        }
+        // The files written and not synced are synced a few at a time in the first steps of the walk
+        // (`live_step`), before its traversal starts. The marks of the allocator are on from now, so
+        // what a file takes meanwhile is counted.
+        self.prep_mask = 0;
+        for (ni, n) in self.nodes.iter().enumerate() {
+            if n.used && n.wrote && !n.broken {
+                self.prep_mask |= 1 << ni;
+            }
+        }
+        fs.walk_begin_live();
+        if self.prep_mask == 0 {
+            fs.walk_release();
+        }
         #[cfg(test)]
         {
             self.walks += 1;
         }
-        volume(fs.walk())?;
-        Ok(true)
+        true
+    }
+
+    /// One step of the walk beside the changes: the sync of a few of the files that were written
+    /// when it began (their blocks are in no entry of the tree yet), then, when all are synced, a step
+    /// of the traversal of at most `budget` reads.
+    pub fn live_step<D: Device>(&mut self, fs: &mut Fs<'_, D>, budget: u32) -> crate::fs::WalkStep {
+        if fs.walk_prepared() {
+            let mut done = 0;
+            for ni in 0..self.nodes.len() {
+                if self.prep_mask >> ni & 1 == 0 {
+                    continue;
+                }
+                if done == PREP_FILES_PER_STEP {
+                    break;
+                }
+                self.prep_mask &= !(1 << ni);
+                let n = &self.nodes[ni];
+                // A node whose copy failed keeps its error for the next job that flushes it, and
+                // littlefs closes such a file with no sync: its blocks are no part of the tree.
+                if n.used && n.wrote && !n.broken && n.tail_err.is_none() {
+                    done += 1;
+                    if self.sync_node(fs, ni).is_err() {
+                        fs.walk_cancel();
+                        return crate::fs::WalkStep::Failed(Error::Io);
+                    }
+                }
+            }
+            if self.prep_mask == 0 {
+                fs.walk_release();
+            }
+            return crate::fs::WalkStep::More;
+        }
+        fs.walk_step(budget)
+    }
+
+    /// The steps of the walk beside the changes to its end, for the tests.
+    pub fn live_steps_to_the_end<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> Res<()> {
+        while fs.walk_is_live() {
+            if let crate::fs::WalkStep::Failed(e) = self.live_step(fs, u32::MAX) {
+                return Err(status_of(e));
+            }
+        }
+        Ok(())
+    }
+
+    /// The window falls below a quarter of the volume, and a walk could give back a good part of
+    /// what is missing: the walk begins before the window is empty, so that a request does not wait.
+    pub fn maybe_begin_live_walk<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
+        if self.walking || fs.walk_info().active || fs.window_state().2 == 0 {
+            return;
+        }
+        let blocks = fs.blocks();
+        let threshold = (blocks / 16).max(64);
+        if fs.window_free() * 4 < blocks && fs.walk_gain() >= fs.live_gain_after() + threshold {
+            self.begin_note = ("early", fs.walk_gain(), fs.window_free(), 0);
+            self.begin_live_walk(fs);
+        }
     }
 
     /// The bytes a write that starts at `start` of a file of `size` bytes may take: the part over
@@ -2211,17 +2373,16 @@ impl Server {
             }));
         }
         // The blocks the write adds: the part past the end of the file, up to the room.
-        let mut fits = self.write_fits(fs, caller, start, size)?;
-        if (allowed as u64) > fits && self.walk_for(fs, blocks_of(allowed as u64 - fits))? {
-            // The room comes from the bits of the allocator's window, which do not see the blocks
-            // that rewrites and removals gave back since the last walk. The walk is what littlefs
-            // does at the wrap of its allocator; count again after it.
-            fits = self.write_fits(fs, caller, start, size)?;
-        }
+        let fits = self.write_fits(fs, caller, start, size)?;
+        let walks =
+            (allowed as u64) > fits && self.walk_for(fs, blocks_of(allowed as u64 - fits))?;
         if (allowed as u64) > fits {
             allowed = fits as usize;
             if allowed == 0 && !data.is_empty() {
-                return Err(p::code(p::NO_SPACE));
+                // The room comes from the bits of the allocator's window, which do not see the blocks
+                // that rewrites and removals gave back since the last walk. A walk that could find
+                // them runs beside the changes: the write is asked again when it has ended.
+                return Err(p::code(if walks { p::WALKING } else { p::NO_SPACE }));
             }
         }
         let file = self.place(fs, ni, pos)?;
