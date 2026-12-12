@@ -23,6 +23,9 @@ break-restart-no-firm = ["posix-crt/break-restart-no-firm"]
 break-session-swept-once = ["posix-crt/break-session-swept-once"]
 break-gone-since = ["posix-crt/break-gone-since"]
 break-posix-one-resend = ["posix-crt/break-posix-one-resend"]
+break-posix-poison-resend = ["posix-crt/break-posix-poison-resend"]
+# The row of the request that ends the service every time (`cargo xtask layer-posix poison`).
+phase-poison = []
 # The row of the chain of instances that end at their first request (`cargo xtask layer-posix diechain`).
 phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]

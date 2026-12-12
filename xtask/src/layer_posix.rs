@@ -272,6 +272,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("walking") if args.len() == 1 => walking(machine),
         Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine),
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("poison") if args.len() == 1 => poison(machine),
+        Some("poison") if args.len() == 2 && args[1] == "breaks" => poison_breaks(machine),
         Some("diechain") if args.len() == 1 => diechain(machine),
         Some("diechain") if args.len() == 2 && args[1] == "breaks" => diechain_breaks(machine),
         Some("statstorm") if args.len() == 1 => statstorm(machine),
@@ -294,7 +296,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1443,6 +1445,99 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-posix diechain on {}: no call failed across three instances that ended at their first request (in {seconds} s): ok",
         machine.name
+    );
+    Ok(())
+}
+
+const PASSED_POISON: &str = "layer-posix: poison checks passed";
+
+/// The lines of the layer service that ends while it serves the poison request (`probe-poison`).
+const POISON_LINE: &str = "layerd: probe-poison: the service ends";
+
+/// What init says when it gives a service up: `init: layerd ended: exit code 1; broken: 5 failures in
+/// 60 s`.
+fn init_marked_broken(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|l| l.contains("layerd ended") && l.contains("broken"))
+}
+
+/// `layer-posix poison`: a request that ends the service every time it is served ends four instances
+/// (the one the call had open and three fresh ones) and then the call answers EIO. Init marks no
+/// service broken, and the next ordinary stat succeeds.
+pub fn poison(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-poison"],
+            layerd: &["probe-poison"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layer-posix: poison") || l.contains(POISON_LINE))
+    {
+        println!("{l}");
+    }
+    let died = output
+        .lines
+        .iter()
+        .filter(|l| l.contains(POISON_LINE))
+        .count();
+    if died != 4 {
+        return Err(format!(
+            "layer-posix poison: {died} instances ended under the request, 4 were due"
+        ));
+    }
+    if init_marked_broken(&output.lines) {
+        return Err("layer-posix poison: init marked the layer service broken".to_owned());
+    }
+    if !output.lines.iter().any(|l| l.contains(PASSED_POISON)) {
+        return Err(
+            "layer-posix poison: the call or the next stat did not answer as due".to_owned(),
+        );
+    }
+    println!(
+        "layer-posix poison on {}: four instances ended, the call answered EIO, init marked none broken and the next stat succeeded (in {seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix poison breaks`: with no limit on the deaths of fresh sessions
+/// (`break-posix-poison-resend`) the request is sent to every new instance until init gives the
+/// service up.
+pub fn poison_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-poison", "break-posix-poison-resend"],
+            layerd: &["probe-poison"],
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    if !init_marked_broken(&output.lines) || output.lines.iter().any(|l| l.contains(PASSED_POISON))
+    {
+        return Err(
+            "layer-posix poison breaks: break-posix-poison-resend did not reach the broken mark of init"
+                .to_owned(),
+        );
+    }
+    let died = output
+        .lines
+        .iter()
+        .filter(|l| l.contains(POISON_LINE))
+        .count();
+    println!(
+        "layer-posix poison breaks: break-posix-poison-resend is caught: {died} instances ended and init marked the service broken (in {seconds} s)"
     );
     Ok(())
 }

@@ -36,6 +36,9 @@ probe-restart = []
 # below 3 adds one and ends at its first request that names `.die-first` (`cargo xtask layer-posix
 # diechain`; see `probedie.rs`).
 probe-die-first-request = []
+# `probe-poison`: the service ends every time it serves a request that names `.poison` (a request that
+# crashes it: `cargo xtask layer-posix poison`; see `probedie.rs`).
+probe-poison = []
 # `probe-die-slow`: the end of `probe-restart` waits 40 ms, so that a request that reaches the service
 # meanwhile is lost with it (`STAFETO_RESTARTLOOP_SLOWDIE=1 cargo xtask layer-posix restartloop`).
 probe-die-slow = ["probe-restart"]

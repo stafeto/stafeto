@@ -4014,8 +4014,9 @@ static int restartloop_first(void) {
     if (!recheck_armed_in_every_wait("after the first build")) return 20;
     /* The restart: the open of `.die` for writing ends the service (a call that changes is not sent
      * again, so each open ends one instance); the call itself fails. The second open takes the session
-     * of the instance that came back and ends it too, as the one open did when the client sent a
-     * read request to the next instance once. */
+     * of the instance that came back and ends it too. A read-only open would be sent to every new
+     * instance until the third fresh one ended under it: four instances for each end, eight in two
+     * seconds, which init gives up (five failures in 60 s). */
     loop_reset();
     long die = mono_ms();
     loop_die[0] = die;
@@ -4185,6 +4186,11 @@ static void *chain_stat(void *arg) {
 
 static int diechain_first(void) {
     pthread_t id[CHAIN_THREADS];
+    /* The session is open before the threads call: its death does not count against their calls. */
+    {
+        struct stat st;
+        LP_CHECK(stat("/etc", &st) == 0);
+    }
     chain_stop = 0;
     for (long k = 0; k < CHAIN_THREADS; k++) {
         LP_CHECK(pthread_create(&id[k], NULL, chain_stat, (void *)(intptr_t)k) == 0);
@@ -4206,6 +4212,34 @@ static int diechain_first(void) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- a request that ends the service (#916)
+ *
+ * The layer service of this probe has the feature probe-poison: every instance ends while it serves a
+ * request that names `.poison`. A call that only reads is sent to the next instance after each end, and
+ * stops after the third fresh instance that ended under it: four instances end, which is under init's
+ * five failures in 60 s, the call answers EIO, and the next stat of an ordinary name succeeds. */
+
+static int poison_first(void) {
+    struct stat st;
+    /* The session is open before the call: its death does not count against the call. */
+    LP_CHECK(stat("/etc", &st) == 0);
+    long t0 = mono_ms();
+    int rc = stat("/etc/.poison", &st);
+    int err = errno;
+    long t1 = mono_ms();
+    printf("layer-posix: poison: the request that ends the service: rc %d, errno %d after %ld ms\n", rc, err, t1 - t0);
+    LP_CHECK(rc == -1 && err == EIO);
+    long u0 = mono_ms();
+    rc = stat("/etc", &st);
+    err = errno;
+    long u1 = mono_ms();
+    printf("layer-posix: poison: the next stat of /etc: rc %d, errno %d after %ld ms\n", rc, rc == 0 ? 0 : err, u1 - u0);
+    LP_CHECK(rc == 0);
+    if (failures != 0) return 20;
+    printf("layer-posix: poison checks passed\n");
+    return 0;
+}
+
 static int launcher(void) {
     /* The building probe runs in the process init started: a program started from the layered
      * root would wait for the build before its first instruction. */
@@ -4213,6 +4247,7 @@ static int launcher(void) {
     if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
     if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     if (strcmp(LAYER_POSIX_MODE, "diechain") == 0) return diechain_first();
+    if (strcmp(LAYER_POSIX_MODE, "poison") == 0) return poison_first();
     char *argv[] = {"layer-posix", LAYER_POSIX_MODE, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/layer-posix", NULL, NULL, argv, environ);

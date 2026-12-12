@@ -532,6 +532,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix restartloop breaks", 200),
     ("layer-posix diechain", 40),
     ("layer-posix diechain breaks", 40),
+    ("layer-posix poison", 30),
+    ("layer-posix poison breaks", 30),
     ("layer-posix copy", 79),
     ("layer-posix copy breaks", 213),
     ("layer-posix copy race", 42),

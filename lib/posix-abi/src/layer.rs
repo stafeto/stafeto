@@ -529,6 +529,14 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     // The time of the first close of a session of this call (the service went): a request that only
     // reads is sent to each new instance until `RESEND_WINDOW_NS` have passed since then.
     let mut first_closed: Option<u64> = None;
+    // The session that was open when the call began (0 for none): its death does not count against the
+    // call, the deaths of the sessions the call took after it do (`FRESH_DEATHS_MAX`).
+    let at_start = if take {
+        session().map_or(0, |raw| raw.0)
+    } else {
+        0
+    };
+    let mut fresh_deaths = 0u32;
     // An operation that has no EINTR in POSIX waits for the service to its end, whatever handler
     // runs: the window bounds the waits of the root and of STARTING, and the watch of init over
     // the build bounds the wait for READY.
@@ -574,11 +582,17 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
                     why!("the service went with a changing request: not sent again, EIO");
                     return Err(EIO);
                 }
+                if posix_fs::session::session_is_fresh(at_start, session.0) {
+                    fresh_deaths += 1;
+                }
                 let Some(first) = posix_fs::session::resend_after_closed(
                     first_closed,
                     crate::threads::sleep::now_ns(),
+                    fresh_deaths,
                 ) else {
-                    why!("the session closed again after the window of the resends: EIO");
+                    why!(
+                        "the session closed again past the limit of the resends ({fresh_deaths} fresh deaths): EIO"
+                    );
                     return Err(EIO);
                 };
                 first_closed = Some(first);

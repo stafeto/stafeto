@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
+//! `probe-poison`: the service ends every time it serves a request that names `/.poison`, so that a
+//! client that sends the request again to each new instance ends them all (`cargo xtask layer-posix
+//! poison`: the client stops after the third fresh instance, and init marks no service broken).
+//!
 //! `probe-die-first-request`: the service of the probe `cargo xtask layer-posix diechain`. At its
 //! start an instance reads a counter in a probe-only file of the data volume, `/.probe/die-count`;
 //! an instance whose counter is below `DEAD` adds one and ends at its first request that names
@@ -54,4 +58,12 @@ pub fn arm<V: Volume>(volume: &mut V) -> bool {
 /// Whether the request body names the trigger.
 pub fn names_trigger(body: &[u8]) -> bool {
     body.windows(TRIGGER.len()).any(|w| w == TRIGGER)
+}
+
+/// The name a request carries that ends the instance that serves it, every time (`probe-poison`).
+pub const POISON: &[u8] = b"/.poison";
+
+/// Whether the request body names the poison.
+pub fn names_poison(body: &[u8]) -> bool {
+    body.windows(POISON.len()).any(|w| w == POISON)
 }

@@ -43,7 +43,7 @@ pub mod names;
 pub mod ops;
 pub mod orders;
 pub mod posted;
-#[cfg(feature = "probe-die-first-request")]
+#[cfg(any(feature = "probe-die-first-request", feature = "probe-poison"))]
 pub mod probedie;
 pub mod queue;
 pub mod reaper;

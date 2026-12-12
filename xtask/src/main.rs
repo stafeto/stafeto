@@ -12443,6 +12443,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix diechain breaks", || {
             layer_posix::diechain_breaks(&qemu::VIRT)
         }),
+        // A request that ends the service every time: four instances end, then EIO, and init marks
+        // nothing broken (#916); and the break with no limit.
+        job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
+        job("layer-posix poison breaks", || {
+            layer_posix::poison_breaks(&qemu::VIRT)
+        }),
         // The stack of layers: a freeze of the live layer, the names over the frozen layer (a write
         // copies up, a removal marks, a rename), a freeze with a writer, the open files of a layer,
         // and a second boot that builds the stack from the volume; and its breaks.
@@ -16756,7 +16762,7 @@ mod tests {
         let root = super::root();
         let lib = std::fs::read_to_string(root.join("services/layerd/src/lib.rs")).unwrap();
         assert!(
-            lib.contains("#[cfg(feature = \"probe-die-first-request\")]\npub mod probedie;"),
+            lib.contains("#[cfg(any(feature = \"probe-die-first-request\", feature = \"probe-poison\"))]\npub mod probedie;"),
             "the module is not behind its feature"
         );
         let mut named_in = Vec::new();
@@ -16773,14 +16779,18 @@ mod tests {
         assert_eq!(named_in, ["probedie.rs"]);
         // The uses in the service are behind the feature too.
         let main = std::fs::read_to_string(root.join("services/layerd/src/main.rs")).unwrap();
-        for use_site in ["probedie::arm", "probedie::names_trigger"] {
+        for (use_site, feature) in [
+            ("probedie::arm", "probe-die-first-request"),
+            ("probedie::names_trigger", "probe-die-first-request"),
+            ("probedie::names_poison", "probe-poison"),
+        ] {
             let at = main.find(use_site).unwrap();
             assert!(
                 main[..at]
                     .lines()
                     .rev()
                     .take(8)
-                    .any(|l| l.contains("probe-die-first-request")),
+                    .any(|l| l.contains(feature)),
                 "{use_site} is not behind the feature"
             );
         }
@@ -16805,6 +16815,7 @@ mod tests {
                         && !p.3.contains(&"probe-restart")
                         && !p.3.contains(&"probe-die-first-request")
                         && !p.3.contains(&"probe-die-slow")
+                        && !p.3.contains(&"probe-poison")
                 }),
                 "{which}: a feature of the measurement"
             );

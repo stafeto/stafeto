@@ -25,6 +25,9 @@ break-gone-since = []
 # Deliberate breakage (cargo test -p posix-fs --features break-posix-one-resend, and the row `diechain` of
 # the layer probe): a read request is sent again once after its session closed, whatever time is left.
 break-posix-one-resend = []
+# Deliberate breakage (the row `poison` of the layer probe): no limit on the deaths of the sessions a
+# call obtained itself, only the window of 6.2 s ends the resends.
+break-posix-poison-resend = []
 
 [dependencies]
 entries = { path = "../entries" }
