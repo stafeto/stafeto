@@ -24,8 +24,8 @@ import pages  # noqa: E402
 
 FAR = "2099-01-01T00:00:00Z"
 SOON = "2000-01-01T00:00:00Z"
-STORAGE = "v0.3.0-aarch64"
-PREFIX = f"{pages.STORAGE}/{STORAGE}/"
+STORAGE = "0.3"
+PREFIX = f"{pages.PAGES}/{STORAGE}/aarch64/"
 
 # The stand-in for `cargo xtask repo resign`: the same arguments and the same
 # refusals in the form that the test needs.

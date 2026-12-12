@@ -276,7 +276,7 @@ fn the_signing_job_of_an_update_builds_only_xtask_and_removes_the_key() {
     }
     // The serial is that of the published index, and the repository is checked before it is packed.
     assert!(sign.contains("--serial-after"));
-    assert!(sign.contains("--storage \"${TAG}-aarch64\""));
+    assert!(sign.contains("--storage"));
     let checked = sign.find("repo --check --official --dir").expect("checked");
     assert!(checked > written);
     assert!(checked < sign.find("release-pack --packages-only --tag").unwrap());

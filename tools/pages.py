@@ -57,7 +57,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves 
 from pkg_host import pkg_host  # noqa: E402
 
 PAGES = pkg_host()
-STORAGE = "https://github.com/stafeto/packages/releases/download"
 RELEASES = "https://github.com/stafeto/stafeto/releases/download"
 ARCH = "aarch64"
 EXPIRES_MIN_DAYS = 14
@@ -388,12 +387,13 @@ def fetch_text(url: str):
 
 # ---- the storage release ----
 
-def verify_storage(index: Path, storage: str, directory: Path) -> int:
-    """The attachments in `directory` are, name for name, the files of the
-    index that point into the storage release `storage`: same size and SHA-256
+def verify_storage(index: Path, series: str, directory: Path) -> int:
+    """The files in `directory` are, name for name, the files of the
+    index that point into the directory of `series` on the package host
+    (`<host>/<series>/aarch64/`): same size and SHA-256
     for the package files; a source archive only has to be named by an entry.
     Returns the number of attachments."""
-    prefix = f"{STORAGE}/{storage}/"
+    prefix = f"{PAGES}/{series}/{ARCH}/"
     wanted: dict[str, tuple[int | None, str | None]] = {}
     for e in entries(index.read_text()):
         if e.get("file", "").startswith(prefix):
@@ -403,9 +403,9 @@ def verify_storage(index: Path, storage: str, directory: Path) -> int:
     have = {p.name: p for p in directory.iterdir() if p.is_file()}
     extra, short = sorted(set(have) - set(wanted)), sorted(set(wanted) - set(have))
     if extra:
-        raise Refusal(f"the storage release {storage} holds {', '.join(extra)}, which the signed index does not name")
+        raise Refusal(f"the directory of the series {series} holds {', '.join(extra)}, which the signed index does not name")
     if short:
-        raise Refusal(f"the storage release {storage} lacks {', '.join(short)}, which the signed index names")
+        raise Refusal(f"the directory of the series {series} lacks {', '.join(short)}, which the signed index names")
     for name, (size, digest) in wanted.items():
         if size is not None and (have[name].stat().st_size != size or sha256_file(have[name]) != digest):
             raise Refusal(f"{name} in the storage release is not the file of the signed index (size or SHA-256)")
@@ -647,7 +647,7 @@ def main() -> None:
     n.add_argument("--dir", type=Path, required=True)
     v = steps.add_parser("verify-storage")
     v.add_argument("--index", type=Path, required=True)
-    v.add_argument("--storage", required=True)
+    v.add_argument("--storage", required=True, help="the series (0.8)")
     v.add_argument("--dir", type=Path, required=True)
     c = steps.add_parser("check-addresses")
     c.add_argument("--index", type=Path, required=True)

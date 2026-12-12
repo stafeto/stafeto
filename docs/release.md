@@ -311,8 +311,7 @@ signature all follow it.
      of the artifact except `pkg/` with package files, `src/` and `carried.txt`
      before the key is written. It signs the packages again
      (`pkg-sign`), writes the index (`repo --from --official --serial-after
-     https://stafeto.github.io/packages/<series>/aarch64 --storage
-     v<series>-pkgs.<k>-aarch64`: the serial is that of the index on the pages plus
+     https://stafeto.github.io/packages/<series>/aarch64 --storage`: the serial is that of the index on the pages plus
      one), removes the key, checks the repository with the roots of the tree
      (`repo --check --official`) and packs the files (`release-pack
      --packages-only`).
