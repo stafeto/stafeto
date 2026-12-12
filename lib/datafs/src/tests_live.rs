@@ -180,23 +180,30 @@ fn a_block_allocated_during_a_walk_is_never_handed_out_twice() {
     let mut rig = Rig::new();
     rig.mkdir(ROOT, b"/a", 0o777).unwrap();
     rig.mkdir(ROOT, b"/b", 0o777).unwrap();
-    for k in 0..24 {
+    for k in 0..60 {
         put_big(&mut rig, format!("/b/old{k}").as_bytes(), &pattern(k, 6000));
     }
     assert!(rig.server.begin_live_walk(&mut rig.fs));
     let mut made = Vec::new();
     let mut k = 0usize;
-    // A few reads of the walk, then files made and written: some land in places the walk has
-    // passed, and only the marks of the allocator count their blocks.
+    // The walk goes on to the pairs after the root and /a (the second pass marks the blocks), then
+    // files are made and written in /a: they land in a place the walk has passed, and only the
+    // marks of the allocator count their blocks.
+    let mut warm = 0;
+    while rig.fs.walk_info().pass == 0 || rig.fs.walk_info().pairs < 2 {
+        rig.server.live_step(&mut rig.fs, 3);
+        warm += 1;
+        assert!(warm < 2_000 && rig.fs.walk_is_live());
+    }
     loop {
         let before = rig.fs.device().reads;
         let more = matches!(
-            rig.server.live_step(&mut rig.fs, 6),
+            rig.server.live_step(&mut rig.fs, 1),
             crate::fs::WalkStep::More
         );
         let _ = before;
         let name = format!("/a/new{k}");
-        let data = pattern(100 + k, 9000);
+        let data = pattern(100 + k, 5000);
         put_big(&mut rig, name.as_bytes(), &data);
         made.push((name, data));
         k += 1;
