@@ -1352,7 +1352,7 @@ fn live_slice(server: &mut Server, fs: &mut Volume, paced: bool) -> bool {
         );
     }
     let began = now;
-    let step = fs.walk_step(datafs::reads::VOLUME_WALK_STEP_READS);
+    let step = server.live_step(fs, datafs::reads::VOLUME_WALK_STEP_READS);
     let ended = rt::time::ticks_to_ns(rt::time::now());
     LIVE_NEXT.store(ended + 4 * ended.saturating_sub(began), Release);
     match step {
@@ -1360,8 +1360,9 @@ fn live_slice(server: &mut Server, fs: &mut Volume, paced: bool) -> bool {
         WalkStep::Done => {
             let used = fs.blocks().saturating_sub(fs.window_free());
             rt::println!(
-                "datafs: a walk beside the changes ended after {} steps, {used} blocks used, gain {} freed {} window {:?}",
+                "datafs: a walk beside the changes ended after {} steps, {used} blocks used, restarts (renames, directories, passes) {:?}, gain {} freed {} window {:?}",
                 LIVE_STEPS.swap(0, core::sync::atomic::Ordering::Relaxed),
+                fs.walk_restarts(),
                 fs.walk_gain(),
                 fs.freed_estimate(),
                 fs.window_state()

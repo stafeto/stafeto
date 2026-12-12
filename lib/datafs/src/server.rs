@@ -392,6 +392,8 @@ pub struct Server {
     /// The leases on files (`lease.rs`) and the monotonic clock of the worker, in nanoseconds.
     leases: [lease::Lease; p::LEASES],
     mono: u64,
+    /// The nodes the walk beside the changes still has to sync before its traversal starts.
+    prep_mask: u64,
     /// What began the last walk beside the changes, and the gain, the blocks free in the window and
     /// the shortfall at that moment, for the service's log.
     pub begin_note: (&'static str, u64, u64, u64),
@@ -595,6 +597,34 @@ pub fn changes_tree(request: &[u8]) -> bool {
     }
 }
 
+/// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
+pub const PREP_FILES_PER_STEP: usize = 4;
+
+/// Whether the request makes a file grow or a name: the writes, the truncations, the new
+/// directories and the files made or truncated at the open. A rename or a removal is none of them.
+pub fn grows(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return false;
+    };
+    match Method::from_number(header.method) {
+        Some(
+            Method::Write
+            | Method::Pwrite
+            | Method::WriteFrom
+            | Method::PwriteFrom
+            | Method::Truncate
+            | Method::Mkdir
+            | Method::MkdirNumbered
+            | Method::OpenNumbered,
+        ) => true,
+        Some(Method::Open) => r
+            .u32()
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        _ => false,
+    }
+}
+
 /// Whether the request may take blocks from the allocator: a write, a new directory, a file made or
 /// grown, a rename (which may split a directory). With an empty window such a request walks the
 /// whole volume to find its blocks; while the service stops, the worker answers it with the stop
@@ -680,6 +710,7 @@ impl Server {
             orphan_seq: 0,
             leases: [lease::Lease::EMPTY; p::LEASES],
             mono: 0,
+            prep_mask: 0,
             begin_note: ("", 0, 0, 0),
             #[cfg(test)]
             walks: 0,
@@ -1201,14 +1232,6 @@ impl Server {
         {
             return Err(p::code(p::WALKING));
         }
-        // The window of the allocator holds no free block and a walk could find some: the walk beside
-        // the changes starts (it runs a step between the jobs) and the request that needs a block
-        // is asked again. The reads go on.
-        if (needs_blocks(request) || changes_tree(request)) && self.window_blocked(fs) {
-            self.begin_note = ("gate", fs.walk_gain(), fs.window_free(), 0);
-            self.begin_live_walk(fs);
-            return Err(p::code(p::WALKING));
-        }
         let si = self.session(owner)?;
         // Rules 1 and 2: the identity of the session, and the requests an unbound one may make.
         let who = self.sessions[si].binding.caller();
@@ -1219,6 +1242,23 @@ impl Server {
         // made one read it would see nobody, never the superuser.
         let caller = who.unwrap_or(Caller::NOBODY);
         let native = self.sessions[si].binding == Binding::Service;
+        // The window of the allocator holds too few free blocks and a walk could find some: the walk
+        // beside the changes starts (it runs a step between the jobs) and the request is asked
+        // again. The reads go on. Inside the reserve only the writes that grow a file or make a
+        // name wait (the service's own, such as the layer service's COMPOSITION, and the removals,
+        // renames and attribute changes use it, so that a nearly full volume can give space back);
+        // those wait only when the window holds nothing at all.
+        if (needs_blocks(request) || changes_tree(request))
+            && self.window_blocked(fs, grows(request) && !native)
+        {
+            self.begin_note = ("gate", fs.walk_gain(), fs.window_free(), 0);
+            self.begin_live_walk(fs);
+            return Err(p::code(p::WALKING));
+        }
+        // A rename after the walk has restarted its pass twice for renames waits for its end.
+        if method == Method::Rename && fs.walk_rename_blocked() {
+            return Err(p::code(p::WALKING));
+        }
         let mut path = [0u8; MAX_PATH];
         match method {
             Method::Open => {
@@ -2157,7 +2197,7 @@ impl Server {
     /// The window of the allocator holds no free block, and a walk could find some: a request that
     /// takes a block cannot be served from the window, and littlefs would walk the volume inside
     /// the job to fill it again.
-    fn window_blocked<D: Device>(&self, fs: &Fs<'_, D>) -> bool {
+    fn window_blocked<D: Device>(&self, fs: &Fs<'_, D>, inside_reserve: bool) -> bool {
         if self.walking || (fs.walk_info().active && !fs.walk_is_live()) {
             return false;
         }
@@ -2165,11 +2205,12 @@ impl Server {
         // given back, a commit may split a pair): the window holds enough for one when it is not
         // below that reserve, and a job never meets the end of the window in the middle.
         let reserve = (fs.blocks() / 8).clamp(2, 16);
+        let limit = if inside_reserve { reserve } else { 1 };
         // A walk that ended and found nothing leaves its gain as the floor: another one is worth it
         // when the gain has grown by the reserve, so a full volume answers NO_SPACE and does not
         // walk again and again.
         fs.window_state().2 != 0
-            && fs.window_free() < reserve
+            && fs.window_free() < limit
             && fs.walk_gain() >= fs.live_gain_after() + reserve
     }
 
@@ -2197,18 +2238,67 @@ impl Server {
         {
             return false;
         }
-        for ni in 0..self.nodes.len() {
-            let n = &self.nodes[ni];
-            if n.used && n.wrote && !n.broken && self.sync_node(fs, ni).is_err() {
-                return false;
+        // The files written and not synced are synced a few at a time in the first steps of the walk
+        // (`live_step`), before its traversal starts. The marks of the allocator are on from now, so
+        // what a file takes meanwhile is counted.
+        self.prep_mask = 0;
+        for (ni, n) in self.nodes.iter().enumerate() {
+            if n.used && n.wrote && !n.broken {
+                self.prep_mask |= 1 << ni;
             }
         }
         fs.walk_begin_live();
+        if self.prep_mask == 0 {
+            fs.walk_release();
+        }
         #[cfg(test)]
         {
             self.walks += 1;
         }
         true
+    }
+
+    /// One step of the walk beside the changes: the sync of a few of the files that were written
+    /// when it began (their blocks are in no entry of the tree yet), then, when all are synced, a step
+    /// of the traversal of at most `budget` reads.
+    pub fn live_step<D: Device>(&mut self, fs: &mut Fs<'_, D>, budget: u32) -> crate::fs::WalkStep {
+        if fs.walk_prepared() {
+            let mut done = 0;
+            for ni in 0..self.nodes.len() {
+                if self.prep_mask >> ni & 1 == 0 {
+                    continue;
+                }
+                if done == PREP_FILES_PER_STEP {
+                    break;
+                }
+                self.prep_mask &= !(1 << ni);
+                let n = &self.nodes[ni];
+                // A node whose copy failed keeps its error for the next job that flushes it, and
+                // littlefs closes such a file with no sync: its blocks are no part of the tree.
+                if n.used && n.wrote && !n.broken && n.tail_err.is_none() {
+                    done += 1;
+                    if self.sync_node(fs, ni).is_err() {
+                        fs.walk_cancel();
+                        return crate::fs::WalkStep::Failed(Error::Io);
+                    }
+                }
+            }
+            if self.prep_mask == 0 {
+                fs.walk_release();
+            }
+            return crate::fs::WalkStep::More;
+        }
+        fs.walk_step(budget)
+    }
+
+    /// The steps of the walk beside the changes to its end, for the tests.
+    pub fn live_steps_to_the_end<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> Res<()> {
+        while fs.walk_is_live() {
+            if let crate::fs::WalkStep::Failed(e) = self.live_step(fs, u32::MAX) {
+                return Err(status_of(e));
+            }
+        }
+        Ok(())
     }
 
     /// The window falls below a quarter of the volume, and a walk could give back a good part of

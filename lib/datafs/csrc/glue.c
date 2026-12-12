@@ -599,6 +599,13 @@ void datafs_walk_cancel(struct datafs *d)
 
 // A removal or a move of an entry: the walk comes to its first pair again (the blocks it marked,
 // and the blocks handed out, stay marked).
+void datafs_walk_rewind_dir(struct datafs *d)
+{
+    if (d->walk_active && d->walk_live) {
+        lfs_walk_rewind_dir(&d->walk);
+    }
+}
+
 void datafs_walk_rewind(struct datafs *d)
 {
     if (d->walk_active && d->walk_live) {
@@ -1002,6 +1009,9 @@ int datafs_mkdir(struct datafs *d, void *ctx, const char *path)
 int datafs_remove(struct datafs *d, void *ctx, const char *path)
 {
     d->ctx = ctx;
+    if (d->walk_active && d->walk_live) {
+        return lfs_walk_remove(&d->lfs, &d->walk, path);
+    }
     return lfs_remove(&d->lfs, path);
 }
 

@@ -92,7 +92,7 @@ fn serve(rig: &mut Rig, mut queue: Vec<Job>) -> Vec<Done> {
                     while rig.server.tail_step(&mut rig.fs) {}
                     rig.server.begin_live_walk(&mut rig.fs);
                     if rig.fs.walk_is_live() {
-                        rig.fs.walk_steps_to_the_end().unwrap();
+                        rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
                     }
                     reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
                 }

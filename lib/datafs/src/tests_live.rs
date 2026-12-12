@@ -25,11 +25,23 @@ fn raw(
     p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec())
 }
 
+/// `raw` as another session.
+fn raw_as(
+    rig: &mut Rig,
+    who: u64,
+    build: impl FnOnce(&mut Writer) -> Result<(), Status>,
+) -> Result<Vec<u8>, Status> {
+    let mut w = Writer::new();
+    build(&mut w).unwrap();
+    let reply = rig.server.handle(&mut rig.fs, who, 0, w.as_bytes());
+    p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec())
+}
+
 /// One step of the walk the worker runs between jobs; the reads it made.
 fn step(rig: &mut Rig) -> (bool, u64) {
     let before = rig.fs.device().reads;
     let done = !matches!(
-        rig.fs.walk_step(VOLUME_WALK_STEP_READS),
+        rig.server.live_step(&mut rig.fs, VOLUME_WALK_STEP_READS),
         crate::fs::WalkStep::More
     );
     (done, rig.fs.device().reads - before)
@@ -178,7 +190,10 @@ fn a_block_allocated_during_a_walk_is_never_handed_out_twice() {
     // passed, and only the marks of the allocator count their blocks.
     loop {
         let before = rig.fs.device().reads;
-        let more = matches!(rig.fs.walk_step(6), crate::fs::WalkStep::More);
+        let more = matches!(
+            rig.server.live_step(&mut rig.fs, 6),
+            crate::fs::WalkStep::More
+        );
         let _ = before;
         let name = format!("/a/new{k}");
         let data = pattern(100 + k, 9000);
@@ -279,4 +294,162 @@ fn a_full_volume_answers_no_space_and_does_not_walk_again_and_again() {
     }
     assert!(ended, "no NO_SPACE on a full volume");
     assert!(worst <= u64::from(VOLUME_WALK_STEP_READS));
+}
+
+/// A file read back whole.
+fn read_all(rig: &mut Rig, name: &str) -> Vec<u8> {
+    let h = rig.open(ROOT, name.as_bytes(), p::READ, 0).unwrap();
+    let mut got = Vec::new();
+    loop {
+        let part = rig.read(ROOT, h, 900).unwrap();
+        if part.is_empty() {
+            break;
+        }
+        got.extend_from_slice(&part);
+    }
+    rig.close(ROOT, h);
+    got
+}
+
+#[test]
+fn a_steady_stream_of_removals_and_renames_does_not_keep_the_walk_from_ending() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/a", 0o777).unwrap();
+    rig.mkdir(ROOT, b"/b", 0o777).unwrap();
+    let mut keep: Vec<(String, Vec<u8>)> = Vec::new();
+    for k in 0..30 {
+        let name = format!("/a/keep{k}");
+        let data = pattern(k, 5000);
+        put_big(&mut rig, name.as_bytes(), &data);
+        keep.push((name, data));
+    }
+    for k in 0..60 {
+        put_big(&mut rig, format!("/b/old{k}").as_bytes(), &pattern(k, 3000));
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let (mut renamed, mut blocked, mut steps) = (0, 0, 0);
+    let mut n = 0;
+    while rig.fs.walk_is_live() {
+        // Small steps, so that the walk lasts through many changes.
+        rig.server.live_step(&mut rig.fs, 4);
+        steps += 1;
+        assert!(steps < 5_000, "the walk never ends");
+        // One file made and removed in each directory the walk may be in, and a rename of a
+        // file that stays between the two.
+        for dir in ["/a", "/b"] {
+            let name = format!("{dir}/tmp{n}");
+            put_big(&mut rig, name.as_bytes(), &pattern(n, 2000));
+            n += 1;
+            rig.ok(ROOT, |w| {
+                p::path_call(p::Method::Unlink, name.as_bytes(), w)
+            });
+        }
+        let (from, to) = (format!("/a/keep{}", n % 30), format!("/b/mv{n}"));
+        if let Some(at) = keep.iter().position(|(k, _)| *k == from) {
+            match raw(&mut rig, |w| p::rename(from.as_bytes(), to.as_bytes(), w)) {
+                Ok(_) => {
+                    renamed += 1;
+                    keep[at].0 = to;
+                }
+                Err(s) if s.code() == p::WALKING => blocked += 1,
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+    assert!(
+        renamed >= 2 && blocked >= 1,
+        "{renamed} renames, {blocked} waited"
+    );
+    // Every file that stays is where the walk's window says it is: none is handed out again.
+    let _ = fill_volume(&mut rig, "/c");
+    for (name, data) in &keep {
+        assert!(&read_all(&mut rig, name) == data, "{name} was overwritten");
+    }
+}
+
+#[test]
+fn many_open_dirty_files_are_synced_a_few_at_a_step_within_the_bound() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/o", 0o777).unwrap();
+    let mut open = Vec::new();
+    for k in 0..20 {
+        let h = rig
+            .open(
+                ROOT,
+                format!("/o/f{k}").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o644,
+            )
+            .unwrap();
+        rig.write(ROOT, h, &pattern(k, 900)).unwrap();
+        open.push(h);
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    assert!(rig.fs.walk_prepared());
+    let (mut steps, mut prep_steps) = (0, 0);
+    while rig.fs.walk_is_live() {
+        let prepared = rig.fs.walk_prepared();
+        let (_, reads) = step(&mut rig);
+        assert!(
+            reads <= u64::from(VOLUME_WALK_STEP_READS),
+            "{reads} reads in a step"
+        );
+        steps += 1;
+        prep_steps += usize::from(prepared);
+        assert!(steps < 5_000);
+    }
+    assert!(prep_steps >= 5, "{prep_steps} steps of sync for 20 files");
+    // A client that never syncs: its later writes are marked by the allocator's hook.
+    for (k, h) in open.iter().enumerate() {
+        rig.write(ROOT, *h, &pattern(k + 100, 900)).unwrap();
+        rig.close(ROOT, *h);
+    }
+    let _ = fill_volume(&mut rig, "/c");
+    for k in 0..20 {
+        let mut want = pattern(k, 900);
+        want.extend_from_slice(&pattern(k + 100, 900));
+        assert!(read_all(&mut rig, &format!("/o/f{k}")) == want, "f{k}");
+    }
+}
+
+#[test]
+fn inside_the_reserve_removals_and_the_services_own_writes_go_on_and_growing_writes_wait() {
+    use crate::tests_perm::OWNER;
+    let mut rig = Rig::new();
+    let n = fill_volume(&mut rig, "/d");
+    assert!(n > 12);
+    let mine = rig
+        .open(ROOT, b"/mine", p::WRITE | p::CREATE, 0o666)
+        .unwrap();
+    // Blocks come back, a walk shows them, and writes take them down to inside the reserve.
+    for k in 0..6 {
+        let path = format!("/d/f{k}");
+        rig.ok(ROOT, |w| {
+            p::path_call(p::Method::Unlink, path.as_bytes(), w)
+        });
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    let chunk = pattern(4, 900);
+    let (mut at, mut worst) = (0u64, 0u64);
+    while rig.fs.window_free() > 10 {
+        write_through_walks(&mut rig, mine, &mut at, &chunk, &mut worst);
+    }
+    assert!(rig.fs.window_free() > 0 && rig.fs.window_free() < 16);
+    for k in 6..9 {
+        let path = format!("/d/f{k}");
+        rig.ok(OWNER, |w| {
+            p::path_call(p::Method::Unlink, path.as_bytes(), w)
+        });
+    }
+    // The service's own write (a native session) goes on.
+    assert!(raw(&mut rig, |w| p::pwrite(mine, at, &chunk, w)).is_ok());
+    at += 900;
+    // A user's growing write waits for the walk.
+    let h = rig.open(OWNER, b"/mine", p::WRITE, 0).unwrap();
+    let answer = raw_as(&mut rig, OWNER, |w| p::pwrite(h, at, &chunk, w));
+    assert!(
+        matches!(answer, Err(s) if s.code() == p::WALKING),
+        "{answer:?}"
+    );
 }

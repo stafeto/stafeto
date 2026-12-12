@@ -133,7 +133,7 @@ impl Rig {
             && matches!(p::reply(reply.as_bytes()), Err(s) if s.code() == p::WALKING)
         {
             if self.fs.walk_is_live() {
-                self.fs.walk_steps_to_the_end().unwrap();
+                self.server.live_steps_to_the_end(&mut self.fs).unwrap();
             } else if self.fs.window_state().2 == 0 {
                 // No window yet (the first walk after the mount is the worker's, in steps).
                 self.fs.walk_begin();
@@ -148,7 +148,7 @@ impl Rig {
                 if !self.fs.walk_is_live() {
                     break;
                 }
-                self.fs.walk_steps_to_the_end().unwrap();
+                self.server.live_steps_to_the_end(&mut self.fs).unwrap();
             }
             reply = self.server.handle(&mut self.fs, who, 0, w.as_bytes());
             tries += 1;

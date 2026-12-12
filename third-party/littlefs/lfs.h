@@ -675,6 +675,8 @@ struct lfs_walk {
     uint32_t pairs;
     uint32_t claimed;
     uint32_t marked;
+    // the blocks claimed when the walk came to the directory it is in (pass 0)
+    uint32_t claimed_dir;
 };
 
 // Starts a walk: `bits` holds (block_count + 7) / 8 bytes, zeroed here.
@@ -688,6 +690,14 @@ int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
 // removes or moves an entry (an unlink, a rename) may have put one the walk has not come to into a
 // place it has passed. The blocks marked stay marked.
 void lfs_walk_rewind(struct lfs_walk *walk);
+
+// The walk goes through the entries of the directory it is in again (the marks stay).
+void lfs_walk_rewind_dir(struct lfs_walk *walk);
+
+// lfs_remove, for a volume with a walk beside the changes: the entries that follow the removed one in
+// its directory take lower ids, and the walk's place in that directory moves with them, so that it
+// misses no entry. Pass walk NULL when none runs.
+int lfs_walk_remove(lfs_t *lfs, struct lfs_walk *walk, const char *path);
 
 // Find info about a file or directory
 //

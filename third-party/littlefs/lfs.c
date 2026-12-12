@@ -5603,6 +5603,43 @@ void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits) {
     lfs_walk_restart_(walk);
 }
 
+void lfs_walk_rewind_dir(struct lfs_walk *walk) {
+    if (walk->state == 1 || walk->state == 2) {
+        walk->state = 1;
+        walk->id = 0;
+        walk->claimed = walk->claimed_dir;
+        walk->done = 0;
+    }
+}
+
+int lfs_walk_remove(lfs_t *lfs, struct lfs_walk *walk, const char *path) {
+    lfs_block_t pair[2] = {LFS_BLOCK_NULL, LFS_BLOCK_NULL};
+    uint16_t id = 0;
+    int lost = 0;
+    if (walk && !walk->done && (walk->state == 1 || walk->state == 2)) {
+        lfs_mdir_t cwd;
+        const char *p = path;
+        lfs_stag_t tag = lfs_dir_find(lfs, &cwd, &p, &id);
+        if (tag >= 0) {
+            pair[0] = cwd.pair[0];
+            pair[1] = cwd.pair[1];
+        } else {
+            lost = 1;
+        }
+    }
+    int err = lfs_remove(lfs, path);
+    if (err) {
+        return err;
+    }
+    if (lost) {
+        lfs_walk_rewind(walk);
+    } else if (pair[0] != LFS_BLOCK_NULL && lfs_pair_cmp(pair, walk->dir.pair) == 0
+            && (id < walk->id || (walk->state == 2 && id == walk->id))) {
+        walk->id -= 1;
+    }
+    return 0;
+}
+
 void lfs_walk_rewind(struct lfs_walk *walk) {
     lfs_walk_restart_(walk);
     if (walk->pass == 0) {
@@ -5614,11 +5651,14 @@ void lfs_walk_rewind(struct lfs_walk *walk) {
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
     // The walk runs beside the changes: the directory it stands in is read again (its entries
     // may have been written since the last step, the pair itself stays where it is).
-    if (!walk->done && walk->state == 1) {
+    if (!walk->done && (walk->state == 1 || walk->state == 2)) {
         int err = lfs_dir_fetch(lfs, &walk->dir, walk->dir.pair);
         if (err) {
             return err;
         }
+        // a commit may have split the directory: the pair after it is the one the commit made
+        walk->tail[0] = walk->dir.tail[0];
+        walk->tail[1] = walk->dir.tail[1];
     }
     while (!walk->done) {
         if (walk->state == 0) {
@@ -5664,6 +5704,7 @@ int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
             walk->tail[1] = next.tail[1];
             walk->id = 0;
             walk->state = 1;
+            walk->claimed_dir = walk->claimed;
         }
         if (walk->state == 1) {
             while (walk->id < walk->dir.count) {
