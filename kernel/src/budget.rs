@@ -61,6 +61,10 @@ pub struct Budget {
     notice: Option<Source>,
     /// Its place in the cleanup queue once nothing refers to it.
     cleanup: Item,
+    /// How often its event fired (`fire`) and how often that brought the thread's replenishment
+    /// (the kernel tests read both).
+    #[cfg(feature = "ktest")]
+    fired: [u32; 2],
 }
 
 /// The bits of an overrun notification: bit 0. Posts that stand in the
@@ -116,6 +120,8 @@ pub fn create(
         level: 1,
         notice: notice.map(|(channel, _)| Source::new(channel)),
         cleanup: Item::new(),
+        #[cfg(feature = "ktest")]
+        fired: [0; 2],
     };
     let b = process::paid_alloc(payer, budget).inspect_err(|_| {
         if let Some((channel, _)) = notice {
@@ -376,6 +382,11 @@ pub unsafe fn fire(e: NonNull<Entry>) {
     unsafe {
         let b = of_entry(e);
         let thread = (*b.as_ptr()).thread;
+        #[cfg(feature = "ktest")]
+        {
+            (*b.as_ptr()).fired[0] += 1;
+            (*b.as_ptr()).fired[1] += u32::from(thread.is_some());
+        }
         if thread.is_some()
             && (*b.as_ptr()).server.take_notice()
             && let Some(source) = (*b.as_ptr()).notice.as_mut()
@@ -441,7 +452,7 @@ pub unsafe fn clean(b: NonNull<Budget>, level: u8) {
 }
 
 #[cfg(feature = "ktest")]
-pub use test_access::{bound_thread, entry_deadline, in_use, level_of};
+pub use test_access::{bound_thread, entry_deadline, fire_counts, in_use, level_of};
 
 /// What the kernel tests read here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -464,6 +475,13 @@ mod test_access {
         // SAFETY: the test holds a reference; only the entry is read.
         let e = unsafe { &(*b.as_ptr()).entry };
         e.is_linked().then(|| e.deadline())
+    }
+
+    /// How often the event of `b` fired, and how often a firing replenished its thread.
+    pub fn fire_counts(b: NonNull<Budget>) -> (u32, u32) {
+        // SAFETY: as above.
+        let f = unsafe { (*b.as_ptr()).fired };
+        (f[0], f[1])
     }
 
     /// The level whose heap holds the event of `b`.

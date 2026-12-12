@@ -292,6 +292,21 @@ pub fn start(t: NonNull<Thread>) -> Result<(), Error> {
     Ok(())
 }
 
+/// `start` with the time of the start given: the kernel tests that keep their own clock start a
+/// thread at a time of theirs. The thread must run on this CPU.
+#[cfg(feature = "ktest")]
+pub fn start_at(t: NonNull<Thread>, now: u64) -> Result<(), Error> {
+    crate::obj::assert_held();
+    if !thread::mark_started(t) {
+        return Err(Error::BadState);
+    }
+    thread::retain(t);
+    assert!(is_local(t), "start_at: the thread runs on another CPU");
+    // SAFETY: as in `start`.
+    unsafe { local().sched.lock().s.start(t, now) }.expect("a thread that started before");
+    Ok(())
+}
+
 /// Whether the thread `t` runs on this CPU, which changes its scheduling
 /// state (cmd.rs).
 #[inline(always)]
@@ -448,6 +463,11 @@ pub fn unbind_budget(
     Ok(server)
 }
 
+/// The time a kernel test that keeps a clock of its own gives the replenishments that it fires (0
+/// for the counter): `replenish` reads the counter otherwise.
+#[cfg(feature = "ktest")]
+pub static REPLENISH_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// REPLENISH: the replenishment event of the budget of `t`, a thread of this
 /// CPU, fired (budget::fire): the thread goes back to its own level, and the
 /// slot of one that waits follows it in its queue, as after a change of its
@@ -455,6 +475,11 @@ pub fn unbind_budget(
 pub fn replenish(t: NonNull<Thread>) {
     crate::obj::assert_held();
     let now = timer::now();
+    #[cfg(feature = "ktest")]
+    let now = match REPLENISH_AT.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => now,
+        test_now => test_now,
+    };
     let waits = locked(|k| {
         // SAFETY: the thread is alive: the budget names it while it is bound,
         // and the scheduler's threads are alive.
