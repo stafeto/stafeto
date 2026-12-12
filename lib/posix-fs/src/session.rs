@@ -44,6 +44,41 @@ pub const fn window_left(start: u64, now: u64, window: u64) -> u64 {
     start.saturating_add(window).saturating_sub(now)
 }
 
+/// How long a read request is sent again to the next instance after its session closed: from the
+/// first close of the call, the window of the busy service (6.2 s). The pauses of init between
+/// instances grow 100, 200, 400, 800 ms, and the wait for the root of the next instance is the
+/// call's own (`NO_ROOT_TRIES`).
+pub const RESEND_WINDOW_NS: u64 = 6_200_000_000;
+
+/// The session of a read request closed at `now` (the service went): `first_closed_at` is the time
+/// of the first close of this call (None for the first). The answer is the time the window counts
+/// from, when the request is sent again to the next instance, and None when the window is spent: the
+/// call ends with EIO. A request that changes is never sent again (the caller decides that).
+pub const fn resend_after_closed(first_closed_at: Option<u64>, now: u64) -> Option<u64> {
+    match first_closed_at {
+        None => Some(now),
+        // The break: the one resend of the first version, whatever time is left.
+        Some(_) if cfg!(feature = "break-posix-one-resend") => None,
+        Some(first) => {
+            if window_left(first, now, RESEND_WINDOW_NS) == 0 {
+                None
+            } else {
+                Some(first)
+            }
+        }
+    }
+}
+
+/// What ends the pause before a request is sent again: a handler without SA_RESTART ran (the pause
+/// ended with EINTR) and the call ends with it, unless the operation has no EINTR in POSIX (`firm`,
+/// the pause goes to its end).
+pub const fn resend_pause_ends_call(pause: Result<(), i32>) -> Option<i32> {
+    match pause {
+        Ok(()) => None,
+        Err(errno) => Some(errno),
+    }
+}
+
 /// The start of the window for a new root, given the mark of an earlier call (`seen`, 0 for
 /// none): the first call that finds the root dead gives `now` (never 0), and every later call
 /// the same start, so that a service init marked broken (the process service gives its last,
@@ -61,6 +96,53 @@ mod tests {
     use super::*;
 
     const WINDOW: u64 = 6_200_000_000;
+
+    /// A read request whose session closed again and again (instances that end at their first
+    /// request) is sent on to each new instance while the window of its first close lasts, and
+    /// ends with EIO once it is spent.
+    #[test]
+    #[cfg(not(feature = "break-posix-one-resend"))]
+    fn a_read_request_is_sent_again_until_the_window_of_its_first_close_is_spent() {
+        // The first close starts the window.
+        assert_eq!(resend_after_closed(None, 1_000), Some(1_000));
+        // The closes after it, 100, 300, 700 and 1,500 ms later (init's pauses): sent again.
+        let first = 1_000;
+        for later in [100u64, 300, 700, 1_500, 6_199] {
+            assert_eq!(
+                resend_after_closed(Some(first), first + later * 1_000_000),
+                Some(first),
+                "{later} ms"
+            );
+        }
+        // Spent at the end of the window and after it.
+        assert_eq!(
+            resend_after_closed(Some(first), first + RESEND_WINDOW_NS),
+            None
+        );
+        assert_eq!(
+            resend_after_closed(Some(first), first + RESEND_WINDOW_NS + 5_000_000_000),
+            None
+        );
+        // A clock that stands still, or went back, does not spend it.
+        assert_eq!(resend_after_closed(Some(first), 0), Some(first));
+    }
+
+    /// The signal case: the pause before a resend that a handler without SA_RESTART ended carries
+    /// its errno to the call (EINTR); a pause that ran to its end sends the request again.
+    #[test]
+    fn a_signal_in_the_pause_before_a_resend_ends_the_call_with_its_errno() {
+        assert_eq!(resend_pause_ends_call(Ok(())), None);
+        assert_eq!(resend_pause_ends_call(Err(4)), Some(4));
+    }
+
+    /// The first version sent a read request again once: the second close of a call is its end
+    /// (the break `break-posix-one-resend` of the row `diechain`).
+    #[test]
+    #[cfg(feature = "break-posix-one-resend")]
+    fn the_one_shot_resend_ends_the_call_at_its_second_close() {
+        assert_eq!(resend_after_closed(None, 5), Some(5));
+        assert_eq!(resend_after_closed(Some(5), 6), None);
+    }
 
     /// A model of the passes of a changing call on one session: a pass answers BUSY twice, and the
     /// session dies during the pause before the third. The call must have asked about the session

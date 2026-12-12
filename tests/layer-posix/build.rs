@@ -64,6 +64,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_WALKING", "walking"),
         ("CARGO_FEATURE_PHASE_STATSTORM", "statstorm"),
         ("CARGO_FEATURE_PHASE_RESTARTLOOP", "restartloop"),
+        ("CARGO_FEATURE_PHASE_DIECHAIN", "diechain"),
         ("CARGO_FEATURE_PHASE_ROLLBACK", "rollback"),
         ("CARGO_FEATURE_PHASE_ROLLBACKREREAD", "rollbackreread"),
         ("CARGO_FEATURE_PHASE_COPYRACE", "copyrace"),
