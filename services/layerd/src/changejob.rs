@@ -10,10 +10,9 @@
 //!   index (the reaper's, `reaper`), or
 //! - one call to the data file service or to the lower set (a batch of `LOWER_PER_STEP` calls
 //!   for the listing of the emptiness check), with the changes to the index that call makes
-//!   visible, the exceptions being the step of a rename over a directory, which makes two
-//!   renames (the target into `work/`, the source over its name) and a third when the second
-//!   fails (the target goes back), and the step of a link over a file (the rename and the
-//!   removal of the file).
+//!   visible. A rename over a directory is three steps (the target into `work/`, the source over
+//!   its name, and when the second fails the target back): the first two took 8,264 and 10,326
+//!   ticks in `layer-steps`, so one step of both would pass the gate of 18,369.
 //!
 //! The phases: `PlainA` and `PlainB` make the paths plain; `WalkA` and `WalkB` walk the directory
 //! part; `LowerA` and `LowerB` stat the lower directories below the deepest one of the layer;
@@ -673,7 +672,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             Phase::Empty => 1400,
             Phase::LowerA | Phase::LowerB => {
                 let leg = self.leg(self.phase == Phase::LowerB);
-                3000 + leg.plain[..leg.lpos].iter().filter(|&&c| c == b'/').count() as u64
+                4000 + leg.plain[..leg.lpos].iter().filter(|&&c| c == b'/').count() as u64
             }
             Phase::Commit
                 if matches!(self.stages.get(self.pc), Some(Stage::Ensure { .. }))

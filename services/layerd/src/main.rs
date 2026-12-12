@@ -4301,6 +4301,23 @@ impl Service<0> for Layerd {
     #[cfg(feature = "steps")]
     fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
         LONGEST_WALL.fetch_max(sample.wall, core::sync::atomic::Ordering::Relaxed);
+        // The steps of the rename stage of a change job (the detail 3000 and the number of the
+        // step of the stage): the longest of each is told when it grows, for the measurement of
+        // the rename over a directory (#910).
+        if (3000..3010).contains(&sample.detail) {
+            static LONGEST: [core::sync::atomic::AtomicU64; 10] =
+                [const { core::sync::atomic::AtomicU64::new(0) }; 10];
+            let at = (sample.detail - 3000) as usize;
+            if sample.took
+                > LONGEST[at].fetch_max(sample.took, core::sync::atomic::Ordering::Relaxed)
+            {
+                rt::println!(
+                    "layerd: rename stage step {} took {} ticks",
+                    sample.detail - 3000,
+                    sample.took
+                );
+            }
+        }
     }
 
     fn between_requests(&mut self) {

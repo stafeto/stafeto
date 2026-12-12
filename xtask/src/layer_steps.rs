@@ -1032,6 +1032,25 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         walls.iter().max().copied().unwrap_or(0),
         walls.len()
     );
+    // The steps of the rename stage of a change job, the longest of each (step 0 is also the
+    // step of a rename over a file; 1 and 2 are the second and third rename of a rename over a
+    // directory: told only).
+    let mut rename_steps: [u64; 10] = [0; 10];
+    for l in &output.lines {
+        if let Some(rest) = l.split_once("layerd: rename stage step ").map(|p| p.1)
+            && let Some((n, rest)) = rest.split_once(" took ")
+            && let (Ok(n), Some(t)) = (
+                n.parse::<usize>(),
+                rest.split(' ').next().and_then(|t| t.parse::<u64>().ok()),
+            )
+            && n < 10
+        {
+            rename_steps[n] = rename_steps[n].max(t);
+        }
+    }
+    println!(
+        "layer-steps: the longest steps of the rename stage of a change job by step (ticks): {rename_steps:?}"
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
