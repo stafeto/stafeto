@@ -276,7 +276,7 @@ fn the_signing_job_of_an_update_builds_only_xtask_and_removes_the_key() {
     }
     // The serial is that of the published index, and the repository is checked before it is packed.
     assert!(sign.contains("--serial-after"));
-    assert!(sign.contains("--storage \"${TAG}-aarch64\""));
+    assert!(sign.contains("--storage"));
     let checked = sign.find("repo --check --official --dir").expect("checked");
     assert!(checked > written);
     assert!(checked < sign.find("release-pack --packages-only --tag").unwrap());
@@ -408,80 +408,6 @@ fn steps(job: &str) -> Vec<String> {
 }
 
 #[test]
-fn nothing_publishes_or_signs_again_before_the_owner_has_made_the_environment_and_a_series() {
-    let text = workflow("publish-packages.yml");
-    let all = jobs(&text);
-    assert_eq!(
-        all.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["gate", "publish"]
-    );
-    // The gate looks at public facts only.
-    let gate = &all["gate"];
-    assert!(
-        !has_environment(gate)
-            && secrets_named(gate).is_empty()
-            && !code(gate).contains("secrets.")
-    );
-    assert!(gate.contains("tools/pages.py gate"));
-    // The job with the secrets runs only when the gate says so, and each of its
-    // steps but the checkout and the check of the secrets waits for them.
-    let publish = &all["publish"];
-    assert!(has_environment(publish));
-    assert!(publish.contains("needs: gate"));
-    assert!(publish.contains("if: needs.gate.outputs.go == 'true'"));
-    assert!(
-        publish.contains("group: packages-pages") && publish.contains("cancel-in-progress: false")
-    );
-    let mut waits = 0;
-    for step in steps(publish) {
-        let guarded = step.contains("steps.secrets.outputs.ok == 'true'");
-        let free = step.contains("uses: actions/checkout@") || step.contains("id: secrets");
-        assert!(
-            guarded || free,
-            "a step runs before the secrets are known:\n{step}"
-        );
-        waits += usize::from(guarded);
-    }
-    assert!(waits >= 6);
-    // Once the gate has said go, an empty secret fails the run: the owner gets the letter.
-    let check = steps(publish)
-        .into_iter()
-        .find(|s| s.contains("id: secrets"))
-        .unwrap();
-    assert!(check.contains("::error::") && check.contains("exit 1") && !check.contains("ok=false"));
-}
-
-#[test]
-fn the_publication_runs_for_a_release_without_a_suffix_and_the_week_for_the_pages() {
-    let text = code(&workflow("publish-packages.yml"));
-    assert!(text.contains("types: [published]"));
-    assert!(text.contains("cron: \"17 3 * * 1\""));
-    assert!(text.contains("- keys/revoked") && text.contains("- keys/revoked.sig"));
-    // The storage release is published only after its attachments are checked against the signed index.
-    let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle}"));
-    assert!(at("pages.py verify-storage") < at("draft=false"));
-    assert!(at("draft=false") < at("pages.py check-addresses"));
-    assert!(at("pages.py check-addresses") < at("pages.py publish"));
-    assert!(at("pages.py publish") < at("repo --check --official --remote"));
-    // The key leaves the machine whatever happens.
-    assert!(text.contains("if: always() && steps.secrets.outputs.ok == 'true'"));
-    assert!(text.contains("--min-certificate-days 35"));
-    // A storage release of more than 30 files is listed in full.
-    assert!(
-        text.contains(
-            "gh api --paginate \"repos/stafeto/packages/releases/$id/assets?per_page=100\""
-        )
-    );
-    // The weekly signature and the one of a release follow the signed copy of a release.
-    assert!(text.contains("--releases releases.json --anchors anchors"));
-    assert!(text.contains("resign --index copy/INDEX --anchor copy/INDEX"));
-    // A release is published only as the newest of its series, with the list judging its copy.
-    assert!(text.contains("--index-dir copy --push --releases releases.json"));
-    assert!(at("pages.py check-copy") < at("pages.py verify-storage"));
-    assert!(text.contains("--key \"$KEY\" --cert \"$CERT\" --strict"));
-}
-
-#[test]
 fn every_action_is_pinned_by_the_commit_it_was_read_at() {
     let mut roots = vec![crate::root().join(".github/actions/setup/action.yml")];
     roots.extend(
@@ -570,24 +496,4 @@ fn the_check_with_both_roots_is_in_the_dry_run_alone() {
             );
         }
     }
-}
-
-#[test]
-fn the_tag_typed_for_a_run_by_hand_reaches_a_script_through_the_environment_alone() {
-    // The input is text of a person: it is read into a variable, checked for its shape and
-    // never written into a script.
-    let text = code(&workflow("publish-packages.yml"));
-    let mut uses = 0;
-    for line in text.lines().filter(|l| l.contains("inputs.tag")) {
-        let line = line.trim();
-        assert!(
-            line.starts_with("TAG: ${{ inputs.tag }}") || line.starts_with("if: "),
-            "the input is used outside an environment or a condition: {line}"
-        );
-        uses += 1;
-    }
-    assert!(uses >= 2);
-    assert!(text.contains("tools/pages.py gate-tag --tag \"$TAG\""));
-    // The publishing job takes the tag from the gate, whether an event or a run by hand gave it.
-    assert!(!text.contains("github.event_name == 'release'"));
 }

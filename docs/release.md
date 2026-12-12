@@ -1,6 +1,6 @@
 # Releases
 
-A release is a tag `v<version>` on a commit of `main`. From the series 0.8 the files are built, signed and published on the owner's Mac by a chain of local commands, set up once by the owner as `docs/release-local.md` says; this page is the procedure of each release. The chain of GitHub Actions of the earlier releases (`.github/workflows/release.yml` and `publish-packages.yml`) is described further down, under "The chain of GitHub Actions"; it stays in the tree for the time the workflows run again and is not the gate.
+A release is a tag `v<version>` on a commit of `main`. From the series 0.8 the files are built, signed and published on the owner's Mac by one program, `tools/sign/stafeto-sign`, as `docs/release-local.md` says; this page is the procedure of each release. The chain of GitHub Actions of the earlier releases (`.github/workflows/release.yml` and `publish-packages.yml`) is described further down, under "The chain of GitHub Actions"; it stays in the tree for the time the workflows run again and is not the gate.
 
 ## The package host
 
@@ -14,32 +14,20 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 
        git tag -a v0.8.0 -m "stafeto 0.8.0"
 
-   The owner reads the diff of `xtask/`, `lib/` and `Cargo.lock` since the commit the signer last pinned, puts `main` and the tag into the mirror through a bundle (`git bundle create`, then `git fetch` into `/var/stafeto-mirror/stafeto.git` as root) and pins the `xtask` built from the tag if the series is new (`docs/release-local.md`, steps 2, 3 and 7).
+4. Build, sign and upload with the signer (`docs/release-local.md`). It makes a clean worktree of the tag, runs `release-build` (the check of the ABI fingerprint, the packages carried from the signed index of the series when it is published and built otherwise, both boot images, the kernel and the stage of `tools/dist.py`), then `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It refuses an unknown tag, a tag whose `Cargo.toml` names another version, a worktree with changes and an `INDEX` of another series, makes the archives, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and puts the archives into the bucket of the releases under `v<version>/`. The build may run for up to two hours:
 
-4. Build the files as the build user, which clones the tag from the mirror and runs `release-build` (the check of the ABI fingerprint, the packages carried from the signed index of the series when it is published and built otherwise, both boot images, the kernel and the stage of `tools/dist.py`):
+       tools/sign/stafeto-sign release v0.8.0
 
-       sudo -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
+   The files of the build stay in `~/scratchpad/stafeto-release/v0.8.0/input` and the archives in `~/scratchpad/stafeto-release/v0.8.0/dist` (the files of "What the release holds").
+5. When the index cache has run out (the index and its signature are uploaded with `Cache-Control: max-age=300`, so five minutes after the upload), check what clients see:
 
-   The files are left in `/var/stafeto-build/out/v0.8.0/input`. It may run for up to two hours.
-5. Sign and upload with Touch ID for `sudo`. The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the directory of the build user, refuses a file that another user owns or can write and any link, and runs `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It keeps the signed copy of the index as the anchor of the series, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and clears the cache of the index paths:
+       cargo xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
 
-       sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
+6. The owner publishes the archives and the notes (the release of `stafeto/stafeto` on GitHub, as far as GitHub lets it: "What stays on GitHub"). The text of the notes comes from `tools/release-notes.py`, which takes the summary of `docs/releases/<version>.md`. Push the tag when the release is published.
+7. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
+8. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
 
-   The signed files stay in `/Users/Shared/stafeto-release/v0.8.0/signed`.
-6. Make the archives from the signed files, as the build user:
-
-       sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
-
-   They are in `/var/stafeto-build/out/v0.8.0/dist` (the files of "What the release holds").
-7. When the index cache has run out (the index and its signature are uploaded with `Cache-Control: max-age=300`, so five minutes after the upload), check what clients see:
-
-       /usr/local/libexec/stafeto-xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
-
-8. The owner publishes the archives and the notes (the release of `stafeto/stafeto` on GitHub, as far as GitHub lets it: "What stays on GitHub"). The text of the notes comes from `tools/release-notes.py`, which takes the summary of `docs/releases/<version>.md`. Push the tag when the release is published.
-9. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
-10. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
-
-The weekly signature of every series with an anchor is the job of launchd on the same Mac (`docs/release-local.md`, step 6): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
+The weekly signature of every series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
 
 ## Before the tag
 
@@ -54,19 +42,19 @@ Do these in this order, and set no tag before every line holds. The version bump
 
 ## The dry run
 
-The dry run makes a throwaway root and release key in a temporary directory, signs a demonstration repository, signs it again, shows that a changed index and a changed `xtask` are refused, and deletes the directory. It builds `xtask` with the cargo of the owner's own account; the real signer never builds:
+The dry run makes a throwaway root and release key in a temporary directory, signs a demonstration repository, signs it again, shows that a changed index is refused, and deletes the directory:
 
     tools/sign/stafeto-sign --dry-run resign
     tools/sign/stafeto-sign --dry-run release v0.8.0
 
-The first prints `resign <series> serial 2 ...` and ends with "a changed xtask is refused". The second prints the commands a release would run and runs none of them. Set no tag before both have passed.
+The first prints `resign <series> serial 2 ...` and ends with "refused a changed copy of it". The second prints the commands a release would run and runs none of them. Set no tag before both have passed.
 
 ## What stays on GitHub
 
 While the organization is flagged, what GitHub shows to the public is limited, and this page does not rely on it:
 
-- The release of `stafeto/stafeto` and its pages can be seen by the owner alone. The owner publishes the archives of step 8 there when the page can be opened, and otherwise keeps `/var/stafeto-build/out/<tag>/dist` and the notes as the record.
-- The index of the series 0.7 stays on the pages of GitHub (`stafeto/packages`, the branch `gh-pages`). The signer signs it again from its anchor each week (step 6 of `docs/release-local.md`), and the owner pushes the new `INDEX` and `INDEX.sig` of the series to the branch whenever GitHub accepts the push. When it does not, the index of 0.7 runs out 30 days after its last signature and `pkg update` of the images of 0.7.0 fails; nothing in the tree can remove that.
+- The release of `stafeto/stafeto` and its pages can be seen by the owner alone. The owner publishes the archives of step 6 there when the page can be opened, and otherwise keeps `~/scratchpad/stafeto-release/<tag>/dist` and the notes as the record.
+- The index of the series 0.7 stays on the pages of GitHub (`stafeto/packages`, the branch `gh-pages`). The signer signs it again from its anchor each week ("The weekly signature" of `docs/release-local.md`), and the owner pushes the new `INDEX` and `INDEX.sig` of the series to the branch whenever GitHub accepts the push. When it does not, the index of 0.7 runs out 30 days after its last signature and `pkg update` of the images of 0.7.0 fails; nothing in the tree can remove that.
 - The branch `release-0.N`, the tag and `packages/published-serial.txt` are git operations on the repository and wait for GitHub when it refuses a push.
 - The images of the series 0.8 name the host of `packages/host.txt`, so the series 0.8 does not depend on the pages of GitHub once the domain is set.
 
@@ -311,8 +299,7 @@ signature all follow it.
      of the artifact except `pkg/` with package files, `src/` and `carried.txt`
      before the key is written. It signs the packages again
      (`pkg-sign`), writes the index (`repo --from --official --serial-after
-     https://stafeto.github.io/packages/<series>/aarch64 --storage
-     v<series>-pkgs.<k>-aarch64`: the serial is that of the index on the pages plus
+     https://stafeto.github.io/packages/<series>/aarch64 --storage`: the serial is that of the index on the pages plus
      one), removes the key, checks the repository with the roots of the tree
      (`repo --check --official`) and packs the files (`release-pack
      --packages-only`).

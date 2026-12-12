@@ -25,8 +25,6 @@ of stafeto/packages.
                   packages-only release is free
   new-files       the package files and source archives of a release that its
                   storage release takes (the carried packages are in theirs)
-  verify-storage  the attachments of the draft of the storage release are
-                  the files of the signed index and no others
   check-addresses every address of the index answers with the size it says
   publish         the index of a release, signed again with a serial above the
                   one on the pages, into the branch
@@ -57,7 +55,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves 
 from pkg_host import pkg_host  # noqa: E402
 
 PAGES = pkg_host()
-STORAGE = "https://github.com/stafeto/packages/releases/download"
 RELEASES = "https://github.com/stafeto/stafeto/releases/download"
 ARCH = "aarch64"
 EXPIRES_MIN_DAYS = 14
@@ -386,32 +383,6 @@ def fetch_text(url: str):
         raise
 
 
-# ---- the storage release ----
-
-def verify_storage(index: Path, storage: str, directory: Path) -> int:
-    """The attachments in `directory` are, name for name, the files of the
-    index that point into the storage release `storage`: same size and SHA-256
-    for the package files; a source archive only has to be named by an entry.
-    Returns the number of attachments."""
-    prefix = f"{STORAGE}/{storage}/"
-    wanted: dict[str, tuple[int | None, str | None]] = {}
-    for e in entries(index.read_text()):
-        if e.get("file", "").startswith(prefix):
-            wanted[e["file"][len(prefix):]] = (int(e["size"]), e["sha256"])
-        if e.get("source", "").startswith(prefix):
-            wanted[e["source"][len(prefix):]] = (None, None)
-    have = {p.name: p for p in directory.iterdir() if p.is_file()}
-    extra, short = sorted(set(have) - set(wanted)), sorted(set(wanted) - set(have))
-    if extra:
-        raise Refusal(f"the storage release {storage} holds {', '.join(extra)}, which the signed index does not name")
-    if short:
-        raise Refusal(f"the storage release {storage} lacks {', '.join(short)}, which the signed index names")
-    for name, (size, digest) in wanted.items():
-        if size is not None and (have[name].stat().st_size != size or sha256_file(have[name]) != digest):
-            raise Refusal(f"{name} in the storage release is not the file of the signed index (size or SHA-256)")
-    return len(wanted)
-
-
 def head(url: str) -> tuple[int, int | None]:
     request = urllib.request.Request(url, method="HEAD")
     try:
@@ -645,10 +616,6 @@ def main() -> None:
     d.add_argument("--releases", type=Path, required=True)
     n = steps.add_parser("new-files")
     n.add_argument("--dir", type=Path, required=True)
-    v = steps.add_parser("verify-storage")
-    v.add_argument("--index", type=Path, required=True)
-    v.add_argument("--storage", required=True)
-    v.add_argument("--dir", type=Path, required=True)
     c = steps.add_parser("check-addresses")
     c.add_argument("--index", type=Path, required=True)
     for name in ("publish", "weekly"):
@@ -690,8 +657,6 @@ def main() -> None:
         print(f"pages: no draft of the series {args.series} is waiting and {args.tag} is a new name")
     elif args.step == "new-files":
         print(" ".join(str(p) for p in new_files(args.dir)))
-    elif args.step == "verify-storage":
-        print(f"pages: {verify_storage(args.index, args.storage, args.dir)} attachments are the files of the signed index")
     elif args.step == "check-addresses":
         print(f"pages: {check_addresses(args.index)} addresses answer")
     elif args.step == "publish":

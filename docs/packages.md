@@ -617,12 +617,14 @@ link programs (for a package with programs) and `build-depends <name>
   carried or built by its `recipe`, with no image, kernel or stage, and the build
   refuses a base package, a new package, a package that leaves, a lower version and
   a carried package linked with another relibc than the tree pins.
-- `cargo xtask repo --from DIR [--storage NAME]` writes `INDEX`, `INDEX.sig`,
+- `cargo xtask repo --from DIR [--storage]` writes `INDEX`, `INDEX.sig`,
   `revoked` and `revoked.sig` next to the package files of `DIR`, from their
-  `meta`, without a build; with `--storage v0.3.0-aarch64` the new files and
-  their source archives get the address
-  `https://github.com/stafeto/packages/releases/download/NAME/<file>`, the
-  carried ones keep theirs; `--serial` is required, or `--serial-after ADDRESS` takes the serial of
+  `meta`, without a build; with `--storage` the new files and their source
+  archives get the address `<host>/<series>/aarch64/<file>` on the package host
+  (`pkg::official_address()`, next to the index), and a carried file whose
+  address is in a storage release of `stafeto/packages` on GitHub
+  (`.../download/v<X.Y.Z>-aarch64/<file>`) moves to `<host>/<X.Y>/aarch64/<file>`;
+  a carried address on the host stays, and any other address is refused; `--serial` is required, or `--serial-after ADDRESS` takes the serial of
   the index published at `ADDRESS` plus one after the roots accepted its signature (1 when there is none). `repo --check --official` verifies with the roots
   of `keys/` and `--official` takes `keys/revoked` and `keys/revoked.sig`
   as the list. `repo --check --official --remote ADDRESS` fetches the index, the list and every

@@ -186,7 +186,7 @@ jobs:
           cargo xtask image-repack target/stafeto-release/boot-full.img --packages "$dir"
           series=$(echo "$VERSION" | cut -d. -f1,2)
           cargo xtask repo --from "$dir" --official --key "$KEY" --cert "$CERT" \
-            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage "v$VERSION-aarch64"
+            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage
 
       - name: Remove the key
         if: always()

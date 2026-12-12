@@ -1,9 +1,0 @@
-# The two sudo rules of the local release chain (docs/release-local.md).
-# Install with:   sudo visudo -f /etc/sudoers.d/stafeto
-# Replace `sergey` with the user name the agents run as; check the names of the two
-# hidden users with `dscl . -list /Users | grep _stafeto`.
-#
-# Each rule lets that user run one root-owned script, as one hidden user, without a
-# password. The key stays in the home of _stafetosign (mode 0600) and no agent can read it.
-sergey ALL=(_stafetosign) NOPASSWD: /usr/local/libexec/stafeto-sign
-sergey ALL=(_stafetobuild) NOPASSWD: /usr/local/libexec/stafeto-build
