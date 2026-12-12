@@ -1,0 +1,47 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Certificate of the stafeto package host. CloudFront takes certificates from
+  us-east-1 only, so this stack is created there and package-host.yaml (in
+  eu-central-1) takes its ARN as a parameter.
+
+# Deploy (the owner does; nothing here is deployed by a script of the tree):
+#   aws cloudformation deploy --region us-east-1 --stack-name stafeto-package-host-cert \
+#     --template-file tools/aws/package-host-cert.yaml \
+#     --parameter-overrides DomainName=<PKG_HOST> HostedZoneId=<ZONE_ID>
+# With a HostedZoneId the validation records are made in that Route 53 zone and
+# the stack finishes by itself (about 30 minutes at most). Without one the stack
+# waits until the owner adds the CNAME that ACM shows for the certificate, in
+# the console or in `aws acm describe-certificate`.
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Host name of the packages (pkg.<domain>), the name the images carry.
+    AllowedPattern: "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$"
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Route 53 zone of the domain; empty when the DNS is kept elsewhere.
+
+Conditions:
+  ZoneGiven: !Not [!Equals [!Ref HostedZoneId, ""]]
+
+Resources:
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions: !If
+        - ZoneGiven
+        - - DomainName: !Ref DomainName
+            HostedZoneId: !Ref HostedZoneId
+        - !Ref AWS::NoValue
+      Tags:
+        - Key: project
+          Value: stafeto
+
+Outputs:
+  CertificateArn:
+    Description: Parameter CertificateArn of package-host.yaml.
+    Value: !Ref Certificate
