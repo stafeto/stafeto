@@ -94,9 +94,25 @@ pub fn which_break() -> usize {
 #[cfg(feature = "idle-probe")]
 static WATCH: AtomicBool = AtomicBool::new(false);
 
+/// The quiet windows the watch judged, and those that met a stall of the host (a span of
+/// `kcore::idlepoll::SPAN_MAX` ticks or more from the last look at the interrupt to the look after the
+/// window): the test of the interrupt prints both with the end of the watch, so that a kernel that
+/// lengthens every window shows in the count of stalls.
+#[cfg(feature = "idle-probe")]
+static JUDGED: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "idle-probe")]
+static STALLED: AtomicU32 = AtomicU32::new(0);
+
 /// The test of the interrupt stops the watch.
 #[cfg(feature = "idle-probe")]
 pub fn watch(on: bool) {
+    if !on && WATCH.load(Ordering::Relaxed) {
+        kprintln!(
+            "idle poll  windows judged {}, stalled {}",
+            JUDGED.load(Ordering::Relaxed),
+            STALLED.load(Ordering::Relaxed)
+        );
+    }
     WATCH.store(on, Ordering::Relaxed);
 }
 
@@ -205,7 +221,15 @@ pub fn poll(window: u64) -> Polled {
     word.swap(POLLING, Ordering::Relaxed);
     let end = arch::timer::now() + window;
     let mut quiet = false;
+    // The counter at the last look at the interrupt, for the judgment of the window (probe kernels).
+    #[cfg(feature = "idle-probe")]
+    #[allow(unused_assignments)]
+    let mut look_at = 0u64;
     loop {
+        #[cfg(feature = "idle-probe")]
+        {
+            look_at = arch::timer::now();
+        }
         #[cfg(not(feature = "break-idle-irq"))]
         if arch::irq_pending() {
             break;
@@ -221,8 +245,25 @@ pub fn poll(window: u64) -> Polled {
     }
     let old = word.fetch_and(!(POLLING | BELL), Ordering::Acquire);
     #[cfg(feature = "idle-probe")]
-    if quiet && old & BELL == 0 && WATCH.load(Ordering::Relaxed) && arch::irq_pending() {
-        kprintln!("idle poll  an interrupt was pending at the end of the window");
+    #[cfg(feature = "idle-probe")]
+    if quiet && old & BELL == 0 && WATCH.load(Ordering::Relaxed) {
+        use kcore::idlepoll::{Window, judge_window};
+        let pending = arch::irq_pending();
+        let span = arch::timer::now().saturating_sub(look_at);
+        JUDGED.fetch_add(1, Ordering::Relaxed);
+        match judge_window(span, pending) {
+            Window::Quiet => {}
+            Window::Late => {
+                kprintln!("idle poll  an interrupt was pending at the end of the window");
+            }
+            Window::Stalled => {
+                STALLED.fetch_add(1, Ordering::Relaxed);
+            }
+            Window::StalledPending => {
+                STALLED.fetch_add(1, Ordering::Relaxed);
+                kprintln!("idle poll  a stall of {span} ticks lay before the look: not counted");
+            }
+        }
     }
     let bell = old & BELL != 0;
     Polled {
