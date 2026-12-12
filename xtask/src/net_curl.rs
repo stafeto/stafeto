@@ -193,8 +193,28 @@ pub(crate) fn connect_forwarded(
     address: &SocketAddr,
     within: Duration,
 ) -> std::io::Result<TcpStream> {
-    pace_forward(address);
-    TcpStream::connect_timeout(address, within)
+    connect_again(within, || {
+        pace_forward(address);
+        TcpStream::connect_timeout(address, within)
+    })
+}
+
+/// Runs `connect` again for up to `within` while it fails with what a macOS host answers a full
+/// listen queue of the forward with (a reset; see `FORWARD_CONNECT_GAP`). A host under load
+/// accepts late, and the pacing alone cannot keep the queue of one from filling then.
+fn connect_again<T>(
+    within: Duration,
+    mut connect: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let deadline = Instant::now() + within;
+    loop {
+        match connect() {
+            Err(e) if crate::fstack_device::is_full_queue(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// `get`, giving up after `within` on each step.
@@ -716,6 +736,41 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_reset_of_the_forward_is_tried_again_until_the_connection_comes() {
+        let mut calls = 0;
+        let got = connect_again(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 4 {
+                Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(got.unwrap(), 4);
+    }
+
+    #[test]
+    fn a_forward_that_keeps_resetting_fails_after_the_time_given() {
+        let started = Instant::now();
+        let got: std::io::Result<()> = connect_again(Duration::from_millis(60), || {
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        });
+        assert_eq!(got.unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+        assert!(started.elapsed() >= Duration::from_millis(60));
+    }
+
+    #[test]
+    fn a_refused_connection_is_not_tried_again() {
+        let mut calls = 0;
+        let got: std::io::Result<()> = connect_again(Duration::from_secs(5), || {
+            calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))
+        });
+        assert!(got.is_err());
+        assert_eq!(calls, 1);
+    }
     use super::*;
 
     unsafe extern "C" {

@@ -297,8 +297,10 @@ EC2 the stack runs over the ENA device with one queue pair and no LLQ or
 transmit offload yet (#728, #759). A restart of `netd` leaves running
 programs with ENETDOWN and nobody restarts nginx or Dropbear, so on the
 public image SSH is lost until a reboot (#757). A response over HTTP/2 from
-nginx is cut short about once in ten runs of `nginx-probe` (#826; the probe is
-under quarantine until 17 December 2026).
+nginx was cut short in about one of ten runs of `nginx-probe` in early December
+2026 (#826). An edge record of the network service that lost EPOLLOUT was
+fixed in #828; the cut did not come back in 45 runs under host load, and a
+build without the fix did not show it either (it was not reproduced on demand).
 **Network numbers and their conditions.** The one comparison with Linux is
 the measurement of 13 November 2026 (pull request #318; the figures are in
 the notes of 0.3.0): Apple Virtualization.framework on one Mac with Apple
