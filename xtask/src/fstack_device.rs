@@ -105,7 +105,7 @@ pub(crate) fn page_byte(i: usize) -> u8 {
 
 /// Whether `e` is what a host that answers a full listen queue with a reset (macOS; Linux drops the
 /// SYN and the connection waits for its retry) gives to a connection of a forward of the machine.
-fn is_full_queue(e: &std::io::Error) -> bool {
+pub(crate) fn is_full_queue(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
         std::io::ErrorKind::ConnectionReset

@@ -775,7 +775,7 @@ pub fn kind(name: &str) -> Kind {
 /// it was added and the last day of the entry (`YYYY-MM-DD`). An entry lives 14 days from the
 /// day it was added at most. The probe runs, its result is printed, and a failure leaves the
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
-const QUARANTINE: &[(&str, u32, &str, &str)] = &[("nginx-probe", 826, "2026-12-03", "2026-12-17")];
+const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
 
 /// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
 /// part in the quarantine as the boots of the groups do.
@@ -2690,7 +2690,7 @@ mod tests {
 
     #[test]
     fn a_build_error_is_not_quarantined_and_a_run_error_is() {
-        let q = Some((826, "2026-12-17"));
+        let q = Some((545, "2026-12-17"));
         // The guest never booted: the failure stands.
         assert_eq!(
             settle("p", only_after_boot(q, false), Err("relibc failed".into())),
@@ -2740,12 +2740,7 @@ mod tests {
     fn the_quarantine_list_of_the_repository_has_no_bad_entry() {
         let problems = quarantine_problems(QUARANTINE, &known_probes(), today());
         assert!(problems.is_empty(), "{problems:?}");
-        // The probe of the job of its own is on the list, and `standalone` runs it.
-        assert!(
-            QUARANTINE
-                .iter()
-                .any(|e| e.0 == "nginx-probe" && e.1 == 826)
-        );
+        // The probe of the job of its own is run by `standalone`, whether it is on the list or not.
         assert!(STANDALONE.contains(&"nginx-probe"));
         assert!(standalone("no-such-probe").is_err());
     }

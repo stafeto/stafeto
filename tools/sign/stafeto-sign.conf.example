@@ -1,0 +1,23 @@
+# Settings of the signer: installed as /usr/local/etc/stafeto-sign.conf, owner root,
+# mode 0644 (the signer refuses a file that another user can write). The file is
+# read by a shell: one NAME=value per line.
+
+# The host name the images carry, without a scheme: pkg.<domain>.
+PKG_HOST=
+# Outputs BucketName and DistributionId of the stack package-host.yaml.
+PKG_BUCKET=
+PKG_DISTRIBUTION=
+
+# The SHA-256 of the pinned xtask (/usr/local/libexec/stafeto-xtask, owner root). Empty
+# until the owner pins one; the signer refuses to run while it is empty, so the plist
+# does no harm before step 3 of docs/release-local.md.
+XTASK_SHA256=
+# The commit that xtask was built from (a note for the owner; the signer does not read it).
+#XTASK_COMMIT=
+# The certificates of the release keys, copied here by root; the newest names the key.
+#CERT_DIR=/usr/local/etc/stafeto-sign.d
+# The AWS CLI of the official package (root-owned), never a copy under /opt/homebrew.
+#AWS=/usr/local/bin/aws
+# The profile of the access key of the publisher in /var/stafeto-sign/.aws/.
+#AWS_PROFILE_NAME=stafeto-publish
+#AWS_REGION=eu-central-1

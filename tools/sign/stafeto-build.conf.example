@@ -1,0 +1,3 @@
+# Settings of the build user: installed as /usr/local/etc/stafeto-build.conf, owner root.
+# More directories for PATH, root-owned places only (tools that release-build wants).
+BUILD_PATH_EXTRA=

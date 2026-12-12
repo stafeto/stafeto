@@ -40,6 +40,17 @@ pub fn storage() -> String {
     format!("v{}-aarch64", version())
 }
 
+/// The index of a release names its files by relative paths from series 0.8
+/// on (the host of the files then moves without a new signature); the series
+/// before it name them by addresses in the storage release.
+pub fn relative_index(version: &str) -> bool {
+    let mut parts = version.split(['.', '-']).map(|p| p.parse::<u64>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (0, 8),
+        _ => false,
+    }
+}
+
 /// The roots the images carry are the official ones: a build that names its
 /// own roots (the probes do) is no release.
 fn official_roots_only() -> Result<(), String> {
@@ -482,8 +493,13 @@ pub fn dist() -> Result<(), String> {
     repo::command(&{
         let mut a = args(&["--from"]);
         a.push(packages.display().to_string());
-        a.extend(args(&["--serial", "1", "--storage"]));
-        a.push(storage());
+        a.extend(args(&["--serial", "1"]));
+        if relative_index(version()) {
+            a.push("--relative".to_string());
+        } else {
+            a.push("--storage".to_string());
+            a.push(storage());
+        }
         a
     })?;
     pack(&crate::target_dir().join("dist"))
@@ -755,6 +771,17 @@ mod tests {
     fn a_suffix_makes_a_version_no_final_one() {
         assert!(is_final("0.3.0"));
         assert!(!is_final("0.3.0-pre.1"));
+    }
+
+    #[test]
+    fn the_index_is_relative_from_series_0_8() {
+        for old in ["0.3.0", "0.7.0", "0.7.9", "0.5.2"] {
+            assert!(!relative_index(old), "{old}");
+        }
+        for new in ["0.8.0", "0.8.0-pre.0", "0.9.1", "1.0.0", "0.10.0"] {
+            assert!(relative_index(new), "{new}");
+        }
+        assert!(!relative_index("junk"));
     }
 
     #[test]
