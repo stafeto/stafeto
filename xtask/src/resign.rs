@@ -282,7 +282,11 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let anchor_text = std::fs::read(&anchor).map_err(|e| format!("{}: {e}", anchor.display()))?;
     let anchor_block =
         std::fs::read(&anchor_sig).map_err(|e| format!("{}: {e}", anchor_sig.display()))?;
-    let (own_roots, direct) = keys::trust_of(&signing, &tree)?;
+    // A root named for a probe vouches for the new signature too.
+    let (own_roots, direct) = match &root {
+        Some(_) => (roots.clone(), Vec::new()),
+        None => keys::trust_of(&signing, &tree)?,
+    };
     let (new_text, new_sig) = resign(
         (&text, &old),
         (&anchor_text, &anchor_block),
