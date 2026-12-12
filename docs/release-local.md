@@ -10,9 +10,10 @@ What is in the tree:
 
 | File | Purpose |
 |---|---|
-| `tools/sign/make-signer.sh` | makes the hidden user `_stafetosign` and its directories |
-| `tools/sign/stafeto-sign` | the script that signs: `resign` and `release <tag>` |
-| `tools/sign/stafeto-sign.conf.example` | the settings (host, bucket, distribution) |
+| `tools/sign/make-signer.sh` | makes the hidden users `_stafetosign` and `_stafetobuild`, their directories and the mirror |
+| `tools/sign/stafeto-sign` | the signer: `resign` and `release <tag>` |
+| `tools/sign/stafeto-build` | the builder: `xtask <ref>`, `release <tag>`, `pack <tag>` |
+| `tools/sign/stafeto-sign.conf.example`, `stafeto-build.conf.example` | the settings of the two |
 | `tools/sign/org.stafeto.resign.plist` | the weekly job of launchd |
 | `tools/aws/package-host-cert.yaml` | the certificate of the host (CloudFormation, us-east-1) |
 | `tools/aws/package-host.yaml` | the bucket, the distribution, the DNS records, the publisher (eu-central-1) |
@@ -21,22 +22,39 @@ Nothing here makes a key or an AWS resource by itself. Every command below is ru
 
 ## What the model protects
 
-The release key is a file owned by the user `_stafetosign` (mode 0600, in a home of mode 0700).
-Processes of the owner's own user and the agents that run under it cannot open it, and they have
-no sudo. The signer runs only as that user, either started by launchd (`resign`) or by the owner
-through `sudo -u _stafetosign` (`release`). `xtask` takes the key as a path (`--key`) and prints no
-key material; the script prints names of files and numbers.
+Agents run as the owner's user (`sergey`). They have no sudo, and the owner never adds a
+`NOPASSWD` rule for `sergey` (no rule for these scripts and none for `ALL`): a rule like that gives the
+agents the key and the right to sign what they like. Everything that touches the key or what is
+signed has to be out of reach of `sergey`:
+
+- The release key is a file of `_stafetosign` (mode 0600, home 0700).
+- The signer is a script and a settings file that root owns, and one `xtask` binary that root
+  owns (the pin, below). The signer builds nothing and runs no cargo, no build script, no
+  rustup, no Python of the tree. Its `PATH` is the system tools, and the AWS CLI is the official
+  root-owned package in `/usr/local/bin` (the signer refuses a CLI that root does not own, so a
+  Homebrew copy that `sergey` can change does not serve).
+- The tree comes out of a git mirror that root owns (`/var/stafeto-mirror/stafeto.git`), as files
+  that `xtask` reads. For the weekly signature the signer takes only `keys/` and the three files
+  that mark a workspace; the certificate it signs with is a file of root in
+  `/usr/local/etc/stafeto-sign.d`, and the list of revocations is checked against the official
+  roots inside the pinned `xtask`.
+- The release files are built by `_stafetobuild` from a clone of the mirror, in a home and with a
+  toolchain that only that user can write, and left in `/var/stafeto-build/out/<tag>/input`. The
+  signer signs nothing else: it refuses a file that another user owns or can write, and any link.
+- The pinned `xtask` is copied to a private place before each run, and the copy is hashed against
+  `XTASK_SHA256` of the settings. A changed file is refused.
+- The signer takes the tree forward only: a commit that does not descend from the one it signed
+  for last is refused.
 
 `resign` signs the index the host serves again, with a new serial and a new term. It passes the
 anchor of the series (the signed copy that the last release left in the signer's state) to
-`cargo xtask repo resign`, which refuses an index whose records differ from the anchor's, whose
-signature the official roots do not accept, or whose serial would go back. The key therefore signs
-no record that a release did not put there, and the action is safe without a person.
+`xtask repo resign`, which refuses an index whose records differ from the anchor's, whose
+signature the official roots do not accept, or whose serial would go back. The action is safe
+without a person.
 
-The tree the signer builds is the tree of `main` (`resign`) or of the tag (`release`). The signer
-refuses a commit that does not descend from the one it built last, so a rewritten history does not
-reach the key. The code of `main` still runs as the signing user: review of what lands in `xtask` and
-in `tools/sign/` is the protection, as it was for the workflow files.
+What stays with the owner: what he fetches into the mirror and what he pins. A diff of `xtask/`,
+`lib/` and `Cargo.lock` read before each pin is the check; the build user cannot sign. A
+`xtask` it built is only as good as the code it was built from.
 
 ## 1. Before anything: the disks and a dry run
 
@@ -45,46 +63,88 @@ in `tools/sign/` is the protection, as it was for the workflow files.
    a new root (only images of 0.8.0 and later would accept it).
 2. Run the dry run from a checkout of this tree. It makes a throwaway root and release key in a
    temporary directory, signs a demonstration repository, signs it again, shows that a changed
-   index is refused, and deletes the directory:
+   index and a changed `xtask` are refused, and deletes the directory:
 
         tools/sign/stafeto-sign --dry-run resign
         tools/sign/stafeto-sign --dry-run release v0.8.0
 
-   The first prints `resign <series> serial 2 ...` and ends with "refused a changed copy of it".
-   The second prints the commands a release would run and runs none of them.
+   The first prints `resign <series> serial 2 ...` and ends with "a changed xtask is refused".
+   The second prints the commands a release would run and runs none of them. The dry run builds
+   `xtask` with the cargo of the owner's own account and uses it as the pin; the real signer never
+   builds.
 
-## 2. The signer user
+## 2. The users, the mirror and the programs
 
     tools/sign/make-signer.sh --print          # read the commands
     sudo tools/sign/make-signer.sh
 
-The user has no password and no shell, is hidden, and has the home `/var/stafeto-sign`
-(subdirectories `keys`, `state`, `work`, `log`, `.aws`, all mode 0700). The directory
-`/Users/Shared/stafeto-release` holds the files of a signed release for the owner to publish.
+The users have no password and no shell and are hidden. `_stafetosign` has the home
+`/var/stafeto-sign` (`keys`, `state`, `work`, `log`, `.aws`, all 0700). `_stafetobuild` has
+`/var/stafeto-build` (`work` is 0700, `out` is world-readable so that the signer can read it).
+`/Users/Shared/stafeto-release` holds the signed files and the public copies of the anchors.
 
-Install the script and the settings (root owns both, nobody else may write them):
+Install the programs and the settings (root owns all of them, nobody else may write them):
 
     sudo install -o root -g wheel -m 0755 tools/sign/stafeto-sign /usr/local/libexec/stafeto-sign
+    sudo install -o root -g wheel -m 0755 tools/sign/stafeto-build /usr/local/libexec/stafeto-build
     sudo install -o root -g wheel -m 0644 tools/sign/stafeto-sign.conf.example /usr/local/etc/stafeto-sign.conf
+    sudo install -o root -g wheel -m 0644 tools/sign/stafeto-build.conf.example /usr/local/etc/stafeto-build.conf
     sudoedit /usr/local/etc/stafeto-sign.conf     # PKG_HOST now, PKG_BUCKET and PKG_DISTRIBUTION after step 5
 
-The toolchain of the user (once, with the network on; `git` and `aws` are on the Mac already, the
-script finds `aws` in `/opt/homebrew/bin`):
+The AWS CLI: install the official package (`AWSCLIV2.pkg` of AWS, which puts a root-owned
+`aws` in `/usr/local/bin`). The signer does not use a Homebrew `aws`.
 
-    sudo -u _stafetosign -H sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
-    sudo -u _stafetosign -H git clone https://github.com/stafeto/stafeto.git /var/stafeto-sign/work/stafeto
-    sudo -u _stafetosign -H sh -c 'cd /var/stafeto-sign/work/stafeto && PATH=$HOME/.cargo/bin:$PATH && rustup toolchain install && cargo build --locked -p xtask'
+The toolchain of the build user (once, with the network on):
 
-## 3. The key, in one session without a network
+    sudo -u _stafetobuild -H sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
+
+The build needs the host tools that `release-build` calls (Python 3, a C compiler, the rest the
+build reports). Install any that macOS lacks under `/usr/local` as root and list the directory in
+`BUILD_PATH_EXTRA` of `/usr/local/etc/stafeto-build.conf`; do not point it at Homebrew, which
+`sergey` can write.
+
+### The mirror
+
+The tree reaches the two users only through the mirror, and root owns it. Update it after you
+have read what changed (`git log` in your checkout since the last update; agents merge into
+`main` there):
+
+    sudo git -C /var/stafeto-mirror/stafeto.git -c safe.directory='*' fetch --prune --no-tags \
+        /Users/sergey/stafeto '+refs/heads/main:refs/heads/main' '+refs/tags/v*:refs/tags/v*'
+
+A fetch only copies objects and runs no code of the tree. The signer reads `refs/heads/main` of the
+mirror for the weekly signature and the tag for a release.
+
+## 3. The pinned xtask
+
+The signer runs one `xtask` file, `/usr/local/libexec/stafeto-xtask`, that root owns. Build it from
+the commit you trust, read what changed since the last pin, install it and record its hash:
+
+    sudo -u _stafetobuild /usr/local/libexec/stafeto-build xtask refs/tags/v0.8.0
+    git -C /var/stafeto-mirror/stafeto.git diff --stat <last pinned commit> v0.8.0 -- xtask lib Cargo.lock
+    sudo install -o root -g wheel -m 0755 /var/stafeto-build/out/xtask-refs_tags_v0.8.0/xtask /usr/local/libexec/stafeto-xtask
+    sudo shasum -a 256 /usr/local/libexec/stafeto-xtask
+    sudoedit /usr/local/etc/stafeto-sign.conf     # XTASK_SHA256=<the hash>
+
+A release of a new series needs a new pin first, because the series is part of the binary
+(the signer stops with a message when the index it made names another series). The weekly job
+runs with the pin of the newest release.
+
+**Do not install the plist (step 6) before this step is done.** The signer refuses to run while
+`XTASK_SHA256` is empty, and the plist does nothing before the pin; leave it that way.
+
+## 4. The key, in one session without a network
 
 Plug in ROOT-A and ROOT-B, then turn the network off. The name of the key carries the year of use;
-the plan names it `stafeto-release-2027`.
+the plan names it `stafeto-release-2027`. The signer user needs no tree for this: the pinned
+`xtask` makes the key.
 
 1. Make the key as the signer user. The private file never leaves `/var/stafeto-sign/keys`:
 
-        sudo -u _stafetosign -H sh -c 'cd /var/stafeto-sign/work/stafeto && PATH=$HOME/.cargo/bin:$PATH && cargo --offline xtask keys release stafeto-release-2027 --dir /var/stafeto-sign/keys'
+        sudo -u _stafetosign -H sh -c 'mkdir -p /var/stafeto-sign/work/keys-session && cd /var/stafeto-sign/work/keys-session && mkdir -p xtask tools && touch Cargo.toml xtask/Cargo.toml tools/build-relibc.py && /usr/local/libexec/stafeto-xtask keys release stafeto-release-2027 --dir /var/stafeto-sign/keys'
 
-   It prints the public line only.
+   It prints the public line only (the three empty files are the markers that `xtask` looks for
+   to find a workspace).
 2. Hand the public file to the owner's account (it is public) and certify it with the root from the
    disk. Run this in a checkout of `main`, as the owner:
 
@@ -96,7 +156,9 @@ the plan names it `stafeto-release-2027`.
         rm /tmp/stafeto-release-2027.pub
 
    `show` prints the key, the issuer, the purpose and the term (396 days from today unless `--days`
-   says otherwise). The certificate is a public file.
+   says otherwise). The certificate is a public file. Install it for the signer, as root:
+
+        sudo install -o root -g wheel -m 0644 keys/stafeto-release-2027.cert /usr/local/etc/stafeto-sign.d/
 3. Back up the private key on both disks and compare the copies:
 
         sudo install -m 0600 /var/stafeto-sign/keys/stafeto-release-2027.key /Volumes/ROOT-A/
@@ -109,12 +171,13 @@ the plan names it `stafeto-release-2027`.
    (`cargo --offline xtask keys root stafeto-root-2 --dir /Volumes/ROOT-A`, copy to ROOT-B, `cmp`).
    Adding it to `OFFICIAL_ROOTS` is a change of the tree that goes through review, and only images
    built after it carry it.
-5. Commit `keys/stafeto-release-2027.cert` in a branch and merge it into `main`. The signer reads the
-   name of the key from the newest certificate of `keys/`, so a new year needs no change of the
+5. Commit `keys/stafeto-release-2027.cert` in a branch and merge it into `main`, then update the
+   mirror. The signer reads the name of the key from the newest certificate in
+   `/usr/local/etc/stafeto-sign.d`, so a new year needs a new file there and no change of the
    script. The signer stops with a message when the file `<name>.key` is missing, when its mode is
    not 600, or when the certificate would end within 35 days.
 
-## 4. The package host (CloudFormation)
+## 5. The package host (CloudFormation)
 
 The certificate must live in us-east-1 (CloudFront reads it there), the bucket in eu-central-1, so
 there are two stacks. With the domain in Route 53 the validation records and the host records are
@@ -152,7 +215,9 @@ file of the signer user, so that the secret is never shown:
 Change the key every year with the certificate (`aws iam create-access-key`, then
 `aws iam delete-access-key` for the old one).
 
-## 5. The weekly signature
+## 6. The weekly signature
+
+Only after step 3 (the pin) and step 4 (the key and its certificate):
 
     sudo install -o root -g wheel -m 0644 tools/sign/org.stafeto.resign.plist /Library/LaunchDaemons/
     sudo -u _stafetosign -H touch /var/stafeto-sign/log/resign.log
@@ -172,33 +237,38 @@ margin remain).
 A series published before the local chain (0.7 on the GitHub pages) has no anchor in the signer's
 state. Seed it once from the signed copy of its release: put `INDEX` and `INDEX.sig` of that copy
 into `/var/stafeto-sign/state/anchors/<series>/` (as `_stafetosign`) and make the host serve the
-series; until then the job says `no series holds an anchor` or skips it.
+series; until then the job says `no series holds an anchor`.
 
-## 6. A release
+## 7. A release
 
-As the owner, in a checkout of the tag, build the release files (this is the build job of the old
-workflow; it holds no key):
+1. Update the mirror (step 2) with the tag, and pin an `xtask` built from it if the series is new
+   (step 3).
+2. Build the release files as the build user. It clones the tag from the mirror and builds in its
+   own home:
 
-    cargo xtask release-build --previous /Users/Shared/stafeto-release/anchors/<series>   # a later release of a published series
-    cargo xtask release-build                                                             # the first release of a series
-    sudo mkdir -p /Users/Shared/stafeto-release/input && sudo rm -rf /Users/Shared/stafeto-release/input/v0.8.0
-    sudo cp -R target/stafeto-release /Users/Shared/stafeto-release/input/v0.8.0
-    sudo chmod -R a+rX /Users/Shared/stafeto-release/input
+        sudo -u _stafetobuild /usr/local/libexec/stafeto-build release v0.8.0
 
-Sign and upload (Touch ID for sudo):
+   The files are left in `/var/stafeto-build/out/v0.8.0/input`. For a later release of a published
+   series the builder carries the packages of the anchor copy in `/Users/Shared/stafeto-release/anchors/<series>`.
+3. Sign and upload (Touch ID for sudo):
 
-    sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0 --input /Users/Shared/stafeto-release/input/v0.8.0
+        sudo -u _stafetosign /usr/local/libexec/stafeto-sign release v0.8.0
 
-The script checks that the tag names the version of `Cargo.toml`, copies the input into its own
-tree and runs `release-check`, `pkg-sign`, `image-repack` (both images), `repo --from --official
---relative --serial-after`, `repo --check --official`, and `release-pack`. It keeps the signed copy
-of the index as the anchor, uploads the package files first and then `revoked`, `INDEX.sig` and
-`INDEX`, and clears the cache for the index paths. The release archives wait in
-`/Users/Shared/stafeto-release/<tag>/dist` for the owner to publish.
+   The signer checks that the tag names the version of `Cargo.toml`, takes the files only from the
+   directory of the build user (it refuses a file that another user owns or can write, and any
+   link), and runs `release-check`, `pkg-sign`, `image-repack` (both images), `repo --from --official
+   --relative --serial-after`, and `repo --check --official`. It keeps the signed copy of the index
+   as the anchor, uploads the package files first and then `revoked`, `INDEX.sig` and `INDEX`, and
+   clears the cache for the index paths. The signed files stay in
+   `/Users/Shared/stafeto-release/v0.8.0/signed`.
+4. Make the archives from the signed files, as the build user:
 
-When the cache is clear (a few minutes) check what clients will see:
+        sudo -u _stafetobuild /usr/local/libexec/stafeto-build pack v0.8.0
 
-    cargo xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
+   They are in `/var/stafeto-build/out/v0.8.0/dist` for the owner to publish.
+5. When the cache is clear (a few minutes) check what clients will see:
+
+        /usr/local/libexec/stafeto-xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
 
 The index names every file by a relative path, so the files can move to another host with the DNS
 record alone; no signed record changes.
@@ -211,3 +281,10 @@ record alone; no signed record changes.
   both forms, and `xtask repo --check` accepts both.
 - Source archives of a package that is carried from an older index keep the address they had when
   the archive is not among the files of the build.
+- The build runs the whole of `release-build` as `_stafetobuild`, so a change of a build script in
+  a merged commit runs there. The user holds no key and writes nothing the signer reads except
+  `out/`, and the owner reads the diff of the tag before the build; the signed result is checked by
+  `release-check` and `repo --check`, but the content of an image or a package is the build's.
+- The git of `/usr/bin` refuses a repository that another user owns unless `safe.directory` is set;
+  the scripts set it for the mirror. The two users run it as themselves, which is untested here
+  (the dry run reads the checkout as its own user).

@@ -6,21 +6,28 @@
 # hidden user `_stafetosign`, which owns the release key; it is installed as
 # /usr/local/libexec/stafeto-sign, owned by root and writable by nobody else.
 #
+# The signer runs no code that an agent can change. It executes
+#   * this script and the settings file (root owns both),
+#   * one xtask binary that the owner pinned (root owns it; its SHA-256 is in
+#     the settings and is checked, on a private copy, before every run),
+#   * the system tools in /usr/bin and /bin, and the AWS CLI in /usr/local/bin
+#     (root owns it).
+# It builds nothing and reads no file that `sergey` can write: the tree comes
+# out of a root-owned git mirror, as files that xtask reads and never runs, and
+# the files of a release come from the directory of the build user.
+#
 #   stafeto-sign resign
 #       Signs again, for each series that holds an anchor, the index the host
-#       serves: a new serial and a new term, the records as they were. The key
-#       signs nothing that is not the anchored records, so the action is safe
-#       without a person (the weekly launchd job runs it).
-#   stafeto-sign release <tag> --input DIR
-#       The signing job of .github/workflows/release.yml: the files of a release
-#       that `cargo xtask release-build` made (DIR) are checked, signed, packed,
-#       uploaded and anchored. A person starts it.
+#       serves: a new serial and a new term, the records as they were.
+#   stafeto-sign release <tag>
+#       Signs the files `stafeto-build release <tag>` left, keeps the anchor,
+#       uploads. A person starts it.
 #   stafeto-sign --dry-run resign | release <tag>
 #       A throwaway root, key and host in a temporary directory, deleted at the
-#       end. `resign` runs for real against a demonstration repository and then
-#       against a changed copy of it (which it must refuse); `release` checks its
-#       arguments and prints the commands it would run. No real key is read, no
-#       network is used.
+#       end. `resign` runs against a demonstration repository, then against a
+#       changed copy of it, then with a changed xtask; both changes must be
+#       refused. `release` prints the commands it would run. No real key is
+#       read and no network is used.
 #
 # xtask reads the key from a path (`--key`) and prints no key material; this
 # script prints names of files and numbers.
@@ -32,12 +39,18 @@ CONF=${STAFETO_SIGN_CONF:-/usr/local/etc/stafeto-sign.conf}
 
 # --- the settings: defaults, then the file of root, then nothing else ---------
 SIGN_USER=_stafetosign
+BUILD_USER=_stafetobuild
 SIGN_HOME=/var/stafeto-sign
-REPO_URL=https://github.com/stafeto/stafeto.git
-REPO_REF=main
+MIRROR=/var/stafeto-mirror/stafeto.git
+RESIGN_REF=refs/heads/main
+XTASK=/usr/local/libexec/stafeto-xtask
+# The SHA-256 of the pinned xtask; empty until the owner pins one.
+XTASK_SHA256=
+# Root owns the certificates of the release keys here (public files).
+CERT_DIR=/usr/local/etc/stafeto-sign.d
+BUILD_OUT=/var/stafeto-build/out
+AWS=/usr/local/bin/aws
 ARCH=aarch64
-# The host of the packages (for example pkg.<domain>), the bucket behind it, the
-# distribution in front of it: the owner sets them in the file of settings.
 PKG_HOST=
 PKG_BUCKET=
 PKG_DISTRIBUTION=
@@ -57,28 +70,33 @@ ACTION=${1:-}
 die() { echo "stafeto-sign: $*" >&2; exit 1; }
 log() { echo "stafeto-sign: $*"; }
 
+# A file that only root may have written (a directory too).
+root_only() {
+    local owner mode
+    owner=$(stat -f '%u' "$1"); mode=$(stat -f '%Lp' "$1")
+    [ "$owner" = 0 ] || die "$1 is not owned by root"
+    case "$mode" in *[2367]?|*?[2367]) die "$1 is writable by others (mode $mode)" ;; esac
+}
+
 if [ "$DRY" = 0 ]; then
     [ -f "$CONF" ] || die "$CONF is missing"
-    # The file is sourced as code: only root may have written it.
-    owner=$(stat -f '%u' "$CONF")
-    mode=$(stat -f '%Lp' "$CONF")
-    [ "$owner" = 0 ] || die "$CONF is not owned by root"
-    case "$mode" in *[2367]?|*?[2367]) die "$CONF is writable by others (mode $mode)" ;; esac
+    root_only "$CONF"
     # shellcheck disable=SC1090
     . "$CONF"
     [ "$(id -un)" = "$SIGN_USER" ] || die "run it as $SIGN_USER (sudo -u $SIGN_USER $0 ...)"
+    [ -n "$XTASK_SHA256" ] || die "no xtask is pinned: XTASK_SHA256 is empty in $CONF (docs/release-local.md, step 3)"
     [ -n "$PKG_HOST" ] || die "PKG_HOST is not set in $CONF"
     [ -n "$PKG_BUCKET" ] || die "PKG_BUCKET is not set in $CONF"
     [ -n "$PKG_DISTRIBUTION" ] || die "PKG_DISTRIBUTION is not set in $CONF"
+    root_only "$XTASK"; root_only "$CERT_DIR"; root_only "$AWS"
     export HOME=$SIGN_HOME
-    export PATH="$SIGN_HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
     export AWS_SHARED_CREDENTIALS_FILE="$SIGN_HOME/.aws/credentials"
     export AWS_CONFIG_FILE="$SIGN_HOME/.aws/config"
     export AWS_PROFILE="$AWS_PROFILE_NAME" AWS_DEFAULT_REGION="$AWS_REGION"
     KEY_DIR=$SIGN_HOME/keys
     STATE=$SIGN_HOME/state
     WORK=$SIGN_HOME/work
-    TREE=$WORK/stafeto
     BASE_URL=https://$PKG_HOST
     FAKE_HOST=
     ROOT_PUB=
@@ -86,12 +104,15 @@ else
     SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/stafeto-sign-dry.XXXXXX")
     trap 'rm -rf "$SCRATCH"' EXIT
     KEY_DIR=$SCRATCH/keys
+    CERT_DIR=$KEY_DIR
     STATE=$SCRATCH/state
     WORK=$SCRATCH/work
-    TREE=${STAFETO_SIGN_TREE:-$(cd "$SELF_DIR/../.." && pwd)}
     FAKE_HOST=$SCRATCH/host
     BASE_URL=file://$FAKE_HOST
     ROOT_PUB=$KEY_DIR/stafeto-dry-root.pub
+    # The tree of this checkout plays the mirror.
+    MIRROR=$(cd "$SELF_DIR" && git rev-parse --absolute-git-dir)
+    RESIGN_REF=HEAD
     mkdir -p "$KEY_DIR" "$STATE" "$WORK" "$FAKE_HOST"
 fi
 
@@ -100,26 +121,57 @@ fi
 lock() {
     mkdir -p "$STATE"
     mkdir "$STATE/lock" 2>/dev/null || die "another run holds $STATE/lock"
-    trap 'rmdir "$STATE/lock" 2>/dev/null; [ "$DRY" = 1 ] && rm -rf "$SCRATCH"' EXIT
+    trap 'rmdir "$STATE/lock" 2>/dev/null || true; if [ "$DRY" = 1 ]; then rm -rf "$SCRATCH"; fi' EXIT
 }
 
-# The series of a version or a tag: 0.8.0 -> 0.8.
 series_of() { echo "${1#v}" | cut -d. -f1,2; }
-
 header_field() { sed -n "s/^$2 //p" "$1" | head -1; }
+sha256_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-xtask() { (cd "$TREE" && cargo run --locked -q -p xtask -- "$@"); }
+mirror_git() { git -c safe.directory='*' --git-dir="$MIRROR" "$@"; }
 
-# The newest certificate of keys/ names the key (the rule of release.yml).
+# The pinned xtask: the owner's file is copied to a private place, the copy is
+# hashed, and the copy runs. A change of the owner's file after the check does
+# not reach the run.
+verify_xtask() {
+    mkdir -p "$STATE/bin"
+    cp "$XTASK" "$STATE/bin/xtask"
+    chmod 700 "$STATE/bin/xtask"
+    local got
+    got=$(sha256_of "$STATE/bin/xtask")
+    [ "$got" = "$XTASK_SHA256" ] || die "the xtask at $XTASK has the SHA-256 $got, the settings pin $XTASK_SHA256"
+    XBIN=$STATE/bin/xtask
+}
+
+# xtask in the exported tree, with an environment of its own.
+xtask() { (cd "$TREE" && env -i HOME="$HOME" PATH=/usr/bin:/bin "$XBIN" "$@"); }
+
+# The tree at a ref of the mirror, as files; the rest of the arguments are the
+# paths that are taken (all of them when none is given).
+export_tree() {
+    local ref=$1; shift
+    COMMIT=$(mirror_git rev-parse --verify "$ref^{commit}") || die "$ref is not in the mirror"
+    TREE=$WORK/tree
+    rm -rf "$TREE"; mkdir -p "$TREE"
+    mirror_git archive "$ref" "$@" | tar -x -C "$TREE"
+    log "tree at $ref: ${COMMIT:0:12}"
+}
+
+# The tree moves forward only: a rewritten history is not signed for.
+check_forward() {
+    local last="$STATE/last-commit"
+    [ -f "$last" ] || return 0
+    local old
+    old=$(cat "$last")
+    mirror_git merge-base --is-ancestor "$old" "$COMMIT" \
+        || die "${COMMIT:0:12} does not descend from ${old:0:12}, the commit signed for last"
+}
+
+# The newest certificate (a file of root) names the key.
 pick_key() {
-    if [ "$DRY" = 1 ]; then
-        KEY_NAME=stafeto-dry-release-1
-        KEY=$KEY_DIR/$KEY_NAME.key
-        CERT=$KEY_DIR/$KEY_NAME.cert
-        return
-    fi
     local cert
-    cert=$(ls "$TREE"/keys/*.cert | sort | tail -1)
+    cert=$(ls "$CERT_DIR"/*.cert | sort | tail -1)
+    [ -n "$cert" ] || die "no certificate in $CERT_DIR"
     KEY_NAME=$(basename "$cert" .cert)
     CERT=$cert
     KEY=$KEY_DIR/$KEY_NAME.key
@@ -127,38 +179,7 @@ pick_key() {
     local m u
     m=$(stat -f '%Lp' "$KEY"); u=$(stat -f '%Su' "$KEY")
     [ "$m" = 600 ] || die "$KEY_NAME.key has mode $m (600 expected)"
-    [ "$u" = "$SIGN_USER" ] || die "$KEY_NAME.key belongs to $u"
-}
-
-# The tree at a ref of the repository, built before any use of the key.
-prepare_tree() {
-    local ref=$1
-    if [ "$DRY" = 1 ]; then
-        log "dry run: the tree $TREE as it is"
-        (cd "$TREE" && cargo build --locked -q -p xtask)
-        return
-    fi
-    mkdir -p "$WORK"
-    if [ ! -d "$TREE/.git" ]; then
-        git clone --quiet "$REPO_URL" "$TREE"
-    fi
-    (cd "$TREE" && git fetch --quiet --tags --force origin && git checkout --quiet --detach "$ref" && git clean -fdxq -e target)
-    local head
-    head=$(cd "$TREE" && git rev-parse HEAD)
-    log "tree at $ref: ${head:0:12}"
-    (cd "$TREE" && rustup toolchain install >/dev/null 2>&1 && cargo build --locked -q -p xtask)
-    COMMIT=$head
-}
-
-# The tree moves forward only: a rewritten history is not built with the key.
-check_forward() {
-    local last="$STATE/last-commit"
-    if [ -f "$last" ]; then
-        local old
-        old=$(cat "$last")
-        (cd "$TREE" && git merge-base --is-ancestor "$old" "$COMMIT") \
-            || die "${COMMIT:0:12} does not descend from ${old:0:12}, the commit built last"
-    fi
+    [ "$u" = "$(id -un)" ] || die "$KEY_NAME.key belongs to $u"
 }
 
 # Puts a file on the host: the bucket, or the directory that plays it in a dry run.
@@ -168,13 +189,13 @@ put() {
         mkdir -p "$(dirname "$FAKE_HOST/$remote")"
         cp "$file" "$FAKE_HOST/$remote"
     else
-        aws s3 cp --only-show-errors --cache-control "$cache" "$file" "s3://$PKG_BUCKET/$remote"
+        "$AWS" s3 cp --only-show-errors --cache-control "$cache" "$file" "s3://$PKG_BUCKET/$remote"
     fi
 }
 
 invalidate() {
     [ "$DRY" = 1 ] && return 0
-    aws cloudfront create-invalidation --output none --distribution-id "$PKG_DISTRIBUTION" --paths "$@"
+    "$AWS" cloudfront create-invalidation --output none --distribution-id "$PKG_DISTRIBUTION" --paths "$@"
 }
 
 # The index and the signature the host serves for a series, into a directory.
@@ -194,12 +215,14 @@ fetch_live() {
 
 do_resign() {
     lock
-    prepare_tree "origin/$REPO_REF"
+    verify_xtask
+    # Only data is taken from the tree: the certificates, the list of revocations
+    # and the three files that xtask looks for to find its workspace.
+    export_tree "$RESIGN_REF" Cargo.toml xtask/Cargo.toml tools/build-relibc.py keys
     [ "$DRY" = 1 ] || check_forward
     pick_key
-    local out=$STATE/resign-out failed=0 series anchor_dir live
+    local out=$STATE/resign-out failed=0 series anchor_dir live found=0
     rm -rf "$out"; mkdir -p "$out"
-    local found=0
     for anchor_dir in "$STATE"/anchors/*/; do
         [ -f "${anchor_dir}INDEX" ] || continue
         found=1
@@ -221,13 +244,13 @@ do_resign() {
     done
     [ "$found" = 1 ] || log "resign: no series holds an anchor, nothing to sign"
     # Only series that were signed are laid on the host.
-    local list=""
+    local list="" d
     for d in "$out"/*/; do
         [ -f "${d}INDEX.sig" ] || continue
         series=$(basename "$d")
         put "${d}INDEX" "$series/$ARCH/INDEX" "max-age=300"
         put "${d}INDEX.sig" "$series/$ARCH/INDEX.sig" "max-age=300"
-        if [ -f "$TREE/keys/revoked" ] && [ "$DRY" = 0 ]; then
+        if [ "$DRY" = 0 ]; then
             put "$TREE/keys/revoked" "$series/$ARCH/revoked" "max-age=300"
             put "$TREE/keys/revoked.sig" "$series/$ARCH/revoked.sig" "max-age=300"
         fi
@@ -242,86 +265,103 @@ do_resign() {
 # --- release ---------------------------------------------------------------------
 
 # A step of the release: run, or in a dry run only said.
-step() {
+xstep() {
     if [ "$DRY" = 1 ]; then
-        echo "stafeto-sign: would run: $*"
+        echo "stafeto-sign: would run: xtask $*"
     else
-        "$@"
+        xtask "$@"
     fi
 }
 
+# What the build user left must be its own, and nobody else's to change.
+check_input() {
+    local dir=$1 bad
+    [ -d "$dir" ] || die "$dir is missing: run stafeto-build release first"
+    bad=$(find "$dir" \( ! -user "$BUILD_USER" -o -perm -020 -o -perm -002 -o -type l \) -print | head -3)
+    [ -z "$bad" ] || die "files of $dir that $BUILD_USER does not own alone, or links: $bad"
+}
+
 do_release() {
-    local tag=${1:-} input=""
-    [ -n "$tag" ] || die "usage: stafeto-sign release <tag> --input DIR"
-    shift
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --input) input=${2:-}; shift 2 || die "--input wants a directory" ;;
-            *) die "$1: unknown argument" ;;
-        esac
-    done
+    local tag=${1:-}
+    [ -n "$tag" ] || die "usage: stafeto-sign release <tag>"
     echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "the tag must be v<major>.<minor>.<patch>, with no suffix"
-    [ -n "$input" ] && [ -d "$input" ] || die "--input DIR wants the directory that release-build made (target/stafeto-release)"
-    local series version
+    local series version major minor
     series=$(series_of "$tag"); version=${tag#v}
-    local major=${series%.*} minor=${series#*.}
+    major=${series%.*}; minor=${series#*.}
     { [ "$major" -gt 0 ] || [ "$minor" -ge 8 ]; } || die "the local chain publishes series 0.8 and later"
     lock
-    prepare_tree "refs/tags/$tag"
-    local tree_version
-    tree_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TREE/Cargo.toml" | head -1)
+    verify_xtask
     if [ "$DRY" = 1 ]; then
-        log "dry run: the tree is $tree_version, the tag names $version; the check against the tag is skipped"
+        export_tree HEAD
     else
+        export_tree "refs/tags/$tag"
+        local tree_version
+        tree_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TREE/Cargo.toml" | head -1)
         [ "$tree_version" = "$version" ] || die "the tag $tag names $version and Cargo.toml says $tree_version"
+        check_forward
     fi
     pick_key
     log "release $tag with the key $KEY_NAME"
-    local target=$TREE/target/stafeto-release pkg
+    local target=$TREE/target/stafeto-release pkg input=$BUILD_OUT/$tag/input
     pkg=$target/pkg
-    step rm -rf "$target"
-    step cp -R "$input" "$target"
-    step_x() { step cargo run --locked -q -p xtask -- "$@"; }
-    cd "$TREE"
-    step_x release-check
-    step_x pkg-sign --key "$KEY" --cert "$CERT" --dir "$pkg"
-    step_x image-repack "$target/boot-base.img" --packages "$pkg"
-    step_x image-repack "$target/boot-full.img" --packages "$pkg"
-    step_x repo --from "$pkg" --official --key "$KEY" --cert "$CERT" --relative \
-        --serial-after "$BASE_URL/$series/$ARCH"
-    step_x repo --check --official --dir "$pkg"
-    step_x release-pack
-    local out=$OUT_DIR/$tag
     if [ "$DRY" = 1 ]; then
-        log "would copy target/dist and the signed index into $out and the anchor into $STATE/anchors/$series"
-        log "would upload $pkg to s3://<bucket>/$series/$ARCH/ (files first, INDEX.sig and INDEX last) and invalidate the index paths"
+        log "dry run: the input $input is not read"
+    else
+        check_input "$input"
+        mkdir -p "$TREE/target"
+        cp -R "$input" "$target"
+    fi
+    xstep release-check
+    xstep pkg-sign --key "$KEY" --cert "$CERT" --dir "$pkg"
+    xstep image-repack "$target/boot-base.img" --packages "$pkg"
+    xstep image-repack "$target/boot-full.img" --packages "$pkg"
+    xstep repo --from "$pkg" --official --key "$KEY" --cert "$CERT" --relative \
+        --serial-after "$BASE_URL/$series/$ARCH"
+    if [ "$DRY" = 1 ]; then
+        log "would check that the INDEX header names series $series, run repo --check --official, copy the signed directory to $OUT_DIR/$tag/signed and the anchor to $STATE/anchors/$series, upload $pkg to s3://<bucket>/$series/$ARCH/ (files first, INDEX.sig and INDEX last) and clear the cache"
         return 0
     fi
+    # The pinned xtask is the one of this series, or the index would say another.
+    [ "$(header_field "$pkg/INDEX" series)" = "$series" ] \
+        || die "the INDEX names series $(header_field "$pkg/INDEX" series): the pinned xtask is not that of $tag"
+    xtask repo --check --official --dir "$pkg"
+    local out=$OUT_DIR/$tag
     rm -rf "$out"; mkdir -p "$out"
-    cp -R target/dist "$out/dist"
-    chmod -R a+rX "$out"
+    cp -R "$target" "$out/signed"
     mkdir -p "$STATE/anchors/$series"
     cp "$pkg/INDEX" "$pkg/INDEX.sig" "$STATE/anchors/$series/"
-    # A public copy of the anchor: the next build carries its packages from it
-    # (`cargo xtask release-build --previous $OUT_DIR/anchors/<series>`).
+    # A public copy of the anchor: the next build carries its packages from it.
     mkdir -p "$OUT_DIR/anchors/$series"
     cp "$pkg/INDEX" "$pkg/INDEX.sig" "$OUT_DIR/anchors/$series/"
-    chmod -R a+rX "$OUT_DIR/anchors"
+    chmod -R a+rX "$OUT_DIR"
     # The files first; the index that names them goes last.
-    aws s3 sync --only-show-errors --cache-control "max-age=31536000, immutable" "$pkg" "s3://$PKG_BUCKET/$series/$ARCH/" \
+    "$AWS" s3 sync --only-show-errors --cache-control "max-age=31536000, immutable" "$pkg" "s3://$PKG_BUCKET/$series/$ARCH/" \
         --exclude INDEX --exclude INDEX.sig --exclude revoked --exclude revoked.sig --exclude carried.txt
+    local name
     for name in revoked revoked.sig INDEX.sig INDEX; do
         put "$pkg/$name" "$series/$ARCH/$name" "max-age=300"
     done
     invalidate "/$series/$ARCH/INDEX" "/$series/$ARCH/INDEX.sig" "/$series/$ARCH/revoked" "/$series/$ARCH/revoked.sig"
     echo "$COMMIT" > "$STATE/last-commit"
-    log "release $tag: serial $(header_field "$pkg/INDEX" serial), files for the release page in $out/dist"
-    log "after the cache is cleared: cargo xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
+    log "release $tag: serial $(header_field "$pkg/INDEX" serial) is on the host; signed files in $out/signed"
+    log "next: sudo -u $BUILD_USER /usr/local/libexec/stafeto-build pack $tag"
+    log "after the cache is cleared: xtask repo --check --official --remote $BASE_URL/$series/$ARCH"
 }
 
 # --- dry run ---------------------------------------------------------------------
 
-make_test_keys() {
+dry_setup() {
+    (cd "$SELF_DIR/../.." && cargo build --locked -q -p xtask)
+    local built="$SELF_DIR/../../target/debug/xtask"
+    [ -x "$built" ] || die "dry run: $built is missing (CARGO_TARGET_DIR is set?)"
+    XTASK=$SCRATCH/pinned-xtask
+    cp "$built" "$XTASK"
+    XTASK_SHA256=$(sha256_of "$XTASK")
+    verify_xtask
+    # The tree of the checkout, for the keys the dry run makes.
+    TREE=$WORK/tree
+    mkdir -p "$TREE"
+    mirror_git archive HEAD Cargo.toml xtask/Cargo.toml tools/build-relibc.py keys | tar -x -C "$TREE"
     xtask keys root stafeto-dry-root --dir "$KEY_DIR" >/dev/null
     xtask keys release stafeto-dry-release-1 --dir "$KEY_DIR" >/dev/null
     xtask keys certify --root "$KEY_DIR/stafeto-dry-root.key" --key "$KEY_DIR/stafeto-dry-release-1.pub" \
@@ -329,10 +369,9 @@ make_test_keys() {
 }
 
 dry_resign() {
-    (cd "$TREE" && cargo build --locked -q -p xtask)
-    make_test_keys
+    dry_setup
     local series
-    series=$(series_of "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$TREE/Cargo.toml" | head -1)")
+    series=$(series_of "$(mirror_git show HEAD:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)")
     xtask repo demo --out "$FAKE_HOST/$series/$ARCH" --key "$KEY_DIR/stafeto-dry-release-1.key" \
         --cert "$KEY_DIR/stafeto-dry-release-1.cert" --root "$ROOT_PUB" --serial 1 >/dev/null
     mkdir -p "$STATE/anchors/$series"
@@ -346,8 +385,14 @@ dry_resign() {
     sed 's/^summary .*/summary changed/' "$FAKE_HOST/$series/$ARCH/INDEX" > "$SCRATCH/changed"
     cp "$SCRATCH/changed" "$FAKE_HOST/$series/$ARCH/INDEX"
     rmdir "$STATE/lock"
-    if do_resign; then die "dry run failed: a changed record was signed"; fi
+    if do_resign; then die "dry run failed: a changed index was signed"; fi
     log "dry run: resign signed the anchored index and refused a changed copy of it"
+    # An xtask that is not the pinned one must be refused before it runs.
+    rmdir "$STATE/lock"
+    cp "$XTASK" "$SCRATCH/other-xtask"
+    echo x >> "$SCRATCH/other-xtask"
+    if (XTASK=$SCRATCH/other-xtask; verify_xtask) 2>/dev/null; then die "dry run failed: a changed xtask was accepted"; fi
+    log "dry run: a changed xtask is refused"
 }
 
 # --- main ------------------------------------------------------------------------
@@ -356,11 +401,7 @@ case "$ACTION" in
     resign)
         if [ "$DRY" = 1 ]; then dry_resign; else do_resign; fi ;;
     release)
-        if [ "$DRY" = 1 ]; then
-            (cd "$TREE" && cargo build --locked -q -p xtask)
-            make_test_keys
-            mkdir -p "$SCRATCH/input"
-        fi
-        if [ "$DRY" = 1 ]; then do_release "${1:-}" --input "$SCRATCH/input"; else do_release "$@"; fi ;;
-    *) die "usage: stafeto-sign [--dry-run] resign | release <tag> --input DIR" ;;
+        if [ "$DRY" = 1 ]; then dry_setup; fi
+        do_release "${1:-}" ;;
+    *) die "usage: stafeto-sign [--dry-run] resign | release <tag>" ;;
 esac
