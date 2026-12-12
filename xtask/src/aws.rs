@@ -462,7 +462,81 @@ fn guard(kind: Kind, id: &str) -> Result<(), String> {
     }
     let project = tag_of(id, "project")?;
     let session = tag_of(id, "session")?;
-    guard_verdict(&journals, kind, id, &project, &session)
+    guard_verdict(&journals, kind, id, &project, &session)?;
+    release_guard(kind, id)
+}
+
+/// Why a released image, or a snapshot of one, is left alone: the image carries a `version`
+/// tag or is public, or the snapshot carries a `version` tag itself or backs such an image.
+/// `version` is the tag value (empty when none), `public` the launch permission, and
+/// `protecting` the images that carry a `version` tag or are public and use the snapshot.
+fn release_verdict(
+    kind: Kind,
+    id: &str,
+    version: &str,
+    public: bool,
+    protecting: &[String],
+) -> Result<(), String> {
+    if !version.is_empty() {
+        return Err(format!(
+            "{} {} carries the tag version={version}: a released resource, left alone",
+            kind.name(),
+            redact(id)
+        ));
+    }
+    if public {
+        return Err(format!(
+            "{} {} is public: a released resource, left alone",
+            kind.name(),
+            redact(id)
+        ));
+    }
+    if let Some(image) = protecting.first() {
+        return Err(format!(
+            "{} {} backs the released image {}: left alone",
+            kind.name(),
+            redact(id),
+            redact(image)
+        ));
+    }
+    Ok(())
+}
+
+/// The release check of the guard, with the answers read from EC2. Only images and snapshots
+/// can be released.
+fn release_guard(kind: Kind, id: &str) -> Result<(), String> {
+    match kind {
+        Kind::Image => {
+            let a = aws(&[
+                "ec2",
+                "describe-images",
+                "--image-ids",
+                id,
+                "--query",
+                "Images[0].[Public,Tags[?Key=='version']|[0].Value]",
+            ])?;
+            let f: Vec<&str> = a.split_whitespace().collect();
+            let public = f.first().is_some_and(|p| p.eq_ignore_ascii_case("true"));
+            let version = f.get(1).copied().filter(|v| *v != "None").unwrap_or("");
+            release_verdict(kind, id, version, public, &[])
+        }
+        Kind::Snapshot => {
+            let version = tag_of(id, "version")?;
+            let a = aws(&[
+                "ec2",
+                "describe-images",
+                "--owners",
+                "self",
+                "--filters",
+                &format!("Name=block-device-mapping.snapshot-id,Values={id}"),
+                "--query",
+                "Images[?Public==`true` || Tags[?Key=='version']].ImageId",
+            ])?;
+            let images: Vec<String> = a.split_whitespace().map(String::from).collect();
+            release_verdict(kind, id, &version, false, &images)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether an error of a `describe-*` call says that the resource is gone:
@@ -3881,6 +3955,11 @@ case "$*" in
    if [ -f "$d/describe_fails" ]; then echo "An error occurred (ExpiredToken) when calling the DescribeInstances operation" >&2; exit 254; fi
    if [ -f "$d/gone" ]; then echo "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation" >&2; exit 254; fi
    if [ -f "$d/terminated" ]; then echo terminated; else echo running; fi ;;
+ *snapshot-id*) cat "$d/protecting_images" 2>/dev/null ;;
+ *describe-images*Public*)
+   if [ -f "$d/image_public" ]; then echo "True	None"; elif [ -f "$d/image_version" ]; then echo "False	0.7.0"; else echo "False	None"; fi ;;
+ *describe-tags*Values=version*)
+   if [ -f "$d/snapshot_version" ]; then echo 0.7.0; else echo None; fi ;;
  *describe-tags*Values=session*)
    if [ -f "$d/tag_other_session" ]; then echo 0000-0; else basename "$(dirname "$(cat "$d/ledgerpath")")"; fi ;;
  *describe-tags*) echo stafeto ;;
@@ -4349,6 +4428,84 @@ exit 0
                 .unwrap();
             let e = guard(Kind::Volume, "vol-0123456789abcdef0").unwrap_err();
             assert!(e.contains("session tag"), "{e}");
+        });
+    }
+
+    #[test]
+    fn the_release_verdict_refuses_a_versioned_or_public_image_and_its_snapshots() {
+        let none: [String; 0] = [];
+        assert!(release_verdict(Kind::Image, "ami-1", "", false, &none).is_ok());
+        let e = release_verdict(Kind::Image, "ami-1", "0.7.0", false, &none).unwrap_err();
+        assert!(e.contains("version=0.7.0"), "{e}");
+        let e = release_verdict(Kind::Image, "ami-1", "", true, &none).unwrap_err();
+        assert!(e.contains("public"), "{e}");
+        let image = ["ami-0123456789abcdef0".to_string()];
+        let e = release_verdict(Kind::Snapshot, "snap-1", "", false, &image).unwrap_err();
+        assert!(e.contains("backs the released image ami-..."), "{e}");
+        assert!(release_verdict(Kind::Snapshot, "snap-1", "0.7.0", false, &none).is_err());
+        assert!(release_verdict(Kind::Snapshot, "snap-1", "", false, &none).is_ok());
+    }
+
+    /// The journal holds the image and a snapshot with a matching session tag, as in the
+    /// reported case: only the release marks stop the delete.
+    fn guard_release_case(flag: &str, kind: Kind, id: &str) -> Result<(), String> {
+        let mut out = Ok(());
+        with_fake(&[flag], |s, _| {
+            s.note("created", kind, id).unwrap();
+            out = guard(kind, id);
+        });
+        out
+    }
+
+    #[test]
+    fn the_guard_refuses_a_public_image() {
+        let e =
+            guard_release_case("image_public", Kind::Image, "ami-0123456789abcdef0").unwrap_err();
+        assert!(e.contains("is public"), "{e}");
+    }
+
+    #[test]
+    fn the_guard_refuses_an_image_with_a_version_tag() {
+        let e =
+            guard_release_case("image_version", Kind::Image, "ami-0123456789abcdef0").unwrap_err();
+        assert!(e.contains("version=0.7.0"), "{e}");
+    }
+
+    #[test]
+    fn the_guard_takes_an_image_without_release_marks() {
+        guard_release_case("none", Kind::Image, "ami-0123456789abcdef0").unwrap();
+    }
+
+    #[test]
+    fn the_guard_refuses_a_snapshot_with_a_version_tag() {
+        let e = guard_release_case("snapshot_version", Kind::Snapshot, "snap-0123456789abcdef0")
+            .unwrap_err();
+        assert!(e.contains("version=0.7.0"), "{e}");
+    }
+
+    #[test]
+    fn the_guard_refuses_a_snapshot_that_backs_a_released_image() {
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("protecting_images"), "ami-0123456789abcdef0\n").unwrap();
+            s.note("created", Kind::Snapshot, "snap-0123456789abcdef0")
+                .unwrap();
+            let e = guard(Kind::Snapshot, "snap-0123456789abcdef0").unwrap_err();
+            assert!(e.contains("backs the released image"), "{e}");
+        });
+        guard_release_case("none", Kind::Snapshot, "snap-0123456789abcdef0").unwrap();
+    }
+
+    #[test]
+    fn clean_and_delete_leave_a_released_image_registered() {
+        with_fake(&["image_version"], |s, dir| {
+            s.note("created", Kind::Image, "ami-0123456789abcdef0")
+                .unwrap();
+            let e = delete(s, Kind::Image, "ami-0123456789abcdef0").unwrap_err();
+            assert!(e.contains("released"), "{e}");
+            assert!(!calls(dir).contains("deregister-image"), "{}", calls(dir));
+            assert!(clean(s, false).is_err());
+            assert!(!calls(dir).contains("deregister-image"));
+            assert_eq!(s.live().len(), 1, "still journaled");
         });
     }
 
