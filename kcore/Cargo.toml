@@ -16,6 +16,8 @@ kboot = { path = "../kboot" }
 
 [features]
 atomic-locks = []
+# The judgment of a window of the poll for the probe kernels (feature idle-probe of the kernel).
+idle-probe = []
 # ASIDs 4 bits wide, for the probe build of the kernel (feature asid-probe).
 narrow-asid = []
 # A wait inside the removal of an item from a ready queue, between the steps

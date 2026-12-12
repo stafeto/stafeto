@@ -70,6 +70,40 @@ impl Default for Poll {
     }
 }
 
+/// The ticks from the last look at the interrupt of a window of the poll to the look after the window
+/// (probe kernels): a window with a longer span met a stall of the host, in which an interrupt
+/// another thread of QEMU raised could become pending between the two looks, and says nothing of the
+/// kernel.
+#[cfg(any(test, feature = "idle-probe"))]
+pub const SPAN_MAX: u64 = 4096;
+
+/// What a quiet window of the poll shows to the probe kernels.
+#[cfg(any(test, feature = "idle-probe"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// No interrupt was pending after the window.
+    Quiet,
+    /// An interrupt was pending after the window and no stall lay between the looks: the kernel did
+    /// not end the poll at it.
+    Late,
+    /// A stall lay between the looks and no interrupt was pending.
+    Stalled,
+    /// A stall lay between the looks and an interrupt was pending: not counted against the kernel.
+    StalledPending,
+}
+
+/// The verdict of a window whose last look at the interrupt was `span` ticks before its end look,
+/// and whose end look found an interrupt pending or not.
+#[cfg(any(test, feature = "idle-probe"))]
+pub const fn judge_window(span: u64, pending: bool) -> Window {
+    match (span < SPAN_MAX, pending) {
+        (true, false) => Window::Quiet,
+        (true, true) => Window::Late,
+        (false, false) => Window::Stalled,
+        (false, true) => Window::StalledPending,
+    }
+}
+
 /// MIDR_EL1 of a guest of Apple's hypervisor: maker 0x61 (bits 31:24) and
 /// part number 0 (bits 15:4), what HVF under QEMU and Virtualization.framework
 /// both give (0x610f0000, recorded in F2-0). The mask leaves variant,
@@ -88,6 +122,21 @@ pub const fn enabled(midr: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{SPAN_MAX, Window, judge_window};
+
+    /// An interrupt pending after a window counts against the kernel only when no stall lay between
+    /// the looks: a pending interrupt after a stall is the host's, and a quiet window stays quiet.
+    #[test]
+    fn a_pending_interrupt_after_a_stall_is_not_late() {
+        assert_eq!(judge_window(0, false), Window::Quiet);
+        assert_eq!(judge_window(SPAN_MAX - 1, true), Window::Late);
+        assert_eq!(judge_window(SPAN_MAX, true), Window::StalledPending);
+        assert_eq!(judge_window(1_000_000, true), Window::StalledPending);
+        assert_eq!(judge_window(SPAN_MAX, false), Window::Stalled);
+        // The kernel without the look has windows with a small span and an interrupt pending.
+        assert_eq!(judge_window(200, true), Window::Late);
+    }
+
     use super::*;
 
     fn poll() -> Poll {
