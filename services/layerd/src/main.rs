@@ -3427,6 +3427,29 @@ impl Layerd {
             }
             let (w, r) = st::take();
             // Each section as clock/CPU ticks; a step with a section of 5,000 ticks or more is told.
+            if w[st::ORDER] > 0 {
+                rt::println!(
+                    "layerd: STAMPS(order clock/cpu) order_step {}/{} maintenance {}/{} lend {}/{} tell {}/{} watch {}/{} bounce {}/{} kick {}/{} check {}/{} pump {}/{}",
+                    w[st::ORDER],
+                    r[st::ORDER],
+                    w[st::MAINT],
+                    r[st::MAINT],
+                    w[st::LEND],
+                    r[st::LEND],
+                    w[st::TELL],
+                    r[st::TELL],
+                    w[15],
+                    r[15],
+                    w[16],
+                    r[16],
+                    w[17],
+                    r[17],
+                    w[18],
+                    r[18],
+                    w[19],
+                    r[19]
+                );
+            }
             if w.iter().take(20).any(|&x| x >= 5000) && w[st::REQ] > 0 {
                 rt::println!(
                     "layerd: STAMPS(clock/cpu) place_for {}/{} start_request {}/{} defer_at {}/{} (r.defer {}/{} owner {}/{} job {}/{} notify {}/{}) pre {}/{} head {}/{} slot {}/{} look {}/{} request {}/{}",
