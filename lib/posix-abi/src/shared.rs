@@ -396,6 +396,8 @@ pub fn jump_mark(target_sp: u64) {
     let Some(block) = (unsafe { posix_thread::block().as_ref() }) else {
         return;
     };
+    // The scopes of the calls that the jump leaves never end (`posix_thread::restart::abandon`).
+    posix_thread::restart::abandon(&block.flags);
     let preparation = posix_sync::DeliveryPreparation::begin(block);
     // The calls of parts on `/data` that the jump leaves give their cells back and their leases
     // up (no request of theirs is outstanding at a jump).

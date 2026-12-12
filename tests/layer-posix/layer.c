@@ -51,6 +51,7 @@
 extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
+extern void lp_arm_signal_in_route(void);
 extern unsigned lp_recheck_waits(void);
 extern unsigned lp_recheck_armed(void);
 extern unsigned lp_walking_answers(void);
@@ -3667,6 +3668,8 @@ struct building_signal {
     int rc;
     int err;
     long took;
+    /* The handler runs inside the call, from the first look at the path (probe-signal-in-route). */
+    int arm;
 };
 
 static void *building_signal_thread(void *arg) {
@@ -3683,6 +3686,7 @@ static void *building_signal_thread(void *arg) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGUSR1, &sa, NULL);
     struct stat st;
+    if (b->arm) lp_arm_signal_in_route();
     long t0 = mono_ms();
     b->rc = stat("/bin/layer-posix", &st);
     b->err = b->rc == 0 ? 0 : errno;
@@ -3694,7 +3698,7 @@ static void *building_signal_thread(void *arg) {
  * with it the call goes on and is answered when the build ends. The thread of the second is not
  * joined here: it waits with the 24 threads of the other check. */
 static pthread_t building_restarted;
-static struct building_signal building_restarted_result = {1, 0, 0, 0};
+static struct building_signal building_restarted_result = {1, 0, 0, 0, 0};
 
 static int building_signal_start(struct building_signal *b, pthread_t *t) {
     sigset_t mask;
@@ -3710,12 +3714,35 @@ static int building_signal_start(struct building_signal *b, pthread_t *t) {
 }
 
 static int building_interrupted(void) {
-    struct building_signal b = {0, 0, 0, 0};
+    struct building_signal b = {0, 0, 0, 0, 0};
     pthread_t t;
     building_handled = 0;
     LP_CHECK(building_signal_start(&b, &t) == 0);
     LP_CHECK(pthread_join(t, NULL) == 0);
     printf("layer-posix: building signal (no SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
+           b.rc, b.err, b.took, building_handled);
+    LP_CHECK(building_handled == 1);
+    LP_CHECK(b.rc == -1 && b.err == EINTR && b.took < 6000);
+    return 0;
+}
+
+/* A handler without SA_RESTART that runs inside the call, outside any wait (the first look at the path
+ * raises the signal in the thread: probe-signal-in-route), ends the call with EINTR at its next wait,
+ * the wait for the end of the build: the handler's mark is the call's from the first look, in every
+ * wait that follows. The first version cleared it at the start of each wait (the break
+ * break-outer-restart-nested-clears), and the call went on to the end of the build. */
+static int building_early(void) {
+    struct building_signal b = {0, 0, 0, 0, 1};
+    pthread_t t;
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    /* The main thread does not take the signal: the thread that calls does. */
+    LP_CHECK(pthread_sigmask(SIG_BLOCK, &mask, NULL) == 0);
+    building_handled = 0;
+    LP_CHECK(pthread_create(&t, NULL, building_signal_thread, &b) == 0);
+    LP_CHECK(pthread_join(t, NULL) == 0);
+    printf("layer-posix: building signal inside the call (no SA_RESTART): stat %d errno %d after %ld ms, handler ran %d times\n",
            b.rc, b.err, b.took, building_handled);
     LP_CHECK(building_handled == 1);
     LP_CHECK(b.rc == -1 && b.err == EINTR && b.took < 6000);
@@ -3767,6 +3794,7 @@ static int building_waiters(void) {
 }
 
 static int building_first(void) {
+    run_check("a handler inside a call before its first wait ends the call with EINTR", building_early);
     run_check("a program blocked on the build is interrupted by a signal as the rules say", building_interrupted);
     run_check("twelve threads wait for the build with no EIO and past the window", building_waiters);
     if (failures != 0) {
