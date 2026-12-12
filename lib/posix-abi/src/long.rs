@@ -261,19 +261,20 @@ impl Errno for Error {
 /// Keeps the caller's NO_RESTART across a nested long operation: a
 /// handler without SA_RESTART that ran while the outer one waited stays
 /// seen by it, whatever the inner one clears (a handler may read too).
-pub(crate) struct OuterRestart(u32);
+pub(crate) struct OuterRestart(posix_thread::restart::Saved);
 
 impl OuterRestart {
+    /// Opens a scope of the calling thread: the outermost one clears the bit and keeps what it
+    /// found, an inner one only counts (`posix_thread::restart`), so a handler that ran before an
+    /// inner wait began still ends it.
     pub(crate) fn enter(flags: &core::sync::atomic::AtomicU32) -> OuterRestart {
-        OuterRestart(flags.fetch_and(!flag::NO_RESTART, Ordering::SeqCst) & flag::NO_RESTART)
+        OuterRestart(posix_thread::restart::enter(flags))
     }
 }
 
 impl Drop for OuterRestart {
     fn drop(&mut self) {
-        crate::threads::own_block()
-            .flags
-            .fetch_or(self.0, Ordering::SeqCst);
+        posix_thread::restart::leave(&crate::threads::own_block().flags, self.0);
     }
 }
 

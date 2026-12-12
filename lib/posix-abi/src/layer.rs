@@ -118,12 +118,26 @@ const WIDE: usize = crate::names::MAX_PATH + 1;
 
 /// An absolute path of the layered root made plain, with the slash of its end noted: what the
 /// service gets.
-#[derive(Clone)]
 pub struct Abs {
     bytes: [u8; WIDE],
     len: usize,
     /// The path named a directory with a slash at its end.
     pub trailing_slash: bool,
+    /// The scope of the call (`route` opens it): the handlers that run from the first look at the
+    /// path to the end of the call are the call's, in every wait between (`long::OuterRestart`).
+    scope: Option<crate::long::OuterRestart>,
+}
+
+impl Clone for Abs {
+    /// A copy of the path with no scope of its own: the scope belongs to the original.
+    fn clone(&self) -> Abs {
+        Abs {
+            bytes: self.bytes,
+            len: self.len,
+            trailing_slash: self.trailing_slash,
+            scope: None,
+        }
+    }
 }
 
 impl Abs {
@@ -139,6 +153,7 @@ impl Abs {
             bytes: [0; WIDE],
             len: path.len(),
             trailing_slash,
+            scope: None,
         };
         out.bytes[..path.len()].copy_from_slice(path);
         Some(out)
@@ -949,9 +964,19 @@ fn base_path(dirfd: c_int) -> Result<Option<pure::DirPath>, i32> {
 /// the pass-through names. None for any other path, in a build with no layer service too.
 pub fn route(dirfd: c_int, path: &[u8]) -> Result<Option<Abs>, i32> {
     core::hint::black_box(&stafeto_layer_client);
-    let Some(abs) = belonging(dirfd, path)? else {
+    // The outermost scope of the call opens before anything of it can wait: a handler without
+    // SA_RESTART that runs in the walk of the path, in the wait for a session or between two waits
+    // of the call that follows ends the call with EINTR at its next wait. The scope goes with the
+    // path to the caller (`Abs`) and ends when the caller is done with it.
+    let scope = crate::long::OuterRestart::enter(&crate::threads::own_block().flags);
+    let Some(mut abs) = belonging(dirfd, path)? else {
         return Ok(None);
     };
+    #[cfg(feature = "probe-signal-in-route")]
+    if SIGNAL_IN_ROUTE.swap(false, Ordering::AcqRel) {
+        // The probe `layer-posix building`: a handler runs inside the call, outside any wait.
+        let _ = crate::signals::raise(crate::constants::SIGUSR1);
+    }
     // The first path of a process takes its session now, so that an image with no layer service
     // (ABSENT) sends the path on to the file service at once, with no wait and no failed call.
     // The buffers of the walk above are gone by now: the main stack of a program is 64 KiB.
@@ -962,7 +987,19 @@ pub fn route(dirfd: c_int, path: &[u8]) -> Result<Option<Abs>, i32> {
             Err(Taking::Errno(errno)) => return Err(errno),
         }
     }
+    abs.scope = Some(scope);
     Ok(Some(abs))
+}
+
+/// The probe of a handler that runs inside a call of the layer, between its waits (`probe-signal-in-route`):
+/// the next `route` that finds a path of the layer raises SIGUSR1 in its own thread.
+#[cfg(feature = "probe-signal-in-route")]
+static SIGNAL_IN_ROUTE: AtomicBool = AtomicBool::new(false);
+
+/// Arms the probe `probe-signal-in-route`.
+#[cfg(feature = "probe-signal-in-route")]
+pub fn arm_signal_in_route() {
+    SIGNAL_IN_ROUTE.store(true, Ordering::Release);
 }
 
 /// The path as a path of the layered root, when it belongs there (`route` before the session).

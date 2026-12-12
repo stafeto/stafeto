@@ -22,6 +22,10 @@ break-restart-eintr = ["posix-crt/break-restart-eintr"]
 break-restart-no-firm = ["posix-crt/break-restart-no-firm"]
 break-session-swept-once = ["posix-crt/break-session-swept-once"]
 break-gone-since = ["posix-crt/break-gone-since"]
+break-outer-restart-nested-clears = ["posix-crt/break-outer-restart-nested-clears"]
+# The row of a handler that runs inside a call of the layer before its first wait (`cargo xtask
+# layer-posix building`).
+probe-signal-in-route = ["posix-crt/probe-signal-in-route"]
 break-posix-one-resend = ["posix-crt/break-posix-one-resend"]
 break-posix-poison-resend = ["posix-crt/break-posix-poison-resend"]
 # The row of the request that ends the service every time (`cargo xtask layer-posix poison`).

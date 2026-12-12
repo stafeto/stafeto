@@ -1544,6 +1544,9 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// and the runners of ci take twice that, with 1.6 in hand: 180 s; the
 /// pthread probe takes 11 s an image, and gets three times its limit on one.
 const PROCS_SMP_TIMEOUT: Duration = Duration::from_secs(180);
+/// The limit of one CPU: a guard against a hang, not a measure. The probe takes 33 to 39 s on a quiet
+/// host and 60 s and more under the load of a full `ci` (#920).
+const PROCS_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn boot_timeout() -> Duration {
     if qemu::cpus() > 1 {
@@ -8052,7 +8055,7 @@ fn posix_procs_prebuilt(
             if qemu::cpus() > 1 {
                 PROCS_SMP_TIMEOUT
             } else {
-                Duration::from_secs(60)
+                PROCS_TIMEOUT
             },
         )
         .and_then(|line| {
