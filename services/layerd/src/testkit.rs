@@ -329,6 +329,36 @@ impl FakeVolume {
         if !self.posting || !(self.waits_every_call || cfg!(feature = "test-wait")) {
             return Ok(());
         }
+        // A change that waited is an order sent once: the step must come back to it, and not go on to
+        // another call while the order is at the thread (it would never take its answer).
+        if let Some(waiting) = &self.waited
+            && waiting != &call
+        {
+            let change = |c: &str| {
+                [
+                    "open_numbered",
+                    "truncate",
+                    "chmod",
+                    "chown",
+                    "utimens",
+                    "write",
+                    "fsync",
+                    "mkdir",
+                    "mkdir_numbered",
+                    "rename",
+                    "unlink",
+                    "rmdir",
+                    "read_dir ",
+                    "read ",
+                ]
+                .iter()
+                .any(|m| c.starts_with(m))
+            };
+            assert!(
+                !change(waiting),
+                "the step went on to `{call}` while the order `{waiting}` waits for its answer"
+            );
+        }
         if self.waited.as_ref() == Some(&call) {
             self.waited = None;
             return Ok(());

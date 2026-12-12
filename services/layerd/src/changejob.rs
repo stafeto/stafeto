@@ -3500,7 +3500,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return Ok(Flow::Call);
                 }
                 3 => {
-                    job.dsub = 4;
                     if link {
                         if let Err(e) = self.volume.fsync(job.handle) {
                             if crate::volume::is_wait(&e) {
@@ -3508,8 +3507,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                             }
                             job.err = Some(e);
                         }
+                        // The stage goes on only once the answer of the call is taken.
+                        job.dsub = 4;
                         return Ok(Flow::Call);
                     }
+                    job.dsub = 4;
                 }
                 4 => {
                     let closed = self.volume.close(job.handle);

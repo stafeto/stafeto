@@ -31,10 +31,6 @@ pub const LEVEL: u8 = levels::LAYERD_CHANGES.level;
 pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_CHANGES.other;
 /// The name of its budget in the start data (init's table, `LAYERD_BUDGETS`).
 pub const BUDGET: &str = "changes";
-/// The level the build is lent when the thread has no budget: the highest of the programs, so the
-/// thread is not behind every spinner (the thread is held at `free` 31 then).
-pub const BUILD_LEVEL_UNBUDGETED: u8 = levels::SERVICE_FREE;
-
 /// The thread's message buffer: the page after the hasher's.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 5 * 4096;
 /// The label of the kick the loop gives the thread.
@@ -60,16 +56,6 @@ pub fn base() -> u8 {
 /// Whether the thread runs (the build and the jobs may post).
 pub fn running() -> bool {
     DATA_THREAD.load(Acquire) != 0
-}
-
-/// The level the build is lent: nothing when the thread has its budget (the base is the floor of
-/// the services), the level of the highest program when it has none.
-pub fn build_level() -> u8 {
-    if base() >= LEVEL {
-        0
-    } else {
-        BUILD_LEVEL_UNBUDGETED
-    }
 }
 
 /// Wakes the thread: an order is posted.

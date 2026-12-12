@@ -4241,17 +4241,22 @@ impl Service<0> for Layerd {
                 }
             });
             let commit = self.commit;
+            let reaping = self.core.reaping();
             self.core
                 .volume
                 .sweep_both(&|place| owned[place], &|place| {
                     if place < JOBS {
                         self.jobs[place].is_some()
+                    } else if place == JOBS {
+                        commit
                     } else {
-                        place == JOBS && commit
+                        // The reaper's place (the others of the table are not used).
+                        place == layerd::orders::REAPER && reaping
                     }
                 });
             self.core.drain_closes();
-            if self.jobs.iter().any(Option::is_some) {
+            // The jobs, the commit job and the reaper that waited for an answer go on.
+            if self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
             if self.core.state == State::Starting {

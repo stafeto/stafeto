@@ -106,8 +106,6 @@ impl<'a, V: Volume> Posted<'a, V> {
         build: impl FnOnce(&mut Writer) -> Result<(), Status>,
         decode: impl FnOnce(&[u8]) -> R<T>,
     ) -> R<T> {
-        let (bytes, len) = request(build)?;
-        let request = &bytes[..len];
         let Some(place) = self.owner else {
             return Err(Status::BadSize);
         };
@@ -120,17 +118,32 @@ impl<'a, V: Volume> Posted<'a, V> {
                 self.dropped += 1;
             }
             ENDED => {
+                // The tests look at the body of the order, and a step that went another way is an
+                // error of the job (the service does not build the request again for it: the
+                // jobs are checked by the tests that answer `wait()` once to every call).
+                let built = if cfg!(test) || cfg!(feature = "break-layerd-change-resent") {
+                    let mut w = Writer::new();
+                    build(&mut w)?;
+                    Some(w)
+                } else {
+                    None
+                };
+                let same = built
+                    .as_ref()
+                    .is_none_or(|w| orders.matches(place, w.as_bytes()));
                 // The break `break-layerd-change-resent` sends the change again when the answer is
                 // another's, so a step that went another way changes the volume twice.
-                if cfg!(feature = "break-layerd-change-resent") && !orders.matches(place, request) {
+                if cfg!(feature = "break-layerd-change-resent")
+                    && !same
+                    && let Some(w) = &built
+                {
                     orders.free(place);
-                    if orders.post(place, self.level, false, request) == Post::Posted {
+                    if orders.post(place, self.level, false, w.as_bytes()) == Post::Posted {
                         self.posted += 1;
                         kick();
                     }
                     return Err(wait());
                 }
-                let same = orders.matches(place, request);
                 let answer = orders.answer(place).map(|(b, _)| b);
                 let done = match answer {
                     Some(answer) if same => decode(answer),
@@ -145,7 +158,9 @@ impl<'a, V: Volume> Posted<'a, V> {
             }
             _ => return Err(wait()),
         }
-        if orders.post(place, self.level, false, request) == Post::Posted {
+        let mut w = Writer::new();
+        build(&mut w)?;
+        if orders.post(place, self.level, false, w.as_bytes()) == Post::Posted {
             self.posted += 1;
             kick();
         }
@@ -293,7 +308,11 @@ impl<V: Volume> Volume for Posted<'_, V> {
 
     fn new_owner(&mut self, owner: usize) {
         self.orders.new_owner(owner);
-        if let Some((orders, _)) = self.changes {
+        // The build's place is the commit job's in the table of the change thread: only a job of the
+        // table of jobs takes a place there.
+        if owner < crate::orders::JOBS
+            && let Some((orders, _)) = self.changes
+        {
             orders.new_owner(owner);
         }
     }
