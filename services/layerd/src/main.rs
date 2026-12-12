@@ -1354,11 +1354,16 @@ impl Layerd {
         kind: JobKind,
         stage: Stage,
     ) -> Answer {
+        let t_r = layerd::stamps::begin();
         let Some(pending) = r.defer() else {
             return Answer::Status(Status::BadSize);
         };
+        layerd::stamps::end(layerd::stamps::RDEFER, t_r);
         // The place is the job's from here: an order an earlier job left at the thread is not its own.
+        let t_o = layerd::stamps::begin();
         self.core.volume.new_owner(place);
+        layerd::stamps::end(layerd::stamps::OWNER, t_o);
+        let t_j = layerd::stamps::begin();
         self.jobs[place] = Some(Job {
             pending,
             label,
@@ -1368,7 +1373,10 @@ impl Layerd {
             kind,
             stage,
         });
+        layerd::stamps::end(layerd::stamps::JOB, t_j);
+        let t_n = layerd::stamps::begin();
         let _ = sys::notify(&self.walk_step, 1);
+        layerd::stamps::end(layerd::stamps::NOTIFY, t_n);
         Answer::Deferred
     }
 
@@ -1779,31 +1787,21 @@ impl Layerd {
     }
 
     fn lend_sync_inner(&mut self) {
-        let t_wants = layerd::stamps::begin();
-        let t_a = layerd::stamps::begin();
         let mut wants = layerd::lent::Wants {
             copy: self.waiters.highest_copy_level(),
             commit_busy: worker::commit_busy(),
             ..layerd::lent::Wants::default()
         };
-        layerd::stamps::end(0, t_a);
-        let t_b = layerd::stamps::begin();
         wants.ops = self.ops_level();
-        layerd::stamps::end(1, t_b);
-        let t_c = layerd::stamps::begin();
         wants.change_waits = self.core.copies.full()
             || self.core.hash.ino_wanted.is_some()
             || self.change_waits_for_a_write();
         if wants.change_waits {
             wants.jobs = self.jobs_level();
         }
-        layerd::stamps::end(2, t_c);
-        let t_d = layerd::stamps::begin();
         if self.order_waits_for_the_worker() {
             wants.order = self.order_level();
         }
-        layerd::stamps::end(4, t_d);
-        let t_e = layerd::stamps::begin();
         // The level of a thread that served orders stays at the highest of them until the beat of
         // the service (`maintenance`): the change of a level is a call of the kernel (some thousand
         // ticks), and the orders of one request after another ask the same level again and again.
@@ -1813,11 +1811,9 @@ impl Layerd {
         self.changes_sticky = self.changes_sticky.max(posted[1]);
         wants.data = self.data_sticky;
         wants.changes = self.changes_sticky;
-        layerd::stamps::end(5, t_e);
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
         let now = (wants.worker(), wants.hasher(), wants.data, wants.changes);
-        layerd::stamps::end(7, t_wants);
         if now == self.lent_now
             && self.worker_lend.pending().is_none()
             && self.hasher_lend.pending().is_none()
@@ -1827,7 +1823,6 @@ impl Layerd {
             return;
         }
         self.lent_now = now;
-        let t_sync = layerd::stamps::begin();
         let worker = &mut self.worker_lend;
         self.worker_held.sync(wants.worker(), |step| match step {
             layerd::lent::Step::Add(level) => drop(worker.add(level)),
@@ -1852,13 +1847,10 @@ impl Layerd {
             + self.hasher_lend.changes()
             + self.data_lend.changes()
             + self.changes_lend.changes();
-        layerd::stamps::end(8, t_sync);
-        let t_apply = layerd::stamps::begin();
         worker::lend(&mut self.worker_lend);
         hasher::lend(&mut self.hasher_lend);
         datathread::lend(&mut self.data_lend);
         changethread::lend(&mut self.changes_lend);
-        layerd::stamps::end(9, t_apply);
         let changes = self.worker_lend.changes()
             + self.hasher_lend.changes()
             + self.data_lend.changes()
@@ -3266,23 +3258,179 @@ impl Layerd {
         }
     }
 
+    fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // The beat: the threads that served orders go back to their base level.
+        if notice.source == abi::Source::Timer
+            && (self.data_sticky != 0 || self.changes_sticky != 0)
+        {
+            self.data_sticky = 0;
+            self.changes_sticky = 0;
+            self.lend_sync();
+        }
+        // The build is watched: READY went to init before it, so nobody else notices a build that
+        // never ends, and its waiters have no window.
+        let t_w1 = layerd::stamps::begin();
+        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
+        let progressed = core::mem::take(&mut self.build_progress);
+        let looked = self.watch.look(self.core.building(), progressed, now);
+        layerd::stamps::end(15, t_w1);
+        if looked {
+            rt::println!(
+                "layerd: the build of the index made no progress for {} s, ending for a new instance",
+                layerd::buildwatch::STALL_NS / 1_000_000_000
+            );
+            sys::process_exit(BUILD_STALLED);
+        }
+        let t_tell = layerd::stamps::begin();
+        self.tell_walk();
+        layerd::stamps::end(layerd::stamps::TELL, t_tell);
+        // A change of level the kernel refused is made again in every step while it is pending
+        // (`rt::lend`): no add or remove may be left to trigger it.
+        if self.worker_lend.pending().is_some()
+            || self.hasher_lend.pending().is_some()
+            || self.data_lend.pending().is_some()
+            || self.changes_lend.pending().is_some()
+        {
+            self.lend_sync();
+        }
+        // The changes of the loop's own calls that met the walk of the data service are tried again
+        // at this notice.
+        if self.core.walk_hold && (!self.core.walk_wait || cfg!(feature = "break-layerd-walk-spin"))
+        {
+            self.core.walk_hold = false;
+            let _ = sys::notify(&self.walk_step, 1);
+        }
+        // The write of COMPOSITION that came back WALKING is sent again.
+        let t_w2 = layerd::stamps::begin();
+        if let Some(kind) = self.core.bounce_due(rt::time::now(), walk_retry_ticks())
+            && self.send_commit(kind)
+        {
+            self.core.bounce_sent();
+            if let Some(kick) = &self.kick {
+                let _ = sys::notify(kick, 1);
+            }
+        }
+        // A step that emptied `work/` and met the walk of the data service is tried again.
+        if self.core.work_paused() {
+            let _ = sys::notify(&self.step, 1);
+        }
+        layerd::stamps::end(16, t_w2);
+        if !self.ready || self.tail != TAIL_NONE {
+            return;
+        }
+        // The step of the orders is no reason for another.
+        let t_w3 = layerd::stamps::begin();
+        if notice.label != LABEL_ORDER {
+            self.kick_orders();
+        }
+        layerd::stamps::end(17, t_w3);
+        if self.ready_ns == 0 {
+            self.ready_ns = now;
+        }
+        // The check is due at READY the first time and a day after the last one then; it waits for
+        // a quiet moment (no request for `QUIET_NS`) and goes at once when it is `LATE_NS` past due.
+        let base = if self.last_check_ns == 0 {
+            self.ready_ns
+        } else {
+            self.last_check_ns.saturating_add(DAY_NS)
+        };
+        let t_w4 = layerd::stamps::begin();
+        if layerd::hashing::check_may_go(now, base, self.last_request_ns, QUIET_NS, LATE_NS)
+            && self.core.check_begin(&l::Selector::All, None).is_ok()
+        {
+            self.prev_check_ns = self.last_check_ns;
+            self.last_check_ns = now;
+        }
+        layerd::stamps::end(18, t_w4);
+        let t_w5 = layerd::stamps::begin();
+        self.hash_pump();
+        layerd::stamps::end(19, t_w5);
+    }
+
     /// The sections of the step that ended, when it was long (the measurement of #910).
+    fn request_body(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+        starting_line(false);
+        self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
+        // The levels the threads are lent change where the state they come from changes (an
+        // order, a job, a waiter, a check: each calls `lend_sync` itself) and in the steps of the
+        // notifications; the look at the reasons is not made in the step of every request, which
+        // costs 1,300 ticks of the 17,500 of its step.
+        let method = r.method();
+        data::kind(layerd::calls::slot_of_method(method));
+        data::detail(u32::from(method));
+        // The method is the detail of the longest step of its kind (the line of the steps).
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(u64::from(method));
+        if r.label() == l::ROOT {
+            return if method == l::Method::Session as u16 || method == NameMethod::Session as u16 {
+                self.session(r)
+            } else if method == NameMethod::VerifySession as u16 {
+                self.verify_session(r)
+            } else {
+                st(l::INVALID)
+            };
+        }
+        if let Some(m) = l::Method::from_number(method) {
+            return if m == l::Method::Session {
+                st(proto_fs::INVALID_ARGUMENT)
+            } else {
+                self.layer(m, r.label(), r)
+            };
+        }
+        match NameMethod::from_number(method) {
+            Some(NameMethod::Session | NameMethod::VerifySession) => st(proto_fs::INVALID_ARGUMENT),
+            Some(m) => {
+                if m != NameMethod::Wait {
+                    self.note_resend(r.label());
+                }
+                self.names(m, r.label(), r)
+            }
+            None => Answer::Status(Status::UnknownMethod),
+        }
+    }
+
     fn tell_stamps(&mut self) {
         #[cfg(feature = "stamps")]
         {
-            let s = layerd::stamps::take();
-            let sum: usize = s.iter().sum();
-            if sum >= 1500 {
+            use layerd::stamps as st;
+            static CALIBRATED: core::sync::atomic::AtomicBool =
+                core::sync::atomic::AtomicBool::new(false);
+            if !CALIBRATED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                // The cost of a stamp: a pair with nothing between.
+                let _ = st::take();
+                for _ in 0..64 {
+                    let t = st::begin();
+                    st::end(st::EMPTY, t);
+                }
+                let s = st::take();
                 rt::println!(
-                    "layerd: STAMPS wants {}: ordertables {} sync {} apply {} tell {} | place_for {} start_request {} defer_at {}",
-                    s[7],
-                    s[5],
-                    s[8],
-                    s[9],
-                    s[6],
-                    s[10],
-                    s[11],
-                    s[12]
+                    "layerd: STAMPS an empty pair costs {} ticks on the mean",
+                    s[0] / 64
+                );
+            }
+            let s = st::take();
+            let handler = s[st::PLACE] + s[st::START] + s[st::DEFER];
+            if handler + s[st::ORDER] + s[st::MAINT] >= 2500 {
+                rt::println!(
+                    "layerd: STAMPS place_for {} start_request {} defer_at {} (r.defer {} owner {} job {} notify {}) order_step {} maintenance {} (lend {} tell {} watch {} bounce {} kick_orders {} check {} hash_pump {}) request {} pre {}",
+                    s[st::PLACE],
+                    s[st::START],
+                    s[st::DEFER],
+                    s[st::RDEFER],
+                    s[st::OWNER],
+                    s[st::JOB],
+                    s[st::NOTIFY],
+                    s[st::ORDER],
+                    s[st::MAINT],
+                    s[st::LEND],
+                    s[st::TELL],
+                    s[15],
+                    s[16],
+                    s[17],
+                    s[18],
+                    s[19],
+                    s[st::REQ],
+                    s[st::PRE]
                 );
             }
         }
@@ -3852,12 +4000,14 @@ impl Layerd {
                 if self.core.partial {
                     return st(proto_fs::READ_ONLY_FILESYSTEM);
                 }
+                let t_pre = layerd::stamps::begin();
                 let Ok(_asked) = n::Change::read(proto_wire::Reader::new(all)) else {
                     return bad;
                 };
                 if self.core.changes_answer_walking() {
                     return st(l::WALKING);
                 }
+                layerd::stamps::end(layerd::stamps::PRE, t_pre);
                 // A change is a job: the table of jobs answers busy (STARTING) when it is full or
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
@@ -3866,19 +4016,19 @@ impl Layerd {
                     Ok(place) => place,
                     Err(answer) => return answer,
                 };
-                layerd::stamps::end(10, t_place);
+                layerd::stamps::end(layerd::stamps::PLACE, t_place);
                 let t_start = layerd::stamps::begin();
                 if let Err(status) = self.changes[place].start_request(place as u8, all) {
                     return Answer::Status(status);
                 }
-                layerd::stamps::end(11, t_start);
+                layerd::stamps::end(layerd::stamps::START, t_start);
                 #[cfg(feature = "probe-restart")]
                 {
                     self.die_after[place] = _asked.first.ends_with(b"/.die-after");
                 }
                 let t_defer = layerd::stamps::begin();
                 let answer = self.defer_at(r, place, who, label, JobKind::Change, Stage::Changing);
-                layerd::stamps::end(12, t_defer);
+                layerd::stamps::end(layerd::stamps::DEFER, t_defer);
                 answer
             }
             NameMethod::Wait => {
@@ -4104,126 +4254,20 @@ impl Service<0> for Layerd {
         }
     }
 
-    fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+    fn request(&mut self, session: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         self.tell_stamps();
-        starting_line(false);
-        self.last_request_ns = rt::time::ticks_to_ns(rt::time::now());
-        // The levels the threads are lent change where the state they come from changes (an
-        // order, a job, a waiter, a check: each calls `lend_sync` itself) and in the steps of the
-        // notifications; the look at the reasons is not made in the step of every request, which
-        // costs 1,300 ticks of the 17,500 of its step.
-        let method = r.method();
-        data::kind(layerd::calls::slot_of_method(method));
-        data::detail(u32::from(method));
-        // The method is the detail of the longest step of its kind (the line of the steps).
-        #[cfg(feature = "steps")]
-        rt::service::step_detail(u64::from(method));
-        if r.label() == l::ROOT {
-            return if method == l::Method::Session as u16 || method == NameMethod::Session as u16 {
-                self.session(r)
-            } else if method == NameMethod::VerifySession as u16 {
-                self.verify_session(r)
-            } else {
-                st(l::INVALID)
-            };
-        }
-        if let Some(m) = l::Method::from_number(method) {
-            return if m == l::Method::Session {
-                st(proto_fs::INVALID_ARGUMENT)
-            } else {
-                self.layer(m, r.label(), r)
-            };
-        }
-        match NameMethod::from_number(method) {
-            Some(NameMethod::Session | NameMethod::VerifySession) => st(proto_fs::INVALID_ARGUMENT),
-            Some(m) => {
-                if m != NameMethod::Wait {
-                    self.note_resend(r.label());
-                }
-                self.names(m, r.label(), r)
-            }
-            None => Answer::Status(Status::UnknownMethod),
-        }
+        let t_req = layerd::stamps::begin();
+        let answer = self.request_body(session, r);
+        layerd::stamps::end(layerd::stamps::REQ, t_req);
+        answer
     }
 
     /// After the notifications and the heartbeat: the first check of all the layers once the
     /// service is up (it is queued last, behind the seals), and again after each day of uptime.
-    fn maintenance(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
-        // The beat: the threads that served orders go back to their base level.
-        if notice.source == abi::Source::Timer
-            && (self.data_sticky != 0 || self.changes_sticky != 0)
-        {
-            self.data_sticky = 0;
-            self.changes_sticky = 0;
-            self.lend_sync();
-        }
-        // The build is watched: READY went to init before it, so nobody else notices a build that
-        // never ends, and its waiters have no window.
-        let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
-        let progressed = core::mem::take(&mut self.build_progress);
-        if self.watch.look(self.core.building(), progressed, now) {
-            rt::println!(
-                "layerd: the build of the index made no progress for {} s, ending for a new instance",
-                layerd::buildwatch::STALL_NS / 1_000_000_000
-            );
-            sys::process_exit(BUILD_STALLED);
-        }
-        let t_tell = layerd::stamps::begin();
-        self.tell_walk();
-        layerd::stamps::end(layerd::stamps::TELL, t_tell);
-        // A change of level the kernel refused is made again in every step while it is pending
-        // (`rt::lend`): no add or remove may be left to trigger it.
-        if self.worker_lend.pending().is_some()
-            || self.hasher_lend.pending().is_some()
-            || self.data_lend.pending().is_some()
-            || self.changes_lend.pending().is_some()
-        {
-            self.lend_sync();
-        }
-        // The changes of the loop's own calls that met the walk of the data service are tried again
-        // at this notice.
-        if self.core.walk_hold && (!self.core.walk_wait || cfg!(feature = "break-layerd-walk-spin"))
-        {
-            self.core.walk_hold = false;
-            let _ = sys::notify(&self.walk_step, 1);
-        }
-        // The write of COMPOSITION that came back WALKING is sent again.
-        if let Some(kind) = self.core.bounce_due(rt::time::now(), walk_retry_ticks())
-            && self.send_commit(kind)
-        {
-            self.core.bounce_sent();
-            if let Some(kick) = &self.kick {
-                let _ = sys::notify(kick, 1);
-            }
-        }
-        // A step that emptied `work/` and met the walk of the data service is tried again.
-        if self.core.work_paused() {
-            let _ = sys::notify(&self.step, 1);
-        }
-        if !self.ready || self.tail != TAIL_NONE {
-            return;
-        }
-        // The step of the orders is no reason for another.
-        if notice.label != LABEL_ORDER {
-            self.kick_orders();
-        }
-        if self.ready_ns == 0 {
-            self.ready_ns = now;
-        }
-        // The check is due at READY the first time and a day after the last one then; it waits for
-        // a quiet moment (no request for `QUIET_NS`) and goes at once when it is `LATE_NS` past due.
-        let base = if self.last_check_ns == 0 {
-            self.ready_ns
-        } else {
-            self.last_check_ns.saturating_add(DAY_NS)
-        };
-        if layerd::hashing::check_may_go(now, base, self.last_request_ns, QUIET_NS, LATE_NS)
-            && self.core.check_begin(&l::Selector::All, None).is_ok()
-        {
-            self.prev_check_ns = self.last_check_ns;
-            self.last_check_ns = now;
-        }
-        self.hash_pump();
+    fn maintenance(&mut self, sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        let t_maint = layerd::stamps::begin();
+        self.maintenance_body(sessions, notice);
+        layerd::stamps::end(layerd::stamps::MAINT, t_maint);
     }
 
     /// The client of a label went (a session that never sent a request included): its
@@ -4369,7 +4413,9 @@ impl Service<0> for Layerd {
             #[cfg(feature = "steps")]
             rt::service::step_detail(1200);
             data::kind(layerd::calls::ORDER);
+            let t_order = layerd::stamps::begin();
             self.order_step();
+            layerd::stamps::end(layerd::stamps::ORDER, t_order);
             return;
         }
         if notice.label == LABEL_COPY {

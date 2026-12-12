@@ -8,7 +8,7 @@
 mod on {
     use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    pub const SECTIONS: usize = 14;
+    pub const SECTIONS: usize = 22;
     #[allow(clippy::declare_interior_mutable_const)]
     static TOTAL: [AtomicUsize; SECTIONS] = [const { AtomicUsize::new(0) }; SECTIONS];
     static CLOCK: AtomicUsize = AtomicUsize::new(0);
@@ -51,13 +51,24 @@ pub fn begin() -> u64 {
 #[inline(always)]
 pub fn end(_: usize, _: u64) {}
 
-/// Request build, post (the copy into the table and the kick), take (the compare, the answer, the
-/// decode), the lend, the maintenance, the sweep of answers, the tell of the walk.
-pub const BUILD: usize = 0;
-pub const POST: usize = 1;
-pub const TAKE: usize = 2;
-pub const LEND: usize = 3;
-pub const MAINT: usize = 4;
-pub const SWEEP: usize = 5;
-pub const TELL: usize = 6;
-pub const APPLY: usize = 7;
+/// The sections of a step of the loop (#910): a pair with nothing in it (the cost of a stamp), the
+/// request before the job, `place_for`, `start_request`, `defer_at` whole and its parts (`r.defer()`,
+/// the owner of the place, the job built, the notification of the loop), the order step, the
+/// maintenance whole, the lend, the tell of the walk, the build, post and take of an order.
+pub const EMPTY: usize = 0;
+pub const PLACE: usize = 1;
+pub const START: usize = 2;
+pub const DEFER: usize = 3;
+pub const RDEFER: usize = 4;
+pub const OWNER: usize = 5;
+pub const JOB: usize = 6;
+pub const NOTIFY: usize = 7;
+pub const ORDER: usize = 8;
+pub const MAINT: usize = 9;
+pub const LEND: usize = 10;
+pub const TELL: usize = 11;
+pub const BUILD: usize = 12;
+pub const POST: usize = 13;
+pub const TAKE: usize = 14;
+pub const REQ: usize = 20;
+pub const PRE: usize = 21;
