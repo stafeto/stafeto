@@ -6,9 +6,11 @@ The system is soft real time with measured bounds: the longest stretch the kerne
 
 *Stafeto* is Esperanto for "messenger" and "relay": the system is built around messages that pass control from hand to hand.
 
+The site is https://stafeto.org. The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.8 is `https://pkg.stafeto.org/0.8/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are moving to a new home that the site names when the move is done.
+
 ## Try it
 
-Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from the [latest release](https://github.com/stafeto/stafeto/releases), unpack it and run:
+Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.8.0](https://releases.stafeto.org/v0.8.0/)), unpack it and run:
 
 ```sh
 ./run.sh              # QEMU with emulation, any host
@@ -48,7 +50,7 @@ The details of each part and the known limits are in [docs/status.md](docs/statu
 
 ## Where it is going
 
-The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done in the sense of their plans; the reviews of December found defects in both that are on the lists of the next milestone. The network and the packages arrived in 0.3.0, AWS EC2 Graviton in 0.4.0, scheduler time budgets in 0.5.0 and the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key) in 0.5.1. Release 0.5.2 brought nginx 1.30.7 with nine security fixes, 0.6.0 gave POSIX programs the data volume as `/data`, added a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and froze the ABI series 0.6, and 0.6.1 repaired the data volume after a power cut in seconds. Release 0.7.0 brings the layered root of the shell images with the command `layer`, large calls on `/data`, C++ programs, EGL and OpenGL ES on a software driver and the window manager `desk`; its notes are in [docs/releases/0.7.0.md](docs/releases/0.7.0.md) with the list of known problems. Release 0.8.0 brings the Wayland prerequisites of the POSIX layer, windows that `poll`, `select` and `epoll` watch, steps of the data service bound by the reads of the device and measured on AWS, a layer service that answers while the volume is walked, one map of the levels of the services and a transmit watchdog for the ENA device; its notes are in [docs/releases/0.8.0.md](docs/releases/0.8.0.md) with the list of known problems. Series 0.3 and 0.4 were last signed on 30 November 2026 and leave the weekly signature at the first run after 14 December (0.3) and 16 December (0.4), 30 days after their successors opened (`docs/release.md`, "Support of series"); no fixes are backported to them.
+The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done in the sense of their plans; the reviews of December found defects in both that are on the lists of the next milestone. The network and the packages arrived in 0.3.0, AWS EC2 Graviton in 0.4.0, scheduler time budgets in 0.5.0 and the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key) in 0.5.1. Release 0.5.2 brought nginx 1.30.7 with nine security fixes, 0.6.0 gave POSIX programs the data volume as `/data`, added a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and froze the ABI series 0.6, and 0.6.1 repaired the data volume after a power cut in seconds. Release 0.7.0 brings the layered root of the shell images with the command `layer`, large calls on `/data`, C++ programs, EGL and OpenGL ES on a software driver and the window manager `desk`; its notes are in [docs/releases/0.7.0.md](docs/releases/0.7.0.md) with the list of known problems. Release 0.8.0 brings the Wayland prerequisites of the POSIX layer, windows that `poll`, `select` and `epoll` watch, steps of the data service bound by the reads of the device and measured on AWS, a layer service that answers while the volume is walked, one map of the levels of the services and a transmit watchdog for the ENA device. It is the first release whose package tool reads the package host `https://pkg.stafeto.org/<series>/aarch64/` (the older series are archived there by hand), and its files are built, signed with the release key `stafeto-release-2027` and uploaded on the owner's Mac (`docs/release-local.md`). Its notes are in [docs/releases/0.8.0.md](docs/releases/0.8.0.md) with the list of known problems. Series 0.3 and 0.4 were last signed on 30 November 2026 and leave the weekly signature at the first run after 14 December (0.3) and 16 December (0.4), 30 days after their successors opened (`docs/release.md`, "Support of series"); no fixes are backported to them.
 
 **Next: the milestone 0.9.0**
 
@@ -147,7 +149,7 @@ cargo xtask help         # every command
 
 ## Security
 
-To report a vulnerability, read [SECURITY.md](SECURITY.md): write to security@stafeto.org and keep the report private until a fix ships.
+To report a vulnerability, read [SECURITY.md](SECURITY.md): write to security@stafeto.org and keep the report private until a fix ships. Only the latest series receives fixes.
 
 ## License
 
