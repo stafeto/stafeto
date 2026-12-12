@@ -269,6 +269,11 @@ unsafe impl<T> Sync for Cell<T> {}
 
 static INDEX: Cell<Index> = Cell(UnsafeCell::new(Index::new()));
 static SCAN: Cell<Scan> = Cell(UnsafeCell::new(Scan::new()));
+/// The one `Core` of the service. `main` used to hold it by value, and a second copy came with the
+/// move into `Layerd`; each is 40 KB of the frame of `main`, which the stack of the service had to
+/// hold (#905).
+static CORE: Cell<core::mem::MaybeUninit<CoreOf>> =
+    Cell(UnsafeCell::new(core::mem::MaybeUninit::uninit()));
 static WORKERS: Cell<layerd::reaper::Workers> =
     Cell(UnsafeCell::new(layerd::reaper::Workers::new()));
 /// The change jobs, one for each place of the table of jobs and one more: the commit job that
@@ -512,18 +517,22 @@ fn main(_: u64) -> u64 {
             ^ 0x5bd1_e995_9e37_79b9,
     );
     let epoch = epoch_of(rt::time::now());
-    let mut core = Core::new(
-        index,
-        scan,
-        workers,
-        layerd::posted::Posted::new(
-            data::Data::of_loop(session),
-            &datathread::ORDERS,
-            datathread::kick,
-        ),
-        lower::Ram::new(files),
-        epoch,
-    );
+    touch(CORE.0.get().cast(), core::mem::size_of::<CoreOf>());
+    // SAFETY: CORE is used by this thread alone, from here on through `service.core`.
+    let core: &'static mut CoreOf = unsafe {
+        (*CORE.0.get()).write(Core::new(
+            index,
+            scan,
+            workers,
+            layerd::posted::Posted::new(
+                data::Data::of_loop(session),
+                &datathread::ORDERS,
+                datathread::kick,
+            ),
+            lower::Ram::new(files),
+            epoch,
+        ))
+    };
     // The reads of the build and of the open and stat jobs are orders when the thread runs. The
     // break `break-layerd-data-in-loop` keeps them in the loop.
     core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
@@ -870,7 +879,7 @@ impl Go {
 }
 
 struct Layerd {
-    core: CoreOf,
+    core: &'static mut CoreOf,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
     process: core::mem::ManuallyDrop<Handle<Process>>,
     /// The service's own channel, for the labelled copies it gives away.
@@ -2419,13 +2428,13 @@ impl Layerd {
             }
         };
         if self.slot_of(label).is_none() {
-            release(&mut self.core);
+            release(self.core);
             return Go::Refused(l::NOT_ALLOWED);
         }
         let sent = worker::publish_commit(&self.core.composition, write);
         self.commit_at = rt::time::now();
         if !sent {
-            release(&mut self.core);
+            release(self.core);
             return Go::Busy;
         }
         self.layer_op = Some(LayerOp {
