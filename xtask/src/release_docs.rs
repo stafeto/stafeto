@@ -502,6 +502,14 @@ mod tests {
         assert!(page.contains("/usr/local/etc/stafeto/r2-key"));
         assert!(page.contains("stafeto-sign check"));
         assert!(script.contains("check)"));
+        // `check` runs with an empty pin and says so; resign and release refuse. Both programs leave
+        // the directory they were started in.
+        assert!(script.contains("the xtask pin is not set"));
+        assert!(script.contains("elif [ \"$ACTION\" = check ]"));
+        assert!(script.contains("no xtask is pinned"));
+        for tool in ["tools/sign/stafeto-sign", "tools/sign/stafeto-build"] {
+            assert!(text_of(tool).contains("\ncd /\n"), "{tool}");
+        }
         // The script is valid bash.
         let status = std::process::Command::new("bash")
             .args(["-n", "tools/sign/stafeto-sign"])

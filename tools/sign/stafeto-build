@@ -20,6 +20,8 @@
 #       archives (`cargo xtask release-pack`) in /var/stafeto-build/out/<tag>/dist.
 set -euo pipefail
 umask 022
+# Whatever directory the caller was in, the user may not read it: every later command runs from /.
+cd /
 
 CONF=${STAFETO_BUILD_CONF:-/usr/local/etc/stafeto-build.conf}
 BUILD_USER=_stafetobuild

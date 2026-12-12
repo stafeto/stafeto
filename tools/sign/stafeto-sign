@@ -40,6 +40,8 @@ set -euo pipefail
 umask 077
 
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
+# Whatever directory the caller was in, the user may not read it: every later command runs from /.
+cd /
 CONF=${STAFETO_SIGN_CONF:-/usr/local/etc/stafeto-sign.conf}
 
 # --- the settings: defaults, then the file of root, then nothing else ---------
@@ -118,9 +120,15 @@ if [ "$DRY" = 0 ]; then
     root_only "$AWS"
     # The program that runs is the file the check resolved, not the link.
     AWS=$(realpath "$AWS")
-    # Last, so that a trial run with the pin empty has passed every other check.
-    [ -n "$XTASK_SHA256" ] || die "no xtask is pinned: XTASK_SHA256 is empty in $CONF (docs/release-local.md, step 3)"
-    root_only "$XTASK"
+    # Last, so that a trial run with the pin empty has passed every other check. `check` runs no
+    # xtask, so it goes on with an empty pin and says so; resign and release refuse.
+    if [ -n "$XTASK_SHA256" ]; then
+        root_only "$XTASK"
+    elif [ "$ACTION" = check ]; then
+        log "check: the xtask pin is not set (XTASK_SHA256 is empty; resign and release refuse until it is, step 3)"
+    else
+        die "no xtask is pinned: XTASK_SHA256 is empty in $CONF (docs/release-local.md, step 3)"
+    fi
     export HOME=$SIGN_HOME
     export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
     unset AWS_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN

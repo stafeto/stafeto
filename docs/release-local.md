@@ -271,7 +271,7 @@ names the key file, `/usr/local/etc/stafeto/r2-key` by default.) The signer send
 the index, its signature and `revoked` are uploaded with `Cache-Control: max-age=300`, which is how
 long a client or the edge may hold an old one, and the package files are uploaded as immutable.
 
-The signer tests the file and an upload itself:
+The signer tests the file and an upload itself. `check` runs no xtask, so it goes on while the pin of step 3 is empty and prints `the xtask pin is not set`; `resign` and `release` refuse until it is set:
 
     sudo -n -u _stafetosign /usr/local/libexec/stafeto-sign check
 
