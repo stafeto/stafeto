@@ -2401,7 +2401,8 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
-  ci [--jobs N] formatting, clippy, then everything `test` does
+  ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
+            (6 by default; --group NAME runs one group, --list-run names every check of a full run)
   hvf       boot checks, the console dialog, init tests and kernel tests
             under HVF on a Mac with Apple silicon, on Apple's GICv3 and
             QEMU's GICv2; skips elsewhere
@@ -12042,7 +12043,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // `budget-breaks` runs the kernel and init breaks and the images in which a service binds
         // no budget, each of which the gates must fail.
         job("service-budget", || service_budget::run(&[])),
-        job("budget-breaks", budget_hog::breaks),
+        // One job for each part of `budget-breaks`, so that a run can put them in its pool.
+        job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
+        job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
+        job(budget_hog::PARTS[2].0, budget_hog::PARTS[2].1),
+        job(budget_hog::PARTS[3].0, budget_hog::PARTS[3].1),
+        job(budget_hog::PARTS[4].0, budget_hog::PARTS[4].1),
+        job(budget_hog::PARTS[5].0, budget_hog::PARTS[5].1),
+        job(budget_hog::PARTS[6].0, budget_hog::PARTS[6].1),
+        job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
+        job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("layer-probe", || layer_probe::dispatch(&[])),

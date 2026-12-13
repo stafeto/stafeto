@@ -32,7 +32,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::{Variant, jobs};
+use super::{Variant, budget_hog, jobs};
 
 /// Groups of the guest probes, equal in expected time. Four: the weights are the medians of the
 /// green runs of main (`WEIGHTS`), and with the nightly cases gone three groups of that list
@@ -208,14 +208,14 @@ struct Step {
     name: String,
     group: String,
     needs: Vec<&'static str>,
-    run: Box<dyn FnOnce() -> Result<(), String>>,
+    run: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 fn step(
     group: &str,
     name: &str,
     needs: &[&'static str],
-    run: impl FnOnce() -> Result<(), String> + 'static,
+    run: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Step {
     Step {
         name: name.to_owned(),
@@ -590,7 +590,17 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The group `budgets` runs them one at a time: its step took 1,327 s in the run of 3 December,
     // 30 s of which the first probe's lines span.
     ("service-budget", 30),
-    ("budget-breaks", 1297),
+    // The parts of `budget-breaks` (`budget_hog::PARTS`): the 1,297 s of the whole on GitHub, dealt
+    // by the shares of the pieces on the Mac.
+    ("budget-breaks probes", 200),
+    ("budget-breaks kernels", 220),
+    ("budget-breaks host tests", 150),
+    ("budget-breaks stint", 35),
+    ("budget-breaks log-wake", 60),
+    ("budget-breaks lent", 40),
+    ("budget-breaks journal", 90),
+    ("budget-breaks services", 100),
+    ("budget-breaks unbound", 250),
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.
     ("fast-scale", 537),
     ("net-try", 316),
@@ -659,10 +669,15 @@ const KERNEL_PREFIXES: &[&str] = &[
 ];
 
 /// The probes of the group `budgets`: the budgets of the services and the breaks of the budgets.
-/// `budget-breaks` is an 18-minute flood of builds and boots, so the group has a runner of its
+/// `budget-breaks` is a flood of builds and boots, so the group has a runner of its
 /// own and runs them one after the other: no short timing test of the kernel group shares a host
 /// with it.
-const BUDGET_NAMED: [&str; 2] = ["service-budget", "budget-breaks"];
+///
+/// `budget-breaks` is a job for each of its parts (`budget_hog::PARTS`), and every name that starts
+/// with it is a budget probe.
+fn is_budget(name: &str) -> bool {
+    name == "service-budget" || name.starts_with("budget-breaks")
+}
 
 /// The long or load-heavy probes: floods of connections, boots of many crash points or of
 /// builds, and boots on four CPUs of the host. A group runs the other probes first, two at a
@@ -700,6 +715,11 @@ const HEAVY: [&str; 14] = [
 /// runs beside them, whatever else is found shared. They need no port of the host, so the lane costs
 /// them only their place in the line.
 const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
+
+/// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
+/// network service that binds no budget runs on four CPUs with no `-icount` and waits for a silence
+/// of 150 to 300 s, so it too judges the host's time.
+const QUIET: [&str; 1] = [budget_hog::UNBOUND_PART];
 
 /// How the failure of a probe is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1177,6 +1197,7 @@ fn guarded(
     let shared = Arc::clone(shared);
     let (name, run) = job.into_parts();
     let label = name.clone();
+    let seconds = weight(&label);
     jobs::job(&label, move || {
         let kind = kind(&name);
         let quarantine = quarantined_in(QUARANTINE, &name, today());
@@ -1208,14 +1229,71 @@ fn guarded(
             other => settle(&name, quarantine, other),
         }
     })
+    .weighted(seconds)
 }
 
-/// The lane of a probe: 0 for the others, 1 for the `HEAVY` ones, 2 for the `SOLO` ones.
+/// The lane of a probe in a run of one group: 0 for the others, 1 for the `HEAVY` ones, 2 for the
+/// `SOLO` ones.
 fn lane(name: &str) -> usize {
     if SOLO.contains(&name) {
         2
     } else {
         usize::from(HEAVY.contains(&name))
+    }
+}
+
+/// The lane of a probe in a full run: 0 for the others (the pool), 1 for the `HEAVY` ones, 2 for
+/// the `TIMING` and `QUIET` ones, which come last and at most `QUIET_WIDTH` at a time, 3 for the
+/// `SOLO` ones, one at a time, with the second run of each `Timing` probe that failed on time.
+fn pool_lane(name: &str) -> usize {
+    if SOLO.contains(&name) {
+        3
+    } else if TIMING.contains(&name) || QUIET.contains(&name) {
+        2
+    } else {
+        usize::from(HEAVY.contains(&name))
+    }
+}
+
+/// The guests at a time in a full run (`--jobs` with no group), in the pool and among the `HEAVY`
+/// probes. Six is the width that the experiments of 13 December measured clean (the groups `guests-1`
+/// and `net`, whole, at 3, 6 and 8 guests: no failure, no retry at any of them, and eight
+/// gained 2 % over six at 29 % more time for each probe).
+const POOL_WIDTH: usize = 6;
+/// The guests at a time among the `TIMING` probes, which judge the host's time: the three of the
+/// groups.
+const QUIET_WIDTH: usize = 3;
+
+/// The probes of a run split in lanes that run one after the other: the lane of a probe, and the
+/// guests at a time in each (the last lane runs one at a time, and runs the second runs).
+#[derive(Clone, Copy)]
+struct Lanes {
+    lane_of: fn(&str) -> usize,
+    widths: [usize; 4],
+    count: usize,
+}
+
+impl Lanes {
+    /// The lanes of a group (`lane`): the others, `HEAVY`, `SOLO`.
+    fn group(njobs: usize) -> Lanes {
+        Lanes {
+            lane_of: lane,
+            widths: [njobs, njobs, 1, 1],
+            count: 3,
+        }
+    }
+
+    /// The lanes of a full run (`pool_lane`) with `width` guests in the pool.
+    fn full(width: usize) -> Lanes {
+        Lanes {
+            lane_of: pool_lane,
+            widths: [width, width, width.min(QUIET_WIDTH), 1],
+            count: 4,
+        }
+    }
+
+    fn last(&self) -> usize {
+        self.count - 1
     }
 }
 
@@ -1238,45 +1316,63 @@ fn predicted_seconds(names: &[String], njobs: usize) -> [u32; 3] {
     ]
 }
 
-/// Runs the probes of `names` in three lanes: the others, then the `HEAVY` ones, each `njobs` at
-/// a time, then the `SOLO` ones one at a time, and with them the second run of each `Timing`
-/// probe that failed on time in the first two lanes (a group with no `SOLO` probe has the lane
-/// for them all the same). Every lane runs when an earlier one failed, and the errors join.
-fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
-    run_lanes_in(names, njobs, Env::real())
-}
-
-fn run_lanes_in(names: &[String], njobs: usize, env: Env) -> Result<(), String> {
-    let lane_of = |n: &String| lane(n);
-    let shared: SharedState = Arc::default();
-    let mut errors = Vec::new();
-    for (lane, limit) in [(0, njobs), (1, njobs), (2, 1)] {
-        let mut wanted: Vec<&String> = names.iter().filter(|n| lane_of(n) == lane).collect();
-        if lane == 1 {
-            wanted.sort_by_key(|n| std::cmp::Reverse(weight(n)));
-        }
-        let wanted: Vec<String> = wanted.into_iter().cloned().collect();
-        let mut jobs = (env.jobs_of)(&wanted);
-        jobs.sort_by_key(|j| wanted.iter().position(|n| n == j.name()));
-        let mut jobs: Vec<jobs::Job> = jobs
-            .into_iter()
-            .map(|j| guarded(j, limit == 1, None, &shared, env))
-            .collect();
-        if lane == 2 {
-            let again = std::mem::take(
-                &mut shared
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .deferred,
-            );
-            for (name, first) in again {
-                match env.fresh(&name) {
-                    Ok(job) => jobs.push(guarded(job, true, Some(first), &shared, env)),
-                    Err(e) => errors.push(e),
-                }
+/// The jobs of lane `lane` of the probes `names`, with the judgement of their kinds: the lanes in
+/// the middle go the longest first, and the last takes the second runs of the probes that failed on
+/// time before it.
+fn lane_jobs(
+    lanes: &Lanes,
+    lane: usize,
+    names: &[String],
+    shared: &SharedState,
+    env: Env,
+    errors: &mut Vec<String>,
+) -> Vec<jobs::Job> {
+    let limit = lanes.widths[lane];
+    let mut wanted: Vec<&String> = names
+        .iter()
+        .filter(|n| (lanes.lane_of)(n) == lane)
+        .collect();
+    if lane >= 1 && lane < lanes.last() {
+        wanted.sort_by_key(|n| std::cmp::Reverse(weight(n)));
+    }
+    let wanted: Vec<String> = wanted.into_iter().cloned().collect();
+    let mut jobs = (env.jobs_of)(&wanted);
+    jobs.sort_by_key(|j| wanted.iter().position(|n| n == j.name()));
+    let mut jobs: Vec<jobs::Job> = jobs
+        .into_iter()
+        .map(|j| guarded(j, limit == 1, None, shared, env))
+        .collect();
+    if lane == lanes.last() {
+        let again = std::mem::take(
+            &mut shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .deferred,
+        );
+        for (name, first) in again {
+            match env.fresh(&name) {
+                Ok(job) => jobs.push(guarded(job, true, Some(first), shared, env)),
+                Err(e) => errors.push(e),
             }
         }
-        if let Err(e) = jobs::run_all(jobs, limit) {
+    }
+    jobs
+}
+
+/// Runs the probes of `names` in lanes: the others, then the `HEAVY` ones, each `njobs` at a time,
+/// then the `SOLO` ones one at a time, and with them the second run of each `Timing` probe that
+/// failed on time in the first two lanes (a group with no `SOLO` probe has the lane for them all
+/// the same). Every lane runs when an earlier one failed, and the errors join.
+fn run_lanes(names: &[String], njobs: usize) -> Result<(), String> {
+    run_lanes_in(names, Lanes::group(njobs), Env::real())
+}
+
+fn run_lanes_in(names: &[String], lanes: Lanes, env: Env) -> Result<(), String> {
+    let shared: SharedState = Arc::default();
+    let mut errors = Vec::new();
+    for lane in 0..lanes.count {
+        let jobs = lane_jobs(&lanes, lane, names, &shared, env, &mut errors);
+        if let Err(e) = jobs::run_all(jobs, lanes.widths[lane]) {
             errors.push(e);
         }
     }
@@ -1298,9 +1394,8 @@ fn weight(name: &str) -> u32 {
 /// longest first into the group with the least expected time.
 fn split(names: &[String]) -> Split {
     let (nightly, names): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| is_nightly(n));
-    let (budgets, names): (Vec<&String>, Vec<&String>) = names
-        .into_iter()
-        .partition(|n| BUDGET_NAMED.contains(&n.as_str()));
+    let (budgets, names): (Vec<&String>, Vec<&String>) =
+        names.into_iter().partition(|n| is_budget(n));
     let (net, others): (Vec<&String>, Vec<&String>) = names
         .into_iter()
         .partition(|n| n.starts_with(NET_PREFIX) || NET_NAMED.contains(&n.as_str()));
@@ -1696,6 +1791,341 @@ fn select(steps: Vec<Step>, group: Option<&str>) -> Vec<Step> {
         .collect()
 }
 
+/// Where a step of a full run goes (`pooled_run`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// The builds that every probe needs, one after the other, first.
+    Build,
+    /// The stream of the host: what runs on the host itself beside the guests of the pool.
+    Stream,
+    /// A step with probes of its own that join the pool.
+    Pool,
+    /// A step that a list of probes of the pool replaces (the probes run in the lanes).
+    Probes,
+    /// A step that reads the host's time on its own: it runs alone, after the pool.
+    Quiet,
+    /// A step after the lanes.
+    Tail,
+    /// The step that is last and alone.
+    Last,
+}
+
+/// The builds of packages that the host steps and a few probes read: a full run leaves them to the
+/// stream of the host (a probe that links one builds it by `once` and waits when the stream is
+/// at it), the cheap steps of the host first.
+const STREAM_BUILDS: [&str; 4] = [GAMES, LVGL_HOST, DEQP, WESTON];
+
+/// The steps of the stream of the host that stand outside the group `host`.
+const STREAM_STEPS: [&str; 2] = ["obj lock sites", "nginx-bench images"];
+
+/// What a full run needs built for the probes of its pool and lanes.
+const POOL_NEEDS: [&str; 7] = [RELIBC, BASE, ADDONS, NET_PACKAGES, KERNELS, IMAGES, LIBC_SO];
+
+/// The row of a full run that stands for the probes of the first lane.
+const POOL_ROW: &str = "guest probes (pool)";
+
+/// The stage of the step of `group` named `name` in a full run; `None` for a step a full run
+/// does not know.
+fn stage(group: &str, name: &str) -> Option<Stage> {
+    Some(match (group, name) {
+        ("build", n) if STREAM_BUILDS.contains(&n) => Stage::Stream,
+        ("build", _) => Stage::Build,
+        ("host", _) => Stage::Stream,
+        (_, n) if STREAM_STEPS.contains(&n) => Stage::Stream,
+        (_, "kernel and image boots" | "network probes" | "budget probes") => Stage::Probes,
+        (_, n) if n.starts_with("guest probes ") => Stage::Probes,
+        (_, "timing boots") => Stage::Quiet,
+        (_, "trace plugin" | "wcet bound" | "measures") => Stage::Tail,
+        ("os-test", _) => Stage::Pool,
+        (g, _) if g.starts_with("open-posix-") => Stage::Pool,
+        (_, S5X_STEP) => Stage::Last,
+        _ => return None,
+    })
+}
+
+/// The probes a full run runs in its lanes: every boot of a request. The part of `budget-breaks`
+/// that only runs host tests is a step of the stream of the host.
+fn full_run_probes() -> Vec<String> {
+    all_boot_names()
+        .into_iter()
+        .filter(|n| !is_nightly(n) && n != budget_hog::HOST_PART)
+        .collect()
+}
+
+/// A step that runs `jobs` `width` at a time.
+fn jobs_step(name: &str, needs: &[&'static str], jobs: Vec<jobs::Job>, width: usize) -> Step {
+    step("full", name, needs, move || jobs::run_all(jobs, width))
+}
+
+/// The seconds of a phase, for the summary.
+fn phase_line(label: &str, took: Duration) -> String {
+    format!("phase {label}: {:.0} s", took.as_secs_f64())
+}
+
+/// Puts the current thread in the background class of the host, where macOS gives it to the cores
+/// for efficiency, and so the programs it starts. Other hosts keep it as it is.
+#[cfg(target_os = "macos")]
+fn background_thread() {
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_BACKGROUND: u32 = 0x09;
+    // SAFETY: the call takes two numbers and changes the class of the calling thread only.
+    let _ = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn background_thread() {}
+
+/// A step run on a thread of its own: its output is kept and printed whole at its end, so that the
+/// lines of the steps that run together do not mix.
+fn captured(step: Step, earlier: &[Report]) -> Report {
+    let (report, text) = crate::out::capture(0, || run_step(step, earlier));
+    print!("{text}");
+    report
+}
+
+/// The steps of a full run by stage, in their order.
+#[derive(Default)]
+struct Parts {
+    build: Vec<Step>,
+    stream: Vec<Step>,
+    pool: Vec<Step>,
+    quiet: Vec<Step>,
+    tail: Vec<Step>,
+    last: Vec<Step>,
+}
+
+/// The steps of a request (the nightly ones left out) sorted by stage; the steps that a list of
+/// probes of the pool replaces are dropped. Only the first `measures` stays: the lines of the run
+/// are written once, at its end.
+fn partition(steps: Vec<Step>) -> Result<Parts, String> {
+    let mut parts = Parts::default();
+    let mut measures_taken = false;
+    for step in steps
+        .into_iter()
+        .filter(|s| !s.group.starts_with("nightly-"))
+    {
+        let Some(at) = stage(&step.group, &step.name) else {
+            return Err(format!("{}: a step with no place in a full run", step.name));
+        };
+        match at {
+            Stage::Build => parts.build.push(step),
+            Stage::Stream => parts.stream.push(step),
+            Stage::Pool => parts.pool.push(step),
+            Stage::Probes => {}
+            Stage::Quiet => parts.quiet.push(step),
+            Stage::Tail if step.name == "measures" => {
+                if !std::mem::replace(&mut measures_taken, true) {
+                    parts.tail.push(step);
+                }
+            }
+            Stage::Tail => parts.tail.push(step),
+            Stage::Last => parts.last.push(step),
+        }
+    }
+    Ok(parts)
+}
+
+/// What the host tests read first (the games and the LVGL reference), then the cheap steps, then the
+/// long builds of dEQP and Wayland, which the probes that link them wait for or build.
+fn sort_stream(stream: &mut [Step]) {
+    stream.sort_by_key(|s| match s.name.as_str() {
+        GAMES | LVGL_HOST => 0,
+        DEQP | WESTON => 2,
+        _ => 1,
+    });
+}
+
+/// A full run: what the groups of a request run, on this machine, with its guests in one pool.
+///
+/// The builds that every probe needs go first. Then the pool: every probe of the first lane, the
+/// boots of os-test and of Open POSIX, `width` guests at a time (the longest first), and beside
+/// them the stream of the host (the host steps, the builds of packages and the host tests of
+/// `budget-breaks`) in the background class. Then, with the host quiet, the lanes of the probes that
+/// judge the host's time, as the groups run them: the `HEAVY` ones, the `TIMING` ones at most
+/// `QUIET_WIDTH` at a time, the `SOLO` ones with the second runs. The checks that read the
+/// run's measures and the S5x rows come last.
+fn pooled_run(
+    steps: Vec<Step>,
+    width: usize,
+    env: Env,
+) -> Result<(Vec<Report>, Vec<String>), String> {
+    let Parts {
+        build,
+        mut stream,
+        pool,
+        quiet,
+        tail,
+        last,
+    } = partition(steps)?;
+    // The host tests of `budget-breaks` are a step of the stream.
+    let (host_name, host_run) = env.fresh(budget_hog::HOST_PART)?.into_parts();
+    stream.push(step("full", &host_name, &[], host_run));
+    sort_stream(&mut stream);
+    let probes_wanted = full_run_probes();
+    let lanes = Lanes::full(width);
+    let shared: SharedState = Arc::default();
+    let mut notes = Vec::new();
+    let mut errors = Vec::new();
+
+    let began = Instant::now();
+    let mut reports = execute(build);
+    let built = began.elapsed();
+    notes.push(phase_line("build", built));
+
+    // The pool.
+    let pool_began = Instant::now();
+    let lane0 = lane_jobs(&lanes, 0, &probes_wanted, &shared, env, &mut errors);
+    let pool_step = jobs_step(POOL_ROW, &POOL_NEEDS, lane0, width);
+    let earlier = reports.clone();
+    let stream_took = Mutex::new(Duration::ZERO);
+    jobs::open_gate(width);
+    let (stream_reports, pool_reports) = std::thread::scope(|scope| {
+        let earlier = &earlier;
+        let stream_took = &stream_took;
+        let streamed = scope.spawn(move || {
+            background_thread();
+            jobs::outside_gate();
+            let began = Instant::now();
+            let mut all = earlier.clone();
+            let mut done = Vec::new();
+            for step in stream {
+                let report = captured(step, &all);
+                all.push(report.clone());
+                done.push(report);
+            }
+            *stream_took.lock().unwrap_or_else(PoisonError::into_inner) = began.elapsed();
+            done
+        });
+        let tasks: Vec<_> = pool
+            .into_iter()
+            .map(|step| scope.spawn(move || captured(step, earlier)))
+            .collect();
+        let probes = scope.spawn(move || run_step(pool_step, earlier));
+        let mut done = vec![probes.join().unwrap_or_else(|_| panicked("probes"))];
+        done.extend(
+            tasks
+                .into_iter()
+                .map(|t| t.join().unwrap_or_else(|_| panicked("task"))),
+        );
+        (
+            streamed.join().unwrap_or_else(|_| vec![panicked("stream")]),
+            done,
+        )
+    });
+    jobs::close_gate();
+    reports.extend(stream_reports);
+    reports.extend(pool_reports);
+    notes.push(phase_line(
+        &format!("pool ({width} at a time, the host stream beside it)"),
+        pool_began.elapsed(),
+    ));
+    notes.push(phase_line(
+        "host stream (inside the pool)",
+        *stream_took.lock().unwrap_or_else(PoisonError::into_inner),
+    ));
+
+    // The quiet lanes, one after the other, each a row.
+    let quiet_began = Instant::now();
+    reports.extend(execute_after(&reports.clone(), quiet));
+    for (lane, label) in [
+        (1, "heavy probes"),
+        (2, "timing probes"),
+        (3, "solo probes and second runs"),
+    ] {
+        let jobs = lane_jobs(&lanes, lane, &probes_wanted, &shared, env, &mut errors);
+        let row = jobs_step(label, &POOL_NEEDS, jobs, lanes.widths[lane]);
+        let report = run_step(row, &reports);
+        reports.push(report);
+    }
+    notes.push(phase_line("quiet lanes", quiet_began.elapsed()));
+    let tail_began = Instant::now();
+    reports.extend(execute_after(&reports.clone(), tail));
+    reports.extend(execute_after(&reports.clone(), last));
+    notes.push(phase_line("measures and S5x", tail_began.elapsed()));
+    if !errors.is_empty() {
+        reports.push(Report {
+            name: "second runs".to_owned(),
+            outcome: Outcome::Failed(errors.join("; ")),
+            took: Duration::ZERO,
+        });
+    }
+    Ok((reports, notes))
+}
+
+/// `cargo xtask ci --list-run`: every step, probe and break that a full run executes, one a line,
+/// by the place it has in the run (`tests/ci/full-run.txt` pins the list). The jobs inside os-test
+/// and Open POSIX come from the files of their lists.
+pub fn full_run_list() -> Vec<String> {
+    let parts = partition(all_steps(POOL_WIDTH)).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (label, steps) in [
+        ("build", &parts.build),
+        ("stream", &parts.stream),
+        ("pool", &parts.pool),
+        ("quiet", &parts.quiet),
+        ("tail", &parts.tail),
+        ("last", &parts.last),
+    ] {
+        if label == "quiet" {
+            for name in super::timing_jobs().iter().map(|j| j.name().to_owned()) {
+                lines.push(format!("quiet boot: {name}"));
+            }
+        }
+        for step in steps {
+            lines.push(format!("{label} step: {}", step.name));
+        }
+        if label == "stream" {
+            lines.push(format!("stream step: {}", budget_hog::HOST_PART));
+        }
+    }
+    for name in full_run_probes() {
+        lines.push(format!("lane {}: {name}", pool_lane(&name)));
+    }
+    lines
+}
+
+/// The lines of `--plan` for a full run with `width` guests in the pool: each lane with its probes,
+/// their weights and the seconds it is expected to take.
+fn pool_plan(width: usize) -> Vec<String> {
+    let lanes = Lanes::full(width);
+    let names = full_run_probes();
+    let mut lines = vec![format!(
+        "full run: {} probes in {} lanes, the pool {width} at a time",
+        names.len(),
+        lanes.count
+    )];
+    for lane in 0..lanes.count {
+        let mut of: Vec<&String> = names
+            .iter()
+            .filter(|n| (lanes.lane_of)(n) == lane)
+            .collect();
+        of.sort_by_key(|n| std::cmp::Reverse(weight(n)));
+        let load: u32 = of.iter().map(|n| weight(n)).sum();
+        let longest = of.first().map_or(0, |n| weight(n));
+        let per = u32::try_from(lanes.widths[lane].max(1)).unwrap_or(1);
+        lines.push(format!(
+            "lane {lane}: {} probes, {load} s of weights, {} at a time, expected {} s",
+            of.len(),
+            lanes.widths[lane],
+            load.div_ceil(per).max(longest)
+        ));
+        for name in of {
+            lines.push(format!("  {:>5} s  {name}", weight(name)));
+        }
+    }
+    lines
+}
+
+fn panicked(what: &str) -> Report {
+    Report {
+        name: what.to_owned(),
+        outcome: Outcome::Failed("panicked".to_owned()),
+        took: Duration::ZERO,
+    }
+}
+
 /// The steps run after `date` has fixed the time of the images and packages of the run. The
 /// packages are written once in a process, by the first image that holds them, with the time in
 /// force then: a dialog that checks the age of the files of its image (ash-dialog) finds the
@@ -1708,12 +2138,14 @@ fn dated_run(
     Ok(execute(steps))
 }
 
+#[derive(Clone)]
 enum Outcome {
     Ok,
     Failed(String),
     Skipped(&'static str),
 }
 
+#[derive(Clone)]
 struct Report {
     name: String,
     outcome: Outcome,
@@ -1724,46 +2156,59 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
-fn execute(steps: Vec<Step>) -> Vec<Report> {
-    let mut reports: Vec<Report> = Vec::new();
-    for step in steps {
-        let blocked = step.needs.iter().find(|need| {
-            reports
-                .iter()
-                .any(|r| r.name == **need && !matches!(r.outcome, Outcome::Ok))
-        });
-        println!("== step: {}", step.name);
-        if let Some(need) = blocked {
-            println!("== skipped: {} (skipped because of {need})", step.name);
-            reports.push(Report {
-                name: step.name,
-                outcome: Outcome::Skipped(need),
-                took: Duration::ZERO,
-            });
-            continue;
-        }
-        let began = Instant::now();
-        let result = (step.run)();
-        let took = began.elapsed();
-        let outcome = match result {
-            Ok(()) => Outcome::Ok,
-            Err(e) => Outcome::Failed(e),
-        };
-        match &outcome {
-            Outcome::Failed(e) => println!(
-                "== step FAILED: {} ({:.0} s): {e}",
-                step.name,
-                took.as_secs_f64()
-            ),
-            _ => println!("== step ok: {} ({:.0} s)", step.name, took.as_secs_f64()),
-        }
-        reports.push(Report {
+/// Runs `step` unless a step it needs has not ended well in `earlier`: the report of the step.
+fn run_step(step: Step, earlier: &[Report]) -> Report {
+    let blocked = step.needs.iter().find(|need| {
+        earlier
+            .iter()
+            .any(|r| r.name == **need && !matches!(r.outcome, Outcome::Ok))
+    });
+    println!("== step: {}", step.name);
+    if let Some(need) = blocked {
+        println!("== skipped: {} (skipped because of {need})", step.name);
+        return Report {
             name: step.name,
-            outcome,
-            took,
-        });
+            outcome: Outcome::Skipped(need),
+            took: Duration::ZERO,
+        };
+    }
+    let began = Instant::now();
+    let result = (step.run)();
+    let took = began.elapsed();
+    let outcome = match result {
+        Ok(()) => Outcome::Ok,
+        Err(e) => Outcome::Failed(e),
+    };
+    match &outcome {
+        Outcome::Failed(e) => println!(
+            "== step FAILED: {} ({:.0} s): {e}",
+            step.name,
+            took.as_secs_f64()
+        ),
+        _ => println!("== step ok: {} ({:.0} s)", step.name, took.as_secs_f64()),
+    }
+    Report {
+        name: step.name,
+        outcome,
+        took,
+    }
+}
+
+/// The steps one after the other, each after the reports of `earlier` and of the steps before it;
+/// the reports of the steps.
+fn execute_after(earlier: &[Report], steps: Vec<Step>) -> Vec<Report> {
+    let mut all = earlier.to_vec();
+    let mut reports = Vec::new();
+    for step in steps {
+        let report = run_step(step, &all);
+        all.push(report.clone());
+        reports.push(report);
     }
     reports
+}
+
+fn execute(steps: Vec<Step>) -> Vec<Report> {
+    execute_after(&[], steps)
 }
 
 fn summary(label: &str, reports: &[Report], notes: &[String]) -> String {
@@ -1794,38 +2239,43 @@ fn summary(label: &str, reports: &[Report], notes: &[String]) -> String {
 }
 
 struct Options {
-    jobs: usize,
+    /// The guests at a time; none: the width of the pool for a full run, half the cores for a group.
+    jobs: Option<usize>,
     group: Option<String>,
     probe: Option<String>,
     list: bool,
     list_nightly: bool,
+    list_run: bool,
     plan: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --list-nightly-groups | --plan | --probe NAME]";
+    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --list-nightly-groups | --list-run | --plan | --probe NAME]";
     let mut options = Options {
-        jobs: jobs::default_jobs(),
+        jobs: None,
         group: None,
         probe: None,
         list: false,
         list_nightly: false,
+        list_run: false,
         plan: false,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--jobs" => {
-                options.jobs = args
-                    .next()
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .filter(|&n| n >= 1)
-                    .ok_or("ci --jobs expects a number from 1")?;
+                options.jobs = Some(
+                    args.next()
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .filter(|&n| n >= 1)
+                        .ok_or("ci --jobs expects a number from 1")?,
+                );
             }
             "--group" => options.group = Some(args.next().ok_or(usage)?.clone()),
             "--probe" => options.probe = Some(args.next().ok_or(usage)?.clone()),
             "--list-groups" => options.list = true,
             "--list-nightly-groups" => options.list_nightly = true,
+            "--list-run" => options.list_run = true,
             "--plan" => options.plan = true,
             _ => return Err(usage.to_owned()),
         }
@@ -1904,8 +2354,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    let group_jobs = options.jobs.unwrap_or_else(jobs::default_jobs);
+    let pool_jobs = options.jobs.unwrap_or(POOL_WIDTH);
+    if options.list_run {
+        for line in full_run_list() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     if options.plan {
-        for line in plan(options.jobs) {
+        for line in plan(group_jobs) {
+            println!("{line}");
+        }
+        for line in pool_plan(pool_jobs) {
             println!("{line}");
         }
         return Ok(());
@@ -1945,10 +2406,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
     let began = Instant::now();
-    let steps = select(all_steps(options.jobs), options.group.as_deref());
-    let reports = dated_run(super::clock_probe::date_images_back, steps)?;
+    let (reports, mut lines) = match options.group.as_deref() {
+        None => {
+            super::clock_probe::date_images_back()?;
+            pooled_run(all_steps(pool_jobs), pool_jobs, Env::real())?
+        }
+        group => {
+            let steps = select(all_steps(group_jobs), group);
+            (
+                dated_run(super::clock_probe::date_images_back, steps)?,
+                Vec::new(),
+            )
+        }
+    };
     let retries = retries_so_far();
-    let lines = retry_summary(&retries, &quarantined_so_far());
+    lines.extend(retry_summary(&retries, &quarantined_so_far()));
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");
@@ -2044,7 +2516,9 @@ mod tests {
             nightly,
         } = split(&names);
         assert!(!kernel.is_empty());
-        assert_eq!(budgets, ["service-budget", "budget-breaks"]);
+        let mut parts = vec!["service-budget"];
+        parts.extend(budget_hog::PARTS.iter().map(|(name, _)| *name));
+        assert_eq!(budgets, parts);
         assert_eq!(
             net,
             [
@@ -2106,14 +2580,12 @@ mod tests {
         assert_eq!(built, names.len());
     }
 
-    /// Every heavy probe is a probe of the list, and none is in the group `budgets`, which runs
-    /// one probe at a time.
+    /// Every heavy probe is a probe of the list.
     #[test]
     fn the_heavy_probes_are_probes_of_the_list() {
         let names = all_boot_names();
         for heavy in HEAVY {
             assert!(names.iter().any(|n| n == heavy), "{heavy} is not a probe");
-            assert!(!BUDGET_NAMED.contains(&heavy));
             assert!(!SOLO.contains(&heavy));
         }
         for solo in SOLO {
@@ -2510,6 +2982,163 @@ mod tests {
         assert!(plan(2).iter().any(|l| l.starts_with(S5X_STEP)));
     }
 
+    /// Every step of a request has a place in a full run, and the steps that a list of probes of the
+    /// pool replaces are the probe steps of the groups.
+    #[test]
+    fn every_step_of_a_request_has_a_place_in_a_full_run() {
+        for step in all_steps(1) {
+            if step.group.starts_with("nightly-") {
+                continue;
+            }
+            let at = stage(&step.group, &step.name);
+            assert!(at.is_some(), "{} ({}) has no place", step.name, step.group);
+            if at == Some(Stage::Probes) {
+                assert!(
+                    step.name.contains("probes") || step.name == "kernel and image boots",
+                    "{}",
+                    step.name
+                );
+            }
+        }
+        // The nightly steps stay out.
+        let parts = partition(all_steps(1)).unwrap();
+        let placed = parts.build.len()
+            + parts.stream.len()
+            + parts.pool.len()
+            + parts.quiet.len()
+            + parts.tail.len()
+            + parts.last.len();
+        assert!(placed > 0);
+        assert!(
+            parts
+                .stream
+                .iter()
+                .chain(&parts.tail)
+                .all(|s| !s.group.starts_with("nightly-"))
+        );
+        // One `measures` for the whole run.
+        assert_eq!(
+            parts.tail.iter().filter(|s| s.name == "measures").count(),
+            1
+        );
+    }
+
+    /// The lanes of a full run hold every probe of a request once: the probes of the groups of a
+    /// request, whatever group they were in, less the nightly boots and the host tests that the
+    /// stream of the host runs.
+    #[test]
+    fn the_lanes_of_a_full_run_hold_every_probe_of_the_groups_once() {
+        let names = all_boot_names();
+        let Split {
+            kernel,
+            guests,
+            net,
+            budgets,
+            nightly,
+        } = split(&names);
+        let mut of_groups: Vec<String> = kernel
+            .into_iter()
+            .chain(guests.into_iter().flatten())
+            .chain(net)
+            .chain(budgets)
+            .collect();
+        assert!(!nightly.is_empty());
+        let mut in_lanes = full_run_probes();
+        // The host tests of `budget-breaks` are the one probe that is a step of the stream.
+        in_lanes.push(budget_hog::HOST_PART.to_owned());
+        of_groups.sort();
+        in_lanes.sort();
+        assert_eq!(in_lanes, of_groups);
+        let lanes = Lanes::full(POOL_WIDTH);
+        let in_a_lane: usize = (0..lanes.count)
+            .map(|lane| {
+                full_run_probes()
+                    .iter()
+                    .filter(|n| (lanes.lane_of)(n) == lane)
+                    .count()
+            })
+            .sum();
+        assert_eq!(in_a_lane, full_run_probes().len());
+    }
+
+    #[test]
+    fn the_lane_of_a_probe_in_a_full_run() {
+        assert_eq!(pool_lane("ext4ro"), 0);
+        assert_eq!(pool_lane("net-probe"), 1);
+        // A probe of the host's time comes after the heavy ones even when it is heavy too.
+        assert_eq!(pool_lane("layer-load"), 2);
+        assert_eq!(pool_lane("frame-probe"), 2);
+        assert_eq!(pool_lane(budget_hog::UNBOUND_PART), 2);
+        assert_eq!(pool_lane("nvme-persist steps"), 3);
+        assert_eq!(pool_lane("layer-cli"), 3);
+        // The others of `budget-breaks` are in the pool.
+        for (name, _) in budget_hog::PARTS {
+            if name != budget_hog::UNBOUND_PART {
+                assert_eq!(pool_lane(name), 0, "{name}");
+            }
+        }
+        // The quiet lanes keep to the width of the groups.
+        let lanes = Lanes::full(8);
+        assert_eq!(lanes.widths, [8, 8, QUIET_WIDTH, 1]);
+        assert_eq!(Lanes::full(2).widths, [2, 2, 2, 1]);
+    }
+
+    /// The list of what a full run executes is `tests/ci/full-run.txt`: a probe, a break or a step
+    /// that comes or goes changes the file in the same commit (`cargo xtask ci --list-run`).
+    #[test]
+    fn a_full_run_executes_the_pinned_list() {
+        let path = super::super::root().join("tests/ci/full-run.txt");
+        let now = full_run_list().join("\n") + "\n";
+        if std::env::var_os("STAFETO_BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &now).unwrap();
+        }
+        let pinned = std::fs::read_to_string(&path).expect("tests/ci/full-run.txt");
+        let (pinned_lines, now_lines): (Vec<&str>, Vec<&str>) =
+            (pinned.lines().collect(), now.lines().collect());
+        let gone: Vec<&&str> = pinned_lines
+            .iter()
+            .filter(|l| !now_lines.contains(l))
+            .collect();
+        let come: Vec<&&str> = now_lines
+            .iter()
+            .filter(|l| !pinned_lines.contains(l))
+            .collect();
+        assert!(
+            gone.is_empty() && come.is_empty(),
+            "a full run no longer executes {gone:?} and now executes {come:?}: `cargo xtask ci --list-run > tests/ci/full-run.txt` after the change is meant"
+        );
+        assert_eq!(pinned_lines, now_lines, "the order of the list changed");
+    }
+
+    /// The pool does not run a probe twice, and every step of a group is a step of a full run: the
+    /// steps of each group of a request that are no builds are in the full run by name or are
+    /// replaced by the lanes.
+    #[test]
+    fn a_full_run_holds_every_step_of_every_group() {
+        let full: Vec<String> = full_run_list();
+        for group in groups() {
+            if group == "build" {
+                continue;
+            }
+            for step in select(all_steps(1), Some(&group)) {
+                if step.group != group {
+                    continue;
+                }
+                let at = stage(&step.group, &step.name).expect("a place");
+                if at == Stage::Probes || step.name == "measures" {
+                    continue;
+                }
+                assert!(
+                    full.iter()
+                        .any(|l| l.ends_with(&format!(": {}", step.name))),
+                    "{} of {group} is not in a full run",
+                    step.name
+                );
+            }
+        }
+    }
+
     /// Two runs in a row that are invalid for the host's reasons fail the gate as host trouble; a
     /// second run that passes, or fails for another reason, stands as it is.
     #[test]
@@ -2615,7 +3244,7 @@ mod tests {
             assert!(names.iter().any(|n| n == timing), "{timing} is not a probe");
             assert!(seen.insert(*timing), "{timing} is listed twice");
             assert_eq!(kind(timing), Kind::Timing);
-            assert!(!BUDGET_NAMED.contains(timing), "{timing} is a budget probe");
+            assert!(!is_budget(timing), "{timing} is a budget probe");
         }
         assert_eq!(
             TIMING,
@@ -2947,7 +3576,7 @@ mod tests {
         let _turn = lane_test();
         let group = names(&["frame-probe", "boot 2G"]);
         assert!(group.iter().all(|n| !SOLO.contains(&n.as_str())));
-        assert_eq!(run_lanes_in(&group, 2, env(plenty)), Ok(()));
+        assert_eq!(run_lanes_in(&group, Lanes::group(2), env(plenty)), Ok(()));
         assert_eq!(runs_of("frame-probe"), 2);
         assert_eq!(runs_of("boot 2G"), 1);
     }
@@ -2955,8 +3584,12 @@ mod tests {
     #[test]
     fn a_timing_probe_that_fails_twice_fails_the_group() {
         let _turn = lane_test();
-        let e =
-            run_lanes_in(&names(&["fast-switch-share", "boot 2G"]), 2, env(plenty)).unwrap_err();
+        let e = run_lanes_in(
+            &names(&["fast-switch-share", "boot 2G"]),
+            Lanes::group(2),
+            env(plenty),
+        )
+        .unwrap_err();
         assert!(e.contains("rate 2"), "{e}");
         assert_eq!(runs_of("fast-switch-share"), 2, "no third run");
     }
@@ -2964,7 +3597,8 @@ mod tests {
     #[test]
     fn an_unmarked_error_of_a_timing_probe_is_not_retried() {
         let _turn = lane_test();
-        let e = run_lanes_in(&names(&["posix-lock-pages"]), 2, env(plenty)).unwrap_err();
+        let e =
+            run_lanes_in(&names(&["posix-lock-pages"]), Lanes::group(2), env(plenty)).unwrap_err();
         assert!(e.contains("no line"), "{e}");
         assert_eq!(runs_of("posix-lock-pages"), 1);
     }
@@ -2972,7 +3606,7 @@ mod tests {
     #[test]
     fn a_correct_probe_with_a_marked_error_is_not_retried() {
         let _turn = lane_test();
-        let e = run_lanes_in(&names(&["ext4ro"]), 2, env(plenty)).unwrap_err();
+        let e = run_lanes_in(&names(&["ext4ro"]), Lanes::group(2), env(plenty)).unwrap_err();
         assert!(e.contains("late 1"), "{e}");
         assert_eq!(runs_of("ext4ro"), 1);
     }
@@ -2980,7 +3614,7 @@ mod tests {
     #[test]
     fn a_retry_is_skipped_when_the_time_left_does_not_fit_it() {
         let _turn = lane_test();
-        let e = run_lanes_in(&names(&["lvgl-probe"]), 2, env(little)).unwrap_err();
+        let e = run_lanes_in(&names(&["lvgl-probe"]), Lanes::group(2), env(little)).unwrap_err();
         assert!(
             e.contains("TIMING-RETRY skipped: lvgl-probe: 100 s left"),
             "{e}"

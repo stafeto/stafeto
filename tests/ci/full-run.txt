@@ -1,0 +1,366 @@
+build step: relibc
+build step: libc.so
+build step: BusyBox and base packages
+build step: add-on packages
+build step: network packages
+build step: kernel images
+build step: boot images
+build step: os-test objects
+build step: Open POSIX objects
+stream step: game packages
+stream step: lvgl host reference
+stream step: dEQP, Mesa and libc++
+stream step: Wayland stack
+stream step: packages check
+stream step: licences
+stream step: littlefs sources
+stream step: no transport-probe feature
+stream step: netd quota
+stream step: init reserve
+stream step: init tests with layered-root
+stream step: counter read sites
+stream step: layer C names
+stream step: tools tests
+stream step: no Cyrillic
+stream step: fmt
+stream step: clippy
+stream step: host tests
+stream step: os-test headers
+stream step: POSIX coverage
+stream step: kernel stack depth
+stream step: shipping disassembly
+stream step: obj lock sites
+stream step: nginx-bench images
+stream step: budget-breaks host tests
+pool step: os-test suites
+pool step: os-test full basic
+pool step: Open POSIX tests
+pool step: Open POSIX tests
+pool step: Open POSIX tests
+quiet boot: process-steps 4
+quiet boot: process-steps 7
+quiet boot: process-steps grid
+quiet boot: os-test runner check
+quiet boot: elf boot without a device tree
+quiet boot: init tests 512M
+quiet boot: init tests 2G
+quiet boot: init tests GICv3
+quiet boot: init tests EL2
+quiet step: timing boots
+tail step: trace plugin
+tail step: wcet bound
+tail step: measures
+last step: S5x on HVF
+lane 0: ext4ro
+lane 0: ramfs
+lane 0: posix-abi
+lane 0: posix-orphans
+lane 0: posix-threads
+lane 0: posix-threads-stat-break
+lane 0: posix-cancel-input
+lane 0: posix-shared
+lane 0: posix-input
+lane 0: posix-interrupt
+lane 0: posix-tty
+lane 0: posix-tty-control-steps
+lane 0: posix-tty-steps
+lane 0: relibc-hello
+lane 0: relibc-threads
+lane 0: cxx-probe
+lane 0: gles-probe
+lane 0: gles-probe steps
+lane 0: deqp-smoke
+lane 0: posix-files
+lane 0: posix-files steps
+lane 0: posix-procs
+lane 0: posix-procs EL2
+lane 0: posix-map EL2
+lane 0: posix-interrupt EL2
+lane 0: posix-spawn-churn
+lane 0: posix-shares
+lane 0: posix-shares smp 4
+lane 0: posix-map
+lane 0: posix-map big
+lane 0: posix-so
+lane 0: posix-resources
+lane 0: posix-sync
+lane 0: posix-math
+lane 0: posix-park
+lane 0: posix-fifo
+lane 0: posix-fifo steps
+lane 0: posix-lifetimes
+lane 0: posix-lock-ring
+lane 0: posix-lock-core
+lane 2: posix-lock-pages
+lane 0: posix-lock-queue-core
+lane 0: posix-jobs
+lane 0: loader-channels
+lane 0: image-gates
+lane 0: ramfs-cleanup
+lane 0: service-budget
+lane 0: budget-breaks probes
+lane 0: budget-breaks kernels
+lane 0: budget-breaks stint
+lane 0: budget-breaks log-wake
+lane 0: budget-breaks lent
+lane 0: budget-breaks journal
+lane 0: budget-breaks services
+lane 2: budget-breaks unbound
+lane 0: posix-poll
+lane 0: posix-poll breaks
+lane 0: layer-probe
+lane 1: layer-probe steps
+lane 0: posix-fdx
+lane 0: posix-fdx-steps
+lane 0: posix-fdx-breaks
+lane 0: wl-pair
+lane 0: wl-pair-breaks
+lane 0: wl-pair-stress
+lane 0: posix-sock
+lane 0: posix-sock-steps
+lane 0: posix-ipc
+lane 0: posix-ipc-steps
+lane 0: posix-pty
+lane 0: posix-pty-steps
+lane 0: busybox
+lane 0: ash
+lane 0: ash-dialog
+lane 0: nano-dialog
+lane 0: htop-dialog
+lane 0: cpus-dialog smp 1
+lane 0: cpus-dialog smp 4
+lane 0: ncdu-dialog
+lane 0: doom-headless
+lane 0: ash-shell-exit
+lane 0: bash-shell-exit
+lane 0: bash-dialog
+lane 0: ls
+lane 0: rtbench-short
+lane 0: boot 512M GICv2
+lane 0: boot 512M GICv3
+lane 0: boot EL2 GICv2
+lane 0: boot EL2 GICv3
+lane 0: boot 2G
+lane 0: efi EFI
+lane 0: efi EFI_EL2
+lane 1: efi breaks
+lane 0: efi time
+lane 0: smp 4 GICv2
+lane 0: smp 4 GICv3
+lane 0: smp 4 EL2 GICv2
+lane 0: smp 4 EL2 GICv3
+lane 0: smp 4 CPU_ON refused
+lane 0: its int
+lane 0: its drop
+lane 0: its lpis
+lane 0: its breaks
+lane 0: seed breaks
+lane 0: console strip break
+lane 0: random breaks
+lane 1: random restart breaks
+lane 0: entropy seed
+lane 0: its slow
+lane 2: smp 4 window
+lane 1: smp 4 asid
+lane 0: smp 4 probes GICv2
+lane 0: smp 4 probes GICv3
+lane 0: smp 4 checks
+lane 0: smp 4 probes EL2 GICv2
+lane 0: smp 4 probes EL2 GICv3
+lane 1: posix-threads smp 4
+lane 0: posix-map smp 4
+lane 1: posix-procs smp 4
+lane 0: relibc-hello smp 4
+lane 0: relibc-threads smp 4
+lane 0: posix-sync smp 4
+lane 0: posix-lock-core smp 4
+lane 0: posix-lock-queue-core smp 4
+lane 0: ramfs smp 4
+lane 0: console dialog 512M
+lane 0: trace dialog 512M
+lane 0: console dialog GICv3
+lane 0: bad boot images
+lane 0: init fault
+lane 0: panic log
+lane 0: fault report
+lane 0: smp 4 cpu check
+lane 0: stack overflow
+lane 0: test build symbols
+lane 0: strict panic
+lane 0: no u128 division
+lane 0: shipping init
+lane 0: init tests 512M icount
+lane 0: init tests 2G icount
+lane 0: service tests 512M
+lane 0: service tests GICv3
+lane 0: bad tables
+lane 0: init end off
+lane 0: init end reset
+lane 0: power button
+lane 0: power button seen break
+lane 0: power button GICv3
+lane 0: kernel tests 512M
+lane 0: kernel tests 2G
+lane 0: kernel tests GICv3
+lane 0: kernel tests smp 4
+lane 0: kernel tests EL2
+lane 0: kernel tests 512M icount
+lane 0: kernel tests 2G icount
+lane 0: tty
+lane 0: console-lines
+lane 0: entropy
+lane 0: pci-walk
+lane 0: blk-probe
+lane 0: blk-probe GICv3
+lane 0: blk-faults
+lane 0: store-probe
+lane 0: nvme-persist
+lane 0: nvme-persist breaks
+lane 0: nvme-persist lba4096
+lane 0: nvme-persist mdts1
+lane 3: nvme-persist steps
+lane 0: nvme-persist key
+lane 0: nvme-persist upgrade
+lane 0: nvme-persist shutdown
+lane 0: nvme-persist stop-handlers
+lane 0: nvme-persist stop-handlers breaks
+lane 0: store-probe steps
+lane 1: store-crash
+lane 0: data-probe
+lane 1: data-crash
+lane 0: init-wait
+lane 0: late-connect
+lane 0: late-connect breaks
+lane 0: never-policy
+lane 0: never-policy breaks
+lane 0: pkg-slot
+lane 0: pkg-slot breaks
+lane 0: posix-random
+lane 0: posix-random-steps
+lane 0: posix-random-restart
+lane 0: posix-random-rejoin-steps
+lane 0: posix-random-net
+lane 0: posix-random-net-steps
+lane 0: posix-random-net-two
+lane 0: posix-random-net-two-steps
+lane 0: posix-display
+lane 0: data-posix
+lane 0: data-posix write
+lane 2: data-fast
+lane 0: data-atomic
+lane 0: data-steps
+lane 0: layer-names-probe
+lane 0: layer-names-probe steps
+lane 0: layer-names-probe breaks
+lane 0: layer-steps
+lane 0: layer-restart
+lane 0: layer-restart breaks
+lane 0: layer-posix
+lane 0: layer-posix breaks
+lane 0: layer-posix write
+lane 0: layer-posix write breaks
+lane 0: layer-posix copy
+lane 0: layer-posix copy breaks
+lane 0: layer-posix copy race
+lane 0: layer-posix copy full
+lane 0: layer-posix restart
+lane 0: layer-posix restart breaks
+lane 0: layer-posix building
+lane 0: layer-posix building breaks
+lane 0: layer-posix building stall
+lane 0: layer-posix statstorm
+lane 0: layer-posix statstorm breaks
+lane 0: layer-posix restartloop
+lane 0: layer-posix restartloop breaks
+lane 0: layer-posix diechain
+lane 0: layer-posix diechain breaks
+lane 0: layer-posix poison
+lane 0: layer-posix poison breaks
+lane 0: layer-posix freeze
+lane 0: layer-posix freeze breaks
+lane 0: layer-tamper
+lane 0: layer-tamper breaks
+lane 3: layer-cli
+lane 3: layer-cli breaks
+lane 0: layer-cut seal
+lane 0: layer-posix rollback
+lane 0: layer-posix rollback breaks
+lane 0: layer-cut freeze
+lane 0: layer-cut rollback
+lane 0: layer-cut squash
+lane 0: layer-cut remove
+lane 0: layer-cut copy
+lane 0: layer-cut breaks
+lane 0: layer-posix ash
+lane 0: layer-posix script
+lane 0: layer-posix script breaks
+lane 0: layer-posix boot
+lane 0: layer-posix boot breaks
+lane 0: data-posix absent-break
+lane 0: vi-dialog
+lane 0: posix-window
+lane 0: window-so
+lane 0: window-poll
+lane 0: desk-probe --api
+lane 0: desk-probe
+lane 0: desk-probe many
+lane 0: desk-probe sixteen
+lane 0: desk-probe many steps
+lane 0: wfd-probe
+lane 0: wfc-probe
+lane 0: display-probe
+lane 0: display-probe 1024x768
+lane 0: gpu-probe
+lane 0: gpu-probe 1024x768
+lane 0: gpu-probe refuse
+lane 0: comp-probe
+lane 0: comp-late-probe
+lane 0: comp-probe breaks
+lane 2: frame-probe
+lane 0: focus-probe
+lane 2: lvgl-probe
+lane 0: input-probe
+lane 1: net-probe
+lane 0: net-curl
+lane 0: net-ssh
+lane 0: net-wget
+lane 0: net-ec2-key
+lane 0: net-try
+lane 0: net-try restart
+lane 0: users
+lane 0: net-tls
+lane 0: posix-net
+lane 0: posix-net steps
+lane 0: posix-net wait-churn smp 2
+lane 0: posix-net instances smp 2
+lane 0: fstack-probe
+lane 0: fast-probe
+lane 1: fstack-device
+lane 0: fast-probe-crash
+lane 0: fast-layer
+lane 2: fast-nginx
+lane 0: fast-nginx-crash
+lane 0: fast-nginx-steps
+lane 1: fast-scale
+lane 1: fast-switch
+lane 0: fast-switch-kill
+lane 0: fast-switch-idle
+lane 0: fast-switch-steps
+lane 2: fast-switch-saturate
+lane 2: fast-switch-share
+lane 0: switch-probe
+lane 0: layer-steps break one-step
+lane 0: layer-steps break slots
+lane 0: layer-steps break compact-one-step
+lane 0: layer-steps break change-one-step
+lane 0: layer-steps break copy-in-loop
+lane 0: layer-steps break hash-in-loop
+lane 0: layer-steps break commit-budgeted
+lane 0: layer-steps break no-quiesce
+lane 0: layer-steps break stat-in-request
+lane 0: layer-steps break data-in-loop
+lane 0: layer-steps break change-in-loop
+lane 0: layer-steps break reap-in-loop
+lane 0: layer-steps break datafs-step-uncapped
+lane 0: layer-steps break datafs-walk-whole-tree
+lane 2: layer-load
