@@ -624,7 +624,10 @@ pub(crate) fn clone_kept(
             // it again (the main process of nginx does so at the `fork` of a new
             // worker). A child without sockets gets the copy of the dead
             // session, which the loader replaces with a live one.
-            if count > 0 || more {
+            // A program that registered a table of the stack (nginx-fast) holds its listening
+            // sockets as tickets, which are no descriptors of this session, and its
+            // children cannot have them either.
+            if count > 0 || more || crate::fastnet::registered() {
                 let _ = service_lost();
             }
             return Ok(dead_copy(&service));
