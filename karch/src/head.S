@@ -102,9 +102,8 @@ primary_entry:
     msr     daifset, #0xf
     mov     x19, x0                 // device tree PA (0 when QEMU boots the ELF)
     adr     x20, _head              // kernel image PA
-    mrs     x1, mpidr_el1
-    and     x1, x1, #0xff
-    cbnz    x1, park                // the other CPUs start at secondary_entry, through PSCI
+    // The other CPUs start at secondary_entry, through PSCI: whichever CPU
+    // the firmware enters here is the boot CPU, whatever its MPIDR.
 
     mrs     x1, CurrentEL
     ubfx    x1, x1, #2, #2

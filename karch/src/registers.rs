@@ -37,6 +37,12 @@ pub fn midr_el1() -> u64 {
     read_sysreg!("midr_el1")
 }
 
+/// The cache type of this CPU: IDC (bit 28) and DIC (bit 29) say whether
+/// the data cache clean and the instruction cache invalidate may be skipped.
+pub fn ctr_el0() -> u64 {
+    read_sysreg!("ctr_el0")
+}
+
 pub fn ttbr0_el1() -> u64 {
     read_sysreg!("ttbr0_el1")
 }
