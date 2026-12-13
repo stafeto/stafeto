@@ -218,7 +218,7 @@ jobs:
           series=$(echo "$VERSION" | cut -d. -f1,2)
           cargo xtask pkg-sign --key "$KEY" --cert "$CERT" --dir "$dir"
           cargo xtask repo --from "$dir" --official --key "$KEY" --cert "$CERT" \
-            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage "${TAG}-aarch64"
+            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage
 
       - name: Remove the key
         if: always()
@@ -279,7 +279,7 @@ jobs:
           series=$(echo "$VERSION" | cut -d. -f1,2)
           cargo xtask pkg-sign --dir "$dir"
           cargo xtask repo --from "$dir" \
-            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage "v$series-pkgs.trial-aarch64"
+            --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage
           # The new packages are signed by the development key and the carried ones by the release key.
           cargo xtask repo --check --with-official --dir "$dir"
 

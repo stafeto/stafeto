@@ -35,11 +35,6 @@ pub fn is_final(version: &str) -> bool {
     !version.contains('-')
 }
 
-/// The storage release of the new packages of this version.
-pub fn storage() -> String {
-    format!("v{}-aarch64", version())
-}
-
 /// The index of a release names its files by relative paths from series 0.8
 /// on (the host of the files then moves without a new signature); the series
 /// before it name them by addresses in the storage release.
@@ -498,7 +493,6 @@ pub fn dist() -> Result<(), String> {
             a.push("--relative".to_string());
         } else {
             a.push("--storage".to_string());
-            a.push(storage());
         }
         a
     })?;
@@ -782,11 +776,6 @@ mod tests {
             assert!(relative_index(new), "{new}");
         }
         assert!(!relative_index("junk"));
-    }
-
-    #[test]
-    fn the_storage_is_named_for_the_version() {
-        assert_eq!(storage(), format!("v{}-aarch64", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

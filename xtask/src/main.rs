@@ -2559,7 +2559,7 @@ commands:
   repo      build the package files and a signed repository of them in target/repo
             (`--check` checks one; `--no-sources` skips the source archives; `--dir D` puts it
             in another directory, which must be empty or new, or under target/; `--previous INDEX`
-            carries; `--from DIR [--storage NAME | --relative]` writes the index of the files of DIR without a
+            carries; `--from DIR [--storage | --relative]` writes the index of the files of DIR without a
             build (`--relative` names every file by its path in DIR); `repo demo` makes a one-package
             repository for the dry run of tools/sign/stafeto-sign; `--check --official` checks with the roots of keys/; `--check --with-official` trusts
             the development root and those roots)
