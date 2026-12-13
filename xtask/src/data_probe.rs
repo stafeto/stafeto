@@ -249,7 +249,7 @@ struct Disk(PathBuf);
 
 impl Disk {
     fn new(what: &str) -> Disk {
-        Disk(std::env::temp_dir().join(format!("stafeto-data-{}-{what}.img", std::process::id())))
+        Disk(std::env::temp_dir().join(format!("stafeto-data-{}-{what}.img", crate::unique_id())))
     }
 }
 

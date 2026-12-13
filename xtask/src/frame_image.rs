@@ -213,7 +213,7 @@ pub fn run_traced(steps: bool, trace: bool) -> Result<Vec<String>, String> {
         (IMAGE, programs())
     };
     let image = build_boot_image(name, list, BOOT_PROFILE)?;
-    let disk = std::env::temp_dir().join(format!("stafeto-frame-{}.img", std::process::id()));
+    let disk = std::env::temp_dir().join(format!("stafeto-frame-{}.img", crate::unique_id()));
     qemu::store_file(&disk, DISK_BYTES, true)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

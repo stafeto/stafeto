@@ -73,7 +73,7 @@ fn boot(
         Vec::new(),
     )?;
     let disk = layer_names::Disk(
-        std::env::temp_dir().join(format!("stafeto-layer-restart-{}.img", std::process::id())),
+        std::env::temp_dir().join(format!("stafeto-layer-restart-{}.img", crate::unique_id())),
     );
     crate::data_image::make_layer_volume(&disk.0, DISK_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

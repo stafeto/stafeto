@@ -341,7 +341,7 @@ pub fn ash(machine: &qemu::Machine) -> Result<(), String> {
     let image =
         write_boot_image_files(ASH_IMAGE, &ash_programs(), BOOT_PROFILE, &[], vec![program])?;
     let disk =
-        Disk(std::env::temp_dir().join(format!("stafeto-layer-ash-{}.img", std::process::id())));
+        Disk(std::env::temp_dir().join(format!("stafeto-layer-ash-{}.img", crate::unique_id())));
     crate::data_image::make_layer_posix_volume(&disk.0, DISK_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));

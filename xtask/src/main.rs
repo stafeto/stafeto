@@ -3499,6 +3499,17 @@ fn root() -> PathBuf {
 
 /// Where cargo writes its builds: CARGO_TARGET_DIR when it is set, else
 /// target/ of the workspace.
+/// A name that no other job of this run takes: the process and a count. Two jobs of one run that
+/// name their scratch disk by the process alone would write the same file when they run together.
+fn unique_id() -> String {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 fn target_dir() -> PathBuf {
     target_dir_of(std::env::var_os("CARGO_TARGET_DIR"), &root())
 }
