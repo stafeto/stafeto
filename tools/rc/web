@@ -10,6 +10,9 @@
 #   web: certificate sha256 Fingerprint=...
 #   web: nginx on 80 and 443
 # From nginx itself: `start worker process` for each of its two workers.
+#
+# The server runs under a loop that starts it again a second after it ends: it ends with status 75
+# when the network service restarts (#757), and the loop starts it on the new instance.
 
 conf=/etc/nginx/nginx-try.conf
 key=/etc/nginx/server.key
@@ -50,5 +53,8 @@ fi
     else
         echo "web: nginx on 80"
     fi
-    /bin/nginx -c "$conf"
+    while :; do
+        /bin/nginx -c "$conf"
+        sleep 1
+    done
 ) &
