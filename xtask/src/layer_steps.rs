@@ -163,7 +163,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 10] = [
+pub const BREAKS: [(&str, bool); 12] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -187,6 +187,10 @@ pub const BREAKS: [(&str, bool); 10] = [
     // The reads of the build and of the jobs that open and stat made by the loop, as before the data
     // thread: the ratchet of the calls (the build, kind 68, and the open and stat jobs, kind 75).
     ("break-layerd-data-in-loop", false),
+    // The calls of the change jobs and of the commit job, and those of the reaper, made by the loop
+    // as before the change thread (#910): the ratchet of the calls (kinds 74, 73 and 71).
+    ("break-layerd-change-in-loop", false),
+    ("break-layerd-reap-in-loop", false),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -553,11 +557,12 @@ pub fn call_ceiling(kind: usize) -> u32 {
         68 => 0,
         69 => 0,
         70 => 16,
-        // The reaper, the moves of a SQUASH, the commit job and the change jobs keep their calls
-        // until the slice that takes them out; the jobs that open and stat make none.
-        71 => 1,
-        72..=74 => 2,
-        75 => 0,
+        // The moves of a SQUASH keep their calls until #694 takes them out; the reaper, the commit
+        // job, the change jobs and the jobs that open and stat make none (#910: the changes are
+        // orders of the change thread).
+        71 => 0,
+        72 => 2,
+        73..=75 => 0,
         _ => 0,
     }
 }
@@ -571,8 +576,7 @@ pub fn call_ceiling(kind: usize) -> u32 {
 pub fn call_record(kind: usize) -> u32 {
     match kind {
         70 => 16,
-        71 => 1,
-        72..=74 => 2,
+        72 => 2,
         _ => 0,
     }
 }
@@ -1009,6 +1013,44 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-steps: the longest hold of the lock of the changes by a write of COMPOSITION: {hold} ticks, the longest wait of a write for its thread {waited} ticks (at most {HOLD_MAX_TICKS})"
     );
+    // The longest step of the loop in wall time until READY (the layer service tells it with the
+    // line of the build; told, no gate: a gate of 50 ms stands on the cold walk).
+    let walls: Vec<u64> = output
+        .lines
+        .iter()
+        .filter_map(|l| {
+            l.split_once("layerd: the longest step of the loop until READY took ")?
+                .1
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    println!(
+        "layer-steps: the longest step of the loop until READY took {} us of wall time ({} lines)",
+        walls.iter().max().copied().unwrap_or(0),
+        walls.len()
+    );
+    // The steps of the rename stage of a change job, the longest of each (step 0 is also the
+    // step of a rename over a file; 1 and 2 are the second and third rename of a rename over a
+    // directory: told only).
+    let mut rename_steps: [u64; 10] = [0; 10];
+    for l in &output.lines {
+        if let Some(rest) = l.split_once("layerd: rename stage step ").map(|p| p.1)
+            && let Some((n, rest)) = rest.split_once(" took ")
+            && let (Ok(n), Some(t)) = (
+                n.parse::<usize>(),
+                rest.split(' ').next().and_then(|t| t.parse::<u64>().ok()),
+            )
+            && n < 10
+        {
+            rename_steps[n] = rename_steps[n].max(t);
+        }
+    }
+    println!(
+        "layer-steps: the longest steps of the rename stage of a change job by step (ticks): {rename_steps:?}"
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
@@ -1105,16 +1147,21 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
         // The STAT in the step of its request shows without the copy and the seal.
         let ratchet_only = matches!(
             feature,
-            "break-layerd-stat-in-request" | "break-layerd-data-in-loop"
+            "break-layerd-stat-in-request"
+                | "break-layerd-data-in-loop"
+                | "break-layerd-change-in-loop"
+                | "break-layerd-reap-in-loop"
         );
         let (output, seconds) = boot_with(machine, features, !ratchet_only, seal)?;
         if ratchet_only {
             match ratchet(&output.lines) {
                 Err(why)
                     if why.contains("ratchet")
-                        && ["kind 63", "kind 68", "kind 75"]
-                            .iter()
-                            .any(|k| why.contains(k)) =>
+                        && [
+                            "kind 63", "kind 68", "kind 71", "kind 73", "kind 74", "kind 75",
+                        ]
+                        .iter()
+                        .any(|k| why.contains(k)) =>
                 {
                     println!(
                         "layer-steps breaks: {feature} is caught by the ratchet of the calls ({why}) in {seconds} s"
@@ -1475,12 +1522,13 @@ mod tests {
         // The start told its line, the jobs and the build made two calls, the requests none.
         let ok = vec![
             calls_line(70, 16),
-            calls_line(74, 2),
-            calls_line(73, 2),
-            calls_line(71, 1),
+            calls_line(72, 2),
+            calls_line(74, 0),
+            calls_line(73, 0),
+            calls_line(71, 0),
             calls_line(68, 0),
         ];
-        assert_eq!(ratchet(&ok).unwrap().len(), 5);
+        assert_eq!(ratchet(&ok).unwrap().len(), 6);
         // A STAT in the step of its request (kind 63), a third call in a step of a job, a call in the
         // step of an order or of the departure of a session, and 17 calls at the start fail.
         for (kind, n) in [
@@ -1490,8 +1538,10 @@ mod tests {
             (66, 1),
             (68, 1),
             (70, 17),
-            (71, 2),
-            (74, 3),
+            (71, 1),
+            (72, 3),
+            (73, 1),
+            (74, 1),
             (75, 1),
             (20, 1),
         ] {
@@ -1519,10 +1569,11 @@ mod tests {
             );
         }
         // Slice 2 of #663 took kind 63 to 0; slice 3 took the build (68) and the jobs that open and
-        // stat (75) to 0; the changes (74) stay at 2 and the reaper (71) at 1 until a later slice.
+        // stat (75) to 0; #910 took the reaper (71), the commit job (73) and the changes (74) to 0;
+        // the moves of a SQUASH (72) stay at 2 until #694.
         assert_eq!(
-            [63, 64, 68, 70, 71, 74, 75].map(call_ceiling),
-            [0, 0, 0, 16, 1, 2, 0]
+            [63, 64, 68, 70, 71, 72, 73, 74, 75].map(call_ceiling),
+            [0, 0, 0, 16, 0, 2, 0, 0, 0]
         );
     }
 

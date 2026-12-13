@@ -23,6 +23,9 @@ use core::sync::atomic::{
 pub const JOBS: usize = 8;
 /// The place of the build of the index.
 pub const BUILD: usize = JOBS;
+/// The place of the reaper in the table of the change thread (the reads' table uses it for the
+/// closes of owners that went).
+pub const REAPER: usize = 9;
 /// The places in all.
 pub const PLACES: usize = 12;
 /// The places that belong to no job and no build: the closes of descriptions whose owner went

@@ -10,10 +10,9 @@
 //!   index (the reaper's, `reaper`), or
 //! - one call to the data file service or to the lower set (a batch of `LOWER_PER_STEP` calls
 //!   for the listing of the emptiness check), with the changes to the index that call makes
-//!   visible, the exceptions being the step of a rename over a directory, which makes two
-//!   renames (the target into `work/`, the source over its name) and a third when the second
-//!   fails (the target goes back), and the step of a link over a file (the rename and the
-//!   removal of the file).
+//!   visible. A rename over a directory is three steps (the target into `work/`, the source over
+//!   its name, and when the second fails the target back): the first two took 8,264 and 10,326
+//!   ticks in `layer-steps`, so one step of both would pass the gate of 18,369.
 //!
 //! The phases: `PlainA` and `PlainB` make the paths plain; `WalkA` and `WalkB` walk the directory
 //! part; `LowerA` and `LowerB` stat the lower directories below the deepest one of the layer;
@@ -71,6 +70,10 @@ pub enum ChangeStep<P> {
     /// The data service walks its volume and holds back the change: the job stays in its stage and
     /// takes the same step when the loop asks again.
     Walking,
+    /// A call of the step is an order of the change thread and its answer is not there: the job
+    /// stays in its stage and takes the same step when the thread has answered. Nothing was
+    /// changed twice: the order is sent once, and the step takes its answer.
+    Posted,
     /// The job is done: the answer.
     Done(R<Done<P>>),
 }
@@ -396,6 +399,9 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     dsub: u8,
     handle: u32,
     work: u32,
+    /// The number of the work file the call in hand names, taken once: a call that is an order is
+    /// asked again until the answer is there, and must be the same order each time (`work_once`).
+    work_next: u32,
     ino: u64,
     written: usize,
     err: Option<Status>,
@@ -491,6 +497,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             dsub: 0,
             handle: 0,
             work: 0,
+            work_next: 0,
             ino: 0,
             written: 0,
             err: None,
@@ -556,6 +563,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.nstages = 0;
         self.pc = 0;
         self.dsub = 0;
+        self.work_next = 0;
         self.empty.dir = None;
         self.empty.sub = 0;
         self.err = None;
@@ -664,7 +672,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             Phase::Empty => 1400,
             Phase::LowerA | Phase::LowerB => {
                 let leg = self.leg(self.phase == Phase::LowerB);
-                3000 + leg.plain[..leg.lpos].iter().filter(|&&c| c == b'/').count() as u64
+                4000 + leg.plain[..leg.lpos].iter().filter(|&&c| c == b'/').count() as u64
             }
             Phase::Commit
                 if matches!(self.stages.get(self.pc), Some(Stage::Ensure { .. }))
@@ -784,6 +792,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 ChangeStep::Wait => return Err(st(starting::code(Cause::Lock))),
                 // The data service walks its volume: the client is told to ask again.
                 ChangeStep::Walking => return Err(st(starting::code(Cause::Lock))),
+                // Only the tests of the volume that answers WAIT once: the call is made again.
+                ChangeStep::Posted => {}
                 ChangeStep::Done(r) => return r,
             }
         }
@@ -822,14 +832,31 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             job.locked = true;
         }
+        let posts = self.posting_changes;
+        if posts {
+            self.volume.post_begin_changes(usize::from(job.id));
+        }
         let step = match self.gate() {
             Err(s) => Err(Stop::Status(s)),
             Ok(()) => self.drive(c, job, w),
         };
+        if posts {
+            self.volume.post_end();
+        }
+        // A call of the step is an order and its answer is not there: the job asks again when the
+        // thread has answered.
+        if matches!(&step, Err(Stop::Status(s)) if crate::volume::is_wait(s)) {
+            return ChangeStep::Posted;
+        }
+        // The number of a work file lasts for the asking again of one call only.
+        job.work_next = 0;
         // The first call that changes the volume met the walk of the data service: nothing was
         // changed, and the job takes the same step again at the next notice.
         if matches!(&step, Err(Stop::Status(Status::Unknown(d::WALKING)))) {
             self.walk_hold = true;
+            // The change thread asked the data file service to tell the end of the walk: the hold
+            // lasts until it does.
+            self.walk_wait = posts;
             return ChangeStep::Walking;
         }
         let result = match step {
@@ -986,6 +1013,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return Ok(None);
                 }
                 match self.volume.read(link.handle, &mut link.text[link.len..]) {
+                    Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
                     Ok(0) => job.phase = Phase::LinkClose,
                     Ok(k) => link.len += k,
                     Err(e) => {
@@ -997,6 +1025,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             }
             Phase::LinkClose => {
                 let closed = self.volume.close(job.link.handle);
+                if let Err(e) = &closed
+                    && crate::volume::is_wait(e)
+                {
+                    return Err(Stop::Status(*e));
+                }
                 if let Some(e) = job.link.err {
                     return Err(Stop::Status(from_volume(e)));
                 }
@@ -2852,8 +2885,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// reaper, and the failure is the answer.
     /// An unlink whose failure the stage forgives (the name may not be there), except WALKING: the
     /// data service walks its volume and nothing was done, so the stage holds and unlinks later.
+    /// The number of the work file of the call in hand, and its path: taken once, and the same
+    /// while the call is asked again for the answer of its order.
+    fn work_once(&mut self, job: &mut ChangeJob<V, L>) -> (u32, [u8; 40], usize) {
+        if job.work_next == 0 {
+            job.work_next = self.work_path().0;
+        }
+        let (out, len) = Self::work_path_of(job.work_next);
+        (job.work_next, out, len)
+    }
+
     fn unlink_or_hold(&mut self, path: &[u8]) -> Result<(), Stop> {
         match self.volume.unlink(path) {
+            // The answer of an order is not there yet: the step asks again.
+            Err(e) if crate::volume::is_wait(&e) => Err(Stop::Status(e)),
             Err(e)
                 if e == Status::Unknown(d::WALKING)
                     && !cfg!(feature = "break-layerd-walk-swallowed") =>
@@ -2865,6 +2910,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     fn scrub_fail(&mut self, job: &ChangeJob<V, L>, dir: bool, e: Status) -> Stop {
+        // The answer of an order is not there yet: nothing failed, the step asks again.
+        if crate::volume::is_wait(&e) {
+            return Stop::Status(e);
+        }
         let (work, len) = Self::work_path_of(job.work);
         let _ = self.work.push(&work[..len], dir, 0);
         Stop::Status(from_volume(e))
@@ -2950,7 +2999,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             Stage::Retire => {
                 let mut path = [0u8; 512];
                 let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
-                let (num, work, wl) = self.work_path();
+                let (num, work, wl) = self.work_once(job);
                 job.work = num;
                 self.volume
                     .rename(&path[..n], &work[..wl])
@@ -3205,7 +3254,14 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     },
                 };
                 job.ino = ino;
-                let (num, work, wl) = self.work_path();
+                // The number is taken in a step of its own: the call that follows is an order, and
+                // asked again for its answer it must be the same order.
+                job.dsub = 28;
+                Ok(None)
+            }
+            28 => {
+                let ino = job.ino;
+                let (num, work, wl) = self.work_once(job);
                 job.work = num;
                 self.volume
                     .mkdir_numbered(&work[..wl], 0o700, ino)
@@ -3410,7 +3466,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
                 1 => {
                     let ino = job.ino;
-                    let (num, work, wl) = self.work_path();
+                    let (num, work, wl) = self.work_once(job);
                     job.work = num;
                     job.handle = self
                         .volume
@@ -3429,6 +3485,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     }
                     let at = text_from + job.written;
                     match self.volume.write(job.handle, &job.req[at..text_to]) {
+                        Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
                         Ok(0) => {
                             job.err = Some(st(d::NO_SPACE));
                             job.dsub = 4;
@@ -3442,13 +3499,18 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return Ok(Flow::Call);
                 }
                 3 => {
-                    job.dsub = 4;
                     if link {
                         if let Err(e) = self.volume.fsync(job.handle) {
+                            if crate::volume::is_wait(&e) {
+                                return Err(Stop::Status(e));
+                            }
                             job.err = Some(e);
                         }
+                        // The stage goes on only once the answer of the call is taken.
+                        job.dsub = 4;
                         return Ok(Flow::Call);
                     }
+                    job.dsub = 4;
                 }
                 4 => {
                     let closed = self.volume.close(job.handle);
@@ -3536,7 +3598,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 if let Some(code) = self.no_room(job.dir_of(dir), job.leg(b).leaf_name()) {
                     return fail(code);
                 }
-                let (num, work, wl) = self.work_path();
+                let (num, work, wl) = self.work_once(job);
                 job.work = num;
                 job.handle = self
                     .volume
@@ -3585,7 +3647,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             job.dsub = 1;
             return Ok(Flow::Call);
         }
-        let _ = self.volume.close(job.handle);
+        if let Err(e) = self.volume.close(job.handle)
+            && crate::volume::is_wait(&e)
+        {
+            return Err(Stop::Status(e));
+        }
         self.index.set_flags(job.rn.src_id, OPAQUE, 0);
         Ok(Flow::CallDone)
     }
@@ -3602,33 +3668,70 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let on = self.leg_vpath(&job.a, job.a.parts.len, src_link, &mut old)?;
         let mut new = [0u8; 512];
         let nn = self.leg_vpath(&job.b, job.b.parts.len, src_link, &mut new)?;
+        // Each call of the step is its own step (the calls are orders sent once, and the step is
+        // asked again for the answer of the one it posted): the state is `dsub`.
         if let Some((id, Kind::Dir)) = dst_up {
-            let (num, work, wl) = self.work_path();
-            job.work = num;
-            self.volume
-                .rename(&new[..nn], &work[..wl])
-                .map_err(from_volume)?;
-            if let Err(e) = self.volume.rename(&old[..on], &new[..nn]) {
+            match job.dsub {
+                // The directory the name goes over is taken into `work/` first.
+                0 => {
+                    let (num, work, wl) = self.work_once(job);
+                    job.work = num;
+                    self.volume
+                        .rename(&new[..nn], &work[..wl])
+                        .map_err(from_volume)?;
+                    job.dsub = 1;
+                    return Ok(Flow::Call);
+                }
+                1 => {
+                    if let Err(e) = self.volume.rename(&old[..on], &new[..nn]) {
+                        if crate::volume::is_wait(&e) {
+                            return Err(Stop::Status(e));
+                        }
+                        job.err = Some(e);
+                        job.dsub = 2;
+                        return Ok(Flow::Call);
+                    }
+                }
                 // The target directory goes back.
-                let _ = self.volume.rename(&work[..wl], &new[..nn]);
-                return Err(Stop::Status(from_volume(e)));
+                _ => {
+                    let (work, wl) = Self::work_path_of(job.work);
+                    if let Err(e) = self.volume.rename(&work[..wl], &new[..nn])
+                        && crate::volume::is_wait(&e)
+                    {
+                        return Err(Stop::Status(e));
+                    }
+                    let e = job.err.take().unwrap_or(st(proto_layer::IO));
+                    return Err(Stop::Status(from_volume(e)));
+                }
             }
+            let (work, wl) = Self::work_path_of(job.work);
             let key = self.index.retire(id).unwrap_or(0);
             self.table.forget(id, |key| self.index.walk_leave(key));
             let _ = self.work.push(&work[..wl], true, key);
         } else {
-            self.volume
-                .rename(&old[..on], &new[..nn])
-                .map_err(from_volume)?;
-            if let Some((id, kind)) = dst_up {
-                if src_link && kind != Kind::Link {
-                    // A link over a file: the file goes in the same step (the second call), so
-                    // the target is never missing; a cut between the calls leaves both, and the
-                    // scan lets the file win, which is the target before the rename.
+            match job.dsub {
+                0 => {
+                    self.volume
+                        .rename(&old[..on], &new[..nn])
+                        .map_err(from_volume)?;
+                    if let Some((_, kind)) = dst_up
+                        && src_link
+                        && kind != Kind::Link
+                    {
+                        // A link over a file: the file goes in the next step (the second call), so
+                        // the target is never missing; a cut between the calls leaves both, and the
+                        // scan lets the file win, which is the target before the rename.
+                        job.dsub = 4;
+                        return Ok(Flow::Call);
+                    }
+                }
+                _ => {
                     let mut file = [0u8; 512];
                     let fnn = self.leg_vpath(&job.b, job.b.parts.len, false, &mut file)?;
                     self.volume.unlink(&file[..fnn]).map_err(from_volume)?;
                 }
+            }
+            if let Some((id, _)) = dst_up {
                 self.index.remove(id);
             }
         }
@@ -3721,13 +3824,18 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             1 => {
                 match self.volume.export(job.handle) {
                     Ok(pass) => job.pass = Some(pass),
+                    Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
                     Err(e) => job.err = Some(e),
                 }
                 job.dsub = 2;
                 Ok(Flow::Call)
             }
             _ => {
-                let _ = self.volume.close(job.handle);
+                if let Err(e) = self.volume.close(job.handle)
+                    && crate::volume::is_wait(&e)
+                {
+                    return Err(Stop::Status(e));
+                }
                 match job.err.take() {
                     Some(e) => Err(Stop::Status(from_volume(e))),
                     None => Ok(Flow::CallDone),
@@ -3794,23 +3902,49 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         let link = stat.kind == 5;
         let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut live)?;
         let parent = job.dir_a;
-        let room = self.index.room(parent, job.a.leaf_name());
-        if room != Room::Yes {
-            // The reserve asked for room before the copy, so this is a rare race: the copy is
-            // dropped. The arena waiting for its compaction drops it quietly (the waiters ask again
-            // and find the name as it is then); no space is an answer.
-            let code = if room == Room::Later {
-                0
+        // The calls are orders sent once, so each is a step of its own: the rename (0), the entry
+        // of the index and the visible copy (1), and the way back when the index has no room (2).
+        if job.dsub == 0 {
+            let room = self.index.room(parent, job.a.leaf_name());
+            if room != Room::Yes {
+                // The reserve asked for room before the copy, so this is a rare race: the copy is
+                // dropped. The arena waiting for its compaction drops it quietly (the waiters ask
+                // again and find the name as it is then); no space is an answer.
+                let code = if room == Room::Later {
+                    0
+                } else {
+                    proto_fs::NO_SPACE
+                };
+                return self.copy_gone(job, code);
+            }
+            if let Err(e) = self.volume.rename(&work[..wl], &live[..n]) {
+                if crate::volume::is_wait(&e) {
+                    return Err(Stop::Status(e));
+                }
+                return self.copy_gone(job, from_volume_code(e));
+            }
+            if crate::cut::armed(crate::cut::COPY_RENAMED) {
+                self.volume.cut(crate::cut::COPY_RENAMED);
+            }
+            job.dsub = 1;
+            return Ok(Flow::Call);
+        }
+        if job.dsub == 2 {
+            // Out of room in the index after all: the file goes back into `work/` and the reaper
+            // has it.
+            let back = self.volume.rename(&live[..n], &work[..wl]);
+            if let Err(e) = &back
+                && crate::volume::is_wait(e)
+            {
+                return Err(Stop::Status(*e));
+            }
+            let item = if back.is_ok() {
+                &work[..wl]
             } else {
-                proto_fs::NO_SPACE
+                &live[..n]
             };
-            return self.copy_gone(job, code);
-        }
-        if let Err(e) = self.volume.rename(&work[..wl], &live[..n]) {
-            return self.copy_gone(job, from_volume_code(e));
-        }
-        if crate::cut::armed(crate::cut::COPY_RENAMED) {
-            self.volume.cut(crate::cut::COPY_RENAMED);
+            let _ = self.work.push(item, false, 0);
+            return self.copy_gone(job, proto_fs::NO_SPACE);
         }
         let fields = Fields {
             kind: if link { Kind::Link } else { Kind::File },
@@ -3825,14 +3959,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             .insert(parent, job.a.leaf_name(), fields)
             .is_err()
         {
-            // Out of room in the index after all: the file goes back into `work/` and the reaper has it.
-            let item = if self.volume.rename(&live[..n], &work[..wl]).is_ok() {
-                &work[..wl]
-            } else {
-                &live[..n]
-            };
-            let _ = self.work.push(item, false, 0);
-            return self.copy_gone(job, proto_fs::NO_SPACE);
+            job.dsub = 2;
+            return Ok(Flow::Call);
         }
         job.copy_visible = true;
         Ok(Flow::CallDone)
@@ -3919,8 +4047,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     if let Err(e) = self.volume.truncate(job.handle, plan.size) {
                         // The data service walks its volume: the stage stays, with the file open,
                         // and the truncation is made at the next try.
-                        if e == Status::Unknown(d::WALKING)
-                            && !cfg!(feature = "break-layerd-walk-stored")
+                        if (e == Status::Unknown(d::WALKING)
+                            && !cfg!(feature = "break-layerd-walk-stored"))
+                            || crate::volume::is_wait(&e)
                         {
                             return Err(Stop::Status(e));
                         }
@@ -3930,7 +4059,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     Ok(Flow::Call)
                 }
                 _ => {
-                    let _ = self.volume.close(job.handle);
+                    if let Err(e) = self.volume.close(job.handle)
+                        && crate::volume::is_wait(&e)
+                    {
+                        return Err(Stop::Status(e));
+                    }
                     match job.err.take() {
                         Some(e) => Err(Stop::Status(from_volume(e))),
                         None => Ok(Flow::CallDone),

@@ -5562,7 +5562,7 @@ mod tests {
     #[test]
     fn the_budgets_of_cpu_one_with_the_layer_service_worker_stay_within_the_cap() {
         // The hasher of the layer service (the seals and the checks, and with them the start from a
-        // MANIFEST, which waits for it) has 1.5 ms of each 10 ms on CPU 1: 15 %, its data thread 50 us (0.5 %), and its worker (the
+        // MANIFEST, which waits for it) has 1.5 ms of each 10 ms on CPU 1: 15 %, its data and change threads 25 us each (0.5 % together), and its worker (the
         // copies up and the writes of COMPOSITION) 0.5 ms of each 10 ms: 5 %. With the data file
         // service's worker (30 %) and the network stack (20 %) CPU 1 of EC2 is at 70 %, and with
         // the console driver (1.5 %) and the reserve of CPU 1 (3 %) at 74.5 % of the 75 % the table
@@ -5581,7 +5581,16 @@ mod tests {
             .iter()
             .find(|b| b.name == "data")
             .unwrap();
-        assert_eq!((data.cpu, data.share_ppm(), data.low), (1, 5_000, 30));
+        assert_eq!((data.cpu, data.share_ppm(), data.low), (1, 2_500, 30));
+        // The change thread (#910) has the other half of the 50 us the data thread had.
+        let changes = pkg::LAYERD_BUDGETS
+            .iter()
+            .find(|b| b.name == "changes")
+            .unwrap();
+        assert_eq!(
+            (changes.cpu, changes.share_ppm(), changes.low),
+            (1, 2_500, 30)
+        );
         let on_one: u64 = [net::NETD.budgets, pkg::DATAFS.budgets, pkg::LAYERD.budgets]
             .iter()
             .flat_map(|b| b.iter())

@@ -3909,10 +3909,27 @@ static int walking_opens(void) {
      * second each); a recheck of the wait is a WAIT and no request. */
     unsigned before_quiet = lp_walking_answers();
     long quiet_from = mono_ms();
+    long stat_longest = 0, stat_lower = 0, stat_layer = 0;
+    int stats = 0;
     if (!a.done && !b.done) {
-        struct timespec hold = {3, 0};
-        nanosleep(&hold, NULL);
+        /* A STAT of a name of the lower set and of a name of the layer, one after the other for
+         * three seconds in the middle of the walk: each is answered within a second. */
+        long until = mono_ms() + 3000;
+        while (mono_ms() < until) {
+            struct stat st;
+            long s0 = mono_ms();
+            int r1 = stat("/bin/layer-posix", &st);
+            long s1 = mono_ms();
+            int r2 = stat("/walk-b", &st);
+            long s2 = mono_ms();
+            if (r1 == 0 && r2 == 0) stats++;
+            if (s1 - s0 > stat_lower) stat_lower = s1 - s0;
+            if (s2 - s1 > stat_layer) stat_layer = s2 - s1;
+        }
     }
+    stat_longest = stat_lower > stat_layer ? stat_lower : stat_layer;
+    printf("layer-posix: walking: %d pairs of STAT answered during the walk, the longest STAT %ld ms (lower name %ld ms, layer name %ld ms)\n", stats, stat_longest, stat_lower, stat_layer);
+    LP_CHECK(stat_longest < 1000);
     unsigned fresh = lp_walking_answers() - before_quiet;
     printf("layer-posix: walking: %u new answers WALKING in %ld ms while two threads wait\n", fresh, mono_ms() - quiet_from);
     /* The signal goes to the thread with the handler in the middle of the walk. */

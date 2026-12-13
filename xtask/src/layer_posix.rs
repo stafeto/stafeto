@@ -1840,6 +1840,13 @@ pub const WALKING_CHECKS: [&str; 1] = [
 ];
 
 const WALKING_PROBE: &[&str] = &["phase-walking"];
+/// The layer service of the walking row is built with the measurement of its steps: the row judges
+/// the steps of the loop through the walk (the cold walk of #910).
+const WALKING_LAYERD: &[&str] = &["steps"];
+/// The longest step of the loop through the walk, wall time, at most (us).
+const WALK_STEP_MAX_US: u64 = 50_000;
+/// The steps of the loop in a second of the walk, at most.
+const WALK_STEPS_PER_SECOND: u64 = 200;
 /// The data file service ends on the name `.die` (`probe-restart`).
 const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
 const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1882,6 +1889,7 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
         Build {
             probe: WALKING_PROBE,
             datafs: WALKING_DATAFS,
+            layerd: WALKING_LAYERD,
             ..Build::default()
         },
         &walking_disk()?,
@@ -1889,6 +1897,8 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
         WALKING_LIMIT,
     )?;
     read_checks(&output.lines, &WALKING_CHECKS, PASSED_WALKING)?;
+    let window = walk_window(&output.lines)?;
+    crate::layer_steps::ratchet(&output.lines)?;
     let walk = walking_time(&output.lines)?;
     if walk < WALKING_MIN_MS {
         return Err(format!(
@@ -1900,10 +1910,59 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
     println!(
+        "layer-posix walking on {}: through the walk the loop took {} steps, the longest {} us of wall time (at most {WALK_STEP_MAX_US}), the longest gap between two steps {} us (the heartbeat period {} us), no direct call in the steps of the reaper, the commit and the changes",
+        machine.name, window.0, window.1, window.2, window.3
+    );
+    println!(
         "layer-posix walking on {}: the walk of the data file service took {walk} ms; an open with O_TRUNC waited for it and the file is empty, a signal ended the wait of a thread without SA_RESTART with EINTR, in {seconds} s: ok",
         machine.name
     );
     Ok(())
+}
+
+/// The window of the walk in the steps of the loop, from the line `layerd: walk window: N steps, the
+/// longest A us of wall time, the longest gap between two steps G us, heartbeat period H us, over T us`: the
+/// steps, the longest step, the longest gap and the period. The longest step is at most
+/// `WALK_STEP_MAX_US`, and a step came in each period of the heartbeat.
+pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
+    let mut best: Option<(u64, u64, u64, u64, u64)> = None;
+    for l in lines {
+        let Some(rest) = l.split_once("layerd: walk window: ").map(|p| p.1) else {
+            continue;
+        };
+        let nums: Vec<u64> = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if let [steps, longest, gap, period, over] = nums[..]
+            && best.is_none_or(|b| steps > b.0)
+        {
+            best = Some((steps, longest, gap, period, over));
+        }
+    }
+    let (steps, longest, gap, period, over) =
+        best.ok_or("layer-posix walking: the layer service told no window of the walk")?;
+    if steps == 0 {
+        return Err("layer-posix walking: no step of the loop in the walk".into());
+    }
+    if longest > WALK_STEP_MAX_US {
+        return Err(format!(
+            "layer-posix walking: a step of the loop took {longest} us of wall time in the walk, over {WALK_STEP_MAX_US} us"
+        ));
+    }
+    if period != 0 && gap > period {
+        return Err(format!(
+            "layer-posix walking: the loop made no step for {gap} us in the walk, over the heartbeat period of {period} us"
+        ));
+    }
+    // A loop that spins in the walk (a job asked again at each notice) takes thousands of steps a
+    // second; the heartbeat and the answers take a few tens.
+    if over > 0 && steps.saturating_mul(1_000_000) / over > WALK_STEPS_PER_SECOND {
+        return Err(format!(
+            "layer-posix walking: the loop took {steps} steps in {over} us of the walk, over {WALK_STEPS_PER_SECOND} steps a second"
+        ));
+    }
+    Ok((steps, longest, gap, period))
 }
 
 /// The breaks of the walking probe: the feature, whether it belongs to the probe (the client) or to the
@@ -1969,6 +2028,58 @@ pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
         println!("layer-posix walking breaks: {feature} is caught: {line} (in {seconds} s)");
+    }
+    // The loop holds one step for 80 ms in the walk: the row of the steps of the walk fails.
+    let (output, seconds) = boot_until(
+        machine,
+        Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            layerd: &["steps", "break-layerd-walk-blocks"],
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        WALKING_LIMIT,
+        &[],
+        ENDS,
+    )?;
+    match walk_window(&output.lines) {
+        Err(e) if e.contains("a step of the loop took") => println!(
+            "layer-posix walking breaks: break-layerd-walk-blocks is caught: {e} (in {seconds} s)"
+        ),
+        other => {
+            return Err(format!(
+                "layer-posix walking breaks: break-layerd-walk-blocks is not caught: {other:?}"
+            ));
+        }
+    }
+    // The loop asks for a step at every step: the steps come by thousands in a second.
+    let (output, seconds) = boot_until(
+        machine,
+        Build {
+            probe: WALKING_PROBE,
+            datafs: WALKING_DATAFS,
+            layerd: &["steps", "break-layerd-walk-chatter"],
+            ..Build::default()
+        },
+        &walking_disk()?,
+        Vec::new(),
+        std::time::Duration::from_secs(150),
+        &[],
+        ENDS,
+    )?;
+    match walk_window(&output.lines) {
+        // The loop that asks for a step at every step starves the walk, which then never ends in
+        // the time of the row: no window is told, or the window has the steps a second.
+        Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => println!(
+            "layer-posix walking breaks: break-layerd-walk-chatter is caught: {e} (in {seconds} s)"
+        ),
+        other => {
+            return Err(format!(
+                "layer-posix walking breaks: break-layerd-walk-chatter is not caught: {other:?}"
+            ));
+        }
     }
     Ok(())
 }
