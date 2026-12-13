@@ -359,6 +359,8 @@ struct Processes {
     /// over the last window that ended in thousandths, and the images put
     /// on each CPU in this window and in the one before.
     window_at: u64,
+    /// When the window before began: the stamp of the marks in `window_issued[1]`.
+    window_prev_at: u64,
     window_marks: [(u64, u64); MAX_CPUS],
     window_load: [u32; MAX_CPUS],
     window_issued: [[u32; MAX_CPUS]; 2],
@@ -3953,6 +3955,10 @@ impl Processes {
         self.placed_last = cpu;
         let issued = &mut self.window_issued[0][usize::from(cpu)];
         *issued = issued.saturating_add(1);
+        let at = self.window_at;
+        if let Some(record) = self.records.get_mut(child) {
+            record.placed_in = at;
+        }
         cpu
     }
 
@@ -3977,6 +3983,7 @@ impl Processes {
         }
         self.window_issued[1] = self.window_issued[0];
         self.window_issued[0] = [0; MAX_CPUS];
+        self.window_prev_at = self.window_at;
         self.window_at = now;
     }
 
@@ -5507,6 +5514,19 @@ impl Processes {
                 .retired_ticks
                 .saturating_add(r.carried_ticks)
                 .saturating_add(sys::process_time(&r.process).unwrap_or(0));
+        }
+        // The mark of its placement leaves the crowd once, as the process
+        // ends (placing::forget).
+        if let Some(r) = self.records.get(index)
+            && r.placed
+            && !matches!(r.state, State::Zombie(_))
+        {
+            placing::forget(
+                &mut self.window_issued,
+                [self.window_at, self.window_prev_at],
+                r.placed_in,
+                usize::from(r.cpu),
+            );
         }
         let (exit, orphans) = self.records.exited(index, end);
         // An exec that waited for init goes on: its new image is dead.

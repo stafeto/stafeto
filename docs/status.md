@@ -225,7 +225,7 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6 and 0.7 are frozen.
+and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6, 0.7 and 0.8 are frozen.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
@@ -249,7 +249,16 @@ has no hard links (`link` is EMLINK, `pathconf(_PC_LINK_MAX)` is 1). A map of
 predecessors in littlefs turns the 6,033 device reads of an `rmdir` on a
 volume of 2,048 pairs into 26. A path of depth 240 still costs `rename` 0.87 s
 and `unlink` 0.54 s on the scale volume (#823), and a create on a volume with
-a large file pays for a walk of the volume (#683).
+a large file pays for a walk of the volume (#683). A step of the service reads at most 256
+blocks of the device (192 for the walk of a path, with the pairs of the directories along the
+path kept in a chain), and the bound of a step is that count times the time of a read, twice:
+on a t4g.small with gp3 a block took 0.62 to 0.63 ms, so a step is bound at 0.32 s. After a stop
+that was not clean the volume is walked (106,421 reads of a volume of 1 GiB took 66.6 s and
+66.0 s) and the first change came 70.8 s and 70.1 s after the end of the service; after a clean
+stop the first change came 4.0 s after it, because the result of the walk is saved at the stop
+and restored at the mount. `statvfs` answers at once from the saved window, and can report a low
+count of free blocks for a while after space is freed (#651). Locks of `fcntl` and `flock` on
+`/data` answer ENOLCK (#868). These are the figures of one machine type and one or two runs.
 
 **The layered root.** On the shell images the root is the files of the image
 (the lower set) under layers on the data volume, merged by the layer service
@@ -280,13 +289,17 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are not in 0.7.0: they wait for a second volume format (#777 to #779).
+are not in 0.8.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
 reply of FREEZE comes after the seal (#839); a restart or a rollback of the
 layer service gives EIO to the directory descriptions that running programs
-hold, and a reboot is the clean way after a rollback.
+hold, and a reboot is the clean way after a rollback. While the data service walks
+the volume after a stop that was not clean (about 70 s for 1 GiB) the layer service answers
+WALKING to the calls that need it and the client of the C library asks again every 20 ms;
+its data thread, with a budget on CPU 1, keeps the loop answering STATUS and listings during
+a long job of the data service (#663).
 
 **The network.** The network service (`services/netd`) is a TCP/IP stack in
 user space over smoltcp with sockets and epoll, DHCP, a resolver, and its
@@ -296,11 +309,19 @@ on a user-space FreeBSD stack (F-Stack, `nginx-fast`) and Dropbear SSH. On
 EC2 the stack runs over the ENA device with one queue pair and no LLQ or
 transmit offload yet (#728, #759). A restart of `netd` leaves running
 programs with ENETDOWN and nobody restarts nginx or Dropbear, so on the
-public image SSH is lost until a reboot (#757). A response over HTTP/2 from
+public image SSH is lost until a reboot (#757). The driver of the ENA device
+reads the hint for missing transmit completions and resets a queue that stops
+completing (#758). The levels of the services are one map with a
+response-time analysis (`docs/levels.md`, held to the table of `lib/levels` by a
+host test); the switch of `netd` runs at level 58, and the largest response of a
+timer-started step under load went from 492 to 950 us down to 324 to 352 us on
+the model, and the share the switch gives its consumers follows its kernel budget
+(#752, #877). A response over HTTP/2 from
 nginx was cut short in about one of ten runs of `nginx-probe` in early December
 2026 (#826). An edge record of the network service that lost EPOLLOUT was
-fixed in #828; the cut did not come back in 45 runs under host load, and a
-build without the fix did not show it either (it was not reproduced on demand).
+fixed in #828; the cut did not come back in 30 steps under host load on a build
+without the fix nor in 88 steps on the fixed build (it was not reproduced on demand).
+
 **Network numbers and their conditions.** The one comparison with Linux is
 the measurement of 13 November 2026 (pull request #318; the figures are in
 the notes of 0.3.0): Apple Virtualization.framework on one Mac with Apple
@@ -314,13 +335,13 @@ faster. The code was that of the branch of #318 (the figures are in the notes of
 device; the default stack (`netd` with nginx) was not compared. These figures
 are for that Mac and that hypervisor, they were not repeated on AWS, and no claim of speed against Linux
 follows from them. The first measurement against Linux on AWS is in the
-plan of the next milestone (#761). `docs/net-bench.md` has the method.
+plan of the milestone 0.9.0 (#761). `docs/net-bench.md` has the method.
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of 0.7.0 has the layered root (a t4g.small, a second
+`docs/release.md`). The public AWS image of 0.8.0 is described in the notes of 0.8.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes of 0.7.0 say what a launcher meets). A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
@@ -336,13 +357,17 @@ and OpenGL ES 2.0, 3.0 and 3.1 on Mesa 26.3.1 with the softpipe driver
 ([egl.md](egl.md)) or show scenes with OpenWF Composition and Display
 ([openwf.md](openwf.md)); the dEQP suite of Khronos runs against it
 ([deqp.md](deqp.md)). A late frame is told by its phase in the frame probe;
-one late frame now and then still shows on slow hosts (#589). The Wayland
-stack is built by scripts and is in no image ([wayland.md](wayland.md)).
+the screen mode comes from the display driver and the buffers of the windows follow it. A program with windows
+waits for them in `poll`, `select` and `epoll` through the descriptor of `stafeto_windows_fd`
+(the window library is in `libc.so`). The Wayland prerequisites of the POSIX layer are
+in: `memfd` with seals and `mremap`, `eventfd`, `timerfd`, `signalfd`, `flock`, `SO_PEERCRED`
+and shared memory in `SCM_RIGHTS`, and libwayland builds against the C library with no stand-in
+(the probe `wl-pair`). weston is not in an image ([wayland.md](wayland.md)).
 
 **Tests.** `kcore` has 547 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
 kernel tests, the EL0 test `init` and the guest probes, and `cargo xtask hvf`
-runs the set on Apple silicon. `ci` runs on every pull request on GitHub
-Actions.
+runs the set on Apple silicon. The full `ci` runs on a developer's Mac before each
+merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and are not the gate.
 
 **Known limits.**
 
@@ -367,7 +392,7 @@ Actions.
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.7. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.8. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - No hardware board port yet; the first board planned is the PINE A64-LTS (issue #805).
 - `fork` copies everything the layer maps, with no copy on write (about
