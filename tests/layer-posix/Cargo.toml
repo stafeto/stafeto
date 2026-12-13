@@ -51,6 +51,7 @@ restartloop-trace = ["posix-crt/trace"]
 # for the answer BUILDING too, so its call ends with EIO in the middle of a long build.
 break-posix-build-window = ["posix-crt/break-posix-build-window"]
 break-posix-walking-no-retry = ["posix-crt/break-posix-walking-no-retry"]
+break-posix-walking-no-wait = ["posix-crt/break-posix-walking-no-wait"]
 # The probe of the walk of the data file service (`cargo xtask layer-posix walking`).
 phase-walking = []
 break-stat-limit-retry = ["posix-crt/break-stat-limit-retry"]

@@ -1910,7 +1910,7 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
 /// layer service, and the line the break leaves. `break-posix-walking-no-retry` gives WALKING to the
 /// caller, who sees EAGAIN; `break-layerd-worker-walk-waits` keeps the worker waiting for the walk, so
 /// no job runs and no WALKING reaches the client.
-const WALKING_BREAKS: [(&str, bool, &str); 2] = [
+const WALKING_BREAKS: [(&str, bool, &str); 4] = [
     (
         "break-posix-walking-no-retry",
         true,
@@ -1920,6 +1920,18 @@ const WALKING_BREAKS: [(&str, bool, &str); 2] = [
         "break-layerd-worker-walk-waits",
         false,
         "layer-posix: walking: 0 answers WALKING",
+    ),
+    // The client keeps asking every 20 ms: the requests in the quiet seconds are many.
+    (
+        "break-posix-walking-no-wait",
+        true,
+        "new answers WALKING in 3",
+    ),
+    // The layer service tells nobody: the wait ends by its timer.
+    (
+        "break-layerd-walk-unnotified",
+        false,
+        "waits ended by notification 0",
     ),
 ];
 

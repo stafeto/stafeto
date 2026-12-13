@@ -85,6 +85,11 @@ break-datafs-walk-whole-tree = ["pred-map-off"]
 # `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
 # empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).
 break-datafs-statfs-walks = []
+# `break-datafs-walk-wait-never-holds`: WAIT answers 0 at once whatever the walk, so a client asks again
+# in a loop. `break-datafs-walk-no-second-look`: the request thread does not look at the flag again after
+# it stored a waiter, so a waiter stored after the end of the walk is never told.
+break-datafs-walk-wait-never-holds = []
+break-datafs-walk-no-second-look = []
 # `break-datafs-alloc-unmarked`: a block the allocator hands out while a walk runs beside the changes is
 # not marked in the bits of the walk, so the window the walk makes hands it out again (`tests_walk`).
 break-datafs-alloc-unmarked = []

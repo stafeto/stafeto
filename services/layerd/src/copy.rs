@@ -203,6 +203,9 @@ pub enum Event {
     /// A place of the table of copies is free: the request that found the table full is answered
     /// COPYING with this ticket, and the program waits for the place as for a copy.
     CopyPlace,
+    /// The data file service walks its volume and the changes answer WALKING (#902): the programs
+    /// that were answered it wait for the end as for READY.
+    Walk,
 }
 
 impl Event {
@@ -211,6 +214,7 @@ impl Event {
         match self {
             Event::Ready => proto_fs::names::READY_TICKET,
             Event::CopyPlace => proto_fs::names::COPY_PLACE_TICKET,
+            Event::Walk => proto_fs::names::WALK_TICKET,
         }
     }
 
@@ -220,6 +224,8 @@ impl Event {
             Some(Event::Ready)
         } else if ticket == proto_fs::names::COPY_PLACE_TICKET {
             Some(Event::CopyPlace)
+        } else if ticket == proto_fs::names::WALK_TICKET {
+            Some(Event::Walk)
         } else {
             None
         }
@@ -283,6 +289,40 @@ pub fn take_ready<P, const N: usize>(waiters: &mut Waiters<P, N>, building: bool
         None
     } else {
         waiters.take(Event::Ready.ticket())
+    }
+}
+
+const _: () =
+    assert!(Event::Walk.ticket() >> 8 != 0 && (Event::Walk.ticket() as u8 as usize) >= PLACES);
+
+/// What a WAIT for the end of the walk of the data file service gets (the same three answers as
+/// READY: 0, held, or no place).
+pub fn wait_walk<P, const N: usize>(
+    waiters: &mut Waiters<P, N>,
+    walking: bool,
+    owner: u64,
+    level: u8,
+    waiter: Option<P>,
+) -> ReadyWait<P> {
+    if !walking {
+        return ReadyWait::Over(waiter);
+    }
+    match waiter {
+        None => ReadyWait::Held,
+        Some(waiter) => match waiters.add(owner, level, Event::Walk.ticket(), waiter) {
+            Added::New => ReadyWait::Held,
+            Added::Full(waiter) => ReadyWait::Full(waiter),
+        },
+    }
+}
+
+/// The next program to tell that the walk is over (None when none is left, and None while it goes
+/// on).
+pub fn take_walk<P, const N: usize>(waiters: &mut Waiters<P, N>, walking: bool) -> Option<P> {
+    if walking {
+        None
+    } else {
+        waiters.take(Event::Walk.ticket())
     }
 }
 
@@ -1623,6 +1663,34 @@ mod tests {
             wait_place(&mut w, t.room(), 7, 40, Some(3)),
             PlaceWait::Over(Some(3))
         );
+    }
+
+    #[test]
+    fn the_end_of_a_walk_is_held_while_it_goes_on_and_told_when_it_ends() {
+        let mut w: Waiters<u32, WAITERS> = Waiters::new();
+        // No hold: 0, and the waiter comes back.
+        assert_eq!(
+            wait_walk(&mut w, false, 1, 0, Some(7)),
+            ReadyWait::Over(Some(7))
+        );
+        // A hold: the waiters are kept, four to a session, and not told while it goes on.
+        for k in 0..4 {
+            assert_eq!(wait_walk(&mut w, true, 1, 0, Some(k)), ReadyWait::Held);
+        }
+        assert_eq!(wait_walk(&mut w, true, 1, 0, Some(9)), ReadyWait::Full(9));
+        assert_eq!(wait_walk(&mut w, true, 1, 0, None), ReadyWait::Held);
+        assert_eq!(take_walk(&mut w, true), None);
+        let mut told = Vec::new();
+        while let Some(n) = take_walk(&mut w, false) {
+            told.push(n);
+        }
+        assert_eq!(told.len(), 4);
+        assert_eq!(w.waiting_for(Event::Walk), 0);
+        // The event has a ticket of its own that no copy has.
+        assert_eq!(Event::of(proto_fs::names::WALK_TICKET), Some(Event::Walk));
+        assert!(!ticket_valid(Event::Walk.ticket()));
+        assert_ne!(Event::Walk.ticket(), Event::Ready.ticket());
+        assert_ne!(Event::Walk.ticket(), Event::CopyPlace.ticket());
     }
 
     #[test]

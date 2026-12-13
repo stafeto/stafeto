@@ -481,6 +481,13 @@ pub const READY_TICKET: u64 = 1 << 8 | 255;
 /// copies, which no copy ever has.
 pub const COPY_PLACE_TICKET: u64 = 3 << 8 | 255;
 
+/// The ticket of the event END OF WALK of the layer service: the data file service walks its volume
+/// and the layer service holds the changes back (WALKING). A WAIT that names it asks whether the
+/// hold is over (status 0: the request goes again) or goes on (WALKING of `proto_layer`, with the
+/// notification the request brings kept until it ends). The place 255 with the generation 4 of the
+/// tickets of the copies, which no copy ever has.
+pub const WALK_TICKET: u64 = 4 << 8 | 255;
+
 /// The request WAIT after its header.
 pub fn write_wait(ticket: u64, w: &mut Writer) -> Result<(), Status> {
     NameMethod::Wait.header().write(w)?;

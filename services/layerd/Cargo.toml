@@ -86,6 +86,9 @@ probe-slow-build = []
 # find the end by their recheck (250 ms at most later) and the line `layerd: READY told to N waiting
 # programs` is missing (`cargo xtask layer-posix building breaks`).
 break-layerd-ready-unnotified = []
+# `break-layerd-walk-unnotified`: the end of the hold of the changes tells nobody waiting for the end of
+# the walk: the programs find it by the recheck of their timer.
+break-layerd-walk-unnotified = []
 # `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
 # build longer than the start deadline of init gets the service restarted (`cargo xtask
 # layer-posix building breaks`: init says the service is not ready after 30 s).
