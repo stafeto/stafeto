@@ -57,7 +57,7 @@ pub const IMAGE: &str = "boot-aws-qemu.img";
 pub const AWS_IMAGE: &str = "boot-aws.img";
 
 /// The ports that answer on the instance.
-const OPEN: [u16; 4] = [22, 80, 443, 8080];
+pub(crate) const OPEN: [u16; 4] = [22, 80, 443, 8080];
 /// The port of the mirror of the probe (the image names it, `pkg_probe::official_address`).
 const MIRROR_PORT: u16 = 8443;
 
@@ -81,9 +81,9 @@ const FORBIDDEN: [&str; 7] = [
 
 /// A console line wait: the boot script of the image runs after the services started and the
 /// lease came, with the certificate made on an emulated CPU.
-const BOOT_WITHIN: Duration = Duration::from_secs(300);
+pub(crate) const BOOT_WITHIN: Duration = Duration::from_secs(300);
 /// One login or one command through `ssh`.
-const SSH_WITHIN: Duration = Duration::from_secs(240);
+pub(crate) const SSH_WITHIN: Duration = Duration::from_secs(240);
 /// `pkg update` over TLS on an emulated CPU.
 const PKG_WITHIN: Duration = Duration::from_secs(300);
 /// The whole run.
@@ -327,7 +327,7 @@ pub fn check_image(name: &str) -> Result<Vec<String>, String> {
 }
 
 /// The check of the built image: no file of its container holds a private key.
-fn check_built(path: &Path) -> Result<(), String> {
+pub(crate) fn check_built(path: &Path) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let image =
         bootimg::BootImage::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -380,7 +380,7 @@ pub fn gate_aws_image(path: &Path) -> Result<(), String> {
 // ---- the clients -------------------------------------------------------------------------
 
 /// `n` free ports of the host, taken together so that no two are the same.
-fn free_ports(n: usize) -> Result<Vec<u16>, String> {
+pub(crate) fn free_ports(n: usize) -> Result<Vec<u16>, String> {
     let held: Vec<TcpListener> = (0..n)
         .map(|_| TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a free port: {e}")))
         .collect::<Result<_, _>>()?;
@@ -458,7 +458,7 @@ fn https_get_openssl(port: u16) -> Result<(Vec<u8>, String), String> {
 
 /// A GET of `/` over TLS 1.3 with the host's `curl`, which accepts the certificate of the
 /// instance (it is self-signed): the body and the HTTP version curl negotiated.
-fn https_get(port: u16) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn https_get(port: u16) -> Result<(Vec<u8>, String), String> {
     let out = Command::new("curl")
         .args([
             "-sk",
@@ -598,7 +598,7 @@ fn scan(forwards: &[(u16, u16)]) -> Vec<u16> {
 /// Waits up to `within` until each of `wanted` (a name for the error and a text) is in a line of
 /// the console, in whatever order they come (the scripts of the image run their servers in
 /// subshells): the first line of each.
-fn console_lines(
+pub(crate) fn console_lines(
     run: &mut qemu::Run,
     wanted: &[(&str, &str)],
     within: Duration,
@@ -663,7 +663,7 @@ fn guest(
 }
 
 /// `guest`, failed when the status is not 0.
-fn guest_ok(
+pub(crate) fn guest_ok(
     client: &Client,
     key: &Path,
     command: &str,
@@ -685,6 +685,11 @@ fn guest_ok(
 
 /// `cargo xtask net-try [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if let [first, rest @ ..] = args
+        && first == "restart"
+    {
+        return crate::net_restart::command(rest);
+    }
     if args == ["layered-pkg"] {
         return layered_pkg_probe();
     }
