@@ -280,7 +280,8 @@ pub const INIT_MSGBUF: u64 = INIT_STACK_TOP + 0x1000;
 /// System calls (spec 11). The number goes in the immediate of `svc #n`.
 /// Arguments go in x0-x9. On success x0 is 0 and the call's values are in
 /// x1 and up; on an error x0 holds the error code and nothing else
-/// changes. Registers from x10 up, SP_EL0, the flags, TPIDR_EL0 and the FP
+/// changes (`reply_receive` is the exception: its x1 says which half
+/// failed). Registers from x10 up, SP_EL0, the flags, TPIDR_EL0 and the FP
 /// and SIMD registers stay as they were, but for x10 and x11 of a
 /// `receive` that took something (`Notification`). Unknown numbers, 0 included, and
 /// reserved values of arguments fail with INVALID_ARGS; a narrow argument
@@ -398,9 +399,10 @@ pub enum Call {
     /// One entry into the kernel makes the reply and then waits for the
     /// next request or notification, as two separate sections under the
     /// object lock (spec 6.1, 6.6): a server whose budget is gone never
-    /// stays at EL0 between its reply and its receive. The checks of
-    /// `Reply` come first, then those of the handle, with no effect before
-    /// they pass. PEER_CLOSED of the reply half goes on to the receive; any
+    /// stays at EL0 between its reply and its receive. The checks run in
+    /// this order: the description in x1, the handle in x10 (BAD_HANDLE,
+    /// WRONG_TYPE, ACCESS_DENIED without RECEIVE), then the handles the
+    /// reply carries and the token, with no effect before they pass. PEER_CLOSED of the reply half goes on to the receive; any
     /// other error of the reply half returns in x0 and the receive does not
     /// run. On an error x0 holds it and x1 says which half failed: 0, nothing
     /// happened (the checks failed or the reply was refused), and the handles of
