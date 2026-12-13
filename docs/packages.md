@@ -578,6 +578,8 @@ link programs (for a package with programs) and `build-depends <name>
   linked into it as their SHA-256 sums pin them, the files of the tree that the
   recipe names, and a README. `--check` verifies a directory: the signatures,
   the size and SHA-256 and `meta` of every package, the policy, the sources.
+  The index it writes always has the header `repository stafeto` (`xtask/src/repo.rs`), so
+  `repo` cannot release the index of a repository of your own.
 - `cargo xtask pkg-build --previous INDEX` and `cargo xtask repo --previous
   INDEX` carry packages from a published index (`INDEX` is the directory or
   the `https://` address of `<series>/aarch64`, `carry.rs`). The list of
@@ -861,7 +863,7 @@ The image for EC2 (`table-aws`) has no disk. Its record `blk` is the memory disk
 memory object of 256 MiB (`pkg::MEMORY_STORE_BYTES`) that the service makes before it registers.
 The object is zero at the start, so `pkgd` formats it, and it is gone with the service: the
 record never restarts it, since a new instance would show a running `pkgd` an empty disk. The
-packages installed with `pkg` are gone after a reboot, like every file of the image; the service
+packages installed with `pkg` are gone after a reboot, since their store is in memory whatever the root holds; the service
 says so on the console (`mem-blk: 524288 sectors in memory; installed packages are gone after a
 reboot`). The official repository is the one of the series, `/etc/pkg/official` as in the base
 image. The packages stay in memory on EC2. The data volume of the image (below) keeps the SSH host key.
