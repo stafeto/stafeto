@@ -172,6 +172,9 @@ pub struct Record<P> {
     /// Whether `Processes::place` put its main thread on `cpu` (a record the
     /// service never placed, such as an adopted one, has no CPU of its own).
     pub placed: bool,
+    /// The placement window (its start, `Processes::window_at`) whose mark
+    /// the placement of the image put on `cpu` left.
+    pub placed_in: u64,
     /// The CPUs its process runs on (kernel spec 8, process_create x8):
     /// the record of init's table for a process init knows, and the
     /// parent's for a child of fork or spawn; exec keeps it. Every process
@@ -633,6 +636,7 @@ impl<P> Records<P> {
             carried_ticks: 0,
             cpu: 0,
             placed: false,
+            placed_in: 0,
             cpus: parent.map_or(0, |p| self.records[p].as_ref().unwrap().cpus),
             children_ticks: 0,
             carried_kernel: 0,

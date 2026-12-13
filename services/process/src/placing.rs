@@ -48,6 +48,23 @@ pub fn choose(cpus: usize, allowed: u64, last: usize, crowd: &Crowd<'_>) -> usiz
         .unwrap_or(0)
 }
 
+/// Takes back the mark of a process that ended: one off `cpu` in the
+/// window it was placed in, when that is one of the two in `issued`
+/// (`windows[0]` stamps `issued[0]`, `windows[1]` stamps `issued[1]`).
+/// An older window is gone already and leaves nothing to take.
+pub fn forget(issued: &mut [[u32; MAX_CPUS]; 2], windows: [u64; 2], placed_in: u64, cpu: usize) {
+    let slot = if placed_in == windows[0] {
+        0
+    } else if placed_in == windows[1] {
+        1
+    } else {
+        return;
+    };
+    if let Some(n) = issued[slot].get_mut(cpu) {
+        *n = n.saturating_sub(1);
+    }
+}
+
 /// The CPU whose mark of the parent's own placement is left out of the
 /// crowd: that of the record `parent` (None when the service never placed it),
 /// and only when the mask `allowed` of the image leaves CPU 0 out (0 for any
@@ -164,6 +181,53 @@ mod tests {
         // Any CPU, or a mask with CPU 0: the parent's mark counts.
         assert_eq!(discounted_parent(&t, 0, parent), None);
         assert_eq!(discounted_parent(&t, 0b0011, parent), None);
+    }
+
+    /// `$(nproc)` puts a subshell on CPU 0 in the previous window and the
+    /// first loop on CPU 1 in this one; the subshell has ended when the
+    /// second loop is placed.
+    fn second_loop(forgotten: bool) -> usize {
+        let load = [1000, 2, 0, 0, 0, 0, 0, 0];
+        let mut issued = [[0; MAX_CPUS]; 2];
+        issued[1][0] = 1;
+        issued[0][1] = 1;
+        if forgotten {
+            forget(&mut issued, [200, 100], 100, 0);
+        }
+        let crowd = Crowd {
+            load: &load,
+            issued: [&issued[0], &issued[1]],
+            parent: None,
+        };
+        choose(4, 0b11, 1, &crowd)
+    }
+
+    #[test]
+    fn an_ended_subshell_no_longer_crowds_its_cpu() {
+        assert_eq!(second_loop(false), 1);
+        assert_eq!(second_loop(true), 0);
+    }
+
+    #[test]
+    fn forget_takes_the_mark_of_the_window_it_was_placed_in() {
+        let mut issued = [[0; MAX_CPUS]; 2];
+        issued[0][2] = 2;
+        issued[1][2] = 1;
+        forget(&mut issued, [200, 100], 200, 2);
+        assert_eq!((issued[0][2], issued[1][2]), (1, 1));
+        forget(&mut issued, [200, 100], 100, 2);
+        assert_eq!((issued[0][2], issued[1][2]), (1, 0));
+        forget(&mut issued, [200, 100], 100, 2);
+        assert_eq!((issued[0][2], issued[1][2]), (1, 0));
+    }
+
+    #[test]
+    fn forget_leaves_a_process_placed_before_the_previous_window() {
+        let mut issued = [[0; MAX_CPUS]; 2];
+        issued[0][1] = 1;
+        issued[1][1] = 1;
+        forget(&mut issued, [300, 200], 100, 1);
+        assert_eq!((issued[0][1], issued[1][1]), (1, 1));
     }
 
     #[test]
