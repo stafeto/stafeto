@@ -10,42 +10,18 @@
 //! in a `const` item, keep the macros of `core`.
 //!
 //! The panic names its message and the report ends with the backtrace, so
-//! the place of a check comes from the return addresses.
-
-/// The file of the panics below: `panicking` leaves their place out.
-pub const FILE: &str = file!();
-
-/// The panic of a check that failed: `msg` is what the check says.
-#[cold]
-#[inline(never)]
-pub fn fail(msg: &'static str) -> ! {
-    ::core::panic!("{msg}")
-}
-
-/// The panic of a check that failed at line `line` of its file: the line is
-/// the one place the report names, besides the backtrace.
-#[cold]
-#[inline(never)]
-pub fn fail_at(msg: &'static str, line: u32) -> ! {
-    ::core::panic!("{msg} (line {line})")
-}
-
-/// The panic of `unreachable!`.
-#[cold]
-#[inline(never)]
-pub fn unreachable(msg: &'static str, line: u32) -> ! {
-    ::core::panic!("internal error: entered unreachable code: {msg} (line {line})")
-}
+//! the place of a check comes from the return addresses. The functions that
+//! panic are those of `kcore::must` (`fail_at`) and `kboot::must` (`fail`).
 
 macro_rules! assert {
     ($cond:expr $(,)?) => {
         if !$cond {
-            $crate::failure::fail_at(concat!("assertion failed: ", stringify!($cond)), line!())
+            ::kcore::must::fail_at(concat!("assertion failed: ", stringify!($cond)), line!())
         }
     };
     ($cond:expr, $msg:literal $(,)?) => {
         if !$cond {
-            $crate::failure::fail_at($msg, line!())
+            ::kcore::must::fail_at($msg, line!())
         }
     };
     ($($arg:tt)+) => {
@@ -55,7 +31,7 @@ macro_rules! assert {
 
 macro_rules! panic {
     ($msg:literal $(,)?) => {
-        $crate::failure::fail_at($msg, line!())
+        ::kcore::must::fail_at($msg, line!())
     };
     ($($arg:tt)*) => {
         ::core::panic!($($arg)*)
@@ -64,7 +40,10 @@ macro_rules! panic {
 
 macro_rules! unreachable {
     ($msg:literal $(,)?) => {
-        $crate::failure::unreachable($msg, line!())
+        ::kcore::must::fail_at(
+            concat!("internal error: entered unreachable code: ", $msg),
+            line!(),
+        )
     };
     ($($arg:tt)*) => {
         ::core::unreachable!($($arg)*)

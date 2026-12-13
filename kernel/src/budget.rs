@@ -223,16 +223,12 @@ unsafe fn of_entry(e: NonNull<Entry>) -> NonNull<Budget> {
     }
 }
 
-/// thread_bind_budget (spec 8): `t`, which the caller holds, works under the
-/// budget `b` from now on. INVALID_ARGS for a thread of another CPU than the
-/// budget's; BAD_STATE for a budget that has a thread, a thread that has a
-/// budget or ended, and a thread of another CPU that started (its scheduler
-/// is that CPU's alone). The binding holds a reference to the budget, which
-/// the end of the thread drops. Under OBJ.
-pub fn bind(t: NonNull<Thread>, b: NonNull<Budget>) -> Result<(), Error> {
+/// The budget `b` can take the thread `t`: it is of the CPU of the thread
+/// (INVALID_ARGS) and has no thread (BAD_STATE). Under OBJ.
+fn check_free(t: NonNull<Thread>, b: NonNull<Budget>) -> Result<(), Error> {
     crate::obj::assert_held();
-    // SAFETY: the caller holds references to both; the fields are read and
-    // written under OBJ.
+    // SAFETY: the caller holds references to both; the fields are read under
+    // OBJ.
     unsafe {
         if thread::cpu_of(t) != usize::from((*b.as_ptr()).cpu) {
             return Err(Error::InvalidArgs);
@@ -241,6 +237,18 @@ pub fn bind(t: NonNull<Thread>, b: NonNull<Budget>) -> Result<(), Error> {
             return Err(Error::BadState);
         }
     }
+    Ok(())
+}
+
+/// thread_bind_budget (spec 8): `t`, which the caller holds, works under the
+/// budget `b` from now on. INVALID_ARGS for a thread of another CPU than the
+/// budget's; BAD_STATE for a budget that has a thread, a thread that has a
+/// budget or ended, and a thread of another CPU that started (its scheduler
+/// is that CPU's alone). The binding holds a reference to the budget, which
+/// the end of the thread drops. Under OBJ.
+pub fn bind(t: NonNull<Thread>, b: NonNull<Budget>) -> Result<(), Error> {
+    crate::obj::assert_held();
+    check_free(t, b)?;
     // The break: the bind goes through and binds nothing.
     if cfg!(feature = "break-budget-off") {
         return Ok(());
@@ -279,12 +287,7 @@ pub fn unbind(
     // fields are read under OBJ.
     unsafe {
         if let Some(n) = new {
-            if thread::cpu_of(t) != usize::from((*n.as_ptr()).cpu) {
-                return Err(Error::InvalidArgs);
-            }
-            if (*n.as_ptr()).thread.is_some() {
-                return Err(Error::BadState);
-            }
+            check_free(t, n)?;
         }
         if t.as_ref().sched.server() != Some(server_of(old)) {
             return Err(Error::BadState);
@@ -356,7 +359,7 @@ pub unsafe fn arm(t: NonNull<Thread>, at: Option<u64>) {
         let server = (*t.as_ptr())
             .sched
             .server()
-            .expect("an event for a thread with no budget");
+            .unwrap_or_else(|| kcore::fail_here!("an event for a thread with no budget"));
         let b = of_server(server);
         let from = (*b.as_ptr()).level;
         let to = (*t.as_ptr()).sched.base();

@@ -19,6 +19,10 @@ use crate::arch::{self, gic};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use kcore::gic::SGI_CMD;
 
+mod probe;
+#[cfg(feature = "idle-probe")]
+pub use probe::{arm, arm_place, disarm, watch, which_break};
+
 /// The CPU is in the window of its poll.
 const POLLING: u32 = 1;
 /// Another CPU put work for this one.
@@ -48,89 +52,9 @@ pub fn place_bits(cpu: usize) -> u64 {
 /// Whether the machine polls: set once by CPU 0 before the others start.
 static POLL_ON: AtomicBool = AtomicBool::new(false);
 
-/// The deliberate breaks act once the test of the pairs asks for them
-/// (`arm`), so that the earlier tests of the group run on a sound kernel and
-/// the break shows as a call that hangs.
-#[cfg(feature = "idle-probe")]
-static ARMED: AtomicBool = AtomicBool::new(false);
-
-/// The test of the pairs arms the breaks (debug_write "idle-probe arm").
-#[cfg(feature = "idle-probe")]
-pub fn arm() {
-    ARMED.store(true, Ordering::Relaxed);
-    WATCH.store(true, Ordering::Relaxed);
-}
-
-/// The test of the place of a thread ends its break (debug_write "idle-probe disarm"): what it
-/// held is sound again, and the test of the pairs arms it anew.
-#[cfg(feature = "idle-probe")]
-pub fn disarm() {
-    ARMED.store(false, Ordering::Relaxed);
-}
-
-/// The test of the place of a thread arms the break alone, with no watch of the window
-/// (debug_write "idle-probe arm-place").
-#[cfg(feature = "idle-probe")]
-pub fn arm_place() {
-    ARMED.store(true, Ordering::Relaxed);
-}
-
-/// The break this kernel has, as the test of the place of a thread asks (debug_write
-/// "idle-probe which"): 0 none, 1 `break-idle-drain`, 2 `break-idle-bell`.
-#[cfg(feature = "idle-probe")]
-pub fn which_break() -> usize {
-    if cfg!(feature = "break-idle-drain") {
-        1
-    } else if cfg!(feature = "break-idle-bell") {
-        2
-    } else {
-        0
-    }
-}
-
-/// The probe kernels print their line about an interrupt pending at the end
-/// of a window from the start of the test of the pairs (`arm`) to the end of
-/// the test of the interrupt (`watch(false)`).
-#[cfg(feature = "idle-probe")]
-static WATCH: AtomicBool = AtomicBool::new(false);
-
-/// The quiet windows the watch judged, and those that met a stall of the host (a span of
-/// `kcore::idlepoll::SPAN_MAX` ticks or more from the last look at the interrupt to the look after the
-/// window): the test of the interrupt prints both with the end of the watch, so that a kernel that
-/// lengthens every window shows in the count of stalls.
-#[cfg(feature = "idle-probe")]
-static JUDGED: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "idle-probe")]
-static STALLED: AtomicU32 = AtomicU32::new(0);
-
-/// The test of the interrupt stops the watch.
-#[cfg(feature = "idle-probe")]
-pub fn watch(on: bool) {
-    if !on && WATCH.load(Ordering::Relaxed) {
-        kprintln!(
-            "idle poll  windows judged {}, stalled {}",
-            JUDGED.load(Ordering::Relaxed),
-            STALLED.load(Ordering::Relaxed)
-        );
-    }
-    WATCH.store(on, Ordering::Relaxed);
-}
-
-/// Whether a break is in force.
-#[allow(dead_code)]
-fn armed() -> bool {
-    cfg!(feature = "idle-probe") && {
-        #[cfg(feature = "idle-probe")]
-        let on = ARMED.load(Ordering::Relaxed);
-        #[cfg(not(feature = "idle-probe"))]
-        let on = false;
-        on
-    }
-}
-
 /// The break `break-idle-drain`: the bell ends the poll with no drain.
 pub fn skips_drain() -> bool {
-    cfg!(feature = "break-idle-drain") && armed()
+    cfg!(feature = "break-idle-drain") && probe::armed()
 }
 
 /// The window of the probe kernels, in ticks of the counter: 1 ms.
@@ -187,7 +111,7 @@ pub fn ring(to: usize) {
     #[cfg(feature = "break-idle-bell")]
     let old = {
         let old = IDLE[to].0.load(Ordering::Acquire);
-        if old & POLLING != 0 && armed() {
+        if old & POLLING != 0 && probe::armed() {
             let until = arch::timer::now() + 2 * arch::timer::frequency() / 1000;
             while arch::timer::now() < until {}
         }
@@ -221,15 +145,9 @@ pub fn poll(window: u64) -> Polled {
     word.swap(POLLING, Ordering::Relaxed);
     let end = arch::timer::now() + window;
     let mut quiet = false;
-    // The counter at the last look at the interrupt, for the judgment of the window (probe kernels).
-    #[cfg(feature = "idle-probe")]
-    #[allow(unused_assignments)]
-    let mut look_at = 0u64;
+    let mut judge = probe::Judge::new();
     loop {
-        #[cfg(feature = "idle-probe")]
-        {
-            look_at = arch::timer::now();
-        }
+        judge.look();
         #[cfg(not(feature = "break-idle-irq"))]
         if arch::irq_pending() {
             break;
@@ -244,27 +162,7 @@ pub fn poll(window: u64) -> Polled {
         core::hint::spin_loop();
     }
     let old = word.fetch_and(!(POLLING | BELL), Ordering::Acquire);
-    #[cfg(feature = "idle-probe")]
-    #[cfg(feature = "idle-probe")]
-    if quiet && old & BELL == 0 && WATCH.load(Ordering::Relaxed) {
-        use kcore::idlepoll::{Window, judge_window};
-        let pending = arch::irq_pending();
-        let span = arch::timer::now().saturating_sub(look_at);
-        JUDGED.fetch_add(1, Ordering::Relaxed);
-        match judge_window(span, pending) {
-            Window::Quiet => {}
-            Window::Late => {
-                kprintln!("idle poll  an interrupt was pending at the end of the window");
-            }
-            Window::Stalled => {
-                STALLED.fetch_add(1, Ordering::Relaxed);
-            }
-            Window::StalledPending => {
-                STALLED.fetch_add(1, Ordering::Relaxed);
-                kprintln!("idle poll  a stall of {span} ticks lay before the look: not counted");
-            }
-        }
-    }
+    judge.end(quiet, old & BELL != 0);
     let bell = old & BELL != 0;
     Polled {
         bell,

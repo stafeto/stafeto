@@ -226,8 +226,9 @@ const _: () = ::core::assert!(
 // Three threads to a page of a pool (spec 7.8).
 const _: () = ::core::assert!(kcore::slab::Pool::<Thread>::PER_PAGE >= 3);
 
-// SAFETY: threads are reached under the kernel's rules (spec 8.1): one
-// CPU, interrupts masked inside the kernel.
+// SAFETY: threads are reached under the kernel's rules (spec 8.1): the OBJ
+// section guards their state, the CPU that runs a thread owns its saved
+// registers, and interrupts are masked inside the kernel.
 unsafe impl Send for Thread {}
 
 /// Threads the system has at most (spec 8): the entries of the table of

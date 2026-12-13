@@ -6,8 +6,8 @@
 //! each waits at a point where the kernel gives another CPU the room to act,
 //! and the tests of the test init that follow fill the room. The kernel as it
 //! ships has none of this: the points of call stand under the same feature,
-//! one line each, and the deliberate breaks (`break-*`) are listed in
-//! docs/smp.md.
+//! one line each, and the deliberate breaks (`break-*`) are the features of
+//! that name in kernel/Cargo.toml.
 
 use crate::arch::cpu;
 use crate::cmd::{BOOST, EXIT, WAKE};

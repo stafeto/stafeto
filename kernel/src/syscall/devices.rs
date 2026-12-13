@@ -4,14 +4,14 @@
 //! The calls of devices (spec 9, 11): device_window_create, msi_create,
 //! irq_bind and irq_ack.
 
-use super::{Args, Values, caller, caller_ceiling, cause, lookup};
+use super::{Args, Values, caller, caller_ceiling, cause, lookup, notify_channel};
 use crate::arch::its::{self, Position};
 use crate::memory;
 use crate::msi;
 use crate::object::Object;
 use crate::process;
 use crate::thread::Thread;
-use crate::{arch, channel, irq, session};
+use crate::{arch, channel, irq};
 use abi::{Error, OWNER_RIGHTS, Rights, WINDOW_RIGHTS};
 use core::ptr::NonNull;
 use kcore::args::{cpu_arg, event_flags_arg, line_arg, priority_arg, trigger_arg, under_ceilings};
@@ -63,7 +63,9 @@ pub(super) fn device_window_create(thread: NonNull<Thread>, a: &Args) -> Result<
 /// room in the caller's table (LIMIT_REACHED), a slot of the channel
 /// (LIMIT_REACHED, spec 6.5), a page of the caller's pool of bindings and
 /// a block of its table (NO_MEMORY). A binding whose handle did not go in
-/// goes again, and its line with it. The line abi::LOG_LINE takes the branch
+/// goes again, and its line with it. x5 is the CPU the interrupt goes to; it
+/// is read first, before any other check (INVALID_ARGS for a CPU past
+/// those the kernel has). The line abi::LOG_LINE takes the branch
 /// of the log (`irq_bind_log`), before any check of a line.
 #[inline(never)]
 pub(super) fn irq_bind(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
@@ -146,8 +148,7 @@ fn irq_bind_log(thread: NonNull<Thread>, a: &Args, cpu: u32) -> Result<Values, E
     }
     check_cpu(cpu)?;
     lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
-    // SAFETY: the calling thread is alive and holds its process.
-    if process::device_windows(unsafe { thread.as_ref() }.process()) == 0 {
+    if process::device_windows(caller(thread)) == 0 {
         return Err(Error::AccessDenied);
     }
     let (c, label) = notify_channel(thread, a[2])?;
@@ -211,17 +212,6 @@ fn irq_bind_event(
     unsafe { irq::release_handle(b, cause(thread)) };
     let h = h?;
     Ok(Values::new(&[h.0, info.msi_address, info.msi_data]))
-}
-
-/// The channel of handle `h` with NOTIFY, and the label of the handle.
-#[inline(never)]
-fn notify_channel(
-    thread: NonNull<Thread>,
-    h: u64,
-) -> Result<(NonNull<channel::Channel>, u64), Error> {
-    lookup(thread, h, Rights::NOTIFY, |o| {
-        Some((o.channel()?, o.session().map_or(0, session::label)))
-    })
 }
 
 /// INVALID_ARGS for a CPU that is not up.

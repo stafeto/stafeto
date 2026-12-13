@@ -3,7 +3,7 @@
 
 //! object_info and debug_write (spec 11, 16).
 
-use super::{Args, Values, call_maxima, lookup};
+use super::{Args, Values, call_maxima, caller, lookup};
 use crate::memory;
 use crate::mm::{pages, phys};
 use crate::object::Object;
@@ -39,7 +39,16 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// it off the CPU while it was ready in x7.
 /// CHANNEL takes a channel's handle, a labelled copy too, and returns
 /// abi::ChannelInfo in x1-x4; IRQ an interrupt binding's and returns
-/// abi::IrqInfo in x1-x3.
+/// abi::IrqInfo in x1-x3; MSI_DEVICE an MSI device's and returns
+/// abi::MsiInfo in x1-x3; BUDGET a time budget's and returns
+/// abi::BudgetInfo in x1-x8 (any right, none needed).
+///
+/// CPU takes x0 zero and in x2 a CPU that is up, and returns the counts of
+/// that CPU (abi::INFO_CPU). PROCESS_SHARES takes a process and returns the
+/// shares of thread numbers and timer places in x1-x7 (spec 7.5). STAMPS
+/// (the feature `stamps`) takes the system resource with KSTATS and returns
+/// records of the time stamp ring of one CPU (abi::INFO_STAMPS); any other
+/// kernel answers INVALID_ARGS.
 ///
 /// LABEL takes a labelled copy of a channel and in x2 a handle of that
 /// channel with RECEIVE, and returns the copy's label in x1, O(1):
@@ -253,9 +262,8 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         }
         // Only the console, a process with a device window, moves the
         // ring's `seen` cursor: any other holder of KSTATS looks.
-        // SAFETY: the calling thread is alive and holds its process.
-        let advance = a[2] & abi::LOG_PEEK_SEEN != 0
-            && crate::process::device_windows(unsafe { thread.as_ref() }.process()) > 0;
+        let advance =
+            a[2] & abi::LOG_PEEK_SEEN != 0 && crate::process::device_windows(caller(thread)) > 0;
         let (batch, next) = usize::try_from(k)
             .ok()
             .and_then(|k| crate::log::peek_other(thread, k, cursor - 1, advance))

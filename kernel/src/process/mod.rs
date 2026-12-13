@@ -290,8 +290,8 @@ struct ChildLinks {
 }
 
 // SAFETY: processes and their threads are reached under the kernel's
-// rules (spec 8.1): one CPU, interrupts masked inside the kernel, ROOTS
-// behind a lock.
+// rules (spec 8.1): the OBJ section guards their state, interrupts are
+// masked inside the kernel, ROOTS is behind a lock.
 unsafe impl Send for Process {}
 
 /// The shells of processes with no parent: at boot the reserve, a page

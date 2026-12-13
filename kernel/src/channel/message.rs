@@ -877,8 +877,8 @@ pub fn reply_on(
     };
     sched::locked(|k| {
         // SAFETY: as above; the process that took the request holds the
-        // client's slot, and nothing changed since the check: one CPU, and
-        // interrupts are masked in the kernel (spec 8.1).
+        // client's slot, and nothing changed since the check: the OBJ section
+        // is held, and interrupts are masked in the kernel (spec 8.1).
         unsafe {
             let p = t.as_ref().process();
             process::accepted(p, k.s).remove(thread::slot(client));

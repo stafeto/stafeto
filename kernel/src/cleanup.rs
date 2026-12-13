@@ -149,8 +149,9 @@ pub(crate) struct Queue {
     late: bool,
 }
 
-// SAFETY: items are reached under the kernel's rules (spec 8.1): one CPU,
-// interrupts masked inside the kernel.
+// SAFETY: items are reached under the kernel's rules (spec 8.1): the queue
+// of a CPU is reached under its lock, the OBJ section guards the objects the
+// items stand for, and interrupts are masked inside the kernel.
 unsafe impl Send for Queue {}
 
 impl Queue {
@@ -384,42 +385,30 @@ pub fn portion() {
     unsafe {
         match work {
             Work::Object(Object::Process(p)) => {
-                crate::obj::serving(crate::obj::CLEAN_PROCESS);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_PROCESS);
+                crate::obj::serving_clean(crate::obj::CLEAN_PROCESS);
                 process::clean(p, level)
             }
             Work::Object(Object::Thread(t)) => {
-                crate::obj::serving(crate::obj::CLEAN_THREAD);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_THREAD);
+                crate::obj::serving_clean(crate::obj::CLEAN_THREAD);
                 let _section = crate::obj::lock();
                 thread::clean(t, level)
             }
             Work::Object(Object::Channel(c)) => {
-                crate::obj::serving(crate::obj::CLEAN_CHANNEL);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_CHANNEL);
+                crate::obj::serving_clean(crate::obj::CLEAN_CHANNEL);
                 channel::clean(c, level)
             }
             Work::Object(Object::Session(s)) => {
-                crate::obj::serving(crate::obj::CLEAN_SESSION);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_SESSION);
+                crate::obj::serving_clean(crate::obj::CLEAN_SESSION);
                 let _section = crate::obj::lock();
                 session::clean(s, level)
             }
             Work::Object(Object::Timer(t)) => {
-                crate::obj::serving(crate::obj::CLEAN_TIMER);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_TIMER);
+                crate::obj::serving_clean(crate::obj::CLEAN_TIMER);
                 let _section = crate::obj::lock();
                 crate::timer::clean(t, level)
             }
             Work::Object(Object::Memory(m)) => {
-                crate::obj::serving(crate::obj::CLEAN_MEMORY);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_MEMORY);
+                crate::obj::serving_clean(crate::obj::CLEAN_MEMORY);
                 crate::memory::clean(m, level)
             }
             Work::Object(Object::Irq(b)) => {
@@ -427,9 +416,7 @@ pub fn portion() {
                 // portion goes on once they ran, and otherwise queues the
                 // binding again at the tail of its level (spec 8.1).
                 if crate::irq::unmap(b) == Step::Done {
-                    crate::obj::serving(crate::obj::CLEAN_IRQ);
-                    #[cfg(all(feature = "ktest", obj_checks))]
-                    crate::obj::cleanup_seen(crate::obj::CLEAN_IRQ);
+                    crate::obj::serving_clean(crate::obj::CLEAN_IRQ);
                     let _section = crate::obj::lock();
                     crate::irq::clean(b, level)
                 } else {
@@ -438,9 +425,7 @@ pub fn portion() {
             }
             Work::Object(Object::Msi(m)) => {
                 if crate::msi::unmap(m) == Step::Done {
-                    crate::obj::serving(crate::obj::CLEAN_MSI);
-                    #[cfg(all(feature = "ktest", obj_checks))]
-                    crate::obj::cleanup_seen(crate::obj::CLEAN_MSI);
+                    crate::obj::serving_clean(crate::obj::CLEAN_MSI);
                     let _section = crate::obj::lock();
                     crate::msi::clean(m, level)
                 } else {
@@ -448,9 +433,7 @@ pub fn portion() {
                 }
             }
             Work::Object(Object::Budget(b)) => {
-                crate::obj::serving(crate::obj::CLEAN_BUDGET);
-                #[cfg(all(feature = "ktest", obj_checks))]
-                crate::obj::cleanup_seen(crate::obj::CLEAN_BUDGET);
+                crate::obj::serving_clean(crate::obj::CLEAN_BUDGET);
                 let _section = crate::obj::lock();
                 crate::budget::clean(b, level)
             }

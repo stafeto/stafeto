@@ -4,13 +4,12 @@
 //! The calls of time budgets (spec 8, 11): budget_create and
 //! thread_bind_budget.
 
-use super::{Args, Values, caller, cause, lookup};
+use super::{Args, Values, caller, cause, lookup, notify_channel};
 use crate::arch;
 use crate::arch::timer as clock;
 use crate::budget;
 use crate::object::Object;
 use crate::process;
-use crate::session;
 use crate::thread::Thread;
 use abi::{BUDGET_RIGHTS, Error, MIN_BUDGET_NS, MIN_PERIOD_NS, Rights};
 use core::ptr::NonNull;
@@ -58,9 +57,7 @@ pub(super) fn budget_create(thread: NonNull<Thread>, a: &Args) -> Result<Values,
     lookup(thread, a[0], Rights::BUDGET, Object::resource)?;
     let notice = match a[5] {
         0 => None,
-        h => Some(lookup(thread, h, Rights::NOTIFY, |o| {
-            Some((o.channel()?, o.session().map_or(0, session::label)))
-        })?),
+        h => Some(notify_channel(thread, h)?),
     };
     if !arch::cpu::is_up(cpu as usize) {
         return Err(Error::InvalidArgs);

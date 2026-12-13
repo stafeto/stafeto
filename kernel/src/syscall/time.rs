@@ -3,12 +3,12 @@
 
 //! The calls of time (spec 10, 11): clock_now and the timers of programs.
 
-use super::{Args, Values, caller, caller_ceiling, cause, lookup};
+use super::{Args, Values, caller, caller_ceiling, cause, channel_of, lookup};
 use crate::arch::timer as clock;
 use crate::object::Object;
 use crate::process;
 use crate::thread::Thread;
-use crate::{session, timer};
+use crate::timer;
 use abi::{Error, OWNER_RIGHTS, Rights};
 use core::ptr::NonNull;
 use kcore::args::{priority_arg, under_ceilings};
@@ -37,9 +37,7 @@ pub(super) fn clock_now() -> Result<Values, Error> {
 #[inline(never)]
 pub(super) fn timer_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     let priority = priority_arg(a[1])?;
-    let (c, label) = lookup(thread, a[0], Rights::RECEIVE, |o| {
-        Some((o.channel()?, o.session().map_or(0, session::label)))
-    })?;
+    let (c, label) = channel_of(thread, a[0], Rights::RECEIVE)?;
     under_ceilings(priority, &[caller_ceiling(thread)])?;
     process::handle_room(caller(thread))?;
     let t = timer::create(caller(thread), c, label, priority)?;

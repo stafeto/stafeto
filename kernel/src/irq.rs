@@ -138,8 +138,8 @@ impl Irq {
     }
 }
 
-// SAFETY: bindings are reached under the kernel's rules (spec 8.1): one
-// CPU, interrupts masked inside the kernel.
+// SAFETY: bindings are reached under the kernel's rules (spec 8.1): the OBJ
+// section guards their state, interrupts are masked inside the kernel.
 unsafe impl Send for Irq {}
 
 /// The binding of each shared line, the first for INTID 32: 988 entries
@@ -506,12 +506,26 @@ pub fn deliver(line: u32) -> bool {
         }
         gic::mask(line);
         (*p).masked = true;
-        let priority = (*p).source.priority();
+        post(b);
+    }
+    true
+}
+
+/// Posts bit 0 into the slot of `b` at the slot's priority, the level of
+/// whatever the post lets go (spec 7.7), with the stamp origin of an
+/// interrupt.
+///
+/// # Safety
+/// The binding of `b` lives, with its source attached, and none goes during
+/// the post.
+unsafe fn post(b: NonNull<Irq>) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let priority = (*b.as_ptr()).source.priority();
         crate::stamps::origin(abi::WAKE_IRQ);
         let _ = Source::post(source(b), IRQ_BITS, priority);
         crate::stamps::origin(0);
     }
-    true
 }
 
 /// The post of the log's wake (`log::take_wake`, made in the turn of the SGI `SGI_LOG`
@@ -536,10 +550,7 @@ pub fn deliver_log() {
             return;
         }
         (*p).masked = true;
-        let priority = (*p).source.priority();
-        crate::stamps::origin(abi::WAKE_IRQ);
-        let _ = Source::post(source(b), IRQ_BITS, priority);
-        crate::stamps::origin(0);
+        post(b);
     }
 }
 
@@ -572,10 +583,7 @@ pub fn deliver_lpi(lpi: u32) -> bool {
     // left, each with its reference, and none goes during the post: the
     // binding and its attached source live until it returns.
     unsafe {
-        let priority = (*b.as_ptr()).source.priority();
-        crate::stamps::origin(abi::WAKE_IRQ);
-        let _ = Source::post(source(b), IRQ_BITS, priority);
-        crate::stamps::origin(0);
+        post(b);
     }
     true
 }

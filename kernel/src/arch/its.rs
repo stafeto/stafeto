@@ -519,9 +519,11 @@ fn setup(
     cache::clean_to_memory(prop_va, its::PROP_TABLE_BYTES);
     PROP_VA.store(prop_va, Ordering::Relaxed);
     PROP_PA.store(prop_pa, Ordering::Relaxed);
+    #[cfg(feature = "its-int")]
     let mut tables = [0u64; cpu::MAX_CPUS];
     #[cfg(feature = "its-int")]
     let (mut dt_pa, mut ct_pa) = (0, 0);
+    #[cfg_attr(not(feature = "its-int"), allow(unused_variables))]
     for (n, table) in PEND_PA.iter().take(cpus).enumerate() {
         // The pending table needs 64 KiB alignment, which only a block of
         // 16 frames has; the allocator takes blocks back whole, so the rest
@@ -529,7 +531,10 @@ fn setup(
         let (va, pa) = boot_block(4);
         cache::clean_to_memory(va, its::PEND_TABLE_BYTES);
         table.store(pa, Ordering::Relaxed);
-        tables[n] = pa;
+        #[cfg(feature = "its-int")]
+        {
+            tables[n] = pa;
+        }
     }
 
     for (n, page) in pages.into_iter().enumerate() {
@@ -566,12 +571,9 @@ fn setup(
         } else {
             ct_pa = pa;
         }
-        write64(
-            at,
-            its::baser(old, pa, table.pages, page, share, cache_attr),
-        );
-        let new = read64(at);
         let want = its::baser(old, pa, table.pages, page, share, cache_attr);
+        write64(at, want);
+        let new = read64(at);
         kprintln!(
             "its baser{n} type {:#x} esz {entry} page {page:#x} pages {} ids {:#x} share {} cache {} was {old:#x}",
             its::baser_type(old),
