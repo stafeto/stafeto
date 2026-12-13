@@ -23,7 +23,8 @@
 //!    connection, 256 KiB over HTTP/2;
 //! 5. a connection that waits 60 ms before each of 30 requests: the median
 //!    of the answer times is at most 4 ms and at most one answer in ten takes
-//!    over 5 ms, so the idle loop wakes on the device's interrupt;
+//!    over 5 ms (limits of time: a failure carries `TIMING_MARK` and runs again
+//!    once), and the wake counters show the loop waking on the device's interrupt;
 //! 6. `kill -HUP` of the master under four connections without pauses and a
 //!    new request every 50 ms: the old worker ends within 2 s, the new one
 //!    gets the device, the requests that fail do so inside one short window
@@ -59,6 +60,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::ci::TIMING_MARK;
 use crate::fast_probe::{expect_all, steps_verdict};
 use crate::nginx_probe::{
     Connection, Tls, first_page, nginx_processes, noise, pages, same, tls_streams, tls_versions,
@@ -145,10 +147,27 @@ const WAKE_PAUSE: Duration = Duration::from_millis(60);
 /// wake on the device's interrupt answers after the next tick of the stack
 /// (10 ms): in the run that took the interrupt away the median was 2.4 to
 /// 3.7 ms and one answer in five took over 5 ms, so the verdict has both: the
-/// median, and the share of the answers over 5 ms.
+/// median, and the share of the answers over 5 ms. The limits are checks of time: the same run on
+/// a loaded host gives a median of 2.8 to 3.6 ms with 2 to 5 answers over 5 ms while the wake
+/// counters stay the same, so a failure of the limits is marked `TIMING_MARK` and `check_wakes`
+/// (run first) is the test of the wake.
 const WAKE_MEDIAN_MAX: Duration = Duration::from_millis(4);
 const WAKE_SLOW: Duration = Duration::from_millis(5);
 const WAKE_SLOW_SHARE_MAX: f64 = 0.10;
+/// The error of the limits on the times of the answers after a pause. The wake counters have
+/// passed `check_wakes` by then, so the message reports the numbers and the pace of the host.
+fn wake_slow_message(median: Duration, slow: f64) -> String {
+    format!(
+        "{}the answers after a pause were slow: median {} us (at most {} us), {:.0} % over {} us (at most {:.0} %); a loaded host gives this, a lost wake shows in the wake counters",
+        TIMING_MARK,
+        median.as_micros(),
+        WAKE_MEDIAN_MAX.as_micros(),
+        slow * 100.0,
+        WAKE_SLOW.as_micros(),
+        WAKE_SLOW_SHARE_MAX * 100.0
+    )
+}
+
 /// The old worker of a reload ends this soon.
 const OLD_WORKER_WITHIN: Duration = Duration::from_secs(2);
 /// The reload runs this long under load, and the last part of it must be
@@ -523,8 +542,9 @@ fn wake(address: SocketAddr) -> Result<(Duration, f64), String> {
         same("the small page after a pause", &body, TINY)?;
     }
     println!(
-        "fast-nginx: the times of the answers after a pause, us: {:?}",
-        times.iter().map(|t| t.as_micros()).collect::<Vec<_>>()
+        "fast-nginx: the times of the answers after a pause, us: {:?}; host load average (1 min): {}",
+        times.iter().map(|t| t.as_micros()).collect::<Vec<_>>(),
+        crate::host_load().map_or_else(|| "unknown".to_owned(), |l| format!("{l:.2}"))
     );
     let slow = times.iter().filter(|t| **t > WAKE_SLOW).count();
     times.sort_unstable();
@@ -1084,20 +1104,17 @@ fn scenario(
             WAKE_SLOW.as_micros(),
             WAKE_SLOW_SHARE_MAX * 100.0
         ));
-        if median > WAKE_MEDIAN_MAX || slow > WAKE_SLOW_SHARE_MAX {
-            return Err(format!(
-                "the answers after a pause: median {} us, {:.0} % over {} us: the idle loop does not wake on the interrupt",
-                median.as_micros(),
-                slow * 100.0,
-                WAKE_SLOW.as_micros()
-            ));
-        }
+        // The counters judge the wake first: a lost wake is a fault of the code. The limits on
+        // the times judge the pace of the host.
         let wakes = wakes_line(run)?.since(&before);
         check_wakes(&wakes)?;
         notes.push(format!(
             "5: {} sleeps of the worker during the pauses, {} ended by a notification, {} by the deadline ({} of those with a frame already in the ring, at most 1 %), {} by another descriptor",
             wakes.sleeps, wakes.bell, wakes.deadline, wakes.deadline_found, wakes.other
         ));
+        if median > WAKE_MEDIAN_MAX || slow > WAKE_SLOW_SHARE_MAX {
+            return Err(wake_slow_message(median, slow));
+        }
         // 6.
         notes.push(format!("6: {}", reload(run, address)?));
         tls_streams(tls, "after the reload")?;
@@ -1614,6 +1631,27 @@ pub fn vz_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slow_answers_are_a_timing_failure_with_no_claim_of_a_lost_wake() {
+        let m = wake_slow_message(Duration::from_micros(3_100), 0.17);
+        assert!(m.starts_with(crate::ci::TIMING_MARK));
+        assert!(crate::ci::kind("fast-nginx") == crate::ci::Kind::Timing);
+        assert!(m.contains("median 3100 us (at most 4000 us), 17 % over 5000 us (at most 10 %)"));
+        assert!(m.contains("a loaded host gives this"));
+        assert!(!m.contains("does not wake"));
+        // A lost wake is a correctness failure of its own message, with no timing mark.
+        let lost = Wakes {
+            sleeps: 100,
+            bell: 40,
+            deadline: 0,
+            other: 0,
+            deadline_found: 60,
+        };
+        let e = check_wakes(&lost).unwrap_err();
+        assert!(!e.contains(crate::ci::TIMING_MARK));
+        assert!(e.contains("the interrupt did not wake the loop"));
+    }
 
     #[test]
     fn the_wakes_bound_is_a_quarter_of_the_wakes_with_a_frame() {
