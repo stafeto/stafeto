@@ -590,17 +590,17 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The group `budgets` runs them one at a time: its step took 1,327 s in the run of 3 December,
     // 30 s of which the first probe's lines span.
     ("service-budget", 30),
-    // The parts of `budget-breaks` (`budget_hog::PARTS`): the 1,297 s of the whole on GitHub, dealt
-    // by the shares of the pieces on the Mac.
-    ("budget-breaks probes", 200),
-    ("budget-breaks kernels", 220),
-    ("budget-breaks host tests", 150),
-    ("budget-breaks stint", 35),
-    ("budget-breaks log-wake", 60),
-    ("budget-breaks lent", 40),
-    ("budget-breaks journal", 90),
-    ("budget-breaks services", 100),
-    ("budget-breaks unbound", 250),
+    // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
+    // December with its builds warm and a margin for a build.
+    ("budget-breaks probes", 60),
+    ("budget-breaks kernels", 110),
+    ("budget-breaks host tests", 170),
+    ("budget-breaks stint", 15),
+    ("budget-breaks log-wake", 20),
+    ("budget-breaks lent", 15),
+    ("budget-breaks journal", 10),
+    ("budget-breaks services", 40),
+    ("budget-breaks unbound", 160),
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.
     ("fast-scale", 537),
     ("net-try", 316),
