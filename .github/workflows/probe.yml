@@ -16,7 +16,7 @@ on:
         default: ""
         type: string
       repeat:
-        description: "How many times to run the command (1 to 10)"
+        description: "How many times to run the command (1 to 3)"
         required: false
         default: "1"
         type: string
