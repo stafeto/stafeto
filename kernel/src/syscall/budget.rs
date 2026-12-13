@@ -11,13 +11,9 @@ use crate::budget;
 use crate::object::Object;
 use crate::process;
 use crate::thread::Thread;
-use abi::{BUDGET_RIGHTS, Error, MIN_BUDGET_NS, MIN_PERIOD_NS, Rights};
+use abi::{BUDGET_RIGHTS, Error, MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS, Rights};
 use core::ptr::NonNull;
 use kcore::args::{cpu_arg, priority_arg};
-
-/// The longest period: a minute, in nanoseconds, so that its ticks fit a
-/// word at any counter the kernel knows.
-const MAX_PERIOD_NS: u64 = 60_000_000_000;
 
 /// budget_create(x0 system resource with BUDGET, x1 CPU, x2 budget in ns,
 /// x3 period in ns, x4 the level `low`, x5 a handle with NOTIFY to a channel
@@ -33,7 +29,7 @@ const MAX_PERIOD_NS: u64 = 60_000_000_000;
 /// its own handle (spec 5.2). The checks in the order of spec 11: the values
 /// (INVALID_ARGS): a CPU outside the CPUs the kernel can start, a budget below
 /// abi::MIN_BUDGET_NS or above the period, a period outside
-/// abi::MIN_PERIOD_NS up to a minute, a level outside 1-63, x6 above
+/// abi::MIN_PERIOD_NS to abi::MAX_PERIOD_NS, a level outside 1-63, x6 above
 /// abi::SS_REPL_MAX; x0 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without
 /// BUDGET), then x5 when it is not 0 (the same three errors, with NOTIFY); a
 /// CPU that is not up (INVALID_ARGS); then the resources in the order the call

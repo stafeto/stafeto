@@ -78,9 +78,9 @@ pub struct Replenishment {
     pub amount: u64,
 }
 
-/// The least budget and period the kernel accepts, in nanoseconds:
-/// budget_create checks them (spec 11).
-pub use abi::{MIN_BUDGET_NS, MIN_PERIOD_NS};
+/// The least budget and period and the longest period the kernel accepts, in
+/// nanoseconds: budget_create checks them (spec 11).
+pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
 
 /// The sporadic server of one thread, in counter ticks.
 pub struct Server {

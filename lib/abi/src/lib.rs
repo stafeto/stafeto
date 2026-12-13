@@ -152,10 +152,14 @@ pub const BUDGET_RIGHTS: Rights =
 /// (`budget_create` x6), as `_POSIX_SS_REPL_MAX`.
 pub const SS_REPL_MAX: u64 = 4;
 
-/// The least budget and the least period `budget_create` accepts, in
-/// nanoseconds (spec 8).
+/// The least budget, the least period and the longest period `budget_create`
+/// accepts, in nanoseconds (spec 8).
 pub const MIN_BUDGET_NS: u64 = 10_000;
 pub const MIN_PERIOD_NS: u64 = 100_000;
+/// The longest period `budget_create` accepts, a minute in nanoseconds (spec
+/// 8): its ticks, and the sums with the time now, fit a word at any counter
+/// the kernel knows.
+pub const MAX_PERIOD_NS: u64 = 60_000_000_000;
 
 /// Init's first handles (spec 13.3): the kernel puts them in the first
 /// entries of init's table, so each has generation 1.
@@ -369,7 +373,8 @@ pub enum Call {
     /// always counts it. A handle with no label makes every budget report label 0, so
     /// the creator gives each budget a labelled handle. INVALID_ARGS for a
     /// CPU that is not up, a budget below `MIN_BUDGET_NS` or above the
-    /// period, a period below `MIN_PERIOD_NS`, a level outside 1-63, or x6
+    /// period, a period below `MIN_PERIOD_NS` or above `MAX_PERIOD_NS`, a level
+    /// outside 1-63, or x6
     /// above `SS_REPL_MAX`.
     BudgetCreate = 38,
     /// x0 thread with MANAGE, x1 a new budget with BUDGET or 0, x2 the

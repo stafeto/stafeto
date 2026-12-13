@@ -9712,7 +9712,7 @@ pub fn budget_create_checks_in_order(_: &Boot) -> Result<(), &'static str> {
             (2, 0),
             (2, 2_000_000),
             (3, abi::MIN_PERIOD_NS - 1),
-            (3, 61_000_000_000),
+            (3, abi::MAX_PERIOD_NS + 1),
             (4, 0),
             (4, 64),
             (4, 1 << 8 | 1),
@@ -9738,6 +9738,9 @@ pub fn budget_create_checks_in_order(_: &Boot) -> Result<(), &'static str> {
             let h = c.created(n, &a)?;
             c.close(h)?;
         }
+        // The longest period is accepted, a nanosecond more is not (above).
+        let longest = c.created(n, &with(3, abi::MAX_PERIOD_NS))?;
+        c.close(longest)?;
         cleanup::drain();
         let budgets = crate::budget::in_use();
         let b = c.created(n, &ok)?;
