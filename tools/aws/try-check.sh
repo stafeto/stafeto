@@ -96,8 +96,8 @@
 #                                              curl of 8080, `tx_refused 0`, `rx_full 0`
 #        date -u                               within a few seconds of the host's `date -u` (before pkg update)
 #        date -u -s "YYYY-MM-DD HH:MM:SS"      only if the clock is wrong: it starts at 2026-01-01 and `pkg` refuses the
-#                                              certificate of stafeto.github.io until it is set
-#        pkg update; pkg search nginx          the index of the series 0.5 from stafeto.github.io
+#                                              certificate of pkg.stafeto.org until it is set
+#        pkg update; pkg search nginx          the index of the series 0.8 from https://pkg.stafeto.org/0.8/aarch64/INDEX
 #        pkg install htop; TERM=vt100 htop     a package from the store in memory (the image has no
 #                                              terminfo for xterm)
 #        ps; cat /proc/meminfo                 nginx, nginx-fast and dropbear are running; the
