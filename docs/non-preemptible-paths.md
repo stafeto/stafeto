@@ -526,9 +526,7 @@ and the way back to EL0 finds the request (S5x).
 Synchronous IPC with the service on another CPU: the client sleeps, the
 service is boosted to the client's level at `accept` (the thread waits, so
 the write of its level is safe under OBJ), the reply wakes the client by a
-command; a raise of the client goes along the chain of requests, up to
-`LIFT_DEPTH` = 8 hops (`channel::requeue`), each hop a command to the CPU of
-the next thread. The fast path of `send` takes only a
+command; a raise of the client goes along the chain of requests, up to 8 threads in one section (`LIFT_DEPTH`); a hop to a thread of another CPU is a command to that CPU, which goes on along the chain from that thread with a count of 8 of its own, and a rise is never undone by a fall of the client before the reply. The fast path of `send` takes only a
 receiver of its own CPU.
 
 A suspension and the end of a process need every thread of it out of EL0:
