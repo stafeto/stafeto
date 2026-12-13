@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Version 1 of the protocol of the pipe service (spec 2, 2 and 3.4; 5e).
+//! Version 5 of the protocol of the pipe service (spec 2, 2 and 3.4; 5e).
 //! A pipe has two open descriptions, its read end and its write end, which
 //! the service numbers across its sessions: pipe p has the read end 2p and
 //! the write end 2p + 1. A session holds a description or not; the

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Version 3 of the protocol of the terminal service (5f; spec 2, 2, 3.4
+//! Version 4 of the protocol of the terminal service (5f; spec 2, 2, 3.4
 //! and 3.8; XBD chapter 11). The service keeps the terminals: the console
 //! (terminal CONSOLE) over the console's driver, its line discipline, its
 //! settings (`Termios`, the layout of relibc's struct termios less its

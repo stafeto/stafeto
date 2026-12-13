@@ -684,8 +684,8 @@ pub struct Record {
     /// inherit it through the process service.
     pub cpus: u8,
     /// The services whose READY the record waits for before it starts
-    /// (spec 5, section 4; `waits.rs`): at most two, each a service of the
-    /// table with no waits of its own.
+    /// (spec 5, section 4; `waits.rs`): at most `WAITS_MAX` (3), each a service
+    /// of the table with no waits of its own.
     pub waits: &'static [Wait],
     /// The time budgets of its threads (`Budget`): init makes them on the
     /// CPUs of the record that are up, for each instance.

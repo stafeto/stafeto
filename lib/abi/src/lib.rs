@@ -620,7 +620,7 @@ impl ObjectKind {
 ///
 /// | Bytes | Name | Owner |
 /// |---|---|---|
-/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (296 bytes) here, from offset 0 |
+/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 328 bytes) here, from offset 0 |
 /// | 1024-1055 | `HANDLES` | the handle values of a message |
 /// | 1056-1087 | `INFO` | an info word for each handle that came |
 /// | 1088-1119 | | unused |
@@ -892,7 +892,7 @@ pub const INFO_PROCESS_MEMORY: u64 = 2;
 /// returns `ProcessHandles::to_words` in x1-x3.
 pub const INFO_PROCESS_HANDLES: u64 = 3;
 /// KERNEL_STATS takes the system resource with KSTATS and returns
-/// `KernelStats::to_words` in x1-x8.
+/// `KernelStats::to_words` in x1-x9.
 pub const INFO_KERNEL_STATS: u64 = 4;
 /// MEMORY takes a memory object's handle, a device window's too, with no
 /// right needed, and returns `MemoryInfo::to_words` in x1-x4 (x4 is the object's reference
@@ -918,7 +918,7 @@ pub const INFO_THREAD_STATE: u64 = 6;
 /// needed, and returns `ChannelInfo::to_words` in x1-x4.
 pub const INFO_CHANNEL: u64 = 7;
 /// IRQ takes an interrupt binding's handle, with no right needed, and
-/// returns `IrqInfo::to_words` in x1-x3.
+/// returns `IrqInfo::to_words` in x1-x8.
 pub const INFO_IRQ: u64 = 8;
 /// LOG takes the system resource with KSTATS: it takes up to LOG_BATCH
 /// records of the kernel log that nobody showed or took, LOG_RECORD bytes
