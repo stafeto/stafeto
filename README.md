@@ -6,9 +6,17 @@ The system is soft real time with measured bounds: the longest stretch the kerne
 
 *Stafeto* is Esperanto for "messenger" and "relay": the system is built around messages that pass control from hand to hand.
 
-The site is https://stafeto.org. The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.8 is `https://pkg.stafeto.org/0.8/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are moving to a new home that the site names when the move is done.
+**The home of the project is https://stafeto.org.** Start there:
+
+- [Documentation](https://stafeto.org/docs/): [get started](https://stafeto.org/docs/get-started/) (run it in QEMU or on AWS, log in, install packages), [build for stafeto](https://stafeto.org/docs/build/) (C, C++ and Rust programs, packages, POSIX coverage), [architecture](https://stafeto.org/docs/architecture/) (the kernel, the services, the network and storage, with diagrams) and [reference](https://stafeto.org/docs/reference/) (system calls, protocols, commands, limits).
+- [Status](https://stafeto.org/status/): what works, what does not work yet and what is planned.
+- [Releases](https://stafeto.org/releases/), [packages](https://stafeto.org/packages/) and the [blog](https://stafeto.org/blog/).
+
+The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.8 is `https://pkg.stafeto.org/0.8/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are moving to a new home that the site names when the move is done.
 
 ## Try it
+
+The steps with every detail are at https://stafeto.org/docs/get-started/.
 
 Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.8.0](https://releases.stafeto.org/v0.8.0/)), unpack it and run:
 
@@ -89,6 +97,8 @@ cargo xtask help         # every command
 ```
 
 ## Documentation
+
+The guide for operators and developers, with diagrams, is at https://stafeto.org/docs/. The pages below are the source documents it is written from.
 
 | Page | What it covers |
 |---|---|
