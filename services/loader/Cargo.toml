@@ -31,6 +31,9 @@ break-no-heal = []
 break-no-heal-fork = []
 # A start whose parent gave no session gets one from the root.
 break-heal-empty = []
+# Deliberate breakage (cargo xtask net-try restart breaks): a start whose network session died with
+# netd keeps it.
+break-no-net-heal = []
 image-gates = ["auth-probe"]
 image-info-probe = ["image-gates"]
 # The probes of the copy of a fork (posix-procs): pieces of 64 KiB, so

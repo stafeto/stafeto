@@ -306,7 +306,9 @@ struct Loaded {
     given: [Option<Handle<Channel>>; SLOTS],
     /// The roots of the services of `VERIFIED`, for the slots the start
     /// gave and whose service registered a root: `finish` verifies the
-    /// sessions with them when the program is set-ID.
+    /// sessions with them when the program is set-ID. A session of the
+    /// entropy or network service that died is replaced from its root, and
+    /// the root is kept here.
     roots: Roots,
 }
 
@@ -653,7 +655,7 @@ fn serve(session: &Handle<Channel>, start: &Handle<Channel>, own: &Own) -> Optio
                                     // init, closed with the old instance, goes
                                     // before Ready, after which no root is given.
                                     if !cfg!(feature = "break-no-heal-fork") {
-                                        heal_entropy(session, own, &mut given, &mut roots)?;
+                                        heal_services(session, own, &mut given, &mut roots)?;
                                     }
                                     forget_dead_data(&mut given);
                                     tell_ready(session, 0)
@@ -793,7 +795,8 @@ fn serve(session: &Handle<Channel>, start: &Handle<Channel>, own: &Own) -> Optio
                                 } else if cfg!(feature = "break-no-heal-fork") {
                                     Ok(())
                                 } else {
-                                    let healed = heal_entropy(session, own, &mut given, &mut roots);
+                                    let healed =
+                                        heal_services(session, own, &mut given, &mut roots);
                                     forget_dead_data(&mut given);
                                     healed
                                 }
@@ -1111,14 +1114,15 @@ type Roots = [Option<Handle<Channel>>; VERIFIED.len()];
 /// for a root: the roots of the sessions of a start that gives them, which
 /// `finish` needs if the start turns out to be a set-ID program (the
 /// credentials come after Ready), and a session of the entropy service that
-/// replaces one that died with its instance (`heal_entropy`).
+/// replaces one that died with its instance (`heal_slot`), and of one with the
+/// network service (the same, one attempt).
 fn roots_before_ready(
     session: &Handle<Channel>,
     own: &Own,
     given: &mut [Option<Handle<Channel>>; SLOTS],
     roots: &mut Roots,
 ) -> Result<(), u32> {
-    heal_entropy(session, own, given, roots)?;
+    heal_services(session, own, given, roots)?;
     forget_dead_data(given);
     for (root, &(slot, which)) in roots.iter_mut().zip(&VERIFIED) {
         if given[slot as usize].is_some() && root.is_none() {
@@ -1157,73 +1161,120 @@ fn is_open(session: &Handle<Channel>) -> bool {
     sys::channel_info(session).is_ok_and(|info| !info.closed)
 }
 
-/// The start's session with the entropy service, when the parent gave one
-/// that died with its instance: a new one from the root the process service
-/// keeps for the service, which every instance registers again. A slot the
-/// parent left empty stays empty (a parent with no session, or one whose
-/// CLONE hit its limit, gets no clone from the root's shared pool for its
-/// child). The root is asked for at each attempt, since the one the process
-/// service holds is the old instance's until the new one registers; the
-/// offered channel is a channel of the loader's own, which the root answers
-/// with a new clone as it does for any channel that is not its own. The
-/// attempts go every `proto_entropy::reconnect::PAUSE_NS` for `WAIT_NS`; a
-/// start whose session stays closed then ends with an error, so no program
-/// runs on a dead session.
-fn heal_entropy(
+/// The start's session with the entropy service or the network service,
+/// when the parent gave one that died with its instance: a new one from the
+/// root the process service keeps for the service, which every instance
+/// registers again. A slot the parent left empty stays empty (a parent with
+/// no session, or one whose CLONE hit its limit, gets no clone from the
+/// root's shared pool for its child). The root is asked for at each attempt,
+/// since the one the process service holds is the old instance's until the
+/// new one registers; the offered channel is a channel of the loader's own,
+/// which the root answers with a new clone as it does for any channel that
+/// is not its own.
+///
+/// With `wait` (the entropy service) the attempts go every
+/// `proto_entropy::reconnect::PAUSE_NS` for `WAIT_NS`; a start whose session
+/// stays closed then ends with an error, so no program runs on a dead
+/// session. Without it (the network service) there is one attempt and no
+/// wait: when the new instance has not registered its root yet, the dead
+/// session stays in the slot, and the program ends at its first network
+/// call (#757). The session of the network service carries no identity of
+/// the process (the service checks the right to a low port by the identity
+/// session each PORT_HOLD and bind brings), so a session from the root
+/// serves any process.
+fn heal_slot(
+    slot: Slot,
+    root_id: u32,
+    wait: bool,
     session: &Handle<Channel>,
     own: &Own,
     given: &mut [Option<Handle<Channel>>; SLOTS],
     roots: &mut Roots,
 ) -> Result<(), u32> {
-    let slot = Slot::Entropy as usize;
-    let held = given[slot].is_some();
-    if given[slot].as_ref().is_some_and(is_open) || cfg!(feature = "break-no-heal") {
+    let held = given[slot as usize].is_some();
+    let skip = (slot == Slot::Entropy && cfg!(feature = "break-no-heal"))
+        || (slot == Slot::Net && cfg!(feature = "break-no-net-heal"));
+    if given[slot as usize].as_ref().is_some_and(is_open) || skip {
         return Ok(());
     }
     // The break: an empty slot gets a clone from the root too.
-    if !held && !cfg!(feature = "break-heal-empty") {
+    let heal_empty = slot == Slot::Entropy && cfg!(feature = "break-heal-empty");
+    if !held && !heal_empty {
         return Ok(());
     }
     let level = sys::thread_info(&own.thread).map_or(1, |info| info.base);
     let own_channel = sys::channel_create(level).map_err(code)?;
-    let timer = Waiter::new(&own_channel, 0, level).map_err(code)?;
     let at = VERIFIED
         .iter()
-        .position(|&(slot, _)| slot as usize == Slot::Entropy as usize)
-        .expect("the entropy slot is verified");
+        .position(|&(verified, _)| verified as usize == slot as usize)
+        .expect("the healed slot is verified");
     enum Found {
         Session(Handle<Channel>, Handle<Channel>),
         Absent,
     }
-    let found = proto_entropy::reconnect::heal(
-        || rt::time::ticks_to_ns(rt::time::now()),
-        || {
-            let root = match loader_root(session, proto_process::ROOT_ENTROPY) {
-                Ok(Some(root)) => root,
-                // The break only: no root and no session, an image with no
-                // entropy service.
-                Ok(None) if !held => return Some(Found::Absent),
-                _ => return None,
-            };
-            let offered =
-                sys::handle_duplicate(&own_channel, Rights::SEND | Rights::TRANSFER).ok()?;
-            let fresh = verify_slot(Slot::Entropy, Some(&root), offered).ok()?;
-            Some(Found::Session(fresh, root))
-        },
-        |ns| {
-            let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(ns);
-            while let Ok(Waited::Got(_)) = timer.receive_until(&own_channel, deadline) {}
-        },
-    );
+    let attempt = || {
+        let root = match loader_root(session, root_id) {
+            Ok(Some(root)) => root,
+            // The break only: no root and no session, an image with no
+            // service.
+            Ok(None) if !held => return Some(Found::Absent),
+            _ => return None,
+        };
+        let offered = sys::handle_duplicate(&own_channel, Rights::SEND | Rights::TRANSFER).ok()?;
+        let fresh = verify_slot(slot, Some(&root), offered).ok()?;
+        Some(Found::Session(fresh, root))
+    };
+    let found = if wait {
+        let timer = Waiter::new(&own_channel, 0, level).map_err(code)?;
+        proto_entropy::reconnect::heal(
+            || rt::time::ticks_to_ns(rt::time::now()),
+            attempt,
+            |ns| {
+                let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(ns);
+                while let Ok(Waited::Got(_)) = timer.receive_until(&own_channel, deadline) {}
+            },
+        )
+    } else {
+        attempt()
+    };
     match found {
         Some(Found::Session(fresh, root)) => {
-            given[slot] = Some(fresh);
+            given[slot as usize] = Some(fresh);
             roots[at] = Some(root);
             Ok(())
         }
         Some(Found::Absent) => Ok(()),
-        None => Err(pl::IO),
+        None if wait => Err(pl::IO),
+        None => Ok(()),
     }
+}
+
+/// `heal_slot` for the entropy service (waits for the new instance) and the
+/// network service (one attempt).
+fn heal_services(
+    session: &Handle<Channel>,
+    own: &Own,
+    given: &mut [Option<Handle<Channel>>; SLOTS],
+    roots: &mut Roots,
+) -> Result<(), u32> {
+    heal_slot(
+        Slot::Entropy,
+        proto_process::ROOT_ENTROPY,
+        true,
+        session,
+        own,
+        given,
+        roots,
+    )?;
+    heal_slot(
+        Slot::Net,
+        proto_process::ROOT_NET,
+        false,
+        session,
+        own,
+        given,
+        roots,
+    )
 }
 
 /// The header of VerifySession of the service of `slot`.
