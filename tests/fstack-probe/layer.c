@@ -1429,7 +1429,7 @@ rules_mode(void)
 /* ------------------------------------------------------------- the loss */
 
 /* Serves the echo until "?crash": the network service ends; the layer ends
- * the process with 2 (STAFETO_FAST_EXIT_ON_LOSS). A loop that reaches the
+ * the process with 75 (STAFETO_FAST_EXIT_ON_LOSS). A loop that reaches the
  * ENETDOWN the layer gives without the flag ends with 3. */
 static void
 loss_mode(void)

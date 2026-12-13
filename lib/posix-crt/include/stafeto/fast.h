@@ -213,11 +213,12 @@ int stafeto_fast_lost(void);
  * address is renewed at the same address (a new address is not supported).
  */
 #define STAFETO_FAST_TABLE_VERSION 1
-/* The process ends with status 2 when the service lets go of the device (the
- * loop of epoll_pwait sees it at the next turn, at most one clock tick after
- * the service ends), after a line on the console. nginx's main process does
- * not start a new worker for status 2. Without the flag epoll_pwait answers
- * ENETDOWN. */
+/* The process ends with status 75 (EX_TEMPFAIL) when the service lets go of
+ * the device (the loop of epoll_pwait sees it at the next turn, at most one
+ * clock tick after the service ends), after a line on the console. nginx's
+ * main process starts a new worker in its place, meets the dead service at
+ * the fork and ends too, and its supervisor starts the server again. Without
+ * the flag epoll_pwait answers ENETDOWN. */
 #define STAFETO_FAST_EXIT_ON_LOSS 1u
 
 struct stafeto_fast_table {

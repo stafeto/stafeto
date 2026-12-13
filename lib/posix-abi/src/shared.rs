@@ -182,6 +182,12 @@ pub fn nets_kept_by_fork_from(
     process_state(|files| Ok(files.nets_kept_by_fork_from(start, out)))
 }
 
+/// Whether a descriptor of the process names a socket of the network
+/// service.
+pub fn has_net() -> bool {
+    process_state(|files| Ok(files.has_net())).unwrap_or(false)
+}
+
 /// Runs `run` holding the lock of the process's files, for the probes of
 /// a fork while another thread holds it.
 pub(crate) fn hold(run: impl FnOnce()) {

@@ -1025,12 +1025,14 @@ pub fn after_fork() {
 }
 
 /// The service let go of the device and the program asked for the process
-/// to end then (`EXIT_ON_LOSS`): the process ends with 2, which the main
-/// process of nginx does not answer with a new worker.
+/// to end then (`EXIT_ON_LOSS`): the process ends with
+/// `net::NET_LOST_EXIT` and the line of the rule of `net::service_lost`. The
+/// main process of nginx starts a new worker in its place, meets the dead
+/// service at the `fork` and ends as well; its supervisor starts the server
+/// again (#757).
 pub fn exit_if_lost() {
     if lost() && table_flags() & EXIT_ON_LOSS != 0 {
-        rt::println!("fast: the network service let the device go; the process ends");
-        crate::exit(2);
+        crate::net::end_lost();
     }
 }
 
