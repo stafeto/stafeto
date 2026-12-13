@@ -17,7 +17,8 @@
 //! against the last count of commands run that anyone saw, which only lags. Commands are counted in 64 bits (`SENT`):
 //! a call waits for a count, and what the ITS has run is that count less
 //! the commands it has still to read (kcore::its::done). A wait is one
-//! segment of POLLS reads of GITS_CREADR at most in a call (`wait_once`),
+//! segment of POLLS reads of GITS_CREADR at most in a call (`wait_once`; it
+//! ends at a pending interrupt too),
 //! and in a portion of cleanup one look at the count (`step`). Programs
 //! never reach the registers or the tables: the ITS maps events of a
 //! device to LPIs on behalf of the kernel alone.
@@ -37,7 +38,8 @@ use kcore::sync::{SetOnce, Ticket};
 
 /// Reads of GITS_CREADR in one segment of a wait: a segment is what the
 /// kernel spends outside `OBJ` between two looks at the system (spec 8.1).
-const POLLS: u32 = 1000;
+/// The segment ends earlier at a pending interrupt (`wait_once`).
+const POLLS: u32 = 32;
 /// With the feature `its-slow`: the reads of GITS_CREADR a wait makes past
 /// the one that shows the commands done, five segments.
 #[cfg(feature = "its-slow")]
@@ -953,7 +955,7 @@ pub fn mapped(target: u64) -> bool {
 }
 
 /// Waits for the commands up to `pos` in segments of POLLS reads of
-/// GITS_CREADR; the longest segment is counted (`longest`). The ITS that has
+/// GITS_CREADR (a segment ends at a pending interrupt, and the next one goes on); the longest segment is counted (`longest`). The ITS that has
 /// not moved for STALL_SECONDS is stopped: the kernel stops, naming the
 /// command (`what`). For the boot and the kernel tests, which hold nothing;
 /// a call of a program waits one segment (`wait_once`).
@@ -969,8 +971,8 @@ pub fn wait(pos: Position, what: &str) {
     }
 }
 
-/// One segment of a wait: POLLS reads of GITS_CREADR at most, outside
-/// `OBJ` (spec 8.1), counted for the longest segment. True when the
+/// One segment of a wait: POLLS reads of GITS_CREADR at most, fewer when an
+/// interrupt is pending, outside `OBJ` (spec 8.1), counted for the longest segment. True when the
 /// commands up to `pos` ran. The call of a program that waited for its
 /// event to be mapped says whether they did (irq_bind, x4): the mapping
 /// takes effect when the ITS has run the commands, and a vector that
@@ -984,6 +986,12 @@ pub fn wait_once(pos: Position) -> bool {
     for _ in 0..POLLS {
         if reached(pos) {
             seen = true;
+            break;
+        }
+        // The first read is made whatever is pending; after a read that
+        // shows nothing the segment ends at an interrupt.
+        #[cfg(not(feature = "break-its-wait-no-poll"))]
+        if super::irq_pending() {
             break;
         }
     }

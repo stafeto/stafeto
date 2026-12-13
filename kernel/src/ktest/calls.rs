@@ -9496,10 +9496,13 @@ pub fn waits_for_the_its_are_one_segment_and_portions_do_not_wait(
         )?;
         let x = c.call(Call::IrqBind.number(), &[m.0, 0, copy.0, 20, 0, 0]);
         check(x[0] == 0, "irq_bind of an event failed")?;
+        // One segment: from one read to SEGMENT_READS of them (a pending
+        // interrupt, a tick of the test's timer, ends it early).
         #[cfg(feature = "its-slow")]
         check(
-            arch::its::slow_left() == 4 * arch::its::SEGMENT_READS,
-            "irq_bind did not wait exactly one segment",
+            4 * arch::its::SEGMENT_READS <= arch::its::slow_left()
+                && arch::its::slow_left() < 5 * arch::its::SEGMENT_READS,
+            "irq_bind did not wait one segment",
         )?;
         // x4 says whether the ITS ran the mapping; irq_ack waits for it.
         #[cfg(feature = "its-slow")]

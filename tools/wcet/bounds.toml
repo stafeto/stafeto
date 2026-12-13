@@ -3,7 +3,7 @@ counter_read = 0
 
 [dispatch]
 function = "kernel::syscall::dispatch"
-restart = "kernel::syscall::mem::go_on"
+restart = "kernel::syscall::go_on"
 
 [[call]]
 name = "HandleClose"
@@ -259,13 +259,13 @@ bound = 1
 why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
 
 [[loop]]
-function = "kernel::syscall::mem::go_on"
+function = "kernel::syscall::go_on"
 at = "0x234"
 bound = 1
 why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time, which B does not hold"
 
 [[loop]]
-function = "kernel::syscall::mem::go_on"
+function = "kernel::syscall::go_on"
 at = "0x27c"
 bound = 8
 why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo::MAX_CPUS = 8"
@@ -1084,9 +1084,9 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-at = "0x30"
-bound = 1001
-why = "one segment of a wait for the ITS: POLLS = 1000 reads of GITS_CREADR and the look that ends the loop (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
+at = "0x48"
+bound = 33
+why = "one segment of a wait for the ITS: POLLS = 32 reads of GITS_CREADR and the look that ends the loop; the loop also ends at a pending interrupt (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
 
 [[loop]]
 function = "kernel::irq::clean"
