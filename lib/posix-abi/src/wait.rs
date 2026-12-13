@@ -211,6 +211,11 @@ impl Subscription {
     };
     /// The service is gone: its descriptors say POLLERR, no key is held.
     fn lose(&mut self, ready: &mut [u32; LIMIT]) {
+        // A process that waits on a socket of the network service has none left:
+        // it ends (#757), and its supervisor starts it again.
+        if matches!(self.service, Service::Net) {
+            let _ = crate::net::service_lost();
+        }
         self.gone = true;
         self.key = 0;
         self.armed = false;
@@ -523,6 +528,18 @@ impl NetWait {
         request: &proto_net::sockets::Request<'_>,
         notify: Option<Handle<Channel>>,
     ) -> Result<NetReply, i32> {
+        self.call_with(request, notify, true)
+    }
+
+    /// `call_raw`; with `end_on_loss` the end of the service ends the process
+    /// (`net::service_lost`), without it the call gives NET_GONE (the cancelling
+    /// of a wait has nothing left to cancel on a dead service).
+    fn call_with(
+        &self,
+        request: &proto_net::sockets::Request<'_>,
+        notify: Option<Handle<Channel>>,
+        end_on_loss: bool,
+    ) -> Result<NetReply, i32> {
         use proto_net::sockets::EpollReady;
         let mut body = Writer::new();
         request.write(&mut body).map_err(|_| EIO)?;
@@ -534,7 +551,12 @@ impl NetWait {
             None => sys::send(&owner, body.as_bytes()),
         }
         .map_err(|error| match error {
-            Error::PeerClosed => NET_GONE,
+            Error::PeerClosed => {
+                if end_on_loss {
+                    let _ = crate::net::service_lost();
+                }
+                NET_GONE
+            }
             other => kernel_error(other),
         })?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
@@ -712,7 +734,7 @@ impl NetWait {
         }
         let request = proto_net::sockets::Request::Cancel(self.key);
         loop {
-            match self.call_raw(&request, None) {
+            match self.call_with(&request, None, false) {
                 Err(EINTR) => continue,
                 Ok(NetReply::Cancelled) => {
                     self.key = 0;

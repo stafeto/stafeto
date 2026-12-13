@@ -529,7 +529,7 @@ fn only_accept_connect_and_epoll_ctl_start_the_stack() {
 }
 
 /// The end of the process gives the stack one last step, and a service that
-/// let go ends the process with 2 when the program asked.
+/// let go ends the process with 75 when the program asked.
 #[test]
 fn the_process_ends_with_a_last_step_and_on_loss() {
     let abi = text("lib/posix-abi/src/lib.rs");
@@ -539,7 +539,7 @@ fn the_process_ends_with_a_last_step_and_on_loss() {
     let last = body(&net, "pub fn last_pass()");
     assert!(last.contains("up()") && last.contains("!lost()") && last.contains("pass()"));
     let exit_if = body(&net, "pub fn exit_if_lost()");
-    assert!(exit_if.contains("EXIT_ON_LOSS") && exit_if.contains("crate::exit(2)"));
+    assert!(exit_if.contains("EXIT_ON_LOSS") && exit_if.contains("net::end_lost()"));
     let epoll = text("lib/posix-abi/src/epoll.rs");
     assert!(body(&epoll, "fn fast_round(").contains("fastnet::exit_if_lost()"));
     let glue = text("ports/f-stack/ff_stafeto_glue.c");

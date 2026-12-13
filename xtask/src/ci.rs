@@ -116,11 +116,12 @@ const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-pro
 /// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
 /// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
 /// of the groups) stay there.
-const NIGHTLY_BREAKS: [&str; 4] = [
+const NIGHTLY_BREAKS: [&str; 5] = [
     "ena-breaks",
     "nvme-breaks",
     "uart-breaks",
     "layer-load breaks",
+    "net-try restart breaks",
 ];
 
 /// The long runs of random inputs (the fuzz targets of stafeto/stafeto#762) and of storage under
@@ -593,6 +594,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.
     ("fast-scale", 537),
     ("net-try", 316),
+    ("net-try restart", 60),
     ("net-probe", 299),
     ("fstack-device", 241),
     ("random restart breaks", 140),
@@ -1596,6 +1598,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &GUEST_NEEDS,
         || super::layer_load::breaks(None),
     ));
+    steps.push(step(
+        "nightly-breaks",
+        "net-try restart breaks",
+        &net_needs,
+        || super::net_restart::command(&["breaks".to_owned()]),
+    ));
     steps.push(step("nightly-stress", "stress cases", &[], || {
         run_stress(NIGHTLY_STRESS, &xtask_again)
     }));
@@ -2045,6 +2053,7 @@ mod tests {
                 "net-wget",
                 "net-ec2-key",
                 "net-try",
+                "net-try restart",
                 "net-tls",
                 "posix-net",
                 "posix-net steps",

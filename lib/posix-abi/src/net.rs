@@ -16,10 +16,14 @@
 //! * A forked child, a spawned child and an exec'd image each get a
 //!   session of their own that holds the descriptions of the descriptors
 //!   they keep (CLONE), or the session itself (`exec`, after ABANDON).
-//! * When the service has ended, every request on a session of it gives
-//!   ENETDOWN, and a close of the descriptor still succeeds. A child that
-//!   forks then gets a copy of the dead session, so that its AF_INET calls
-//!   fail the same way and none goes to another service by mistake.
+//! * When the service has ended, the first network call of the process that
+//!   meets it ends the process with status 75 (EX_TEMPFAIL), after a line
+//!   on the console (`service_lost`, #757): its sockets are gone with the
+//!   instance, and its supervisor starts the program again. A close of the
+//!   descriptor still succeeds. A child that forks with no sockets gets a
+//!   copy of the dead session, which the loader replaces with a live one
+//!   from the root of the new instance; a child that would carry sockets
+//!   ends the forking process.
 
 use crate::constants::*;
 use crate::long;
@@ -269,9 +273,44 @@ pub(crate) fn refusal(status: Status) -> Option<i32> {
 
 fn kernel(error: Error) -> i32 {
     match error {
-        Error::PeerClosed => ENETDOWN,
+        Error::PeerClosed => service_lost(),
         _ => EIO,
     }
+}
+
+/// The exit status of a process whose session with the network service has
+/// ended (EX_TEMPFAIL of sysexits.h: a temporary failure, run again). A
+/// supervisor starts the program again, and the loader gives the new process
+/// a session of the new instance of the service (#757).
+pub const NET_LOST_EXIT: i32 = 75;
+
+/// The first network call that meets the end of the service ends the
+/// process: its sockets, listening ones and epoll sets are gone with the
+/// instance, and nothing the process could do brings them back. It takes no
+/// lock, and `exit` goes straight to `process_exit`, so any call of the
+/// library may make it. A close of a descriptor and the answer NET_DOWN of a
+/// live service do not come here.
+///
+/// With `break-net-lost-stays` (cargo xtask net-try restart breaks) it
+/// returns ENETDOWN, which is the behaviour before #757.
+#[cfg(not(feature = "break-net-lost-stays"))]
+pub(crate) fn service_lost() -> i32 {
+    end_lost()
+}
+
+/// The line and the end of a process that has lost the network service.
+pub(crate) fn end_lost() -> ! {
+    rt::println!(
+        "posix: network service gone, process {} ends ({})",
+        crate::process::getpid(),
+        NET_LOST_EXIT
+    );
+    crate::exit(NET_LOST_EXIT)
+}
+
+#[cfg(feature = "break-net-lost-stays")]
+pub(crate) fn service_lost() -> i32 {
+    ENETDOWN
 }
 
 /// Whether the service of the session has ended: a request that any live
@@ -301,7 +340,7 @@ fn service_gone() -> bool {
 /// by `long`).
 fn long_errno(errno: i32) -> i32 {
     if errno == EIO && service_gone() {
-        ENETDOWN
+        service_lost()
     } else {
         errno
     }
@@ -339,7 +378,7 @@ fn rpc(
             out.copy_within(len - left..len, 0);
             Ok(left)
         }
-        Status::Kernel(Error::PeerClosed) => Err(ENETDOWN),
+        Status::Kernel(Error::PeerClosed) => Err(service_lost()),
         status => Err(refusal(status).unwrap_or(EIO)),
     }
 }
@@ -352,7 +391,7 @@ fn switch_call(
     handle: Option<Handle<Channel>>,
     out: &mut [u8; MESSAGE_MAX],
 ) -> Result<usize, Status> {
-    let service = channel().map_err(|_| Status::Kernel(Error::PeerClosed))?;
+    let service = channel().map_err(|_| Status::from_code(proto_net::NET_DOWN))?;
     let mut handle = handle;
     let reply = loop {
         let sent = match handle.take() {
@@ -381,7 +420,7 @@ fn switch_call(
 /// The errno of a refusal of PORT_HOLD or JOIN.
 fn switch_errno(status: Status) -> i32 {
     match status {
-        Status::Kernel(Error::PeerClosed) => ENETDOWN,
+        Status::Kernel(Error::PeerClosed) => service_lost(),
         Status::Kernel(Error::LimitReached) => ENOMEM,
         status => refusal(status).unwrap_or(EIO),
     }
@@ -472,7 +511,7 @@ pub(crate) fn epoll_set(
     let bytes = reply.bytes(&mut out);
     match wire::read_epoll_set(bytes, list.len, statuses) {
         Ok(set) => Ok(set),
-        Err(Status::Kernel(Error::PeerClosed)) => Err(ENETDOWN),
+        Err(Status::Kernel(Error::PeerClosed)) => Err(service_lost()),
         Err(Status::Kernel(Error::LimitReached)) => Err(ENOMEM),
         Err(status) => Err(refusal(status).unwrap_or(EIO)),
     }
@@ -579,7 +618,20 @@ pub(crate) fn clone_kept(
     Request::Clone(list).write(&mut w).map_err(|_| EIO)?;
     let (clone, birth) = match rt::service::clone_session_word(&service, w.as_bytes()) {
         Ok(made) => made,
-        Err(Status::Kernel(Error::PeerClosed)) => return Ok(dead_copy(&service)),
+        Err(Status::Kernel(Error::PeerClosed)) => {
+            // A child that carries a socket cannot have its description from a
+            // service that is gone: the process ends, and its supervisor starts
+            // it again (the main process of nginx does so at the `fork` of a new
+            // worker). A child without sockets gets the copy of the dead
+            // session, which the loader replaces with a live one.
+            // A program that registered a table of the stack (nginx-fast) holds its listening
+            // sockets as tickets, which are no descriptors of this session, and its
+            // children cannot have them either.
+            if count > 0 || more || crate::fastnet::registered() {
+                let _ = service_lost();
+            }
+            return Ok(dead_copy(&service));
+        }
         Err(status) => return Err(crate::process::clone_errno(status)),
     };
     while more {
@@ -595,10 +647,26 @@ pub(crate) fn clone_kept(
     Ok(Some(clone))
 }
 
-/// The copy of the dead session a child gets when the service has ended.
-fn dead_copy(service: &Handle<Channel>) -> Option<Handle<Channel>> {
-    let copy =
-        rt::sys::handle_duplicate(service, Rights::SEND | Rights::TRANSFER | Rights::DUPLICATE);
+/// An exec with the session of a service that has ended: the descriptors that
+/// pass to the new image name descriptions of the dead instance, and the
+/// empty session the loader gives the image in its place would take the
+/// numbers for new sockets' (#757). The process ends then; a process with no
+/// sockets goes on, and its image gets a live session from the loader.
+pub(crate) fn exec_check() {
+    let Some(raw) = session_passive() else { return };
+    let dead = rt::sys::channel_info(&Handle::<Channel>::borrowed(raw)).is_ok_and(|i| i.closed);
+    if dead && shared::has_net() {
+        let _ = service_lost();
+    }
+}
+
+/// The dead session a child gets when the service has ended: a closed channel (the process's own
+/// session has no right to be duplicated, so a copy of it cannot be made). The loader of the
+/// child sees that a session was given and died, and gives the child one of the new instance
+/// (#757).
+fn dead_copy(_service: &Handle<Channel>) -> Option<Handle<Channel>> {
+    let own = rt::sys::channel_create(1).ok()?;
+    let copy = rt::sys::handle_duplicate(&own, Rights::SEND | Rights::TRANSFER);
     if copy.is_err() {
         rt::println!("posix: the network service is gone; the child has no session");
     }
@@ -706,7 +774,7 @@ pub(crate) fn export(fd: i32) -> Result<Handle<Channel>, i32> {
         match Status::from_code(r.u32().map_err(|_| EIO)?) {
             Status::Ok => {}
             Status::Kernel(Error::LimitReached) => return Err(ENOBUFS),
-            Status::Kernel(Error::PeerClosed) => return Err(ENETDOWN),
+            Status::Kernel(Error::PeerClosed) => return Err(service_lost()),
             status => return Err(refusal(status).unwrap_or(EIO)),
         }
         let mut handles = reply.handles;

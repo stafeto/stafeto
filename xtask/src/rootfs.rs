@@ -903,7 +903,10 @@ pub fn twin(name: &str) -> &str {
     if let Some(base) = small_name(name) {
         return base;
     }
-    if crate::layer_cli::is_image(name) || crate::switch_response::is_image(name) {
+    if crate::layer_cli::is_image(name)
+        || crate::switch_response::is_image(name)
+        || crate::net_restart::is_image(name)
+    {
         crate::net_try::IMAGE
     } else {
         name

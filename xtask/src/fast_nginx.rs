@@ -41,9 +41,12 @@
 //!     2, and the master says it cannot respawn it.
 //!
 //! `fast-probe nginx crash` runs the image whose service faults on CRASH:
-//! under a stream of requests the service ends, the worker leaves (the line
-//! of the layer on the console), the master says `exited with fatal code 2
-//! and cannot be respawned` within 2 s and starts no worker.
+//! under a stream of requests the service ends, the worker leaves with code
+//! 75 (the line of the rule of the library on the console), the master meets
+//! the dead service at the `fork` of a new worker, says the same line and
+//! ends within 2 s; no new worker starts. The image runs `nginx-fast` with
+//! no supervisor, so the server does not come back, and the probe does not
+//! wait for it.
 //!
 //! `fast-probe nginx steps` runs steps 1, 2, 3 and 7 under -icount with the
 //! service counting its steps and judges every step against 0.9 of term B.
@@ -1229,21 +1232,24 @@ fn crash_scenario(
             &[
                 "fast-echo: crash sent",
                 "init: net ended: fault",
-                "fast: the network service let the device go",
-                "exited with fatal code 2 and cannot be respawned",
+                // The worker's line, its end with the code of the rule, and
+                // the master's own line at the `fork` of a new worker.
+                "posix: network service gone",
+                "exited with code 75",
+                "posix: network service gone",
             ],
             START_WITHIN,
         )?;
         let took = at.elapsed();
         if took > FATAL_WITHIN {
             return Err(format!(
-                "the master said the worker could not be respawned {} ms after CRASH, past {} ms",
+                "the worker and the master of nginx-fast ended {} ms after CRASH, past {} ms",
                 took.as_millis(),
                 FATAL_WITHIN.as_millis()
             ));
         }
         notes.push(format!(
-            "crash: the layer's line, the worker's end with code 2 and the master's \"cannot be respawned\" {} ms after CRASH",
+            "crash: the worker's end with code 75 and the master's own line of the rule {} ms after CRASH",
             took.as_millis()
         ));
         // No new worker in the next two seconds.
@@ -1766,7 +1772,7 @@ mod tests {
             std::fs::read_to_string(crate::root().join("ports/f-stack/ff_stafeto_glue.c")).unwrap();
         assert!(glue.contains("fast: the stack is up on"));
         let layer =
-            std::fs::read_to_string(crate::root().join("lib/posix-abi/src/fastnet.rs")).unwrap();
-        assert!(layer.contains("fast: the network service let the device go"));
+            std::fs::read_to_string(crate::root().join("lib/posix-abi/src/net.rs")).unwrap();
+        assert!(layer.contains("posix: network service gone"));
     }
 }

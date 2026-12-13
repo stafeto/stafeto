@@ -131,6 +131,7 @@ mod net_bench;
 mod net_curl;
 mod net_ec2_key;
 mod net_probe;
+mod net_restart;
 mod net_ssh;
 mod net_tls;
 mod net_trace;
@@ -12629,6 +12630,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
+        // The same image with the network service that faults on `posix-net crash`: twice, the
+        // servers (nginx, nginx-fast, Dropbear) end with the rule of the library and their
+        // loops start them again on the new instance (#757). Also in the group `net`; its
+        // breaks run in the group `nightly-breaks`.
+        job("net-try restart", || net_restart::command(&[])),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
@@ -12682,8 +12688,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             fast_nginx::probe(&qemu::VIRT, fast_nginx::Kind::Plain)
         }),
         // The same image with the network service built to fault: the service
-        // ends under a stream of requests, the worker leaves with status 2 and
-        // the main process starts no other.
+        // ends under a stream of requests, the worker leaves with status 75 and
+        // the main process ends at the fork of another.
         job("fast-nginx-crash", || {
             fast_nginx::probe(&qemu::VIRT, fast_nginx::Kind::Crash)
         }),
@@ -16541,7 +16547,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays",
         "--target",
         PROGRAM_TARGET,
         "--",

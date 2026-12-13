@@ -1849,6 +1849,13 @@ impl PosixFs {
         count
     }
 
+    /// Whether any open descriptor names a socket of the network service.
+    pub fn has_net(&self) -> bool {
+        self.descriptors
+            .open()
+            .any(|(_, target, _)| matches!(target, Target::Net(_)))
+    }
+
     /// Socket descriptions retained by a forked child, each once within a
     /// portion: up to 64 of those at or above the descriptor `start`, into
     /// `out`, with how many and the descriptor to go on from (None at the

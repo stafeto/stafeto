@@ -307,9 +307,10 @@ steps are held to the bound of 18,369 ticks under `-icount` in CI, as in
 0.3.0. The programs on it are `wget` and `curl` over TLS, nginx, nginx
 on a user-space FreeBSD stack (F-Stack, `nginx-fast`) and Dropbear SSH. On
 EC2 the stack runs over the ENA device with one queue pair and no LLQ or
-transmit offload yet (#728, #759). A restart of `netd` leaves running
-programs with ENETDOWN and nobody restarts nginx or Dropbear, so on the
-public image SSH is lost until a reboot (#757). The driver of the ENA device
+transmit offload yet (#728, #759). After a restart of `netd` a program
+that held sockets ends with status 75, the loader gives a new program a
+session with the new `netd`, and the start scripts run nginx, nginx-fast and
+Dropbear again, so SSH and the web pages come back in about 2 s (#757). The driver of the ENA device
 reads the hint for missing transmit completions and resets a queue that stops
 completing (#758). The levels of the services are one map with a
 response-time analysis (`docs/levels.md`, held to the table of `lib/levels` by a

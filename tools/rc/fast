@@ -7,6 +7,9 @@
 #
 # Console lines of a good start: `fast: nginx-fast on 8080` and, from the service,
 # `net: switch` counters in `posix-net stat` with `consumers` above 0.
+#
+# The server runs under a loop that starts it again a second after it ends: it ends with status 75
+# when the network service restarts (#757), and the loop starts it on the new instance.
 
 conf=/etc/nginx/nginx-fast-try.conf
 if [ ! -f "$conf" ]; then
@@ -27,5 +30,8 @@ fi
         tries=$((tries + 1))
     done
     echo "fast: nginx-fast on $(sed -n 's/^ *listen *\([0-9]*\);.*/\1/p' "$conf" | head -n 1)"
-    /bin/nginx-fast -c "$conf"
+    while :; do
+        /bin/nginx-fast -c "$conf"
+        sleep 1
+    done
 ) &

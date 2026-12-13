@@ -17,7 +17,8 @@
 #
 # The server runs in the foreground (-F) under a loop of its own that starts
 # it again a second after it ends (it starts when the network has its address, so
-# that no line repeats every second while it has none). No password login is possible (-s) and no port is forwarded (-j,
+# that no line repeats every second while it has none). The server ends with status 75 when the
+# network service restarts (#757), and the loop starts it again on the new instance. No password login is possible (-s) and no port is forwarded (-j,
 # -k); the build leaves both out as well. The build has no syslog, so the log
 # goes to the standard error, the console.
 

@@ -2,7 +2,7 @@
 
 A POSIX operating system on its own capability microkernel, written in Rust for AArch64.
 
-The system is soft real time with measured bounds: the longest stretch the kernel runs without taking an interrupt is the longest seen in the kernel test workloads, and CI holds it under a limit; long operations run in bounded portions. It claims no hard real time and no proof of a worst-case time. Every driver and service runs as an ordinary isolated process, so a fault in a driver ends that driver, which `init` restarts; programs that hold sessions with it may get errors (#757). These are the properties that real-time, embedded and server systems need. The goal is a system that runs ordinary POSIX software (shells, editors, system tools) on top of a kernel small enough to reason about.
+The system is soft real time with measured bounds: the longest stretch the kernel runs without taking an interrupt is the longest seen in the kernel test workloads, and CI holds it under a limit; long operations run in bounded portions. It claims no hard real time and no proof of a worst-case time. Every driver and service runs as an ordinary isolated process, so a fault in a driver ends that driver, which `init` restarts; programs that hold sessions with it may get errors; a program that loses the network service `netd` ends with status 75, and its start script runs it again against the new `netd` (#757). These are the properties that real-time, embedded and server systems need. The goal is a system that runs ordinary POSIX software (shells, editors, system tools) on top of a kernel small enough to reason about.
 
 *Stafeto* is Esperanto for "messenger" and "relay": the system is built around messages that pass control from hand to hand.
 
@@ -43,7 +43,6 @@ The details of each part and the known limits are in [docs/status.md](docs/statu
 - No hard real time and no proven worst-case times: the bounds are measured, and the static estimate of `cargo xtask wcet` is far above the measures.
 - SMP is tested on 4 CPUs in QEMU under emulation, with HVF and Apple VZ by hand; nothing runs on 8 CPUs or on a board.
 - No speed against Linux is claimed; there is no measurement on AWS yet (#761).
-- A restart of the network service `netd` loses SSH on the public image until a reboot (#757).
 - After a stop of the data service that was not clean, a volume of 1 GiB is walked for about 70 s, and the first change on `/data` waits for it; `statvfs("/data")` can report a low count of free blocks for a while after space is freed (#651); `fcntl` and `flock` locks on `/data` answer `ENOLCK` (#868).
 - A FREEZE of the layered root is refused while a file of the live layer is open for writing, so a machine that keeps logs on the root will often meet the refusal (#747).
 - No hard links on the layered root and on `/data` (`link` answers `EMLINK`), and no hardware board yet.
@@ -55,7 +54,7 @@ The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) a
 **Next: the milestone 0.9.0**
 
 - Real time and the kernel: the steps held under B, a seventh audit of the kernel, the change of the level of a wait that is already running (#911).
-- Services that survive restarts and overload: the watchdog before REGISTER, the network programs that come back after `netd` (#757), the client side of a restarted service.
+- Services that survive restarts and overload: the watchdog before REGISTER, the client side of a restarted service.
 - Storage: the choice of a second volume format (#751), `fsx` and `fsstress` on `/data` and the layered root, and the name-change jobs of the layer service out of its loop (#910).
 - Network: LLQ and transmit checksum offload for the ENA path, a method of measurement on AWS and the first measurement against Linux on one vCPU. Until it is made, no speed against Linux is claimed.
 - Graphics: a budget for the compositor, a share of windows for each client tree and weston on the prerequisites that 0.8.0 brings.

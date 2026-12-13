@@ -40,7 +40,7 @@
 //!    process with status 1 inside a step of the stack, as `ff_mmap` does when
 //!    `mmap` fails; the status arrives and the device comes back;
 //! 10. `fast-layer --loss`: the echo is served, then the network service is
-//!     made to fault: the process ends with status 2 within two seconds after
+//!     made to fault: the process ends with status 75 within two seconds after
 //!     the line of the layer (the glue's table asks to end on the loss).
 
 use std::io::{Read, Write};
@@ -290,7 +290,7 @@ fn exit_in_call_run(run: &mut qemu::Run, notes: &mut Vec<String>) -> Result<(), 
 }
 
 /// The service ends while the program holds the device: the program ends
-/// with 2 after its line, and the shell sees the status.
+/// with 75 after its line, and the shell sees the status.
 fn loss_run(run: &mut qemu::Run, echo_host: u16, notes: &mut Vec<String>) -> Result<(), String> {
     run.send("fast-layer --loss; echo loss-status=$?")?;
     expect_all(run, &["fast-layer: loss serving"], LINE_WITHIN)?;
@@ -304,8 +304,8 @@ fn loss_run(run: &mut qemu::Run, echo_host: u16, notes: &mut Vec<String>) -> Res
         &[
             "fast-layer: crash sent",
             "init: net ended: fault",
-            "fast: the network service let the device go; the process ends",
-            "loss-status=2",
+            "posix: network service gone, process",
+            "loss-status=75",
         ],
         LINE_WITHIN,
     )?;
@@ -316,7 +316,7 @@ fn loss_run(run: &mut qemu::Run, echo_host: u16, notes: &mut Vec<String>) -> Res
         ));
     }
     notes.push(format!(
-        "the service faulted and the process ended with status 2 in {} ms",
+        "the service faulted and the process ended with status 75 in {} ms",
         took.as_millis()
     ));
     Ok(())

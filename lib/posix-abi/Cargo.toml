@@ -148,6 +148,9 @@ trace = ["trace/on"]
 # relibc-threads must fail on it.
 break-create-waits-child = ["thread-probe"]
 break-no-reconnect = []
+# Deliberate breakage (cargo xtask net-try restart breaks): a call that meets the end of the network
+# service answers ENETDOWN and the process goes on, as before #757.
+break-net-lost-stays = []
 # Deliberate breakage (cargo xtask random-restart-breaks): a process with no
 # channel to init never asks the process service for a new session
 # (EntropyRejoin).

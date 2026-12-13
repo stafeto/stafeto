@@ -2335,6 +2335,7 @@ fn move_files(c: &Handle<Channel>) -> bool {
     // The operations of the stopped threads that wait in the session with the
     // network service go: the new image gets the session itself, with the
     // descriptions of the descriptors that stay.
+    crate::net::exec_check();
     crate::net::abandon();
     let mut kept = [rt::fs::PreparedOpen {
         fd: 0,

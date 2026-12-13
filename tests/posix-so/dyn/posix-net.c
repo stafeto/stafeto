@@ -26,6 +26,9 @@
  *   posix-net dump               the service built with its feature probe-dump prints,
  *                                for each stream with an epoll record, the send queue,
  *                                the peer's window and the records (to its console)
+ *   posix-net crash              asks the service built with its feature probe to fault
+ *                                (`net-try restart`): `posix-net: crash sent N`; a service
+ *                                without the feature answers an unknown method and goes on
  *   posix-net readfile PATH N    N reads of the file PATH by pread in 32 KiB
  *                                pieces: the time of one read of the file
  *
@@ -4053,6 +4056,8 @@ static const struct {
 	{ "instances", instances },
 };
 
+extern int stafeto_fast_probe_crash(void);
+
 int main(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "exec-child") == 0)
@@ -4067,6 +4072,13 @@ int main(int argc, char **argv)
 		return stat_buffers();
 	if (argc == 2 && strcmp(argv[1], "dump") == 0)
 		return dump_interest();
+	if (argc == 2 && strcmp(argv[1], "crash") == 0) {
+		int sent = stafeto_fast_probe_crash();
+
+		printf("posix-net: crash sent %d\n", sent);
+		fflush(stdout);
+		return 0;
+	}
 	if (argc == 4 && strcmp(argv[1], "readfile") == 0)
 		return readfile(argv[2], atoi(argv[3]));
 	if (argc != 2 && argc != 3) {
