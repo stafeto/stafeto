@@ -103,8 +103,11 @@ unsafe extern "Rust" {
 
 /// Cleans `len` bytes at the kernel address `addr` to memory, to the
 /// point of coherency, with `dc cvac` by the smallest data cache line of
-/// CTR_EL0, then `dsb ish` [G18]: what a CPU that starts with its MMU and
-/// caches off reads from memory is what was cleaned.
+/// CTR_EL0, then `dsb sy` [G18]: what a CPU that starts with its MMU and
+/// caches off reads from memory is what was cleaned. The observers that read
+/// the lines, a CPU with its MMU off and an ITS or redistributor with no
+/// shareability, are outside the inner shareable domain, and only a full
+/// system barrier completes the clean for them (as Linux's dcache_clean_poc).
 #[inline(never)]
 pub fn clean_to_memory(addr: usize, len: usize) {
     let ctr: u64;
@@ -120,5 +123,5 @@ pub fn clean_to_memory(addr: usize, len: usize) {
         at += line;
     }
     // SAFETY: a barrier has no other effect.
-    unsafe { core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
 }

@@ -200,7 +200,7 @@ fn position(lines: &[&str], mnemonic: &str, operands: &str) -> Option<usize> {
 /// The orders that starting a CPU and sending an SGI need, which no
 /// QEMU machine can show (TCG has no cache and no weak order that
 /// reaches the GIC model): the start block is cleaned to memory with
-/// `dc cvac` and `dsb ish` before the PSCI call that starts the CPU, and
+/// `dc cvac` and `dsb sy` before the PSCI call that starts the CPU, and
 /// each SGI's register write follows its barrier (GICv2 `dmb ishst`
 /// before GICD_SGIR; GICv3 `dsb ishst`, ICC_SGI1R_EL1, `isb`).
 fn check_smp_order(text: &str) -> Result<(), String> {
@@ -214,10 +214,10 @@ fn check_smp_order(text: &str) -> Result<(), String> {
         .ok_or("clean_to_memory has no dc cvac")?;
     let dsb = clean
         .iter()
-        .rposition(|l| instruction(l).is_some_and(|(m, o)| m == "dsb" && o == "ish"))
-        .ok_or("clean_to_memory has no dsb ish")?;
+        .rposition(|l| instruction(l).is_some_and(|(m, o)| m == "dsb" && o == "sy"))
+        .ok_or("clean_to_memory has no dsb sy")?;
     if dsb < last_dc {
-        return Err("clean_to_memory: the dsb ish does not follow the dc cvac".into());
+        return Err("clean_to_memory: the dsb sy does not follow the dc cvac".into());
     }
     let start = need("kernel::smp::start_one")?;
     let cleaned = start
@@ -736,7 +736,7 @@ mod tests {
     fn smp_text(replace: &[(&str, &str)]) -> String {
         let mut text = String::from(
             "0 <karch::cache::clean_to_memory>:\n\
-             0: \tdc\tcvac, x8\n4: \tdsb\tish\n8: \tret\n\n\
+             0: \tdc\tcvac, x8\n4: \tdsb\tsy\n8: \tret\n\n\
              10 <kernel::smp::start_one>:\n\
              10: \tbl\t0x0 <karch::cache::clean_to_memory>\n\
              14: \tsmc\t#0x0\n\n\
@@ -773,7 +773,9 @@ mod tests {
         );
         // The clean without its dc cvac or its dsb.
         assert!(broken(&[("dc\tcvac, x8", "nop")]).contains("no dc cvac"));
-        assert!(broken(&[("4: \tdsb\tish", "4: \tnop")]).contains("no dsb ish"));
+        assert!(broken(&[("4: \tdsb\tsy", "4: \tnop")]).contains("no dsb sy"));
+        // A dsb ish is not enough for the observers outside the inner shareable domain.
+        assert!(broken(&[("4: \tdsb\tsy", "4: \tdsb\tish")]).contains("no dsb sy"));
         // A write before the barrier, or no barrier.
         assert!(broken(&[("dmb\tishst", "nop")]).contains("no dmb ishst"));
         assert!(
