@@ -152,10 +152,14 @@ pub const BUDGET_RIGHTS: Rights =
 /// (`budget_create` x6), as `_POSIX_SS_REPL_MAX`.
 pub const SS_REPL_MAX: u64 = 4;
 
-/// The least budget and the least period `budget_create` accepts, in
-/// nanoseconds (spec 8).
+/// The least budget, the least period and the longest period `budget_create`
+/// accepts, in nanoseconds (spec 8).
 pub const MIN_BUDGET_NS: u64 = 10_000;
 pub const MIN_PERIOD_NS: u64 = 100_000;
+/// The longest period `budget_create` accepts, a minute in nanoseconds (spec
+/// 8): its ticks, and the sums with the time now, fit a word at any counter
+/// the kernel knows.
+pub const MAX_PERIOD_NS: u64 = 60_000_000_000;
 
 /// Init's first handles (spec 13.3): the kernel puts them in the first
 /// entries of init's table, so each has generation 1.
@@ -280,7 +284,8 @@ pub const INIT_MSGBUF: u64 = INIT_STACK_TOP + 0x1000;
 /// System calls (spec 11). The number goes in the immediate of `svc #n`.
 /// Arguments go in x0-x9. On success x0 is 0 and the call's values are in
 /// x1 and up; on an error x0 holds the error code and nothing else
-/// changes. Registers from x10 up, SP_EL0, the flags, TPIDR_EL0 and the FP
+/// changes (`reply_receive` is the exception: its x1 says which half
+/// failed). Registers from x10 up, SP_EL0, the flags, TPIDR_EL0 and the FP
 /// and SIMD registers stay as they were, but for x10 and x11 of a
 /// `receive` that took something (`Notification`). Unknown numbers, 0 included, and
 /// reserved values of arguments fail with INVALID_ARGS; a narrow argument
@@ -368,7 +373,8 @@ pub enum Call {
     /// always counts it. A handle with no label makes every budget report label 0, so
     /// the creator gives each budget a labelled handle. INVALID_ARGS for a
     /// CPU that is not up, a budget below `MIN_BUDGET_NS` or above the
-    /// period, a period below `MIN_PERIOD_NS`, a level outside 1-63, or x6
+    /// period, a period below `MIN_PERIOD_NS` or above `MAX_PERIOD_NS`, a level
+    /// outside 1-63, or x6
     /// above `SS_REPL_MAX`.
     BudgetCreate = 38,
     /// x0 thread with MANAGE, x1 a new budget with BUDGET or 0, x2 the
@@ -398,9 +404,10 @@ pub enum Call {
     /// One entry into the kernel makes the reply and then waits for the
     /// next request or notification, as two separate sections under the
     /// object lock (spec 6.1, 6.6): a server whose budget is gone never
-    /// stays at EL0 between its reply and its receive. The checks of
-    /// `Reply` come first, then those of the handle, with no effect before
-    /// they pass. PEER_CLOSED of the reply half goes on to the receive; any
+    /// stays at EL0 between its reply and its receive. The checks run in
+    /// this order: the description in x1, the handle in x10 (BAD_HANDLE,
+    /// WRONG_TYPE, ACCESS_DENIED without RECEIVE), then the handles the
+    /// reply carries and the token, with no effect before they pass. PEER_CLOSED of the reply half goes on to the receive; any
     /// other error of the reply half returns in x0 and the receive does not
     /// run. On an error x0 holds it and x1 says which half failed: 0, nothing
     /// happened (the checks failed or the reply was refused), and the handles of
@@ -618,7 +625,7 @@ impl ObjectKind {
 ///
 /// | Bytes | Name | Owner |
 /// |---|---|---|
-/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (296 bytes) here, from offset 0 |
+/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 328 bytes) here, from offset 0 |
 /// | 1024-1055 | `HANDLES` | the handle values of a message |
 /// | 1056-1087 | `INFO` | an info word for each handle that came |
 /// | 1088-1119 | | unused |
@@ -890,7 +897,7 @@ pub const INFO_PROCESS_MEMORY: u64 = 2;
 /// returns `ProcessHandles::to_words` in x1-x3.
 pub const INFO_PROCESS_HANDLES: u64 = 3;
 /// KERNEL_STATS takes the system resource with KSTATS and returns
-/// `KernelStats::to_words` in x1-x8.
+/// `KernelStats::to_words` in x1-x9.
 pub const INFO_KERNEL_STATS: u64 = 4;
 /// MEMORY takes a memory object's handle, a device window's too, with no
 /// right needed, and returns `MemoryInfo::to_words` in x1-x4 (x4 is the object's reference
@@ -916,7 +923,7 @@ pub const INFO_THREAD_STATE: u64 = 6;
 /// needed, and returns `ChannelInfo::to_words` in x1-x4.
 pub const INFO_CHANNEL: u64 = 7;
 /// IRQ takes an interrupt binding's handle, with no right needed, and
-/// returns `IrqInfo::to_words` in x1-x3.
+/// returns `IrqInfo::to_words` in x1-x8.
 pub const INFO_IRQ: u64 = 8;
 /// LOG takes the system resource with KSTATS: it takes up to LOG_BATCH
 /// records of the kernel log that nobody showed or took, LOG_RECORD bytes

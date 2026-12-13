@@ -46,14 +46,23 @@
 //! lets the thread run its chunk and the next one back to back, and a thread that stays ready through the return of a chunk lags as well (`replenish` keeps the head's time in the past). The levels
 //! below all the budgets of a CPU need no `j`: in any window of `l` ticks they
 //! get at least `l` less the sum over the servers of `ceil(l / t) * c` (and
-//! the work above that has no budget), by the argument of the busy period.
+//! the work above that has no budget), by the argument of the busy period,
+//! and less the loans: a client with a budget that sends a request in the
+//! window adds up to one request of its server's work, `S_srv`, to what
+//! the levels above `low` take in `l` (`take_loan`, `owe`).
 //!
 //! The time the thread runs in the background is not charged to it: it costs
 //! the levels at `low` and below, which the budget does not promise anything.
 //! The time it runs there for a client above `low` is lent: the reply (or the
 //! next receive) gives it to the client's own server (`take_loan`, `owe`), so
-//! that a client with a budget pays for the work it asked for. A client that
-//! is itself a server on loan passes it on along the chain of requests.
+//! that a client with a budget pays for the work it asked for, where the
+//! server has a budget. A client that
+//! is itself a server on loan passes it on along the chain of requests. A
+//! server with no budget runs at its own level, and the kernel's
+//! `settle_loan` returns at once for it, so no budget pays its work; the
+//! requests of a client are limited by the client's own budget, so that work
+//! in one period is at most `c / C_send` times `S_srv`, with `C_send` the
+//! cost of one send and `S_srv` the work of the server for one request.
 //! Every loop is bounded by `MAX_REPLENISHMENTS`. The scheduler
 //! (kcore::sched) applies the levels; the kernel keeps the event in the
 //! heaps of the timers.
@@ -69,9 +78,9 @@ pub struct Replenishment {
     pub amount: u64,
 }
 
-/// The least budget and period the kernel accepts, in nanoseconds:
-/// budget_create checks them (spec 11).
-pub use abi::{MIN_BUDGET_NS, MIN_PERIOD_NS};
+/// The least budget and period and the longest period the kernel accepts, in
+/// nanoseconds: budget_create checks them (spec 11).
+pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
 
 /// The sporadic server of one thread, in counter ticks.
 pub struct Server {

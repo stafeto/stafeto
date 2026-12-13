@@ -46,8 +46,8 @@ pub struct Session {
     cleanup: Item,
 }
 
-// SAFETY: sessions are reached under the kernel's rules (spec 8.1): one
-// CPU, interrupts masked inside the kernel.
+// SAFETY: sessions are reached under the kernel's rules (spec 8.1): the OBJ
+// section guards their state, interrupts are masked inside the kernel.
 unsafe impl Send for Session {}
 
 /// Sessions whose places have not gone back.

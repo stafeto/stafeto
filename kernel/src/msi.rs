@@ -49,8 +49,6 @@ pub struct Msi {
     bound: u64,
     /// The process whose pool holds it, and whose shell it holds.
     payer: NonNull<Process>,
-    /// The level the cleanup that retired the device ran at.
-    level: u8,
     /// The wait of its portion for the MAPD with V = 0 to run.
     wait: Wait,
     /// Its place in the cleanup queue once nothing refers to it.
@@ -120,7 +118,6 @@ pub fn create(
         events,
         bound: 0,
         payer,
-        level: 0,
         wait: Wait::new(),
         cleanup: Item::new(),
     };
@@ -285,7 +282,6 @@ pub unsafe fn clean(m: NonNull<Msi>, level: u8) {
     // device holds its shell, whose reference goes last.
     unsafe {
         let payer = (*m.as_ptr()).payer;
-        (*m.as_ptr()).level = level;
         process::paid_free(payer, m);
         LIVE.gone(m);
         process::release_shell(payer, level);

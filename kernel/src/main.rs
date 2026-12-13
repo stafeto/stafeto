@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The stafeto kernel. Milestone 1.2c: boot, read the device tree and the
-//! boot image, set up the kernel's memory, the interrupt controller, the
-//! timer and the scheduler, report, and start init from the boot image;
-//! init's end ends the run. Test builds run the kernel tests and start no
-//! init.
+//! The stafeto kernel. Boot, read the device tree and the boot image, set up
+//! the kernel's memory, the interrupt controller, the timer and the
+//! scheduler, report, and start init from the boot image; init's end ends
+//! the run. Test builds run the kernel tests and start no init.
 
 #![no_std]
 #![no_main]
@@ -150,6 +149,12 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
         kprintln!("boot image {:#x}..{:#x}", r.base, r.end());
     }
     kprintln!("cpu        MIDR_EL1 {:#x}", arch::registers::midr_el1());
+    let ctr = arch::registers::ctr_el0();
+    kprintln!(
+        "cpu        CTR_EL0 {ctr:#x} IDC {} DIC {}",
+        (ctr >> 28) & 1,
+        (ctr >> 29) & 1
+    );
     let [code, rodata, data] = &init.segments;
     kprintln!(
         "init       entry {:#x}, stack {:#x}, code {:#x?}, rodata {:#x?}, data {:#x?}",

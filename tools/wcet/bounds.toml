@@ -3,7 +3,7 @@ counter_read = 0
 
 [dispatch]
 function = "kernel::syscall::dispatch"
-restart = "kernel::syscall::mem::go_on"
+restart = "kernel::syscall::go_on"
 
 [[call]]
 name = "HandleClose"
@@ -259,13 +259,13 @@ bound = 1
 why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
 
 [[loop]]
-function = "kernel::syscall::mem::go_on"
+function = "kernel::syscall::go_on"
 at = "0x234"
 bound = 1
 why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time, which B does not hold"
 
 [[loop]]
-function = "kernel::syscall::mem::go_on"
+function = "kernel::syscall::go_on"
 at = "0x27c"
 bound = 8
 why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo::MAX_CPUS = 8"
@@ -970,109 +970,109 @@ why = "the loops of a turn of the way out that frees retired objects: the epochs
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x498"
+at = "0x4b0"
 bound = 9
 why = "the waiters of one portion of the stage Close of a channel: CLOSE_PORTION = 8 units, one for each head at least, and the look that ends the loop (channel::clean)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x6c4"
+at = "0x6e8"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x8c8"
+at = "0x8e4"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x8d8"
+at = "0x8f4"
 bound = 7
 why = "the frames one step of a page list gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (kcore::pagelist::PageList::release_collect)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xb40"
+at = "0xb5c"
 bound = 7
 why = "the pages one step of a page log gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xee0"
+at = "0xf00"
 bound = 64
 why = "the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1920"
+at = "0x1958"
 bound = 8
 why = "the epochs of the CPUs a retired object waits for: at most MAX_CPUS = 8 (qsbr::GRACE)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x194c"
+at = "0x1980"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1f90"
+at = "0x1f94"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a00"
+at = "0x1a2c"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a64"
+at = "0x1a90"
 bound = 8
 why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thread is two units at least)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b08"
+at = "0x1b2c"
 bound = 8
 why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b74"
+at = "0x1b98"
 bound = 128
 why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1bec"
+at = "0x1c0c"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2044"
+at = "0x2040"
 bound = 13
 why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2110"
+at = "0x2108"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1de0"
+at = "0x1de8"
 bound = 128
 why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
 
 [[indirect]]
 function = "kernel::qsbr::reclaim"
-at = "0x34c"
+at = "0x348"
 targets = ["kernel::irq::reclaim", "kernel::process::teardown::reclaim_asid", "kernel::smp::probe_reclaim"]
 why = "the function a retired object was given at qsbr::retire: the binding of an interrupt, the address space of an ended process, and the probe of the CPUs' quiescent points"
 
@@ -1084,9 +1084,9 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-at = "0x30"
-bound = 1001
-why = "one segment of a wait for the ITS: POLLS = 1000 reads of GITS_CREADR and the look that ends the loop (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
+at = "0x48"
+bound = 33
+why = "one segment of a wait for the ITS: POLLS = 32 reads of GITS_CREADR and the look that ends the loop; the loop also ends at a pending interrupt (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
 
 [[loop]]
 function = "kernel::irq::clean"
@@ -1120,15 +1120,15 @@ why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 an
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x196c"
+at = "0x19a0"
 bound = 8
-why = "the second header of the loop over the CPUs that has something to take (the one at 0x1884): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
+why = "the second header of the loop over the CPUs that has something to take (the one at 0x1980): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1fb0"
+at = "0x1fb4"
 bound = 8
-why = "the second header of the loop over the CPUs that has something to take (the one at 0x1ec0): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
+why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 # The time budgets (kcore::budget, kcore::sched): the queue of replenishments
 # holds MAX_REPLENISHMENTS = 4 entries, so every loop over it runs 4 times at

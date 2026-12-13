@@ -1836,6 +1836,30 @@ impl Default for Armed {
     }
 }
 
+/// The word of a boost ask between CPUs: the level in bits 0-5, the ceiling
+/// in bits 6-11, and bit 12 that says there is one.
+pub const fn pack_boost(level: u8, ceiling: u8) -> u16 {
+    1 << 12 | (ceiling as u16 & 0x3f) << 6 | (level as u16 & 0x3f)
+}
+
+/// The level and the ceiling of a word of `pack_boost`.
+pub const fn unpack_boost(word: u16) -> (u8, u8) {
+    ((word & 0x3f) as u8, ((word >> 6) & 0x3f) as u8)
+}
+
+/// The word of an ask to end a thread between CPUs: the cause in bits 0-7,
+/// bit 8 when the owner drops the kernel's reference, and bit 9 that says
+/// there is one.
+pub const fn pack_exit(held: bool, cause: u8) -> u16 {
+    0x200 | (held as u16) << 8 | cause as u16
+}
+
+/// The cause and whether the owner drops the reference, of a word of
+/// `pack_exit`.
+pub const fn unpack_exit(word: u16) -> (u8, bool) {
+    ((word & 0xff) as u8, word & 0x100 != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4445,5 +4469,25 @@ mod tests {
         // SAFETY: as above.
         let lent = unsafe { w.s.take_loan(s, 15 * MS) };
         assert_eq!(lent, MS);
+    }
+
+    /// The words of the asks between CPUs give back what went in, and a word
+    /// that carries one is never 0.
+    #[test]
+    fn the_words_of_boost_and_exit_asks_round_trip() {
+        for level in 0..64u8 {
+            for ceiling in 0..64u8 {
+                let word = pack_boost(level, ceiling);
+                assert_ne!(word, 0);
+                assert_eq!(unpack_boost(word), (level, ceiling));
+            }
+        }
+        for cause in 0..=255u8 {
+            for held in [false, true] {
+                let word = pack_exit(held, cause);
+                assert_ne!(word, 0);
+                assert_eq!(unpack_exit(word), (cause, held));
+            }
+        }
     }
 }

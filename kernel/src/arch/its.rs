@@ -17,7 +17,8 @@
 //! against the last count of commands run that anyone saw, which only lags. Commands are counted in 64 bits (`SENT`):
 //! a call waits for a count, and what the ITS has run is that count less
 //! the commands it has still to read (kcore::its::done). A wait is one
-//! segment of POLLS reads of GITS_CREADR at most in a call (`wait_once`),
+//! segment of POLLS reads of GITS_CREADR at most in a call (`wait_once`; it
+//! ends at a pending interrupt too),
 //! and in a portion of cleanup one look at the count (`step`). Programs
 //! never reach the registers or the tables: the ITS maps events of a
 //! device to LPIs on behalf of the kernel alone.
@@ -37,7 +38,8 @@ use kcore::sync::{SetOnce, Ticket};
 
 /// Reads of GITS_CREADR in one segment of a wait: a segment is what the
 /// kernel spends outside `OBJ` between two looks at the system (spec 8.1).
-const POLLS: u32 = 1000;
+/// The segment ends earlier at a pending interrupt (`wait_once`).
+const POLLS: u32 = 32;
 /// With the feature `its-slow`: the reads of GITS_CREADR a wait makes past
 /// the one that shows the commands done, five segments.
 #[cfg(feature = "its-slow")]
@@ -519,9 +521,11 @@ fn setup(
     cache::clean_to_memory(prop_va, its::PROP_TABLE_BYTES);
     PROP_VA.store(prop_va, Ordering::Relaxed);
     PROP_PA.store(prop_pa, Ordering::Relaxed);
+    #[cfg(feature = "its-int")]
     let mut tables = [0u64; cpu::MAX_CPUS];
     #[cfg(feature = "its-int")]
     let (mut dt_pa, mut ct_pa) = (0, 0);
+    #[cfg_attr(not(feature = "its-int"), allow(unused_variables))]
     for (n, table) in PEND_PA.iter().take(cpus).enumerate() {
         // The pending table needs 64 KiB alignment, which only a block of
         // 16 frames has; the allocator takes blocks back whole, so the rest
@@ -529,7 +533,10 @@ fn setup(
         let (va, pa) = boot_block(4);
         cache::clean_to_memory(va, its::PEND_TABLE_BYTES);
         table.store(pa, Ordering::Relaxed);
-        tables[n] = pa;
+        #[cfg(feature = "its-int")]
+        {
+            tables[n] = pa;
+        }
     }
 
     for (n, page) in pages.into_iter().enumerate() {
@@ -566,12 +573,9 @@ fn setup(
         } else {
             ct_pa = pa;
         }
-        write64(
-            at,
-            its::baser(old, pa, table.pages, page, share, cache_attr),
-        );
-        let new = read64(at);
         let want = its::baser(old, pa, table.pages, page, share, cache_attr);
+        write64(at, want);
+        let new = read64(at);
         kprintln!(
             "its baser{n} type {:#x} esz {entry} page {page:#x} pages {} ids {:#x} share {} cache {} was {old:#x}",
             its::baser_type(old),
@@ -951,7 +955,7 @@ pub fn mapped(target: u64) -> bool {
 }
 
 /// Waits for the commands up to `pos` in segments of POLLS reads of
-/// GITS_CREADR; the longest segment is counted (`longest`). The ITS that has
+/// GITS_CREADR (a segment ends at a pending interrupt, and the next one goes on); the longest segment is counted (`longest`). The ITS that has
 /// not moved for STALL_SECONDS is stopped: the kernel stops, naming the
 /// command (`what`). For the boot and the kernel tests, which hold nothing;
 /// a call of a program waits one segment (`wait_once`).
@@ -967,8 +971,8 @@ pub fn wait(pos: Position, what: &str) {
     }
 }
 
-/// One segment of a wait: POLLS reads of GITS_CREADR at most, outside
-/// `OBJ` (spec 8.1), counted for the longest segment. True when the
+/// One segment of a wait: POLLS reads of GITS_CREADR at most, fewer when an
+/// interrupt is pending, outside `OBJ` (spec 8.1), counted for the longest segment. True when the
 /// commands up to `pos` ran. The call of a program that waited for its
 /// event to be mapped says whether they did (irq_bind, x4): the mapping
 /// takes effect when the ITS has run the commands, and a vector that
@@ -982,6 +986,12 @@ pub fn wait_once(pos: Position) -> bool {
     for _ in 0..POLLS {
         if reached(pos) {
             seen = true;
+            break;
+        }
+        // The first read is made whatever is pending; after a read that
+        // shows nothing the segment ends at an interrupt.
+        #[cfg(not(feature = "break-its-wait-no-poll"))]
+        if super::irq_pending() {
             break;
         }
     }

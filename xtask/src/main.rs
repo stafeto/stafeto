@@ -1958,6 +1958,10 @@ enum Variant {
     /// guards B_4 must fail.
     TestIcountItsSlow,
     TestIcountItsLoop,
+    /// The kernel tests with an ITS that seems slow and a wait that does not
+    /// end at a pending interrupt (`break-its-wait-no-poll`): the test
+    /// `its_wait_ends_at_a_pending_interrupt` must fail.
+    TestItsWaitNoPoll,
     TestIcountItsSlowEl0,
     TestIcountItsLoopEl0,
     /// The self-test of the ITS (kernel feature `its-int`, `cargo xtask
@@ -2092,7 +2096,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 83] = [
+    const ALL: [Variant; 84] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2132,6 +2136,7 @@ impl Variant {
         Variant::ItsProbe,
         Variant::TestIcountItsSlow,
         Variant::TestIcountItsLoop,
+        Variant::TestItsWaitNoPoll,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
         Variant::ItsInt,
@@ -2223,6 +2228,7 @@ impl Variant {
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
             Variant::TestIcountItsLoop => Some("icount,its-slow,break-its-loop"),
+            Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
             Variant::ItsInt => Some("its-int"),
@@ -2332,6 +2338,7 @@ impl Variant {
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
             Variant::TestIcountItsLoop => "stafeto-ktest-icount-its-loop",
+            Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
             Variant::ItsInt => "stafeto-its-int",
@@ -2895,7 +2902,7 @@ commands:
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
-  its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion a test fails
+  its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
             notification's goes with the budget)
@@ -3898,15 +3905,28 @@ fn uart_breaks() -> Result<(), String> {
 /// and the bounds (B_4 with the takes, the segment of a wait, the longest
 /// stretch) hold, because a portion looks at the count once and queues its
 /// object again. With the portion that waits in a loop (`break-its-loop`) the
-/// run fails.
+/// run fails, and with the wait that ignores a pending interrupt
+/// (`break-its-wait-no-poll`) the test of that wait fails.
 fn its_slow() -> Result<(), String> {
     kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsSlow)?;
     match kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop) {
         Err(why) => {
             println!("its-slow: the teardown that waits in one portion is caught: {why}");
+        }
+        Ok(_) => {
+            return Err("the teardown that waits in one portion passed the kernel tests".into());
+        }
+    }
+    // The wait that does not end at a pending interrupt fails its own test.
+    match kernel_tests(&qemu::VIRT_ITS, Variant::TestItsWaitNoPoll) {
+        Err(why) if why.contains("its_wait_ends_at_a_pending_interrupt") => {
+            println!("its-slow: the wait that ignores a pending interrupt is caught: {why}");
             Ok(())
         }
-        Ok(_) => Err("the teardown that waits in one portion passed the kernel tests".into()),
+        Err(why) => Err(format!(
+            "the wait that ignores a pending interrupt failed another way: {why}"
+        )),
+        Ok(_) => Err("the wait that ignores a pending interrupt passed the kernel tests".into()),
     }
 }
 
@@ -14238,7 +14258,10 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         Variant::Trace => measure::record_as(m, &lines, "trace "),
         Variant::TestIcount => measure::record_as(m, &lines, measure::ICOUNT),
         // The numbers of a debug build stay out of the files of measures.
-        Variant::TestIcountStamps | Variant::TestIcountItsSlow | Variant::TestIcountItsLoop => {}
+        Variant::TestIcountStamps
+        | Variant::TestIcountItsSlow
+        | Variant::TestIcountItsLoop
+        | Variant::TestItsWaitNoPoll => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())

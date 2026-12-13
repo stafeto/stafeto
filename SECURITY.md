@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release series receives security fixes. That is the series 0.7 today. There are no installed systems to keep running, so fixes are not backported to older series.
+Only the latest release series receives security fixes. That is the series 0.8 today. There are no installed systems to keep running, so fixes are not backported to older series.
 
 ## Reporting a vulnerability
 

@@ -37,6 +37,9 @@ its-slow = []
 # teardown commands waits in one portion, in a loop, as the first version did:
 # with `its-slow` the bound of B_4 must fail (xtask kernel-test its-loop).
 break-its-loop = ["its-slow"]
+# The segment of a wait for the ITS does not end at a pending interrupt
+# (xtask its-slow): the test its_wait_ends_at_a_pending_interrupt must fail.
+break-its-wait-no-poll = ["its-slow"]
 # The first look of the self-test of the ITS (xtask its-int): the kernel maps
 # one event of a device of its own to the collection of each CPU, has the ITS
 # raise it by INT, and prints the LPI each CPU received. Never in a shipped

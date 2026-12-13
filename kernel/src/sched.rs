@@ -558,7 +558,8 @@ pub fn serve_level(t: NonNull<Thread>) {
                 && (t.as_ref().boost_token != 0
                     || matches!(thread::long(t), Some(thread::Long::Receive(_))))
             {
-                k.s.boost(t, (boost & 0x3f) as u8, ((boost >> 6) & 0x3f) as u8, true);
+                let (level, ceiling) = kcore::sched::unpack_boost(boost);
+                k.s.boost(t, level, ceiling, true);
             }
             channel::requeue(t, k)
         }
@@ -576,7 +577,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
     crate::obj::assert_held();
     // The cause, a priority, in bits 0-7; bit 8 hands the reference over.
     let ask = crate::cmd::take_exit(t);
-    let cause = (ask & 0xff) as u8;
+    let (cause, hand_over) = kcore::sched::unpack_exit(ask);
     let budget = locked(|k| {
         // SAFETY: the thread is alive and of this CPU, so its link is read
         // safely; a thread parked after the asker sent EXIT stands in the
@@ -603,7 +604,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         // SAFETY: the thread had the budget, and the scheduler let it go.
         unsafe { crate::budget::unbound(server, cause) };
     }
-    if ask & 0x100 != 0 {
+    if hand_over {
         // SAFETY: the reference is the one `start` took, which the ask
         // handed to this CPU.
         unsafe { thread::release(t, cause) };

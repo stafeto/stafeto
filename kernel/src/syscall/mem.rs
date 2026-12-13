@@ -3,9 +3,7 @@
 
 //! The calls of memory objects (spec 7, 11): mem_create, mem_map, mem_unmap and mem_protect, long calls in portions.
 
-use super::{
-    Args, Values, caller, cause, dispatch, lookup, objects, restart, run_portions, set_result,
-};
+use super::{Args, Values, caller, cause, lookup, objects, restart, run_portions, set_result};
 use crate::arch::timer as clock;
 use crate::memory::{self, Memory};
 use crate::object::Object;
@@ -19,60 +17,6 @@ use kcore::args::{
     MemoryKind, access_arg, memory_kind_arg, memory_size_arg, protect_access_arg, range_arg,
 };
 use kcore::maps::Mapping;
-
-/// The next entry of the long call `long` of `thread` (spec 7.7), which
-/// started over after an interrupt. An entry with the call's number goes
-/// on where the call stopped, wherever its `svc` stands, with no check made
-/// again, and its portions count from this entry. An entry with another
-/// number gives the long call up as the caller's leaving does, what the
-/// call held going at the thread's priority (thread::drop_long): a stretch
-/// of its own, which counts toward the longest portion (KERNEL_STATS x5).
-/// With an interrupt pending the entry then starts over at its `svc`
-/// (`restart`), and call `number` runs the usual way on the next entry;
-/// otherwise it runs at once. Kept out of `dispatch`: inlined, its loop
-/// back into `dispatch` lengthens the entry of every call.
-#[inline(never)]
-pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
-    let entry = clock::now();
-    if number != long.call().number() {
-        // SAFETY: the running thread is alive, and nothing uses what its
-        // call held afterwards.
-        unsafe { objects(|| thread::drop_long(thread, cause(thread))) };
-        cleanup::count_portion(entry);
-        sched::entry_polled();
-        if arch::irq_pending() {
-            return restart(thread);
-        }
-        // The poll above ended the entry's interval; the call starts one.
-        sched::entry_started();
-        return dispatch(thread, number);
-    }
-    match long {
-        Long::Create(m) => make(thread, m, entry),
-        Long::Change(on) => portions(thread, on, entry, None),
-        Long::Spawn(child) => super::proc::process_create_second(thread, child, entry),
-        Long::Quiet { epoch, limit } => quiet(thread, epoch, limit),
-        Long::Receive(handle) => super::messages::receive_second(thread, handle, entry),
-    }
-}
-
-/// The wait of a suspension for every CPU (`Long::Quiet`): over once each
-/// CPU has passed a quiescent point since the gate went up; otherwise the
-/// laggards are asked again and the call starts over, with a CPU that has
-/// not answered in two seconds a stop of the kernel.
-fn quiet(thread: NonNull<Thread>, epoch: u64, limit: u64) {
-    if crate::qsbr::passed(epoch) {
-        crate::qsbr::end_wait();
-        thread::end_long(thread);
-        return set_result(thread, Ok(Values::none()));
-    }
-    assert!(
-        clock::now() < limit,
-        "a CPU did not reach a quiescent point"
-    );
-    crate::qsbr::kick(epoch);
-    restart(thread);
-}
 
 /// mem_create(x0 size, x1 flags, x2 resource): a memory object of `size`
 /// bytes, whole pages from one page to abi::MAX_MEMORY, whose frames the
@@ -146,7 +90,7 @@ pub(super) fn mem_create(thread: NonNull<Thread>, a: &Args) {
 /// or NO_MEMORY, the only error that comes late, and the object goes at
 /// the caller's priority.
 #[inline(never)]
-fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
+pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
     // A portion fills the object (one section for its frames); once it is
     // whole, the stretch after the next poll puts its handle in the table.
     let Some((_, start)) = run_portions(thread, entry, || {
@@ -392,7 +336,12 @@ fn sync_next(target: NonNull<crate::process::Process>, next: Option<Frames>) -> 
 /// BAD_STATE (process::abandon_change). Either way the call's reference to
 /// the process goes, at the caller's priority.
 #[inline(never)]
-fn portions(thread: NonNull<Thread>, mut on: Change, entry: u64, mut ready: Option<Frames>) {
+pub(super) fn portions(
+    thread: NonNull<Thread>,
+    mut on: Change,
+    entry: u64,
+    mut ready: Option<Frames>,
+) {
     let Some((_, start)) = run_portions(thread, entry, || {
         let section = crate::obj::lock();
         let step = process::step_change(&mut on, process::frames_of(&ready.take()));

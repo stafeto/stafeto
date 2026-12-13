@@ -42,7 +42,7 @@ bounded, and how to measure them.
 | `OBJ_HOLD_MAX` | 4 000 | longest hold of `OBJ`, instructions (icount) |
 | `B4_MAX` | 32 000 | B_4, below |
 | `S5_ICOUNT_MAX` | 3 063 | S5 on one CPU, instructions |
-| `S5X_HVF_MAX` | 294 / 101 (GICv3), 340 / 216 (GICv2) | median of S5x on HVF, ticks of 41.67 ns (24 MHz): target in WFI / behind a lower thread; the guard of a regression |
+| `S5X_HVF_MAX` | 9 150 / 2 550 ns (GICv3), none yet (GICv2) | median of S5x on HVF in nanoseconds (ticks of the 24 MHz counter, 41.67 ns each, times the period): target in WFI / behind a lower thread; the guard of a regression |
 
 `S5X_HVF_MAX` is the guard of a regression: it bounds the median, which a host
 that preempts a vCPU leaves alone. The real-time limit of S5x bounds the longest
@@ -50,9 +50,13 @@ request, and the board (stage 7) gives it.
 
 Each take of `OBJ` waits for at most the holds of the N - 1 other CPUs, so a
 stretch between two polls for an interrupt that runs C instructions and takes
-`OBJ` k times blocks for C + k * (N - 1) * `OBJ_HOLD_MAX`, and B_N is the
-largest of these over the stretches, and B + (N - 1) * `OBJ_HOLD_MAX` for the
-rows of B. The measuring images count k from the tickets of the lock: `cargo
+`OBJ` k times blocks for C + k * (N - 1) * `OBJ_HOLD_MAX` + C_cmd + C_copy,
+and B_N is the largest of these over the stretches, and B + (N - 1) *
+`OBJ_HOLD_MAX` + C_cmd + C_copy for the rows of B. C_cmd is the work of the
+commands other CPUs posted, which the CPU takes in the turn of its SGI (a batch
+of at most 8 threads, `cmd::serve_batch`), and C_copy the wait for the copy of
+a message another CPU is making, at most one copy of 960 bytes of that CPU:
+no measurement of either number is recorded yet. The measuring images count k from the tickets of the lock: `cargo
 xtask kernel-test 512M icount` prints the longest stretch for each k
 (`OBJ takes`) and for each kind of section (`obj takes of kind`), B_2, B_4,
 B_8, and fails B + 3 * `OBJ_HOLD_MAX` above `B4_MAX` and B_4 with the takes
@@ -248,8 +252,8 @@ thread whose wake is on its way (`info_in_flight`).
   four CPUs for their load give their POSIX records `ALL_CPUS`. On four
   CPUs `nproc` in the shell says 2, and `taskset -c 3` is refused.
 - **Stack instances of the network service (#615).** `netd` runs one instance of its stack for
-  each CPU of its mask, at most four, as a thread above every POSIX process (level 35, the switch
-  36). In the normal images the mask is `GENERAL_CPUS`, so the instances stand on CPUs 0 and 1;
+  each CPU of its mask, at most four, as a thread above every POSIX process (level 48, the switch
+  58). In the normal images the mask is `GENERAL_CPUS`, so the instances stand on CPUs 0 and 1;
   the images of the measurement give `netd` all four. A process that stands on CPU 1 shares it
   with the instance of CPU 1 when its session is homed there, and the instance runs above it,
   so it keeps the same backstop as the switch: after `SWITCH_RUN_NS` (2 ms) without a rest of

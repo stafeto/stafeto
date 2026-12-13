@@ -57,9 +57,11 @@ static OWNER: AtomicUsize = AtomicUsize::new(0);
 /// ticks (instructions under `-icount`), written by the holder.
 #[cfg(feature = "measure")]
 static SINCE: AtomicU64 = AtomicU64::new(0);
-/// What the section serves: a call's number, or an entry's tag (`ENTRY_*`).
-#[cfg(feature = "measure")]
-static SERVING: AtomicU64 = AtomicU64::new(0);
+// What a section serves (a call's number, or an entry's tag, `ENTRY_*`) is
+// named by `serving` before the section is taken, in the CPU's own
+// `Local::measure`, and read by the same CPU when the section ends: a CPU
+// that waits for `OBJ` names its section without touching what the holder's
+// is called.
 /// The longest hold of each kind of section, by what it served. A section
 /// no entry named is the code of a test, and counts in kind 0 alone.
 #[cfg(feature = "measure")]
@@ -94,17 +96,28 @@ pub const CLEAN_MSI: u64 = 56;
 pub const CLEAN_BUDGET: u64 = 57;
 
 /// Names what the section being entered serves, for the longest hold's
-/// report: only the images that measure keep it. A section that is not
+/// report: only the images that measure keep it. Called before the section
+/// is taken, by the CPU that takes it. A section that is not
 /// named does not count toward `OBJ_HOLD_MAX`.
 #[inline(always)]
 pub fn serving(_what: u64) {
     #[cfg(feature = "measure")]
     {
-        SERVING.store(_what, Relaxed);
+        let own = &crate::local::local().measure;
+        own.named.store(_what, Relaxed);
         if _what != 0 {
-            LAST_KIND.store(_what as u32, Relaxed);
+            own.last_kind.store(_what as u32, Relaxed);
         }
     }
+}
+
+/// `serving` for the portion of cleanup of the kind `what` (a `CLEAN_*`),
+/// which the kernel tests also note as seen (`cleanups_seen`).
+#[inline(always)]
+pub fn serving_clean(what: u64) {
+    serving(what);
+    #[cfg(all(feature = "ktest", obj_checks))]
+    cleanup_seen(what);
 }
 
 /// A section under `OBJ`: dropping the guard gives the lock back.
@@ -142,7 +155,9 @@ fn acquire(me: usize) {
     crate::smpm::waited(crate::arch::timer::now_unordered().wrapping_sub(began));
     OWNER.store(me, Relaxed);
     #[cfg(feature = "measure")]
-    SINCE.store(crate::arch::timer::now_unordered(), Relaxed);
+    {
+        SINCE.store(crate::arch::timer::now_unordered(), Relaxed);
+    }
 }
 
 impl Drop for Section {
@@ -158,11 +173,12 @@ fn release() {
     #[cfg(feature = "measure")]
     {
         let held = crate::arch::timer::now_unordered().wrapping_sub(SINCE.load(Relaxed));
-        let kind = (SERVING.load(Relaxed) as usize).min(KINDS - 1);
+        let named = &crate::local::local().measure.named;
+        let kind = (named.load(Relaxed) as usize).min(KINDS - 1);
         if held > BY_KIND[kind].load(Relaxed) {
             BY_KIND[kind].store(held, Relaxed);
         }
-        SERVING.store(0, Relaxed);
+        named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
@@ -238,10 +254,6 @@ pub fn abandon() {
 #[cfg(feature = "measure")]
 pub const TAKES_KEPT: usize = 16;
 
-/// What the last named section served, which names a stretch.
-#[cfg(feature = "measure")]
-static LAST_KIND: AtomicU32 = AtomicU32::new(0);
-
 #[cfg(feature = "measure")]
 struct Stretch {
     /// The counter when the stretch began, 0 when none is open.
@@ -275,7 +287,7 @@ pub fn stretch_ends(now: u64) {
         let takes = OBJ.tickets().wrapping_sub(s.tickets.load(Relaxed) as u16);
         let k = usize::from(takes).min(TAKES_KEPT);
         let took = now.wrapping_sub(since);
-        let kind = LAST_KIND.load(Relaxed);
+        let kind = crate::local::local().measure.last_kind.load(Relaxed);
         if took > s.longest[k].load(Relaxed) {
             s.longest[k].store(took, Relaxed);
             s.kind[k].store(kind, Relaxed);
@@ -311,7 +323,7 @@ pub fn stretch_begins(now: u64) {
     let s = &STRETCH[crate::arch::cpu::this().index()];
     s.since.store(now, Relaxed);
     s.tickets.store(u32::from(OBJ.tickets()), Relaxed);
-    LAST_KIND.store(0, Relaxed);
+    crate::local::local().measure.last_kind.store(0, Relaxed);
 }
 
 /// The stretch open on this CPU counts for nothing: the code of a test runs

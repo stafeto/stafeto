@@ -71,6 +71,21 @@ pub struct Local {
     /// without the feature has the layout it had.
     #[cfg(feature = "stamps")]
     pub stamps: crate::stamps::Stamps,
+    /// What the next section of this CPU serves (`obj::serving`), the kind
+    /// of its last named section for the stretch (`obj::stretch_ends`) and
+    /// the counter when its call began (syscall::dispatch): the images that
+    /// measure keep them, after the other fields, so that the kernel as it
+    /// ships has the layout it had.
+    #[cfg(feature = "measure")]
+    pub measure: Measure,
+}
+
+/// The notes of the images that measure, written by the CPU that owns them.
+#[cfg(feature = "measure")]
+pub struct Measure {
+    pub named: core::sync::atomic::AtomicU64,
+    pub last_kind: core::sync::atomic::AtomicU32,
+    pub call_began: core::sync::atomic::AtomicU64,
 }
 
 // SAFETY: a CPU reaches only its own `Local` (`local`), with interrupts
@@ -98,6 +113,12 @@ impl Local {
             firings: [const { UnsafeCell::new(MaybeUninit::zeroed()) }; LEVELS],
             #[cfg(feature = "stamps")]
             stamps: crate::stamps::Stamps::new(),
+            #[cfg(feature = "measure")]
+            measure: Measure {
+                named: core::sync::atomic::AtomicU64::new(0),
+                last_kind: core::sync::atomic::AtomicU32::new(0),
+                call_began: core::sync::atomic::AtomicU64::new(0),
+            },
         }
     }
 }

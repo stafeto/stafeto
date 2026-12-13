@@ -84,7 +84,7 @@ The tables of the layered images (`OS_TEST_LAYER_TABLE`, `TABLE_LAYERED` and `QE
 - **A squash fails past 1,024 deletion marks.** The SQUASH of a range reads the marks and the opaque markers of all its layers into one table of 1,024 places and 48 KiB of paths before it moves anything. A range that holds more fails with NO_SPACE and leaves the layers as they were. A volume that holds 16 layers with more than 1,024 marks in the whole stack can still squash a shorter range with fewer marks; until one range goes, FREEZE stays TOO_MANY.
 - **Deletions take room.** A mark of deletion is an entry of the index like a name, so a tree that is removed from the lower set takes as many entries as it has names, and the 10,240 are shared by the names and the marks of all layers.
 - **No hard links.** `link` is EMLINK on the layered root and on `/data`.
-- **The first write of a lower file copies it.** The copy of the whole file comes before the write (about 8 MiB/s on gp3); a program of the lower set is never copied (EROFS).
+- **The first write of a lower file copies it.** The copy of the whole file comes before the write (about 2.9 MiB/s, measured on a t4g.small); a program of the lower set is never copied (EROFS).
 
 ## The command `layer`
 

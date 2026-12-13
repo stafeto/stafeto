@@ -692,7 +692,8 @@ pub const DATA_PROBE_TABLE: &[Record] =
 /// The host key service (services/datakey): a client of `datafs` and of the file service that
 /// puts the SSH host key of the volume into `/etc/dropbear` and says READY, and keeps a new key on
 /// the volume. It is a service for init (READY and the heartbeat, one a second while it waits for
-/// the key of the boot script) and ends once it has done. It follows `datafs` in the table, its first
+/// the key of the boot script) and, with a volume, stays to keep the account files (`keep.rs`); with
+/// no volume it ends once it has said READY. It follows `datafs` in the table, its first
 /// request waits for the end of the start of `datafs`, the volume mounted or not, and it works at 30
 /// like the other clients of the volume. Its start (the format of a blank volume may be what it waits
 /// for) is watched for 30 s.

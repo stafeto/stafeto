@@ -105,7 +105,8 @@ enum Backing {
 }
 
 // SAFETY: memory objects are reached under the kernel's rules (spec 8.1):
-// one CPU, interrupts masked inside the kernel.
+// the OBJ section guards their state, interrupts are masked inside the
+// kernel.
 unsafe impl Send for Memory {}
 
 /// Memory objects whose places have not gone back.

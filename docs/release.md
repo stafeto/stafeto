@@ -39,6 +39,7 @@ Do these in this order, and set no tag before every line holds. The version bump
 4. The full local `cargo xtask ci` is green on the commit to be tagged.
 5. `README.md`, `docs/status.md` and the notes say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`): the kernel size and the number of system calls against the tree, the commands and links the documents quote, the table of the documents and the map of directories of the README, and the wording of real time and of speed. The reader checks the rest by hand: every measurement with its machine and date against its report, the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
 6. The dry run below has passed.
+7. The documentation of the site (https://stafeto.org/docs/) is written from this tree. In the repository of the site, `tools/docs-sources.py` lists the pages whose source files changed since the last release; those pages are brought up to date, `docs_version` in its `config.toml` is set to the new version, and the site is deployed after the release files are on the host.
 
 ## The dry run
 

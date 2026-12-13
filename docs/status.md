@@ -19,7 +19,7 @@ on four kinds of machine:
 
 **Kernel.** 38 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
-objects, device windows and interrupt bindings. Synchronous requests and replies carry up to 1 KiB and
+objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
 ceiling, and a fast path hands the CPU straight to a waiting service. The
 scheduler has 64 priority levels (round robin and FIFO) with tickless
@@ -37,7 +37,7 @@ on a difference of more than 4 KiB either way, and fails when `.data` of the
 kernel is over 4 KiB.
 The longest stretch the kernel runs without taking an interrupt (term B of the
 kernel) stays below the limit of 18,000 ticks that `xtask` enforces under
-`-icount`; teardown of a session and its message buffers runs in
+`-icount` (with `shift=4` one tick is one instruction); teardown of a session and its message buffers runs in
 portions of 32 entries.
 
 **User space and services.** `init` starts services from a table in
@@ -247,8 +247,8 @@ reads in about 10.7 s on the GitHub runners (`cargo xtask data-posix fast`,
 pairs, 1,024 entries in a directory and files up to 2,147,483,647 bytes, and
 has no hard links (`link` is EMLINK, `pathconf(_PC_LINK_MAX)` is 1). A map of
 predecessors in littlefs turns the 6,033 device reads of an `rmdir` on a
-volume of 2,048 pairs into 26. A path of depth 240 still costs `rename` 0.87 s
-and `unlink` 0.54 s on the scale volume (#823), and a create on a volume with
+volume of 2,048 pairs into 26. A path of depth 240 cost `rename` 0.87 s
+and `unlink` 0.54 s on the scale volume (#823; measured before the walk of a path was cut into steps in 0.8.0), and a create on a volume with
 a large file pays for a walk of the volume (#683). A step of the service reads at most 256
 blocks of the device (192 for the walk of a path, with the pairs of the directories along the
 path kept in a chain), and the bound of a step is that count times the time of a read, twice:

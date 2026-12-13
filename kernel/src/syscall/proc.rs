@@ -4,14 +4,15 @@
 //! The calls of processes and threads (spec 4, 8, 11).
 
 use super::{
-    Args, Values, caller, caller_ceiling, cause, lookup, objects, record_call, restart, set_result,
+    Args, Values, args_of, caller, caller_ceiling, cause, lookup, notify_channel, objects,
+    record_call, restart, set_result,
 };
 use crate::arch::timer as clock;
 use crate::obj::Section;
 use crate::object::Object;
 use crate::process::{self, Process};
 use crate::thread::{self, Long, Thread};
-use crate::{arch, channel, cleanup, sched, session};
+use crate::{arch, channel, cleanup, sched};
 use abi::{Call, Error, Handle, OWNER_RIGHTS, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
@@ -102,12 +103,7 @@ pub(super) fn process_create(thread: NonNull<Thread>, a: &Args) {
 /// `link_child`, and the result.
 #[inline(never)]
 pub(super) fn process_create_second(thread: NonNull<Thread>, child: NonNull<Process>, entry: u64) {
-    // SAFETY: the registers are the thread's own, and still hold the
-    // arguments of the call: it started over at its `svc` as it was.
-    let regs = &unsafe { thread.as_ref() }.regs.x;
-    let a: Args = [
-        regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6], regs[7], regs[8], regs[9],
-    ];
+    let a = args_of(thread);
     let _section = crate::obj::lock();
     thread::end_long(thread);
     set_result(thread, link_child(thread, child, &a));
@@ -137,9 +133,7 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
     let mask = cpu_mask_arg(a[8])?;
     let exit = match a[3] {
         0 => None,
-        h => Some(lookup(thread, h, Rights::NOTIFY, |o| {
-            Some((o.channel()?, o.session().map_or(0, session::label)))
-        })?),
+        h => Some(notify_channel(thread, h)?),
     };
     let start = match a[5] {
         0 => None,
@@ -387,9 +381,7 @@ pub(super) fn thread_create(thread: NonNull<Thread>, a: &Args) -> Result<Values,
     let target = lookup(thread, a[0], Rights::MANAGE, Object::process)?;
     let exit = match a[7] {
         0 => None,
-        h => Some(lookup(thread, h, Rights::NOTIFY, |o| {
-            Some((o.channel()?, o.session().map_or(0, session::label)))
-        })?),
+        h => Some(notify_channel(thread, h)?),
     };
     // SAFETY: the handle holds the target process.
     let target_ceiling = unsafe { target.as_ref() }.ceiling();

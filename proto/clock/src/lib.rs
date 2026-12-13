@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Shared clock protocol v3. GET: clock u32; reply status u32, seconds i64,
+//! Shared clock protocol v5. GET: clock u32; reply status u32, seconds i64,
 //! nanos u64, resolution u64, generation u64. SET: seconds i64, nanos i64
 //! and, until the service has one for the session, a handle: a copy of the
 //! caller's identity session of the process service (NOTIFY, TRANSFER,

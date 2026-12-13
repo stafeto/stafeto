@@ -3,7 +3,7 @@
 
 //! Kernel objects that handles name (spec 4, 5). A handle holds a counted
 //! reference to its process, thread, channel, session, timer, memory
-//! object or interrupt binding, and the last reference queues the object
+//! object, interrupt binding, MSI device or time budget, and the last reference queues the object
 //! for cleanup (spec 7.7); a channel counts its handles with RECEIVE too,
 //! since the last of them closes it (spec 6.8). A channel handle with a
 //! label names the label's session, which names the channel (spec 5.3)
@@ -55,8 +55,9 @@ pub enum Object {
     Resource,
 }
 
-// SAFETY: objects are reached only under the kernel's rules (spec 8.1):
-// one CPU, interrupts masked inside the kernel.
+// SAFETY: objects are reached only under the kernel's rules (spec 8.1): the
+// OBJ section guards their state, and what one CPU owns is touched by that
+// CPU alone with interrupts masked inside the kernel.
 unsafe impl Send for Object {}
 
 /// A process's handles.
@@ -174,19 +175,19 @@ pub struct Refs(u32);
 #[cold]
 #[inline(never)]
 fn retained_dead() -> ! {
-    crate::failure::fail("an object nobody refers to is retained")
+    kcore::must::fail("an object nobody refers to is retained")
 }
 
 #[cold]
 #[inline(never)]
 fn overflow() -> ! {
-    crate::failure::fail("references overflow")
+    kcore::must::fail("references overflow")
 }
 
 #[cold]
 #[inline(never)]
 fn released_too_often() -> ! {
-    crate::failure::fail("an object is released once too often")
+    kcore::must::fail("an object is released once too often")
 }
 
 impl Refs {

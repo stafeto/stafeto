@@ -10,7 +10,7 @@
 //! in the device tree, the kernel gives it to init, and init to the
 //! service (`ENTROPY`). The package service (`pkgd`) keeps its store in memory, on the
 //! disk service over a memory object (`MEMBLK`, 256 MiB): the packages installed with
-//! `pkg` are gone after a reboot, like every file of the image. The second EBS volume of
+//! `pkg` are gone after a reboot, since their store is in memory whatever the root holds. The second EBS volume of
 //! the image (`/dev/sdf`, 2 GiB) is the data volume: the disk service `datadisk` serves it
 //! only when the name EBS gives it is `sdf`, `datafs` keeps the files of `/data` on it, and
 //! `datakey` keeps the SSH host key there. An instance launched without that volume leaves
@@ -154,8 +154,8 @@ const ENA_BINDINGS: &[Binding] = &[
 ];
 
 /// The network service with the ENA of the instance: the windows are found
-/// by the walk of the function (`At`), no interrupt is bound (the device is
-/// polled), and the record is optional.
+/// by the walk of the function (`At`), the two MSI-X vectors of the device are
+/// bound as events (`ENA_BINDINGS`), and the record is optional.
 pub const NET: Record = Record {
     windows: &[
         Window {

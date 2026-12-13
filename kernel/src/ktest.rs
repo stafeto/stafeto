@@ -167,6 +167,10 @@ const TESTS: &[(&str, TestFn)] = &[
         pending_interrupt_shows_while_masked,
     ),
     (
+        "its_wait_ends_at_a_pending_interrupt",
+        its_wait_ends_at_a_pending_interrupt,
+    ),
+    (
         "asids_are_as_wide_as_tcr_allows",
         asids_are_as_wide_as_tcr_allows,
     ),
@@ -1837,6 +1841,41 @@ fn pending_interrupt_shows_while_masked(_: &Boot) -> Result<(), &'static str> {
         !arch::irq_pending(),
         "ISR_EL1 shows an interrupt after the EOI",
     )
+}
+
+/// A segment of the wait for the ITS makes its first read whatever is
+/// pending, and ends at a pending interrupt after a read that shows nothing
+/// (`its::wait_once`). With `its-slow` the ITS seems slow, so the segment
+/// makes exactly one read and says no; without it the first read shows the
+/// command run. Nothing to test where there is no ITS.
+fn its_wait_ends_at_a_pending_interrupt(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    let pos = arch::its::send(&[kcore::its::Command::sync(arch::its::rdbase(0))]);
+    timer::arm(0);
+    let seen = (0..1_000_000).any(|_| arch::irq_pending());
+    #[cfg(feature = "its-slow")]
+    let before = arch::its::slow_left();
+    let ran = arch::its::wait_once(pos);
+    #[cfg(feature = "its-slow")]
+    let reads = before.wrapping_sub(arch::its::slow_left());
+    let ack = wait_for_timer()?;
+    timer::disarm();
+    gic::end(ack);
+    arch::its::wait(pos, "SYNC");
+    check(seen, "the timer interrupt did not become pending")?;
+    #[cfg(feature = "its-slow")]
+    {
+        check(!ran, "a slow ITS showed its commands run in one read")?;
+        check(
+            reads == 1,
+            "the wait did not end at the pending interrupt after one read",
+        )?;
+    }
+    #[cfg(not(feature = "its-slow"))]
+    check(ran, "the first read of a wait did not see the commands run")?;
+    Ok(())
 }
 
 fn asids_are_as_wide_as_tcr_allows(_: &Boot) -> Result<(), &'static str> {

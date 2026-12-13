@@ -684,8 +684,8 @@ pub struct Record {
     /// inherit it through the process service.
     pub cpus: u8,
     /// The services whose READY the record waits for before it starts
-    /// (spec 5, section 4; `waits.rs`): at most two, each a service of the
-    /// table with no waits of its own.
+    /// (spec 5, section 4; `waits.rs`): at most `WAITS_MAX` (3), each a service
+    /// of the table with no waits of its own.
     pub waits: &'static [Wait],
     /// The time budgets of its threads (`Budget`): init makes them on the
     /// CPUs of the record that are up, for each instance.
@@ -995,7 +995,7 @@ pub enum TableError<'a> {
     },
     /// A budget with a name that is no name or comes twice (or is the name of
     /// another object of the record), a C under `abi::MIN_BUDGET_NS` or above
-    /// T, a T under `abi::MIN_PERIOD_NS`, a `low` outside 1 to the record's
+    /// T, a T under `abi::MIN_PERIOD_NS` or above `abi::MAX_PERIOD_NS`, a `low` outside 1 to the record's
     /// priority, or a CPU past the eight.
     Budget {
         record: &'static str,
@@ -1143,9 +1143,10 @@ impl fmt::Display for TableError<'_> {
             ),
             TableError::Budget { record, name } => write!(
                 f,
-                "{record} has the budget {name:?} off the rules: a name of 1 to 16 bytes that is its own, a C of at least {} ns and at most T, a T of at least {} ns, `low` from 1 to the record's priority, a CPU of 0 to 7",
+                "{record} has the budget {name:?} off the rules: a name of 1 to 16 bytes that is its own, a C of at least {} ns and at most T, a T of at least {} ns and at most {} ns, `low` from 1 to the record's priority, a CPU of 0 to 7",
                 abi::MIN_BUDGET_NS,
-                abi::MIN_PERIOD_NS
+                abi::MIN_PERIOD_NS,
+                abi::MAX_PERIOD_NS
             ),
             TableError::BudgetShare { cpu, ppm } => write!(
                 f,
@@ -1291,6 +1292,7 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                 && b.c_ns >= abi::MIN_BUDGET_NS
                 && b.c_ns <= b.t_ns
                 && b.t_ns >= abi::MIN_PERIOD_NS
+                && b.t_ns <= abi::MAX_PERIOD_NS
                 && (1..=r.priority).contains(&b.low)
                 && usize::from(b.cpu) < ppm.len();
             if !fine {
@@ -5603,10 +5605,11 @@ mod tests {
 
     #[test]
     fn a_budget_off_the_rules_of_the_call_is_refused() {
-        static BAD: [[Budget; 1]; 6] = [
+        static BAD: [[Budget; 1]; 7] = [
             [budget("short", 0, 9_999, 1_000_000)],
             [budget("long", 0, 1_000_001, 1_000_000)],
             [budget("fast", 0, 10_000, 99_999)],
+            [budget("slow", 0, 100_000, abi::MAX_PERIOD_NS + 1)],
             [budget("a-name-over-sixteen-bytes", 0, 100_000, 1_000_000)],
             [budget("console", 0, 100_000, 1_000_000)],
             [budget("cpu", 8, 100_000, 1_000_000)],
@@ -5652,6 +5655,9 @@ mod tests {
             "100 % on CPU 1"
         );
         assert!(check_one(budgeted("svc", &EDGES[..1])).is_ok());
+        // The longest T passes.
+        static LONGEST: [Budget; 1] = [budget("longest", 0, 100_000, abi::MAX_PERIOD_NS)];
+        assert!(check_one(budgeted("svc", &LONGEST)).is_ok());
     }
 
     #[test]

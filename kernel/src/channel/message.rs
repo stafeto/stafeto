@@ -877,8 +877,8 @@ pub fn reply_on(
     };
     sched::locked(|k| {
         // SAFETY: as above; the process that took the request holds the
-        // client's slot, and nothing changed since the check: one CPU, and
-        // interrupts are masked in the kernel (spec 8.1).
+        // client's slot, and nothing changed since the check: the OBJ section
+        // is held, and interrupts are masked in the kernel (spec 8.1).
         unsafe {
             let p = t.as_ref().process();
             process::accepted(p, k.s).remove(thread::slot(client));
@@ -976,7 +976,9 @@ pub unsafe fn requeue(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Wait> {
 
 /// How many threads a rise of priority climbs along the chain of requests:
 /// the client's server, the server's own server, and so on (the layer's
-/// inheritance goes as deep, lib/posix-abi/src/sched.rs).
+/// inheritance goes as deep, lib/posix-abi/src/sched.rs). The count is for
+/// one section: the CPU of a thread of the chain on another CPU goes on from
+/// it (sched::serve_level).
 const LIFT_DEPTH: usize = 8;
 
 /// The thread working on the request `client` waits for the reply to, if it

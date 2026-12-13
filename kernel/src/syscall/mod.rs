@@ -4,7 +4,7 @@
 //! System calls (spec 11): `svc #number` at EL0 with the number from
 //! abi::Call, arguments in x0-x9. On success x0 is 0 and the call's values
 //! follow in x1 and up; on an error x0 holds the code and no other register
-//! changes. Every call checks in one order, so that a call with several
+//! changes, but for x1 of `reply_receive`, which says which half failed. Every call checks in one order, so that a call with several
 //! bad arguments fails the same way each time: values that need no lookup
 //! (INVALID_ARGS); handles in the order of the arguments (BAD_HANDLE, then
 //! WRONG_TYPE, then ACCESS_DENIED for missing rights); priority ceilings
@@ -20,7 +20,8 @@
 //! it takes something, and a thread that waits in it or in `send` gets its
 //! result when the wait ends: `send` waits for the reply, whose message
 //! comes in x0-x9 (spec 11). A long call, mem_create, mem_map, mem_unmap,
-//! mem_protect or process_create, goes in portions with interrupts polled between them:
+//! mem_protect, process_create, reply_receive or process_control, goes in
+//! portions with interrupts polled between them:
 //! it starts over at its `svc` when one is pending, with how far it came
 //! kept in the calling thread (thread::Long), and the next entry goes on
 //! from there (spec 7.7). Test builds also know numbers of their own, in
@@ -29,13 +30,13 @@
 use crate::arch::timer as clock;
 use crate::object::Object;
 use crate::process::Process;
-use crate::thread::{self, Thread};
+use crate::thread::{self, Long, Thread};
 use crate::{arch, cleanup, sched};
 use abi::{Call, Error, Handle, Notification, Rights};
-#[cfg(feature = "measure")]
-use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
+#[cfg(feature = "measure")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 mod budget;
 mod devices;
@@ -53,7 +54,7 @@ use budget::{budget_create, thread_bind_budget};
 use devices::{device_window_create, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
-use mem::{change, change_map, go_on, mem_create, mem_protect, mem_unmap};
+use mem::{change, change_map, mem_create, mem_protect, mem_unmap};
 use messages::{channel_create, notify, receive, reply, reply_receive, send};
 use proc::{
     process_control, process_create, process_exit, process_kill, thread_create, thread_exit,
@@ -92,25 +93,35 @@ fn process_control_waited(thread: NonNull<Thread>, args: &Args) {
 /// A call's arguments: x0-x9 of the thread that made it.
 type Args = [u64; 10];
 
-/// Call times on the single core. EL0 entries keep interrupts masked until
-/// the scheduler polls them; kernel tests call dispatch serially too.
+/// Call times, each CPU's own: the longest time of each call, written by
+/// that CPU alone (the counter when its call began is `Local::measure`) (`call_maxima` takes
+/// the longest over the CPUs).
 #[cfg(feature = "measure")]
-struct CallTiming(UnsafeCell<(u64, [u64; abi::KERNEL_CALL_SLOTS])>);
+struct CallTiming {
+    longest: [AtomicU64; abi::KERNEL_CALL_SLOTS],
+}
 
-// SAFETY: dispatch and its exit paths run serially on the single core.
 #[cfg(feature = "measure")]
-unsafe impl Sync for CallTiming {}
-
-#[cfg(feature = "measure")]
-static CALL_TIMING: CallTiming = CallTiming(UnsafeCell::new((0, [0; abi::KERNEL_CALL_SLOTS])));
+static CALL_TIMING: [CallTiming; arch::cpu::MAX_CPUS] = [const {
+    CallTiming {
+        longest: [const { AtomicU64::new(0) }; abi::KERNEL_CALL_SLOTS],
+    }
+}; arch::cpu::MAX_CPUS];
 
 #[cfg(feature = "measure")]
 fn record_call(number: u16) {
     if (1..abi::KERNEL_CALL_SLOTS as u16).contains(&number) {
-        // SAFETY: the single-core dispatch owns this state until it exits.
-        let timing = unsafe { &mut *CALL_TIMING.0.get() };
-        let elapsed = clock::now().wrapping_sub(timing.0);
-        timing.1[number as usize] = timing.1[number as usize].max(elapsed);
+        let timing = &CALL_TIMING[arch::cpu::this().index()];
+        let began = crate::local::local()
+            .measure
+            .call_began
+            .load(Ordering::Relaxed);
+        let elapsed = clock::now().wrapping_sub(began);
+        let longest = &timing.longest[number as usize];
+        longest.store(
+            longest.load(Ordering::Relaxed).max(elapsed),
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -120,15 +131,20 @@ fn record_call(_: u16) {}
 
 #[cfg(feature = "measure")]
 pub(crate) fn call_maxima() -> [u64; abi::KERNEL_CALL_SLOTS] {
-    // SAFETY: the call is running with interrupts masked on the single core.
-    unsafe { (*CALL_TIMING.0.get()).1 }
+    core::array::from_fn(|n| {
+        CALL_TIMING
+            .iter()
+            .map(|t| t.longest[n].load(Ordering::Relaxed))
+            .max()
+            .unwrap_or(0)
+    })
 }
 
 #[cfg(feature = "icount")]
 pub(crate) fn clear_call_maximum(number: u16) {
-    // SAFETY: the single-core test runs with interrupts masked and no
-    // other dispatch reads this entry while it resets the measurement.
-    unsafe { (*CALL_TIMING.0.get()).1[number as usize] = 0 };
+    for t in &CALL_TIMING {
+        t.longest[number as usize].store(0, Ordering::Relaxed);
+    }
 }
 
 #[cfg(not(feature = "measure"))]
@@ -206,10 +222,10 @@ pub fn dispatch(thread: NonNull<Thread>, number: u16) {
     #[cfg(feature = "trace")]
     crate::log::syscall(number, crate::thread::index(thread));
     #[cfg(feature = "measure")]
-    {
-        // SAFETY: the single-core dispatch owns this state until it exits.
-        unsafe { (*CALL_TIMING.0.get()).0 = clock::now() };
-    }
+    crate::local::local()
+        .measure
+        .call_began
+        .store(clock::now(), Ordering::Relaxed);
     crate::obj::serving(u64::from(number));
     dispatch_inner(thread, number);
     // The section of the call ended: the bytes of a message it delivered go
@@ -229,10 +245,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
     if let Some(long) = thread::long(thread) {
         return go_on(thread, long, number);
     }
-    // SAFETY: the thread that made the call is alive.
-    let r = &unsafe { thread.as_ref() }.regs.x;
-    // Word by word: a copy of the slice would be a call of `memcpy`.
-    let args: Args = [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]];
+    let args = args_of(thread);
     let result = match Call::from_number(number) {
         Some(Call::HandleClose) => objects(|| handle_close(thread, &args)),
         Some(Call::HandleDuplicate) => objects(|| handle_duplicate(thread, &args)),
@@ -378,10 +391,94 @@ fn lookup<U>(
     unsafe { caller(thread).as_ref() }.lookup(Handle(h), rights, kind)
 }
 
+/// The arguments of the call of `thread`: its registers x0-x9, word by
+/// word, since a copy of the slice would be a call of `memcpy`.
+#[inline(always)]
+fn args_of(thread: NonNull<Thread>) -> Args {
+    // SAFETY: the registers are the thread's own, and hold the arguments of
+    // the call (a long call started over at its `svc` as it was).
+    let r = &unsafe { thread.as_ref() }.regs.x;
+    [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]]
+}
+
+/// The channel of handle `h` with `rights`, and the label of the handle.
+#[inline(never)]
+fn channel_of(
+    thread: NonNull<Thread>,
+    h: u64,
+    rights: Rights,
+) -> Result<(NonNull<crate::channel::Channel>, u64), Error> {
+    lookup(thread, h, rights, |o| {
+        Some((o.channel()?, o.session().map_or(0, crate::session::label)))
+    })
+}
+
+/// The channel of handle `h` with NOTIFY, and the label of the handle.
+fn notify_channel(
+    thread: NonNull<Thread>,
+    h: u64,
+) -> Result<(NonNull<crate::channel::Channel>, u64), Error> {
+    channel_of(thread, h, Rights::NOTIFY)
+}
+
 /// The priority ceiling of the caller's process.
 fn caller_ceiling(thread: NonNull<Thread>) -> u8 {
     // SAFETY: the calling thread holds its process.
     unsafe { caller(thread).as_ref() }.ceiling()
+}
+
+/// The next entry of the long call `long` of `thread` (spec 7.7), which
+/// started over after an interrupt. An entry with the call's number goes
+/// on where the call stopped, wherever its `svc` stands, with no check made
+/// again, and its portions count from this entry. An entry with another
+/// number gives the long call up as the caller's leaving does, what the
+/// call held going at the thread's priority (thread::drop_long): a stretch
+/// of its own, which counts toward the longest portion (KERNEL_STATS x5).
+/// With an interrupt pending the entry then starts over at its `svc`
+/// (`restart`), and call `number` runs the usual way on the next entry;
+/// otherwise it runs at once. Kept out of `dispatch`: inlined, its loop
+/// back into `dispatch` lengthens the entry of every call.
+#[inline(never)]
+pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
+    let entry = clock::now();
+    if number != long.call().number() {
+        // SAFETY: the running thread is alive, and nothing uses what its
+        // call held afterwards.
+        unsafe { objects(|| thread::drop_long(thread, cause(thread))) };
+        cleanup::count_portion(entry);
+        sched::entry_polled();
+        if arch::irq_pending() {
+            return restart(thread);
+        }
+        // The poll above ended the entry's interval; the call starts one.
+        sched::entry_started();
+        return dispatch(thread, number);
+    }
+    match long {
+        Long::Create(m) => mem::make(thread, m, entry),
+        Long::Change(on) => mem::portions(thread, on, entry, None),
+        Long::Spawn(child) => proc::process_create_second(thread, child, entry),
+        Long::Quiet { epoch, limit } => quiet(thread, epoch, limit),
+        Long::Receive(handle) => messages::receive_second(thread, handle, entry),
+    }
+}
+
+/// The wait of a suspension for every CPU (`Long::Quiet`): over once each
+/// CPU has passed a quiescent point since the gate went up; otherwise the
+/// laggards are asked again and the call starts over, with a CPU that has
+/// not answered in two seconds a stop of the kernel.
+fn quiet(thread: NonNull<Thread>, epoch: u64, limit: u64) {
+    if crate::qsbr::passed(epoch) {
+        crate::qsbr::end_wait();
+        thread::end_long(thread);
+        return set_result(thread, Ok(Values::none()));
+    }
+    assert!(
+        clock::now() < limit,
+        "a CPU did not reach a quiescent point"
+    );
+    crate::qsbr::kick(epoch);
+    restart(thread);
 }
 
 /// The portions of a long call of `thread` from `entry`, the counter when

@@ -763,6 +763,9 @@ const TIMING: &[&str] = &[
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
+    // The median and the share of slow answers after a pause (the limits of time); the wake
+    // counters are checked first and fail the run at once (stafeto/stafeto#944).
+    "fast-nginx",
     // Only the outcomes "the kernel with its break was not caught" of the race window (#619);
     // the 4-CPU test init of the sound kernel is a fault when it fails.
     "smp 4 window",
@@ -2626,6 +2629,7 @@ mod tests {
                 "frame-probe",
                 "frame-probe 1024x768",
                 "nvme-persist steps",
+                "fast-nginx",
                 "smp 4 window",
             ]
         );

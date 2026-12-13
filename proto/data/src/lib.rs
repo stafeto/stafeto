@@ -33,7 +33,7 @@
 //! # Requests
 //!
 //! Numbers 1 to 24 are the numbers of version 2 and never change (25 to 35 those of version 3, 36
-//! to 42 are version 4). A request carries its fields in
+//! to 47 are version 4). A request carries its fields in
 //! the order of the table, the path (when there is one) last and running to the end of the message.
 //! A message with bytes left over or short of a field is BAD_SIZE. Times are i64 nanoseconds since
 //! the Unix epoch. A mode is the twelve bits 07777; a request with any other bit set is INVALID.
