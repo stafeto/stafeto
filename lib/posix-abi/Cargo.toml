@@ -96,6 +96,7 @@ break-session-description-look = ["posix-fs/break-session-description-look"]
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]
 break-posix-walking-no-retry = ["layer"]
+break-posix-walking-no-wait = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix statstorm breaks): a stat, an access or a readlink that the
 # RAM file service refuses for a limit of the path jobs of the session ends with EMFILE, as before #890.
 break-stat-limit-retry = []

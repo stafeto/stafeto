@@ -846,6 +846,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     // The timer that wakes the worker when a lease lapses: the jobs that wait for it go then.
     let lease_timer = sys::timer_create(&kicks, level()).ok();
     loop {
+        if let Some(fs) = volume.as_ref() {
+            publish_walk(server, fs, wake);
+        }
         while let Some(i) = next_job(server, &mut volume) {
             if STOPPING.load(Acquire) && stop_decision() == Drain::GiveUp {
                 break;
@@ -1126,6 +1129,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             stretch::end();
             stats::job_end();
             server.prewalk_end(i);
+            // The flag of the walk is up before the reply that says WALKING can go out.
+            if let Some(fs) = volume.as_ref() {
+                publish_walk(server, fs, wake);
+            }
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
             LIVE_FAILED.store(false, Release);
@@ -1316,14 +1323,30 @@ const TAIL_STEP_KIND: u16 = u16::MAX;
 
 /// One step of the copy of a tail (`Server::tail_step`): whether one ran. The steps build measures
 /// it as a stretch of its own and says the longest so far, `datafs: tail step longest N us`.
-/// One step of the walk of the volume beside the changes (#632), at most `VOLUME_WALK_STEP_READS`
-/// reads, between the jobs. The walk begins early: when the window falls below a quarter of the
-/// volume and a walk could give back a good part of the rest. Whether a step ran.
 static LIVE_NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static LIVE_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static LIVE_FAILED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The flag the request thread reads for the clients that wait for the end of a walk: up while a
+/// walk is on or owed, and cleared first, then the request thread woken, when it is over.
+fn publish_walk(server: &Server, fs: &Volume, wake: &Handle<Channel>) {
+    if server.walk_pending(fs) {
+        datafs::walkwait::walk_owed(&WALK_PENDING);
+    } else if datafs::walkwait::walk_over(&WALK_PENDING) {
+        let _ = sys::notify(wake, 1);
+    }
+}
+
+/// One step of the walk of the volume beside the changes (#632), at most `VOLUME_WALK_STEP_READS`
+/// reads, between the jobs. The walk begins early: when the window falls below a quarter of the
+/// volume and a walk could give back a good part of the rest. Whether a step ran.
 fn live_slice(server: &mut Server, fs: &mut Volume, paced: bool) -> bool {
+    // A walk a client waits for begins when no tail copy is in the way.
+    server.owed_walk(fs);
+    live_slice_step(server, fs, paced)
+}
+
+fn live_slice_step(server: &mut Server, fs: &mut Volume, paced: bool) -> bool {
     use datafs::fs::WalkStep;
     if server.walking() || server.conversion_pending() {
         return false;

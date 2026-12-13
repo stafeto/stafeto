@@ -392,6 +392,10 @@ pub struct Server {
     /// The leases on files (`lease.rs`) and the monotonic clock of the worker, in nanoseconds.
     leases: [lease::Lease; p::LEASES],
     mono: u64,
+    /// A client was told WALKING while no walk was on and none has begun since (a tail copy has to
+    /// end first): the worker begins the walk (`owed_walk`), and the client waits for its end
+    /// (`walkwait`).
+    walk_owed: bool,
     /// The nodes the walk beside the changes still has to sync before its traversal starts.
     prep_mask: u64,
     /// What began the last walk beside the changes, and the gain, the blocks free in the window and
@@ -710,6 +714,7 @@ impl Server {
             orphan_seq: 0,
             leases: [lease::Lease::EMPTY; p::LEASES],
             mono: 0,
+            walk_owed: false,
             prep_mask: 0,
             begin_note: ("", 0, 0, 0),
             #[cfg(test)]
@@ -1186,6 +1191,9 @@ impl Server {
             Ok(()) => w,
             Err(status) => {
                 let code = status.code();
+                if code == p::WALKING {
+                    self.note_walking(fs);
+                }
                 let mut w = Writer::new();
                 let _ = w.u32(code);
                 w
@@ -1528,6 +1536,8 @@ impl Server {
                 let n = canonical(r.bytes(r.left())?, &mut path)?;
                 self.keep_read_only(&path[..n])
             }
+            // The wait for the end of a walk is the request thread's (it brings a handle).
+            Method::Wait => Err(p::code(p::INVALID)),
             Method::ReadWrite => {
                 // The deliberate break `break-datafs-read-write-ignored` answers 0 and keeps the
                 // path.
@@ -2248,6 +2258,7 @@ impl Server {
             }
         }
         fs.walk_begin_live();
+        self.walk_owed = false;
         if self.prep_mask == 0 {
             fs.walk_release();
         }
@@ -2256,6 +2267,50 @@ impl Server {
             self.walks += 1;
         }
         true
+    }
+
+    /// A reply WALKING went out: when no walk is on, one is owed to the client that waits.
+    fn note_walking<D: Device>(&mut self, fs: &Fs<'_, D>) {
+        if !self.walking && !fs.walk_info().active {
+            self.walk_owed = true;
+        }
+    }
+
+    /// A walk is owed to a client, for the tests.
+    #[cfg(test)]
+    pub(crate) fn owe_walk(&mut self) {
+        self.walk_owed = true;
+    }
+
+    /// Whether the clients that were told WALKING still wait for a walk: it is on (the mount walk, a
+    /// walk beside the changes) or owed. The worker publishes this to the request thread
+    /// (`walkwait`).
+    pub fn walk_pending<D: Device>(&self, fs: &Fs<'_, D>) -> bool {
+        self.walking || fs.walk_info().active || self.walk_owed
+    }
+
+    /// The walk a client was told WALKING for begins when no tail copy is in the way; when it cannot
+    /// begin at all it is not owed any more and the clients ask again. Whether it is still owed.
+    pub fn owed_walk<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> bool {
+        if !self.walk_owed {
+            return false;
+        }
+        if self.walking || fs.walk_info().active {
+            self.walk_owed = false;
+            return false;
+        }
+        if self.begin_live_walk(fs) {
+            return false;
+        }
+        if self
+            .nodes
+            .iter()
+            .any(|n| n.used && !matches!(n.tail, tail::Tail::None))
+        {
+            return true;
+        }
+        self.walk_owed = false;
+        false
     }
 
     /// One step of the walk beside the changes: the sync of a few of the files that were written

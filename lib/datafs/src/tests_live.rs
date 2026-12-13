@@ -593,3 +593,32 @@ fn syncing_an_open_file_240_deep_stays_within_a_step_of_reads() {
     rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
     rig.close(ROOT, h);
 }
+
+#[test]
+fn the_walk_is_pending_while_it_is_on_or_owed_and_not_after() {
+    let mut rig = Rig::new();
+    assert!(!rig.server.walk_pending(&rig.fs));
+    // The walk of the mount holds the changes.
+    rig.server.set_walking(true);
+    assert!(rig.server.walk_pending(&rig.fs));
+    rig.server.set_walking(false);
+    assert!(!rig.server.walk_pending(&rig.fs));
+    // A walk beside the changes is pending until it ends.
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    assert!(rig.server.walk_pending(&rig.fs));
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    assert!(!rig.server.walk_pending(&rig.fs));
+    // A walk owed to a client that was told WALKING begins when the worker looks, and is not owed
+    // any more after that.
+    rig.server.owe_walk();
+    assert!(rig.server.walk_pending(&rig.fs));
+    assert!(!rig.server.owed_walk(&mut rig.fs));
+    assert!(rig.fs.walk_is_live() && rig.server.walk_pending(&rig.fs));
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    assert!(!rig.server.walk_pending(&rig.fs));
+    // A walk that cannot begin (the volume is not mounted) is not owed for ever.
+    rig.server.owe_walk();
+    rig.fs.unmount().unwrap();
+    assert!(!rig.server.owed_walk(&mut rig.fs));
+    assert!(!rig.server.walk_pending(&rig.fs));
+}

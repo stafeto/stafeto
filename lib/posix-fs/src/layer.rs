@@ -51,6 +51,7 @@ pub mod errno {
     pub const EROFS: i32 = 30;
     pub const ENAMETOOLONG: i32 = 36;
     pub const ELOOP: i32 = 40;
+    pub const ENOSYS: i32 = 38;
     pub const EOPNOTSUPP: i32 = 95;
 }
 
@@ -211,6 +212,37 @@ pub fn waited_ready(status: u32, busy: u32) -> Waited {
         proto_fs::AUTHENTICATING => Waited::Bind,
         s if s == STARTING || s == busy => Waited::Pause,
         _ => Waited::Failed(errno::EIO),
+    }
+}
+
+/// The plan for the answer to WAIT for the end of a walk, of the layer service (`n::WALK_TICKET`) or
+/// of the data file service (`proto_data::WALK_TICKET`): the walk is over (0), goes on (WALKING: the
+/// service holds the notification), the service has no place for the waiter or is busy (pause and ask
+/// again), the session is not bound, or the service does not know the method (a service of series
+/// 0.8: ENOSYS, and the caller paces its requests as before). `walking` is the WALKING of the service
+/// asked.
+pub fn waited_walk(status: u32, busy: u32, walking: u32) -> Waited {
+    match status {
+        0 => Waited::Over,
+        s if s == walking => Waited::Going,
+        proto_fs::AUTHENTICATING => Waited::Bind,
+        s if s == STARTING || s == busy => Waited::Pause,
+        s if s == proto_wire::Status::UnknownMethod.code() => Waited::Failed(errno::ENOSYS),
+        _ => Waited::Failed(errno::EIO),
+    }
+}
+
+/// How long a client that was told by a notification to ask again waits before it asks, when the
+/// answer to the asked request was WALKING again less than this after the notification: a walk that
+/// ends and begins again, or a service that tells and does not walk, makes no loop faster than this.
+pub const WALK_GUARD_NS: u64 = 20_000_000;
+
+/// The pause the guard asks for: `since` is the time since the notification, None when the client
+/// has not waited.
+pub const fn walk_guard(since: Option<u64>) -> u64 {
+    match since {
+        Some(since) if since < WALK_GUARD_NS => WALK_GUARD_NS - since,
+        _ => 0,
     }
 }
 
@@ -954,6 +986,36 @@ mod tests {
         // The wait for a copy never takes BUILDING for a notification held.
         assert_eq!(waited(BUILDING, busy), Waited::Failed(errno::EIO));
         // The event has a ticket of its own, and its label is the one a copy's wait cannot make.
+        // The wait for the end of a walk.
+        let data_walking = proto_data::WALKING;
+        assert_eq!(waited_walk(0, busy, WALKING), Waited::Over);
+        assert_eq!(waited_walk(WALKING, busy, WALKING), Waited::Going);
+        assert_eq!(waited_walk(data_walking, busy, data_walking), Waited::Going);
+        assert_eq!(
+            waited_walk(data_walking, busy, WALKING),
+            Waited::Failed(errno::EIO)
+        );
+        assert_eq!(waited_walk(STARTING, busy, WALKING), Waited::Pause);
+        assert_eq!(waited_walk(busy, busy, WALKING), Waited::Pause);
+        assert_eq!(
+            waited_walk(proto_fs::AUTHENTICATING, busy, WALKING),
+            Waited::Bind
+        );
+        assert_eq!(
+            waited_walk(proto_wire::Status::UnknownMethod.code(), busy, WALKING),
+            Waited::Failed(errno::ENOSYS)
+        );
+        assert_eq!(n::WALK_TICKET & 0xff, 255);
+        assert_ne!(n::WALK_TICKET, n::READY_TICKET);
+        assert_ne!(n::WALK_TICKET, n::COPY_PLACE_TICKET);
+        assert!(waits_for(wait_label(n::WALK_TICKET), n::WALK_TICKET));
+        // The guard: a client told to ask again that is answered WALKING within 20 ms waits out the
+        // rest of them, and one that did not wait does not.
+        assert_eq!(walk_guard(None), 0);
+        assert_eq!(walk_guard(Some(0)), WALK_GUARD_NS);
+        assert_eq!(walk_guard(Some(5_000_000)), 15_000_000);
+        assert_eq!(walk_guard(Some(20_000_000)), 0);
+        assert_eq!(walk_guard(Some(2_000_000_000)), 0);
         assert_eq!(n::READY_TICKET & 0xff, 255);
         assert!(waits_for(wait_label(n::READY_TICKET), n::READY_TICKET));
         assert!(!waits_for(wait_label(n::READY_TICKET), 1 << 8));

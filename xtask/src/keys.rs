@@ -322,18 +322,19 @@ pub fn signing(
 ) -> Result<Signing, String> {
     match (key, certificate) {
         (Some(key), cert_path) => {
-            let name = key
+            let stem = key
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .and_then(|s| Name::new(s).ok())
-                .ok_or_else(|| format!("{}: not a key file name", key.display()))?;
+                .and_then(|s| Name::new(s).ok());
+            let mut name = stem;
             let certificate = match cert_path {
                 Some(p) => {
                     let bytes = fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
                     let c =
                         Certificate::parse(&bytes).map_err(|e| format!("{}: {e}", p.display()))?;
                     let seed_public = sig::public_key(&read_private(key)?);
-                    if c.key != name || c.public != seed_public {
+                    // The name comes from the certificate: the file may be called anything.
+                    if c.public != seed_public {
                         return Err(format!(
                             "{}: the certificate is of {} with another public key than the private key {} has",
                             p.display(),
@@ -341,6 +342,7 @@ pub fn signing(
                             key.display()
                         ));
                     }
+                    name = Some(c.key);
                     let mut out = [0u8; cert::SIZE];
                     out.copy_from_slice(&bytes);
                     Some(out)
@@ -349,7 +351,8 @@ pub fn signing(
                 // and covers the present time, if there is one.
                 None => match current_release_certificate(tree, now()) {
                     Ok((path, c))
-                        if c.key == name && c.public == sig::public_key(&read_private(key)?) =>
+                        if Some(c.key) == name
+                            && c.public == sig::public_key(&read_private(key)?) =>
                     {
                         let bytes =
                             fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -358,6 +361,7 @@ pub fn signing(
                     _ => None,
                 },
             };
+            let name = name.ok_or_else(|| format!("{}: not a key file name", key.display()))?;
             Ok(Signing {
                 seed: read_private(key)?,
                 key: name,
@@ -1185,6 +1189,17 @@ mod tests {
         .err()
         .unwrap();
         assert!(err.contains("another public key"), "{err}");
+        // The same key in a file of another name, with its certificate: accepted
+        // under the name of the certificate.
+        fs::copy(dir.join("t-release.key"), dir.join("release-key")).unwrap();
+        let renamed = signing(
+            Some(&dir.join("release-key")),
+            Some(&dir.join("t-release.cert")),
+            &tree,
+        )
+        .unwrap();
+        assert_eq!(renamed.key.as_str(), "t-release");
+        assert!(renamed.certificate.is_some());
         c.days = 1;
         fs::remove_dir_all(&dir).unwrap();
     }

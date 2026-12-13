@@ -531,9 +531,12 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
     // one holds the lock for the rest of the period, 9.5 ms at most.
     Budget::of("copy", levels::LAYERD_WORKER.budget()),
     // The data thread (the reads of the build and of the jobs that open and stat, as orders of the
-    // loop): 50 us of each 10 ms on CPU 1 (0.5 %), which the hasher gave; once spent it works at
-    // the level 30 round robin with the programs.
+    // loop): 25 us of each 10 ms on CPU 1 (0.25 %), half of what the hasher gave; once spent it works
+    // at the level 30 round robin with the programs.
     Budget::of("data", levels::LAYERD_DATA.budget()),
+    // The change thread (the changes of the name jobs, the commit and the reaper, as orders of the
+    // loop, on a session of its own): the other 25 us; once spent it works at the level 30.
+    Budget::of("changes", levels::LAYERD_CHANGES.budget()),
 ];
 
 /// The layer service (services/layerd): the names of the layered root over the live layer on the

@@ -187,6 +187,26 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// One step of the reaper: at most `ORPHANS_PER_STEP` entries of the index, a step of the
     /// upkeep of the index, or one call to the data file service. True while work is left.
     pub fn reap_step(&mut self) -> bool {
+        // The calls of the step are orders of the change thread, in the place of the reaper: the
+        // step that posts one waits for its answer (`reap_waits`) and takes it in the next.
+        let posts = self.posting_changes && self.work.count != 0 && !self.index.starved();
+        if posts {
+            self.volume.post_begin_changes(crate::orders::REAPER);
+        }
+        let more = self.reap_step_calls();
+        if posts {
+            self.volume.post_end();
+        }
+        more
+    }
+
+    /// The answer of an order of the step is not there: the reaper waits for the thread.
+    fn reap_wait(&mut self) -> bool {
+        self.reap_waits = true;
+        true
+    }
+
+    fn reap_step_calls(&mut self) -> bool {
         self.index.last_work = 0;
         // An insertion waits for the compaction of the arena: its step goes ahead of the items.
         if self.work.count == 0 || self.index.starved() {
@@ -224,6 +244,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         w.handle = h;
                         w.phase = Phase::List;
                     }
+                    Err(e) if crate::volume::is_wait(&e) => return self.reap_wait(),
                     // Not there (or not a directory): the work of the path is done or never was.
                     Err(_) => {
                         w.head_done();
@@ -243,12 +264,21 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     kinds[*listed] = kind;
                     *listed += 1;
                 });
+                if let Err(e) = &result
+                    && crate::volume::is_wait(e)
+                {
+                    return self.reap_wait();
+                }
                 // A listing that fails ends the directory with what the batch holds.
                 let _ = result;
                 w.phase = Phase::Close;
             }
             Phase::Close => {
-                let _ = self.volume.close(w.handle);
+                if let Err(e) = self.volume.close(w.handle)
+                    && crate::volume::is_wait(&e)
+                {
+                    return self.reap_wait();
+                }
                 w.phase = if w.listed == 0 {
                     Phase::Rmdir
                 } else {
@@ -273,9 +303,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     w.phase = Phase::Open;
                 } else {
                     if let Err(e) = self.volume.unlink(&w.path[..at]) {
+                        if crate::volume::is_wait(&e) {
+                            return self.reap_wait();
+                        }
                         // The data service walks its volume: the name stays, the step is made again.
                         if e == proto_wire::Status::Unknown(d::WALKING) {
                             self.walk_hold = true;
+                            self.walk_wait = self.posting_changes;
                             return true;
                         }
                         w.fails += 1;
@@ -296,8 +330,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     w.phase = Phase::Last;
                 } else {
                     if let Err(e) = self.volume.rmdir(&w.path[..w.plen]) {
+                        if crate::volume::is_wait(&e) {
+                            return self.reap_wait();
+                        }
                         if e == proto_wire::Status::Unknown(d::WALKING) {
                             self.walk_hold = true;
+                            self.walk_wait = self.posting_changes;
                             return true;
                         }
                         w.fails += 1;
@@ -320,8 +358,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 } else {
                     self.volume.unlink(&w.items[0].path[..item_len])
                 };
+                if matches!(&gone, Err(e) if crate::volume::is_wait(e)) {
+                    return self.reap_wait();
+                }
                 if gone == Err(proto_wire::Status::Unknown(d::WALKING)) {
                     self.walk_hold = true;
+                    self.walk_wait = self.posting_changes;
                     return true;
                 }
                 w.head_done();

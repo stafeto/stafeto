@@ -235,11 +235,84 @@ impl Data {
                     announced = true;
                     rt::println!("layerd: the data service walks its volume, the call waits");
                 }
-                pause(WALKING_PAUSE_NS);
+                self.wait_walk_end();
                 continue;
             }
             p::reply(&buf.bytes[..buf.len])?;
             return Ok((reply, buf));
+        }
+    }
+
+    /// The call was answered WALKING: WAIT for the end of the walk, with a copy of a channel of this
+    /// thread to be notified on (the service keeps it and tells it when the walk is over), and
+    /// the call goes again. The wait is rechecked every 250 ms (the service may have ended with the
+    /// copy), and a service that does not know WAIT (series 0.8), or any other trouble with the wait,
+    /// is a pause of 20 ms as before.
+    fn wait_walk_end(&self) {
+        use abi::Rights;
+        let level = crate::worker::LEVEL;
+        let Ok(channel) = sys::channel_create(level) else {
+            return pause(WALKING_PAUSE_NS);
+        };
+        let Ok(timer) = sys::timer_create(&channel, level) else {
+            return pause(WALKING_PAUSE_NS);
+        };
+        let label = (1 << 62) | p::WALK_TICKET;
+        let mut armed = false;
+        loop {
+            let mut w = Writer::new();
+            if p::wait(p::WALK_TICKET, &mut w).is_err() {
+                return pause(WALKING_PAUSE_NS);
+            }
+            let sent = if armed {
+                sys::send(&self.session, w.as_bytes())
+            } else {
+                let Ok(copy) =
+                    sys::handle_label(&channel, Rights::NOTIFY | Rights::TRANSFER, label, level)
+                else {
+                    return pause(WALKING_PAUSE_NS);
+                };
+                sys::send_handles(&self.session, w.as_bytes(), [copy.erase()])
+                    .map_err(|refused| refused.error)
+            };
+            let Ok(reply) = sent else {
+                return pause(WALKING_PAUSE_NS);
+            };
+            let mut bytes = [0u8; abi::MESSAGE_MAX];
+            let status = reply
+                .bytes(&mut bytes)
+                .get(..4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            match status {
+                Some(0) => return,
+                Some(s) if s == p::WALKING => armed = true,
+                _ => return pause(WALKING_PAUSE_NS),
+            }
+            // Held: the service tells this channel when the walk is over; a timer asks again.
+            let until = rt::time::ticks_to_ns(rt::time::now()) + 250_000_000;
+            if sys::timer_set(&timer, until).is_err() {
+                return pause(WALKING_PAUSE_NS);
+            }
+            loop {
+                match sys::receive(&channel) {
+                    Ok(sys::Received::Notification {
+                        source: abi::Source::Session,
+                        label: l,
+                        bits,
+                        ..
+                    }) if l == label && bits & 1 != 0 => {
+                        // The service told once and dropped its copy: the next WAIT brings another.
+                        let _ = sys::timer_cancel(&timer);
+                        return;
+                    }
+                    Ok(sys::Received::Notification {
+                        source: abi::Source::Timer,
+                        ..
+                    }) => break,
+                    Ok(_) => {}
+                    Err(_) => return pause(WALKING_PAUSE_NS),
+                }
+            }
         }
     }
 

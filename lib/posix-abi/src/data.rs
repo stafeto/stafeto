@@ -289,7 +289,7 @@ fn gone_since() -> u64 {
 ///
 /// `firm` is for the call of an operation that has no EINTR in POSIX (`p::has_eintr`): its waits go
 /// to their end at any handler, and the window of 6.2 s bounds them (then EIO).
-fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
+pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
     let mut tries = 0;
     let mut gone: Option<Busy> = None;
     loop {
@@ -375,7 +375,7 @@ pub fn stale_looks() -> u32 {
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// The session died with its instance: a later call takes a session of the new one.
-fn forget(raw: rt::abi::Handle) {
+pub(crate) fn forget(raw: rt::abi::Handle) {
     // The handle is parked, never closed (see `ensure`).
     if SESSION
         .compare_exchange(raw.0, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -460,8 +460,64 @@ impl Busy {
 }
 
 /// The status of a reply for a request the service has no job for (WouldBlock).
-/// The pause between two asks of a call the service answers WALKING.
+/// The pause between two asks of a call the service answers WALKING, for a service that has no
+/// wait for the end of a walk (series 0.8), and the least time between a notification and a
+/// WALKING answer to the request that follows it.
 const WALKING_PAUSE_NS: i64 = 20_000_000;
+
+/// The answers WALKING this process has had from the data file service.
+static DATA_WALKING_ANSWERS: AtomicU32 = AtomicU32::new(0);
+
+/// How many times the data file service answered WALKING to this process.
+pub fn walking_answers() -> u32 {
+    DATA_WALKING_ANSWERS.load(Ordering::Relaxed)
+}
+
+/// The data file service as the target of WAIT.
+const WAIT_TARGET: crate::layer::WaitTarget = crate::layer::WaitTarget {
+    ensure,
+    bind,
+    forget,
+    build: p::wait,
+};
+
+/// The wait of a request that was answered WALKING (`kind`: the service that said it): WAIT for the end
+/// of the walk, which the service answers with a notification (a signal ends the wait where POSIX
+/// allows EINTR), then the request goes again. After a notification the request that is answered
+/// WALKING again within 20 ms waits out the rest of them (`last` is the time the last wait ended),
+/// and a service with no such WAIT (series 0.8: ENOSYS) is asked every 20 ms as before. The break
+/// `break-posix-walking-no-wait` always paces.
+pub(crate) fn walk_wait(
+    last: &mut Option<u64>,
+    interruptible: bool,
+    kind: usize,
+) -> Result<(), i32> {
+    let now = crate::threads::sleep::now_ns();
+    let guard = posix_fs::layer::walk_guard(last.map(|t| now.saturating_sub(t)));
+    if guard > 0 {
+        pause_for(guard as i64, !interruptible)?;
+    }
+    if cfg!(feature = "break-posix-walking-no-wait") {
+        pause_for(WALKING_PAUSE_NS, !interruptible)?;
+        return Ok(());
+    }
+    let waited = if kind == crate::layer::KIND_WALK_DATA {
+        crate::layer::wait_on(&WAIT_TARGET, p::WALK_TICKET, interruptible, kind)
+    } else {
+        crate::layer::wait_walk_layer(interruptible)
+    };
+    match waited {
+        Ok(()) => {
+            *last = Some(crate::threads::sleep::now_ns());
+            Ok(())
+        }
+        Err(ENOSYS) => {
+            *last = None;
+            pause_for(WALKING_PAUSE_NS, !interruptible)
+        }
+        Err(e) => Err(e),
+    }
+}
 
 pub(crate) fn busy_code() -> u32 {
     Status::Kernel(Error::WouldBlock).code()
@@ -521,7 +577,7 @@ impl Answer {
 
 /// BIND with a copy of the identity session: INVALID for a session that is bound already (a thread
 /// of the process was first) counts as done.
-fn bind(session: rt::abi::Handle) -> Result<(), i32> {
+pub(crate) fn bind(session: rt::abi::Handle) -> Result<(), i32> {
     let request = p::Method::Bind.header().bytes();
     let channel = Handle::<Channel>::borrowed(session);
     let mut tries = 0;
@@ -614,6 +670,7 @@ fn call_held(
     let mut bound = false;
     let mut reborn = false;
     let mut tries = 0;
+    let mut last_walk_wait: Option<u64> = None;
     // An operation with no EINTR in POSIX waits for a service to its end at any handler.
     let firm = !p::has_eintr(request);
     let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
@@ -719,7 +776,9 @@ fn call_held(
         // that change the tree: the call waits for the end of the walk with no limit of time. A
         // signal ends the wait where the call may fail with EINTR.
         if status == p::WALKING {
-            pause_for(WALKING_PAUSE_NS, firm).map_err(Failed::local)?;
+            DATA_WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            walk_wait(&mut last_walk_wait, !firm, crate::layer::KIND_WALK_DATA)
+                .map_err(Failed::local)?;
             continue;
         }
         // The limit of the process's file size: the layer sends SIGXFSZ for it once the locks are

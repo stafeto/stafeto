@@ -32,6 +32,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return false;
         }
         self.hash.walking_write = true;
+        self.hash.walk_on = true;
         self.hash.walk_write_at = now.saturating_add(after);
         true
     }

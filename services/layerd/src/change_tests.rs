@@ -1341,6 +1341,7 @@ fn by_steps(
             crate::changejob::ChangeStep::More => {}
             crate::changejob::ChangeStep::Wait => panic!("the lock is free"),
             crate::changejob::ChangeStep::Walking => panic!("the volume does not walk"),
+            crate::changejob::ChangeStep::Posted => {}
             crate::changejob::ChangeStep::Done(r) => {
                 while core.reap_step() {}
                 // A change that asked for a block of numbers is asked again once it is written.
@@ -1742,7 +1743,7 @@ fn a_change_job_that_meets_the_walk_of_the_data_service_waits_in_its_stage() {
                 per_try.push(core.volume.calls.len() - before);
                 assert!(walked <= 6, "more tries than answers of WALKING");
             }
-            ChangeStep::More => {}
+            ChangeStep::More | ChangeStep::Posted => {}
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait => panic!("the lock is the job's own"),
         }
@@ -1833,6 +1834,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
     };
     assert!(matches!(done, Ok(Done::Pass(_))), "the first made the file");
@@ -1844,6 +1846,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
     };
     assert!(matches!(answer, Ok(Done::Pass(_))), "the name is opened");
@@ -1861,6 +1864,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
             ChangeStep::More => {}
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
     };
     assert_eq!(answer.err(), Some(st(f::ALREADY_EXISTS)));
@@ -1903,6 +1907,7 @@ fn removal_steps(
                 break;
             }
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
     }
     let dir = dir_of(core).unwrap();
@@ -1987,6 +1992,7 @@ fn a_reader_between_the_steps_of_a_rename_over_a_file_sees_the_old_target_or_the
                 break;
             }
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
         // The name of the target is never missing from the index.
         let number = core.index.lookup(etc, b"passwd").map(|(_, e)| e.number);
@@ -2038,6 +2044,7 @@ fn a_job_that_made_its_first_call_runs_to_its_end_and_one_that_did_not_lets_the_
                 break;
             }
             ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            ChangeStep::Posted => {}
         }
     }
     assert!(!core.change_locked());
@@ -2812,6 +2819,7 @@ fn commit_all(core: &mut C<'_>) {
                 ChangeStep::More => {}
                 ChangeStep::Wait => panic!("the lock is held"),
                 ChangeStep::Walking => panic!("the volume does not walk"),
+                ChangeStep::Posted => {}
                 ChangeStep::Done(_) => break,
             }
         }
@@ -4828,6 +4836,7 @@ fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
             ChangeStep::Done(r) => break r,
             ChangeStep::Wait => panic!("a job with no lock does not wait"),
             ChangeStep::Walking => panic!("the volume does not walk"),
+            ChangeStep::Posted => {}
         }
     };
     assert_eq!(
@@ -6596,7 +6605,7 @@ mod walk_hold_tests {
                     assert!(core.walk_hold);
                     core.walk_hold = false;
                 }
-                ChangeStep::More => {}
+                ChangeStep::More | ChangeStep::Posted => {}
                 ChangeStep::Wait => panic!("the lock is free"),
                 ChangeStep::Done(r) => {
                     while core.reap_step() {}

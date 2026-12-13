@@ -55,6 +55,7 @@ extern void lp_arm_signal_in_route(void);
 extern unsigned lp_recheck_waits(void);
 extern unsigned lp_recheck_armed(void);
 extern unsigned lp_walking_answers(void);
+extern unsigned lp_walk_wait_ends(int how);
 extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *ms);
 extern unsigned lp_retries(void);
 extern unsigned lp_stale_looks(void);
@@ -3896,13 +3897,41 @@ static int walking_opens(void) {
     long t0 = mono_ms();
     LP_CHECK(pthread_create(&ta, NULL, walking_open_thread, &a) == 0);
     LP_CHECK(pthread_create(&tb, NULL, walking_open_thread, &b) == 0);
-    /* Both are told WALKING again and again (every 20 ms each): the walk is on. */
-    while (lp_walking_answers() < 6 && !(a.done && b.done) && mono_ms() - t0 < 120000) {
+    /* Both are told WALKING once and wait for the end of the walk with WAIT (#902): no request
+     * goes again until the layer service tells them. */
+    while (lp_walking_answers() < 2 && !(a.done && b.done) && mono_ms() - t0 < 120000) {
         struct timespec tick = {0, 50000000};
         nanosleep(&tick, NULL);
     }
     long seen_at = mono_ms() - t0;
     printf("layer-posix: walking: %u answers WALKING after %ld ms\n", lp_walking_answers(), seen_at);
+    /* Three seconds in the middle of the walk: the two threads send no request (before: about 50 a
+     * second each); a recheck of the wait is a WAIT and no request. */
+    unsigned before_quiet = lp_walking_answers();
+    long quiet_from = mono_ms();
+    long stat_longest = 0, stat_lower = 0, stat_layer = 0;
+    int stats = 0;
+    if (!a.done && !b.done) {
+        /* A STAT of a name of the lower set and of a name of the layer, one after the other for
+         * three seconds in the middle of the walk: each is answered within a second. */
+        long until = mono_ms() + 3000;
+        while (mono_ms() < until) {
+            struct stat st;
+            long s0 = mono_ms();
+            int r1 = stat("/bin/layer-posix", &st);
+            long s1 = mono_ms();
+            int r2 = stat("/walk-b", &st);
+            long s2 = mono_ms();
+            if (r1 == 0 && r2 == 0) stats++;
+            if (s1 - s0 > stat_lower) stat_lower = s1 - s0;
+            if (s2 - s1 > stat_layer) stat_layer = s2 - s1;
+        }
+    }
+    stat_longest = stat_lower > stat_layer ? stat_lower : stat_layer;
+    printf("layer-posix: walking: %d pairs of STAT answered during the walk, the longest STAT %ld ms (lower name %ld ms, layer name %ld ms)\n", stats, stat_longest, stat_lower, stat_layer);
+    LP_CHECK(stat_longest < 1000);
+    unsigned fresh = lp_walking_answers() - before_quiet;
+    printf("layer-posix: walking: %u new answers WALKING in %ld ms while two threads wait\n", fresh, mono_ms() - quiet_from);
     /* The signal goes to the thread with the handler in the middle of the walk. */
     if (!b.done) pthread_kill(tb, SIGUSR1);
     LP_CHECK(pthread_join(tb, NULL) == 0);
@@ -3912,7 +3941,12 @@ static int walking_opens(void) {
     LP_CHECK(wait_ok(helper) == 0);
     printf("layer-posix: walking: the thread with the handler ended with rc %d errno %d after %ld ms (handler ran %d times); the other opened after %ld ms with rc %d errno %d\n",
            b.rc, b.err, b_done, walking_handled, a_done, a.rc, a.err);
-    LP_CHECK(lp_walking_answers() >= 6);
+    LP_CHECK(lp_walking_answers() >= 2);
+    /* The wait is one request for each thread, whatever the length of the walk. */
+    LP_CHECK(fresh <= 2);
+    /* The wait that the walk's end closed was told by the service, no timer found it. */
+    printf("layer-posix: walking: waits ended by notification %u, by the timer %u\n", lp_walk_wait_ends(0), lp_walk_wait_ends(1));
+    LP_CHECK(lp_walk_wait_ends(0) >= 1 && lp_walk_wait_ends(1) == 0);
     /* The signal came before the end of the walk: the thread that took it was still waiting. */
     LP_CHECK(b.rc == -1 && b.err == EINTR);
     LP_CHECK(walking_handled == 1);

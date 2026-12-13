@@ -39,7 +39,7 @@
 #![no_main]
 
 use abi::{Access, MESSAGE_MAX, Rights, Source};
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use proto_data as p;
 use proto_data::Method;
 use proto_wire::{Status, Writer};
@@ -188,7 +188,95 @@ impl Reply {
     }
 }
 
+/// The answers WALKING the probe has had, and the WAITs it sent for the end of the walk, and how the
+/// waits ended (told by the service, or by the recheck timer).
+static WALKING_ANSWERS: AtomicU32 = AtomicU32::new(0);
+static WAITS_SENT: AtomicU32 = AtomicU32::new(0);
+static WAITS_TOLD: AtomicU32 = AtomicU32::new(0);
+static WAITS_TIMED: AtomicU32 = AtomicU32::new(0);
+
 impl Client {
+    /// The call was answered WALKING: WAIT for the end of the walk with a copy of a channel of the
+    /// probe, as the POSIX layer does (#902), rechecked every 250 ms. A service with no WAIT, or any
+    /// other trouble, is a pause of 20 ms.
+    fn wait_walk(&self) {
+        let level = LEVEL.load(Ordering::Relaxed);
+        let fallback = || sleep(level, 20_000_000);
+        let Ok(channel) = sys::channel_create(level) else {
+            return fallback();
+        };
+        let Ok(timer) = sys::timer_create(&channel, level) else {
+            return fallback();
+        };
+        let label = (1u64 << 62) | p::WALK_TICKET;
+        let mut armed = false;
+        let mut by_timer = false;
+        loop {
+            let mut w = Writer::new();
+            if p::wait(p::WALK_TICKET, &mut w).is_err() {
+                return fallback();
+            }
+            WAITS_SENT.fetch_add(1, Ordering::Relaxed);
+            let sent = if armed {
+                sys::send(&self.session, w.as_bytes())
+            } else {
+                let Ok(copy) =
+                    sys::handle_label(&channel, Rights::NOTIFY | Rights::TRANSFER, label, level)
+                else {
+                    return fallback();
+                };
+                sys::send_handles(&self.session, w.as_bytes(), [copy.erase()])
+                    .map_err(|refused| refused.error)
+            };
+            let Ok(reply) = sent else {
+                return fallback();
+            };
+            let mut bytes = [0u8; MESSAGE_MAX];
+            let status = reply
+                .bytes(&mut bytes)
+                .get(..4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            match status {
+                Some(0) => {
+                    let ends = if by_timer { &WAITS_TIMED } else { &WAITS_TOLD };
+                    if armed {
+                        ends.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return;
+                }
+                Some(s) if s == p::WALKING => armed = true,
+                _ => return fallback(),
+            }
+            let until = rt::time::ticks_to_ns(rt::time::now()) + 250_000_000;
+            if sys::timer_set(&timer, until).is_err() {
+                return fallback();
+            }
+            loop {
+                match sys::receive(&channel) {
+                    Ok(Received::Notification {
+                        source: Source::Session,
+                        label: l,
+                        bits,
+                        ..
+                    }) if l == label && bits & 1 != 0 => {
+                        let _ = sys::timer_cancel(&timer);
+                        WAITS_TOLD.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                    Ok(Received::Notification {
+                        source: Source::Timer,
+                        ..
+                    }) => {
+                        by_timer = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => return fallback(),
+                }
+            }
+        }
+    }
+
     fn call(&self, build: impl FnOnce(&mut Writer) -> Result<(), Status>) -> Result<Reply, Status> {
         let mut w = Writer::new();
         build(&mut w)?;
@@ -204,10 +292,8 @@ impl Client {
             // changes it: the probe asks again after a pause, as the POSIX layer does.
             match p::reply(&out.bytes[..out.len]) {
                 Err(status) if status.code() == p::WALKING => {
-                    sleep(
-                        LEVEL.load(core::sync::atomic::Ordering::Relaxed),
-                        20_000_000,
-                    );
+                    WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+                    self.wait_walk();
                 }
                 Err(status) => return Err(status),
                 Ok(_) => return Ok(out),
@@ -937,6 +1023,15 @@ fn first_write(c: &Client, _start: &rt::startup::Startup) -> Result<(), Fail> {
     rt::println!(
         "data-probe: first-write mkdir {} us after the statfs",
         now_us() - at
+    );
+    // One request told WALKING for the whole walk, then one WAIT (and one more for each recheck of
+    // 250 ms): the client no longer asks every 20 ms.
+    rt::println!(
+        "data-probe: first-write waited: {} answers WALKING, {} WAITs, {} told by the service, {} ended by the timer",
+        WALKING_ANSWERS.load(Ordering::Relaxed),
+        WAITS_SENT.load(Ordering::Relaxed),
+        WAITS_TOLD.load(Ordering::Relaxed),
+        WAITS_TIMED.load(Ordering::Relaxed)
     );
     rt::println!("data-probe: first-write done");
     Ok(())
