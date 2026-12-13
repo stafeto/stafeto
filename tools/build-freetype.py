@@ -56,6 +56,9 @@ PACKAGE = pkgdesc.load("freetype")
 VERSION = PACKAGE["version"]
 SHA256 = PACKAGE["sha256"]
 URL = PACKAGE["url"]
+# The second place for the same archive, tried when the first fails; the
+# SHA-256 is checked for either.
+MIRROR_URL = URL.replace("//download.savannah.gnu.org/", "//download-mirror.savannah.gnu.org/")
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "--host" in sys.argv[1:]
 WORK = ROOT / "target" / "freetype"
@@ -233,14 +236,19 @@ def fetch() -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
     archive = CACHE / Path(URL).name
     if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != SHA256:
-        try:
-            with urlopen(URL) as response:
-                archive.write_bytes(response.read())
-        except OSError as error:
-            raise SystemExit(f"cannot fetch the FreeType source archive {URL} (SHA-256 {SHA256}): {error}")
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        archive.unlink()
-        raise SystemExit(f"the FreeType source archive {URL} has an unexpected SHA-256 (expected {SHA256})")
+        errors = []
+        for url in dict.fromkeys([URL, MIRROR_URL]):
+            try:
+                with urlopen(url) as response:
+                    data = response.read()
+            except OSError as error:
+                errors.append(f"{url}: {error}")
+                continue
+            if sha256(data).hexdigest() == SHA256:
+                archive.write_bytes(data)
+                return archive
+            errors.append(f"{url}: unexpected SHA-256")
+        raise SystemExit(f"cannot fetch the FreeType source archive (SHA-256 {SHA256}): " + "; ".join(errors))
     return archive
 
 
