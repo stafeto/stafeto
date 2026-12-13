@@ -238,14 +238,17 @@ const READY: u8 = 2;
 /// A count of things the whole system holds, bounded by a maximum that no
 /// race may pass: `take` checks the bound and counts in one step, so two
 /// cores that each see room for one more cannot both take it.
-pub struct Budget(AtomicU32);
+pub struct Bounded(AtomicU32);
 
-impl Budget {
+impl Bounded {
     pub const fn new() -> Self {
-        Budget(AtomicU32::new(0))
+        Bounded(AtomicU32::new(0))
     }
 
-    /// Counts one more unless `max` are counted already; false then.
+    /// Counts one more unless `max` are counted already; false then. The
+    /// compare-and-swap loop keeps the bound for callers outside the OBJ
+    /// section too: a plain load and store would let two of them both take
+    /// the last place.
     pub fn take(&self, max: u32) -> bool {
         self.0
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
@@ -257,7 +260,7 @@ impl Budget {
     /// Gives back one that `take` counted.
     pub fn give(&self) {
         let before = self.0.fetch_sub(1, Ordering::Relaxed);
-        debug_assert!(before != 0, "a budget gave back more than it took");
+        debug_assert!(before != 0, "a count gave back more than it took");
     }
 
     /// The count now.
@@ -266,7 +269,7 @@ impl Budget {
     }
 }
 
-impl Default for Budget {
+impl Default for Bounded {
     fn default() -> Self {
         Self::new()
     }
@@ -342,7 +345,7 @@ mod tests {
     #[test]
     fn budget_never_passes_its_bound_under_a_race() {
         const MAX: u32 = 1_000;
-        let budget = Budget::new();
+        let budget = Bounded::new();
         let won: u32 = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..8)
                 .map(|_| {

@@ -39,7 +39,7 @@ use crate::process::{self, Process};
 use abi::{Error, MAX_SYSTEM_TIMERS};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use kcore::sync::Budget;
+use kcore::sync::Bounded;
 use kcore::timer::FIRE_PORTION;
 pub(crate) use kcore::timer::LEVELS;
 use kcore::timer::{Firing, HeapLink, HeapNode, Levels};
@@ -120,8 +120,8 @@ pub struct Timer {
     cleanup: Item,
 }
 
-// SAFETY: timers are reached under the kernel's rules (spec 8.1): one CPU,
-// interrupts masked inside the kernel.
+// SAFETY: timers are reached under the kernel's rules (spec 8.1): the OBJ
+// section guards their state, interrupts are masked inside the kernel.
 unsafe impl Send for Timer {}
 
 /// The entry of `t`.
@@ -200,8 +200,8 @@ static LIVE: Live = Live::new();
 /// Timers of the whole system whose places have not gone back, at most
 /// abi::MAX_SYSTEM_TIMERS (spec 10): with them the heap of a level is at
 /// most 13 deep, and arming or cancelling takes at most 13 steps. Read and
-/// changed with interrupts masked inside the kernel (spec 8.1).
-static CREATED: Budget = Budget::new();
+/// changed atomically (the count is atomic, see `kcore::sync::Bounded`).
+static CREATED: Bounded = Bounded::new();
 
 /// A place in the system's count of timers for a time budget, whose event
 /// stands in the same heaps (budget.rs): false when the count is full.
@@ -232,7 +232,7 @@ pub fn create(
     // The place comes off the share of the payer's payer before the
     // system's count (spec 7.5), and goes back with `CREATED.give()`.
     process::charge_timer(payer)?;
-    // The check and the count are one step (`Budget::take`), so cores that
+    // The check and the count are one step (`Bounded::take`), so cores that
     // race for the last place cannot both get it. The bound is shared by
     // all: 43 processes of 192 timers reach it. A refusal below gives the
     // place back.

@@ -32,6 +32,7 @@ use crate::thread::{self, THREADS, Thread};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use kcore::gic::SGI_CMD;
+use kcore::sched::{pack_boost, pack_exit, unpack_boost};
 
 /// The thread waits and its wait ended (Scheduler::wake).
 pub const WAKE: u8 = 1;
@@ -84,9 +85,13 @@ pub fn ask_level(t: NonNull<Thread>, word: u16) {
 /// The boost asked of `t`: the larger of two asks stands (a boost only
 /// raises).
 pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
-    let ask: u16 = 1 << 12 | u16::from(ceiling) << 6 | u16::from(level);
+    let ask = pack_boost(level, ceiling);
     let old = peek(t, BOOST_SHIFT);
-    if old == 0 || (old & 0x3f).min((old >> 6) & 0x3f) < u16::from(level.min(ceiling)) {
+    let stands = {
+        let (level, ceiling) = unpack_boost(old);
+        level.min(ceiling)
+    };
+    if old == 0 || stands < level.min(ceiling) {
         put(t, BOOST_SHIFT, ask);
     }
 }
@@ -94,11 +99,7 @@ pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
 /// The end of `t`: the cause in bits 0-7, bit 8 when the owner drops the
 /// kernel's reference.
 pub fn ask_exit(t: NonNull<Thread>, held: bool, cause: u8) {
-    put(
-        t,
-        EXIT_SHIFT,
-        0x200 | u16::from(held) << 8 | u16::from(cause),
-    );
+    put(t, EXIT_SHIFT, pack_exit(held, cause));
 }
 
 /// What was asked of `t` as a new level: priority word, boost word; each is
