@@ -16,7 +16,11 @@
 //! `standard`; at most four instances of the project live at once (a try-out
 //! session allows two); the security group of a
 //! session has no rule in and none out, so nothing reaches the instances from
-//! outside and the console is the only way to look at them.
+//! outside and the console is the only way to look at them. Every instance carries an `expires`
+//! tag and a timer (a one-time schedule of EventBridge Scheduler in a group of the session) that
+//! terminates it then, and is launched with a shutdown that terminates; every command starts with
+//! a sweep that lists the instances past their `expires` and refuses a new session while any is
+//! there (`--clean-stale` removes them first).
 
 use crate::{Artifacts, Variant, build, data_image, efi};
 use std::collections::BTreeMap;
@@ -26,12 +30,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "aws_bench.rs"]
+mod bench;
+
 const PROFILE: &str = "stafeto";
 const REGION: &str = "eu-central-1";
-/// The only instance types a command starts: the machine under test, and the
+/// The only instance types a command starts: the machine under test, the
 /// smallest type of the same family for the Linux neighbour that reads the
-/// firmware's tables.
-const ALLOWED_TYPES: [&str; 2] = ["t4g.small", "t4g.nano"];
+/// firmware's tables, and the c6g.medium of `bench` (a type without credits, so the result does
+/// not depend on the history of the instance).
+const ALLOWED_TYPES: [&str; 3] = ["t4g.small", "t4g.nano", "c6g.medium"];
 const MAX_LIVE: usize = 4;
 const BLOCK: usize = 512 * 1024;
 /// The value of `Launch::extra_snapshot` that attaches an empty 1 GiB volume as /dev/sdf.
@@ -115,14 +123,27 @@ const PRICE_IPV4: f64 = 0.005;
 /// How long a try-out instance is meant to live, in hours, when `--lifetime-hours` does not say.
 const TRY_LIFETIME_HOURS: u64 = 2;
 
+/// How long an instance lives when its command does not say: every instance of every command
+/// has an `expires` tag and a timer that terminates it then (`bench` and `--try` name their own).
+const DEFAULT_LIFETIME_HOURS: u64 = 2;
+/// The prefix of the schedule groups: one group `stafeto-<session>` holds the timers of a session.
+const TIMER_PREFIX: &str = "stafeto-";
+/// The role the timers run as: trusted by EventBridge Scheduler, allowed `ec2:TerminateInstances`
+/// on resources tagged `project=stafeto`, nothing else (`docs/aws-bench.md`, "The expiry").
+const EXPIRY_ROLE: &str = "stafeto-expiry";
+/// The target of a timer: the universal target of Scheduler for the EC2 call.
+const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
+
 const USAGE: &str = "usage: xtask aws check
        xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--lifetime-hours N] [--session S]
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
+       (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
        (sweep lists every resource tagged project=stafeto; --remove deletes the ones in a journal, a tagged resource in no journal is listed, refused and left for you to remove by hand)";
 
 // ---- the CLI -------------------------------------------------------------------
@@ -261,6 +282,11 @@ enum Kind {
     Image,
     Group,
     Key,
+    /// A placement group (`bench` puts its machines in one).
+    Placement,
+    /// A schedule group of EventBridge Scheduler: its schedules terminate the instances of the
+    /// session at their `expires`. The id is the name of the group.
+    Timer,
 }
 
 impl Kind {
@@ -274,6 +300,9 @@ impl Kind {
             Kind::Snapshot => 3,
             Kind::Key => 4,
             Kind::Group => 5,
+            Kind::Placement => 6,
+            // Last: the timer is what ends an instance that a failed clean left behind.
+            Kind::Timer => 7,
         }
     }
 
@@ -285,6 +314,8 @@ impl Kind {
             Kind::Image => "image",
             Kind::Group => "group",
             Kind::Key => "key",
+            Kind::Placement => "placement",
+            Kind::Timer => "timer",
         }
     }
     fn parse(s: &str) -> Option<Kind> {
@@ -295,6 +326,8 @@ impl Kind {
             Kind::Image,
             Kind::Group,
             Kind::Key,
+            Kind::Placement,
+            Kind::Timer,
         ]
         .into_iter()
         .find(|k| k.name() == s)
@@ -415,6 +448,31 @@ fn tag_of(resource: &str, key: &str) -> Result<String, String> {
     Ok(if t == "None" { String::new() } else { t })
 }
 
+/// The tag value `key` of a resource of `kind`: EC2 resources by `describe-tags`, a schedule
+/// group by the tags of its ARN.
+fn tag_of_kind(kind: Kind, id: &str, key: &str) -> Result<String, String> {
+    if kind != Kind::Timer {
+        return tag_of(id, key);
+    }
+    let arn = aws(&[
+        "scheduler",
+        "get-schedule-group",
+        "--name",
+        id,
+        "--query",
+        "Arn",
+    ])?;
+    let t = aws(&[
+        "scheduler",
+        "list-tags-for-resource",
+        "--resource-arn",
+        &arn,
+        "--query",
+        &format!("Tags[?Key=='{key}'].Value|[0]"),
+    ])?;
+    Ok(if t == "None" { String::new() } else { t })
+}
+
 /// The verdict of the guard, from the journals (session id, kind, id) and the two tags the
 /// resource carries (empty when it has none): the resource is in a journal, its `project` tag is
 /// `stafeto`, and its `session` tag is the id of a session whose journal holds it.
@@ -460,8 +518,8 @@ fn guard(kind: Kind, id: &str) -> Result<(), String> {
     if !journals.iter().any(|(_, k, i)| *k == kind && i == id) {
         return guard_verdict(&journals, kind, id, "", "");
     }
-    let project = tag_of(id, "project")?;
-    let session = tag_of(id, "session")?;
+    let project = tag_of_kind(kind, id, "project")?;
+    let session = tag_of_kind(kind, id, "session")?;
     guard_verdict(&journals, kind, id, &project, &session)?;
     release_guard(kind, id)
 }
@@ -544,6 +602,8 @@ fn release_guard(kind: Kind, id: &str) -> Result<(), String> {
 /// credentials, throttling, a denied call) says nothing about the resource.
 fn is_not_found(error: &str) -> bool {
     error.contains(".NotFound")
+        || error.contains("InvalidPlacementGroup.Unknown")
+        || error.contains("ResourceNotFoundException")
 }
 
 /// What a `describe-*` answer says of a resource: it lives, or it is gone.
@@ -556,6 +616,18 @@ fn lives(answer: Result<String, String>) -> Result<bool, String> {
 }
 
 fn exists(kind: Kind, id: &str) -> Result<bool, String> {
+    if kind == Kind::Timer {
+        // A group that is being deleted is gone for the purpose of a second delete.
+        let state = aws(&[
+            "scheduler",
+            "get-schedule-group",
+            "--name",
+            id,
+            "--query",
+            "State",
+        ]);
+        return lives(state.map(|s| if s == "DELETING" { "deleted".into() } else { s }));
+    }
     let (cmd, ids, q) = match kind {
         Kind::Instance => (
             "describe-instances",
@@ -575,6 +647,12 @@ fn exists(kind: Kind, id: &str) -> Result<bool, String> {
             "--key-pair-ids",
             "KeyPairs[0].KeyPairId",
         ),
+        Kind::Placement => (
+            "describe-placement-groups",
+            "--group-ids",
+            "PlacementGroups[0].State",
+        ),
+        Kind::Timer => unreachable!("answered above"),
     };
     lives(aws(&["ec2", cmd, ids, id, "--query", q]))
 }
@@ -600,6 +678,21 @@ fn delete(s: &Session, kind: Kind, id: &str) -> Result<(), String> {
         }
         Kind::Key => {
             aws(&["ec2", "delete-key-pair", "--key-pair-id", id])?;
+        }
+        Kind::Placement => {
+            let name = aws(&[
+                "ec2",
+                "describe-placement-groups",
+                "--group-ids",
+                id,
+                "--query",
+                "PlacementGroups[0].GroupName",
+            ])?;
+            aws(&["ec2", "delete-placement-group", "--group-name", &name])?;
+        }
+        Kind::Timer => {
+            // The schedules of the group go with it.
+            aws(&["scheduler", "delete-schedule-group", "--name", id])?;
         }
         Kind::Group => {
             // A group of the pair names itself in its rules: they go first (a closed
@@ -693,7 +786,7 @@ fn clean(s: &Session, keep_image: bool) -> Result<(), String> {
         if keep_image {
             println!("clean: the image and its snapshots are kept");
         }
-        for f in ["address", "try-key", "try-key.pub"] {
+        for f in ["address", "try-key", "try-key.pub", "bench-client.sh"] {
             let _ = std::fs::remove_file(s.dir.join(f));
         }
         Ok(())
@@ -772,6 +865,32 @@ fn project_resources() -> Result<Vec<(Kind, String)>, String> {
     for k in keys.split_whitespace() {
         all.push((Kind::Key, k.to_string()));
     }
+    for p in aws(&[
+        "ec2",
+        "describe-placement-groups",
+        "--filters",
+        "Name=tag:project,Values=stafeto",
+        "--query",
+        "PlacementGroups[].GroupId",
+    ])?
+    .split_whitespace()
+    {
+        all.push((Kind::Placement, p.to_string()));
+    }
+    // Schedule groups cannot be filtered by tag: the names of the session's groups carry the
+    // prefix, and the guard reads the tags before any delete.
+    for t in aws(&[
+        "scheduler",
+        "list-schedule-groups",
+        "--name-prefix",
+        TIMER_PREFIX,
+        "--query",
+        "ScheduleGroups[].Name",
+    ])?
+    .split_whitespace()
+    {
+        all.push((Kind::Timer, t.to_string()));
+    }
     Ok(all)
 }
 
@@ -807,6 +926,8 @@ fn sweep(args: &[String]) -> Result<(), String> {
         Kind::Image,
         Kind::Key,
         Kind::Group,
+        Kind::Placement,
+        Kind::Timer,
     ] {
         let ids: Vec<String> = found
             .iter()
@@ -825,6 +946,206 @@ fn sweep(args: &[String]) -> Result<(), String> {
 }
 
 // ---- launching ---------------------------------------------------------------------
+
+// ---- the expiry -----------------------------------------------------------------------
+
+/// The EventBridge Scheduler timer of a session: the group `stafeto-<session>`, tagged like every
+/// resource of the session and journaled before the call. One schedule per instance sits in it
+/// and terminates the instance at its `expires`, whatever the guest or this command does. An
+/// alarm would need a metric that says a time has come, and no metric of an instance does.
+fn timer_name(s: &Session) -> String {
+    format!("{TIMER_PREFIX}{}", s.id)
+}
+
+/// The ARN of the role of the timers; an error that says how to make it when it is missing.
+fn expiry_role() -> Result<String, String> {
+    aws(&[
+        "iam",
+        "get-role",
+        "--role-name",
+        EXPIRY_ROLE,
+        "--query",
+        "Role.Arn",
+    ])
+    .ok()
+    .filter(|a| a.starts_with("arn:"))
+    .ok_or_else(|| {
+        format!(
+            "the role {EXPIRY_ROLE} is missing or unreadable: no instance starts without a timer \
+             that ends it (docs/aws-bench.md, \"The expiry\", has the one-time setup)"
+        )
+    })
+}
+
+/// Makes the session's schedule group when its journal has none.
+fn timer_group(s: &Session) -> Result<String, String> {
+    let name = timer_name(s);
+    if s.live()
+        .iter()
+        .any(|(k, i)| *k == Kind::Timer && *i == name)
+    {
+        return Ok(name);
+    }
+    s.note("intent", Kind::Timer, &name)?;
+    let made = aws(&[
+        "scheduler",
+        "create-schedule-group",
+        "--name",
+        &name,
+        "--tags",
+        "Key=project,Value=stafeto",
+        &format!("Key=session,Value={}", s.id),
+        "--query",
+        "ScheduleGroupArn",
+    ]);
+    if let Err(e) = made {
+        // A call that failed after the group was made leaves it to the next `clean`.
+        if exists(Kind::Timer, &name).unwrap_or(false) {
+            s.note("created", Kind::Timer, &name)?;
+        }
+        return Err(e);
+    }
+    s.note("created", Kind::Timer, &name)?;
+    Ok(name)
+}
+
+/// The `at(...)` expression of a one-time schedule for the stamp `2026-12-16T12:00:00Z`.
+fn schedule_expression(expires: &str) -> Result<String, String> {
+    parse_stamp(expires).ok_or_else(|| format!("the expiry {expires:?} is no UTC time"))?;
+    Ok(format!("at({})", expires.trim_end_matches('Z')))
+}
+
+/// The `--target` of the schedule that terminates `instance`.
+fn schedule_target(role: &str, instance: &str) -> String {
+    format!(
+        "{{\"Arn\":\"{TERMINATE_TARGET}\",\"RoleArn\":\"{role}\",\"Input\":\"{{\\\"InstanceIds\\\":[\\\"{instance}\\\"]}}\"}}"
+    )
+}
+
+/// The call that makes the schedule: one time, no flexible window, gone after it has run.
+fn schedule_args(
+    group: &str,
+    instance: &str,
+    expires: &str,
+    role: &str,
+) -> Result<Vec<String>, String> {
+    Ok([
+        "scheduler",
+        "create-schedule",
+        "--name",
+        &format!("terminate-{instance}"),
+        "--group-name",
+        group,
+        "--schedule-expression",
+        &schedule_expression(expires)?,
+        "--schedule-expression-timezone",
+        "UTC",
+        "--flexible-time-window",
+        "Mode=OFF",
+        "--action-after-completion",
+        "DELETE",
+        "--target",
+        &schedule_target(role, instance),
+        "--query",
+        "ScheduleArn",
+    ]
+    .map(String::from)
+    .to_vec())
+}
+
+/// The instances of the project that are past their `expires`, from the rows
+/// `instance id<TAB>expires`: an `expires` nobody can read counts as past.
+fn stale_instances(rows: &str, now: u64) -> Vec<(String, String)> {
+    rows.lines()
+        .filter_map(|l| {
+            let (id, expires) = l.split_once('\t')?;
+            let past = parse_stamp(expires).is_none_or(|e| e < now);
+            past.then(|| (id.to_string(), expires.to_string()))
+        })
+        .collect()
+}
+
+/// What the sweep at the start of a command does with the past instances it found.
+#[derive(Debug, PartialEq, Eq)]
+enum Stale {
+    /// Nothing stops the command.
+    Go,
+    /// `--clean-stale`: the instances go first.
+    Remove,
+    /// The command does not start.
+    Refuse(String),
+}
+
+/// `check`, `clean` and `sweep` start no session: they list and go on.
+fn stale_verdict(stale: &[(String, String)], command: &str, clean_stale: bool) -> Stale {
+    if stale.is_empty() || matches!(command, "check" | "clean" | "sweep") {
+        return Stale::Go;
+    }
+    if clean_stale {
+        return Stale::Remove;
+    }
+    Stale::Refuse(format!(
+        "{} instance(s) of the project are past their `expires`: no new session starts. Look at \
+         them with `xtask aws sweep`, remove them with `xtask aws clean --session S` (or by hand \
+         when no journal has them), or give --clean-stale to remove them here",
+        stale.len()
+    ))
+}
+
+/// The instances of the project that carry an `expires`, as `id<TAB>expires` rows.
+fn expiry_rows() -> Result<String, String> {
+    aws(&[
+        "ec2",
+        "describe-instances",
+        "--filters",
+        "Name=tag:project,Values=stafeto",
+        "Name=tag-key,Values=expires",
+        "Name=instance-state-name,Values=pending,running,stopping,stopped",
+        "--query",
+        "Reservations[].Instances[].[InstanceId,Tags[?Key==`expires`]|[0].Value]",
+    ])
+}
+
+/// The sweep that starts every command of `aws`: lists what is past its expiry (it deletes
+/// nothing unless `--clean-stale` asks), and refuses to go on while any is there.
+fn startup_sweep(command: &str, clean_stale: bool) -> Result<(), String> {
+    let rows = match expiry_rows() {
+        Ok(r) => r,
+        // `check` is the command that says why the credentials do not work.
+        Err(_) if command == "check" => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let stale = stale_instances(&rows, now_epoch());
+    for (id, expires) in &stale {
+        println!(
+            "sweep: instance {} is past its expires {expires}",
+            redact(id)
+        );
+    }
+    match stale_verdict(&stale, command, clean_stale) {
+        Stale::Go => Ok(()),
+        Stale::Refuse(why) => Err(why),
+        Stale::Remove => {
+            let s = Session::open(Some("0".into()))?;
+            for (id, _) in &stale {
+                if let Err(e) = delete(&s, Kind::Instance, id) {
+                    eprintln!("sweep: {e}");
+                }
+            }
+            let left = stale_instances(&expiry_rows()?, now_epoch());
+            if left.is_empty() {
+                println!("sweep: the instances past their expires are removed");
+                Ok(())
+            } else {
+                Err(format!(
+                    "{} instance(s) past their `expires` remain (no journal holds them, or the \
+                     call failed): remove them by hand",
+                    left.len()
+                ))
+            }
+        }
+    }
+}
 
 fn default_subnet() -> Result<(String, String), String> {
     let r = aws(&[
@@ -1367,8 +1688,11 @@ struct Launch<'a> {
     private_ip: Option<&'a str>,
     /// The key pair the instance gets (`--key-name`): the try-out session's.
     key_name: Option<&'a str>,
-    /// The instance gets the tag `expires` with this UTC time: the end of its meant life.
+    /// The instance gets the tag `expires` with this UTC time, the end of its meant life, and a
+    /// timer that terminates it then; `None` is `DEFAULT_LIFETIME_HOURS` from now.
     expires: Option<&'a str>,
+    /// The placement group (its name) the instance starts in.
+    placement: Option<&'a str>,
 }
 
 /// Starts one instance with every guard; the journal has it and its volumes.
@@ -1395,6 +1719,14 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
     };
     let (subnet, _) = default_subnet()?;
     let nic = nic_spec(&subnet, &group, l.public_ip, l.private_ip);
+    // The end of the instance's life is set before it exists: the timer's group and role are
+    // there, or nothing starts.
+    let expires = l.expires.map_or_else(
+        || utc_stamp(now_epoch() + DEFAULT_LIFETIME_HOURS * 3600),
+        String::from,
+    );
+    let role = expiry_role()?;
+    let timer = timer_group(s)?;
     let mut args: Vec<String> = [
         "ec2",
         "run-instances",
@@ -1419,22 +1751,26 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
     args.extend(
         [
             "--instance-initiated-shutdown-behavior",
-            "stop",
+            "terminate",
             "--network-interfaces",
         ]
         .map(String::from),
     );
     args.push(nic);
     let mut spec = s.tag_spec(&["instance", "volume", "network-interface"]);
-    if let Some(at) = l.expires {
-        for v in spec
-            .iter_mut()
-            .filter(|v| v.starts_with("ResourceType=instance,"))
-        {
-            *v = format!("{},{{Key=expires,Value={at}}}]", v.trim_end_matches(']'));
-        }
+    for v in spec
+        .iter_mut()
+        .filter(|v| v.starts_with("ResourceType=instance,"))
+    {
+        *v = format!(
+            "{},{{Key=expires,Value={expires}}}]",
+            v.trim_end_matches(']')
+        );
     }
     args.extend(spec);
+    if let Some(p) = l.placement {
+        args.extend(["--placement".to_string(), format!("GroupName={p}")]);
+    }
     if let Some(extra) = l.extra_snapshot {
         args.extend(["--block-device-mappings".to_string(), launch_mapping(extra)]);
     }
@@ -1483,6 +1819,15 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
     };
     let started = Instant::now();
     s.note("created", Kind::Instance, &id)?;
+    // The timer is made at once: an instance without one is not left running.
+    if let Err(e) = schedule_args(&timer, &id, &expires, &role).and_then(|a| aws_s(&a)) {
+        return release(
+            s,
+            Kind::Instance,
+            &id,
+            Err(format!("the timer of the instance: {e}")),
+        );
+    }
     let volumes = aws(&[
         "ec2",
         "describe-instances",
@@ -1752,8 +2097,9 @@ fn try_report(rows: &str, now: u64) -> Vec<String> {
         .collect()
 }
 
-/// Prints the try-out instances of the project with their age and their `expires`. The
-/// lifetime is not enforced by this command: an instance past it is for `clean`.
+/// Prints the instances of the project that carry an `expires`, with their age. The timer of the
+/// session ends an instance at that time; one that is past it anyway is for `clean`, and the sweep
+/// at the start of every command refuses a new session while it is there.
 fn print_try_instances() {
     let rows = aws(&[
         "ec2",
@@ -2208,6 +2554,7 @@ fn boot(args: &[String]) -> Result<(), String> {
             private_ip: None,
             key_name: key.as_deref(),
             expires: expires.as_deref(),
+            placement: None,
         },
     )?;
     let result = (|| {
@@ -2310,7 +2657,7 @@ fn boot(args: &[String]) -> Result<(), String> {
     };
     if try_out && result.is_ok() {
         println!(
-            "the try-out instance stays up until `xtask aws clean --session {}` terminates it; meant to expire at {} (this is a tag: nothing enforces it yet)",
+            "the try-out instance stays up until `xtask aws clean --session {}` terminates it, or its timer does at {}",
             s.id,
             expires.as_deref().unwrap_or("")
         );
@@ -2902,6 +3249,7 @@ fn neighbour(args: &[String]) -> Result<(), String> {
             private_ip: None,
             key_name: None,
             expires: None,
+            placement: None,
         },
     )?;
     let result = (|| {
@@ -3022,6 +3370,7 @@ fn dump_run(s: &Session) -> Result<(), String> {
             private_ip: None,
             key_name: None,
             expires: None,
+            placement: None,
         },
     )?;
     let snap = (|| {
@@ -3348,6 +3697,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                     private_ip: None,
                     key_name: None,
                     expires: None,
+                    placement: None,
                 },
             )?);
         }
@@ -3375,6 +3725,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                 private_ip: Some(&nip),
                 key_name: None,
                 expires: None,
+                placement: None,
             },
         )?);
         let nid = neighbour
@@ -3470,6 +3821,29 @@ fn pair(args: &[String]) -> Result<(), String> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let clean_stale = args.iter().any(|a| a == "--clean-stale");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--clean-stale")
+        .cloned()
+        .collect();
+    let args = &args[..];
+    if let Some(command) = args.first().map(String::as_str)
+        && matches!(
+            command,
+            "pair"
+                | "check"
+                | "image"
+                | "boot"
+                | "dump"
+                | "neighbour"
+                | "bench"
+                | "clean"
+                | "sweep"
+        )
+    {
+        startup_sweep(command, clean_stale)?;
+    }
     match args.first().map(String::as_str) {
         Some("pair") => pair(&args[1..]),
         Some("check") => check(),
@@ -3477,6 +3851,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("boot") => boot(&args[1..]),
         Some("dump") => dump(&args[1..]),
         Some("neighbour") => neighbour(&args[1..]),
+        Some("bench") => bench::run(&args[1..]),
         Some("clean") => {
             let id = flag(args, "--session").ok_or("clean needs --session")?;
             clean(
@@ -3911,6 +4286,7 @@ mod tests {
                     private_ip: None,
                     key_name: Some("stafeto-try-1"),
                     expires: None,
+                    placement: None,
                 },
             )
             .unwrap();
@@ -3971,8 +4347,19 @@ case "$*" in
  *modify-instance-attribute*)
    if [ -f "$d/modify_fails" ]; then echo "An error occurred (Throttling) when calling the ModifyInstanceAttribute operation" >&2; exit 254; fi ;;
  *'Volumes[].VolumeId'*) cat "$d/tagged_volumes" 2>/dev/null ;;
+ *describe-placement-groups*GroupName*) echo stafeto-bench-test ;;
+ *describe-placement-groups*State*) if [ -f "$d/gone" ]; then echo "An error occurred (InvalidPlacementGroup.Unknown) when calling the DescribePlacementGroups operation" >&2; exit 254; fi; echo available ;;
+ *describe-placement-groups*) ;;
+ *get-role*) if [ -f "$d/no_role" ]; then echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254; fi; echo arn:aws:iam::111111111111:role/stafeto-expiry ;;
+ *create-schedule-group*) [ -f "$d/ledgerpath" ] && cp "$(cat "$d/ledgerpath")" "$d/ledger_at_timer"; echo arn:aws:scheduler:eu-central-1:111111111111:schedule-group/stafeto-test ;;
+ *create-schedule\ *) if [ -f "$d/schedule_fails" ]; then echo "An error occurred (AccessDeniedException) when calling the CreateSchedule operation" >&2; exit 254; fi; echo arn:aws:scheduler:eu-central-1:111111111111:schedule/stafeto-test/x ;;
+ *get-schedule-group*Arn*) echo arn:aws:scheduler:eu-central-1:111111111111:schedule-group/stafeto-test ;;
+ *get-schedule-group*State*) if [ -f "$d/gone" ]; then echo "An error occurred (ResourceNotFoundException) when calling the GetScheduleGroup operation" >&2; exit 254; fi; echo ACTIVE ;;
+ *list-tags-for-resource*) case "$*" in *session*) if [ -f "$d/tag_other_session" ]; then echo 0000-0; else basename "$(dirname "$(cat "$d/ledgerpath")")"; fi ;; *) echo stafeto ;; esac ;;
+ *list-schedule-groups*) ;;
  *Placement*) echo eu-central-1a ;;
  *delete-key-pair*) rm -f "$d/key_exists" ;;
+ *Name=tag-key,Values=expires*) cat "$d/expiry_rows" 2>/dev/null ;;
  *describe-key-pairs*) if [ -f "$d/key_exists" ]; then echo key-0123456789abcdef0; fi ;;
  *import-key-pair*)
    [ -f "$d/ledgerpath" ] && cp "$(cat "$d/ledgerpath")" "$d/ledger_at_import"
@@ -4049,6 +4436,7 @@ exit 0
                 private_ip: None,
                 key_name: None,
                 expires: None,
+                placement: None,
             },
         )
     }
@@ -4750,6 +5138,7 @@ exit 0
                 private_ip: None,
                 key_name: None,
                 expires: Some("2026-11-17T12:00:00Z"),
+                placement: None,
             };
             launch(s, &l).unwrap();
             let c = calls(dir);
@@ -4792,6 +5181,229 @@ exit 0
             "{}",
             r[1]
         );
+    }
+
+    // ---- the expiry (#763) ---------------------------------------------
+
+    #[test]
+    fn every_launch_ends_by_itself_at_its_expiry() {
+        with_fake(&[], |s, dir| {
+            launch_small(s).unwrap();
+            let c = calls(dir);
+            // The guest cannot keep it alive: a shutdown ends the instance.
+            assert!(
+                c.contains("--instance-initiated-shutdown-behavior terminate"),
+                "{c}"
+            );
+            assert!(!c.contains("shutdown-behavior stop"), "{c}");
+            // No expiry given: the default lifetime, as a tag of the instance.
+            assert_eq!(c.matches("Key=expires,Value=").count(), 1, "{c}");
+            // The timer: its group before the instance, its schedule after it.
+            let group = c.find("scheduler create-schedule-group").expect("group");
+            let run = c.find("run-instances").expect("run");
+            let sched = c
+                .find("scheduler create-schedule --name")
+                .expect("schedule");
+            assert!(group < run && run < sched, "{c}");
+            assert!(c.contains("--name stafeto-9999-"), "{c}");
+            assert!(
+                c.contains("Key=project,Value=stafeto Key=session,Value=9999-"),
+                "{c}"
+            );
+            assert!(c.contains("--group-name stafeto-9999-"), "{c}");
+            assert!(c.contains("--schedule-expression at("), "{c}");
+            assert!(c.contains("--action-after-completion DELETE"), "{c}");
+            assert!(c.contains("terminate-i-0123456789abcdef0"), "{c}");
+            // The group is journaled before it is made, then as made.
+            let at_timer = std::fs::read_to_string(dir.join("ledger_at_timer")).unwrap();
+            assert!(
+                at_timer.contains("intent\ttimer\tstafeto-9999-"),
+                "{at_timer}"
+            );
+            assert!(!at_timer.contains("created\ttimer"), "{at_timer}");
+            let live = s.live();
+            assert!(live.iter().any(|(k, _)| *k == Kind::Timer), "{live:?}");
+        });
+    }
+
+    #[test]
+    fn the_timer_fires_at_the_tag_and_names_the_instance() {
+        with_fake(&[], |s, dir| {
+            let l = Launch {
+                ami: "ami-0123456789abcdef0",
+                ty: "t4g.small",
+                user_data: None,
+                extra_snapshot: None,
+                group: Some("sg-0123456789abcdef0"),
+                public_ip: false,
+                private_ip: None,
+                key_name: None,
+                expires: Some("2026-12-17T08:30:15Z"),
+                placement: None,
+            };
+            launch(s, &l).unwrap();
+            let c = calls(dir);
+            assert!(
+                c.contains("{Key=expires,Value=2026-12-17T08:30:15Z}]"),
+                "{c}"
+            );
+            assert!(
+                c.contains("--schedule-expression at(2026-12-17T08:30:15)"),
+                "{c}"
+            );
+            assert!(c.contains("--schedule-expression-timezone UTC"), "{c}");
+        });
+        assert_eq!(
+            schedule_target(
+                "arn:aws:iam::111111111111:role/stafeto-expiry",
+                "i-0123456789abcdef0"
+            ),
+            "{\"Arn\":\"arn:aws:scheduler:::aws-sdk:ec2:terminateInstances\",\"RoleArn\":\"arn:aws:iam::111111111111:role/stafeto-expiry\",\"Input\":\"{\\\"InstanceIds\\\":[\\\"i-0123456789abcdef0\\\"]}\"}"
+        );
+        assert!(schedule_expression("not a time").is_err());
+    }
+
+    #[test]
+    fn an_instance_whose_timer_cannot_be_made_does_not_stay() {
+        with_fake(&["schedule_fails"], |s, dir| {
+            let e = launch_small(s).unwrap_err();
+            assert!(e.contains("the timer of the instance"), "{e}");
+            assert!(calls(dir).contains("terminate-instances"));
+            assert!(s.live().iter().all(|(k, _)| *k != Kind::Instance));
+        });
+    }
+
+    #[test]
+    fn without_the_role_of_the_timers_nothing_starts() {
+        with_fake(&["no_role"], |s, dir| {
+            let e = launch_small(s).unwrap_err();
+            assert!(e.contains(EXPIRY_ROLE), "{e}");
+            assert!(!calls(dir).contains("run-instances"));
+        });
+    }
+
+    #[test]
+    fn what_is_past_its_expiry_is_found_by_the_rows_of_the_tags() {
+        let now = 1_700_000_000;
+        let rows = format!(
+            "i-0123456789abcdef0\t{}\ni-0123456789abcdef1\t{}\ni-0123456789abcdef2\tNone\nbroken\n",
+            utc_stamp(now - 60),
+            utc_stamp(now + 60)
+        );
+        let stale = stale_instances(&rows, now);
+        let ids: Vec<&str> = stale.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["i-0123456789abcdef0", "i-0123456789abcdef2"]);
+    }
+
+    #[test]
+    fn a_command_that_starts_a_session_refuses_while_something_is_stale() {
+        let stale = vec![(
+            "i-0123456789abcdef0".to_string(),
+            "2026-12-01T00:00:00Z".to_string(),
+        )];
+        for cmd in ["boot", "pair", "image", "dump", "neighbour", "bench"] {
+            match stale_verdict(&stale, cmd, false) {
+                Stale::Refuse(m) => assert!(m.contains("--clean-stale"), "{m}"),
+                other => panic!("{cmd}: {other:?}"),
+            }
+            assert_eq!(stale_verdict(&stale, cmd, true), Stale::Remove, "{cmd}");
+            assert_eq!(stale_verdict(&[], cmd, false), Stale::Go, "{cmd}");
+        }
+        for cmd in ["check", "clean", "sweep"] {
+            assert_eq!(stale_verdict(&stale, cmd, false), Stale::Go, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_sweep_at_the_start_lists_and_refuses_and_with_the_flag_removes_what_a_journal_holds() {
+        let past = utc_stamp(now_epoch() - 3600);
+        let rows = format!("i-0123456789abcdef0\t{past}\n");
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("expiry_rows"), &rows).unwrap();
+            let e = startup_sweep("boot", false).unwrap_err();
+            assert!(e.contains("past their `expires`"), "{e}");
+            assert!(
+                !calls(dir).contains("terminate-instances"),
+                "listing deletes nothing"
+            );
+            // The listing alone for the commands that start nothing.
+            startup_sweep("sweep", false).unwrap();
+            startup_sweep("clean", false).unwrap();
+            // With the flag the instance goes, as far as a journal holds it.
+            s.note("created", Kind::Instance, "i-0123456789abcdef0")
+                .unwrap();
+            std::fs::write(dir.join("gone"), "").unwrap();
+            let _ = std::fs::remove_file(dir.join("expiry_rows"));
+            startup_sweep("boot", true).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_stale_instance_in_no_journal_is_not_removed_by_the_flag() {
+        let past = utc_stamp(now_epoch() - 3600);
+        with_fake(&[], |_, dir| {
+            std::fs::write(
+                dir.join("expiry_rows"),
+                format!("i-0123456789abcdef9\t{past}\n"),
+            )
+            .unwrap();
+            let e = startup_sweep("boot", true).unwrap_err();
+            assert!(e.contains("remain"), "{e}");
+            assert!(!calls(dir).contains("terminate-instances"));
+        });
+    }
+
+    #[test]
+    fn the_new_kinds_are_journaled_guarded_and_removed_last() {
+        assert_eq!(Kind::parse("timer"), Some(Kind::Timer));
+        assert_eq!(Kind::parse("placement"), Some(Kind::Placement));
+        let live = vec![
+            (Kind::Timer, "stafeto-1".to_string()),
+            (Kind::Placement, "pg-1".to_string()),
+            (Kind::Group, "sg-1".to_string()),
+            (Kind::Instance, "i-1".to_string()),
+        ];
+        let kinds: Vec<Kind> = clean_order(live, false).iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            [Kind::Instance, Kind::Group, Kind::Placement, Kind::Timer]
+        );
+        assert!(is_not_found(
+            "An error occurred (ResourceNotFoundException)"
+        ));
+        assert!(is_not_found("InvalidPlacementGroup.Unknown"));
+    }
+
+    #[test]
+    fn clean_deletes_the_timer_group_after_the_instance_and_the_guard_reads_its_tags() {
+        with_fake(&[], |s, dir| {
+            s.note("created", Kind::Instance, "i-0123456789abcdef0")
+                .unwrap();
+            s.note("created", Kind::Timer, "stafeto-9999").unwrap();
+            clean(s, false).unwrap();
+            let c = calls(dir);
+            let inst = c.find("terminate-instances").expect("terminate");
+            let timer = c
+                .find("delete-schedule-group --name stafeto-9999")
+                .expect("timer");
+            assert!(inst < timer, "{c}");
+            assert!(
+                c.contains("list-tags-for-resource"),
+                "tags are read first: {c}"
+            );
+            assert!(s.live().is_empty());
+        });
+        with_fake(&["tag_other_session"], |s, dir| {
+            s.note("created", Kind::Timer, "stafeto-9999").unwrap();
+            let e = delete(s, Kind::Timer, "stafeto-9999").unwrap_err();
+            assert!(e.contains("session tag"), "{e}");
+            assert!(!calls(dir).contains("delete-schedule-group"));
+        });
+    }
+
+    #[test]
+    fn the_bench_type_is_allowed_beside_the_two_of_the_note() {
+        assert!(ALLOWED_TYPES.contains(&"c6g.medium"));
     }
 
     #[test]

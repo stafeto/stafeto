@@ -1,0 +1,1026 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask aws bench`: the measurement of HTTP on the stafeto image against Linux on AWS.
+//!
+//! Three machines of one type in one subnet and one cluster placement group: the stafeto server
+//! (the image under test, with its own nginx), a Linux server (Amazon Linux 2023 with nginx that
+//! serves the very bytes the stafeto server serves) and the client, a Linux machine whose user
+//! data runs the load. The load generator is `h2load` of nghttp2 from the distribution of the
+//! client, in HTTP/1.1 and over 64 connections, the tool of the loads W4 and W5 of
+//! `docs/net-bench.md`: closed loop for the ceiling, and open loop (`--rps` for each connection,
+//! a fixed schedule) for the latencies, which `h2load` writes request by request to a log that a
+//! few lines of Python put into an HdrHistogram. The client reads the CPU of each server over SSH
+//! (`/proc/stat` before and after a run) and the ENA counters of both sides where the system has
+//! `ethtool`. The rounds alternate the two systems, the open-loop rate is half the lower of the
+//! two ceilings, and every run comes back on the console of the client as a gzip and base64 record
+//! (the form of `neighbour`), so no port is open to the outside: the group of the session has
+//! rules for its own members and the way out of the pair's internet session.
+
+use super::*;
+
+/// The type of the three machines: a type without credits, so a run does not depend on what an
+/// instance did before it.
+const BENCH_TYPE: &str = "c6g.medium";
+/// The on-demand price of a c6g.medium in eu-central-1 in USD per hour (unverified: the Pricing
+/// API is denied to the profile, so the value is the t4g.small price scaled by the ratio of the two
+/// types in us-east-1; `docs/aws-bench.md` says so). It sizes the estimate the command prints.
+const PRICE_BENCH: f64 = 0.0372;
+/// Instances of a session: the client and the two servers.
+const MACHINES: u32 = 3;
+/// Public addresses: the client and the Linux server install packages from the internet.
+const PUBLIC_ADDRESSES: u32 = 2;
+/// Root volumes of the three machines, in GiB (8 of Amazon Linux twice, the image of stafeto and
+/// its data volume about 4 together).
+const VOLUME_GIB: u32 = 20;
+/// How long the three machines live when `--lifetime-hours` does not say.
+const BENCH_LIFETIME_HOURS: u64 = 3;
+/// The share of the lower ceiling that the open-loop rate takes, the rule of the method.
+const OPEN_LOOP_SHARE: f64 = 0.5;
+/// The connections of every load.
+const CONNECTIONS: u32 = 64;
+/// How long the command waits for the end of the run, in seconds, after the client started.
+const WAIT_SECS: u64 = 75 * 60;
+const END_LINE: &str = "STAFETO-BENCH-DONE";
+const FAILED_LINE: &str = "STAFETO-BENCH-FAILED";
+
+/// The cost of a session of `hours` of the three machines, in USD: the instances, the two public
+/// addresses and the volumes, all billed by the hour at the rates of the constants.
+fn session_cost(hours: f64) -> f64 {
+    let instances = f64::from(MACHINES) * PRICE_BENCH;
+    let addresses = f64::from(PUBLIC_ADDRESSES) * PRICE_IPV4;
+    (instances + addresses + volume_rate(&[VOLUME_GIB])) * hours
+}
+
+// ---- the scripts ----------------------------------------------------------------------------
+
+/// The user data of the Linux server: nginx with one worker for each CPU, the page fetched from
+/// the stafeto server (the same bytes), `ethtool` for the ENA counters, a line on the console when
+/// it serves.
+fn linux_server_script(stafeto: &str, path: &str) -> String {
+    r##"#!/bin/bash
+exec 2>/dev/null
+O=/dev/console
+dnf -y install nginx ethtool > /dev/null
+mkdir -p "/usr/share/nginx/html$(dirname @PATH@)"
+for i in $(seq 1 240); do
+  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@@PATH@ && break
+  sleep 5
+done
+cat > /etc/nginx/nginx.conf <<'CONF'
+user nginx;
+worker_processes auto;
+pid /run/nginx.pid;
+events { worker_connections 4096; }
+http {
+  include /etc/nginx/mime.types;
+  default_type application/octet-stream;
+  access_log off;
+  sendfile on;
+  keepalive_timeout 65;
+  keepalive_requests 1000000;
+  server { listen 80 reuseport; root /usr/share/nginx/html; }
+}
+CONF
+nginx -t && systemctl enable --now nginx
+echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
+sleep 7200
+"##
+    .replace("@STAFETO@", stafeto)
+    .replace("@PATH@", path)
+}
+
+/// The Python that turns the request log of `h2load` (start in microseconds, status, time in
+/// microseconds, tab separated) into the keys of a record: the counts, the percentiles of an
+/// HdrHistogram and the largest gap between the starts of two neighbouring requests.
+const SUMMARY_PY: &str = r##"import sys
+from hdrh.histogram import HdrHistogram
+top = 120000000
+h = HdrHistogram(1, top, 3)
+n = bad = 0
+starts = []
+for line in open(sys.argv[1]):
+    f = line.split()
+    if len(f) < 3:
+        continue
+    n += 1
+    if not 200 <= int(f[1]) < 300:
+        bad += 1
+    h.record_value(min(max(int(f[2]), 1), top))
+    starts.append(int(f[0]))
+starts.sort()
+gap = max((b - a for a, b in zip(starts, starts[1:])), default=0)
+print("count=%d" % n)
+print("bad=%d" % bad)
+for name, q in (("p50", 50), ("p90", 90), ("p99", 99), ("p999", 99.9)):
+    print("%s_us=%d" % (name, h.get_value_at_percentile(q)))
+print("max_us=%d" % h.get_max_value())
+print("max_gap_us=%d" % gap)
+"##;
+
+/// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
+/// for each round and each system runs the idle sample, the ceiling and the open-loop run, and puts
+/// the record of each on the console. `@KEY@` is the private key of the session in base64 on one
+/// line: the only way into the servers, which the group lets nothing else reach.
+fn client_script(
+    stafeto: &str,
+    linux: &str,
+    path: &str,
+    rounds: u32,
+    seconds: u32,
+    key_b64: &str,
+) -> String {
+    r##"#!/bin/bash
+exec 2>/dev/null
+O=/dev/console
+STAF=@STAFETO@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
+emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
+fail() { echo "$*" | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
+umask 077
+echo '@KEY@' | base64 -d > /root/key
+cat > /root/summary.py <<'PY'
+@SUMMARY@
+PY
+dnf -y install nghttp2 ethtool python3-pip > /dev/null || fail "dnf install nghttp2 ethtool python3-pip failed"
+pip3 install hdrhistogram > /dev/null || fail "pip3 install hdrhistogram failed"
+command -v h2load > /dev/null || fail "h2load is not in the packages of this image"
+SSH="ssh -i /root/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o LogLevel=ERROR"
+user_of() { if [ "$1" = "$STAF" ]; then echo root; else echo ec2-user; fi; }
+stat_of() { $SSH "$(user_of $1)@$1" 'head -1 /proc/stat' 2> /dev/null; }
+busy_of() { awk '{t=0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6}'; }
+ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
+hz_of() { $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; }
+ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
+ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
+delta() { awk -F= 'NR == FNR {a[$1] = $2; next} {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
+url() { echo "http://$1$P"; }
+wait_http() { for i in $(seq 1 240); do
+  [ "$(curl -s -m 3 -o /tmp/page.$1 -w '%{http_code}' $(url $2))" = 200 ] && return 0; sleep 5; done; return 1; }
+wait_http stafeto $STAF || fail "the stafeto server does not answer 200 for $P"
+wait_http linux $LIN || fail "the Linux server does not answer 200 for $P"
+for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
+[ -n "$(stat_of $STAF)" ] || fail "no SSH to the stafeto server (the key of the session)"
+[ -n "$(stat_of $LIN)" ] || fail "no SSH to the Linux server"
+SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
+[ "$SA" = "$SB" ] || fail "the two servers serve different bytes for $P"
+ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) 2> /dev/null | sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p'; }
+CA=$(ceiling $STAF); CB=$(ceiling $LIN)
+RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 100) * 100}')
+[ "$RATE" -gt 0 ] || fail "no rate: the ceilings are '$CA' and '$CB'"
+{
+  echo "rate=$RATE"; echo "seconds=$SECS"; echo "connections=$CONNS"; echo "share=$SHARE"
+  echo "ceiling_stafeto=$CA"; echo "ceiling_linux=$CB"
+  echo "bytes=$(stat -c %s /tmp/page.stafeto)"; echo "sha256=$SA"
+  echo "h2load=$(h2load --version | head -1)"; echo "client_kernel=$(uname -r)"
+  echo "linux_kernel=$($SSH ec2-user@$LIN uname -r)"
+  echo "linux_nginx=$($SSH ec2-user@$LIN 'nginx -v 2>&1')"
+  echo "linux_cpus=$(ncpu_of $LIN)"; echo "stafeto_cpus=$(ncpu_of $STAF)"
+} | emit plan.txt
+measure() {
+  local sys=$1 host=$2 round=$3 per
+  per=$(awk -v r=$RATE -v c=$CONNS 'BEGIN {printf "%.4f", r / c}')
+  h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * 5)) --rps=$per $(url $host) > /dev/null 2>&1
+  local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
+  ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
+  local s0 s1; s0=$(stat_of $host | busy_of)
+  h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
+  s1=$(stat_of $host | busy_of)
+  ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
+  echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
+  echo "ceiling=$(ceiling $host)"
+  echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
+  echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
+  python3 /root/summary.py /tmp/lat.tsv
+  sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
+  delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
+  if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
+}
+for r in $(seq 1 $ROUNDS); do
+  if [ $((r % 2)) -eq 1 ]; then set -- stafeto $STAF linux $LIN; else set -- linux $LIN stafeto $STAF; fi
+  while [ $# -gt 0 ]; do
+    sys=$1; host=$2; shift 2
+    measure $sys $host $r | emit run-$r-$sys.txt
+  done
+done
+echo STAFETO-BENCH-DONE > $O
+sleep 3600
+"##
+    .replace("@STAFETO@", stafeto)
+    .replace("@LINUX@", linux)
+    .replace("@PATH@", path)
+    .replace("@ROUNDS@", &rounds.to_string())
+    .replace("@SECS@", &seconds.to_string())
+    .replace("@CONNS@", &CONNECTIONS.to_string())
+    .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
+    .replace("@KEY@", key_b64)
+    .replace("@SUMMARY@", SUMMARY_PY.trim_end())
+}
+
+// ---- the records and the report ---------------------------------------------------------------
+
+/// `key=value` lines of a record; a line without `=` is skipped, and a key given twice keeps its
+/// last value.
+fn key_values(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect()
+}
+
+/// One run: a system, a round, and what the client measured.
+#[derive(Debug, Clone, PartialEq)]
+struct Run {
+    system: String,
+    round: u32,
+    rate: f64,
+    seconds: f64,
+    ceiling: f64,
+    count: u64,
+    bad: u64,
+    failed: u64,
+    p50_us: f64,
+    p90_us: f64,
+    p99_us: f64,
+    p999_us: f64,
+    max_us: f64,
+    max_gap_us: f64,
+    /// CPU ticks the server was busy in the run, and the ticks a second of its clock.
+    busy_ticks: Option<f64>,
+    hz: Option<f64>,
+    idle_busy_ticks: Option<f64>,
+    idle_seconds: f64,
+    /// The `*allowance_exceeded` counters of the client and of the server (a stafeto server has
+    /// none to read), as `side.name` and the change in the run.
+    ena: Vec<(String, i64)>,
+}
+
+fn num(kv: &BTreeMap<String, String>, key: &str) -> Option<f64> {
+    kv.get(key).and_then(|v| v.parse().ok())
+}
+
+/// The run a record `run-<round>-<system>.txt` holds, or why it is no run.
+fn parse_run(text: &str) -> Result<Run, String> {
+    let kv = key_values(text);
+    let need = |key: &str| num(&kv, key).ok_or_else(|| format!("the record has no {key}"));
+    let system = kv
+        .get("system")
+        .filter(|s| matches!(s.as_str(), "stafeto" | "linux"))
+        .ok_or("the record names no system")?
+        .clone();
+    let ena = kv
+        .iter()
+        .filter_map(|(k, v)| {
+            let name = k
+                .strip_prefix("ena_client.")
+                .map(|n| format!("client.{n}"))
+                .or_else(|| k.strip_prefix("ena_server.").map(|n| format!("server.{n}")))?;
+            Some((name, v.parse().ok()?))
+        })
+        .collect();
+    Ok(Run {
+        system,
+        round: need("round")? as u32,
+        rate: need("rate")?,
+        seconds: need("seconds")?,
+        ceiling: need("ceiling")?,
+        count: need("count")? as u64,
+        bad: need("bad")? as u64,
+        failed: (num(&kv, "failed").unwrap_or(0.0) + num(&kv, "errored").unwrap_or(0.0)) as u64,
+        p50_us: need("p50_us")?,
+        p90_us: need("p90_us")?,
+        p99_us: need("p99_us")?,
+        p999_us: need("p999_us")?,
+        max_us: need("max_us")?,
+        max_gap_us: need("max_gap_us")?,
+        busy_ticks: num(&kv, "busy_ticks"),
+        hz: num(&kv, "hz").filter(|h| *h > 0.0),
+        idle_busy_ticks: num(&kv, "idle_busy_ticks"),
+        idle_seconds: num(&kv, "idle_seconds").unwrap_or(10.0),
+        ena,
+    })
+}
+
+impl Run {
+    /// CPU microseconds the server spent on one answer (all its CPUs, not idle and not waiting),
+    /// from the ticks of `/proc/stat`; unknown when the server gave no ticks or no answer came.
+    fn cpu_us_per_answer(&self) -> Option<f64> {
+        let (ticks, hz) = (self.busy_ticks?, self.hz?);
+        (self.count > 0 && ticks >= 0.0).then(|| ticks / hz * 1e6 / self.count as f64)
+    }
+
+    /// The share of one CPU the idle server used, in percent.
+    fn idle_cpu_percent(&self) -> Option<f64> {
+        let (ticks, hz) = (self.idle_busy_ticks?, self.hz?);
+        Some(ticks / hz / self.idle_seconds * 100.0)
+    }
+
+    /// Why the run stays out of the medians: an answer that failed, a counter of the ENA that says
+    /// an allowance was exceeded, fewer than 95 % of the answers the rate asks for, or a stall of
+    /// the generator (the largest gap between two starts, less four intervals of the rate, above
+    /// 0.5 ms, the rule of `docs/net-bench.md`).
+    fn marks(&self) -> Vec<&'static str> {
+        let mut m = Vec::new();
+        if self.bad > 0 || self.failed > 0 {
+            m.push("errors");
+        }
+        if self.ena.iter().any(|(_, v)| *v > 0) {
+            m.push("throttled");
+        }
+        if (self.count as f64) < 0.95 * self.rate * self.seconds {
+            m.push("saturated");
+        }
+        if self.max_gap_us - 4.0 * 1e6 / self.rate > 500.0 {
+            m.push("generator");
+        }
+        m
+    }
+}
+
+/// The middle of the values (the mean of the two middle ones for an even number), `None` for none.
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    match v.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(v[n / 2]),
+        n => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
+    }
+}
+
+/// What the whole session says about its setting, from `plan.txt` and the arguments.
+#[derive(Debug, Clone, Default)]
+struct Meta {
+    date: String,
+    machine: String,
+    region: String,
+    stafeto_image: String,
+    linux_image: String,
+    path: String,
+    plan: BTreeMap<String, String>,
+}
+
+/// The median of one number over the unmarked runs of a system.
+fn system_median(runs: &[Run], system: &str, f: impl Fn(&Run) -> Option<f64>) -> Option<f64> {
+    median(
+        runs.iter()
+            .filter(|r| r.system == system && r.marks().is_empty())
+            .filter_map(f)
+            .collect(),
+    )
+}
+
+fn ms(us: f64) -> String {
+    format!("{:.2}", us / 1000.0)
+}
+
+fn opt(v: Option<f64>, digits: usize) -> String {
+    v.map_or("-".to_string(), |v| format!("{v:.digits$}"))
+}
+
+/// The ratio `a / b` as `1.23` or `-`.
+fn ratio(a: Option<f64>, b: Option<f64>) -> String {
+    match (a, b) {
+        (Some(a), Some(b)) if b > 0.0 => format!("{:.2}", a / b),
+        _ => "-".to_string(),
+    }
+}
+
+/// The Markdown of a session: the setting, the table of every run in the order the runs were made,
+/// and the medians of the unmarked ones with the ratio of stafeto to Linux.
+fn report_md(meta: &Meta, runs: &[Run]) -> String {
+    let get = |k: &str| meta.plan.get(k).cloned().unwrap_or_else(|| "-".into());
+    let mut o = String::new();
+    let _ = writeln!(o, "# AWS bench, {}\n", meta.date);
+    let _ = writeln!(
+        o,
+        "Machines: three {} in {}, one subnet, one cluster placement group: the client, the stafeto server and the Linux server.",
+        meta.machine, meta.region
+    );
+    let _ = writeln!(o, "\n- stafeto image: {}", meta.stafeto_image);
+    let _ = writeln!(
+        o,
+        "- Linux image: {}, {}, kernel {}, {} CPU(s)",
+        meta.linux_image,
+        get("linux_nginx"),
+        get("linux_kernel"),
+        get("linux_cpus")
+    );
+    let _ = writeln!(o, "- stafeto CPUs: {}", get("stafeto_cpus"));
+    let _ = writeln!(
+        o,
+        "- load: {}, client kernel {}, HTTP/1.1, {} connections",
+        get("h2load"),
+        get("client_kernel"),
+        get("connections")
+    );
+    let _ = writeln!(
+        o,
+        "- page: `{}`, {} bytes, SHA-256 {} on both servers",
+        meta.path,
+        get("bytes"),
+        get("sha256")
+    );
+    let _ = writeln!(
+        o,
+        "- open-loop rate: {} requests a second ({} % of the lower ceiling, {} s a run); ceilings of the calibration: stafeto {}, Linux {}\n",
+        get("rate"),
+        get("share"),
+        get("seconds"),
+        get("ceiling_stafeto"),
+        get("ceiling_linux")
+    );
+    let _ = writeln!(
+        o,
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | CPU us/answer | idle CPU % | marks |"
+    );
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for r in runs {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            r.round,
+            r.system,
+            r.ceiling,
+            r.count,
+            ms(r.p50_us),
+            ms(r.p90_us),
+            ms(r.p99_us),
+            ms(r.p999_us),
+            ms(r.max_us),
+            opt(r.cpu_us_per_answer(), 1),
+            opt(r.idle_cpu_percent(), 2),
+            r.marks().join(", ")
+        );
+    }
+    let _ = writeln!(o, "\nMedians of the runs without marks:\n");
+    let _ = writeln!(
+        o,
+        "| system | runs | ceiling req/s | p50 ms | p99 ms | p99.9 ms | CPU us/answer |"
+    );
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|");
+    let med = |sys: &str, f: fn(&Run) -> Option<f64>| system_median(runs, sys, f);
+    for sys in ["stafeto", "linux"] {
+        let n = runs
+            .iter()
+            .filter(|r| r.system == sys && r.marks().is_empty())
+            .count();
+        let _ = writeln!(
+            o,
+            "| {sys} | {n} | {} | {} | {} | {} | {} |",
+            opt(med(sys, |r| Some(r.ceiling)), 0),
+            opt(med(sys, |r| Some(r.p50_us / 1000.0)), 2),
+            opt(med(sys, |r| Some(r.p99_us / 1000.0)), 2),
+            opt(med(sys, |r| Some(r.p999_us / 1000.0)), 2),
+            opt(med(sys, Run::cpu_us_per_answer), 1),
+        );
+    }
+    let _ = writeln!(
+        o,
+        "| stafeto over linux | | {} | {} | {} | {} | {} |",
+        ratio(
+            med("stafeto", |r| Some(r.ceiling)),
+            med("linux", |r| Some(r.ceiling))
+        ),
+        ratio(
+            med("stafeto", |r| Some(r.p50_us)),
+            med("linux", |r| Some(r.p50_us))
+        ),
+        ratio(
+            med("stafeto", |r| Some(r.p99_us)),
+            med("linux", |r| Some(r.p99_us))
+        ),
+        ratio(
+            med("stafeto", |r| Some(r.p999_us)),
+            med("linux", |r| Some(r.p999_us))
+        ),
+        ratio(
+            med("stafeto", Run::cpu_us_per_answer),
+            med("linux", Run::cpu_us_per_answer)
+        ),
+    );
+    let _ = writeln!(
+        o,
+        "\nMarks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the ENA grew), `saturated` (fewer than 95 % of the asked answers), `generator` (the load generator stalled). A marked run is in the table and out of the medians. The ENA counters of the stafeto server are not read (it has no `ethtool`)."
+    );
+    o
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn json_num(v: Option<f64>) -> String {
+    v.map_or("null".to_string(), |v| format!("{v}"))
+}
+
+/// The JSON of a session: the setting and every run with its marks and its derived numbers.
+fn report_json(meta: &Meta, runs: &[Run]) -> String {
+    let mut o = String::from("{\n");
+    let _ = writeln!(o, "  \"date\": {},", json_str(&meta.date));
+    let _ = writeln!(o, "  \"machine\": {},", json_str(&meta.machine));
+    let _ = writeln!(o, "  \"region\": {},", json_str(&meta.region));
+    let _ = writeln!(o, "  \"stafeto_image\": {},", json_str(&meta.stafeto_image));
+    let _ = writeln!(o, "  \"linux_image\": {},", json_str(&meta.linux_image));
+    let _ = writeln!(o, "  \"path\": {},", json_str(&meta.path));
+    o.push_str("  \"plan\": {");
+    let plan: Vec<String> = meta
+        .plan
+        .iter()
+        .map(|(k, v)| format!("{}: {}", json_str(k), json_str(v)))
+        .collect();
+    o.push_str(&plan.join(", "));
+    o.push_str("},\n  \"runs\": [\n");
+    let rows: Vec<String> = runs
+        .iter()
+        .map(|r| {
+            let marks: Vec<String> = r.marks().iter().map(|m| json_str(m)).collect();
+            let ena: Vec<String> = r
+                .ena
+                .iter()
+                .map(|(k, v)| format!("{}: {v}", json_str(k)))
+                .collect();
+            format!(
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"marks\": [{}]}}",
+                json_str(&r.system),
+                r.round,
+                r.rate,
+                r.seconds,
+                r.ceiling,
+                r.count,
+                r.bad + r.failed,
+                r.p50_us,
+                r.p90_us,
+                r.p99_us,
+                r.p999_us,
+                r.max_us,
+                r.max_gap_us,
+                json_num(r.cpu_us_per_answer()),
+                json_num(r.idle_cpu_percent()),
+                ena.join(", "),
+                marks.join(", ")
+            )
+        })
+        .collect();
+    o.push_str(&rows.join(",\n"));
+    o.push_str("\n  ]\n}\n");
+    o
+}
+
+/// The runs and the plan among the records of a console: the plan has the key `rate`, a run is
+/// named `run-<round>-<system>.txt`. A record that is no run is named in the second part.
+fn collect(recs: &BTreeMap<String, Vec<u8>>) -> (BTreeMap<String, String>, Vec<Run>, Vec<String>) {
+    let mut plan = BTreeMap::new();
+    let mut runs = Vec::new();
+    let mut bad = Vec::new();
+    for (name, bytes) in recs {
+        let text = String::from_utf8_lossy(bytes);
+        if name == "plan.txt" {
+            plan = key_values(&text);
+        } else if name.starts_with("run-") {
+            match parse_run(&text) {
+                Ok(r) => runs.push(r),
+                Err(e) => bad.push(format!("{name}: {e}")),
+            }
+        }
+    }
+    // The tool prints runs in the order they were made: odd rounds begin with stafeto, even
+    // rounds with Linux.
+    runs.sort_by_key(|r| (r.round, (r.round % 2 == 1) == (r.system != "stafeto")));
+    (plan, runs, bad)
+}
+
+// ---- the command --------------------------------------------------------------------------------
+
+/// The address `host` of the network the subnet's block names: `a.b.c.<host>`.
+fn host_in(cidr: &str, host: u8) -> Result<String, String> {
+    let base = neighbour_address(cidr)?;
+    let head = base.rsplit_once('.').map_or("", |(h, _)| h);
+    Ok(format!("{head}.{host}"))
+}
+
+/// The name of an image: the stafeto image's own, or Amazon's.
+fn image_name(ami: &str) -> String {
+    aws(&[
+        "ec2",
+        "describe-images",
+        "--image-ids",
+        ami,
+        "--query",
+        "Images[0].Name",
+    ])
+    .unwrap_or_else(|_| "unknown".into())
+}
+
+/// The cluster placement group of the session: made, tagged and journaled; its id is the
+/// journal's, its name has the session in it.
+fn placement_group(s: &Session) -> Result<String, String> {
+    if s.live().iter().any(|(k, _)| *k == Kind::Placement) {
+        return Ok(format!("stafeto-bench-{}", s.id));
+    }
+    let name = format!("stafeto-bench-{}", s.id);
+    s.note("intent", Kind::Placement, &name)?;
+    let mut args: Vec<String> = [
+        "ec2",
+        "create-placement-group",
+        "--group-name",
+        &name,
+        "--strategy",
+        "cluster",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.extend(s.tag_spec(&["placement-group"]));
+    args.extend(["--query", "PlacementGroup.GroupId"].map(String::from));
+    let id = aws_s(&args)?;
+    s.note("created", Kind::Placement, &id)?;
+    Ok(name)
+}
+
+/// A path the scripts can take into a URL and a file name: `/` and then letters, digits and
+/// `. _ - /`.
+fn valid_path(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() > 1
+        && !p.contains("..")
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+}
+
+pub(super) fn run(args: &[String]) -> Result<(), String> {
+    let stafeto_ami = flag(args, "--stafeto-ami").ok_or("bench needs --stafeto-ami")?;
+    let ty = flag(args, "--type").unwrap_or_else(|| BENCH_TYPE.into());
+    let number = |name: &str, default: u64, lo: u64, hi: u64| -> Result<u64, String> {
+        match flag(args, name) {
+            None => Ok(default),
+            Some(v) => v
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (lo..=hi).contains(n))
+                .ok_or(format!("{name} takes a whole number from {lo} to {hi}")),
+        }
+    };
+    let rounds = number("--rounds", 5, 1, 10)? as u32;
+    let seconds = number("--seconds", 30, 10, 120)? as u32;
+    let lifetime = number("--lifetime-hours", BENCH_LIFETIME_HOURS, 1, 12)?;
+    let path = flag(args, "--path").unwrap_or_else(|| "/index.html".into());
+    if !valid_path(&path) {
+        return Err(format!("--path {path:?} is no plain path"));
+    }
+    if !ALLOWED_TYPES.contains(&ty.as_str()) {
+        return Err(format!(
+            "instance type {ty} is not allowed (only {ALLOWED_TYPES:?})"
+        ));
+    }
+    let linux_ami = match flag(args, "--linux-ami") {
+        Some(a) => a,
+        None => neighbour_ami()?,
+    };
+    let s = Session::open(flag(args, "--session"))?;
+    let expires = utc_stamp(now_epoch() + lifetime * 3600);
+    let started = Instant::now();
+    let mut consoles = String::new();
+    let result = (|| {
+        let key = try_key(&s)?;
+        let group = pair_group(&s, true)?;
+        assert_pair(&group, true)?;
+        let pg = placement_group(&s)?;
+        let cidr = subnet_cidr()?;
+        let (client_ip, stafeto_ip, linux_ip) = (
+            host_in(&cidr, 200)?,
+            host_in(&cidr, 201)?,
+            host_in(&cidr, 202)?,
+        );
+        let key_text = std::fs::read(s.dir.join("try-key")).map_err(|e| format!("key: {e}"))?;
+        let linux_script = s.dir.join("bench-linux.sh");
+        std::fs::write(&linux_script, linux_server_script(&stafeto_ip, &path))
+            .map_err(|e| e.to_string())?;
+        let client_file = s.dir.join("bench-client.sh");
+        write_private(
+            &client_file,
+            &client_script(
+                &stafeto_ip,
+                &linux_ip,
+                &path,
+                rounds,
+                seconds,
+                &base64(&key_text).replace('\n', ""),
+            ),
+        )?;
+        let launch_one =
+            |ami: &str, user_data: Option<&Path>, ip: &str, public: bool, key: Option<&str>| {
+                launch(
+                    &s,
+                    &Launch {
+                        ami,
+                        ty: &ty,
+                        user_data,
+                        extra_snapshot: None,
+                        group: Some(&group),
+                        public_ip: public,
+                        private_ip: Some(ip),
+                        key_name: key,
+                        expires: Some(&expires),
+                        placement: Some(&pg),
+                    },
+                )
+            };
+        // The servers first, the client last: its script waits for them anyway.
+        let (stafeto_id, _) = launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?;
+        let (linux_id, _) =
+            launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?;
+        let (client_id, _) = launch_one(&linux_ami, Some(&client_file), &client_ip, true, None)?;
+        println!(
+            "bench: machines {}, {}, {} are up; waiting for the client's records (at most {} min)",
+            redact(&stafeto_id),
+            redact(&linux_id),
+            redact(&client_id),
+            WAIT_SECS / 60
+        );
+        let begun = Instant::now();
+        let mut got: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let out = s.dir.join("bench");
+        std::fs::create_dir_all(out.join("records")).map_err(|e| e.to_string())?;
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let text = console(&client_id).unwrap_or_default();
+            for (k, v) in records(&text) {
+                if got.get(&k) != Some(&v) {
+                    let _ = std::fs::write(out.join("records").join(&k), &v);
+                    println!("bench: record {k}");
+                    got.insert(k, v);
+                }
+            }
+            if text.contains(END_LINE) || text.contains(FAILED_LINE) {
+                consoles = text;
+                break;
+            }
+            if begun.elapsed() > Duration::from_secs(WAIT_SECS) {
+                consoles = text;
+                break;
+            }
+        }
+        let _ = std::fs::write(out.join("client-console.log"), &consoles);
+        if consoles.contains(FAILED_LINE) {
+            let why = got
+                .get("failed.txt")
+                .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                .unwrap_or_else(|| "no reason came".into());
+            return Err(format!("the client stopped: {why}"));
+        }
+        if !consoles.contains(END_LINE) {
+            return Err(format!(
+                "the client did not finish in {} min; the {} records that came are in {}",
+                WAIT_SECS / 60,
+                got.len(),
+                out.display()
+            ));
+        }
+        let (plan, runs, bad) = collect(&got);
+        for b in &bad {
+            eprintln!("bench: {b}");
+        }
+        let meta = Meta {
+            date: utc_stamp(now_epoch()),
+            machine: ty.clone(),
+            region: REGION.into(),
+            stafeto_image: redact(&image_name(&stafeto_ami)),
+            linux_image: redact(&image_name(&linux_ami)),
+            path: path.clone(),
+            plan,
+        };
+        let md = report_md(&meta, &runs);
+        std::fs::write(out.join("bench.json"), report_json(&meta, &runs))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(out.join("bench.md"), &md).map_err(|e| e.to_string())?;
+        println!("{md}");
+        println!("bench: the report is in {}", out.display());
+        if runs.len() != 2 * rounds as usize {
+            return Err(format!(
+                "{} of {} runs came back (see the report and {}/records)",
+                runs.len(),
+                2 * rounds,
+                out.display()
+            ));
+        }
+        Ok(())
+    })();
+    // The session ends here, whatever came: instances, timer, group, key and placement group.
+    let ended = clean(&s, false);
+    let hours = started.elapsed().as_secs_f64() / 3600.0;
+    println!(
+        "estimated cost of this session: {:.3} USD ({hours:.2} h of {MACHINES} x {ty})",
+        session_cost(hours)
+    );
+    match (result, ended) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(c)) => Err(c),
+        (Err(e), Err(c)) => Err(format!("{e}; and the clean failed: {c}")),
+    }
+}
+
+/// Writes a file that only its owner reads (it holds the private key of the session).
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The console of a client as `aws ec2 get-console-output` gave it in a session of the
+    /// test (numbers made up to fit the shape): kernel text, the records of a plan and of the four
+    /// runs of two rounds, and the end line.
+    const CONSOLE: &str = include_str!("aws_bench_console.txt");
+
+    fn fixture() -> (Meta, Vec<Run>) {
+        let (plan, runs, bad) = collect(&records(CONSOLE));
+        assert!(bad.is_empty(), "{bad:?}");
+        let meta = Meta {
+            date: "2026-12-16T10:00:00Z".into(),
+            machine: BENCH_TYPE.into(),
+            region: REGION.into(),
+            stafeto_image: "stafeto-test".into(),
+            linux_image: "al2023-ami-test-arm64".into(),
+            path: "/index.html".into(),
+            plan,
+        };
+        (meta, runs)
+    }
+
+    #[test]
+    fn the_records_of_a_console_become_the_plan_and_the_runs_in_order() {
+        let (meta, runs) = fixture();
+        assert_eq!(meta.plan["rate"], "4000");
+        assert_eq!(meta.plan["ceiling_stafeto"], "9100.5");
+        let order: Vec<(u32, &str)> = runs.iter().map(|r| (r.round, r.system.as_str())).collect();
+        // Odd rounds begin with stafeto, even rounds with Linux.
+        assert_eq!(
+            order,
+            [(1, "stafeto"), (1, "linux"), (2, "linux"), (2, "stafeto")]
+        );
+        assert!(CONSOLE.contains(END_LINE));
+    }
+
+    #[test]
+    fn a_run_gives_its_cpu_per_answer_and_its_idle_load() {
+        let (_, runs) = fixture();
+        let r = &runs[0];
+        assert_eq!(r.count, 120_000);
+        // 1 800 ticks of 100 a second on 120 000 answers: 150 us.
+        assert_eq!(r.hz, Some(100.0));
+        assert!((r.cpu_us_per_answer().unwrap() - 150.0).abs() < 1e-9);
+        // 25 ticks in 10 s at 100 a second: 2.5 % of one CPU.
+        assert!((r.idle_cpu_percent().unwrap() - 2.5).abs() < 1e-9);
+        assert_eq!(r.p99_us, 1_900.0);
+        assert!(r.marks().is_empty(), "{:?}", r.marks());
+    }
+
+    #[test]
+    fn a_run_with_errors_a_counter_a_shortfall_or_a_stall_is_marked() {
+        let (_, runs) = fixture();
+        let mut r = runs[0].clone();
+        r.bad = 1;
+        assert_eq!(r.marks(), ["errors"]);
+        let mut r = runs[0].clone();
+        r.ena = vec![("server.bw_in_allowance_exceeded".into(), 12)];
+        assert_eq!(r.marks(), ["throttled"]);
+        let mut r = runs[0].clone();
+        r.count = 100_000;
+        assert_eq!(r.marks(), ["saturated"]);
+        let mut r = runs[0].clone();
+        r.max_gap_us = 4.0 * 1e6 / r.rate + 501.0;
+        assert_eq!(r.marks(), ["generator"]);
+        r.max_gap_us = 4.0 * 1e6 / r.rate + 400.0;
+        assert!(r.marks().is_empty());
+    }
+
+    #[test]
+    fn a_record_without_a_number_it_needs_is_no_run() {
+        assert!(
+            parse_run("system=stafeto\nround=1\n")
+                .unwrap_err()
+                .contains("rate")
+        );
+        assert!(
+            parse_run("system=bsd\nround=1\n")
+                .unwrap_err()
+                .contains("system")
+        );
+    }
+
+    #[test]
+    fn the_medians_leave_the_marked_runs_out() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(vec![4.0, 1.0, 2.0, 3.0]), Some(2.5));
+        let (_, mut runs) = fixture();
+        let clean = system_median(&runs, "stafeto", |r| Some(r.p99_us)).unwrap();
+        for r in runs.iter_mut().filter(|r| r.system == "stafeto").skip(1) {
+            r.bad = 5;
+        }
+        assert_eq!(
+            system_median(&runs, "stafeto", |r| Some(r.p99_us)),
+            Some(1_900.0)
+        );
+        assert!(clean > 0.0);
+    }
+
+    #[test]
+    fn the_report_has_the_machine_the_date_the_images_and_a_row_for_each_run() {
+        let (meta, runs) = fixture();
+        let md = report_md(&meta, &runs);
+        for want in [
+            "# AWS bench, 2026-12-16T10:00:00Z",
+            "three c6g.medium in eu-central-1",
+            "stafeto image: stafeto-test",
+            "Linux image: al2023-ami-test-arm64",
+            "open-loop rate: 4000 requests a second",
+            "| 1 | stafeto | 9100 |",
+            "| 2 | linux |",
+            "| stafeto over linux |",
+        ] {
+            assert!(md.contains(want), "{want}\n{md}");
+        }
+        assert_eq!(
+            md.lines()
+                .filter(|l| l.starts_with("| 1 | ") || l.starts_with("| 2 | "))
+                .count(),
+            4
+        );
+        let json = report_json(&meta, &runs);
+        assert!(json.contains("\"machine\": \"c6g.medium\""), "{json}");
+        assert_eq!(json.matches("\"system\":").count(), 4);
+        assert!(json.contains("\"marks\": []"));
+        assert!(!md.contains("ami-0") && !json.contains("i-0"));
+        println!("{md}");
+    }
+
+    #[test]
+    fn the_cost_is_the_machines_the_addresses_and_the_volumes_by_the_hour() {
+        // Three machines at 0.0372, two addresses at 0.005 and 20 GiB of gp3.
+        let hour = 3.0 * 0.0372 + 2.0 * 0.005 + 20.0 * 0.0952 / 730.0;
+        assert!((session_cost(1.0) - hour).abs() < 1e-9);
+        assert!((session_cost(0.5) - hour / 2.0).abs() < 1e-9);
+        // A session of the method, about 40 minutes with the setting, costs under 0.15 USD.
+        assert!(session_cost(40.0 / 60.0) < 0.15);
+        // The longest session the lifetime allows costs under 2 USD.
+        assert!(session_cost(12.0) < 2.0);
+    }
+
+    #[test]
+    fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
+        let linux = linux_server_script("10.0.0.201", "/index.html");
+        assert!(linux.contains("http://10.0.0.201/index.html"));
+        assert!(!linux.contains('@'));
+        let client = client_script("10.0.0.201", "10.0.0.202", "/index.html", 5, 30, "S0VZ");
+        assert!(
+            !client.contains("@STAFETO@")
+                && !client.contains("@KEY@")
+                && !client.contains("@SUMMARY@")
+        );
+        assert!(client.contains("ROUNDS=5; SECS=30; CSECS=15; CONNS=64; SHARE=50"));
+        assert!(client.contains("echo 'S0VZ' | base64 -d"));
+        assert!(client.contains("HdrHistogram") && client.contains("h2load --h1"));
+        // The rounds alternate: odd begin with stafeto, even with Linux.
+        assert!(client.contains("set -- stafeto $STAF linux $LIN"));
+        assert!(client.contains("set -- linux $LIN stafeto $STAF"));
+    }
+
+    #[test]
+    fn addresses_and_paths_are_checked() {
+        assert_eq!(host_in("172.31.16.0/20", 201).unwrap(), "172.31.16.201");
+        assert!(host_in("172.31.16.0/28", 201).is_err());
+        assert!(valid_path("/index.html") && valid_path("/s/0000.bin"));
+        for bad in ["index.html", "/", "/a b", "/../x", "/a;b", "/$(x)"] {
+            assert!(!valid_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_type_of_the_bench_is_allowed_and_the_limit_holds_three_machines() {
+        assert!(ALLOWED_TYPES.contains(&BENCH_TYPE));
+        assert!(MACHINES as usize <= MAX_LIVE);
+    }
+}
