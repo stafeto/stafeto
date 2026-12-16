@@ -301,7 +301,8 @@ impl Kind {
             Kind::Key => 4,
             Kind::Group => 5,
             Kind::Placement => 6,
-            // Last: the timer is what ends an instance that a failed clean left behind.
+            // Last, and `clean` keeps it when an instance delete failed: it is what ends an
+            // instance that a failed clean left behind.
             Kind::Timer => 7,
         }
     }
@@ -776,9 +777,21 @@ fn clean(s: &Session, keep_image: bool) -> Result<(), String> {
             failed.push(e);
         }
     }
+    let mut instance_left = false;
     for (kind, id) in clean_order(s.live(), keep_image) {
+        // The timer is what ends an instance this clean could not: it stays while any
+        // instance delete of this clean failed.
+        if kind == Kind::Timer && instance_left {
+            let e = format!(
+                "timer {id} kept: an instance of the session was not removed and the timer is what ends it"
+            );
+            eprintln!("clean: {e}");
+            failed.push(e);
+            continue;
+        }
         if let Err(e) = delete(s, kind, &id) {
             eprintln!("clean: {e}");
+            instance_left |= kind == Kind::Instance;
             failed.push(e);
         }
     }
@@ -953,6 +966,14 @@ fn sweep(args: &[String]) -> Result<(), String> {
 /// resource of the session and journaled before the call. One schedule per instance sits in it
 /// and terminates the instance at its `expires`, whatever the guest or this command does. An
 /// alarm would need a metric that says a time has come, and no metric of an instance does.
+/// The `expires` stamp of an instance whose command waits up to `wait` seconds: the default
+/// lifetime, or the wait and half an hour when that is longer, so the timer never cuts a command
+/// off.
+fn expiry_for(wait: u64) -> String {
+    let secs = (wait + 1800).max(DEFAULT_LIFETIME_HOURS * 3600);
+    utc_stamp(now_epoch() + secs)
+}
+
 fn timer_name(s: &Session) -> String {
     format!("{TIMER_PREFIX}{}", s.id)
 }
@@ -1085,7 +1106,7 @@ fn stale_verdict(stale: &[(String, String)], command: &str, clean_stale: bool) -
         return Stale::Remove;
     }
     Stale::Refuse(format!(
-        "{} instance(s) of the project are past their `expires`: no new session starts. Look at \
+        "{} instance(s) of the project are past their `expires` or have no timer: no new session starts. Look at \
          them with `xtask aws sweep`, remove them with `xtask aws clean --session S` (or by hand \
          when no journal has them), or give --clean-stale to remove them here",
         stale.len()
@@ -1106,19 +1127,55 @@ fn expiry_rows() -> Result<String, String> {
     ])
 }
 
+/// The instances of the project that live with no schedule `terminate-<id>`: a command that died
+/// between the launch and the timer, or an instance of a tool that had no timers.
+fn untimed_instances() -> Result<Vec<String>, String> {
+    let ids = tagged(
+        "Reservations[].Instances[].InstanceId",
+        &["describe-instances"],
+        &["Name=instance-state-name,Values=pending,running,stopping,stopped"],
+    )?;
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let names = aws(&[
+        "scheduler",
+        "list-schedules",
+        "--name-prefix",
+        "terminate-",
+        "--query",
+        "Schedules[].Name",
+    ])?;
+    let names: Vec<&str> = names.split_whitespace().collect();
+    Ok(ids
+        .into_iter()
+        .filter(|i| !names.contains(&format!("terminate-{i}").as_str()))
+        .collect())
+}
+
+/// What the sweep calls stale: the instances past their `expires` and the ones with no timer.
+fn find_stale() -> Result<Vec<(String, String)>, String> {
+    let mut stale = stale_instances(&expiry_rows()?, now_epoch());
+    for id in untimed_instances()? {
+        if !stale.iter().any(|(i, _)| *i == id) {
+            stale.push((id, "(no timer)".to_string()));
+        }
+    }
+    Ok(stale)
+}
+
 /// The sweep that starts every command of `aws`: lists what is past its expiry (it deletes
 /// nothing unless `--clean-stale` asks), and refuses to go on while any is there.
 fn startup_sweep(command: &str, clean_stale: bool) -> Result<(), String> {
-    let rows = match expiry_rows() {
+    let stale = match find_stale() {
         Ok(r) => r,
         // `check` is the command that says why the credentials do not work.
         Err(_) if command == "check" => return Ok(()),
         Err(e) => return Err(e),
     };
-    let stale = stale_instances(&rows, now_epoch());
     for (id, expires) in &stale {
         println!(
-            "sweep: instance {} is past its expires {expires}",
+            "sweep: instance {} is past its expires {expires}, or has no timer",
             redact(id)
         );
     }
@@ -1126,19 +1183,20 @@ fn startup_sweep(command: &str, clean_stale: bool) -> Result<(), String> {
         Stale::Go => Ok(()),
         Stale::Refuse(why) => Err(why),
         Stale::Remove => {
-            let s = Session::open(Some("0".into()))?;
+            // The deletes go in a journal of their own, named by the clock.
+            let s = Session::open(None)?;
             for (id, _) in &stale {
                 if let Err(e) = delete(&s, Kind::Instance, id) {
                     eprintln!("sweep: {e}");
                 }
             }
-            let left = stale_instances(&expiry_rows()?, now_epoch());
+            let left = find_stale()?;
             if left.is_empty() {
                 println!("sweep: the instances past their expires are removed");
                 Ok(())
             } else {
                 Err(format!(
-                    "{} instance(s) past their `expires` remain (no journal holds them, or the \
+                    "{} instance(s) past their `expires` or with no timer remain (no journal holds them, or the \
                      call failed): remove them by hand",
                     left.len()
                 ))
@@ -1818,9 +1876,17 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
         }
     };
     let started = Instant::now();
-    s.note("created", Kind::Instance, &id)?;
-    // The timer is made at once: an instance without one is not left running.
-    if let Err(e) = schedule_args(&timer, &id, &expires, &role).and_then(|a| aws_s(&a)) {
+    // The timer is made before the journal line: the window in which an instance runs with no
+    // timer is one call long. When the journal cannot be written the instance is terminated at
+    // once, without the guard (no journal holds it for the guard to find).
+    let timed = schedule_args(&timer, &id, &expires, &role).and_then(|a| aws_s(&a));
+    if let Err(e) = s.note("created", Kind::Instance, &id) {
+        let _ = aws(&["ec2", "terminate-instances", "--instance-ids", &id]);
+        return Err(format!(
+            "the journal refused the instance, which was terminated: {e}"
+        ));
+    }
+    if let Err(e) = timed {
         return release(
             s,
             Kind::Instance,
@@ -2519,7 +2585,14 @@ fn boot(args: &[String]) -> Result<(), String> {
             .filter(|h| (1..=72).contains(h))
             .ok_or("--lifetime-hours takes a whole number from 1 to 72")?,
     };
-    let expires = try_out.then(|| utc_stamp(now_epoch() + lifetime * 3600));
+    let serial_wait: u64 = flag(args, "--serial")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let expires = Some(if try_out {
+        utc_stamp(now_epoch() + lifetime * 3600)
+    } else {
+        expiry_for(timeout + serial_wait)
+    });
     let s = Session::open(flag(args, "--session"))?;
     // The try-out session: the key pair, the group open to this host alone, a public address.
     let (group, key) = if try_out {
@@ -3678,6 +3751,8 @@ fn pair(args: &[String]) -> Result<(), String> {
     let gap: u64 = flag(args, "--gap")
         .and_then(|n| n.parse().ok())
         .unwrap_or(25);
+    // The serial console runs `seconds` after the machines start, the neighbour waits 120 s more.
+    let pair_expires = expiry_for(seconds + delay + 300);
     let s = Session::open(flag(args, "--session"))?;
     let group = pair_group(&s, internet)?;
     assert_pair(&group, internet)?;
@@ -3696,7 +3771,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                     public_ip: internet,
                     private_ip: None,
                     key_name: None,
-                    expires: None,
+                    expires: Some(&pair_expires),
                     placement: None,
                 },
             )?);
@@ -3724,7 +3799,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                 public_ip: false,
                 private_ip: Some(&nip),
                 key_name: None,
-                expires: None,
+                expires: Some(&pair_expires),
                 placement: None,
             },
         )?);
@@ -4347,6 +4422,8 @@ case "$*" in
  *modify-instance-attribute*)
    if [ -f "$d/modify_fails" ]; then echo "An error occurred (Throttling) when calling the ModifyInstanceAttribute operation" >&2; exit 254; fi ;;
  *'Volumes[].VolumeId'*) cat "$d/tagged_volumes" 2>/dev/null ;;
+ *Reservations\[\].Instances\[\].InstanceId*) cat "$d/running_ids" 2>/dev/null ;;
+ *list-schedules*) cat "$d/schedule_names" 2>/dev/null ;;
  *describe-placement-groups*GroupName*) echo stafeto-bench-test ;;
  *describe-placement-groups*State*) if [ -f "$d/gone" ]; then echo "An error occurred (InvalidPlacementGroup.Unknown) when calling the DescribePlacementGroups operation" >&2; exit 254; fi; echo available ;;
  *describe-placement-groups*) ;;
@@ -5404,6 +5481,57 @@ exit 0
     #[test]
     fn the_bench_type_is_allowed_beside_the_two_of_the_note() {
         assert!(ALLOWED_TYPES.contains(&"c6g.medium"));
+    }
+
+    #[test]
+    fn clean_keeps_the_timer_while_an_instance_is_not_removed() {
+        with_fake(&["terminate_fails"], |s, dir| {
+            s.note("created", Kind::Instance, "i-0123456789abcdef0")
+                .unwrap();
+            s.note("created", Kind::Timer, "stafeto-9999").unwrap();
+            let e = clean(s, false).unwrap_err();
+            assert!(e.contains("2 resources"), "{e}");
+            assert!(
+                !calls(dir).contains("delete-schedule-group"),
+                "the timer is what ends the instance: {}",
+                calls(dir)
+            );
+            assert!(s.live().iter().any(|(k, _)| *k == Kind::Timer));
+            assert!(s.live().iter().any(|(k, _)| *k == Kind::Instance));
+        });
+    }
+
+    #[test]
+    fn a_running_instance_with_no_schedule_is_stale_and_stops_a_new_session() {
+        with_fake(&[], |_, dir| {
+            std::fs::write(
+                dir.join("running_ids"),
+                "i-0123456789abcdef0 i-0123456789abcdef1\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("schedule_names"),
+                "terminate-i-0123456789abcdef0\n",
+            )
+            .unwrap();
+            let stale = find_stale().unwrap();
+            assert_eq!(
+                stale,
+                [("i-0123456789abcdef1".to_string(), "(no timer)".to_string())]
+            );
+            let e = startup_sweep("boot", false).unwrap_err();
+            assert!(e.contains("no timer"), "{e}");
+            startup_sweep("sweep", false).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_expiry_of_a_command_covers_what_it_waits_for() {
+        let now = now_epoch();
+        let at = |w: u64| parse_stamp(&expiry_for(w)).unwrap() - now;
+        assert!(at(300).abs_diff(DEFAULT_LIFETIME_HOURS * 3600) <= 2);
+        // A wait of 3 hours gets those hours and half an hour more.
+        assert!(at(3 * 3600).abs_diff(3 * 3600 + 1800) <= 2);
     }
 
     #[test]

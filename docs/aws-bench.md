@@ -30,16 +30,16 @@ Three machines of one type (`c6g.medium`, one vCPU, no credits, so a run does no
 
 The group of the session lets its members talk to each other on every port and lets the Linux server and the client out on TCP 80 and 443 and UDP 53, to install packages; nothing comes in from outside. The stafeto server has no way out. The client reaches the servers by SSH with the key pair of the session (its private key is in the user data of the client, and `clean` removes the file) to read their CPU, and returns every result on its serial console as a record of `cargo xtask aws neighbour`, so no port is open to the Mac.
 
-The Linux server is the distribution's nginx with settings of its own (`worker_processes auto`); it is the Linux of the same size, and the nginx of the stafeto image is another build. The report names its version and its kernel.
+The Linux server is the distribution's nginx with one worker for each CPU and the other settings of `tools/nginx/nginx.conf`, the file of the stafeto image (`sendfile off`, `tcp_nodelay on`, `keepalive_timeout 65`, `keepalive_requests 100000`, `output_buffers 2 32k`, the same file cache); the nginx of the stafeto image is another build, and the report lists the settings and the version the Linux server has. Only the bodies of the two pages are compared by SHA-256: the headers differ (`Server`, `Date`, `ETag`, `Last-Modified`), so a few bytes of every answer differ.
 
 ## The method
 
 1. **Setup.** The client waits until both servers answer 200 for the page, checks that the SHA-256 of the two pages is the same and that SSH reaches both, and records the versions.
-2. **Ceilings and the rate.** `h2load --h1 -c64 -t1 -m1 -D 15` against each server: 64 connections, one request in flight on each, as fast as the server answers (the ceiling in requests a second). The open-loop rate of the whole session is half of the lower ceiling, rounded down to a hundred. Both systems get the same rate, so their latencies compare.
-3. **Rounds.** Round 1 runs stafeto and then Linux, round 2 Linux and then stafeto, and so on for `--rounds` rounds, so a drift of the machines falls on both. For each system of a round: a warm-up run of 5 s at the rate, an idle sample of 10 s (the CPU the server uses with no load), the ceiling again, then the open-loop run of `--seconds` seconds.
-4. **The open-loop run.** `h2load --h1 -c64 -t1 -m1 --rps=<rate/64> -n <rate x seconds> --log-file` (a fixed schedule on each of the 64 connections; the load generator is `h2load` of the nghttp2 package, the tool of the loads W4 and W5 of the Mac method). `h2load` writes the start and the length of every request to its log, and a few lines of Python (`hdrhistogram` from PyPI) put the lengths into an HdrHistogram of three significant digits: p50, p90, p99, p99.9 and the longest.
+2. **Ceilings and the rate.** `h2load --h1 -c64 -t1 -m1 -D 15` against each server (once for the plan, and again in every round): 64 connections, one request in flight on each, as fast as the server answers (the ceiling in requests a second). The open-loop rate of the whole session is half of the lower ceiling, rounded down to a hundred. Both systems get the same rate, so their latencies compare.
+3. **Rounds.** Round 1 runs stafeto and then Linux, round 2 Linux and then stafeto, and so on for `--rounds` rounds, so a drift of the machines falls on both. For each system of a round: a warm-up run of 5 s at the rate, an idle sample of 10 s (the CPU the server uses with no load), the ceiling, then the open-loop run of `--seconds` seconds.
+4. **The open-loop run.** `h2load --h1 -c64 -t1 -m1 --rps=<rate/64> -r <k> --rate-period=1ms -n <rate x seconds> --log-file` (a timer for each of the 64 connections, the connections opened `k = ceil(rate/1000)` in a millisecond so that their timers are spread over the period and do not fire together; the load generator is `h2load` of the nghttp2 package, the tool of the loads W4 and W5 of the Mac method). `h2load` logs the time each request was actually sent and the time it took, and a few lines of Python (`hdrhistogram` from PyPI) compute the latency. A request that waits behind a slow answer on its connection (`-m1`) is sent late, and its logged time hides the wait (coordinated omission), so the latency counted is from the time the request was due: the requests sorted by their start are the schedule `t0 + i / rate`, `t0` is set by the least late request (the rule of [net-bench.md](net-bench.md)), the lag of a request is its start less its due time, and the latency is the lag plus the logged time. The HdrHistogram has three significant digits: p50, p90, p99, p99.9 and the longest. The p99 of the logged time alone is printed beside it (`p99 logged`); the gap between the two is the wait the logged time hides.
 5. **CPU.** `/proc/stat` of the server before and after the open-loop run, over SSH, on both systems.
-6. **ENA.** `ethtool -S` of the client and of the Linux server before and after the run, the counters `*_allowance_exceeded`. The stafeto server has no `ethtool` and its counters are not read.
+6. **ENA.** `ethtool -S` of the client (both systems have it) and of the Linux server before and after the run, the counters `*_allowance_exceeded`. Only the counters of the client mark a run; the Linux server's are recorded in the JSON, and the stafeto server has no `ethtool` to read.
 
 ## What the numbers mean
 
@@ -47,12 +47,14 @@ The Linux server is the distribution's nginx with settings of its own (`worker_p
 |---|---|
 | ceiling req/s | requests a second the server answers with 64 connections and one request in flight on each (closed loop). Latency under it is queueing and means nothing |
 | answers | requests that came back in the open-loop run; the run asks for rate x seconds |
-| p50, p90, p99, p99.9, max ms | latency from the start of a request to the end of its answer, from the HdrHistogram. The generator is open loop, so a slow answer does not delay the next request and the tail is not hidden |
+| p50, p90, p99, p99.9, max ms | latency from the time a request was due on the schedule of the rate to the end of its answer (see the method, step 4), from the HdrHistogram, so a wait behind a slow answer is in it. `p99 logged ms` is the p99 of the time `h2load` logged from the actual send |
 | CPU us/answer | the busy time of the server (every `/proc/stat` field but idle and iowait, on all its CPUs) in the run, divided by the answers: the CPU one answer costs. The clock has 10 ms ticks, and the run is 30 s or more, so the resolution is a few tenths of a percent. The two reads over SSH take part of a second beside the run |
 | idle CPU % | the share of one CPU the server uses in the 10 s with no load: what the system costs when it does nothing |
-| marks | `errors`: a failed answer or one that is not 2xx. `throttled`: an `*allowance_exceeded` counter of the ENA grew in the run. `saturated`: fewer than 95 % of the asked answers came. `generator`: the largest gap between the starts of two neighbouring requests, less four intervals of the rate, is above 0.5 ms, so the generator stalled (the rule of [net-bench.md](net-bench.md)) |
+| marks | `errors`: a failed answer or one that is not 2xx. `throttled`: an `*allowance_exceeded` counter of the client's ENA grew in the run. `saturated`: fewer than 95 % of the asked answers came, or `h2load` took more than 105 % of the asked time (the schedule fell behind). `generator`: the largest gap between the starts of two neighbouring requests of the whole run, less four intervals of the rate, is above 0.5 ms, so the generator stalled (the rule of [net-bench.md](net-bench.md); the staggered opening of the connections keeps the timers of the 64 connections from firing together, which would make the gap large every run) |
 
 A marked run stays in the table and out of the medians. The second table has the median of each number over the unmarked runs of a system and the ratio of stafeto to Linux (below 1 means that stafeto is lower: lower latency, lower CPU per answer; above 1 on the ceiling means that stafeto answers more).
+
+The CPU column divides by the answers of the open-loop run, and the two reads of `/proc/stat` over SSH fall just outside it.
 
 Not claimed: the numbers are for this type, this zone, this page and this day. A page of one file stands for no site. The report is a table, and a sentence that says "faster" needs a table that says so.
 
@@ -61,12 +63,12 @@ Not claimed: the numbers are for this type, this zone, this page and this day. A
 From the fixture of the host tests (`xtask/src/aws_bench_console.txt`; the numbers are made up to fit the shape and measure nothing):
 
 ```
-| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | CPU us/answer | idle CPU % | marks |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | stafeto | 9100 | 120000 | 0.70 | 1.10 | 1.90 | 3.40 | 5.20 | 150.0 | 2.50 |  |
-| 1 | linux | 8200 | 120000 | 0.65 | 0.90 | 1.50 | 2.60 | 4.10 | 175.0 | 3.00 |  |
-| 2 | linux | 8190 | 120000 | 0.66 | 0.91 | 1.52 | 2.65 | 4.30 | 174.2 | 3.10 |  |
-| 2 | stafeto | 9051 | 120000 | 0.71 | 1.12 | 1.95 | 3.50 | 5.60 | 151.7 | 2.40 |  |
+| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | marks |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | stafeto | 9100 | 120000 | 0.70 | 1.10 | 1.90 | 3.40 | 5.20 | 1.70 | 150.0 | 2.50 |  |
+| 1 | linux | 8200 | 120000 | 0.65 | 0.90 | 1.50 | 2.60 | 4.10 | 1.40 | 175.0 | 3.00 |  |
+| 2 | linux | 8190 | 120000 | 0.66 | 0.91 | 1.52 | 2.65 | 4.30 | 1.42 | 174.2 | 3.10 |  |
+| 2 | stafeto | 9051 | 120000 | 0.71 | 1.12 | 1.95 | 3.50 | 5.60 | 1.75 | 151.7 | 2.40 |  |
 ```
 
 ## The cost
@@ -87,18 +89,18 @@ The method needs about 45 minutes with the boot of the machines and the packages
 Every instance that `cargo xtask aws` starts, `bench` and every other command, ends by itself.
 
 - It is launched with `InstanceInitiatedShutdownBehavior=terminate`: a shutdown from inside, which a hung or crashed guest cannot do anyway, ends the instance and does not leave it stopped.
-- It carries the tag `expires` (a UTC time: the lifetime of the command, `--lifetime-hours` for `bench` and `boot --try`, 2 hours by default).
-- Its session has a schedule group `stafeto-<session>` of EventBridge Scheduler, tagged `project=stafeto` and `session=<id>` like every resource of the session and journaled before it is made, and one one-time schedule in it, `at(<expires>)`, whose target is the universal target `aws-sdk:ec2:terminateInstances` with the instance. The instance is terminated at its `expires` whatever the guest, the Mac or the session is doing: a killed command, a closed laptop, a lost network. The schedule is made as soon as the instance exists; when it cannot be made the instance is terminated and the command fails. `clean` deletes the group (and with it the schedules) after the instances.
+- It carries the tag `expires` (a UTC time: `--lifetime-hours` for `bench` and `boot --try`; 2 hours by default, or the time a `boot` or `pair` waits for and half an hour more when that is longer, so the timer never cuts a command off). The Linux machines of `bench` also run `shutdown -h +<lifetime>` from their user data, a limit that needs no AWS call and ends the instance because its shutdown terminates.
+- Its session has a schedule group `stafeto-<session>` of EventBridge Scheduler, tagged `project=stafeto` and `session=<id>` like every resource of the session and journaled before it is made, and one one-time schedule in it, `at(<expires>)`, whose target is the universal target `aws-sdk:ec2:terminateInstances` with the instance. The instance is terminated at its `expires` whatever the guest, the Mac or the session is doing: a killed command, a closed laptop, a lost network. The schedule is made as soon as the instance exists; when it cannot be made the instance is terminated and the command fails. `clean` deletes the group (and with it the schedules) after the instances, and keeps it when an instance of the session could not be removed, since the timer is then what ends that instance. The three machines of `bench` are three launches (two images); a launch that finds no capacity in the placement group is made again up to three times, 30 s apart.
 
 The choice of a schedule over a CloudWatch alarm: an alarm acts on a metric, and no metric of an instance says that a time has come; a schedule is the time itself, costs nothing at this volume (the free tier of Scheduler is 14 million invocations a month) and needs no agent in the guest, which the stafeto image has not.
 
-The sweep at the start. Every command of `cargo xtask aws` begins with a listing of the instances of the project that carry an `expires`: it prints each one that is past it and deletes nothing. A command that starts a session (every one but `check`, `clean` and `sweep`) then stops with an error while any is there; give it `--clean-stale` to terminate them first (only the ones a journal of `target/aws/` holds: the guard that every delete passes). A past instance that no journal holds is listed, refused and left for you to remove by hand, as `sweep` does. A past instance means that its timer did not fire or was never made, so it is worth a look before the next session.
+The sweep at the start. Every command of `cargo xtask aws` begins with a listing of the instances of the project that carry an `expires`: it prints each one that is past it, and each running one that has no schedule `terminate-<id>` (a command that died between the launch and the timer), and deletes nothing. A command that starts a session (every one but `check`, `clean` and `sweep`) then stops with an error while any is there; give it `--clean-stale` to terminate them first (only the ones a journal of `target/aws/` holds: the guard that every delete passes; the deletes go in a journal named by the clock). A past instance that no journal holds is listed, refused and left for you to remove by hand, as `sweep` does. A stale instance means that its timer did not fire or was never made, so it is worth a look before the next session.
 
 ### The permissions
 
 The tool needs, besides what it needed before (EC2 in the region), the following. All of it is in [aws-expiry-role.yaml](aws-expiry-role.yaml), a CloudFormation template that the owner deploys once and that names the user of the profile:
 
-- The role `stafeto-expiry`, trusted by `scheduler.amazonaws.com` (for this account only), allowed `ec2:TerminateInstances` on instances tagged `project=stafeto` and nothing else.
-- For the user of the profile: `iam:GetRole` and `iam:PassRole` on that role alone (and `iam:PassedToService` is `scheduler.amazonaws.com`); `scheduler:CreateScheduleGroup`, `GetScheduleGroup`, `DeleteScheduleGroup`, `CreateSchedule`, `TagResource` and `ListTagsForResource` on the groups `stafeto-*` and their schedules; `scheduler:ListScheduleGroups` (no resource scoping exists for it); `ec2:CreatePlacementGroup`, `DeletePlacementGroup` and `DescribePlacementGroups` for the cluster placement group of `bench`.
+- The role `stafeto-expiry`, trusted by `scheduler.amazonaws.com` (for this account only, and only for the schedule groups `stafeto-*` of this region), allowed `ec2:TerminateInstances` on instances tagged `project=stafeto` and nothing else.
+- For the user of the profile: `iam:GetRole` and `iam:PassRole` on that role alone (and `iam:PassedToService` is `scheduler.amazonaws.com`); `scheduler:CreateScheduleGroup`, `GetScheduleGroup`, `DeleteScheduleGroup`, `CreateSchedule`, `TagResource` and `ListTagsForResource` on the groups `stafeto-*` and their schedules; `scheduler:ListScheduleGroups` and `ListSchedules` (the sweep reads them to find an instance with no timer; no resource scoping exists for them); `ec2:CreatePlacementGroup` and `DeletePlacementGroup` on `placement-group/stafeto-bench-*` and `ec2:DescribePlacementGroups` for the cluster placement group of `bench`.
 
 Without the role no instance starts: the tool reads it before the launch and says what is missing.

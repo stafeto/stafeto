@@ -1,7 +1,7 @@
 # The one-time setup of the expiry of `cargo xtask aws` (docs/aws-bench.md, "The expiry").
 # Deploy it once in eu-central-1 with the profile of the owner, naming the IAM user the
 # tool runs as:
-#   aws cloudformation deploy --stack-name stafeto-expiry --template-file docs/aws-expiry-role.yaml \
+#   aws --region eu-central-1 cloudformation deploy --stack-name stafeto-expiry --template-file docs/aws-expiry-role.yaml \
 #     --capabilities CAPABILITY_NAMED_IAM --parameter-overrides OperatorUser=<user>
 AWSTemplateFormatVersion: "2010-09-09"
 Description: The role the timers of cargo xtask aws run as, and the permissions the tool needs for them
@@ -27,6 +27,8 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/stafeto-*
       Policies:
         - PolicyName: terminate-project-instances
           PolicyDocument:
@@ -71,15 +73,17 @@ Resources:
               - !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/stafeto-*/*
           - Sid: ListTheGroups
             Effect: Allow
-            Action: scheduler:ListScheduleGroups
+            Action:
+              - scheduler:ListScheduleGroups
+              - scheduler:ListSchedules
             Resource: "*"
           - Sid: PlacementGroupsOfTheBench
             Effect: Allow
             Action:
               - ec2:CreatePlacementGroup
               - ec2:DeletePlacementGroup
-              - ec2:DescribePlacementGroups
+            Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:placement-group/stafeto-bench-*
+          - Sid: DescribePlacementGroups
+            Effect: Allow
+            Action: ec2:DescribePlacementGroups
             Resource: "*"
-            Condition:
-              StringEqualsIfExists:
-                aws:RequestedRegion: !Ref AWS::Region

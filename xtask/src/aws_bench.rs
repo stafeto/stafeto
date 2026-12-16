@@ -54,13 +54,16 @@ fn session_cost(hours: f64) -> f64 {
 
 // ---- the scripts ----------------------------------------------------------------------------
 
-/// The user data of the Linux server: nginx with one worker for each CPU, the page fetched from
-/// the stafeto server (the same bytes), `ethtool` for the ENA counters, a line on the console when
-/// it serves.
-fn linux_server_script(stafeto: &str, path: &str) -> String {
+/// The user data of the Linux server: nginx with one worker for each CPU and the settings of
+/// `tools/nginx/nginx.conf` (the file of the stafeto image: no `sendfile`, `tcp_nodelay`, the same
+/// keep-alive and file cache), the page fetched from the stafeto server (the same body), `ethtool`
+/// for the ENA counters, a line on the console when it serves. The machine shuts down after
+/// `minutes` (the instance ends then: its shutdown terminates), a limit that needs no AWS call.
+fn linux_server_script(stafeto: &str, path: &str, minutes: u64) -> String {
     r##"#!/bin/bash
 exec 2>/dev/null
 O=/dev/console
+shutdown -h +@MINUTES@
 dnf -y install nginx ethtool > /dev/null
 mkdir -p "/usr/share/nginx/html$(dirname @PATH@)"
 for i in $(seq 1 240); do
@@ -71,15 +74,19 @@ cat > /etc/nginx/nginx.conf <<'CONF'
 user nginx;
 worker_processes auto;
 pid /run/nginx.pid;
-events { worker_connections 4096; }
+events { use epoll; worker_connections 512; accept_mutex off; multi_accept off; }
 http {
   include /etc/nginx/mime.types;
   default_type application/octet-stream;
   access_log off;
-  sendfile on;
+  sendfile off;
+  tcp_nopush off;
+  tcp_nodelay on;
   keepalive_timeout 65;
-  keepalive_requests 1000000;
-  server { listen 80 reuseport; root /usr/share/nginx/html; }
+  keepalive_requests 100000;
+  output_buffers 2 32k;
+  open_file_cache max=1000 inactive=60s;
+  server { listen 80 reuseport; server_name _; root /usr/share/nginx/html; location / { } }
 }
 CONF
 nginx -t && systemctl enable --now nginx
@@ -88,33 +95,47 @@ sleep 7200
 "##
     .replace("@STAFETO@", stafeto)
     .replace("@PATH@", path)
+    .replace("@MINUTES@", &minutes.to_string())
 }
 
 /// The Python that turns the request log of `h2load` (start in microseconds, status, time in
-/// microseconds, tab separated) into the keys of a record: the counts, the percentiles of an
-/// HdrHistogram and the largest gap between the starts of two neighbouring requests.
+/// microseconds, tab separated) into the keys of a record. `h2load` logs the time a request was
+/// actually sent, so a request that waited behind a slow answer on its connection looks as fast
+/// as one that did not (coordinated omission). The latency of the record is counted from the time
+/// the request was due: the requests sorted by their start are the schedule `t0 + i / rate`, where
+/// `t0` is set by the least late request (the rule of `docs/net-bench.md`), the lag of a request is
+/// its start less its due time, and its latency is the lag plus the time `h2load` logged. The
+/// percentiles of the logged time alone are kept as `raw_p99_us`.
 const SUMMARY_PY: &str = r##"import sys
 from hdrh.histogram import HdrHistogram
 top = 120000000
-h = HdrHistogram(1, top, 3)
-n = bad = 0
-starts = []
+rate = float(sys.argv[2])
+rows = []
 for line in open(sys.argv[1]):
     f = line.split()
-    if len(f) < 3:
-        continue
-    n += 1
-    if not 200 <= int(f[1]) < 300:
+    if len(f) >= 3:
+        rows.append((int(f[0]), int(f[1]), int(f[2])))
+rows.sort()
+step = 1e6 / rate
+t0 = min((r[0] - i * step for i, r in enumerate(rows)), default=0)
+h = HdrHistogram(1, top, 3)
+raw = HdrHistogram(1, top, 3)
+bad = lagmax = 0
+for i, (start, code, took) in enumerate(rows):
+    if not 200 <= code < 300:
         bad += 1
-    h.record_value(min(max(int(f[2]), 1), top))
-    starts.append(int(f[0]))
-starts.sort()
-gap = max((b - a for a, b in zip(starts, starts[1:])), default=0)
-print("count=%d" % n)
+    lag = max(0, int(start - (t0 + i * step)))
+    lagmax = max(lagmax, lag)
+    raw.record_value(min(max(took, 1), top))
+    h.record_value(min(max(lag + took, 1), top))
+gap = max((b[0] - a[0] for a, b in zip(rows, rows[1:])), default=0)
+print("count=%d" % len(rows))
 print("bad=%d" % bad)
 for name, q in (("p50", 50), ("p90", 90), ("p99", 99), ("p999", 99.9)):
     print("%s_us=%d" % (name, h.get_value_at_percentile(q)))
 print("max_us=%d" % h.get_max_value())
+print("raw_p99_us=%d" % raw.get_value_at_percentile(99))
+print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
 "##;
 
@@ -128,11 +149,13 @@ fn client_script(
     path: &str,
     rounds: u32,
     seconds: u32,
+    minutes: u64,
     key_b64: &str,
 ) -> String {
     r##"#!/bin/bash
 exec 2>/dev/null
 O=/dev/console
+shutdown -h +@MINUTES@
 STAF=@STAFETO@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
 fail() { echo "$*" | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
@@ -174,23 +197,27 @@ RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf
   echo "h2load=$(h2load --version | head -1)"; echo "client_kernel=$(uname -r)"
   echo "linux_kernel=$($SSH ec2-user@$LIN uname -r)"
   echo "linux_nginx=$($SSH ec2-user@$LIN 'nginx -v 2>&1')"
+  echo "linux_settings=$($SSH ec2-user@$LIN "grep -hE '^ *(worker_processes|sendfile|tcp_nodelay|tcp_nopush|keepalive_timeout|keepalive_requests|output_buffers|open_file_cache|worker_connections)' /etc/nginx/nginx.conf" | tr -s ' \n' ' ')"
   echo "linux_cpus=$(ncpu_of $LIN)"; echo "stafeto_cpus=$(ncpu_of $STAF)"
 } | emit plan.txt
 measure() {
-  local sys=$1 host=$2 round=$3 per
+  local sys=$1 host=$2 round=$3 per k c fin
   per=$(awk -v r=$RATE -v c=$CONNS 'BEGIN {printf "%.4f", r / c}')
+  k=$(( (RATE + 999) / 1000 ))
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * 5)) --rps=$per $(url $host) > /dev/null 2>&1
   local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
+  c=$(ceiling $host)
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
   local s0 s1; s0=$(stat_of $host | busy_of)
-  h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
+  h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
   s1=$(stat_of $host | busy_of)
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
-  echo "ceiling=$(ceiling $host)"
+  echo "ceiling=$c"
+  echo "finished_s=$(sed -n 's/^finished in \([0-9.]*\)s.*/\1/p' /tmp/h2.out)"
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
-  python3 /root/summary.py /tmp/lat.tsv
+  python3 /root/summary.py /tmp/lat.tsv $RATE
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
   if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
@@ -210,6 +237,7 @@ sleep 3600
     .replace("@PATH@", path)
     .replace("@ROUNDS@", &rounds.to_string())
     .replace("@SECS@", &seconds.to_string())
+    .replace("@MINUTES@", &minutes.to_string())
     .replace("@CONNS@", &CONNECTIONS.to_string())
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
@@ -243,7 +271,12 @@ struct Run {
     p99_us: f64,
     p999_us: f64,
     max_us: f64,
+    /// The p99 of the time `h2load` logged, without the lag behind the schedule that `p99_us` has.
+    raw_p99_us: f64,
+    lag_max_us: f64,
     max_gap_us: f64,
+    /// The seconds `h2load` says the run took.
+    finished_s: Option<f64>,
     /// CPU ticks the server was busy in the run, and the ticks a second of its clock.
     busy_ticks: Option<f64>,
     hz: Option<f64>,
@@ -291,7 +324,10 @@ fn parse_run(text: &str) -> Result<Run, String> {
         p99_us: need("p99_us")?,
         p999_us: need("p999_us")?,
         max_us: need("max_us")?,
+        raw_p99_us: need("raw_p99_us")?,
+        lag_max_us: need("lag_max_us")?,
         max_gap_us: need("max_gap_us")?,
+        finished_s: num(&kv, "finished_s"),
         busy_ticks: num(&kv, "busy_ticks"),
         hz: num(&kv, "hz").filter(|h| *h > 0.0),
         idle_busy_ticks: num(&kv, "idle_busy_ticks"),
@@ -301,7 +337,7 @@ fn parse_run(text: &str) -> Result<Run, String> {
 }
 
 impl Run {
-    /// CPU microseconds the server spent on one answer (all its CPUs, not idle and not waiting),
+    /// CPU microseconds the server spent on one answer (busy time on all CPUs),
     /// from the ticks of `/proc/stat`; unknown when the server gave no ticks or no answer came.
     fn cpu_us_per_answer(&self) -> Option<f64> {
         let (ticks, hz) = (self.busy_ticks?, self.hz?);
@@ -314,19 +350,27 @@ impl Run {
         Some(ticks / hz / self.idle_seconds * 100.0)
     }
 
-    /// Why the run stays out of the medians: an answer that failed, a counter of the ENA that says
-    /// an allowance was exceeded, fewer than 95 % of the answers the rate asks for, or a stall of
-    /// the generator (the largest gap between two starts, less four intervals of the rate, above
+    /// Why the run stays out of the medians: an answer that failed, a counter of the client's ENA
+    /// that says an allowance was exceeded (the client is the one side both systems have; the
+    /// counters of the Linux server are recorded and mark nothing), fewer than 95 % of the answers
+    /// the rate asks for or `h2load` taking more than 105 % of the asked time (the schedule fell
+    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals of the rate, above
     /// 0.5 ms, the rule of `docs/net-bench.md`).
     fn marks(&self) -> Vec<&'static str> {
         let mut m = Vec::new();
         if self.bad > 0 || self.failed > 0 {
             m.push("errors");
         }
-        if self.ena.iter().any(|(_, v)| *v > 0) {
+        if self
+            .ena
+            .iter()
+            .any(|(k, v)| k.starts_with("client.") && *v > 0)
+        {
             m.push("throttled");
         }
-        if (self.count as f64) < 0.95 * self.rate * self.seconds {
+        if (self.count as f64) < 0.95 * self.rate * self.seconds
+            || self.finished_s.is_some_and(|f| f > 1.05 * self.seconds)
+        {
             m.push("saturated");
         }
         if self.max_gap_us - 4.0 * 1e6 / self.rate > 500.0 {
@@ -404,6 +448,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
         get("linux_kernel"),
         get("linux_cpus")
     );
+    let _ = writeln!(o, "- Linux nginx settings: {}", get("linux_settings"));
     let _ = writeln!(o, "- stafeto CPUs: {}", get("stafeto_cpus"));
     let _ = writeln!(
         o,
@@ -430,13 +475,13 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | CPU us/answer | idle CPU % | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | marks |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
@@ -446,6 +491,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             ms(r.p99_us),
             ms(r.p999_us),
             ms(r.max_us),
+            ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
             r.marks().join(", ")
@@ -499,7 +545,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "\nMarks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the ENA grew), `saturated` (fewer than 95 % of the asked answers), `generator` (the load generator stalled). A marked run is in the table and out of the medians. The ENA counters of the stafeto server are not read (it has no `ethtool`)."
+        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians. Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -552,7 +598,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -565,6 +611,8 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 r.p99_us,
                 r.p999_us,
                 r.max_us,
+                r.raw_p99_us,
+                r.lag_max_us,
                 r.max_gap_us,
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
@@ -704,8 +752,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         );
         let key_text = std::fs::read(s.dir.join("try-key")).map_err(|e| format!("key: {e}"))?;
         let linux_script = s.dir.join("bench-linux.sh");
-        std::fs::write(&linux_script, linux_server_script(&stafeto_ip, &path))
-            .map_err(|e| e.to_string())?;
+        std::fs::write(
+            &linux_script,
+            linux_server_script(&stafeto_ip, &path, lifetime * 60),
+        )
+        .map_err(|e| e.to_string())?;
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
@@ -715,26 +766,42 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 &path,
                 rounds,
                 seconds,
+                lifetime * 60,
                 &base64(&key_text).replace('\n', ""),
             ),
         )?;
         let launch_one =
             |ami: &str, user_data: Option<&Path>, ip: &str, public: bool, key: Option<&str>| {
-                launch(
-                    &s,
-                    &Launch {
-                        ami,
-                        ty: &ty,
-                        user_data,
-                        extra_snapshot: None,
-                        group: Some(&group),
-                        public_ip: public,
-                        private_ip: Some(ip),
-                        key_name: key,
-                        expires: Some(&expires),
-                        placement: Some(&pg),
-                    },
-                )
+                // The three machines have two images, so they are three calls; a cluster
+                // placement group may lack the capacity for the next one at that moment, and the
+                // call is made again after a pause (a call that failed made no instance: `launch`
+                // removes what a failed call left).
+                let mut attempt = 0;
+                loop {
+                    let made = launch(
+                        &s,
+                        &Launch {
+                            ami,
+                            ty: &ty,
+                            user_data,
+                            extra_snapshot: None,
+                            group: Some(&group),
+                            public_ip: public,
+                            private_ip: Some(ip),
+                            key_name: key,
+                            expires: Some(&expires),
+                            placement: Some(&pg),
+                        },
+                    );
+                    match made {
+                        Err(e) if e.contains("InsufficientInstanceCapacity") && attempt < 3 => {
+                            attempt += 1;
+                            eprintln!("bench: no capacity in the placement group, again in 30 s");
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
+                        other => return other,
+                    }
+                }
             };
         // The servers first, the client last: its script waits for them anyway.
         let (stafeto_id, _) = launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?;
@@ -904,8 +971,16 @@ mod tests {
         r.bad = 1;
         assert_eq!(r.marks(), ["errors"]);
         let mut r = runs[0].clone();
-        r.ena = vec![("server.bw_in_allowance_exceeded".into(), 12)];
+        r.ena = vec![("client.bw_in_allowance_exceeded".into(), 12)];
         assert_eq!(r.marks(), ["throttled"]);
+        // A counter of the Linux server alone marks nothing: the stafeto server has none.
+        r.ena = vec![("server.bw_in_allowance_exceeded".into(), 12)];
+        assert!(r.marks().is_empty());
+        let mut r = runs[0].clone();
+        r.finished_s = Some(31.6);
+        assert_eq!(r.marks(), ["saturated"]);
+        r.finished_s = Some(31.4);
+        assert!(r.marks().is_empty());
         let mut r = runs[0].clone();
         r.count = 100_000;
         assert_eq!(r.marks(), ["saturated"]);
@@ -991,10 +1066,18 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux = linux_server_script("10.0.0.201", "/index.html");
+        let linux = linux_server_script("10.0.0.201", "/index.html", 180);
         assert!(linux.contains("http://10.0.0.201/index.html"));
         assert!(!linux.contains('@'));
-        let client = client_script("10.0.0.201", "10.0.0.202", "/index.html", 5, 30, "S0VZ");
+        let client = client_script(
+            "10.0.0.201",
+            "10.0.0.202",
+            "/index.html",
+            5,
+            30,
+            180,
+            "S0VZ",
+        );
         assert!(
             !client.contains("@STAFETO@")
                 && !client.contains("@KEY@")
@@ -1006,6 +1089,76 @@ mod tests {
         // The rounds alternate: odd begin with stafeto, even with Linux.
         assert!(client.contains("set -- stafeto $STAF linux $LIN"));
         assert!(client.contains("set -- linux $LIN stafeto $STAF"));
+        // The connections open a few at a time, the ceiling comes before the run, and the
+        // machine ends itself.
+        assert!(client.contains("-r $k --rate-period=1ms"));
+        assert!(client.contains("shutdown -h +180"));
+        assert!(linux.contains("shutdown -h +180"));
+        let ceiling_at = client.find("c=$(ceiling $host)").unwrap();
+        let load_at = client.find("--log-file=/tmp/lat.tsv").unwrap();
+        assert!(ceiling_at < load_at);
+        assert!(client.contains("summary.py /tmp/lat.tsv $RATE"));
+        // The settings of the Linux server are those of tools/nginx/nginx.conf.
+        for line in [
+            "sendfile off;",
+            "tcp_nodelay on;",
+            "keepalive_requests 100000;",
+            "output_buffers 2 32k;",
+        ] {
+            assert!(linux.contains(line), "{line}");
+        }
+    }
+
+    /// The summary counts latency from the time a request was due. Requests due every 1 ms; from
+    /// the 11th on every request is sent 50 ms late (the generator stalled and went on from
+    /// there) and each logs 1 ms: the time `h2load` logged shows no stall, the corrected latency
+    /// carries it.
+    #[test]
+    fn the_summary_counts_latency_from_the_time_a_request_was_due() {
+        let Ok(py) = Command::new("python3").arg("--version").output() else {
+            return;
+        };
+        if !py.status.success() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("stafeto-summary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("hdrh")).unwrap();
+        std::fs::write(dir.join("hdrh/__init__.py"), "").unwrap();
+        // A stand-in of the HdrHistogram package: exact percentiles over the recorded values.
+        std::fs::write(
+            dir.join("hdrh/histogram.py"),
+            "class HdrHistogram:\n    def __init__(self, lo, hi, digits):\n        self.v = []\n    def record_value(self, x):\n        self.v.append(x)\n    def get_value_at_percentile(self, q):\n        v = sorted(self.v)\n        return v[min(len(v) - 1, int(len(v) * q / 100))]\n    def get_max_value(self):\n        return max(self.v)\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("summary.py"), SUMMARY_PY).unwrap();
+        let mut log = String::new();
+        for i in 0..100u64 {
+            let late = if i >= 10 { 50_000 } else { 0 };
+            log.push_str(&format!("{}\t200\t1000\n", 1_000_000 + i * 1000 + late));
+        }
+        std::fs::write(dir.join("lat.tsv"), log).unwrap();
+        let o = Command::new("python3")
+            .arg(dir.join("summary.py"))
+            .arg(dir.join("lat.tsv"))
+            .arg("1000")
+            .env("PYTHONPATH", &dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let kv = key_values(&String::from_utf8_lossy(&o.stdout));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kv["count"], "100");
+        assert_eq!(kv["bad"], "0");
+        // What h2load logged: 1 ms for every request.
+        assert_eq!(kv["raw_p99_us"], "1000");
+        // The schedule is set by the least late request (the first ten), so the others are 50 ms
+        // behind it, and 90 of the 100 carry that lag.
+        assert_eq!(kv["lag_max_us"], "50000");
+        assert_eq!(kv["max_us"], "51000");
+        assert_eq!(kv["p99_us"], "51000");
+        assert_eq!(kv["p50_us"], "51000");
+        assert_eq!(kv["max_gap_us"], "51000");
     }
 
     #[test]
