@@ -366,7 +366,8 @@ pub fn seed_probe() -> Result<(), String> {
     )?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    let output = run_until(cmd, Duration::from_secs(10), Some(ENDED), &kernel.elf)?;
+    // The break is caught by the hang: the 10 s are the verdict, the pool does not stretch them.
+    let output = qemu::exact(|| run_until(cmd, Duration::from_secs(10), Some(ENDED), &kernel.elf))?;
     let said = output.lines.iter().any(|l| l.starts_with(NO_SOURCE));
     if output.stopped_on_marker || !output.timed_out || !said {
         return Err(format!(

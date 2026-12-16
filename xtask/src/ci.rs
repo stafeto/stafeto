@@ -1272,6 +1272,18 @@ fn pool_lane(name: &str) -> usize {
 /// and `net`, whole, at 3, 6 and 8 guests: no failure, no retry at any of them, and eight
 /// gained 2 % over six at 29 % more time for each probe).
 const POOL_WIDTH: usize = 6;
+/// The factor of the hang guards of the guests' waits in the pool (`qemu::set_wait_scale`): six
+/// guests and the host stream share the machine there, and a boot that takes 8 s alone passes 30 s.
+/// It stretches the waits that only guard a run against a hang; a `TIMING` probe, a stage limit and
+/// a wait that is the verdict keep their length (the first because it runs in a quiet lane, the
+/// others because `qemu::guard` leaves them out).
+const POOL_WAIT_SCALE: u32 = 3;
+
+/// The factor of the hang guards in a lane of a full run: the pool (lane 0) has it, the quiet lanes
+/// have 1.
+fn wait_scale_of(lane: usize) -> u32 {
+    if lane == 0 { POOL_WAIT_SCALE } else { 1 }
+}
 /// The guests at a time among the `TIMING` probes, which judge the host's time: the three of the
 /// groups.
 const QUIET_WIDTH: usize = 3;
@@ -1992,6 +2004,7 @@ fn pooled_run(
     let pool_step = jobs_step(POOL_ROW, &POOL_NEEDS, lane0, width);
     let earlier = reports.clone();
     let stream_took = Mutex::new(Duration::ZERO);
+    crate::qemu::set_wait_scale(wait_scale_of(0));
     jobs::open_gate(width);
     let (stream_reports, pool_reports) = std::thread::scope(|scope| {
         let earlier = &earlier;
@@ -2027,6 +2040,7 @@ fn pooled_run(
         )
     });
     jobs::close_gate();
+    crate::qemu::set_wait_scale(wait_scale_of(1));
     reports.extend(stream_reports);
     reports.extend(pool_reports);
     notes.push(phase_line(
@@ -2861,6 +2875,23 @@ mod tests {
     /// The retry of every probe that can be run again is planned with its slowest measured run,
     /// and the expected time of its group, the setup of the job and the two retries a group may
     /// make fit in the limit of the job (`CI_DEADLINE_S` is 3300 s from its start).
+    /// The pool stretches the hang guards, the quiet lanes do not, and no `TIMING`, `QUIET`, `SOLO`
+    /// or `HEAVY` probe of a full run is in the lane that has the factor.
+    #[test]
+    fn the_wait_scale_is_the_pool_s_and_no_timing_probe_is_in_the_pool() {
+        assert_eq!(wait_scale_of(0), POOL_WAIT_SCALE);
+        const { assert!(POOL_WAIT_SCALE > 1) };
+        for lane in 1..4 {
+            assert_eq!(wait_scale_of(lane), 1, "lane {lane}");
+        }
+        for name in TIMING.iter().chain(QUIET.iter()).chain(SOLO.iter()) {
+            assert_ne!(pool_lane(name), 0, "{name} runs in the pool");
+        }
+        for name in HEAVY {
+            assert_ne!(pool_lane(name), 0, "{name} runs in the pool");
+        }
+    }
+
     #[test]
     fn the_retries_of_the_timing_probes_fit_before_the_deadline() {
         const SETUP: u64 = 300;
