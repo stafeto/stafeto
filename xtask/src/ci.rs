@@ -718,8 +718,20 @@ const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
 
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
 /// network service that binds no budget runs on four CPUs with no `-icount` and waits for a silence
-/// of 150 to 300 s, so it too judges the host's time.
-const QUIET: [&str; 1] = [budget_hog::UNBOUND_PART];
+/// of 150 to 300 s, so it too judges the host's time. The interactive dialogs of the terminal
+/// (ash, nano, vi, htop, ncdu, bash and the two of the CPUs) wait for the guest's output under a
+/// timeout of the host's clock, and a host loaded by the pool let `bash-dialog` miss its `^C`.
+const QUIET: [&str; 9] = [
+    budget_hog::UNBOUND_PART,
+    "ash-dialog",
+    "nano-dialog",
+    "vi-dialog",
+    "htop-dialog",
+    "ncdu-dialog",
+    "bash-dialog",
+    "cpus-dialog smp 1",
+    "cpus-dialog smp 4",
+];
 
 /// How the failure of a probe is judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

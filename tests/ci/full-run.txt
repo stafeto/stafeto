@@ -124,16 +124,16 @@ lane 0: posix-pty
 lane 0: posix-pty-steps
 lane 0: busybox
 lane 0: ash
-lane 0: ash-dialog
-lane 0: nano-dialog
-lane 0: htop-dialog
-lane 0: cpus-dialog smp 1
-lane 0: cpus-dialog smp 4
-lane 0: ncdu-dialog
+lane 2: ash-dialog
+lane 2: nano-dialog
+lane 2: htop-dialog
+lane 2: cpus-dialog smp 1
+lane 2: cpus-dialog smp 4
+lane 2: ncdu-dialog
 lane 0: doom-headless
 lane 0: ash-shell-exit
 lane 0: bash-shell-exit
-lane 0: bash-dialog
+lane 2: bash-dialog
 lane 0: ls
 lane 0: rtbench-short
 lane 0: boot 512M GICv2
@@ -297,7 +297,7 @@ lane 0: layer-posix script breaks
 lane 0: layer-posix boot
 lane 0: layer-posix boot breaks
 lane 0: data-posix absent-break
-lane 0: vi-dialog
+lane 2: vi-dialog
 lane 0: posix-window
 lane 0: window-so
 lane 0: window-poll
