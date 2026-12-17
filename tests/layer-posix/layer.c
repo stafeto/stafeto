@@ -3083,6 +3083,88 @@ static int a_squash_of_two_layers_keeps_the_names_and_the_bytes(void) {
     return 0;
 }
 
+/* The cache of file data blocks of the data service (stafeto#951) under the stack of layers: a file of
+ * 24,000 bytes (6 blocks) is read twice, which fills the cache, and then follows a freeze, an
+ * overwrite that copies it up into the new live layer, a rollback to the frozen layer and a squash.
+ * Every read is compared with the bytes written, whole. */
+#define DC_BYTES 24000
+/* The layers: the live layer the check starts in is 08 (it holds /rb/h), so the freeze makes it the
+ * frozen 08 and 10 is the live layer with the second bytes, which the rollback leaves deferred; the
+ * layer the second freeze makes is the live layer the rollback made (11). */
+#define DC_FROZEN "8"
+#define DC_DEFERRED "10"
+#define DC_SECOND "11"
+
+static void dc_fill(unsigned char *buf, unsigned salt) {
+    for (int i = 0; i < DC_BYTES; i++) buf[i] = (unsigned char)(i * 31 + (int)salt + (i >> 8));
+}
+
+static int dc_make(const char *path, unsigned salt) {
+    static unsigned char buf[DC_BYTES];
+    dc_fill(buf, salt);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    int done = 0, ok = 1;
+    while (done < DC_BYTES && ok) {
+        int part = DC_BYTES - done > 5000 ? 5000 : DC_BYTES - done;
+        ok = write(fd, buf + done, (size_t)part) == part;
+        done += part;
+    }
+    return (close(fd) == 0 && ok) ? 0 : -1;
+}
+
+/* Whether the file has the bytes of `salt`, read in pieces of `piece` bytes. */
+static int dc_has(const char *path, unsigned salt, size_t piece) {
+    static unsigned char want[DC_BYTES], got[DC_BYTES + 16];
+    dc_fill(want, salt);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    size_t have = 0;
+    for (;;) {
+        ssize_t r = read(fd, got + have, piece < sizeof got - have ? piece : sizeof got - have);
+        if (r < 0) {
+            close(fd);
+            return 0;
+        }
+        if (r == 0) break;
+        have += (size_t)r;
+    }
+    close(fd);
+    return have == DC_BYTES && memcmp(got, want, DC_BYTES) == 0;
+}
+
+static int a_file_read_through_the_data_cache_follows_a_freeze_a_rollback_and_a_squash(void) {
+    /* A file of the live layer, read until the cache holds its blocks. */
+    LP_CHECK(mkdir("/dc", 0755) == 0 && dc_make("/dc/f", 1) == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 24000) && dc_has("/dc/f", 1, 4096) && dc_has("/dc/f", 1, 1000));
+    LP_CHECK(run_helper("freeze", "Ldc1", NULL) == 0);
+    LP_CHECK(rb_wait_sealed() == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 4096));
+    /* The overwrite copies the file up into the new live layer: the new bytes, at once and again. */
+    LP_CHECK(dc_make("/dc/f", 2) == 0);
+    LP_CHECK(dc_has("/dc/f", 2, 24000) && dc_has("/dc/f", 2, 4096) && !dc_has("/dc/f", 1, 4096));
+    /* A rollback to the frozen layer brings the first bytes back. */
+    LP_CHECK(run_helper("rollback", DC_FROZEN, NULL) == 0);
+    LP_CHECK(rb_wait_sealed() == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 24000) && dc_has("/dc/f", 1, 1000) && !dc_has("/dc/f", 2, 4096));
+    /* The layer of the second bytes stands deferred on the frozen layer: it goes first, since a
+     * squash takes layers that nothing else stands on. */
+    LP_CHECK(run_helper("remove", DC_DEFERRED, NULL) == 0);
+    LP_CHECK(rb_wait_sealed() == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 4096));
+    /* Another layer over it, and a squash of the two: both files read as written. */
+    LP_CHECK(dc_make("/dc/g", 3) == 0 && dc_has("/dc/g", 3, 4096));
+    LP_CHECK(run_helper("freeze", "Ldc2", NULL) == 0);
+    LP_CHECK(rb_wait_sealed() == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 4096) && dc_has("/dc/g", 3, 4096));
+    LP_CHECK(run_helper("squash", DC_FROZEN, DC_SECOND) == 0);
+    LP_CHECK(run_helper("status", "wait", NULL) == 0);
+    LP_CHECK(dc_has("/dc/f", 1, 24000) && dc_has("/dc/f", 1, 4096) && dc_has("/dc/g", 3, 24000));
+    /* A write after the squash copies the file up again, and the cache gives the new bytes. */
+    LP_CHECK(dc_make("/dc/f", 4) == 0 && dc_has("/dc/f", 4, 4096) && dc_has("/dc/g", 3, 4096));
+    return 0;
+}
+
 static int rollback_first(void) {
     if (lp_session() != 0) {
         printf("layer-posix: the program started with a session\n");
@@ -3093,6 +3175,7 @@ static int rollback_first(void) {
     run_check("a rollback forward brings every name back with its bytes", a_rollback_forward_brings_every_name_back_with_its_bytes);
     run_check("a removal takes a deferred subtree and leaves the rest", a_removal_takes_a_deferred_subtree_and_leaves_the_rest);
     run_check("a squash of two layers keeps the names and the bytes", a_squash_of_two_layers_keeps_the_names_and_the_bytes);
+    run_check("a file read through the data cache follows a freeze, a rollback and a squash", a_file_read_through_the_data_cache_follows_a_freeze_a_rollback_and_a_squash);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -3108,7 +3191,9 @@ static int the_stack_after_a_rollback_and_a_removal_is_the_same_after_a_restart(
     LP_CHECK(has_bytes("/rb/g", "g6\n") && has_bytes("/rb/h", "h9\n") && has_bytes("/rb/dir/x", "x0\n"));
     LP_CHECK(FAILS(stat("/rb/c", &st), ENOENT) && FAILS(stat("/rb/d", &st), ENOENT));
     LP_CHECK(FAILS(stat("/rb/e", &st), ENOENT) && FAILS(stat("/rb/dir/y", &st), ENOENT));
-    LP_CHECK(run_helper4("list", "3", "8", "0") == 0);
+    /* The layer of the data cache check: the squashed layer 13 is frozen, the live layer 12 holds /dc/f. */
+    LP_CHECK(dc_has("/dc/f", 4, 4096) && dc_has("/dc/g", 3, 4096) && dc_has("/dc/g", 3, 1000));
+    LP_CHECK(run_helper4("list", "4", "12", "0") == 0);
     return 0;
 }
 
