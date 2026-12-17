@@ -585,6 +585,20 @@ void datafs_cache_stats(const struct datafs *d, uint32_t *out)
     out[4] = d->reads_all;
 }
 
+// The host tests only: the slots of the share of metadata (out[0]) and of the share of data (out[1])
+// that hold a block, whatever the setting of the shares. A setup leaves both at 0.
+void datafs_cache_held(const struct datafs *d, uint32_t *out)
+{
+    out[0] = 0;
+    out[1] = 0;
+    for (uint32_t i = 0; i < MCACHE_BLOCKS; i++) {
+        out[0] += d->mc_stamp[i] != 0;
+    }
+    for (uint32_t i = 0; i < DCACHE_BLOCKS; i++) {
+        out[1] += d->dc_stamp[i] != 0;
+    }
+}
+
 // The size of the window the volume was set up with, in blocks.
 uint32_t datafs_window_blocks(const struct datafs *d) { return d->cfg.lookahead_size * 8u; }
 

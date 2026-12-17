@@ -5,7 +5,7 @@
 //! the device, a block that was rewritten, truncated, appended to or given back and used again is
 //! never answered from an old copy, and the cache changes nothing littlefs does.
 
-use crate::fs::{CacheStats, Fs, Open, Storage, Whence};
+use crate::fs::{CacheStats, DATA_CACHE_BLOCKS, Fs, Open, Storage, Whence};
 use crate::mem::MemDevice;
 use crate::tests::pattern;
 use crate::{Device, Error};
@@ -238,6 +238,89 @@ fn a_rewritten_block_is_never_served_stale() {
     }
 }
 
+/// The change `how` on a volume of 48 blocks whose free blocks are all ones the cache holds: files
+/// were written to fill it, read (so cached) and removed, so the blocks the change writes are the
+/// blocks the cache holds with other bytes. The read right after the change (before any mount or
+/// reuse) is the file as changed, for every size and both settings of the wayposts.
+fn a_change_reads_new_on_a_volume_of_cached_free_blocks(how: Change) {
+    for size in [1usize, 4188, 65536, 17 * BLOCK] {
+        for hints in [16u32, 0] {
+            let (device, mut state) = fresh(8 * 48);
+            let mut fs = formatted(device, &mut state);
+            fs.set_ctz_hints(hints);
+            let mut model = pattern(size, 3);
+            put(&mut fs, "/f", &model);
+            for chunk in [4188, 100] {
+                assert_eq!(get(&mut fs, "/f", chunk).unwrap(), model);
+            }
+            // Fill the rest of the volume with files read at once, then give them all back.
+            let mut junk = Vec::new();
+            for i in 0..40u8 {
+                let path = format!("/j{i}");
+                let data = pattern(3 * 4000 + usize::from(i), 0xa0 + i);
+                let f = fs.open(
+                    path.as_bytes(),
+                    Open::WRITE.with(Open::CREATE).with(Open::TRUNCATE),
+                );
+                let ok = f.is_ok_and(|f| {
+                    let wrote = fs.write(f, &data).and_then(|_| fs.sync(f));
+                    wrote.is_ok() & fs.close(f).is_ok()
+                });
+                if !ok {
+                    let _ = fs.remove(path.as_bytes());
+                    break;
+                }
+                for _ in 0..2 {
+                    assert_eq!(get(&mut fs, &path, 4096).unwrap(), data);
+                }
+                junk.push(path);
+            }
+            assert!(
+                junk.len() >= 4,
+                "size {size}: only {} files fit",
+                junk.len()
+            );
+            for path in &junk {
+                fs.remove(path.as_bytes()).unwrap();
+            }
+            change(&mut fs, "/f", &mut model, how);
+            for chunk in [4188, 100] {
+                assert_eq!(
+                    get(&mut fs, "/f", chunk).unwrap(),
+                    model,
+                    "size {size}, hints {hints}, {how:?}, reads of {chunk}"
+                );
+            }
+        }
+    }
+}
+
+/// `break-datafs-data-cache-stale` fails each of the five on its own.
+#[test]
+fn a_middle_rewrite_reads_new_over_cached_free_blocks() {
+    a_change_reads_new_on_a_volume_of_cached_free_blocks(Change::Middle);
+}
+
+#[test]
+fn a_rewrite_in_the_open_that_read_reads_new_over_cached_free_blocks() {
+    a_change_reads_new_on_a_volume_of_cached_free_blocks(Change::SameOpen);
+}
+
+#[test]
+fn an_append_reads_new_over_cached_free_blocks() {
+    a_change_reads_new_on_a_volume_of_cached_free_blocks(Change::Append);
+}
+
+#[test]
+fn a_truncation_reads_new_over_cached_free_blocks() {
+    a_change_reads_new_on_a_volume_of_cached_free_blocks(Change::Truncate);
+}
+
+#[test]
+fn an_open_with_truncate_reads_new_over_cached_free_blocks() {
+    a_change_reads_new_on_a_volume_of_cached_free_blocks(Change::OTrunc);
+}
+
 /// A file whose blocks the cache holds is removed, the volume is filled until the blocks are handed
 /// out again, and everything reads as it was written.
 #[test]
@@ -331,10 +414,20 @@ fn a_setup_over_a_used_storage_forgets_both_shares() {
         assert_eq!(get(&mut fs, &format!("/d/f{i}"), 4188).unwrap(), want);
     }
     assert!(fs.cache_stats().data_hits > 0 && fs.cache_stats().meta_hits > 0);
+    let held = fs.cache_held();
+    assert!(
+        held.0 > 0 && held.1 > 0,
+        "the caches hold nothing before the setup"
+    );
     fs.unmount().unwrap();
     drop(fs.into_device());
     // The same memory over the other medium, whose blocks have the same numbers.
     let mut fs = Fs::new(b, &mut state).unwrap();
+    assert_eq!(
+        fs.cache_held(),
+        (0, 0),
+        "the setup leaves blocks of the old medium in the caches"
+    );
     assert_eq!(
         fs.cache_stats(),
         CacheStats::default(),
@@ -406,6 +499,16 @@ fn workload(data_cache: bool) -> (CacheStats, u64, u64) {
             &pattern(2000 + usize::from(i) * 5000, i),
         );
     }
+    // Files read twice until the data share has taken in more blocks than it has slots.
+    fs.mkdir(b"/fill").unwrap();
+    for i in 0..60u8 {
+        let path = format!("/fill/n{i}");
+        let data = pattern(5 * 4000, 0x30 + i);
+        put(&mut fs, &path, &data);
+        for _ in 0..2 {
+            assert_eq!(get(&mut fs, &path, 4096).unwrap(), data);
+        }
+    }
     let mut buf = vec![0u8; 3000];
     for round in 0..3u8 {
         for i in 0..8u8 {
@@ -463,10 +566,32 @@ fn the_calls_of_littlefs_are_the_same_with_the_data_share_and_without() {
 /// share, even when it is full.
 #[test]
 fn a_walk_step_reads_the_same_blocks_with_a_full_data_share() {
-    let (_, _, with_share) = workload(true);
+    let (stats, _, with_share) = workload(true);
     let (_, _, without) = workload(false);
+    assert!(
+        stats.data_loads as usize > DATA_CACHE_BLOCKS,
+        "the share took in {} blocks of its {DATA_CACHE_BLOCKS}",
+        stats.data_loads
+    );
     assert_eq!(
         with_share, without,
         "the walk read a different number of blocks"
     );
+}
+
+/// The counters are 32 bits wide in the C code and wrap: the reads that reached the device are right
+/// across the wrap (this test panics in a debug build with a plain subtraction).
+#[test]
+fn the_device_reads_are_right_across_the_wrap_of_the_counters() {
+    // As counted since the setup: calls 2^32 + 10, metadata hits 2^32 + 4, data hits 2^32 - 2.
+    let stats = CacheStats {
+        meta_hits: 4,
+        meta_loads: 0,
+        data_hits: u32::MAX - 1,
+        data_loads: 0,
+        calls: 10,
+    };
+    assert_eq!(stats.device_reads(), 8);
+    let none = CacheStats::default();
+    assert_eq!(none.device_reads(), 0);
 }
