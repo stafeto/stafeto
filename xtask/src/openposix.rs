@@ -19,7 +19,7 @@
 //! tests/open-posix/pass.txt does not pass.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -354,15 +354,24 @@ fn stack_arguments(name: &str) -> &'static [&'static str] {
 /// A test linked into an ELF file, or the row that says why not.
 type Linked = Result<Vec<u8>, Row>;
 
+/// The directory of the probe object and the directory of the link scratch of the run named `id`
+/// (`crate::unique_id`): runs of one pool never share a path, so one never copies the probe object
+/// over the file another one reads.
+fn private_dirs(work: &Path, id: &str) -> (PathBuf, PathBuf) {
+    (
+        work.join(format!("probe-{id}")),
+        work.join(format!("link-{id}")),
+    )
+}
+
 fn link_all(
     link: &ProbeLink,
-    work: &Path,
+    link_dir: &Path,
     common: &str,
     tests: &[&Test],
 ) -> Result<Vec<Linked>, String> {
     let objdump = llvm_tool("llvm-objdump")?;
     let objcopy = llvm_tool("llvm-objcopy")?;
-    let link_dir = work.join("link");
     let next = AtomicUsize::new(0);
     let slots: Mutex<Vec<Option<Result<Linked, String>>>> =
         Mutex::new((0..tests.len()).map(|_| None).collect());
@@ -696,13 +705,15 @@ fn run_inner(
         Root::Layer => &["layer"],
         Root::Ram => &[],
     };
-    let link = ProbeLink::new_with(
-        &bootstrap.display().to_string(),
-        &work.join("probe"),
-        features,
-    )?;
+    // The parts and roots of a full run link at the same time: each run keeps its probe object and
+    // its link scratch in directories of its own (`private_dirs`).
+    let (probe_dir, link_dir) = private_dirs(&work, &crate::unique_id());
+    let link = ProbeLink::new_with(&bootstrap.display().to_string(), &probe_dir, features)?;
     let common = std::fs::read_to_string(work.join("common.txt")).map_err(|e| e.to_string())?;
-    let linked = link_all(&link, &work, common.trim(), &to_run)?;
+    let linked = link_all(&link, &link_dir, common.trim(), &to_run);
+    let _ = std::fs::remove_dir_all(&probe_dir);
+    let _ = std::fs::remove_dir_all(&link_dir);
+    let linked = linked?;
     let mut batches: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
     let mut current: Vec<(String, Vec<u8>)> = Vec::new();
     let mut bytes = 0;
@@ -1129,6 +1140,27 @@ fn data_save_verdict(log: &str, done: &str) -> Result<(), String> {
         return Err("data-save: the guest faulted".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod private_tests {
+    use super::*;
+
+    #[test]
+    fn runs_of_one_pool_get_directories_of_their_own() {
+        let work = Path::new("/w");
+        let (probe_a, link_a) = private_dirs(work, "7-0");
+        let (probe_b, link_b) = private_dirs(work, "7-1");
+        let all = [&probe_a, &link_a, &probe_b, &link_b];
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.starts_with(work));
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // The ids of one process differ from call to call.
+        assert_ne!(crate::unique_id(), crate::unique_id());
+    }
 }
 
 #[cfg(test)]
