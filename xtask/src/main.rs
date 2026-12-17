@@ -4371,7 +4371,9 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
 /// 13.1); once in a run of xtask for this `(name, programs, profile)`. The
 /// ELF file of each program is copied under target_dir right after the
 /// build (`image_elf`): cargo writes the builds of one package with other
-/// features to one path, and the checks of the ELF files take the copies.
+/// features to one path, and the checks of the ELF files take the copies. The
+/// job's own copies of the ELF files of the image sit beside the image that
+/// is returned (`private_elf`).
 fn build_boot_image(
     name: &'static str,
     programs: &'static [ImageProgram],
@@ -4495,6 +4497,41 @@ fn without_entropy(root: &Path, programs: &[ImageProgram]) -> Result<Option<&'st
         .map(|p| p.1))
 }
 
+/// The ELF file of `package` that the image `image` of this job was written with: a link to
+/// the file `image_elf` names at the time of the write (`private_elfs`), which another image
+/// of the same name, written later with other features or another profile, leaves as it was.
+/// `image` is the path `write_boot_image` or `build_boot_image` returned.
+fn private_elf(image: &Path, package: &str) -> PathBuf {
+    image.with_extension("").join(package)
+}
+
+/// Links the ELF files of the image `name` that `write_shared_boot_image` has just written
+/// under `target/images/` into a directory of this job's copy `own` of the image (`private_elf`).
+/// The writer of the next image of the name puts new files there and leaves these as they
+/// are, and the checks that read the size or the symbols of a program after the image was
+/// written read the program of their own image.
+fn private_elfs(name: &str, own: &Path) -> Result<(), String> {
+    let from = image_elf(&target_dir(), name, "x");
+    let from = from
+        .parent()
+        .ok_or("the directory of the ELF files of an image")?;
+    let to = own.with_extension("");
+    std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let path = entry
+            .map_err(|e| format!("{}: {e}", from.display()))?
+            .path();
+        let Some(file) = path.file_name() else {
+            continue;
+        };
+        let link = to.join(file);
+        if std::fs::hard_link(&path, &link).is_err() {
+            std::fs::copy(&path, &link).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The copy of the ELF file of `package` that the boot image `image` was
 /// built from, under the directory `target`.
 fn image_elf(target: &Path, image: &str, package: &str) -> PathBuf {
@@ -4538,6 +4575,7 @@ fn write_boot_image_files(
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
+    private_elfs(name, &own)?;
     println!("boot image of this job: {}", own.display());
     Ok(own)
 }
@@ -4573,6 +4611,7 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
                 .and_then(|t| t.elapsed().ok());
             if age.is_some_and(|a| a > old) {
                 let _ = std::fs::remove_file(entry.path());
+                let _ = std::fs::remove_dir_all(entry.path());
             }
         }
     });
@@ -4670,6 +4709,9 @@ fn write_shared_boot_image(
             if let Some(dir) = elf.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| why(e.to_string()))?;
             }
+            // A new file, not the old one written over: the private copies of an earlier image
+            // (`private_elfs`) are links to the old file and keep what it held.
+            let _ = std::fs::remove_file(&elf);
             std::fs::copy(&built, &elf).map_err(|e| format!("{}: {e}", built.display()))?;
             sources.push((file, elf, stack));
         }
@@ -4694,6 +4736,7 @@ fn write_shared_boot_image(
             if let Some(dir) = elf.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| why(e.to_string()))?;
             }
+            let _ = std::fs::remove_file(&elf);
             std::fs::copy(&from, &elf).map_err(|e| format!("{}: {e}", from.display()))?;
             sources.push((program, elf, 0));
         }
@@ -5437,7 +5480,7 @@ fn ramfs_probe() -> Result<(), String> {
     qemu::expect_stopped_on(&output, "ramfs-probe: ok")?;
     // The service reports the size of the ELF file the image carries: the
     // guest's `wc -c` of it is the host's file length.
-    let elf = image_elf(&target_dir(), "boot-ramfs.img", "ramfs-probe");
+    let elf = private_elf(&image, "ramfs-probe");
     let host = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();
@@ -5476,11 +5519,7 @@ fn posix_abi_boots() -> Result<(), String> {
     let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;
     qemu::expect_marker(&output, "posix-abi-probe: ok")?;
-    let data = layer_data(&image_elf(
-        &target_dir(),
-        "boot-posix-abi.img",
-        "posix-abi-probe",
-    ))?;
+    let data = layer_data(&private_elf(&image, "posix-abi-probe"))?;
     println!("posix-abi-probe: the layer's .data + .bss {data} bytes");
     let image = build_boot_image("boot-posix-tls.img", &POSIX_TLS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
@@ -11088,12 +11127,12 @@ fn packages_command(mode: Option<&str>) -> Result<(), String> {
             relibc()?;
             busybox_build()?;
             nano_build()?;
-            build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
-            packages::table("boot-ash-dialog.img")?;
+            let shell = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
+            packages::table("boot-ash-dialog.img", &shell)?;
             // The network packages are in the images with the network.
             net_build()?;
-            build_boot_image(net::IMAGE, net::programs(), BOOT_PROFILE)?;
-            packages::table(net::IMAGE)
+            let net = build_boot_image(net::IMAGE, net::programs(), BOOT_PROFILE)?;
+            packages::table(net::IMAGE, &net)
         }
         Some(other) => Err(format!("packages: unknown argument {other}")),
     }
@@ -11111,11 +11150,11 @@ fn ash_dialog() -> Result<(), String> {
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "busybox")?;
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "bash")?;
     packages::check()?;
-    packages::table("boot-ash-dialog.img")?;
+    packages::table("boot-ash-dialog.img", &image)?;
     // What `ls -l` shows of the files of /bin: the mode, the links and the
     // size of the ELF file of the program the file holds (rootfs.rs).
     let elf_size = |program: &str| -> Result<String, String> {
-        let elf = image_elf(&target_dir(), "boot-ash-dialog.img", program);
+        let elf = private_elf(&image, program);
         let meta = std::fs::metadata(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
         Ok(meta.len().to_string())
     };
@@ -11712,7 +11751,7 @@ fn ash_dialog() -> Result<(), String> {
     }) {
         return Err("ash long listing is incomplete".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "busybox-probe");
+    let elf = private_elf(&image, "busybox-probe");
     // Information only: a program's size has no bound, the kernel's has.
     let text = text_size(&elf)?;
     println!("BusyBox ash interactive guest dialog passed; .text {text} bytes");
@@ -14121,7 +14160,6 @@ fn test_build_carries_test_symbols() -> Result<(), String> {
 /// test images, each with the profile of its image: the copies their
 /// images were built from (`image_elf`).
 fn program_elfs() -> Result<Vec<(PathBuf, Profile)>, String> {
-    let target = target_dir();
     let mut elfs = Vec::new();
     for (name, programs, profile) in [
         ("boot.img", &BOOT_PROGRAMS[..], BOOT_PROFILE),
@@ -14147,9 +14185,9 @@ fn program_elfs() -> Result<Vec<(PathBuf, Profile)>, String> {
             TEST_PROFILE,
         ),
     ] {
-        build_boot_image(name, programs, profile)?;
+        let image = build_boot_image(name, programs, profile)?;
         for (_, package, _, _) in programs {
-            elfs.push((image_elf(&target, name, package), profile));
+            elfs.push((private_elf(&image, package), profile));
         }
     }
     Ok(elfs)
@@ -18714,6 +18752,16 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("debug-assertions")),
             "[profile.release] sets debug-assertions"
+        );
+    }
+
+    /// The private copies of the ELF files of an image sit in a directory beside the private
+    /// image, under the names of the programs.
+    #[test]
+    fn private_elf_is_beside_the_private_image() {
+        assert_eq!(
+            private_elf(Path::new("/t/private-images/boot-x-1-2.img"), "probe"),
+            Path::new("/t/private-images/boot-x-1-2/probe")
         );
     }
 

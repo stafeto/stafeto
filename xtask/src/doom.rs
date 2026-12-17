@@ -259,7 +259,7 @@ pub fn doom_headless(machine: &'static qemu::Machine) -> Result<(), String> {
         return Err("the games image faulted".into());
     }
     let size = |program: &str| -> Result<u64, String> {
-        let elf = image_elf(&target_dir(), IMAGE, program);
+        let elf = private_elf(&image, program);
         std::fs::metadata(&elf)
             .map(|m| m.len())
             .map_err(|e| format!("{}: {e}", elf.display()))

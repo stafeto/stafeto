@@ -131,13 +131,9 @@ pub fn ncdu_dialog() -> Result<(), String> {
     let kernel = build(Variant::Normal)?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "ncdu")?;
-    let busybox = std::fs::metadata(image_elf(
-        &target_dir(),
-        "boot-ash-dialog.img",
-        "busybox-probe",
-    ))
-    .map_err(|e| format!("busybox-probe: {e}"))?
-    .len();
+    let busybox = std::fs::metadata(private_elf(&image, "busybox-probe"))
+        .map_err(|e| format!("busybox-probe: {e}"))?
+        .len();
     let version = version()?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -215,7 +211,7 @@ pub fn ncdu_dialog() -> Result<(), String> {
     }) {
         return Err("ncdu dialog faulted".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "ncdu");
+    let elf = private_elf(&image, "ncdu");
     let size = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();

@@ -158,7 +158,7 @@ pub fn nano_dialog() -> Result<(), String> {
     }) {
         return Err("nano dialog faulted".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "nano");
+    let elf = private_elf(&image, "nano");
     let size = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();

@@ -717,12 +717,10 @@ pub fn check() -> Result<(), String> {
 /// Builds the shell image and prints the table of its packages: name,
 /// version, licence, kind, files and bytes (the size of the ELF file of a
 /// program, of a terminfo entry, of a listed file).
-pub fn table(image: &str) -> Result<(), String> {
+pub fn table(image: &str, built: &std::path::Path) -> Result<(), String> {
     let table = crate::rootfs::package_table(image, |source| {
         let path = match source {
-            crate::rootfs::Source::Elf(program) => {
-                crate::image_elf(&crate::target_dir(), image, program)
-            }
+            crate::rootfs::Source::Elf(program) => crate::private_elf(built, program),
             crate::rootfs::Source::Terminfo(entry) => crate::target_dir()
                 .join("ncurses/terminfo")
                 .join(&entry[..1])

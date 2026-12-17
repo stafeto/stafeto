@@ -95,7 +95,7 @@ pub fn htop_dialog() -> Result<(), String> {
     }) {
         return Err("htop dialog faulted".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "htop");
+    let elf = private_elf(&image, "htop");
     let size = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();
