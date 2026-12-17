@@ -786,6 +786,11 @@ fn medium_after(
     let (mut reused, mut fresh) = (None, None);
     if after {
         let mut fs = Fs::new(device.clone(), &mut state).unwrap();
+        assert_eq!(
+            fs.cache_held(),
+            (0, 0),
+            "the setup leaves blocks of the run in the caches"
+        );
         fs.mount().expect("the volume mounts after the cut");
         reused = Some(read_tree(&mut fs).expect("the tree reads after the cut"));
         drop(fs);
