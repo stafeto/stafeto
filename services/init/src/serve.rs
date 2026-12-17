@@ -403,6 +403,19 @@ pub struct Init {
     /// The pool of the process service, sized once before the first start
     /// (`size_pool`); none for the tables that keep the quota of their record.
     pool: Option<quota::Pool>,
+    /// The timer of the report of the CPU time of the records (feature `cost`).
+    #[cfg(feature = "cost")]
+    cost: Option<Cost>,
+}
+
+/// The report of the CPU time of the records, every `COST_NS` (feature `cost`, the images of the
+/// measurement of where the time of a request goes): the label of its timer, which carries the
+/// expiries, and the timer with the view of init's channel it is made through.
+#[cfg(feature = "cost")]
+struct Cost {
+    label: u64,
+    timer: Handle<Timer>,
+    _view: Handle<Channel>,
 }
 
 impl Init {
@@ -444,6 +457,8 @@ impl Init {
             },
             stopping: None,
             pool: None,
+            #[cfg(feature = "cost")]
+            cost: None,
         }
     }
 
@@ -472,6 +487,8 @@ impl Init {
         }
         #[cfg(feature = "table-base")]
         self.size_pool();
+        #[cfg(feature = "cost")]
+        self.start_cost();
         for &place in order.as_slice() {
             self.launch(place);
         }
@@ -769,6 +786,61 @@ impl Init {
             }
         }
         self.advance();
+    }
+
+    /// Makes the timer of the report of the CPU time (feature `cost`) and arms it.
+    #[cfg(feature = "cost")]
+    fn start_cost(&mut self) {
+        let Some(label) = self.labels.next() else {
+            return;
+        };
+        let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, MAIN)
+            .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
+        if let Ok((view, timer)) = made {
+            let _ = sys::timer_set(&timer, now() + init::cost::PERIOD_NS);
+            self.cost = Some(Cost {
+                label,
+                timer,
+                _view: view,
+            });
+        }
+    }
+
+    /// The report of the CPU time of the records, init and the CPUs, in counter ticks since
+    /// the start (`init::cost`), and the timer armed for the next one.
+    #[cfg(feature = "cost")]
+    fn say_cost(&mut self) {
+        println!("{}", init::cost::head(now(), time::frequency()));
+        println!(
+            "{}",
+            init::cost::row("init", sys::process_times(&self.own).ok())
+        );
+        for (place, entry) in self.entries.iter().enumerate().take(table::table().len()) {
+            if let Some(instance) = entry.held.running() {
+                println!(
+                    "{}",
+                    init::cost::row(
+                        table::table()[place].name,
+                        sys::process_times(&instance.process).ok()
+                    )
+                );
+            }
+        }
+        for cpu in 0..8 {
+            let Ok(info) = sys::cpu_info(cpu) else {
+                break;
+            };
+            println!(
+                "{}",
+                init::cost::cpu(cpu, info.since, info.idle, info.system)
+            );
+            if cpu + 1 >= info.cpus {
+                break;
+            }
+        }
+        if let Some(cost) = self.cost.as_ref() {
+            let _ = sys::timer_set(&cost.timer, now() + init::cost::PERIOD_NS);
+        }
     }
 
     /// Arms the timer of the whole stop (shutdown::OVERALL_NS from `began`) on
@@ -2613,6 +2685,10 @@ impl Service<1> for Init {
             Source::Budget => self.overran(n),
             // The timer of the whole stop: `advance` below kills what is left.
             Source::Timer if self.stopping.is_some_and(|s| s.is_overall(n.label)) => {}
+            #[cfg(feature = "cost")]
+            Source::Timer if self.cost.as_ref().is_some_and(|c| c.label == n.label) => {
+                self.say_cost();
+            }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {
                     self.expired(place);

@@ -87,6 +87,9 @@ table-busybox-dialog-vz = []
 table-aws = []
 # The closest image on QEMU to the shell on EC2: its services over the Virtio network device
 # and the PL011 (xtask net-try).
+# `cost`: init prints the CPU time of the records and of the CPUs every 10 s (cost.rs), for the
+# measurement of where the time of a request goes; only the image of that measurement has it.
+cost = []
 table-aws-qemu = []
 table-rtbench-vz = []
 table-rtbench-posix = []
