@@ -108,6 +108,8 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     report(boot, clock, &init);
     smp::sgi_probe();
     smp::lock_probe();
+    #[cfg(feature = "console-probe")]
+    smp::console_probe();
     smp::qsbr_probe();
     arch::its::selftest();
     #[cfg(feature = "fault-probe")]

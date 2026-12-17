@@ -1044,7 +1044,8 @@ impl Init {
                     let program =
                         self.programs[place].expect("init found each program at its start");
                     let quota = self.quota_of(place);
-                    self.worker.load(place, label, program, quota)
+                    let instance = self.entries[place].restarts;
+                    self.worker.load(place, label, program, quota, instance)
                 }
                 Work::Teardown => self
                     .worker
@@ -1458,7 +1459,7 @@ impl Init {
             let _ = giver.give(table::IDENTITY_SESSION, identity.erase());
         }
         crate::worker::resources(record, &mut giver, &self.resource)?;
-        crate::worker::set_args(record, &mut giver, &[])?;
+        crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {
             process: watched,
             thread: None,

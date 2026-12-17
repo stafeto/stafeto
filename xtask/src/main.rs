@@ -1893,6 +1893,10 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    /// Every CPU writes lines at once, with and without a window over the console's
+    /// port (`smp_console`), and the same with no lock on the port.
+    ConsoleProbe,
+    ConsoleNoPortLock,
     /// A window between the post of a command and its flush, and the end of
     /// a thread inside it (`smp_window`).
     WindowProbe,
@@ -2096,7 +2100,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 84] = [
+    const ALL: [Variant; 86] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2110,6 +2114,8 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::ConsoleProbe,
+        Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
         Variant::WindowNoBlockCheck,
         Variant::WindowBreakOneSection,
@@ -2202,6 +2208,8 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::ConsoleProbe => Some("console-probe"),
+            Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
             Variant::WindowNoBlockCheck => Some("break-block-check"),
             Variant::WindowBreakOneSection => Some("break-one-section"),
@@ -2312,6 +2320,8 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::ConsoleProbe => "stafeto-console",
+            Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
             Variant::WindowNoBlockCheck => "stafeto-window-no-block",
             Variant::WindowBreakOneSection => "stafeto-window-split",
@@ -2415,6 +2425,9 @@ commands:
             S5_ICOUNT_MAX; with --marks added, the segments of that path
   smp-test-breaks  the two breaks of the test init itself (the drain check of the place
             test and the timer of a wait channel), each must fail its test
+  smp-console  four CPUs write lines at once, with and without a window over the
+            console's port: every line whole, none behind the window; the kernel with
+            no lock on the port must fail
   smp-idle-bell  the probe of the bell and the poll of the idle loop (the last
             part of smp-window): 20 000 pairs between idle CPUs, a timer in a
             window, and the three kernels with a break
@@ -3033,6 +3046,7 @@ fn main() {
         Some("s5x-hvf") => s5x_last_step(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
+        Some("smp-console") => smp_console(),
         Some("smp-window") => smp_window(),
         Some("smp-idle-bell") => smp_idle_bell(),
         Some("smp-test-breaks") => smp_test_breaks(),
@@ -12261,6 +12275,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("panic log", panic_prints_the_log_nobody_showed),
         job("fault report", fault_report),
         job("smp 4 cpu check", smp_cpu_check),
+        job("smp 4 console lines", smp_console),
         job("stack overflow", stack_overflow_report),
         job("test build symbols", test_build_carries_test_symbols),
         job("strict panic", strict_panic_only_in_checked_programs),
@@ -14925,6 +14940,87 @@ fn smp_cpu_check() -> Result<(), String> {
         frames.len()
     );
     Ok(())
+}
+
+/// Runs the probe kernel of `variant` on four CPUs: every CPU writes `CON_LINES` lines at
+/// once in three phases (A: the kernel has the port, B: a device window covers it, C: the
+/// window is gone) and the machine powers off.
+fn console_run(variant: Variant) -> Result<qemu::Outcome, String> {
+    let a = build(variant)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
+    qemu::expect_not_timed_out(&o)?;
+    Ok(o)
+}
+
+/// Lines each CPU writes in a phase of the kernel's `console-probe`.
+const CON_LINES: usize = 100;
+
+/// The lines of one phase `letter` in `lines`: `smp con P C NN` and `x` up to 63 bytes
+/// are whole; Err names a line that has the marker and is not, or a count that is not
+/// `want`.
+fn console_phase(lines: &[String], letter: char, want: usize) -> Result<(), String> {
+    let marker = format!("smp con {letter} ");
+    let whole = |l: &&String| {
+        let b = l.as_bytes();
+        let n = marker.len();
+        l.len() == 63
+            && l.starts_with(&marker)
+            && b[n].is_ascii_digit()
+            && b[n + 1] == b' '
+            && b[n + 2].is_ascii_digit()
+            && b[n + 3].is_ascii_digit()
+            && b[n + 4] == b' '
+            && b[n + 5..].iter().all(|&c| c == b'x')
+    };
+    let found = lines.iter().filter(whole).count();
+    let torn: Vec<_> = lines
+        .iter()
+        .filter(|l| l.contains(marker.trim_end()) && !whole(l))
+        .take(3)
+        .collect();
+    if found != want || !torn.is_empty() {
+        return Err(format!(
+            "phase {letter}: {found} whole lines, {want} wanted; torn: {torn:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// The checks of the three phases of a run of the probe of the console.
+fn console_check(o: &qemu::Outcome) -> Result<(), String> {
+    let all = SMP_CPUS * CON_LINES;
+    console_phase(&o.lines, 'A', all)?;
+    // A window covers the port: the driver's, here none, is its only writer.
+    console_phase(&o.lines, 'B', 0)?;
+    console_phase(&o.lines, 'C', all)
+}
+
+/// `cargo xtask smp-console` (#948): four CPUs write whole lines at once, each line
+/// comes whole on the port with no driver and after a device window went, and no line of
+/// the kernel reaches the port while a window covers it; the kernel with no lock on the
+/// port (`break-port-lock`) must fail the check.
+fn smp_console() -> Result<(), String> {
+    let o = console_run(Variant::ConsoleProbe)?;
+    qemu::expect_marker(&o, "smp con done")?;
+    console_check(&o)?;
+    println!(
+        "smp console: {} lines of {SMP_CPUS} CPUs came whole in two phases, none behind the window",
+        2 * SMP_CPUS * CON_LINES
+    );
+    // The tear is a matter of timing: the kernel without the lock is run again
+    // until a run shows it, up to a few times.
+    for _ in 0..SMP_ASID_TRIES {
+        let o = console_run(Variant::ConsoleNoPortLock)?;
+        qemu::expect_marker(&o, "smp con done")?;
+        if let Err(why) = console_check(&o) {
+            println!("smp console: the kernel with no lock on the port is caught: {why}");
+            return Ok(());
+        }
+    }
+    Err("the kernel with no lock on the port passed the probe of the console".into())
 }
 
 /// `cargo xtask smp-window`: the test init on four CPUs with a kernel that

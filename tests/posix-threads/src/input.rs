@@ -53,22 +53,10 @@ unsafe extern "C" fn reader(_: *mut c_void) -> *mut c_void {
 }
 
 fn console_waiting(id: u64, native: &Handle<Thread>) -> bool {
-    let wake = sys::channel_create(30).expect("console poll wake");
-    let timer = sys::timer_create(&wake, 30).expect("console poll timer");
-    for _ in 0..100 {
-        if threads::probe_console_waiting(id)
+    crate::poll_until("a console reader waiting", || {
+        threads::probe_console_waiting(id)
             && sys::thread_info(native).is_ok_and(|info| info.state == ThreadState::Receiving)
-        {
-            return true;
-        }
-        let deadline = sys::clock_now().expect("console clock") + 1_000_000;
-        sys::timer_set(&timer, deadline).expect("console deadline");
-        crate::watchdog::receive(deadline, rt::abi::Error::Interrupted, |_| {
-            sys::receive(&wake)
-        })
-        .expect("console wake");
-    }
-    false
+    })
 }
 
 pub fn run() -> bool {

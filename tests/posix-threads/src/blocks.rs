@@ -177,8 +177,7 @@ fn entry_in_a_wait(hold: bool) -> bool {
     // The taker waits: in the handler's sleep, or for the lock of the
     // actions.
     let waits = if hold {
-        (0..2000).any(|_| {
-            let _ = sys::yield_now();
+        crate::poll_until("the taker waiting for the lock of the actions", || {
             threads::probe_futex_waiting(taker) && waiting(&id)
         })
     } else {
