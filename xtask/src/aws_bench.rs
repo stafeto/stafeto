@@ -175,7 +175,7 @@ PY
 dnf -y install nghttp2 ethtool > $S 2>&1 || fail "dnf install nghttp2 ethtool failed"
 { command -v h2load && h2load --version; command -v python3 && python3 --version; command -v ethtool; } > $S 2>&1 || { dnf -y install nghttp2 >> $S 2>&1; fail "h2load, python3 or ethtool is missing after the install"; }
 SSH="ssh -i /root/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o LogLevel=ERROR"
-user_of() { if [ "$1" = "$STAF" ]; then echo root; else echo ec2-user; fi; }
+user_of() { if [ "$1" = "$STAF" ]; then echo user; else echo ec2-user; fi; }
 stat_of() { $SSH "$(user_of $1)@$1" 'head -1 /proc/stat' 2> /dev/null; }
 busy_of() { awk '{t=0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6}'; }
 ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
@@ -189,7 +189,7 @@ wait_http() { for i in $(seq 1 240); do
 wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
 wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail "the Linux server does not answer 200 for $P"; }
 for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
-[ -n "$(stat_of $STAF)" ] || { $SSH root@$STAF true > $S 2>&1; fail "no SSH to the stafeto server (the key of the session)"; }
+[ -n "$(stat_of $STAF)" ] || { $SSH user@$STAF true > $S 2>&1; fail "no SSH to the stafeto server (the key of the session)"; }
 [ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
@@ -1095,6 +1095,9 @@ mod tests {
         assert!(
             !client.contains("pip3") && !client.contains("hdrh") && client.contains("h2load --h1")
         );
+        // The stafeto image takes the key pair for `user`; root is reached with doas.
+        assert!(client.contains("then echo user; else echo ec2-user"));
+        assert!(!client.contains("root@"));
         // The rounds alternate: odd begin with stafeto, even with Linux.
         assert!(client.contains("set -- stafeto $STAF linux $LIN"));
         assert!(client.contains("set -- linux $LIN stafeto $STAF"));
