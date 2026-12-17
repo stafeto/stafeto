@@ -728,20 +728,35 @@ fn a_cut_at_every_sector_leaves_a_whole_state() {
     );
 }
 
-/// The medium the steps leave with the cache of metadata blocks on or off, a cut after `cut`
-/// sectors and the power back with `survive`; the sectors the steps wrote and, with the cache on
-/// (the walk of the tree before every step warms it), the tree read through the cache after each
-/// step that returned, against the model.
+/// What `medium_after` found: the medium, the sectors written, and (when asked for) the tree read
+/// after the cut over the memory that served the run and over a fresh memory, and the counters.
+struct Medium {
+    bytes: Vec<u8>,
+    written: u64,
+    reused: Option<Tree>,
+    fresh: Option<Tree>,
+    stats: crate::fs::CacheStats,
+}
+
+/// The medium the steps leave with the cache of metadata blocks on or off (and the cache of data
+/// blocks `data` when the first is on), a cut after `cut` sectors and the power back with `survive`;
+/// the sectors the steps wrote and, with the cache on (the walk of the tree before every step warms
+/// it), the tree read through the cache after each step that returned, against the model. With
+/// `after`, the volume is mounted again over the same `Storage` (the caches full of the run) and over a
+/// new one, and both trees are read.
 fn medium_after(
     cache: bool,
+    data: bool,
+    after: bool,
     cut: Option<u64>,
     survive: Survive,
     steps: &[Step],
     models: &[Tree],
-) -> (Vec<u8>, u64) {
+) -> Medium {
     let mut state = storage();
     let mut fs = Fs::new(MemDevice::new(SECTORS), &mut state).unwrap();
     fs.set_cache(cache);
+    fs.set_data_cache(cache && data);
     fs.format().unwrap();
     fs.mount().unwrap();
     fs.device().flush().unwrap();
@@ -764,9 +779,28 @@ fn medium_after(
         }
     }
     let written = fs.device().written - before;
+    let stats = fs.cache_stats();
     let mut device = fs.into_device();
     device.power_cycle(survive);
-    (device.medium().to_vec(), written)
+    let bytes = device.medium().to_vec();
+    let (mut reused, mut fresh) = (None, None);
+    if after {
+        let mut fs = Fs::new(device.clone(), &mut state).unwrap();
+        fs.mount().expect("the volume mounts after the cut");
+        reused = Some(read_tree(&mut fs).expect("the tree reads after the cut"));
+        drop(fs);
+        let mut other = storage();
+        let mut fs = Fs::new(device, &mut other).unwrap();
+        fs.mount().expect("the volume mounts after the cut");
+        fresh = Some(read_tree(&mut fs).expect("the tree reads after the cut"));
+    }
+    Medium {
+        bytes,
+        written,
+        reused,
+        fresh,
+        stats,
+    }
 }
 
 /// The cache is written through: a cut at every sector of the workload leaves the same medium
@@ -777,20 +811,54 @@ fn medium_after(
 fn a_cut_at_every_sector_leaves_the_same_medium_with_the_cache_of_metadata_blocks_and_without() {
     let steps = steps();
     let states = models(&steps);
-    let (_, total) = medium_after(true, None, Survive::All, &steps, &states);
+    let total = medium_after(true, true, false, None, Survive::All, &steps, &states).written;
     assert_eq!(
-        medium_after(false, None, Survive::All, &steps, &states).1,
+        medium_after(false, false, false, None, Survive::All, &steps, &states).written,
         total,
         "the same sectors are written"
     );
     for cut in (0..total).step_by(3) {
         for survive in [Survive::None, Survive::All, Survive::Random(cut * 2 + 1)] {
-            let with = medium_after(true, Some(cut), survive, &steps, &states);
-            let without = medium_after(false, Some(cut), survive, &steps, &states);
-            assert_eq!(with.1, without.1, "cut {cut} {survive:?}: sectors written");
+            let with = medium_after(true, true, false, Some(cut), survive, &steps, &states);
+            let without = medium_after(false, false, false, Some(cut), survive, &steps, &states);
+            assert_eq!(
+                with.written, without.written,
+                "cut {cut} {survive:?}: sectors written"
+            );
             assert!(
-                with.0 == without.0,
+                with.bytes == without.bytes,
                 "cut {cut} {survive:?}: the media differ"
+            );
+        }
+    }
+}
+
+/// The same for the cache of file data blocks alone: the walk of the tree before every step reads
+/// every file, so the cache holds the blocks of the files the step is about to rewrite. A cut at every
+/// sector leaves the same medium with it as without it, and after the cut a volume mounted over the
+/// memory that held the cache reads what a new memory reads: none of the old bytes come back.
+#[test]
+fn a_cut_at_every_sector_leaves_the_same_medium_with_the_data_cache_and_without() {
+    let steps = steps();
+    let states = models(&steps);
+    let on = medium_after(true, true, false, None, Survive::All, &steps, &states);
+    assert!(on.stats.data_hits > 0, "the cache of data answers no read");
+    let total = on.written;
+    for cut in 0..total {
+        for survive in [Survive::None, Survive::All, Survive::Random(cut * 2 + 1)] {
+            let with = medium_after(true, true, true, Some(cut), survive, &steps, &states);
+            let without = medium_after(true, false, false, Some(cut), survive, &steps, &states);
+            assert_eq!(
+                with.written, without.written,
+                "cut {cut} {survive:?}: sectors written"
+            );
+            assert!(
+                with.bytes == without.bytes,
+                "cut {cut} {survive:?}: the media differ"
+            );
+            assert!(
+                with.reused == with.fresh,
+                "cut {cut} {survive:?}: the memory that served the run reads another tree"
             );
         }
     }
@@ -811,10 +879,10 @@ fn a_path_walked_again_is_read_from_the_cache_and_a_rewritten_pair_is_read_new()
     }
     fs.stat(path.as_bytes()).unwrap();
     let reads = fs.device().reads;
-    let (hits, _) = fs.cache_stats();
+    let hits = fs.cache_stats().meta_hits;
     fs.stat(path.as_bytes()).unwrap();
     assert_eq!(fs.device().reads, reads, "the second walk reads the device");
-    assert!(fs.cache_stats().0 > hits);
+    assert!(fs.cache_stats().meta_hits > hits);
     // A new name in the deepest directory rewrites its pair; a stat of the name sees it.
     let file = format!("{path}/new");
     let f = fs

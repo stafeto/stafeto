@@ -61,6 +61,12 @@ break-datafs-files-24 = []
 # `break-datafs-cache-stale`: the cache of metadata blocks keeps a block after it is rewritten (a program
 # does not update the copy and an erase does not drop it), so a read after a commit returns the old pair.
 break-datafs-cache-stale = []
+# `break-datafs-data-cache-stale`: the cache of file data blocks keeps a block after it is rewritten (a
+# program does not update the copy and an erase does not drop it), so a read after a write returns the old bytes.
+# `break-datafs-data-cache-off`: a read never uses the cache of file data blocks (the cache of metadata only),
+# so a page read again costs the device reads it cost before issue #951 (`cargo xtask nginx-probe cache`).
+break-datafs-data-cache-stale = []
+break-datafs-data-cache-off = []
 # The map of predecessors of littlefs (`lfs_fs_pred`, issue #646). `pred-check` compiles the check of
 # the map against a walk of the list (the dev profile has it always; a probe build asks for it).
 # The breaks, each caught by the check on a host test: `break-datafs-pred-reset` a removal of a pair

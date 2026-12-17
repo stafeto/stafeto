@@ -48,6 +48,20 @@
 #define MCACHE_WAYS 4u
 #define MCACHE_BLOCKS (MCACHE_SETS * MCACHE_WAYS)
 
+// The cache of the blocks of file data, a share of its own beside the one of metadata: 64 sets of 4
+// ways, 256 blocks of 4 KiB (1 MiB). A share of its own because the working set of metadata of the
+// scale volume is 492 blocks of 512, and any read of data in the same share would push pairs of
+// directories out (about 90,000 reads for the build of that volume). It works inside datafs_read
+// only: the other entry points (writes, the flush of a tail, a truncate, the walks, the repair at
+// the mount, the outline of old inline files) neither look in it nor put anything in it. A read
+// looks in it for a file of any size and puts a block in it for a file of up to DCACHE_FILE_MAX
+// that is not being written: a long sequential file (the hash of a layer, a 64 MiB read) cannot push
+// the hot pages out, and a file of 64 KiB takes at most a sixteenth of the share.
+#define DCACHE_SETS 64u
+#define DCACHE_WAYS 4u
+#define DCACHE_BLOCKS (DCACHE_SETS * DCACHE_WAYS)
+#define DCACHE_FILE_MAX (16u * BLOCK)
+
 #ifndef DATAFS_FILES
 #define DATAFS_FILES 64
 #endif
@@ -98,12 +112,26 @@ struct datafs {
     uint32_t mc_hits;
     uint32_t mc_misses;
     uint32_t mc_off;
+    // The cache of data blocks (the same fields), the hits and the blocks it took in, whether it is
+    // off, and the two flags datafs_read sets for the length of one call: a read may look in the
+    // cache (dc_use) and may put a block in it (dc_admit). reads_all counts every call of the device's
+    // read function, whatever answered it.
+    uint32_t dc_block[DCACHE_BLOCKS];
+    uint32_t dc_stamp[DCACHE_BLOCKS];
+    uint32_t dc_clock;
+    uint32_t dc_hits;
+    uint32_t dc_inserts;
+    uint32_t dc_off;
+    uint32_t reads_all;
+    uint8_t dc_use;
+    uint8_t dc_admit;
     // Set while datafs_walk runs: a read the cache answers asks the device for its stop points.
     uint32_t walking;
     // The programs and erases littlefs has asked for: a walk that wrote (the repair of a half-done
     // remove or rename that lfs_fs_gc makes first) cannot give its saved window back (datafs_walk).
     uint32_t writes;
     uint8_t mc_data[MCACHE_BLOCKS][BLOCK];
+    uint8_t dc_data[DCACHE_BLOCKS][BLOCK];
 };
 
 size_t datafs_state_size(void) { return sizeof(struct datafs); }
@@ -140,86 +168,150 @@ static void forget_failed_read(struct datafs *d, lfs_block_t block)
 // (the order of the writes to the device, and with it what a power cut leaves, is the one of a
 // volume with no cache). The memory is lost with the service, so a restart after a cut reads the
 // device.
-static uint32_t mc_first(lfs_block_t block)
+// One share of the cache: the labels, the clock, the blocks and the number of the sets as a shift.
+struct bcache {
+    uint32_t *block;
+    uint32_t *stamp;
+    uint32_t *clock;
+    uint8_t (*data)[BLOCK];
+    uint32_t shift;
+    uint32_t ways;
+    uint32_t slots;
+};
+
+static struct bcache meta_share(struct datafs *d)
 {
-    // The top 7 bits of the product are the set: 128 sets.
-    return (((uint32_t)block * 2654435761u) >> 25) * MCACHE_WAYS;
+    struct bcache c = {d->mc_block, d->mc_stamp, &d->mc_clock, d->mc_data, 32u - 7u, MCACHE_WAYS,
+                       MCACHE_BLOCKS};
+    return c;
+}
+
+static struct bcache data_share(struct datafs *d)
+{
+    struct bcache c = {d->dc_block, d->dc_stamp, &d->dc_clock, d->dc_data, 32u - 6u, DCACHE_WAYS,
+                       DCACHE_BLOCKS};
+    return c;
+}
+
+static uint32_t bc_first(const struct bcache *c, lfs_block_t block)
+{
+    // The top bits of the product are the set.
+    return (((uint32_t)block * 2654435761u) >> c->shift) * c->ways;
 }
 
 // The slot that holds `block`, or -1.
-static int mc_find(const struct datafs *d, lfs_block_t block)
+static int bc_find(const struct bcache *c, lfs_block_t block)
 {
-    uint32_t first = mc_first(block);
-    for (uint32_t w = 0; w < MCACHE_WAYS; w++) {
+    uint32_t first = bc_first(c, block);
+    for (uint32_t w = 0; w < c->ways; w++) {
         uint32_t i = first + w;
-        if (d->mc_stamp[i] != 0 && d->mc_block[i] == block) {
+        if (c->stamp[i] != 0 && c->block[i] == block) {
             return (int)i;
         }
     }
     return -1;
 }
 
-static void mc_touch(struct datafs *d, uint32_t slot)
+static void bc_touch(const struct bcache *c, uint32_t slot)
 {
-    d->mc_clock++;
-    if (d->mc_clock == 0) {
-        d->mc_clock = 1;
+    (*c->clock)++;
+    if (*c->clock == 0) {
+        *c->clock = 1;
     }
-    d->mc_stamp[slot] = d->mc_clock;
+    c->stamp[slot] = *c->clock;
 }
 
 // Keeps the block, in an empty slot of its set or in the one used least recently.
-static void mc_insert(struct datafs *d, lfs_block_t block, const void *bytes)
+static void bc_insert(const struct bcache *c, lfs_block_t block, const void *bytes)
 {
-    uint32_t first = mc_first(block);
+    uint32_t first = bc_first(c, block);
     uint32_t slot = first;
     uint32_t oldest = 0;
-    for (uint32_t w = 0; w < MCACHE_WAYS; w++) {
+    for (uint32_t w = 0; w < c->ways; w++) {
         uint32_t i = first + w;
-        uint32_t age = d->mc_stamp[i] == 0 ? 0xffffffffu : d->mc_clock - d->mc_stamp[i];
+        uint32_t age = c->stamp[i] == 0 ? 0xffffffffu : *c->clock - c->stamp[i];
         if (age >= oldest) {
             oldest = age;
             slot = i;
         }
     }
-    d->mc_block[slot] = block;
-    memcpy(d->mc_data[slot], bytes, BLOCK);
-    mc_touch(d, slot);
+    c->block[slot] = block;
+    memcpy(c->data[slot], bytes, BLOCK);
+    bc_touch(c, slot);
 }
 
-static void mc_drop(struct datafs *d, lfs_block_t block)
+static void bc_drop(const struct bcache *c, lfs_block_t block)
 {
-    int slot = mc_find(d, block);
+    int slot = bc_find(c, block);
     if (slot >= 0) {
-        d->mc_stamp[slot] = 0;
+        c->stamp[slot] = 0;
+    }
+}
+
+static void bc_clear(const struct bcache *c)
+{
+    for (uint32_t i = 0; i < c->slots; i++) {
+        c->stamp[i] = 0;
+    }
+}
+
+// What the device was asked to program is the same bytes in the copy of the block; a program that
+// failed or ran past the block drops the copy.
+static void bc_prog(const struct bcache *c, lfs_block_t block, lfs_off_t off, const void *buffer,
+                    lfs_size_t size, int err)
+{
+    int slot = bc_find(c, block);
+    if (slot >= 0) {
+        if (err || off + size > BLOCK) {
+            c->stamp[slot] = 0;
+        } else {
+            memcpy(c->data[slot] + off, buffer, size);
+        }
     }
 }
 
 static void mc_clear(struct datafs *d)
 {
-    for (uint32_t i = 0; i < MCACHE_BLOCKS; i++) {
-        d->mc_stamp[i] = 0;
-    }
+    struct bcache m = meta_share(d);
+    struct bcache x = data_share(d);
+    bc_clear(&m);
+    bc_clear(&x);
 }
 
 static int dev_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, void *buffer,
                     lfs_size_t size)
 {
     struct datafs *d = c->context;
-    int cached = !d->mc_off && !d->lfs.data_read;
-    if (cached) {
-        int slot = mc_find(d, block);
+    d->reads_all++;
+    struct bcache m = meta_share(d);
+    struct bcache x = data_share(d);
+    int is_data = d->lfs.data_read;
+    int cached = !d->mc_off && !is_data;
+    // A read of file data inside datafs_read looks in the share of metadata first (the block may be
+    // there as metadata, and the copy is right), then in the share of data.
+    int data_cached = is_data && d->dc_use && !d->dc_off;
+    if (cached || data_cached) {
+        const struct bcache *share = &m;
+        int slot = d->mc_off ? -1 : bc_find(&m, block);
+        if (slot < 0 && data_cached) {
+            share = &x;
+            slot = bc_find(&x, block);
+        }
         if (slot >= 0 && off + size <= BLOCK) {
-            if (d->walking) {
+            if (d->walking && share == &m) {
                 int stop = datafs_rs_check(d->ctx);
                 if (stop) {
                     forget_failed_read(d, block);
                     return stop;
                 }
             }
-            memcpy(buffer, d->mc_data[slot] + off, size);
-            mc_touch(d, (uint32_t)slot);
-            d->mc_hits++;
+            memcpy(buffer, share->data[slot] + off, size);
+            bc_touch(share, (uint32_t)slot);
+            if (share == &m) {
+                d->mc_hits++;
+            } else {
+                d->dc_hits++;
+            }
             return 0;
         }
     }
@@ -228,7 +320,10 @@ static int dev_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off
         forget_failed_read(d, block);
     } else if (cached && off == 0 && size == BLOCK) {
         d->mc_misses++;
-        mc_insert(d, block, buffer);
+        bc_insert(&m, block, buffer);
+    } else if (data_cached && d->dc_admit && off == 0 && size == BLOCK) {
+        d->dc_inserts++;
+        bc_insert(&x, block, buffer);
     }
     return err;
 }
@@ -243,14 +338,12 @@ static int dev_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off
     }
     int err = datafs_rs_prog(d->ctx, block, off, buffer, size);
 #ifndef DATAFS_BREAK_CACHE_STALE
-    int slot = mc_find(d, block);
-    if (slot >= 0) {
-        if (err || off + size > BLOCK) {
-            d->mc_stamp[slot] = 0;
-        } else {
-            memcpy(d->mc_data[slot] + off, buffer, size);
-        }
-    }
+    struct bcache m = meta_share(d);
+    bc_prog(&m, block, off, buffer, size, err);
+#endif
+#ifndef DATAFS_BREAK_DATA_CACHE_STALE
+    struct bcache x = data_share(d);
+    bc_prog(&x, block, off, buffer, size, err);
 #endif
     return err;
 }
@@ -263,7 +356,12 @@ static int dev_erase(const struct lfs_config *c, lfs_block_t block)
     d->erases++;
     d->writes++;
 #ifndef DATAFS_BREAK_CACHE_STALE
-    mc_drop(d, block);
+    struct bcache m = meta_share(d);
+    bc_drop(&m, block);
+#endif
+#ifndef DATAFS_BREAK_DATA_CACHE_STALE
+    struct bcache x = data_share(d);
+    bc_drop(&x, block);
 #endif
     return 0;
 }
@@ -277,8 +375,8 @@ static int dev_sync(const struct lfs_config *c)
 // Sets the volume up over a device of `blocks` blocks of 4 KiB. Nothing is read.
 void datafs_setup(struct datafs *d, uint32_t blocks)
 {
-    // All but the blocks of the cache: a slot's stamp says whether its block is there (and the blocks
-    // are 2 MiB, which a clear would touch page by page).
+    // All but the blocks of the caches: a slot's stamp says whether its block is there (and the
+    // blocks are 3 MiB, which a clear would touch page by page).
     memset(d, 0, offsetof(struct datafs, mc_data));
     d->cfg.context = d;
     d->cfg.read = dev_read;
@@ -461,16 +559,30 @@ void datafs_set_orphan_cells(struct datafs *d, uint32_t cells)
 
 // The host measurements and tests: the cache of metadata blocks off (0) or on (1), and the hits and
 // misses it has counted since the setup (out[0], out[1]).
+// This one turns both shares (metadata and file data).
 void datafs_set_cache(struct datafs *d, uint32_t on)
 {
     d->mc_off = on ? 0 : 1;
+    d->dc_off = on ? 0 : 1;
     mc_clear(d);
 }
 
+// The same for the share of file data alone.
+void datafs_set_data_cache(struct datafs *d, uint32_t on)
+{
+    d->dc_off = on ? 0 : 1;
+    mc_clear(d);
+}
+
+// out[0] hits and out[1] blocks taken in by the share of metadata, out[2] and out[3] the same for
+// the share of data, out[4] every call of the device's read function (what answered it or not).
 void datafs_cache_stats(const struct datafs *d, uint32_t *out)
 {
     out[0] = d->mc_hits;
     out[1] = d->mc_misses;
+    out[2] = d->dc_hits;
+    out[3] = d->dc_inserts;
+    out[4] = d->reads_all;
 }
 
 // The size of the window the volume was set up with, in blocks.
@@ -935,7 +1047,16 @@ int64_t datafs_read(struct datafs *d, void *ctx, int slot, void *buffer, uint32_
     if (!file_ok(d, slot)) {
         return LFS_ERR_BADF;
     }
-    return lfs_file_read(&d->lfs, &d->file[slot], buffer, size);
+#ifndef DATAFS_BREAK_DATA_CACHE_OFF
+    // The share of data works inside this call only. A file that is being written flushes first, and
+    // the reads of that flush belong to the write.
+    d->dc_use = 1;
+    d->dc_admit = d->file[slot].ctz.size <= DCACHE_FILE_MAX && !(d->file[slot].flags & LFS_F_WRITING);
+#endif
+    int64_t n = lfs_file_read(&d->lfs, &d->file[slot], buffer, size);
+    d->dc_use = 0;
+    d->dc_admit = 0;
+    return n;
 }
 
 int64_t datafs_write(struct datafs *d, void *ctx, int slot, const void *buffer, uint32_t size)

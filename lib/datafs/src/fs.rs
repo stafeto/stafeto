@@ -17,14 +17,37 @@ pub const PATH_MAX: usize = 511;
 pub const BLOCKS_MAX: u64 = 1 << 20;
 /// The blocks of the cache of metadata blocks (`csrc/glue.c`: 128 sets of 4 ways), each of 4 KiB.
 pub const CACHE_BLOCKS: usize = 512;
+/// The blocks of the cache of file data blocks (`csrc/glue.c`: 64 sets of 4 ways), each of 4 KiB.
+pub const DATA_CACHE_BLOCKS: usize = 256;
 /// The bytes of memory a volume uses at most (`Storage`); the C structure is checked against it.
-/// The cache of metadata blocks is 2 MiB of it (the statics of the service grow by 512 pages). The 168
+/// The cache of metadata blocks is 2 MiB of it (the statics of the service grow by 512 pages) and the cache of file
+/// data blocks 1 MiB (256 pages), with 2 KiB of labels and counters (the last term but one). The 168
 /// KiB of the last term (the state of the C side grew by 187,016 bytes in all, with the larger tables) are the 40 more open files and 16 more directories of the limits FILES 64 and
 /// DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute). The second 128 KiB hold the
 /// window while a walk runs, for a walk that is stopped (stafeto#683). The last 48 KiB are the map of
 /// predecessors of the list of metadata pairs (`PRED_CELLS` cells of 12 bytes in `csrc/glue.c`).
-pub const STORAGE_BYTES: usize =
-    (56 + 68 + 128 + 128 + 48 + 168 + 48) * 1024 + CACHE_BLOCKS * 4096 + 8 * 1024;
+pub const STORAGE_BYTES: usize = (56 + 68 + 128 + 128 + 48 + 168 + 48) * 1024
+    + (CACHE_BLOCKS + DATA_CACHE_BLOCKS) * 4096
+    + 8 * 1024;
+
+/// What the two caches under littlefs have counted since the setup: the reads each answered, the
+/// blocks each took in, and every call of the device's read function (the ones the caches answered
+/// included), so `calls - meta_hits - data_hits` is the reads that reached the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub meta_hits: u32,
+    pub meta_loads: u32,
+    pub data_hits: u32,
+    pub data_loads: u32,
+    pub calls: u32,
+}
+
+impl CacheStats {
+    /// The reads that went to the device.
+    pub fn device_reads(&self) -> u32 {
+        self.calls - self.meta_hits - self.data_hits
+    }
+}
 
 unsafe extern "C" {
     fn datafs_state_size() -> usize;
@@ -114,6 +137,7 @@ unsafe extern "C" {
     fn datafs_window_blocks(d: *const c_void) -> u32;
     fn datafs_window_state(d: *const c_void, out: *mut u32);
     fn datafs_window_free(d: *const c_void) -> i64;
+    fn datafs_cache_stats(d: *const c_void, out: *mut u32);
 }
 
 #[cfg(any(test, feature = "pred-check"))]
@@ -137,7 +161,7 @@ unsafe extern "C" {
     fn datafs_set_ctz_hints(d: *mut c_void, hints: u32);
     fn datafs_set_trust_prog(d: *mut c_void, on: u32);
     fn datafs_set_cache(d: *mut c_void, on: u32);
-    fn datafs_cache_stats(d: *const c_void, out: *mut u32);
+    fn datafs_set_data_cache(d: *mut c_void, on: u32);
     fn datafs_erases(d: *const c_void) -> u32;
     fn datafs_open_attr(
         d: *mut c_void,
@@ -1539,6 +1563,20 @@ pub const fn file_blocks(bytes: u64) -> u64 {
 }
 
 impl<D: Device> Fs<'_, D> {
+    /// The counters of the two caches since the setup.
+    pub fn cache_stats(&self) -> CacheStats {
+        let mut out = [0u32; 5];
+        // SAFETY: the state is the one `Fs::new` set up, and `out` has room for five words.
+        unsafe { datafs_cache_stats(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
+        CacheStats {
+            meta_hits: out[0],
+            meta_loads: out[1],
+            data_hits: out[2],
+            data_loads: out[3],
+            calls: out[4],
+        }
+    }
+
     /// The inline limit of the configuration for the next mount: 0 for littlefs's default (small
     /// files inside the pair of their directory, the layout an older release made, which the makers
     /// of test volumes write), `u32::MAX` for none (the service's setting).
@@ -1646,12 +1684,10 @@ impl<D: Device> Fs<'_, D> {
         unsafe { datafs_set_cache(self.state.0.as_mut_ptr().cast(), u32::from(on)) };
     }
 
-    /// The reads the cache of metadata blocks answered and the blocks it loaded since the setup.
-    pub fn cache_stats(&self) -> (u32, u32) {
-        let mut out = [0u32; 2];
-        // SAFETY: the state is the one `Fs::new` set up, and `out` has room for two words.
-        unsafe { datafs_cache_stats(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
-        (out[0], out[1])
+    /// The cache of file data blocks alone on or off (`set_cache` turns both), and both emptied.
+    pub fn set_data_cache(&mut self, on: bool) {
+        // SAFETY: as `set_orphan_table`.
+        unsafe { datafs_set_data_cache(self.state.0.as_mut_ptr().cast(), u32::from(on)) };
     }
 
     /// A table of the repair of orphans of `cells` cells (0 is none), before the next mount.
