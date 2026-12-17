@@ -4170,17 +4170,22 @@ static int restartloop_first(void) {
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     printf("layer-posix: restartloop: die sent at %ld ms\n", die);
-    /* The service that came back is at its build, and the threads wait for it with a notification
-     * the service holds: it ends again (two opens of `.die` end two instances), and the waiting
-     * threads must go on with the one after. */
-    struct timespec second = {1, 0};
-    nanosleep(&second, NULL);
+    /* A call that only reads is sent to each new instance until the third fresh one ended under it
+     * (FRESH_DEATHS_MAX of the client: four instances for a poison request, under init's five
+     * failures in 60 s). A call that began after the first end meets every later end as a fresh
+     * death, so the four ends of this probe must not fall inside one call: the second pair comes
+     * when both threads have been answered by the instance after the first pair (#960). That
+     * instance is ended once it answers, and the one after it at its build, with the threads
+     * waiting for it with a notification the service holds: they go on with the one after. */
+    loop_wait_answered();
+    long base[LOOP_THREADS];
+    for (int k = 0; k < LOOP_THREADS; k++) base[k] = loop_ok[k];
     loop_die[1] = mono_ms();
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     /* Wait for both loops to be answered by the new instance. */
     for (int tries = 0; tries < 9000; tries++) {
-        if (loop_ok[0] > 0 && loop_ok[1] > 0) break;
+        if (loop_ok[0] > base[0] && loop_ok[1] > base[1]) break;
         struct timespec p = {0, 10000000};
         nanosleep(&p, NULL);
     }
