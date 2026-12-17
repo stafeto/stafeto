@@ -86,6 +86,18 @@ counters! {
     // consumer of the switch.
     SwitchTicks = "switch_ticks",
     Ran = "ran_ticks",
+    // The time of the two threads of the service in ticks of the counter, each as the kernel keeps
+    // it (`thread_times`): what the thread ran and the part of it in the kernel. The stack's
+    // thread is the service's main thread; the switch thread is the one of the wire. The stack
+    // thread's own counters above (`ran_ticks` is the sum over the instances).
+    SwitchRan = "switch_ran",
+    SwitchSys = "switch_sys",
+    StackRan = "stack_ran",
+    StackSys = "stack_sys",
+    // Frames the ENA switch put on the wire (sent) and took from it (received), the counts of the
+    // wire's own books; the counters `frames_rx` and `frames_tx` are the Virtio kinds'.
+    EnaRx = "ena_rx",
+    EnaTx = "ena_tx",
     CopyN = "copy_n",
     CopyBytes = "copy_bytes",
     Calls = "calls",
@@ -129,6 +141,8 @@ counters! {
     IsrMax = "isr_max",
     ReopenMax = "reopen_max",
     CallMax = "call_max",
+    // The longest pass of the ENA switch, in ticks of the clock.
+    SwitchMax = "switch_max",
 }
 
 /// The counters that are sums; the rest are maxima.
@@ -368,7 +382,8 @@ mod tests {
         assert_eq!(NAMES.len(), COUNTERS);
         assert_eq!(NAMES[SUMS], "ring_max");
         assert_eq!(NAMES[Counter::CallMax as usize], "call_max");
-        assert_eq!(COUNTERS, Counter::CallMax as usize + 1);
+        assert_eq!(NAMES[Counter::SwitchMax as usize], "switch_max");
+        assert_eq!(COUNTERS, Counter::SwitchMax as usize + 1);
     }
 
     #[test]

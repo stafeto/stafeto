@@ -211,6 +211,8 @@ impl EnaSwitch {
             .tx_late
             .store(self.wire.counts().tx_late, Ordering::Relaxed);
         let rx = self.wire.counts().rx;
+        profile::store(Counter::EnaRx, rx);
+        profile::store(Counter::EnaTx, self.wire.counts().tx);
         let got = rx - self.rx_seen;
         self.rx_seen = rx;
         if got > 0 {
@@ -283,7 +285,15 @@ impl EnaSwitch {
 
 impl Stepper for EnaSwitch {
     fn step(&mut self, interrupt: bool) -> bool {
-        EnaSwitch::step(self, interrupt)
+        // The ticks of the clock one pass of the switch takes (the image of the measurement, the
+        // feature `profile`): `step_switch` counts the passes, `switch_ticks` sums their time and
+        // `switch_max` keeps the longest. Without the feature the calls are empty.
+        let began = profile::now();
+        let more = EnaSwitch::step(self, interrupt);
+        let spent = profile::now().saturating_sub(began);
+        profile::add(Counter::SwitchTicks, spent);
+        profile::max(Counter::SwitchMax, spent);
+        more
     }
 }
 

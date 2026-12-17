@@ -1559,6 +1559,22 @@ impl Driver<'_> {
         let own = &SNAPSHOT[self.index];
         own.ran
             .store(self.ran(), core::sync::atomic::Ordering::Relaxed);
+        if self.index == 0 {
+            // The two threads of the wire's side: the kernel's time of each (the image of the
+            // measurement reads them every 50 ms with the rest of the snapshot).
+            if let Some((t, _)) = self.switch.as_ref()
+                && let Ok((ran, system)) = sys::thread_times(t)
+            {
+                profile::store(Counter::SwitchRan, ran);
+                profile::store(Counter::SwitchSys, system);
+            }
+            if let Some(t) = self.own.as_ref()
+                && let Ok((ran, system)) = sys::thread_times(t)
+            {
+                profile::store(Counter::StackRan, ran);
+                profile::store(Counter::StackSys, system);
+            }
+        }
         own.calls.store(
             self.inst.net.counters.calls,
             core::sync::atomic::Ordering::Relaxed,
