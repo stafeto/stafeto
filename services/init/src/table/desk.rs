@@ -113,7 +113,7 @@ pub const TABLE: &[Record] = &[
 /// The arguments of the manager of the run with a panel, six frames of 408 by 328 points and six
 /// clients of 400 by 300: 13 windows (the panel and the frames are the manager's, seven of the
 /// eight places it has). The names are short and the program is `/bin/dc` (the image's copy of
-/// the client), for the own arguments of a record hold 240 bytes at most.
+/// the client), for the own arguments of a record hold 232 bytes at most.
 pub const MANY_ARGS: &[u8] = b"desk\0--trace\0\
 --spawn\0a,/bin/dc,a,4,26,400,300,A0\0\
 --spawn\0b,/bin/dc,b,4,26,400,300,B0\0\
@@ -131,13 +131,17 @@ pub const SIXTEEN_ARGS: &[u8] = b"desk\0--trace\0\
 --spawn\0c,/bin/dc,c,4,26,400,300,C0\0\
 --spawn\0d,/bin/dc,d,4,26,400,300,D0\0\
 --spawn\0e,/bin/dc,e,4,26,400,300,E0,x\0\
---spawn\0f,/bin/dc,f,4,26,400,300,F0,x\0";
+--spawn\0f,/bin/dc,f,4,26,400,300,F,x\0";
 
 /// The arguments of the manager of the run by hand: only its name (no clients of the probe, no
 /// trace, the real clock); the programs come from the launchers of the panel.
 pub const MANUAL_ARGS: &[u8] = b"desk\0";
 
-const _: () = assert!(ARGS.len() <= 240 && MANY_ARGS.len() <= 240 && SIXTEEN_ARGS.len() <= 240);
+const _: () = assert!(
+    ARGS.len() <= proto_init::OWN_ARGS_MAX
+        && MANY_ARGS.len() <= proto_init::OWN_ARGS_MAX
+        && SIXTEEN_ARGS.len() <= proto_init::OWN_ARGS_MAX
+);
 
 /// The table of the run with six clients of 400 by 300 (xtask desk-probe many).
 pub const MANY_TABLE: &[Record] = &[

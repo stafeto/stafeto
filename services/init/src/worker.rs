@@ -62,6 +62,7 @@ enum Order {
         label: u64,
         program: Program<'static>,
         quota: u64,
+        instance: u32,
     },
     /// Stop the device of the record at `place`, then close the handles
     /// of the instance in the cell's `gone`.
@@ -211,12 +212,14 @@ impl Worker {
         label: u64,
         program: Program<'static>,
         quota: u64,
+        instance: u32,
     ) -> Result<(), Error> {
         let order = Order::Load {
             place,
             label,
             program,
             quota,
+            instance,
         };
         self.give(order, None)
     }
@@ -300,7 +303,14 @@ extern "C" fn work(_: u64) -> ! {
                 label,
                 program,
                 quota,
-            } => Some(load(&table::table()[place], label, &program, quota)),
+                instance,
+            } => Some(load(
+                &table::table()[place],
+                label,
+                &program,
+                quota,
+                instance,
+            )),
             Order::Teardown { place } => {
                 // The handles close here, the cleanup at the worker's level,
                 // once the device stopped.
@@ -352,7 +362,13 @@ pub fn cpus_of(record: &Record) -> u8 {
 /// from the record, the notification of its end at its base priority
 /// (spec 13.4), and its start data (`start_data`). An instance whose start
 /// data could not be made is killed; its thread never ran.
-fn load(record: &Record, label: u64, program: &Program<'static>, quota: u64) -> Loaded {
+fn load(
+    record: &Record,
+    label: u64,
+    program: &Program<'static>,
+    quota: u64,
+    instance: u32,
+) -> Loaded {
     // A device a stop turned off comes back before its next instance runs.
     if !init::device::start(record, &mut Hw) {
         return Err(Error::BadState);
@@ -386,7 +402,7 @@ fn load(record: &Record, label: u64, program: &Program<'static>, quota: u64) -> 
     };
     // SAFETY: only the worker maps and uses LOADER_WINDOW.
     let mut spawned = unsafe { loader::spawn(&view(OWN), program, LOADER_WINDOW, params) }?;
-    match start_data(record, cpus, &mut spawned) {
+    match start_data(record, cpus, instance, &mut spawned) {
         Ok(kept) => Ok((spawned, kept)),
         Err(e) => {
             let _ = sys::process_kill(&spawned.process);
@@ -405,7 +421,12 @@ fn load(record: &Record, label: u64, program: &Program<'static>, quota: u64) -> 
 /// object, 8 bytes little-endian, before the record's; and the time budgets
 /// of the record (`budgets`). Returns init's own
 /// handles to the DMA objects.
-fn start_data(record: &Record, cpus: u8, spawned: &mut Spawned) -> Result<Kept, Error> {
+fn start_data(
+    record: &Record,
+    cpus: u8,
+    instance: u32,
+    spawned: &mut Spawned,
+) -> Result<Kept, Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
     budgets(record, cpus, &mut spawned.giver, &resource)?;
@@ -452,7 +473,7 @@ fn start_data(record: &Record, cpus: u8, spawned: &mut Spawned) -> Result<Kept, 
         }
         _ => &own[..8 * record.dma.len()],
     };
-    set_args(record, &mut spawned.giver, first)?;
+    set_args(record, instance, &mut spawned.giver, first)?;
     Ok(kept)
 }
 
@@ -628,9 +649,15 @@ pub fn resources(
 }
 
 /// The arguments of `record` in `giver`: ServiceArgs with the heartbeat
-/// and watchdog of a service (0 for a client) and the own arguments,
-/// `first` and then the record's.
-pub fn set_args(record: &Record, giver: &mut Giver, first: &[u8]) -> Result<(), Error> {
+/// and watchdog of a service (0 for a client), the `instance` (the count of
+/// restarts of the record) and the own arguments, `first` and then the
+/// record's.
+pub fn set_args(
+    record: &Record,
+    instance: u32,
+    giver: &mut Giver,
+    first: &[u8],
+) -> Result<(), Error> {
     let mut own = [0; OWN_ARGS_MAX];
     // The checks of the table keep the own arguments within OWN_ARGS_MAX.
     let len = first.len() + record.args.len();
@@ -640,6 +667,7 @@ pub fn set_args(record: &Record, giver: &mut Giver, first: &[u8]) -> Result<(), 
     let args = ServiceArgs {
         period_ns: watch.map_or(0, |w| w.period_ns),
         deadline_ns: watch.map_or(0, |w| w.deadline_ns),
+        instance,
         own: &own[..len],
     };
     let mut w = Writer::new();

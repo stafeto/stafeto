@@ -214,11 +214,11 @@ pub fn run() -> i32 {
     t.check(
         "a new description lists and carries the epoch of the new instance",
         match again_open {
-            Opened::Directory(h2) if h2 >> 16 != epoch1 => match list_of(&names2, "/etc") {
+            Opened::Directory(h2) if h2 >> 16 == epoch1 + 1 => match list_of(&names2, "/etc") {
                 Some(l) if l.count_of("layer-own") == 1 && l.count_of("layer-lower") == 1 => Ok(()),
                 _ => Err(format_args!("the listing")),
             },
-            Opened::Directory(_) => Err(format_args!("the same epoch as the old instance")),
+            Opened::Directory(_) => Err(format_args!("the epoch is not the old instance's plus 1")),
             _ => Err(format_args!("no description")),
         },
     );
