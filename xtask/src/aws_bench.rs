@@ -215,6 +215,7 @@ irq_local() { awk "$IRQAWK" /proc/interrupts; }
 irq_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" "awk '$IRQAWK' /proc/interrupts" 2> /dev/null; }
 mtu_local() { cat "/sys/class/net/$(iface)/mtu" 2> /dev/null; }
 mtu_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'cat /sys/class/net/$(ip -o route show to default | awk "{print \$5; exit}")/mtu' 2> /dev/null; }
+procs_of() { if [ "$1" != "$STAF" ]; then return; fi; $SSH "user@$1" 'for p in /proc/[0-9]*; do cat $p/stat 2> /dev/null; done' 2> /dev/null | awk '{c = $2; gsub(/[()]/, "", c); u[c] += $14; s[c] += $15} END {for (c in u) print c "=" u[c] "," s[c]}'; }
 changed() { awk -F= 'NR == FNR {a[$1] = $2; next} ($1 in a) && $2 != a[$1] {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
 wait_http() { for i in $(seq 1 240); do
   [ "$(curl -s -m 3 -o /tmp/page.$1 -w '%{http_code}' $(url $2))" = 200 ] && return 0; sleep 5; done; return 1; }
@@ -258,10 +259,12 @@ measure() {
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
   eth_local > /tmp/eth.l0; eth_remote $host > /tmp/eth.r0
   local q0 q1 w0 w1; q0=$(irq_local); w0=$(irq_remote $host)
+  procs_of $host > /tmp/procs.0
   local s0 s1; s0=$(stat_of $host | busy_of)
   rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
   s1=$(stat_of $host | busy_of)
+  procs_of $host > /tmp/procs.1
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
   eth_local > /tmp/eth.l1; eth_remote $host > /tmp/eth.r1
   q1=$(irq_local); w1=$(irq_remote $host)
@@ -277,6 +280,7 @@ measure() {
   if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
   changed /tmp/eth.l0 /tmp/eth.l1 | sed 's/^/eth_client./'
   if [ -s /tmp/eth.r0 ]; then changed /tmp/eth.r0 /tmp/eth.r1 | sed 's/^/eth_server./'; fi
+  if [ -s /tmp/procs.0 ]; then awk -F'[=,]' 'NR == FNR {u[$1] = $2; s[$1] = $3; next} {du = $2 - u[$1]; ds = $3 - s[$1]; if (du + ds > 0) print "proc." $1 "=" du "," ds}' /tmp/procs.0 /tmp/procs.1; fi
   echo "irq_client=$((q1 - q0))"; [ -n "$w0" ] && echo "irq_server=$((w1 - w0))"
   echo "mtu_client=$(mtu_local)"; m=$(mtu_remote $host); [ -n "$m" ] && echo "mtu_server=$m"
 }
@@ -1464,6 +1468,7 @@ mod tests {
         assert!(ceiling_at < load_at);
         assert!(client.contains("summary.py /tmp/lat.tsv $RATE"));
         // The port of the stafeto server, the preparation and the counters of the wire.
+        assert!(client.contains("procs_of()") && client.contains("\"proc.\" $1"));
         assert!(client.contains("SPORT=8080") && client.contains("PREP='cHJlcA=='"));
         assert!(!client.contains("@SPORT@") && !client.contains("@PREP@"));
         assert!(client.contains("eth_client.") && client.contains("irq_client="));
