@@ -598,6 +598,23 @@ fn release_guard(kind: Kind, id: &str) -> Result<(), String> {
     }
 }
 
+/// Whether the type is burstable (the `t` family): only these have CPU credits, and
+/// `run-instances` refuses a credit specification for any other type.
+fn is_burstable(ty: &str) -> bool {
+    ty.starts_with('t')
+}
+
+/// The scheduler permission that a denied call lacked, named for the report.
+fn denied_scheduler(error: &str, permission: &str) -> String {
+    if error.contains("AccessDenied") {
+        format!(
+            "{error} (the user of the profile lacks {permission}: update the stack from docs/aws-expiry-role.yaml)"
+        )
+    } else {
+        error.to_string()
+    }
+}
+
 /// Whether an error of a `describe-*` call says that the resource is gone:
 /// the codes of EC2 end in `.NotFound`. Every other error (expired
 /// credentials, throttling, a denied call) says nothing about the resource.
@@ -692,8 +709,31 @@ fn delete(s: &Session, kind: Kind, id: &str) -> Result<(), String> {
             aws(&["ec2", "delete-placement-group", "--group-name", &name])?;
         }
         Kind::Timer => {
-            // The schedules of the group go with it.
-            aws(&["scheduler", "delete-schedule-group", "--name", id])?;
+            // The group's schedules are deleted one by one first: the service deletes them
+            // with the group only when the caller may delete schedules, and a denied
+            // group delete then names the missing permission.
+            let names = aws(&[
+                "scheduler",
+                "list-schedules",
+                "--group-name",
+                id,
+                "--query",
+                "Schedules[].Name",
+            ])
+            .map_err(|e| denied_scheduler(&e, "scheduler:ListSchedules"))?;
+            for n in names.split_whitespace() {
+                aws(&[
+                    "scheduler",
+                    "delete-schedule",
+                    "--group-name",
+                    id,
+                    "--name",
+                    n,
+                ])
+                .map_err(|e| denied_scheduler(&e, "scheduler:DeleteSchedule"))?;
+            }
+            aws(&["scheduler", "delete-schedule-group", "--name", id])
+                .map_err(|e| denied_scheduler(&e, "scheduler:DeleteScheduleGroup"))?;
         }
         Kind::Group => {
             // A group of the pair names itself in its rules: they go first (a closed
@@ -1797,15 +1837,10 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
     ]
     .map(String::from)
     .to_vec();
-    args.extend(
-        [
-            "--credit-specification",
-            "CpuCredits=standard",
-            "--metadata-options",
-            "HttpTokens=required",
-        ]
-        .map(String::from),
-    );
+    if is_burstable(l.ty) {
+        args.extend(["--credit-specification", "CpuCredits=standard"].map(String::from));
+    }
+    args.extend(["--metadata-options", "HttpTokens=required"].map(String::from));
     args.extend(
         [
             "--instance-initiated-shutdown-behavior",
@@ -2540,7 +2575,9 @@ fn check() -> Result<(), String> {
     let found = project_resources()?;
     println!("resources of the project that exist: {}", found.len());
     print_try_instances();
-    println!("types allowed: {ALLOWED_TYPES:?}, at most {MAX_LIVE} live, credits standard");
+    println!(
+        "types allowed: {ALLOWED_TYPES:?}, at most {MAX_LIVE} live, credits standard (t4g types only)"
+    );
     Ok(())
 }
 
@@ -5449,6 +5486,57 @@ exit 0
             "An error occurred (ResourceNotFoundException)"
         ));
         assert!(is_not_found("InvalidPlacementGroup.Unknown"));
+    }
+
+    #[test]
+    fn credits_are_specified_for_burstable_types_only() {
+        with_fake(&[], |s, dir| {
+            let mut l = Launch {
+                ami: "ami-0123456789abcdef0",
+                ty: "c6g.medium",
+                user_data: None,
+                extra_snapshot: None,
+                group: None,
+                public_ip: false,
+                private_ip: None,
+                key_name: None,
+                expires: None,
+                placement: None,
+            };
+            launch(s, &l).unwrap();
+            let c = calls(dir);
+            assert!(c.contains("run-instances"), "{c}");
+            assert!(!c.contains("credit-specification"), "{c}");
+            l.ty = "t4g.small";
+            launch(s, &l).unwrap();
+            assert!(calls(dir).contains("--credit-specification CpuCredits=standard"));
+        });
+        assert!(is_burstable("t4g.nano") && !is_burstable("c6g.medium"));
+    }
+
+    #[test]
+    fn clean_names_the_scheduler_permission_that_is_missing() {
+        assert!(
+            denied_scheduler("x (AccessDeniedException)", "scheduler:DeleteSchedule")
+                .contains("lacks scheduler:DeleteSchedule")
+        );
+        assert_eq!(
+            denied_scheduler("Throttling", "scheduler:DeleteSchedule"),
+            "Throttling"
+        );
+    }
+
+    #[test]
+    fn clean_deletes_the_schedules_of_the_group_before_the_group() {
+        with_fake(&["schedule_names"], |s, dir| {
+            std::fs::write(dir.join("schedule_names"), "terminate-i-1\n").unwrap();
+            s.note("created", Kind::Timer, "stafeto-9999").unwrap();
+            delete(s, Kind::Timer, "stafeto-9999").unwrap();
+            let c = calls(dir);
+            let one = c.find("delete-schedule --group-name stafeto-9999 --name terminate-i-1");
+            let group = c.find("delete-schedule-group --name stafeto-9999");
+            assert!(one.is_some() && one < group, "{c}");
+        });
     }
 
     #[test]
