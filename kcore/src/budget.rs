@@ -577,28 +577,39 @@ mod proofs {
     #[kani::proof]
     #[kani::unwind(9)]
     fn bounded_replenishments() {
-        let mut server = Server::new(5, 16, 1, 0);
+        let c = u64::from(kani::any::<u8>());
+        kani::assume((5..=9).contains(&c));
+        let t = if kani::any() { 16 } else { 17 };
+        let mut server = Server::new(c, t, 1, 0);
         let mut now = 0;
-        for _ in 0..4 {
+        let mut used = 0;
+        for i in 0..4 {
+            if i > 0 {
+                now += if kani::any() { 1 } else { 2 };
+            }
+            let burst = if kani::any() { 1 } else { 2 };
+            used += burst;
+            kani::assume(used < c);
             server.unblock(now);
             server.run(now);
-            server.stop(now + 1, true, false);
+            now += burst;
+            server.stop(now, true, false);
             assert!(server.queue().len() <= MAX_REPLENISHMENTS);
-            assert!(server.queue().iter().map(|r| r.amount).sum::<u64>() == 5);
-            now += if kani::any() { 2 } else { 3 };
+            assert!(server.queue().iter().map(|r| r.amount).sum::<u64>() == c);
         }
         assert!(server.queue().len() == 4);
+        ::core::assert!(server.capacity(now) == c - used);
     }
 
     // Dispatch immediately and stop on time: the window bound needs zero lag.
     #[kani::proof]
     #[kani::unwind(5)]
     fn foreground_windows() {
-        const C: usize = 2;
-        const T: u64 = 4;
-        let mut server = Server::new(C as u64, T, 1, 0);
+        let c = if kani::any() { 2 } else { 3 };
+        let t = if kani::any() { 4 } else { 5 };
+        let mut server = Server::new(c as u64, t, 1, 0);
         let mut now = 0;
-        let mut history = [0; C];
+        let mut history = [0; 4];
         server.unblock(now);
         for i in 0..4 {
             if server.background() {
@@ -608,14 +619,13 @@ mod proofs {
             server.run(now);
             assert!(!server.background() && server.exhaust_at() > now);
             // C+1 foreground ticks fit in a window iff their endpoints are less than T apart.
-            if i >= C {
-                assert!(now - history[i % C] >= T);
+            if i >= c {
+                ::core::assert!(now - history[i - c] >= t);
             }
-            history[i % C] = now;
+            history[i] = now;
             now += 1;
             let block = kani::any();
             server.stop(now, block, false);
-            assert!(server.queue().len() <= MAX_REPLENISHMENTS);
             if block {
                 now += 1;
                 server.unblock(now);

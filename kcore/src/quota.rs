@@ -205,7 +205,9 @@ mod proofs {
             kani::assume(used + returned <= limit);
             let amount = kani::any();
             let n = <$wide>::from(amount);
-            let expected = match kani::any::<u8>() & 3 {
+            let closed = q.closed;
+            let operation = kani::any::<u8>() & 3;
+            let expected = match operation {
                 0 => {
                     let fits = !q.closed && used + n + returned <= limit;
                     assert!(q.charge(amount).is_ok() == fits);
@@ -227,6 +229,7 @@ mod proofs {
                     (0, limit)
                 }
             };
+            assert!(q.closed == (closed || operation >= 2));
             assert!(<$wide>::from(q.limit()) == limit);
             assert!(<$wide>::from(q.used()) == expected.0);
             assert!(<$wide>::from(q.returned()) == expected.1);
