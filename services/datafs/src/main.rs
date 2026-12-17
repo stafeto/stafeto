@@ -141,6 +141,7 @@ fn main(_: u64) -> u64 {
     ] {
         worker::RAW[i].store(raw.0, Release);
     }
+    worker::INSTANCE.store(args.map_or(0, |a| a.instance), Release);
     worker::JOBS_CHANNEL.store(jobs.into_raw().0, Release);
     // The loop works under a budget from here on: the first touch of a page of the table of jobs
     // or of the volume's memory is a fault the kernel serves, and it must not land in a step.

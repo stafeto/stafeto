@@ -24,8 +24,10 @@
 //!
 //! The arguments of a service (`ServiceArgs`), which init puts into the
 //! start data of each record of its table: bytes 0..8 the period of its
-//! heartbeat in nanoseconds, 8..16 the deadline of its watchdog, then its
-//! own arguments, at most OWN_ARGS_MAX bytes. A client has 0 in both.
+//! heartbeat in nanoseconds, 8..16 the deadline of its watchdog, 16..20 its
+//! instance (0 for the first start of the record, one more for each
+//! restart), 20..24 zeros, then its own arguments, at most OWN_ARGS_MAX
+//! bytes. A client has 0 in all of them.
 //!
 //! REGISTER: a service gives init its channel (spec 13.4); the request is
 //! the header with one handle. The reply that is no refusal
@@ -1005,15 +1007,25 @@ impl Stats {
 }
 
 /// The own arguments of a record at most.
-pub const OWN_ARGS_MAX: usize = 240;
+pub const OWN_ARGS_MAX: usize = 232;
 /// The bytes of the arguments of a service before its own.
-pub const SERVICE_ARGS_FIXED: usize = 16;
+pub const SERVICE_ARGS_FIXED: usize = 24;
+
+/// The 16-bit epoch of the descriptions of a service instance, made from
+/// its `instance` (`ServiceArgs::instance`): never 0, and one more for each
+/// consecutive instance until 0xFFFF of them have passed.
+pub const fn instance_epoch(instance: u32) -> u16 {
+    (instance % 0xFFFF) as u16 + 1
+}
 
 /// The arguments init gives a record of its table (the text above).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceArgs<'a> {
     pub period_ns: u64,
     pub deadline_ns: u64,
+    /// The count of starts of the record before this one: 0 for the first
+    /// process of the record, one more for each restart. A client has 0.
+    pub instance: u32,
     pub own: &'a [u8],
 }
 
@@ -1025,14 +1037,18 @@ impl<'a> ServiceArgs<'a> {
         }
         w.u64(self.period_ns)?;
         w.u64(self.deadline_ns)?;
+        w.u32(self.instance)?;
+        w.u32(0)?;
         w.bytes(self.own)
     }
 
-    /// The arguments in `bytes`: BAD_SIZE when they end before 16 bytes or
+    /// The arguments in `bytes`: BAD_SIZE when they end before 24 bytes or
     /// have more than OWN_ARGS_MAX of their own.
     pub fn read(bytes: &'a [u8]) -> Result<ServiceArgs<'a>, Status> {
         let mut r = Reader::new(bytes);
         let (period_ns, deadline_ns) = (r.u64()?, r.u64()?);
+        let instance = r.u32()?;
+        let _reserved = r.u32()?;
         let own = r.bytes(r.left())?;
         if own.len() > OWN_ARGS_MAX {
             return Err(Status::BadSize);
@@ -1040,6 +1056,7 @@ impl<'a> ServiceArgs<'a> {
         Ok(ServiceArgs {
             period_ns,
             deadline_ns,
+            instance,
             own,
         })
     }
@@ -1686,6 +1703,7 @@ mod tests {
         let args = ServiceArgs {
             period_ns: 20_000_000,
             deadline_ns: 100_000_000,
+            instance: 7,
             own: &own,
         };
         let mut w = Writer::new();
@@ -1694,20 +1712,36 @@ mod tests {
         assert_eq!(bytes.len(), SERVICE_ARGS_FIXED + OWN_ARGS_MAX);
         assert_eq!(bytes[..8], 20_000_000u64.to_le_bytes());
         assert_eq!(bytes[8..16], 100_000_000u64.to_le_bytes());
+        assert_eq!(bytes[16..20], 7u32.to_le_bytes());
+        assert_eq!(bytes[20..24], [0; 4]);
         assert_eq!(ServiceArgs::read(bytes), Ok(args));
         // A client: both numbers 0, and no arguments of its own.
         let client = ServiceArgs {
             period_ns: 0,
             deadline_ns: 0,
+            instance: 0,
             own: &[],
         };
         let mut w = Writer::new();
         client.write(&mut w).unwrap();
         assert_eq!(w.as_bytes(), [0; SERVICE_ARGS_FIXED]);
         assert_eq!(ServiceArgs::read(w.as_bytes()), Ok(client));
-        assert_eq!(ServiceArgs::read(&[0; 15]), Err(Status::BadSize));
+        assert_eq!(ServiceArgs::read(&[0; 23]), Err(Status::BadSize));
         // They fit the start data of a program (rt::startup::ARGS_MAX).
         assert_eq!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX, 256);
+    }
+
+    #[test]
+    fn consecutive_instances_have_distinct_epochs_that_are_never_0() {
+        assert_eq!(instance_epoch(0), 1);
+        assert_eq!(instance_epoch(1), 2);
+        assert_eq!(instance_epoch(0xFFFE), 0xFFFF);
+        assert_eq!(instance_epoch(0xFFFF), 1);
+        assert_eq!(instance_epoch(u32::MAX), (u32::MAX % 0xFFFF) as u16 + 1);
+        for i in 0..200_000u32 {
+            assert_ne!(instance_epoch(i), 0);
+            assert_ne!(instance_epoch(i), instance_epoch(i + 1));
+        }
     }
 
     const VZ: &[u8] =
@@ -1806,6 +1840,7 @@ mod tests {
         let args = ServiceArgs {
             period_ns: 1,
             deadline_ns: 3,
+            instance: 0,
             own: &own,
         };
         assert_eq!(args.write(&mut Writer::new()), Err(Status::BadSize));

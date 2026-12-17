@@ -325,19 +325,18 @@ fn touch(base: *mut u8, len: usize) {
     core::hint::black_box(base);
 }
 
-/// The epoch of an instance: the counter in units of 2^20 ticks, 16 bits, never 0 (about 17 ms on
-/// the 62.5 MHz counter of QEMU, about 1 ms on a 1 GHz counter, where it wraps in about 69 s). A
-/// handle of an earlier instance carries another epoch unless the instances started a multiple of
-/// 2^36 ticks apart to within a unit, and then its place and generation must match too
-/// (`proto_fs::names::handle`); the POSIX client also counts the rebirths of its session and
-/// answers EIO for a description of an earlier one, so the epoch is a second line.
-const fn epoch_of(ticks: u64) -> u16 {
-    let epoch = if cfg!(feature = "break-layerd-epoch") {
+/// The epoch of an instance: 16 bits, never 0, made from the instance count init gives
+/// (`proto_init::instance_epoch`), so that two consecutive instances never share one. A handle of an
+/// earlier instance carries another epoch unless 0xFFFF instances passed, and then its place and
+/// generation must match too (`proto_fs::names::handle`); the POSIX client also counts the rebirths
+/// of its session and answers EIO for a description of an earlier one, so the epoch is a second
+/// line.
+const fn epoch_of(instance: u32) -> u16 {
+    if cfg!(feature = "break-layerd-epoch") {
         1
     } else {
-        (ticks >> 20) as u16
-    };
-    if epoch == 0 { 1 } else { epoch }
+        proto_init::instance_epoch(instance)
+    }
 }
 
 /// Maps the stack pages below the frame of `main`: the first touch of a page of the stack is a fault
@@ -572,7 +571,7 @@ fn main(_: u64) -> u64 {
             ^ rt::time::now().rotate_left(17)
             ^ 0x5bd1_e995_9e37_79b9,
     );
-    let epoch = epoch_of(rt::time::now());
+    let epoch = epoch_of(args.map_or(0, |a| a.instance));
     touch(CORE.0.get().cast(), core::mem::size_of::<CoreOf>());
     // SAFETY: CORE is used by this thread alone, from here on through `service.core`.
     let core: &'static mut CoreOf = unsafe {

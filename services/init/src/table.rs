@@ -3268,7 +3268,10 @@ mod tests {
         assert!(with(own(OWN_ARGS_MAX)).is_ok());
         assert_eq!(
             with(own(OWN_ARGS_MAX + 1)).map_err(|e| e.to_string()),
-            Err("echo has 241 bytes of its own arguments, at most 240".into())
+            Err(format!(
+                "echo has {} bytes of its own arguments, at most {OWN_ARGS_MAX}",
+                OWN_ARGS_MAX + 1
+            ))
         );
         let room = |handle_limit| Record {
             handle_limit,

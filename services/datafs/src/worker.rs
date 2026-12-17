@@ -48,6 +48,9 @@ pub const WAKE: usize = 2;
 /// The service's channel to init, for the connections the worker makes itself (the notary session
 /// and the clock).
 pub const PARENT: usize = 3;
+/// The instance count init gave the service (`proto_init::ServiceArgs::instance`): the epoch of
+/// the instance when the volume keeps none.
+pub static INSTANCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The channel the worker waits on for a kick; the main thread holds a notify handle to it.
 pub static JOBS_CHANNEL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -733,13 +736,15 @@ fn say_foreign(found: &Found) {
 /// the orphans, what a stop or a cut left in it, the attributes of the volume (`Server::mount_work`:
 /// a volume of version 2 gets its records, a later format is refused) and the epoch of this instance,
 /// a count kept on the volume (the handles of an earlier instance answer STALE). The server starts
-/// with nothing remembered of directories. Without a volume the epoch is the clock's. A conversion
+/// with nothing remembered of directories. Without a volume the epoch comes from the instance count init gave (`INSTANCE`). A conversion
 /// of the volume of the first release is a few commits (three entries); READY waits for them, and
 /// no request has been taken yet.
 fn mount_work(volume: &mut Option<Volume>, clock: &mut Clock, began: u64) {
     // SAFETY: the server is the worker's alone and lives for the life of the process.
     let server: &mut Server = unsafe { &mut *SERVER.get() };
-    let mut epoch = (rt::time::now() >> 4) as u32;
+    let mut epoch = u32::from(proto_init::instance_epoch(
+        INSTANCE.load(core::sync::atomic::Ordering::Relaxed),
+    ));
     if let Some(fs) = volume.as_mut() {
         // The time of the first job, and of the records the mount work writes, is not 0.
         server.set_now(clock.now_ns());
@@ -777,7 +782,9 @@ fn mount_work(volume: &mut Option<Volume>, clock: &mut Clock, began: u64) {
         }
         match start.epoch {
             Ok(count) => epoch = count,
-            Err(_) => rt::println!("datafs: the epoch could not be kept, the clock's is used"),
+            Err(_) => {
+                rt::println!("datafs: the epoch could not be kept, the instance count's is used")
+            }
         }
     }
     server.set_epoch(epoch);
