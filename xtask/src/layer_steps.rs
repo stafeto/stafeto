@@ -1355,7 +1355,7 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The row of the cold walk (#922): the data file service ends with its volume unclean and walks
-/// it for about 28 s while the layer service, which met the end and came back, serves. Through the
+/// it for about 24 s while the layer service, which met the end and came back, serves. Through the
 /// walk no step of the loop takes over 50 ms of wall time, a step comes in each period of the
 /// heartbeat and the loop takes no more than 200 steps a second, a STAT of a name of the lower set
 /// and of the layer is answered within a second, the steps of the reaper, the commit and the changes

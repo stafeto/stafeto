@@ -12486,7 +12486,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // layer in one step must fail the gate.
         job("layer-steps", || layer_steps::probe(&qemu::VIRT)),
         // The cold walk of the data file service under the layer service (#922): the steps of the
-        // loop, the STAT, the changes and the signal through a walk of 28 s, and its seven breaks.
+        // loop, the STAT, the changes and the signal through a walk of 24 s, and its seven breaks.
         job("layer-steps walk", || layer_steps::walk(&qemu::VIRT)),
         job("layer-steps walk breaks", || {
             layer_steps::walk_breaks(&qemu::VIRT)

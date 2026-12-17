@@ -28,7 +28,7 @@ crash = []
 # exit code 1 (init starts it again), so that a program can see the descriptors of the old instance
 # answer EIO and the new instance take new opens.
 probe-restart = []
-# Each step of the walk of the volume waits 30 ms more (`cargo xtask layer-posix walking`): the walk
+# Each step of the walk of the volume waits 15 ms more (`cargo xtask layer-posix walking`): the walk
 # of the probe's volume outlasts the build of the index of the layer service and the signal of the
 # probe lands in the middle of it.
 probe-slow-walk = []
