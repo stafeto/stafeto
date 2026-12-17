@@ -1904,6 +1904,35 @@ fn background_thread() {
 #[cfg(not(target_os = "macos"))]
 fn background_thread() {}
 
+/// The static programs of the deliberate breaks that build light, built one image after the other
+/// ahead of the probes that boot them (`crate::prebuild_programs`): the probe's own build then
+/// finds them built and only copies them, and the guest of the pool does not wait for cargo. A
+/// build that fails here is built again, and reported, by the probe. Its output is kept and
+/// printed whole at its end, as a step's.
+fn prebuild_light() {
+    let (_, text) = crate::out::capture(0, || {
+        if let Err(e) = crate::relibc() {
+            println!("prebuild: relibc: {e}");
+            return;
+        }
+        let mut lists: Vec<Vec<crate::ImageProgram>> = crate::layer_posix::break_programs();
+        lists.extend(crate::posix_fdx::BREAKS.iter().map(|b| b.1.to_vec()));
+        lists.extend(crate::wl_pair::BREAKS.iter().map(|b| b.1.to_vec()));
+        let mut done: Vec<Vec<crate::ImageProgram>> = Vec::new();
+        for list in lists {
+            if done.contains(&list) {
+                continue;
+            }
+            if let Err(e) = crate::prebuild_programs(crate::Profile::Light, &list) {
+                println!("prebuild: {e}");
+            }
+            done.push(list);
+        }
+        println!("prebuild: {} builds of the light profile", done.len());
+    });
+    print!("{text}");
+}
+
 /// A step run on a thread of its own: its output is kept and printed whole at its end, so that the
 /// lines of the steps that run together do not mix.
 fn captured(step: Step, earlier: &[Report]) -> Report {
@@ -2025,6 +2054,12 @@ fn pooled_run(
             }
             *stream_took.lock().unwrap_or_else(PoisonError::into_inner) = began.elapsed();
             done
+        });
+        // Not a step of the run: no check hangs on it.
+        scope.spawn(|| {
+            background_thread();
+            jobs::outside_gate();
+            prebuild_light();
         });
         let tasks: Vec<_> = pool
             .into_iter()

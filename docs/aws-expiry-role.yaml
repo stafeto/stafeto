@@ -66,6 +66,8 @@ Resources:
               - scheduler:GetScheduleGroup
               - scheduler:DeleteScheduleGroup
               - scheduler:CreateSchedule
+              - scheduler:GetSchedule
+              - scheduler:DeleteSchedule
               - scheduler:TagResource
               - scheduler:ListTagsForResource
             Resource:

@@ -1843,6 +1843,11 @@ const HUGE_DATA: u64 = abi::MAX_MEMORY + bootimg::PAGE_SIZE;
 enum Profile {
     Release,
     Checked,
+    /// `release` with thin link-time optimization, 16 code generation units and line tables
+    /// only (Cargo.toml): the build of a probe with a deliberate break, whose verdict is a
+    /// line of the probe. A check of ticks, of the size of a program or of the image that
+    /// ships never takes it.
+    Light,
 }
 
 impl Profile {
@@ -1851,6 +1856,7 @@ impl Profile {
         match self {
             Profile::Release => &["--release"],
             Profile::Checked => &["--profile", "checked"],
+            Profile::Light => &["--profile", "light"],
         }
     }
 
@@ -1859,6 +1865,7 @@ impl Profile {
         match self {
             Profile::Release => "release",
             Profile::Checked => "checked",
+            Profile::Light => "light",
         }
     }
 }
@@ -3055,7 +3062,11 @@ fn main() {
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
-        Some("ci") => ci::run(&args[1..]),
+        Some("ci") => {
+            let run = ci::run(&args[1..]);
+            release_cached_private_images(run.is_err());
+            run
+        }
         Some("wcet") => wcet::run(&args[1..]),
         Some("hvf") => hvf(),
         Some("vz") => vz::run(),
@@ -3668,6 +3679,19 @@ struct Artifacts {
 /// from the path every build of a package shares: another build in
 /// between would leave its own file there.
 static BUILD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Held while cargo builds a kernel variant with features: those builds share the
+/// directory `kernel_variants_dir` and the path of the kernel in it. The programs
+/// and the normal kernel build under `target_dir` and hold `BUILD_LOCK`, so a
+/// variant never waits for them, nor they for it.
+static VARIANT_LOCK: Mutex<()> = Mutex::new(());
+
+/// The directory of the kernel variants with features: cargo locks a target directory
+/// for the whole of a build, and a build of a variant in `target_dir` made the
+/// builds of programs wait for it.
+fn kernel_variants_dir() -> PathBuf {
+    target_dir().join("kernel-variants")
+}
 
 /// The kernel builds of this run of xtask, one per variant.
 static BUILDS: Mutex<Vec<(Variant, Artifacts)>> = Mutex::new(Vec::new());
@@ -4308,10 +4332,20 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     // keeps the symbols that match it.
     let elf = target.join(format!("{}.elf", variant.stem()));
     let image = target.join(format!("{}.img", variant.stem()));
+    // The normal kernel builds in `target_dir` (other checks read its path there);
+    // the variants with features build in a directory of their own.
+    let (build_dir, lock) = if variant.feature().is_some() || traced {
+        (kernel_variants_dir(), &VARIANT_LOCK)
+    } else {
+        (target.clone(), &BUILD_LOCK)
+    };
+    if build_dir != target {
+        cmd.arg("--target-dir").arg(&build_dir);
+    }
     {
-        let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _building = lock.lock().unwrap_or_else(PoisonError::into_inner);
         run_cmd(&mut cmd)?;
-        let built = cargo_output(&target, KERNEL_TARGET, Profile::Release, "kernel");
+        let built = cargo_output(&build_dir, KERNEL_TARGET, Profile::Release, "kernel");
         std::fs::copy(&built, &elf)
             .map_err(|e| format!("{} -> {}: {e}", built.display(), elf.display()))?;
     }
@@ -4341,7 +4375,9 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
 /// 13.1); once in a run of xtask for this `(name, programs, profile)`. The
 /// ELF file of each program is copied under target_dir right after the
 /// build (`image_elf`): cargo writes the builds of one package with other
-/// features to one path, and the checks of the ELF files take the copies.
+/// features to one path, and the checks of the ELF files take the copies. The
+/// job's own copies of the ELF files of the image sit beside the image that
+/// is returned (`private_elf`).
 fn build_boot_image(
     name: &'static str,
     programs: &'static [ImageProgram],
@@ -4353,11 +4389,11 @@ fn build_boot_image(
         // screens of the same process (the jobs of ci run on threads) stay as they are.
         let (name, programs) = large_image(name, programs);
         return once(&BOOT_IMAGES, (name, programs, profile), || {
-            write_boot_image(name, programs, profile)
+            cached_write(|| write_boot_image(name, programs, profile))
         });
     }
     once(&BOOT_IMAGES, (name, programs, profile), || {
-        write_boot_image(name, programs, profile)
+        cached_write(|| write_boot_image(name, programs, profile))
     })
 }
 
@@ -4465,6 +4501,41 @@ fn without_entropy(root: &Path, programs: &[ImageProgram]) -> Result<Option<&'st
         .map(|p| p.1))
 }
 
+/// The ELF file of `package` that the image `image` of this job was written with: a link to
+/// the file `image_elf` names at the time of the write (`private_elfs`), which another image
+/// of the same name, written later with other features or another profile, leaves as it was.
+/// `image` is the path `write_boot_image` or `build_boot_image` returned.
+fn private_elf(image: &Path, package: &str) -> PathBuf {
+    image.with_extension("").join(package)
+}
+
+/// Links the ELF files of the image `name` that `write_shared_boot_image` has just written
+/// under `target/images/` into a directory of this job's copy `own` of the image (`private_elf`).
+/// The writer of the next image of the name puts new files there and leaves these as they
+/// are, and the checks that read the size or the symbols of a program after the image was
+/// written read the program of their own image.
+fn private_elfs(name: &str, own: &Path) -> Result<(), String> {
+    let from = image_elf(&target_dir(), name, "x");
+    let from = from
+        .parent()
+        .ok_or("the directory of the ELF files of an image")?;
+    let to = own.with_extension("");
+    std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let path = entry
+            .map_err(|e| format!("{}: {e}", from.display()))?
+            .path();
+        let Some(file) = path.file_name() else {
+            continue;
+        };
+        let link = to.join(file);
+        if std::fs::hard_link(&path, &link).is_err() {
+            std::fs::copy(&path, &link).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The copy of the ELF file of `package` that the boot image `image` was
 /// built from, under the directory `target`.
 fn image_elf(target: &Path, image: &str, package: &str) -> PathBuf {
@@ -4508,8 +4579,78 @@ fn write_boot_image_files(
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
+    private_elfs(name, &own)?;
+    keep_for_release(&own);
     println!("boot image of this job: {}", own.display());
     Ok(own)
+}
+
+thread_local! {
+    /// The private images (with their directories of ELF files) that jobs of this thread wrote
+    /// and no other job reads: removed when the job ends (`release_private_images`).
+    static OWNED_IMAGES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Set while `build_boot_image` writes an image its cache will hand to other jobs.
+    static CACHED_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The private images of the cache of `build_boot_image`: other jobs read them until the run
+/// ends (`release_cached_private_images`).
+static CACHED_IMAGES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// `write` with the images it makes marked as the cache's.
+fn cached_write<T>(write: impl FnOnce() -> T) -> T {
+    CACHED_WRITE.with(|c| c.set(true));
+    let made = write();
+    CACHED_WRITE.with(|c| c.set(false));
+    made
+}
+
+/// Notes the private image `own` for removal: at the end of the job that wrote it, or at the
+/// end of the run when the cache of `build_boot_image` holds it.
+fn keep_for_release(own: &Path) {
+    if CACHED_WRITE.with(std::cell::Cell::get) {
+        CACHED_IMAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(own.to_path_buf());
+    } else {
+        OWNED_IMAGES.with(|o| o.borrow_mut().push(own.to_path_buf()));
+    }
+}
+
+/// Whether a failure keeps its private images for a look: `STAFETO_KEEP_PRIVATE` is set.
+fn keeps_private_images() -> bool {
+    std::env::var_os("STAFETO_KEEP_PRIVATE").is_some()
+}
+
+/// Removes a private image and its directory of ELF files.
+fn remove_private(image: &Path) {
+    let _ = std::fs::remove_file(image);
+    let _ = std::fs::remove_dir_all(image.with_extension(""));
+}
+
+/// Called when a job ends, `failed` or not: removes the private images the job wrote, but a
+/// failed job keeps them when `STAFETO_KEEP_PRIVATE` is set, so that the failure can be
+/// inspected. Leftovers of killed runs go with the prune of a day (`private_image`).
+pub(crate) fn release_private_images(failed: bool) {
+    let owned = OWNED_IMAGES.with(|o| std::mem::take(&mut *o.borrow_mut()));
+    if failed && keeps_private_images() {
+        return;
+    }
+    for image in owned {
+        remove_private(&image);
+    }
+}
+
+/// Called when a run ends: removes the private images of the cache of `build_boot_image`.
+pub(crate) fn release_cached_private_images(failed: bool) {
+    let cached = std::mem::take(&mut *CACHED_IMAGES.lock().unwrap_or_else(PoisonError::into_inner));
+    if failed && keeps_private_images() {
+        return;
+    }
+    for image in cached {
+        remove_private(&image);
+    }
 }
 
 /// The lock of the image `name`: one for every job that writes it, a different one for another
@@ -4543,6 +4684,7 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
                 .and_then(|t| t.elapsed().ok());
             if age.is_some_and(|a| a > old) {
                 let _ = std::fs::remove_file(entry.path());
+                let _ = std::fs::remove_dir_all(entry.path());
             }
         }
     });
@@ -4551,6 +4693,35 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
     let own = dir.join(format!("{stem}-{}-{n}.img", std::process::id()));
     std::fs::copy(shared, &own).map_err(|e| format!("{}: {e}", shared.display()))?;
     Ok(own)
+}
+
+/// The `cargo build` of the static programs of an image: one build for all of them, each with
+/// the features of its entry. `write_shared_boot_image` and `prebuild_programs` start the same
+/// command, so that what the second builds is what the first finds built.
+fn programs_command(profile: Profile, programs: &[ImageProgram], env: &[(&str, &str)]) -> Command {
+    let mut cmd = cargo();
+    cmd.envs(env.iter().copied());
+    cmd.arg("build").args(profile.args());
+    cmd.args(["--target", PROGRAM_TARGET]);
+    for (_, package, _, features) in programs {
+        if is_dynamic(features) {
+            continue;
+        }
+        cmd.args(["--package", package]);
+        for feature in *features {
+            cmd.args(["--features", &format!("{package}/{feature}")]);
+        }
+    }
+    cmd
+}
+
+/// Builds the static programs of an image ahead of the probe that boots it: the probe's own
+/// `cargo build` finds them built and only copies them. The lock of the builds is held for the
+/// one build and not for the list, so the probes that build are not kept waiting.
+pub(crate) fn prebuild_programs(profile: Profile, programs: &[ImageProgram]) -> Result<(), String> {
+    let mut cmd = programs_command(profile, programs, &[]);
+    let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_cmd(&mut cmd)
 }
 
 fn write_shared_boot_image(
@@ -4565,19 +4736,7 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
-    let mut cmd = cargo();
-    cmd.envs(env.iter().copied());
-    cmd.arg("build").args(profile.args());
-    cmd.args(["--target", PROGRAM_TARGET]);
-    for (_, package, _, features) in programs {
-        if is_dynamic(features) {
-            continue;
-        }
-        cmd.args(["--package", package]);
-        for feature in *features {
-            cmd.args(["--features", &format!("{package}/{feature}")]);
-        }
-    }
+    let mut cmd = programs_command(profile, programs, env);
     let target = target_dir();
     let mut sources = Vec::new();
     // An image with the layer service sends the paths of every POSIX program of it through that
@@ -4615,7 +4774,12 @@ fn write_shared_boot_image(
                     layer_client::check(&target.join("libc-so").join("libc.so"), true)?;
                 } else {
                     layer_client::check(&built, false)?;
-                    layer_client::check_pages(&built)?;
+                    // The pages of the client are a size of the program: the light profile
+                    // links with thin link-time optimization, so its programs are larger, and
+                    // the images of the normal builds of the same programs keep the check.
+                    if profile != Profile::Light {
+                        layer_client::check_pages(&built)?;
+                    }
                 }
             }
             let elf = image_elf(&target, name, package);
@@ -4623,6 +4787,9 @@ fn write_shared_boot_image(
             if let Some(dir) = elf.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| why(e.to_string()))?;
             }
+            // A new file, not the old one written over: the private copies of an earlier image
+            // (`private_elfs`) are links to the old file and keep what it held.
+            let _ = std::fs::remove_file(&elf);
             std::fs::copy(&built, &elf).map_err(|e| format!("{}: {e}", built.display()))?;
             sources.push((file, elf, stack));
         }
@@ -4647,6 +4814,7 @@ fn write_shared_boot_image(
             if let Some(dir) = elf.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| why(e.to_string()))?;
             }
+            let _ = std::fs::remove_file(&elf);
             std::fs::copy(&from, &elf).map_err(|e| format!("{}: {e}", from.display()))?;
             sources.push((program, elf, 0));
         }
@@ -5390,7 +5558,7 @@ fn ramfs_probe() -> Result<(), String> {
     qemu::expect_stopped_on(&output, "ramfs-probe: ok")?;
     // The service reports the size of the ELF file the image carries: the
     // guest's `wc -c` of it is the host's file length.
-    let elf = image_elf(&target_dir(), "boot-ramfs.img", "ramfs-probe");
+    let elf = private_elf(&image, "ramfs-probe");
     let host = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();
@@ -5429,11 +5597,7 @@ fn posix_abi_boots() -> Result<(), String> {
     let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;
     qemu::expect_marker(&output, "posix-abi-probe: ok")?;
-    let data = layer_data(&image_elf(
-        &target_dir(),
-        "boot-posix-abi.img",
-        "posix-abi-probe",
-    ))?;
+    let data = layer_data(&private_elf(&image, "posix-abi-probe"))?;
     println!("posix-abi-probe: the layer's .data + .bss {data} bytes");
     let image = build_boot_image("boot-posix-tls.img", &POSIX_TLS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
@@ -6554,7 +6718,8 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
     let image = build_boot_image(
         "boot-posix-poll.img",
         Box::leak(Box::new(programs)),
-        BOOT_PROFILE,
+        // The break of the poll probe is told by a row of the probe, and builds light.
+        if broken { Profile::Light } else { BOOT_PROFILE },
     )?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
@@ -11040,12 +11205,12 @@ fn packages_command(mode: Option<&str>) -> Result<(), String> {
             relibc()?;
             busybox_build()?;
             nano_build()?;
-            build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
-            packages::table("boot-ash-dialog.img")?;
+            let shell = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
+            packages::table("boot-ash-dialog.img", &shell)?;
             // The network packages are in the images with the network.
             net_build()?;
-            build_boot_image(net::IMAGE, net::programs(), BOOT_PROFILE)?;
-            packages::table(net::IMAGE)
+            let net = build_boot_image(net::IMAGE, net::programs(), BOOT_PROFILE)?;
+            packages::table(net::IMAGE, &net)
         }
         Some(other) => Err(format!("packages: unknown argument {other}")),
     }
@@ -11063,11 +11228,11 @@ fn ash_dialog() -> Result<(), String> {
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "busybox")?;
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "bash")?;
     packages::check()?;
-    packages::table("boot-ash-dialog.img")?;
+    packages::table("boot-ash-dialog.img", &image)?;
     // What `ls -l` shows of the files of /bin: the mode, the links and the
     // size of the ELF file of the program the file holds (rootfs.rs).
     let elf_size = |program: &str| -> Result<String, String> {
-        let elf = image_elf(&target_dir(), "boot-ash-dialog.img", program);
+        let elf = private_elf(&image, program);
         let meta = std::fs::metadata(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
         Ok(meta.len().to_string())
     };
@@ -11664,7 +11829,7 @@ fn ash_dialog() -> Result<(), String> {
     }) {
         return Err("ash long listing is incomplete".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "busybox-probe");
+    let elf = private_elf(&image, "busybox-probe");
     // Information only: a program's size has no bound, the kernel's has.
     let text = text_size(&elf)?;
     println!("BusyBox ash interactive guest dialog passed; .text {text} bytes");
@@ -14073,7 +14238,6 @@ fn test_build_carries_test_symbols() -> Result<(), String> {
 /// test images, each with the profile of its image: the copies their
 /// images were built from (`image_elf`).
 fn program_elfs() -> Result<Vec<(PathBuf, Profile)>, String> {
-    let target = target_dir();
     let mut elfs = Vec::new();
     for (name, programs, profile) in [
         ("boot.img", &BOOT_PROGRAMS[..], BOOT_PROFILE),
@@ -14099,9 +14263,9 @@ fn program_elfs() -> Result<Vec<(PathBuf, Profile)>, String> {
             TEST_PROFILE,
         ),
     ] {
-        build_boot_image(name, programs, profile)?;
+        let image = build_boot_image(name, programs, profile)?;
         for (_, package, _, _) in programs {
-            elfs.push((image_elf(&target, name, package), profile));
+            elfs.push((private_elf(&image, package), profile));
         }
     }
     Ok(elfs)
@@ -18545,6 +18709,23 @@ mod tests {
         assert_eq!(found, ["karch/src/fpsimd.S", "kernel/src/ktest/el0.S"]);
     }
 
+    /// The kernel variants with features build in `target/kernel-variants`: cargo locks a target
+    /// directory for a whole build, and in the directory of the programs the builds of variants
+    /// made every build of programs wait. The normal kernel stays in `target`.
+    #[test]
+    fn kernel_variants_build_in_a_directory_of_their_own() {
+        assert_eq!(
+            kernel_variants_dir(),
+            target_dir().join("kernel-variants"),
+            "the directory of the kernel variants"
+        );
+        assert_ne!(kernel_variants_dir(), target_dir());
+        let source = include_str!("main.rs");
+        assert!(
+            source.contains("(kernel_variants_dir(), &VARIANT_LOCK)"),
+            "build_kernel picks the directory and the lock of the variants"
+        );
+    }
     /// Cargo writes under CARGO_TARGET_DIR when it is set, which cargo
     /// takes from the directory it runs in, the workspace's root for
     /// xtask's builds, and under target/ of the workspace otherwise; the
@@ -18598,6 +18779,45 @@ mod tests {
         }
     }
 
+    /// The profile `light`: release with thin link-time optimization and with more code generation
+    /// units. Only the runs of the deliberate breaks whose verdict is a line of the probe take it
+    /// (a count of ticks, a size or the image that ships never does), and these files name it
+    /// (main.rs for the poll probe, ci.rs for the build ahead of the probes).
+    #[test]
+    fn light_profile_is_for_the_breaks_that_name_it() {
+        assert_eq!(Profile::Light.args(), ["--profile", "light"]);
+        assert_eq!(
+            cargo_output(Path::new("/t"), PROGRAM_TARGET, Profile::Light, "probe"),
+            Path::new("/t/aarch64-unknown-none/light/probe")
+        );
+        let light = profile_section("light");
+        for line in [
+            "inherits = \"release\"",
+            "lto = \"thin\"",
+            "codegen-units = 16",
+        ] {
+            assert!(
+                light.iter().any(|l| l == line),
+                "[profile.light] has no line {line}"
+            );
+        }
+        let mut users: Vec<_> = texts(&["xtask/src"])
+            .into_iter()
+            .filter(|(name, text)| !name.ends_with("main.rs") && text.contains("Profile::Light"))
+            .map(|(name, _)| name)
+            .collect();
+        users.sort();
+        assert_eq!(
+            users,
+            [
+                "xtask/src/ci.rs",
+                "xtask/src/layer_posix.rs",
+                "xtask/src/posix_fdx.rs",
+                "xtask/src/wl_pair.rs"
+            ]
+        );
+    }
+
     /// Spec 5.4: the boot image that ships builds with `--release`, whose
     /// profile keeps debug assertions off; that its programs carry no
     /// panic on BAD_HANDLE, the step strict_panic_only_in_checked_programs
@@ -18610,6 +18830,16 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("debug-assertions")),
             "[profile.release] sets debug-assertions"
+        );
+    }
+
+    /// The private copies of the ELF files of an image sit in a directory beside the private
+    /// image, under the names of the programs.
+    #[test]
+    fn private_elf_is_beside_the_private_image() {
+        assert_eq!(
+            private_elf(Path::new("/t/private-images/boot-x-1-2.img"), "probe"),
+            Path::new("/t/private-images/boot-x-1-2/probe")
         );
     }
 
@@ -19621,6 +19851,40 @@ mod tests {
         for f in [first, second, shared] {
             let _ = std::fs::remove_file(f);
         }
+    }
+
+    /// A job's private image and its directory of ELF files are removed when the job ends; those
+    /// of the cache stay until the run ends; a failed job keeps its own when asked to.
+    #[test]
+    fn private_images_go_when_their_job_ends() {
+        let dir = std::env::temp_dir().join(format!("stafeto-release-test-{}", unique_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |stem: &str| {
+            let image = dir.join(format!("{stem}.img"));
+            std::fs::write(&image, b"image").unwrap();
+            std::fs::create_dir_all(image.with_extension("")).unwrap();
+            std::fs::write(image.with_extension("").join("probe"), b"elf").unwrap();
+            image
+        };
+        let (own, cached) = (make("own"), make("cached"));
+        keep_for_release(&own);
+        cached_write(|| keep_for_release(&cached));
+        release_private_images(false);
+        assert!(!own.exists() && !own.with_extension("").exists());
+        assert!(cached.exists() && cached.with_extension("").join("probe").exists());
+        release_cached_private_images(false);
+        assert!(!cached.exists() && !cached.with_extension("").exists());
+        // Another thread's list is its own.
+        let other = make("other");
+        std::thread::scope(|s| {
+            s.spawn(|| keep_for_release(&other));
+        });
+        release_private_images(false);
+        assert!(other.exists());
+        std::thread::scope(|s| {
+            s.spawn(|| release_private_images(false));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

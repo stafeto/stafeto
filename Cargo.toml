@@ -63,6 +63,18 @@ opt-level = 2
 inherits = "release"
 debug-assertions = true
 
+# The programs of the images that only show a deliberate break caught (`breaks` of the
+# probes whose verdict is a line of the probe, never a count of ticks, the size of a
+# program or the image that ships): release with thin link-time optimization and 16 code
+# generation units, which builds in a part of the time. Thin and not off: the machine
+# outliner switch of .cargo/config.toml reaches the code of core only through the link-time
+# step, and xtask fails a build with outlined functions. See `Profile::Light`.
+[profile.light]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"
+
 [profile.dev]
 panic = "abort"
 

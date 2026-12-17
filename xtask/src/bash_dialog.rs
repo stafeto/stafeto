@@ -327,7 +327,7 @@ pub fn bash_dialog() -> Result<(), String> {
     if output.lines.iter().any(|line| line == "dropped") {
         return Err("bash ran the line that Ctrl-C dropped".into());
     }
-    let elf = image_elf(&target_dir(), "boot-ash-dialog.img", "bash");
+    let elf = private_elf(&image, "bash");
     let size = std::fs::metadata(&elf)
         .map_err(|e| format!("{}: {e}", elf.display()))?
         .len();

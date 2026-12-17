@@ -20,8 +20,8 @@
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, POSIX_STACK_SIZE,
-    TTY_STACK_SIZE, UART_STACK_SIZE, Variant, build, build_boot_image, build_script, qemu, relibc,
-    root, run_cmd, run_until_all,
+    Profile, TTY_STACK_SIZE, UART_STACK_SIZE, Variant, build, build_boot_image, build_script, qemu,
+    relibc, root, run_cmd, run_until_all,
 };
 
 /// The programs of the image, the server and the client among them: the server is the record
@@ -403,10 +403,14 @@ fn libraries() -> Result<(), String> {
     run_cmd(&mut build_script(root().join("tools/build-wayland.py")))
 }
 
-fn run_image(name: &'static str, programs: &'static [ImageProgram]) -> Result<Vec<String>, String> {
+fn run_image(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+    profile: Profile,
+) -> Result<Vec<String>, String> {
     libraries()?;
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let image = build_boot_image(name, programs, profile)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let output = run_until_all(
@@ -420,7 +424,7 @@ fn run_image(name: &'static str, programs: &'static [ImageProgram]) -> Result<Ve
 
 /// One mode that must pass: the lines, and the server's exit code 0.
 fn pass(name: &'static str, programs: &'static [ImageProgram], mode: &str) -> Result<(), String> {
-    let lines = run_image(name, programs)?;
+    let lines = run_image(name, programs, BOOT_PROFILE)?;
     judge(&lines).map_err(|e| format!("wl-pair {mode}: {e}"))?;
     if !lines
         .iter()
@@ -446,7 +450,7 @@ fn pass(name: &'static str, programs: &'static [ImageProgram], mode: &str) -> Re
 pub fn breaks() -> Result<(), String> {
     for (name, programs, seen) in &BREAKS {
         let image: &'static str = "boot-wl-pair-break.img";
-        let lines = run_image(image, programs)?;
+        let lines = run_image(image, programs, Profile::Light)?;
         if judge(&lines).is_ok() {
             return Err(format!("{name}: the run passed with the break in"));
         }
