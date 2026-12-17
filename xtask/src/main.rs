@@ -1289,6 +1289,14 @@ pub(crate) fn layer_big() -> bool {
     layer_time() && std::env::var("STAFETO_LAYER_FILL").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the measurement of where the CPU time of a request goes
+/// (`cargo xtask aws image --cost`): init prints the CPU time of the records (its feature `cost`)
+/// and the network service counts and times its passes (its feature `profile`). Only that image
+/// has them; a test keeps them out of the others.
+pub(crate) fn cost_requested() -> bool {
+    std::env::var("STAFETO_COST").as_deref() == Ok("1")
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1313,10 +1321,11 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "init",
             "init",
             INIT_STACK_SIZE,
-            if layered {
-                &["table-aws", "layered-root"]
-            } else {
-                &["table-aws"]
+            match (layered, cost_requested()) {
+                (true, true) => &["table-aws", "layered-root", "cost"],
+                (true, false) => &["table-aws", "layered-root"],
+                (false, true) => &["table-aws", "cost"],
+                (false, false) => &["table-aws"],
             },
         );
         programs.extend(package_programs(&packages));
@@ -1379,7 +1388,12 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             ),
             Err(_) => &[],
         };
-        programs.push(("netd", "netd", net::NETD_STACK_SIZE, break_aenq));
+        let net_features: &'static [&'static str] = if cost_requested() {
+            &["profile"]
+        } else {
+            break_aenq
+        };
+        programs.push(("netd", "netd", net::NETD_STACK_SIZE, net_features));
         programs
     }
 }
@@ -17303,6 +17317,13 @@ mod tests {
                         && !p.3.contains(&"probe-poison")
                 }),
                 "{which}: a feature of the measurement"
+            );
+            // The image of the CPU time of a request (`aws image --cost`) alone has these.
+            assert!(
+                programs
+                    .iter()
+                    .all(|p| !p.3.contains(&"cost") && !p.3.contains(&"profile")),
+                "{which}: the features of the cost measurement"
             );
         };
         check(&super::aws_program_list(false, false), "plain");
