@@ -3062,7 +3062,11 @@ fn main() {
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
-        Some("ci") => ci::run(&args[1..]),
+        Some("ci") => {
+            let run = ci::run(&args[1..]);
+            release_cached_private_images(run.is_err());
+            run
+        }
         Some("wcet") => wcet::run(&args[1..]),
         Some("hvf") => hvf(),
         Some("vz") => vz::run(),
@@ -4385,11 +4389,11 @@ fn build_boot_image(
         // screens of the same process (the jobs of ci run on threads) stay as they are.
         let (name, programs) = large_image(name, programs);
         return once(&BOOT_IMAGES, (name, programs, profile), || {
-            write_boot_image(name, programs, profile)
+            cached_write(|| write_boot_image(name, programs, profile))
         });
     }
     once(&BOOT_IMAGES, (name, programs, profile), || {
-        write_boot_image(name, programs, profile)
+        cached_write(|| write_boot_image(name, programs, profile))
     })
 }
 
@@ -4576,8 +4580,77 @@ fn write_boot_image_files(
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
+    keep_for_release(&own);
     println!("boot image of this job: {}", own.display());
     Ok(own)
+}
+
+thread_local! {
+    /// The private images (with their directories of ELF files) that jobs of this thread wrote
+    /// and no other job reads: removed when the job ends (`release_private_images`).
+    static OWNED_IMAGES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Set while `build_boot_image` writes an image its cache will hand to other jobs.
+    static CACHED_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The private images of the cache of `build_boot_image`: other jobs read them until the run
+/// ends (`release_cached_private_images`).
+static CACHED_IMAGES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// `write` with the images it makes marked as the cache's.
+fn cached_write<T>(write: impl FnOnce() -> T) -> T {
+    CACHED_WRITE.with(|c| c.set(true));
+    let made = write();
+    CACHED_WRITE.with(|c| c.set(false));
+    made
+}
+
+/// Notes the private image `own` for removal: at the end of the job that wrote it, or at the
+/// end of the run when the cache of `build_boot_image` holds it.
+fn keep_for_release(own: &Path) {
+    if CACHED_WRITE.with(std::cell::Cell::get) {
+        CACHED_IMAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(own.to_path_buf());
+    } else {
+        OWNED_IMAGES.with(|o| o.borrow_mut().push(own.to_path_buf()));
+    }
+}
+
+/// Whether a failure keeps its private images for a look: `STAFETO_KEEP_PRIVATE` is set.
+fn keeps_private_images() -> bool {
+    std::env::var_os("STAFETO_KEEP_PRIVATE").is_some()
+}
+
+/// Removes a private image and its directory of ELF files.
+fn remove_private(image: &Path) {
+    let _ = std::fs::remove_file(image);
+    let _ = std::fs::remove_dir_all(image.with_extension(""));
+}
+
+/// Called when a job ends, `failed` or not: removes the private images the job wrote, but a
+/// failed job keeps them when `STAFETO_KEEP_PRIVATE` is set, so that the failure can be
+/// inspected. Leftovers of killed runs go with the prune of a day (`private_image`).
+pub(crate) fn release_private_images(failed: bool) {
+    let owned = OWNED_IMAGES.with(|o| std::mem::take(&mut *o.borrow_mut()));
+    if failed && keeps_private_images() {
+        return;
+    }
+    for image in owned {
+        remove_private(&image);
+    }
+}
+
+/// Called when a run ends: removes the private images of the cache of `build_boot_image`.
+pub(crate) fn release_cached_private_images(failed: bool) {
+    let cached = std::mem::take(&mut *CACHED_IMAGES.lock().unwrap_or_else(PoisonError::into_inner));
+    if failed && keeps_private_images() {
+        return;
+    }
+    for image in cached {
+        remove_private(&image);
+    }
 }
 
 /// The lock of the image `name`: one for every job that writes it, a different one for another
@@ -19778,6 +19851,40 @@ mod tests {
         for f in [first, second, shared] {
             let _ = std::fs::remove_file(f);
         }
+    }
+
+    /// A job's private image and its directory of ELF files are removed when the job ends; those
+    /// of the cache stay until the run ends; a failed job keeps its own when asked to.
+    #[test]
+    fn private_images_go_when_their_job_ends() {
+        let dir = std::env::temp_dir().join(format!("stafeto-release-test-{}", unique_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |stem: &str| {
+            let image = dir.join(format!("{stem}.img"));
+            std::fs::write(&image, b"image").unwrap();
+            std::fs::create_dir_all(image.with_extension("")).unwrap();
+            std::fs::write(image.with_extension("").join("probe"), b"elf").unwrap();
+            image
+        };
+        let (own, cached) = (make("own"), make("cached"));
+        keep_for_release(&own);
+        cached_write(|| keep_for_release(&cached));
+        release_private_images(false);
+        assert!(!own.exists() && !own.with_extension("").exists());
+        assert!(cached.exists() && cached.with_extension("").join("probe").exists());
+        release_cached_private_images(false);
+        assert!(!cached.exists() && !cached.with_extension("").exists());
+        // Another thread's list is its own.
+        let other = make("other");
+        std::thread::scope(|s| {
+            s.spawn(|| keep_for_release(&other));
+        });
+        release_private_images(false);
+        assert!(other.exists());
+        std::thread::scope(|s| {
+            s.spawn(|| release_private_images(false));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
