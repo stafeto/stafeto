@@ -4583,18 +4583,10 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
     Ok(own)
 }
 
-fn write_shared_boot_image(
-    name: &str,
-    programs: &[ImageProgram],
-    profile: Profile,
-    env: &[(&str, &str)],
-    extra: Vec<rootfs::RootFile>,
-) -> Result<PathBuf, String> {
-    if let Some(program) = without_entropy(&root(), programs)? {
-        return Err(format!(
-            "the image {name} starts {program}, a program on relibc, and has no entropy service"
-        ));
-    }
+/// The `cargo build` of the static programs of an image: one build for all of them, each with
+/// the features of its entry. `write_shared_boot_image` and `prebuild_programs` start the same
+/// command, so that what the second builds is what the first finds built.
+fn programs_command(profile: Profile, programs: &[ImageProgram], env: &[(&str, &str)]) -> Command {
     let mut cmd = cargo();
     cmd.envs(env.iter().copied());
     cmd.arg("build").args(profile.args());
@@ -4608,6 +4600,31 @@ fn write_shared_boot_image(
             cmd.args(["--features", &format!("{package}/{feature}")]);
         }
     }
+    cmd
+}
+
+/// Builds the static programs of an image ahead of the probe that boots it: the probe's own
+/// `cargo build` finds them built and only copies them. The lock of the builds is held for the
+/// one build and not for the list, so the probes that build are not kept waiting.
+pub(crate) fn prebuild_programs(profile: Profile, programs: &[ImageProgram]) -> Result<(), String> {
+    let mut cmd = programs_command(profile, programs, &[]);
+    let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    run_cmd(&mut cmd)
+}
+
+fn write_shared_boot_image(
+    name: &str,
+    programs: &[ImageProgram],
+    profile: Profile,
+    env: &[(&str, &str)],
+    extra: Vec<rootfs::RootFile>,
+) -> Result<PathBuf, String> {
+    if let Some(program) = without_entropy(&root(), programs)? {
+        return Err(format!(
+            "the image {name} starts {program}, a program on relibc, and has no entropy service"
+        ));
+    }
+    let mut cmd = programs_command(profile, programs, env);
     let target = target_dir();
     let mut sources = Vec::new();
     // An image with the layer service sends the paths of every POSIX program of it through that
@@ -18649,7 +18666,7 @@ mod tests {
     /// The profile `light`: release with no link-time optimization and with more code generation
     /// units. Only the runs of the deliberate breaks whose verdict is a line of the probe take it
     /// (a count of ticks, a size or the image that ships never does), and these files name it
-    /// (main.rs for the poll probe).
+    /// (main.rs for the poll probe, ci.rs for the build ahead of the probes).
     #[test]
     fn light_profile_is_for_the_breaks_that_name_it() {
         assert_eq!(Profile::Light.args(), ["--profile", "light"]);
@@ -18677,6 +18694,7 @@ mod tests {
         assert_eq!(
             users,
             [
+                "xtask/src/ci.rs",
                 "xtask/src/layer_posix.rs",
                 "xtask/src/posix_fdx.rs",
                 "xtask/src/wl_pair.rs"

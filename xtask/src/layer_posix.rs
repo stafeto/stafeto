@@ -695,33 +695,26 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The build of the probe's image with the break `feature` of `program`.
+fn break_build(feature: &'static str, program: &str) -> Build {
+    let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let mut build = Build {
+        light: true,
+        ..Build::default()
+    };
+    match program {
+        "ramfs" => build.ramfs = features,
+        "loader" => build.loader = features,
+        "datafsd" => build.datafs = features,
+        _ => build.probe = features,
+    }
+    build
+}
+
 /// Each break, one boot each: the probe must fail and name the check the break is for.
 pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
     for (feature, program, check) in BREAKS {
-        let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
-        let build = match program {
-            "ramfs" => Build {
-                ramfs: features,
-                light: true,
-                ..Build::default()
-            },
-            "loader" => Build {
-                loader: features,
-                light: true,
-                ..Build::default()
-            },
-            "datafsd" => Build {
-                datafs: features,
-                light: true,
-                ..Build::default()
-            },
-            _ => Build {
-                probe: features,
-                light: true,
-                ..Build::default()
-            },
-        };
-        let (output, seconds) = boot(machine, build)?;
+        let (output, seconds) = boot(machine, break_build(feature, program))?;
         let mine = mine(&output.lines);
         if mine.iter().any(|l| *l == &PASSED[PREFIX.len()..]) {
             return Err(format!(
@@ -793,19 +786,19 @@ pub fn script(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The build of the probe's image for the script phase with the break `feature`.
+fn script_break_build(feature: &'static str) -> Build {
+    Build {
+        probe: Box::leak(vec!["phase-script", feature].into_boxed_slice()),
+        light: true,
+        ..Build::default()
+    }
+}
+
 /// Each break of the scripts, one boot each: the probe must fail and name the check the break is for.
 pub fn script_breaks(machine: &qemu::Machine) -> Result<(), String> {
     for (feature, check) in SCRIPT_BREAKS {
-        let probe: &'static [&'static str] =
-            Box::leak(vec!["phase-script", feature].into_boxed_slice());
-        let (output, seconds) = boot(
-            machine,
-            Build {
-                probe,
-                light: true,
-                ..Build::default()
-            },
-        )?;
+        let (output, seconds) = boot(machine, script_break_build(feature))?;
         let mine = mine(&output.lines);
         if mine.iter().any(|l| *l == &PASSED_SCRIPT[PREFIX.len()..]) {
             return Err(format!(
@@ -905,18 +898,20 @@ pub const BOOT_BREAKS: [(&str, &str); 2] = [
     ),
 ];
 
+/// The build of the probe's image for a machine with no volume, with the break `feature` of the
+/// RAM file service.
+fn boot_break_build(feature: &'static str) -> Build {
+    Build {
+        probe: BARE_PROBE,
+        ramfs: Box::leak(vec![feature].into_boxed_slice()),
+        light: true,
+        ..Build::default()
+    }
+}
+
 pub fn boot_breaks(machine: &qemu::Machine) -> Result<(), String> {
     for (feature, check) in BOOT_BREAKS {
-        let ramfs: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
-        let (output, seconds) = bare_boot(
-            machine,
-            Build {
-                probe: BARE_PROBE,
-                ramfs,
-                light: true,
-                ..Build::default()
-            },
-        )?;
+        let (output, seconds) = bare_boot(machine, boot_break_build(feature))?;
         let mine = mine(&output.lines);
         if mine.iter().any(|l| *l == &PASSED_BARE[PREFIX.len()..]) {
             return Err(format!(
@@ -978,29 +973,46 @@ pub fn write(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The builds of the first boot (the changes) and of the second (the names they left) with the
+/// break `feature` of the layer service.
+fn write_break_builds(feature: &'static str) -> (Build, Build) {
+    let layerd: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let build = |probe| Build {
+        probe,
+        layerd,
+        light: true,
+        ..Build::default()
+    };
+    (build(WRITE_PROBE), build(REREAD_PROBE))
+}
+
+/// The image programs of every build of the breaks that build light, in the order of the
+/// families, for `prebuild`.
+pub fn break_programs() -> Vec<Vec<ImageProgram>> {
+    let mut builds: Vec<Build> = BREAKS.iter().map(|(f, p, _)| break_build(f, p)).collect();
+    builds.extend(SCRIPT_BREAKS.iter().map(|(f, _)| script_break_build(f)));
+    builds.extend(BOOT_BREAKS.iter().map(|(f, _)| boot_break_build(f)));
+    for (feature, reread, _) in WRITE_BREAKS {
+        let (write, again) = write_break_builds(feature);
+        builds.push(write);
+        if reread {
+            builds.push(again);
+        }
+    }
+    builds.into_iter().map(programs).collect()
+}
+
 /// Each break of the layer service, with the boots it needs: the probe must fail and name the check
 /// the break is for.
 pub fn write_breaks(machine: &qemu::Machine) -> Result<(), String> {
     for (feature, reread, check) in WRITE_BREAKS {
-        let layerd: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
         let disk = new_disk()?;
-        let write_build = Build {
-            probe: WRITE_PROBE,
-            layerd,
-            light: true,
-            ..Build::default()
-        };
+        let (write_build, reread_build) = write_break_builds(feature);
         let (mut output, mut seconds) = boot_on(machine, write_build, &disk)?;
         if reread {
             // The first boot must pass (the break shows only after the service starts again).
             read_checks(&output.lines, &WRITE_CHECKS, PASSED_WRITE)?;
-            let build = Build {
-                probe: REREAD_PROBE,
-                layerd,
-                light: true,
-                ..Build::default()
-            };
-            let (second, more) = boot_on(machine, build, &disk)?;
+            let (second, more) = boot_on(machine, reread_build, &disk)?;
             (output, seconds) = (second, seconds + more);
         }
         let passed = if reread { PASSED_REREAD } else { PASSED_WRITE };
