@@ -59,7 +59,13 @@ fn session_cost(hours: f64) -> f64 {
 /// keep-alive and file cache), the page fetched from the stafeto server (the same body), `ethtool`
 /// for the ENA counters, a line on the console when it serves. The machine shuts down after
 /// `minutes` (the instance ends then: its shutdown terminates), a limit that needs no AWS call.
-fn linux_server_script(stafeto: &str, path: &str, minutes: u64, mtu: Option<u32>) -> String {
+fn linux_server_script(
+    stafeto: &str,
+    port: u16,
+    path: &str,
+    minutes: u64,
+    mtu: Option<u32>,
+) -> String {
     r##"#!/bin/bash
 exec 2>/dev/null
 O=/dev/console
@@ -67,7 +73,7 @@ shutdown -h +@MINUTES@
 dnf -y install nginx ethtool > /dev/null
 mkdir -p "/usr/share/nginx/html$(dirname @PATH@)"
 for i in $(seq 1 240); do
-  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@@PATH@ && break
+  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@:@SPORT@@PATH@ && break
   sleep 5
 done
 cat > /etc/nginx/nginx.conf <<'CONF'
@@ -96,6 +102,7 @@ echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
 sleep 7200
 "##
     .replace("@STAFETO@", stafeto)
+    .replace("@SPORT@", &port.to_string())
     .replace("@PATH@", path)
     .replace("@MINUTES@", &minutes.to_string())
     .replace("@MTU@", &mtu.map(|m| m.to_string()).unwrap_or_default())
@@ -373,6 +380,9 @@ struct Run {
     hz: Option<f64>,
     idle_busy_ticks: Option<f64>,
     idle_seconds: f64,
+    /// The ticks the server was busy in the closed-loop ceiling run and the requests it answered.
+    ceiling_busy_ticks: Option<f64>,
+    ceiling_requests: Option<f64>,
     /// The `*allowance_exceeded` counters of the client and of the server (a stafeto server has
     /// none to read), as `side.name` and the change in the run.
     ena: Vec<(String, i64)>,
@@ -428,6 +438,10 @@ fn parse_run(text: &str) -> Result<Run, String> {
         hz: num(&kv, "hz").filter(|h| *h > 0.0),
         idle_busy_ticks: num(&kv, "idle_busy_ticks"),
         idle_seconds: num(&kv, "idle_seconds").unwrap_or(10.0),
+        ceiling_busy_ticks: num(&kv, "ceiling_busy_ticks"),
+        ceiling_requests: kv
+            .get("ceiling_requests")
+            .and_then(|v| v.split_whitespace().next()?.parse().ok()),
         ena,
         wire: kv
             .iter()
@@ -464,6 +478,13 @@ impl Run {
             .map(|(_, v)| *v)
             .sum();
         (found && self.count > 0).then(|| sum / self.count as f64)
+    }
+
+    /// CPU microseconds one answer cost in the closed-loop ceiling run (the server is busy all
+    /// the time there, so this is the cost of an answer at the ceiling).
+    fn ceiling_cpu_us_per_answer(&self) -> Option<f64> {
+        let (ticks, hz, n) = (self.ceiling_busy_ticks?, self.hz?, self.ceiling_requests?);
+        (n > 0.0 && ticks >= 0.0).then(|| ticks / hz * 1e6 / n)
     }
 
     /// The interrupts of a side's NIC for one answer (`client` or `server`).
@@ -627,13 +648,16 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | marks |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(
+        o,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
@@ -646,6 +670,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
+            opt(r.ceiling_cpu_us_per_answer(), 1),
             r.marks().join(", ")
         );
     }
@@ -967,7 +992,13 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let linux_script = s.dir.join("bench-linux.sh");
         std::fs::write(
             &linux_script,
-            linux_server_script(&stafeto_ip, &path, lifetime * 60, setup.linux_mtu),
+            linux_server_script(
+                &stafeto_ip,
+                setup.stafeto_port,
+                &path,
+                lifetime * 60,
+                setup.linux_mtu,
+            ),
         )
         .map_err(|e| e.to_string())?;
         let client_file = s.dir.join("bench-client.sh");
@@ -1380,8 +1411,8 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux = linux_server_script("10.0.0.201", "/index.html", 180, Some(1500));
-        assert!(linux.contains("http://10.0.0.201/index.html"));
+        let linux = linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500));
+        assert!(linux.contains("http://10.0.0.201:8080/index.html"));
         assert!(!linux.contains('@'));
         let client = client_script(
             "10.0.0.201",
