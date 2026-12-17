@@ -185,6 +185,68 @@ impl Share {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // One transition from any state satisfying the accounting invariant.
+    // Use wider arithmetic for the expected result, including rejected charges.
+    macro_rules! check_step {
+        ($kind:ident, $wide:ty) => {{
+            let mut q = $kind {
+                limit: kani::any(),
+                used: kani::any(),
+                returned: kani::any(),
+                closed: kani::any(),
+            };
+            let limit = <$wide>::from(q.limit());
+            let used = <$wide>::from(q.used());
+            let returned = <$wide>::from(q.returned());
+            kani::assume(used + returned <= limit);
+            let amount = kani::any();
+            let n = <$wide>::from(amount);
+            let expected = match kani::any::<u8>() & 3 {
+                0 => {
+                    let fits = !q.closed && used + n + returned <= limit;
+                    assert!(q.charge(amount).is_ok() == fits);
+                    (if fits { used + n } else { used }, returned)
+                }
+                1 => {
+                    kani::assume(n <= used);
+                    q.refund(amount);
+                    (used - n, returned)
+                }
+                2 => {
+                    let free = if q.closed { 0 } else { limit - returned - used };
+                    assert!(<$wide>::from(q.return_free()) == free);
+                    (used, returned + free)
+                }
+                _ => {
+                    kani::assume(used == 0);
+                    assert!(<$wide>::from(q.return_rest()) == limit - returned);
+                    (0, limit)
+                }
+            };
+            assert!(<$wide>::from(q.limit()) == limit);
+            assert!(<$wide>::from(q.used()) == expected.0);
+            assert!(<$wide>::from(q.returned()) == expected.1);
+            assert!(expected.0 + expected.1 <= limit);
+        }};
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn account_arithmetic() {
+        check_step!(Account, u128);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn share_arithmetic() {
+        check_step!(Share, u64);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
