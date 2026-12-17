@@ -431,6 +431,7 @@ fn bytes_of(batch: &[(String, Vec<u8>)]) -> usize {
 /// while the batch did is TIMEOUT, and the tests after it go to a new boot.
 fn run_batch(
     kernel: &crate::Artifacts,
+    part: usize,
     number: usize,
     mut tests: Vec<(String, Vec<u8>)>,
     root: Root,
@@ -446,13 +447,13 @@ fn run_batch(
         let budget =
             limits.iter().sum::<u64>() / 1000 + 180 + if root == Root::Ram { 0 } else { 60 };
         let image = format!(
-            "open-posix{}-{number}-{attempt}.img",
+            "open-posix{}-{part}-{number}-{attempt}.img",
             if root == Root::Layer { "-layer" } else { "" }
         );
         let booted = if root == Root::Layer {
             // A layered volume of its own for each boot, removed afterwards.
             let disk = std::env::temp_dir().join(format!(
-                "stafeto-open-posix-layer-{}-{number}-{attempt}.img",
+                "stafeto-open-posix-layer-{}-{part}-{number}-{attempt}.img",
                 std::process::id()
             ));
             let made = crate::data_image::make_layer_blank_volume(&disk, LAYER_DISK_BYTES)
@@ -471,7 +472,7 @@ fn run_batch(
         } else if root == Root::Data {
             // A disk of its own for each boot, blank, removed afterwards.
             let disk = std::env::temp_dir().join(format!(
-                "stafeto-open-posix-data-{}-{number}-{attempt}.img",
+                "stafeto-open-posix-data-{}-{part}-{number}-{attempt}.img",
                 std::process::id()
             ));
             let made = crate::qemu::store_file(&disk, DATA_DISK_BYTES, true).and_then(|()| {
@@ -742,6 +743,8 @@ fn run_inner(
     let rows = Arc::new(Mutex::new(rows));
     let problems = Arc::new(Mutex::new(Vec::new()));
     let mut boots = Vec::new();
+    // The parts of a full run boot at the same time: their images carry the part in their names.
+    let part_index = part.map_or(0, |(index, _)| index);
     for (number, tests) in batches.into_iter().enumerate() {
         let kernel = kernel.clone();
         let rows = Arc::clone(&rows);
@@ -749,7 +752,7 @@ fn run_inner(
         boots.push(crate::jobs::job(
             &format!("open-posix {number}"),
             move || {
-                let (done, trouble) = run_batch(&kernel, number, tests, root);
+                let (done, trouble) = run_batch(&kernel, part_index, number, tests, root);
                 problems
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

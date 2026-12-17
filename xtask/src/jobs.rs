@@ -10,10 +10,11 @@
 //! first failure (the jobs started form a prefix of the list, so every
 //! output has its turn).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// When set, a failed job does not stop the jobs after it: every job runs
@@ -41,12 +42,21 @@ fn keeps_going() -> bool {
 /// builds of xtask guard (`once`, BUILD_LOCK).
 pub struct Job {
     name: String,
+    /// The expected seconds of the job: while a gate is open (`open_gate`) the waiting job with
+    /// the most of them takes the next free place.
+    weight: u32,
     run: Box<dyn FnOnce() -> Result<(), String> + Send>,
 }
 
 impl Job {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The same job with the expected seconds `weight`.
+    pub fn weighted(mut self, weight: u32) -> Job {
+        self.weight = weight;
+        self
     }
 
     /// The name and the check, to wrap it in another job.
@@ -58,7 +68,107 @@ impl Job {
 pub fn job(name: &str, run: impl FnOnce() -> Result<(), String> + Send + 'static) -> Job {
     Job {
         name: name.to_owned(),
+        weight: 0,
         run: Box::new(run),
+    }
+}
+
+/// The places of the jobs of several `run_all` calls that run at the same time (the pool of a full
+/// `cargo xtask ci`): a job takes one place for its run, and when several wait, the one of the most
+/// expected seconds goes first (the longest first), the earlier arrival among equals.
+struct Gate {
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+struct GateState {
+    free: usize,
+    next: u64,
+    /// The waiting jobs: their weight and arrival.
+    waiting: Vec<(u32, u64)>,
+}
+
+static GATE: Mutex<Option<Arc<Gate>>> = Mutex::new(None);
+
+thread_local! {
+    /// Set on a thread that holds a place: a `run_all` made from it is nested in that place and
+    /// takes no other.
+    static HOLDS_PLACE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Opens a gate of `places`: until `close_gate`, every job of every `run_all` takes a place of it
+/// before it runs.
+pub fn open_gate(places: usize) {
+    *GATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Gate {
+        state: Mutex::new(GateState {
+            free: places.max(1),
+            next: 0,
+            waiting: Vec::new(),
+        }),
+        freed: Condvar::new(),
+    }));
+}
+
+/// Takes the calling thread out of the gate for good: the runs it makes take no place. The stream
+/// of the host in a full run is such a thread; what it runs is no guest.
+pub fn outside_gate() {
+    HOLDS_PLACE.with(|h| h.set(true));
+}
+
+/// Closes the gate; the jobs that hold a place keep it until they end.
+pub fn close_gate() {
+    *GATE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+fn gate() -> Option<Arc<Gate>> {
+    if HOLDS_PLACE.with(Cell::get) {
+        return None;
+    }
+    GATE.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// A place of the gate, given back when it drops.
+struct Place(Arc<Gate>);
+
+impl Place {
+    fn take(gate: Arc<Gate>, weight: u32) -> Place {
+        let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = (weight, state.next);
+        state.next += 1;
+        state.waiting.push(mine);
+        loop {
+            let first = state
+                .waiting
+                .iter()
+                .copied()
+                .min_by_key(|&(w, at)| (std::cmp::Reverse(w), at));
+            if state.free > 0 && first == Some(mine) {
+                state.waiting.retain(|&w| w != mine);
+                state.free -= 1;
+                let more = state.free > 0 && !state.waiting.is_empty();
+                drop(state);
+                // Another waiter may be first now, with a place left for it.
+                if more {
+                    gate.freed.notify_all();
+                }
+                HOLDS_PLACE.with(|h| h.set(true));
+                return Place(gate);
+            }
+            state = gate
+                .freed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        HOLDS_PLACE.with(|h| h.set(false));
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.free += 1;
+        drop(state);
+        self.0.freed.notify_all();
     }
 }
 
@@ -93,9 +203,12 @@ struct Done {
 /// of `jobs`, then a line of its end, and the error names the failed
 /// jobs.
 pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
+    // Read here, on the calling thread: a run nested in a job that holds a place takes none.
+    let gate = gate();
     if limit <= 1 {
         let mut failed = Vec::new();
         for job in jobs {
+            let _place = gate.clone().map(|g| Place::take(g, job.weight));
             let began = Instant::now();
             let result = (job.run)().map_err(|e| format!("{}: {e}", job.name));
             // The line a run of several jobs prints, so that the weights of ci
@@ -134,7 +247,7 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
     std::thread::scope(|scope| {
         for _ in 0..limit.min(total) {
             let tx = tx.clone();
-            let (queue, failed) = (&queue, &failed);
+            let (queue, failed, gate) = (&queue, &failed, &gate);
             scope.spawn(move || {
                 loop {
                     if failed.load(Ordering::Relaxed) {
@@ -145,6 +258,9 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .pop_front();
                     let Some((index, job)) = next else { break };
+                    // A job of a pooled run waits for a place of the gate (the time it waits is
+                    // no part of its own).
+                    let _place = gate.clone().map(|g| Place::take(g, job.weight));
                     let began = Instant::now();
                     // Order 0 is outside the jobs: the jobs count from 1.
                     let (result, output) = crate::out::capture(index + 1, || {
@@ -276,6 +392,55 @@ mod tests {
         assert_eq!(run_all(jobs, 2), Ok(()));
         let jobs = vec![job("b", || Err(format!("{DEFERRED}later"))), ok("c")];
         assert_eq!(run_all(jobs, 1), Ok(()));
+    }
+
+    /// The places of a gate go to the waiting job of the most expected seconds, and no more jobs
+    /// hold a place than the gate has.
+    #[test]
+    fn a_gate_serves_the_heaviest_first_and_holds_its_width() {
+        let gate = Arc::new(Gate {
+            state: Mutex::new(GateState {
+                free: 1,
+                next: 0,
+                waiting: Vec::new(),
+            }),
+            freed: Condvar::new(),
+        });
+        let order = Mutex::new(Vec::new());
+        let held = Place::take(Arc::clone(&gate), 1);
+        std::thread::scope(|scope| {
+            for weight in [5, 50, 10] {
+                let (gate, order) = (Arc::clone(&gate), &order);
+                scope.spawn(move || {
+                    let _place = Place::take(gate, weight);
+                    order.lock().unwrap().push(weight);
+                    std::thread::sleep(Duration::from_millis(20));
+                });
+            }
+            // All three wait while the first place is held.
+            while gate.state.lock().unwrap().waiting.len() < 3 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(order.lock().unwrap().is_empty());
+            drop(held);
+        });
+        assert_eq!(*order.lock().unwrap(), [50, 10, 5]);
+    }
+
+    /// A job that holds a place and runs jobs itself takes no second place: the run inside it does
+    /// not wait for the gate.
+    #[test]
+    fn a_run_inside_a_job_takes_no_place_of_the_gate() {
+        let gate = Arc::new(Gate {
+            state: Mutex::new(GateState {
+                free: 1,
+                next: 0,
+                waiting: Vec::new(),
+            }),
+            freed: Condvar::new(),
+        });
+        let _place = Place::take(gate, 1);
+        assert!(super::gate().is_none());
     }
 
     #[test]

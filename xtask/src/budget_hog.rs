@@ -442,13 +442,48 @@ pub fn unbound_break() -> Result<(), String> {
     Ok(())
 }
 
+/// What a part of `budget-breaks` runs.
+pub type Part = fn() -> Result<(), String>;
+
+/// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
+/// run puts them in its pool and the longest ones start first): the name of the job and what it
+/// runs. `breaks` runs them all, in this order.
+pub const PARTS: [(&str, Part); 9] = [
+    ("budget-breaks probes", probe_breaks),
+    ("budget-breaks kernels", kernel_breaks),
+    ("budget-breaks host tests", host_breaks),
+    ("budget-breaks stint", stint_visit_break),
+    ("budget-breaks log-wake", crate::log_quiet::breaks),
+    ("budget-breaks lent", lent_breaks),
+    ("budget-breaks journal", crate::budget_journal::breaks),
+    ("budget-breaks services", service_breaks),
+    ("budget-breaks unbound", unbound_break),
+];
+
+/// The part of `budget-breaks` that is a probe of the host's time (a share probe of four CPUs with
+/// no `-icount`, which waits for a silence): a run of `ci` gives it the quiet lane.
+pub const UNBOUND_PART: &str = "budget-breaks unbound";
+
+/// The part of `budget-breaks` that only runs the host tests of crates with a break: a run of `ci`
+/// gives it to the stream of the host, beside the guests.
+pub const HOST_PART: &str = "budget-breaks host tests";
+
 /// `cargo xtask budget-breaks`: the probe fails on each kernel with a
 /// break, the kernel tests fail the test of the level of a process on the
 /// kernel that ignores it, and the host tests of kcore fail on each break
 /// of the rules, the share probe of the network service fails on a service with no budget
 /// bound (`break-budget-unbound`), and those of init fail the check of the shares of a CPU that lets a table
-/// pass whatever its budgets take (`break-budget-share`).
+/// pass whatever its budgets take (`break-budget-share`). Every part of `PARTS` runs, one after the
+/// other.
 pub fn breaks() -> Result<(), String> {
+    for (_, part) in PARTS {
+        part()?;
+    }
+    Ok(())
+}
+
+/// The budget probe on each kernel with a break in the budgets.
+fn probe_breaks() -> Result<(), String> {
     for (variant, what) in [
         (Variant::BudgetOff, "a bind that binds nothing"),
         (
@@ -488,6 +523,11 @@ pub fn breaks() -> Result<(), String> {
             Ok(()) => return Err(format!("the break ({what}) passed the probe")),
         }
     }
+    Ok(())
+}
+
+/// The kernel tests of the level of a process on each kernel with a break.
+fn kernel_breaks() -> Result<(), String> {
     for (variant, test, what) in [
         (
             Variant::BudgetNoFree,
@@ -620,6 +660,11 @@ pub fn breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
+    Ok(())
+}
+
+/// The host tests of kcore, init and netd fail on each of their breaks.
+fn host_breaks() -> Result<(), String> {
     for feature in [
         "break-budget-refill",
         "break-budget-short-period",
@@ -653,10 +698,6 @@ pub fn breaks() -> Result<(), String> {
         println!("budget-breaks: {feature} fails the host tests");
     }
     stint_visit_host_break()?;
-    stint_visit_break()?;
-    unbound_break()?;
-    crate::log_quiet::breaks()?;
-    lent_breaks()?;
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).
@@ -712,9 +753,11 @@ pub fn breaks() -> Result<(), String> {
             "budget-breaks: break-consumer-share-over-budget fails the host test of the share"
         );
     }
-    // init's journal of the overruns, and the three services with their request threads
-    // unbound and init with no `free` level.
-    crate::budget_journal::breaks()?;
+    Ok(())
+}
+
+/// The three services with their request threads unbound and init with no `free` level.
+fn service_breaks() -> Result<(), String> {
     crate::service_budget::breaks(None)
 }
 

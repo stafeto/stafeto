@@ -10,7 +10,8 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -908,6 +909,10 @@ impl Run {
     /// Starts `cmd` with `input` on its stdin; each line echoes on
     /// xtask's stdout.
     pub fn start(cmd: Command, input: Input) -> Result<Run, String> {
+        let factor = wait_scale();
+        if factor != 1 && !EXACT_WAITS.with(std::cell::Cell::get) {
+            println!("wait scale: {factor}x on the hang guards of this run");
+        }
         Run::start_with(cmd, input, Box::new(|line| println!("{line}")))
     }
 
@@ -1026,7 +1031,7 @@ impl Run {
     /// (Transcript::find): an error that names it and the last lines when
     /// it did not come.
     pub fn expect(&mut self, what: &str, timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         while !self.transcript.find(what) {
             self.wait_on(deadline, &format!("{what:?}"))?;
         }
@@ -1042,7 +1047,7 @@ impl Run {
         wanted: impl Fn(&str) -> bool,
         timeout: Duration,
     ) -> Result<String, String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         let mut seen = 0;
         loop {
             if let Some(line) = self.transcript.find_line_resuming(&wanted, &mut seen) {
@@ -1084,7 +1089,7 @@ impl Run {
     /// before it: two programs write to the one UART), before the last text
     /// found too; the next search still starts where it did.
     pub fn expect_seen(&mut self, line: &str, timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         while !self.lines.iter().any(|l| l == line || l.ends_with(line)) {
             self.wait_on(deadline, &format!("{line:?} anywhere"))?;
         }
@@ -1102,7 +1107,7 @@ impl Run {
         times: usize,
         timeout: Duration,
     ) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         while unglued(&self.lines, line)
             .iter()
             .filter(|l| l.as_str() == line)
@@ -1131,7 +1136,7 @@ impl Run {
     /// as they are: the output of a client may come before a line of the
     /// kernel's log that was found already.
     pub fn expect_bytes(&mut self, what: &[u8], timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         while !self.transcript.seen(what) {
             self.wait_on(
                 deadline,
@@ -1157,7 +1162,7 @@ impl Run {
     /// off), then ends the run: the outcome has the child's status, or `timed_out` when it
     /// still ran at the deadline.
     pub fn exit_within(mut self, timeout: Duration) -> Outcome {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + guard(timeout);
         loop {
             match self.wait(deadline) {
                 Wait::Came => {}
@@ -1317,7 +1322,7 @@ pub fn is_init_end_marker(marker: &str) -> bool {
 /// stopping them then, and a step of the shutdown is no measure of the probe.
 pub fn run_until_all(cmd: Command, timeout: Duration, markers: &[&str]) -> Result<Outcome, String> {
     let mut run = Run::start(cmd, Input::Null)?;
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + guard(timeout);
     let mut seen: Vec<Option<usize>> = vec![None; markers.len()];
     let mut checked = 0;
     loop {
@@ -1366,6 +1371,56 @@ fn drop_measures_after(lines: &mut Vec<String>, first: usize) {
     });
 }
 
+/// The factor of the waits that only guard a run against a hang (`guard`). The pool of a full run
+/// sets it above 1 for its own phase: six guests and the host stream share the machine, and a
+/// boot that takes 8 s alone takes 30 s there. The quiet lanes and the runs of one probe keep 1.
+static WAIT_SCALE: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    /// Set inside `exact`: the waits of this thread keep their length.
+    static EXACT_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets the factor of the hang guards (1 restores the lengths as written).
+pub fn set_wait_scale(factor: u32) {
+    WAIT_SCALE.store(factor.max(1), Ordering::Relaxed);
+}
+
+/// The factor now in force.
+pub fn wait_scale() -> u32 {
+    WAIT_SCALE.load(Ordering::Relaxed)
+}
+
+/// `timeout` as a hang guard: multiplied by the factor in force. The waits of `expect`,
+/// `expect_line`, `expect_seen`, `expect_times`, `expect_bytes`, `exit_within`, and the overall
+/// timeout of `run_until`, `run_until_all` and `run_until_staged` go through it. A stage limit
+/// (`Stage::within`), a wait that is a measure and a wait whose length is the verdict (a break
+/// the probe must see hang) do not: the last run in `exact`.
+fn guard(timeout: Duration) -> Duration {
+    scaled(
+        timeout,
+        wait_scale(),
+        EXACT_WAITS.with(std::cell::Cell::get),
+    )
+}
+
+fn scaled(timeout: Duration, factor: u32, exact: bool) -> Duration {
+    if exact {
+        timeout
+    } else {
+        timeout * factor.max(1)
+    }
+}
+
+/// Runs `f` with the waits of this thread at the length written: for a probe that takes the end of
+/// a run by its timeout as the verdict (a break that hangs).
+pub fn exact<T>(f: impl FnOnce() -> T) -> T {
+    let before = EXACT_WAITS.with(|c| c.replace(true));
+    let out = f();
+    EXACT_WAITS.with(|c| c.set(before));
+    out
+}
+
 /// A limit on one stage of a run: once a line contains `after`, a line that
 /// contains `until` must come within `within` of the clock of the host, or
 /// the run is cut as timed out. The probes that a broken service leaves
@@ -1386,7 +1441,7 @@ pub fn run_until_staged(
     stage: Option<Stage<'_>>,
 ) -> Result<Outcome, String> {
     let mut run = Run::start(cmd, Input::Null)?;
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + guard(timeout);
     let mut stage_deadline: Option<Instant> = None;
     let mut checked = 0;
     loop {
@@ -2637,6 +2692,18 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
         )
         .unwrap();
         assert_eq!(o.lines, ["null"]);
+    }
+
+    #[test]
+    fn a_hang_guard_is_scaled_and_an_exact_wait_is_not() {
+        let ten = Duration::from_secs(10);
+        assert_eq!(scaled(ten, 1, false), ten);
+        assert_eq!(scaled(ten, 3, false), Duration::from_secs(30));
+        assert_eq!(scaled(ten, 3, true), ten);
+        assert_eq!(scaled(ten, 0, false), ten);
+        let inside = exact(|| EXACT_WAITS.with(std::cell::Cell::get));
+        assert!(inside);
+        assert!(!EXACT_WAITS.with(std::cell::Cell::get));
     }
 
     #[test]

@@ -341,7 +341,7 @@ pub fn ash(machine: &qemu::Machine) -> Result<(), String> {
     let image =
         write_boot_image_files(ASH_IMAGE, &ash_programs(), BOOT_PROFILE, &[], vec![program])?;
     let disk =
-        Disk(std::env::temp_dir().join(format!("stafeto-layer-ash-{}.img", std::process::id())));
+        Disk(std::env::temp_dir().join(format!("stafeto-layer-ash-{}.img", crate::unique_id())));
     crate::data_image::make_layer_posix_volume(&disk.0, DISK_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
@@ -1592,19 +1592,29 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
             Some(b) => Box::leak(vec!["probe-restart", b].into_boxed_slice()),
             None => &["probe-restart"],
         };
-        let (output, seconds) = boot_until(
-            machine,
-            Build {
-                probe,
-                layerd,
-                ..Build::default()
-            },
-            &building_disk()?,
-            Vec::new(),
-            std::time::Duration::from_secs(120),
-            &[],
-            ENDS,
-        )?;
+        let disk = building_disk()?;
+        let boot = || {
+            boot_until(
+                machine,
+                Build {
+                    probe,
+                    layerd,
+                    ..Build::default()
+                },
+                &disk,
+                Vec::new(),
+                std::time::Duration::from_secs(120),
+                &[],
+                ENDS,
+            )
+        };
+        // A probe with a break may be caught by the hang of the run: its timeout is part of the
+        // verdict, so the pool does not stretch it.
+        let (output, seconds) = if probe_break.is_some() {
+            crate::qemu::exact(boot)?
+        } else {
+            boot()?
+        };
         let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
         let gave_way = output
             .lines
