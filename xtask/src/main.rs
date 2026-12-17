@@ -3669,6 +3669,19 @@ struct Artifacts {
 /// between would leave its own file there.
 static BUILD_LOCK: Mutex<()> = Mutex::new(());
 
+/// Held while cargo builds a kernel variant with features: those builds share the
+/// directory `kernel_variants_dir` and the path of the kernel in it. The programs
+/// and the normal kernel build under `target_dir` and hold `BUILD_LOCK`, so a
+/// variant never waits for them, nor they for it.
+static VARIANT_LOCK: Mutex<()> = Mutex::new(());
+
+/// The directory of the kernel variants with features: cargo locks a target directory
+/// for the whole of a build, and a build of a variant in `target_dir` made the
+/// builds of programs wait for it.
+fn kernel_variants_dir() -> PathBuf {
+    target_dir().join("kernel-variants")
+}
+
 /// The kernel builds of this run of xtask, one per variant.
 static BUILDS: Mutex<Vec<(Variant, Artifacts)>> = Mutex::new(Vec::new());
 /// A boot image name with the programs it names: the name stands for its
@@ -4308,10 +4321,20 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     // keeps the symbols that match it.
     let elf = target.join(format!("{}.elf", variant.stem()));
     let image = target.join(format!("{}.img", variant.stem()));
+    // The normal kernel builds in `target_dir` (other checks read its path there);
+    // the variants with features build in a directory of their own.
+    let (build_dir, lock) = if variant.feature().is_some() || traced {
+        (kernel_variants_dir(), &VARIANT_LOCK)
+    } else {
+        (target.clone(), &BUILD_LOCK)
+    };
+    if build_dir != target {
+        cmd.arg("--target-dir").arg(&build_dir);
+    }
     {
-        let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _building = lock.lock().unwrap_or_else(PoisonError::into_inner);
         run_cmd(&mut cmd)?;
-        let built = cargo_output(&target, KERNEL_TARGET, Profile::Release, "kernel");
+        let built = cargo_output(&build_dir, KERNEL_TARGET, Profile::Release, "kernel");
         std::fs::copy(&built, &elf)
             .map_err(|e| format!("{} -> {}: {e}", built.display(), elf.display()))?;
     }
@@ -18545,6 +18568,23 @@ mod tests {
         assert_eq!(found, ["karch/src/fpsimd.S", "kernel/src/ktest/el0.S"]);
     }
 
+    /// The kernel variants with features build in `target/kernel-variants`: cargo locks a target
+    /// directory for a whole build, and in the directory of the programs the builds of variants
+    /// made every build of programs wait. The normal kernel stays in `target`.
+    #[test]
+    fn kernel_variants_build_in_a_directory_of_their_own() {
+        assert_eq!(
+            kernel_variants_dir(),
+            target_dir().join("kernel-variants"),
+            "the directory of the kernel variants"
+        );
+        assert_ne!(kernel_variants_dir(), target_dir());
+        let source = include_str!("main.rs");
+        assert!(
+            source.contains("(kernel_variants_dir(), &VARIANT_LOCK)"),
+            "build_kernel picks the directory and the lock of the variants"
+        );
+    }
     /// Cargo writes under CARGO_TARGET_DIR when it is set, which cargo
     /// takes from the directory it runs in, the workspace's root for
     /// xtask's builds, and under target/ of the workspace otherwise; the
