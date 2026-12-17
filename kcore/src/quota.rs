@@ -248,6 +248,41 @@ mod proofs {
     fn share_arithmetic() {
         check_step!(Share, u64);
     }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn quota_closure() {
+        let limit = kani::any();
+        let mut parent = Account::new(limit);
+        parent.charge(limit).unwrap();
+        let mut child = Account::new(limit);
+        for _ in 0..2 {
+            let _ = child.charge(kani::any());
+            let refund = kani::any();
+            kani::assume(refund <= child.used());
+            child.refund(refund);
+        }
+
+        let free = child.return_free();
+        parent.refund(free);
+        assert!(parent.used() == child.used());
+        assert!(child.returned() == free);
+        assert!(child.charge(kani::any()).is_err());
+
+        // Refunds after closure stay with the shell until the final return.
+        let refund = kani::any();
+        kani::assume(refund <= child.used());
+        child.refund(refund);
+        assert!(parent.used() == child.used() + refund);
+        ::core::assert!(child.return_free() == 0);
+        child.refund(child.used());
+        let rest = child.return_rest();
+        ::core::assert!(u128::from(free) + u128::from(rest) == u128::from(limit));
+        parent.refund(rest);
+        ::core::assert!(child.return_rest() == 0);
+        assert!(parent.used() == 0 && child.returned() == limit);
+        assert!(child.return_free() == 0);
+    }
 }
 
 #[cfg(test)]

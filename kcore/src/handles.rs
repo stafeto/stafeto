@@ -516,6 +516,35 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(65)]
+    fn stale_after_reuse() {
+        let mut src = Storage;
+        let mut table = HandleTable::new(2).unwrap();
+        let first = table.insert(&mut src, 1, Rights::SEND).unwrap();
+        let other = table.insert(&mut src, 2, Rights::SEND).unwrap();
+
+        // Start immediately before removal at any live generation.
+        let generation = kani::any();
+        kani::assume((1..=Handle::MAX_GENERATION).contains(&generation));
+        table.entry_mut(first.index()).generation = generation;
+        let old = Handle::new(first.index(), generation);
+        assert!(table.remove(old) == Ok((1, Rights::SEND)));
+        let replacement = table.insert(&mut src, 3, Rights::SEND);
+        if generation == Handle::MAX_GENERATION {
+            assert!(replacement == Err(Error::LimitReached));
+            assert!(table.retired() == 1);
+        } else {
+            let new = replacement.unwrap();
+            assert!(new.index() == old.index());
+            assert!(table.get(new) == Ok((&3, Rights::SEND)));
+        }
+        ::core::assert!(table.get(old) == Err(Error::BadHandle));
+        ::core::assert!(table.get_as(old, Rights::SEND, |v| Some(*v)) == Err(Error::BadHandle));
+        assert!(table.get(other) == Ok((&2, Rights::SEND)));
+        assert!(table.release_step(&mut src, CHUNK, |_, _| {}));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
     fn copy_rights() {
         let have = Rights(kani::any());
         let want = Rights(kani::any());
