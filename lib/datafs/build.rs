@@ -68,6 +68,14 @@ fn main() {
         build.define("DATAFS_BREAK_CACHE_STALE", None);
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_CACHE_STALE");
+    if env::var_os("CARGO_FEATURE_BREAK_DATAFS_DATA_CACHE_STALE").is_some() {
+        build.define("DATAFS_BREAK_DATA_CACHE_STALE", None);
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_DATA_CACHE_STALE");
+    if env::var_os("CARGO_FEATURE_BREAK_DATAFS_DATA_CACHE_OFF").is_some() {
+        build.define("DATAFS_BREAK_DATA_CACHE_OFF", None);
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_DATA_CACHE_OFF");
     // The check of the map of predecessors against a walk of the list (lfs_pred_verify): in the
     // builds of the host tests (the dev profile) and with the feature `pred-check` (the probes). It
     // is switched on for a volume with `datafs_set_pred_check`.

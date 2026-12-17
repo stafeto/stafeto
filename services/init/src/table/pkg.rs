@@ -458,8 +458,8 @@ pub const DATAFS_BUDGETS: &[Budget] = &[
 /// below the disk service (39) whose client its worker is, at 33 under its budget (30 without one).
 /// Its quota is the worker's stack, the
 /// disk buffer and room over. The allocator's window (one bit for
-/// each block, 128 KiB for a volume of 4 GiB, 32 pages, and the same again for the copy a walk keeps) and the cache of 512 metadata blocks (2 MiB, 512 pages, for the build of the
-/// layer index: stafeto#657) are in the volume's memory, which is a static of the program in `.bss`: the loader pays for the pages when it makes the process
+/// each block, 128 KiB for a volume of 4 GiB, 32 pages, and the same again for the copy a walk keeps) and the caches of 512 metadata blocks (2 MiB, 512 pages, for the build of the
+/// layer index: stafeto#657) and of 256 blocks of file data (1 MiB, 256 pages: stafeto#951) are in the volume's memory, which is a static of the program in `.bss`: the loader pays for the pages when it makes the process
 /// (`rt::loader`, `kernel/src/memory.rs`) and init counts them as a segment at the load
 /// (`quota::need_pages` counts the segments of the program besides the quota), so the quota stays
 /// at 512 pages. It connects to the disk service and restarts: a new
@@ -1225,7 +1225,7 @@ mod tests {
                 assert_eq!(record.broken_after, None, "{}", record.name);
             }
         }
-        // The allocator's window of 32 pages and the cache of 512 blocks are in a segment of the program, paid at load; the quota
+        // The allocator's window of 32 pages and the caches of 512 blocks of metadata and 256 of file data are in a segment of the program, paid at load; the quota
         // does not hold them.
         assert_eq!(DATAFS.quota, 512 * PAGE);
         assert_eq!(DATAKEY_PROBE_TABLE[2].name, "datadisk");

@@ -1791,6 +1791,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-focus-top") as usize
     + cfg!(feature = "table-net") as usize
     + cfg!(feature = "table-net-probe") as usize
+    + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
     + cfg!(feature = "table-blk-probe") as usize
@@ -1943,6 +1944,7 @@ const _: () = assert!(
     feature = "table-focus-top",
     feature = "table-net",
     feature = "table-net-probe",
+    feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
     feature = "table-pci-walk-qemu",
     feature = "table-blk-probe",
@@ -2165,6 +2167,8 @@ pub const TABLE: &[Record] = focus::TOP_TABLE;
 pub const TABLE: &[Record] = net::NET_TABLE;
 #[cfg(feature = "table-net-probe")]
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
+#[cfg(feature = "table-nginx-cache")]
+pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
 #[cfg(feature = "table-net-vz")]
 pub const TABLE: &[Record] = net::NET_VZ_TABLE;
 #[cfg(feature = "table-net-vz2")]
@@ -2318,6 +2322,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     net::NET_VZ_TABLE,
     net::NET_VZ2_TABLE,
     net::NET_PROBE_TABLE,
+    net::NGINX_CACHE_TABLE,
     net::NET_PROBE_TWO_TABLE,
     vz::TABLE,
     vz::PCI_WALK_TABLE,
@@ -3441,6 +3446,7 @@ mod tests {
         for table in [
             net::NET_TABLE,
             net::NET_PROBE_TABLE,
+            net::NGINX_CACHE_TABLE,
             net::NET_VZ_TABLE,
             net::NET_VZ2_TABLE,
             bench::BENCH_VZ_TABLE,

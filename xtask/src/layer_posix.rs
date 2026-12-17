@@ -2964,12 +2964,13 @@ const PASSED_ROLLBACK_REREAD: &str = "layer-posix: rollback reread checks passed
 /// The checks of the rollback phase (`cargo xtask layer-posix rollback`), in the order the probe runs
 /// them: three frozen layers and a live one, a rollback to the lowest, a rollback forward, a
 /// removal of a deferred subtree and a squash of two layers.
-pub const ROLLBACK_CHECKS: [&str; 5] = [
+pub const ROLLBACK_CHECKS: [&str; 6] = [
     "the names of three layers and a live one are made",
     "a rollback to the lowest layer takes the names above it away",
     "a rollback forward brings every name back with its bytes",
     "a removal takes a deferred subtree and leaves the rest",
     "a squash of two layers keeps the names and the bytes",
+    "a file read through the data cache follows a freeze, a rollback and a squash",
 ];
 
 /// The check of the second boot, on the disk the first one left.
@@ -3037,7 +3038,8 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
         "layer 00 frozen sealed",
         "layer 01 frozen sealed",
         "layer 09 frozen sealed",
-        "layer 08 live unsealed",
+        "layer 13 frozen sealed",
+        "layer 12 live unsealed",
     ] {
         if !text.contains(want) {
             return Err(format!(
@@ -3047,7 +3049,7 @@ pub fn rollback(machine: &qemu::Machine) -> Result<(), String> {
     }
     for gone in [
         "removing", "deferred", "squash", "layer 02", "layer 03", "layer 05", "layer 06",
-        "layer 07",
+        "layer 07", "layer 08", "layer 10", "layer 11",
     ] {
         if text.contains(gone) {
             return Err(format!(

@@ -744,6 +744,24 @@ pub const NET_TABLE: &[Record] = &[
     NETD_QEMU,
 ];
 
+/// The image of the probe of the cache of file data blocks (`cargo xtask nginx-probe cache`): the
+/// table of the shell with the network service and, after it, the Virtio disk under the name
+/// `datadisk` and the data file service, whose files nginx serves from `/data`.
+pub const NGINX_CACHE_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    super::pkg::BLK_DATADISK,
+    super::pkg::DATAFS_CLOCKED,
+];
+
 /// The probe of the sessions of a set-ID program with the network service
 /// (tests/posix-random, role `net`, `cargo xtask posix-random-net`): the table
 /// of the probe of getentropy with the network service on QEMU's user

@@ -728,7 +728,7 @@ pub(crate) fn lines_of(
 
 /// `nginx -c SETTINGS &`, with its PID in the shell's `M`: the event method
 /// and the four workers on the console.
-fn start(run: &mut qemu::Run, settings: &str) -> Result<(), String> {
+pub(crate) fn start(run: &mut qemu::Run, settings: &str) -> Result<(), String> {
     run.send(&format!("nginx -c {settings} & M=$!"))?;
     run.expect_line(
         "the event method",
@@ -1904,6 +1904,9 @@ fn h2load(port: u16) -> Result<(), String> {
 
 /// `cargo xtask nginx-probe [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) == Some("cache") {
+        return crate::nginx_cache::command(&args[1..]);
+    }
     let (steps, rest) = match args.first().map(String::as_str) {
         Some("steps") => (true, &args[1..]),
         _ => (false, args),

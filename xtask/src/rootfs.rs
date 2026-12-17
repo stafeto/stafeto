@@ -390,7 +390,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 85] = [
+const SYSTEM_PATHS: [&str; 86] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -469,6 +469,8 @@ const SYSTEM_PATHS: [&str; 85] = [
     // The image of `nginx-probe`: the files it fetches and the setting of
     // nginx with one listening socket for all the workers.
     "/www/10k.bin",
+    // The image of `nginx-probe cache`: the page the shell copies to the data volume.
+    "/www/page.html",
     // ... and the file of 1 MiB of the download of nginx on the stack.
     "/www/1m.bin",
     // ... and the small page whose answer times the wake of the idle loop.
@@ -1882,6 +1884,28 @@ fn nginx_files(image: &str) -> Vec<RootFile> {
     files
 }
 
+/// The files of the images of `nginx-probe cache`: those of the probe of nginx with the settings of
+/// tools/nginx/cache.conf (a server on 80 from /data/www, one on 8081 from /tmp/www) and the page
+/// the shell copies into both.
+fn nginx_cache_files(image: &str) -> Vec<RootFile> {
+    let mut files = nginx_files(image);
+    let settings = files
+        .iter_mut()
+        .find(|f| f.path == "/etc/nginx/nginx.conf")
+        .unwrap_or_else(|| panic!("{image}: no /etc/nginx/nginx.conf"));
+    settings.source = Some(Source::Bytes(
+        "nginx-cache.conf",
+        crate::nginx_cache::CONF.as_bytes(),
+    ));
+    files.push(of(
+        "/www/page.html",
+        0o644,
+        ROOT,
+        Source::Bytes("cache-page", crate::nginx_cache::page()),
+    ));
+    files
+}
+
 /// The files of the images of nginx on the stack (`cargo xtask fast-probe
 /// nginx`, `net-vz --fast --nginx`): those of the shell with the network, with
 /// the probe's variant of the settings of `nginx-fast` as the
@@ -2172,6 +2196,8 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-net-steps.img",
     "boot-nginx-probe.img",
     "boot-nginx-probe-steps.img",
+    "boot-nginx-cache.img",
+    "boot-nginx-cache-off.img",
     "boot-nginx-bench.img",
     "boot-nginx-bench-nobuf.img",
     "boot-nginx-bench-vz.img",
@@ -2688,6 +2714,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files
         }
         "boot-nginx-probe.img" | "boot-nginx-probe-steps.img" => nginx_files(name),
+        n if crate::nginx_cache::is_image(n) => nginx_cache_files(n),
         "boot-fast-nginx.img"
         | "boot-fast-nginx-crash.img"
         | "boot-fast-nginx-steps.img"
@@ -4212,6 +4239,8 @@ mod tests {
                 }
                 "boot-nginx-probe.img" => crate::nginx_probe::programs(),
                 "boot-nginx-probe-steps.img" => crate::nginx_probe::steps_programs(),
+                "boot-nginx-cache.img" => crate::nginx_cache::programs(false),
+                "boot-nginx-cache-off.img" => crate::nginx_cache::programs(true),
                 "boot-nginx-bench.img" | "boot-nginx-bench-nobuf.img" => {
                     crate::nginx_bench::programs(false)
                 }

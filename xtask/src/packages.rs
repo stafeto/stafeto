@@ -681,6 +681,7 @@ pub fn check() -> Result<(), String> {
         "boot-net-tls.img",
         "boot-net-tls-steps.img",
         "boot-nginx-probe.img",
+        "boot-nginx-cache.img",
         "boot-nginx-bench.img",
         "boot-nginx-bench-vz-nobuf.img",
         "boot-net-bench.img",
@@ -874,6 +875,8 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-net-vz2-steps.img"
         | "boot-nginx-probe.img"
         | "boot-nginx-probe-steps.img"
+        | "boot-nginx-cache.img"
+        | "boot-nginx-cache-off.img"
         | "boot-fast-probe.img"
         | "boot-fast-probe-steps.img"
         | "boot-fstack-device.img"

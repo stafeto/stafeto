@@ -2226,7 +2226,7 @@ fn a_walk_answered_by_the_cache_still_meets_the_stop_and_the_yield_points() {
         reads,
         "the second walk reads the device"
     );
-    assert!(fs.cache_stats().0 > 0);
+    assert!(fs.cache_stats().meta_hits > 0);
     may_yield.set(true);
     queued.set(true);
     assert_eq!(fs.walk(), Err(Error::Io));

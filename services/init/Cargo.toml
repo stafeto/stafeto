@@ -207,6 +207,9 @@ net-its = []
 # (xtask net-ec2-key; the shell on EC2 does it always).
 net-rc = []
 table-net-probe = []
+# The image of the probe of the cache of file data blocks (xtask nginx-probe cache): the shell with the
+# network service, the Virtio disk and the data file service.
+table-nginx-cache = []
 # The probe's image with both network devices on QEMU.
 table-net-probe-two = []
 # The shell with both network devices on QEMU (xtask fast-probe: a program
