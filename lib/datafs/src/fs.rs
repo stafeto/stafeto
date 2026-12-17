@@ -20,12 +20,16 @@ pub const CACHE_BLOCKS: usize = 512;
 /// The blocks of the cache of file data blocks (`csrc/glue.c`: 64 sets of 4 ways), each of 4 KiB.
 pub const DATA_CACHE_BLOCKS: usize = 256;
 /// The bytes of memory a volume uses at most (`Storage`); the C structure is checked against it.
-/// The cache of metadata blocks is 2 MiB of it (the statics of the service grow by 512 pages) and the cache of file
-/// data blocks 1 MiB (256 pages), with 2 KiB of labels and counters (the last term but one). The 168
-/// KiB of the last term (the state of the C side grew by 187,016 bytes in all, with the larger tables) are the 40 more open files and 16 more directories of the limits FILES 64 and
-/// DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute). The second 128 KiB hold the
-/// window while a walk runs, for a walk that is stopped (stafeto#683). The last 48 KiB are the map of
-/// predecessors of the list of metadata pairs (`PRED_CELLS` cells of 12 bytes in `csrc/glue.c`).
+/// The cache of metadata blocks is 2 MiB of it (512 pages) and the cache of file data blocks 1 MiB
+/// (256 pages): the two terms with `CACHE_BLOCKS` and `DATA_CACHE_BLOCKS`. The last term, 8 KiB, is
+/// the labels of both shares (a block number and a stamp of 4 bytes for each slot: 4 KiB for the 512
+/// slots of metadata and 2 KiB for the 256 slots of data) and 2 KiB for the clocks, counters and flags
+/// of the C side. Of the terms in KiB, the 168 are the open files and directories of the limits FILES
+/// 64 and DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute; the
+/// state of the C side grew by 187,016 bytes with them and the larger tables). The two 128 KiB are the
+/// allocator's window and, for a walk that is stopped (stafeto#683), the second window it keeps while
+/// the walk runs. The last 48 KiB are the map of predecessors of the list of metadata pairs
+/// (`PRED_CELLS` cells of 12 bytes in `csrc/glue.c`).
 pub const STORAGE_BYTES: usize = (56 + 68 + 128 + 128 + 48 + 168 + 48) * 1024
     + (CACHE_BLOCKS + DATA_CACHE_BLOCKS) * 4096
     + 8 * 1024;
@@ -45,7 +49,10 @@ pub struct CacheStats {
 impl CacheStats {
     /// The reads that went to the device.
     pub fn device_reads(&self) -> u32 {
-        self.calls - self.meta_hits - self.data_hits
+        // The counters are 32 bits wide in the C code and wrap; the differences stay right.
+        self.calls
+            .wrapping_sub(self.meta_hits)
+            .wrapping_sub(self.data_hits)
     }
 }
 
@@ -138,6 +145,8 @@ unsafe extern "C" {
     fn datafs_window_state(d: *const c_void, out: *mut u32);
     fn datafs_window_free(d: *const c_void) -> i64;
     fn datafs_cache_stats(d: *const c_void, out: *mut u32);
+    #[cfg(test)]
+    fn datafs_cache_held(d: *const c_void, out: *mut u32);
 }
 
 #[cfg(any(test, feature = "pred-check"))]
@@ -1563,6 +1572,15 @@ pub const fn file_blocks(bytes: u64) -> u64 {
 }
 
 impl<D: Device> Fs<'_, D> {
+    /// The slots of the two caches that hold a block (metadata, data), for the tests of a setup.
+    #[cfg(test)]
+    pub(crate) fn cache_held(&self) -> (u32, u32) {
+        let mut out = [0u32; 2];
+        // SAFETY: as `cache_stats`, and `out` has room for two words.
+        unsafe { datafs_cache_held(self.state.0.as_ptr().cast(), out.as_mut_ptr()) };
+        (out[0], out[1])
+    }
+
     /// The counters of the two caches since the setup.
     pub fn cache_stats(&self) -> CacheStats {
         let mut out = [0u32; 5];

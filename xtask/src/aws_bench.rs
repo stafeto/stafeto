@@ -107,7 +107,6 @@ sleep 7200
 /// its start less its due time, and its latency is the lag plus the time `h2load` logged. The
 /// percentiles of the logged time alone are kept as `raw_p99_us`.
 const SUMMARY_PY: &str = r##"import sys
-from hdrh.histogram import HdrHistogram
 top = 120000000
 rate = float(sys.argv[2])
 rows = []
@@ -118,23 +117,31 @@ for line in open(sys.argv[1]):
 rows.sort()
 step = 1e6 / rate
 t0 = min((r[0] - i * step for i, r in enumerate(rows)), default=0)
-h = HdrHistogram(1, top, 3)
-raw = HdrHistogram(1, top, 3)
+h = []
+raw = []
 bad = lagmax = 0
 for i, (start, code, took) in enumerate(rows):
     if not 200 <= code < 300:
         bad += 1
     lag = max(0, int(start - (t0 + i * step)))
     lagmax = max(lagmax, lag)
-    raw.record_value(min(max(took, 1), top))
-    h.record_value(min(max(lag + took, 1), top))
+    raw.append(min(max(took, 1), top))
+    h.append(min(max(lag + took, 1), top))
+h.sort()
+raw.sort()
+
+
+def at(v, tenths):
+    return v[min(len(v) - 1, len(v) * tenths // 1000)] if v else 0
+
+
 gap = max((b[0] - a[0] for a, b in zip(rows, rows[1:])), default=0)
 print("count=%d" % len(rows))
 print("bad=%d" % bad)
-for name, q in (("p50", 50), ("p90", 90), ("p99", 99), ("p999", 99.9)):
-    print("%s_us=%d" % (name, h.get_value_at_percentile(q)))
-print("max_us=%d" % h.get_max_value())
-print("raw_p99_us=%d" % raw.get_value_at_percentile(99))
+for name, q in (("p50", 500), ("p90", 900), ("p99", 990), ("p999", 999)):
+    print("%s_us=%d" % (name, at(h, q)))
+print("max_us=%d" % (h[-1] if h else 0))
+print("raw_p99_us=%d" % at(raw, 990))
 print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
 "##;
@@ -158,38 +165,38 @@ O=/dev/console
 shutdown -h +@MINUTES@
 STAF=@STAFETO@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
-fail() { echo "$*" | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
+S=/tmp/step.out
+fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
 umask 077
 echo '@KEY@' | base64 -d > /root/key
 cat > /root/summary.py <<'PY'
 @SUMMARY@
 PY
-dnf -y install nghttp2 ethtool python3-pip > /dev/null || fail "dnf install nghttp2 ethtool python3-pip failed"
-pip3 install hdrhistogram > /dev/null || fail "pip3 install hdrhistogram failed"
-command -v h2load > /dev/null || fail "h2load is not in the packages of this image"
+dnf -y install nghttp2 ethtool > $S 2>&1 || fail "dnf install nghttp2 ethtool failed"
+{ command -v h2load && h2load --version; command -v python3 && python3 --version; command -v ethtool; } > $S 2>&1 || { dnf -y install nghttp2 >> $S 2>&1; fail "h2load, python3 or ethtool is missing after the install"; }
 SSH="ssh -i /root/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o LogLevel=ERROR"
-user_of() { if [ "$1" = "$STAF" ]; then echo root; else echo ec2-user; fi; }
+user_of() { if [ "$1" = "$STAF" ]; then echo user; else echo ec2-user; fi; }
 stat_of() { $SSH "$(user_of $1)@$1" 'head -1 /proc/stat' 2> /dev/null; }
 busy_of() { awk '{t=0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6}'; }
 ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
-hz_of() { $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; }
+hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; fi; }
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 delta() { awk -F= 'NR == FNR {a[$1] = $2; next} {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
 url() { echo "http://$1$P"; }
 wait_http() { for i in $(seq 1 240); do
   [ "$(curl -s -m 3 -o /tmp/page.$1 -w '%{http_code}' $(url $2))" = 200 ] && return 0; sleep 5; done; return 1; }
-wait_http stafeto $STAF || fail "the stafeto server does not answer 200 for $P"
-wait_http linux $LIN || fail "the Linux server does not answer 200 for $P"
+wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
+wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail "the Linux server does not answer 200 for $P"; }
 for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
-[ -n "$(stat_of $STAF)" ] || fail "no SSH to the stafeto server (the key of the session)"
-[ -n "$(stat_of $LIN)" ] || fail "no SSH to the Linux server"
+[ -n "$(stat_of $STAF)" ] || { $SSH user@$STAF true > $S 2>&1; fail "no SSH to the stafeto server (the key of the session)"; }
+[ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
-[ "$SA" = "$SB" ] || fail "the two servers serve different bytes for $P"
-ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) 2> /dev/null | sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p'; }
+[ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
+ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
 CA=$(ceiling $STAF); CB=$(ceiling $LIN)
-RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 100) * 100}')
-[ "$RATE" -gt 0 ] || fail "no rate: the ceilings are '$CA' and '$CB'"
+RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
+[ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t1 -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
 {
   echo "rate=$RATE"; echo "seconds=$SECS"; echo "connections=$CONNS"; echo "share=$SHARE"
   echo "ceiling_stafeto=$CA"; echo "ceiling_linux=$CB"
@@ -206,14 +213,19 @@ measure() {
   k=$(( (RATE + 999) / 1000 ))
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * 5)) --rps=$per $(url $host) > /dev/null 2>&1
   local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
+  local c0 c1; c0=$(stat_of $host | busy_of)
   c=$(ceiling $host)
+  c1=$(stat_of $host | busy_of)
+  grep -E '^(finished|requests|status codes|time for request|traffic)' /tmp/ceil.out > /tmp/ceil.keep
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
   local s0 s1; s0=$(stat_of $host | busy_of)
+  rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
   s1=$(stat_of $host | busy_of)
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
-  echo "ceiling=$c"
+  echo "ceiling=$c"; echo "ceiling_busy_ticks=$((c1 - c0))"; echo "ceiling_seconds=$CSECS"
+  sed -n 's/^requests: \(.*\)/ceiling_requests=\1/p; s/^status codes: \(.*\)/ceiling_status=\1/p; s/^time for request: \(.*\)/ceiling_time_for_request=\1/p' /tmp/ceil.keep
   echo "finished_s=$(sed -n 's/^finished in \([0-9.]*\)s.*/\1/p' /tmp/h2.out)"
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
@@ -242,6 +254,44 @@ sleep 3600
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
     .replace("@SUMMARY@", SUMMARY_PY.trim_end())
+}
+
+/// The user data of the client in the diagnostic mode: the stafeto server alone, loaded from one
+/// connection, eight and 64 on port 80 (nginx) and port 8080 (nginx-fast), each run with its whole
+/// `h2load` output as a record. The records `diag-start.txt` and `diag-load-done.txt` bracket the
+/// load, so that the tool saves the console of the server before and after it.
+fn diag_script(stafeto: &str, path: &str, minutes: u64) -> String {
+    r##"#!/bin/bash
+exec 2>/dev/null
+O=/dev/console
+shutdown -h +@MINUTES@
+STAF=@STAFETO@; P=@PATH@
+emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
+S=/tmp/step.out
+fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
+dnf -y install nghttp2 > $S 2>&1 || fail "dnf install nghttp2 failed"
+command -v h2load > $S 2>&1 || fail "h2load is missing after the install"
+for i in $(seq 1 240); do
+  [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://$STAF$P)" = 200 ] && break; sleep 5; done
+curl -sv -m 5 -o /dev/null http://$STAF$P > $S 2>&1 || fail "the stafeto server does not answer for $P"
+for i in $(seq 1 60); do
+  [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://$STAF:8080$P)" = 200 ] && break; sleep 5; done
+curl -sv -m 5 -o /dev/null http://$STAF:8080$P > $S 2>&1 || fail "the stafeto server does not answer on port 8080 for $P"
+echo "h2load=$(h2load --version | head -1)" | emit diag-start.txt
+sleep 45
+for port in 80 8080; do
+  for c in 1 8 64; do
+    { echo "port=$port connections=$c"; h2load --h1 -t1 -m1 -D 15 -c$c http://$STAF:$port$P 2>&1; } | emit diag-$port-c$c.txt
+  done
+done
+echo done | emit diag-load-done.txt
+sleep 100
+echo STAFETO-BENCH-DONE > $O
+sleep 3600
+"##
+    .replace("@STAFETO@", stafeto)
+    .replace("@PATH@", path)
+    .replace("@MINUTES@", &minutes.to_string())
 }
 
 // ---- the records and the report ---------------------------------------------------------------
@@ -354,8 +404,8 @@ impl Run {
     /// that says an allowance was exceeded (the client is the one side both systems have; the
     /// counters of the Linux server are recorded and mark nothing), fewer than 95 % of the answers
     /// the rate asks for or `h2load` taking more than 105 % of the asked time (the schedule fell
-    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals of the rate, above
-    /// 0.5 ms, the rule of `docs/net-bench.md`).
+    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals
+    /// of the rate, above `STALL_US`).
     fn marks(&self) -> Vec<&'static str> {
         let mut m = Vec::new();
         if self.bad > 0 || self.failed > 0 {
@@ -373,12 +423,19 @@ impl Run {
         {
             m.push("saturated");
         }
-        if self.max_gap_us - 4.0 * 1e6 / self.rate > 500.0 {
+        if self.max_gap_us - 4.0 * 1e6 / self.rate > STALL_US {
             m.push("generator");
         }
         m
     }
 }
+
+/// The stall of the load generator that marks a run, in microseconds. The client is a single
+/// vCPU shared by `h2load`, its 64 timers and the network interrupts, and on it the largest gap
+/// between two starts of a clean run is 2.5 to 6.7 ms (the runs of 2026-12-17, all of which had
+/// a logged p99 below 2.2 ms); the 0.5 ms of the Mac loopback marked every one of them. The runs
+/// whose p50 and p99 were lifted by a stall had gaps of 12 to 21 ms, so the line sits at 10 ms.
+const STALL_US: f64 = 10_000.0;
 
 /// The middle of the values (the mean of the two middle ones for an even number), `None` for none.
 fn median(mut v: Vec<f64>) -> Option<f64> {
@@ -402,11 +459,28 @@ struct Meta {
     plan: BTreeMap<String, String>,
 }
 
-/// The median of one number over the unmarked runs of a system.
+/// The runs of a system the medians are taken over: the unmarked ones, and all of them (the
+/// flag is true) when every run of the system is marked, so the table is never empty.
+fn median_pool<'a>(runs: &'a [Run], system: &str) -> (Vec<&'a Run>, bool) {
+    let own: Vec<&Run> = runs.iter().filter(|r| r.system == system).collect();
+    let clean: Vec<&Run> = own
+        .iter()
+        .copied()
+        .filter(|r| r.marks().is_empty())
+        .collect();
+    if clean.is_empty() && !own.is_empty() {
+        (own, true)
+    } else {
+        (clean, false)
+    }
+}
+
+/// The median of one number over the runs of `median_pool`.
 fn system_median(runs: &[Run], system: &str, f: impl Fn(&Run) -> Option<f64>) -> Option<f64> {
     median(
-        runs.iter()
-            .filter(|r| r.system == system && r.marks().is_empty())
+        median_pool(runs, system)
+            .0
+            .into_iter()
             .filter_map(f)
             .collect(),
     )
@@ -497,7 +571,18 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             r.marks().join(", ")
         );
     }
+    let all_marked: Vec<&str> = ["stafeto", "linux"]
+        .into_iter()
+        .filter(|s| median_pool(runs, s).1)
+        .collect();
     let _ = writeln!(o, "\nMedians of the runs without marks:\n");
+    if !all_marked.is_empty() {
+        let _ = writeln!(
+            o,
+            "Every run of {} is marked, so its medians are over all its runs, marks included.\n",
+            all_marked.join(" and ")
+        );
+    }
     let _ = writeln!(
         o,
         "| system | runs | ceiling req/s | p50 ms | p99 ms | p99.9 ms | CPU us/answer |"
@@ -505,10 +590,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let _ = writeln!(o, "|---|---|---|---|---|---|---|");
     let med = |sys: &str, f: fn(&Run) -> Option<f64>| system_median(runs, sys, f);
     for sys in ["stafeto", "linux"] {
-        let n = runs
-            .iter()
-            .filter(|r| r.system == sys && r.marks().is_empty())
-            .count();
+        let n = median_pool(runs, sys).0.len();
         let _ = writeln!(
             o,
             "| {sys} | {n} | {} | {} | {} | {} | {} |",
@@ -545,7 +627,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians. Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -735,6 +817,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         Some(a) => a,
         None => neighbour_ami()?,
     };
+    let diag = args.iter().any(|a| a == "--diag");
     let s = Session::open(flag(args, "--session"))?;
     let expires = utc_stamp(now_epoch() + lifetime * 3600);
     let started = Instant::now();
@@ -760,15 +843,19 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
-            &client_script(
-                &stafeto_ip,
-                &linux_ip,
-                &path,
-                rounds,
-                seconds,
-                lifetime * 60,
-                &base64(&key_text).replace('\n', ""),
-            ),
+            &if diag {
+                diag_script(&stafeto_ip, &path, lifetime * 60)
+            } else {
+                client_script(
+                    &stafeto_ip,
+                    &linux_ip,
+                    &path,
+                    rounds,
+                    seconds,
+                    lifetime * 60,
+                    &base64(&key_text).replace('\n', ""),
+                )
+            },
         )?;
         let launch_one =
             |ami: &str, user_data: Option<&Path>, ip: &str, public: bool, key: Option<&str>| {
@@ -805,8 +892,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             };
         // The servers first, the client last: its script waits for them anyway.
         let (stafeto_id, _) = launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?;
-        let (linux_id, _) =
-            launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?;
+        let linux_id = if diag {
+            String::new()
+        } else {
+            launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?.0
+        };
         let (client_id, _) = launch_one(&linux_ami, Some(&client_file), &client_ip, true, None)?;
         println!(
             "bench: machines {}, {}, {} are up; waiting for the client's records (at most {} min)",
@@ -819,6 +909,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let mut got: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let out = s.dir.join("bench");
         std::fs::create_dir_all(out.join("records")).map_err(|e| e.to_string())?;
+        // The console of the stafeto server before the load (the plan, or the start of the
+        // diagnostic) and after it, for the counters of the network service.
+        let save_server_console = |name: &str| {
+            let _ = std::fs::write(out.join(name), console(&stafeto_id).unwrap_or_default());
+        };
         loop {
             std::thread::sleep(Duration::from_secs(15));
             let text = console(&client_id).unwrap_or_default();
@@ -826,6 +921,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 if got.get(&k) != Some(&v) {
                     let _ = std::fs::write(out.join("records").join(&k), &v);
                     println!("bench: record {k}");
+                    if k == "plan.txt" || k == "diag-start.txt" {
+                        save_server_console("stafeto-console-before.log");
+                    }
                     got.insert(k, v);
                 }
             }
@@ -839,6 +937,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             }
         }
         let _ = std::fs::write(out.join("client-console.log"), &consoles);
+        // The console of an instance trails the instance by up to a minute.
+        std::thread::sleep(Duration::from_secs(60));
+        save_server_console("stafeto-console-after.log");
         if consoles.contains(FAILED_LINE) {
             let why = got
                 .get("failed.txt")
@@ -853,6 +954,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 got.len(),
                 out.display()
             ));
+        }
+        if diag {
+            for (k, v) in &got {
+                if k.starts_with("diag-") {
+                    println!("---- {k}\n{}", String::from_utf8_lossy(v));
+                }
+            }
+            println!("bench: the records and consoles are in {}", out.display());
+            return Ok(());
         }
         let (plan, runs, bad) = collect(&got);
         for b in &bad {
@@ -985,10 +1095,49 @@ mod tests {
         r.count = 100_000;
         assert_eq!(r.marks(), ["saturated"]);
         let mut r = runs[0].clone();
-        r.max_gap_us = 4.0 * 1e6 / r.rate + 501.0;
+        r.max_gap_us = 4.0 * 1e6 / r.rate + STALL_US + 1.0;
         assert_eq!(r.marks(), ["generator"]);
-        r.max_gap_us = 4.0 * 1e6 / r.rate + 400.0;
+        r.max_gap_us = 4.0 * 1e6 / r.rate + STALL_US - 1.0;
         assert!(r.marks().is_empty());
+    }
+
+    /// The run of 2026-12-17 on c6g.medium at 4600 a second: the clean runs had gaps of 2.5 to
+    /// 6.7 ms and were all marked by the old line of 0.5 ms; the runs with a stall had 12 to 21 ms.
+    #[test]
+    fn the_gaps_of_the_clean_aws_runs_are_kept_and_a_real_stall_is_marked() {
+        let (_, runs) = fixture();
+        let mut r = runs[0].clone();
+        r.rate = 4600.0;
+        r.seconds = 30.0;
+        r.count = 138_000;
+        r.finished_s = None;
+        for gap in [2536.0, 4169.0, 4540.0, 5131.0, 5602.0, 5664.0, 6742.0] {
+            r.max_gap_us = gap;
+            assert!(r.marks().is_empty(), "{gap}: {:?}", r.marks());
+        }
+        for gap in [12160.0, 14180.0, 21121.0] {
+            r.max_gap_us = gap;
+            assert_eq!(r.marks(), ["generator"], "{gap}");
+        }
+    }
+
+    #[test]
+    fn the_medians_are_over_all_runs_when_every_run_of_a_system_is_marked() {
+        let (meta, runs) = fixture();
+        let mut runs = runs;
+        for r in runs.iter_mut().filter(|r| r.system == "linux") {
+            r.bad = 1;
+        }
+        let md = report_md(&meta, &runs);
+        assert!(
+            md.contains("Every run of linux is marked, so its medians are over all its runs"),
+            "{md}"
+        );
+        assert!(!md.contains("| linux | 0 |"), "{md}");
+        assert!(!md.contains("Every run of stafeto"), "{md}");
+        // With a clean run in each system there is no such line.
+        let (meta, runs) = fixture();
+        assert!(!report_md(&meta, &runs).contains("Every run of"));
     }
 
     #[test]
@@ -1085,7 +1234,22 @@ mod tests {
         );
         assert!(client.contains("ROUNDS=5; SECS=30; CSECS=15; CONNS=64; SHARE=50"));
         assert!(client.contains("echo 'S0VZ' | base64 -d"));
-        assert!(client.contains("HdrHistogram") && client.contains("h2load --h1"));
+        assert!(
+            !client.contains("pip3") && !client.contains("hdrh") && client.contains("h2load --h1")
+        );
+        // The stafeto image takes the key pair for `user`; root is reached with doas.
+        assert!(client.contains("then echo user; else echo ec2-user"));
+        assert!(!client.contains("root@"));
+        // The log of the latencies is made anew for each run, the stafeto clock is 100 Hz, and the
+        // ceiling keeps its own output and reads /proc/stat around it.
+        assert!(client.contains("rm -f /tmp/lat.tsv\n  h2load"));
+        assert!(client.contains("if [ \"$1\" = \"$STAF\" ]; then echo 100;"));
+        assert!(client.contains("> /tmp/ceil.out 2>&1"));
+        assert!(client.contains("echo \"ceiling_busy_ticks=$((c1 - c0))\""));
+        let diag = diag_script("10.0.0.201", "/index.html", 60);
+        assert!(!diag.contains('@'));
+        assert!(diag.contains("for port in 80 8080") && diag.contains("for c in 1 8 64"));
+        assert!(diag.contains("-D 15 -c$c http://$STAF:$port$P"));
         // The rounds alternate: odd begin with stafeto, even with Linux.
         assert!(client.contains("set -- stafeto $STAF linux $LIN"));
         assert!(client.contains("set -- linux $LIN stafeto $STAF"));
@@ -1123,14 +1287,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("stafeto-summary-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("hdrh")).unwrap();
-        std::fs::write(dir.join("hdrh/__init__.py"), "").unwrap();
-        // A stand-in of the HdrHistogram package: exact percentiles over the recorded values.
-        std::fs::write(
-            dir.join("hdrh/histogram.py"),
-            "class HdrHistogram:\n    def __init__(self, lo, hi, digits):\n        self.v = []\n    def record_value(self, x):\n        self.v.append(x)\n    def get_value_at_percentile(self, q):\n        v = sorted(self.v)\n        return v[min(len(v) - 1, int(len(v) * q / 100))]\n    def get_max_value(self):\n        return max(self.v)\n",
-        )
-        .unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("summary.py"), SUMMARY_PY).unwrap();
         let mut log = String::new();
         for i in 0..100u64 {
@@ -1139,10 +1296,10 @@ mod tests {
         }
         std::fs::write(dir.join("lat.tsv"), log).unwrap();
         let o = Command::new("python3")
+            .arg("-I")
             .arg(dir.join("summary.py"))
             .arg(dir.join("lat.tsv"))
             .arg("1000")
-            .env("PYTHONPATH", &dir)
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -1158,6 +1315,8 @@ mod tests {
         assert_eq!(kv["max_us"], "51000");
         assert_eq!(kv["p99_us"], "51000");
         assert_eq!(kv["p50_us"], "51000");
+        assert_eq!(kv["p90_us"], "51000");
+        assert_eq!(kv["p999_us"], "51000");
         assert_eq!(kv["max_gap_us"], "51000");
     }
 

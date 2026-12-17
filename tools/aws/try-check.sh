@@ -14,13 +14,14 @@
 #   0. A fresh worktree needs its dependencies built once, before step 1 (without them
 #      `cargo xtask aws image` stops with "build its package first"):
 #        cargo xtask relibc
-#        tools/build-busybox.py
-#        tools/build-dropbear.py
-#        tools/build-openssl.py
-#        tools/build-curl.py
-#        tools/build-nginx.py
-#        tools/build-fstack.py
-#      (one run each; about four minutes in all).
+#        python3 tools/build-busybox.py
+#        python3 tools/build-doas.py
+#        python3 tools/build-dropbear.py
+#        python3 tools/build-openssl.py
+#        python3 tools/build-curl.py
+#        python3 tools/build-nginx.py
+#        python3 tools/build-fstack.py
+#      (one run each; about four minutes in all; the scripts have no execute bit, so they run through python3).
 #      On macOS the C parts of littlefs are archived with the `llvm-ar` of the Rust toolchain (lib/datafs/build.rs,
 #      component `llvm-tools`), so no `AR` is set; Apple's `ar` leaves ELF archives with no symbol index.
 #   1. Build and register the image (nginx, nginx-fast, Dropbear, pkg and the page are in it):
