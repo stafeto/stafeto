@@ -1,0 +1,6 @@
+buffers 64
+switch 3
+flows 4096
+instances 2
+tso on
+handover off
