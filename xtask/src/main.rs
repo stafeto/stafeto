@@ -195,7 +195,7 @@ mod workflows;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const KERNEL_TARGET: &str = "aarch64-unknown-none-softfloat";
@@ -4480,6 +4480,66 @@ fn write_boot_image_with(
 /// `write_boot_image_with` with `extra` files in the image's table of
 /// files after those `rootfs::files_of(name)` lists (os-test's tests).
 fn write_boot_image_files(
+    name: &str,
+    programs: &[ImageProgram],
+    profile: Profile,
+    env: &[(&str, &str)],
+    extra: Vec<rootfs::RootFile>,
+) -> Result<PathBuf, String> {
+    // The jobs of `ci` run as threads of one process, and jobs that differ in the programs or the
+    // features of one image name (a probe and its breaks) write the same files under `target/`.
+    // The lock of the name holds from the first copy of an ELF file to the end of the image, and the
+    // job boots a copy of its own.
+    let lock = image_lock(name);
+    let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
+    let own = private_image(name, &shared)?;
+    println!("boot image of this job: {}", own.display());
+    Ok(own)
+}
+
+/// The lock of the image `name`: one for every job that writes it, a different one for another
+/// image.
+fn image_lock(name: &str) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<Vec<(String, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, lock)) = locks.iter().find(|(n, _)| n == name) {
+        return Arc::clone(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.push((name.to_owned(), Arc::clone(&lock)));
+    lock
+}
+
+/// A copy of the written image `shared` under a name of its own (`target/private-images/`): the
+/// copies of one image name differ by the number of the call, so two jobs never boot one file. A
+/// copy that is a day old is removed when the first one of a run is made.
+fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PRUNE: std::sync::Once = std::sync::Once::new();
+    let dir = target_dir().join("private-images");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    PRUNE.call_once(|| {
+        let old = std::time::Duration::from_secs(24 * 3600);
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let age = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a > old) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    });
+    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stem = name.strip_suffix(".img").unwrap_or(name);
+    let own = dir.join(format!("{stem}-{}-{n}.img", std::process::id()));
+    std::fs::copy(shared, &own).map_err(|e| format!("{}: {e}", shared.display()))?;
+    Ok(own)
+}
+
+fn write_shared_boot_image(
     name: &str,
     programs: &[ImageProgram],
     profile: Profile,
@@ -19435,6 +19495,32 @@ mod tests {
     /// The kernel tests wake their threads through timers of programs
     /// (spec 10): the test builds keep no deadline of their own for the
     /// kernel's timer to serve besides the programs' timers.
+    /// Two jobs of one probe family (a probe and its breaks write one image name) get different
+    /// files with the same content, and one lock serves one name only.
+    #[test]
+    fn two_jobs_of_one_image_name_boot_different_files() {
+        let shared = std::env::temp_dir().join(format!("stafeto-private-test-{}.img", unique_id()));
+        std::fs::write(&shared, b"image").unwrap();
+        let first = private_image("boot-family.img", &shared).unwrap();
+        let second = private_image("boot-family.img", &shared).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, shared);
+        assert_eq!(std::fs::read(&first).unwrap(), b"image");
+        std::fs::write(&shared, b"other").unwrap();
+        assert_eq!(std::fs::read(&second).unwrap(), b"image");
+        assert!(Arc::ptr_eq(
+            &image_lock("boot-family.img"),
+            &image_lock("boot-family.img")
+        ));
+        assert!(!Arc::ptr_eq(
+            &image_lock("boot-family.img"),
+            &image_lock("boot-other.img")
+        ));
+        for f in [first, second, shared] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
     #[test]
     fn kernel_tests_keep_no_deadline_of_their_own() {
         let found: Vec<_> = texts(&["kernel/src"])
