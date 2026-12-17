@@ -179,7 +179,7 @@ user_of() { if [ "$1" = "$STAF" ]; then echo user; else echo ec2-user; fi; }
 stat_of() { $SSH "$(user_of $1)@$1" 'head -1 /proc/stat' 2> /dev/null; }
 busy_of() { awk '{t=0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6}'; }
 ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
-hz_of() { $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; }
+hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; fi; }
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 delta() { awk -F= 'NR == FNR {a[$1] = $2; next} {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
@@ -193,7 +193,7 @@ for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
 [ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
-ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) 2> /dev/null | sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p'; }
+ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
 CA=$(ceiling $STAF); CB=$(ceiling $LIN)
 RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
 [ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t1 -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
@@ -213,14 +213,19 @@ measure() {
   k=$(( (RATE + 999) / 1000 ))
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * 5)) --rps=$per $(url $host) > /dev/null 2>&1
   local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
+  local c0 c1; c0=$(stat_of $host | busy_of)
   c=$(ceiling $host)
+  c1=$(stat_of $host | busy_of)
+  grep -E '^(finished|requests|status codes|time for request|traffic)' /tmp/ceil.out > /tmp/ceil.keep
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
   local s0 s1; s0=$(stat_of $host | busy_of)
+  rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
   s1=$(stat_of $host | busy_of)
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
-  echo "ceiling=$c"
+  echo "ceiling=$c"; echo "ceiling_busy_ticks=$((c1 - c0))"; echo "ceiling_seconds=$CSECS"
+  sed -n 's/^requests: \(.*\)/ceiling_requests=\1/p; s/^status codes: \(.*\)/ceiling_status=\1/p; s/^time for request: \(.*\)/ceiling_time_for_request=\1/p' /tmp/ceil.keep
   echo "finished_s=$(sed -n 's/^finished in \([0-9.]*\)s.*/\1/p' /tmp/h2.out)"
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
@@ -249,6 +254,44 @@ sleep 3600
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
     .replace("@SUMMARY@", SUMMARY_PY.trim_end())
+}
+
+/// The user data of the client in the diagnostic mode: the stafeto server alone, loaded from one
+/// connection, eight and 64 on port 80 (nginx) and port 8080 (nginx-fast), each run with its whole
+/// `h2load` output as a record. The records `diag-start.txt` and `diag-load-done.txt` bracket the
+/// load, so that the tool saves the console of the server before and after it.
+fn diag_script(stafeto: &str, path: &str, minutes: u64) -> String {
+    r##"#!/bin/bash
+exec 2>/dev/null
+O=/dev/console
+shutdown -h +@MINUTES@
+STAF=@STAFETO@; P=@PATH@
+emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
+S=/tmp/step.out
+fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
+dnf -y install nghttp2 > $S 2>&1 || fail "dnf install nghttp2 failed"
+command -v h2load > $S 2>&1 || fail "h2load is missing after the install"
+for i in $(seq 1 240); do
+  [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://$STAF$P)" = 200 ] && break; sleep 5; done
+curl -sv -m 5 -o /dev/null http://$STAF$P > $S 2>&1 || fail "the stafeto server does not answer for $P"
+for i in $(seq 1 60); do
+  [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://$STAF:8080$P)" = 200 ] && break; sleep 5; done
+curl -sv -m 5 -o /dev/null http://$STAF:8080$P > $S 2>&1 || fail "the stafeto server does not answer on port 8080 for $P"
+echo "h2load=$(h2load --version | head -1)" | emit diag-start.txt
+sleep 45
+for port in 80 8080; do
+  for c in 1 8 64; do
+    { echo "port=$port connections=$c"; h2load --h1 -t1 -m1 -D 15 -c$c http://$STAF:$port$P 2>&1; } | emit diag-$port-c$c.txt
+  done
+done
+echo done | emit diag-load-done.txt
+sleep 100
+echo STAFETO-BENCH-DONE > $O
+sleep 3600
+"##
+    .replace("@STAFETO@", stafeto)
+    .replace("@PATH@", path)
+    .replace("@MINUTES@", &minutes.to_string())
 }
 
 // ---- the records and the report ---------------------------------------------------------------
@@ -742,6 +785,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         Some(a) => a,
         None => neighbour_ami()?,
     };
+    let diag = args.iter().any(|a| a == "--diag");
     let s = Session::open(flag(args, "--session"))?;
     let expires = utc_stamp(now_epoch() + lifetime * 3600);
     let started = Instant::now();
@@ -767,15 +811,19 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
-            &client_script(
-                &stafeto_ip,
-                &linux_ip,
-                &path,
-                rounds,
-                seconds,
-                lifetime * 60,
-                &base64(&key_text).replace('\n', ""),
-            ),
+            &if diag {
+                diag_script(&stafeto_ip, &path, lifetime * 60)
+            } else {
+                client_script(
+                    &stafeto_ip,
+                    &linux_ip,
+                    &path,
+                    rounds,
+                    seconds,
+                    lifetime * 60,
+                    &base64(&key_text).replace('\n', ""),
+                )
+            },
         )?;
         let launch_one =
             |ami: &str, user_data: Option<&Path>, ip: &str, public: bool, key: Option<&str>| {
@@ -812,8 +860,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             };
         // The servers first, the client last: its script waits for them anyway.
         let (stafeto_id, _) = launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?;
-        let (linux_id, _) =
-            launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?;
+        let linux_id = if diag {
+            String::new()
+        } else {
+            launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?.0
+        };
         let (client_id, _) = launch_one(&linux_ami, Some(&client_file), &client_ip, true, None)?;
         println!(
             "bench: machines {}, {}, {} are up; waiting for the client's records (at most {} min)",
@@ -826,6 +877,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let mut got: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let out = s.dir.join("bench");
         std::fs::create_dir_all(out.join("records")).map_err(|e| e.to_string())?;
+        // The console of the stafeto server before the load (the plan, or the start of the
+        // diagnostic) and after it, for the counters of the network service.
+        let save_server_console = |name: &str| {
+            let _ = std::fs::write(out.join(name), console(&stafeto_id).unwrap_or_default());
+        };
         loop {
             std::thread::sleep(Duration::from_secs(15));
             let text = console(&client_id).unwrap_or_default();
@@ -833,6 +889,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 if got.get(&k) != Some(&v) {
                     let _ = std::fs::write(out.join("records").join(&k), &v);
                     println!("bench: record {k}");
+                    if k == "plan.txt" || k == "diag-start.txt" {
+                        save_server_console("stafeto-console-before.log");
+                    }
                     got.insert(k, v);
                 }
             }
@@ -846,6 +905,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             }
         }
         let _ = std::fs::write(out.join("client-console.log"), &consoles);
+        // The console of an instance trails the instance by up to a minute.
+        std::thread::sleep(Duration::from_secs(60));
+        save_server_console("stafeto-console-after.log");
         if consoles.contains(FAILED_LINE) {
             let why = got
                 .get("failed.txt")
@@ -860,6 +922,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 got.len(),
                 out.display()
             ));
+        }
+        if diag {
+            for (k, v) in &got {
+                if k.starts_with("diag-") {
+                    println!("---- {k}\n{}", String::from_utf8_lossy(v));
+                }
+            }
+            println!("bench: the records and consoles are in {}", out.display());
+            return Ok(());
         }
         let (plan, runs, bad) = collect(&got);
         for b in &bad {
@@ -1098,6 +1169,16 @@ mod tests {
         // The stafeto image takes the key pair for `user`; root is reached with doas.
         assert!(client.contains("then echo user; else echo ec2-user"));
         assert!(!client.contains("root@"));
+        // The log of the latencies is made anew for each run, the stafeto clock is 100 Hz, and the
+        // ceiling keeps its own output and reads /proc/stat around it.
+        assert!(client.contains("rm -f /tmp/lat.tsv\n  h2load"));
+        assert!(client.contains("if [ \"$1\" = \"$STAF\" ]; then echo 100;"));
+        assert!(client.contains("> /tmp/ceil.out 2>&1"));
+        assert!(client.contains("echo \"ceiling_busy_ticks=$((c1 - c0))\""));
+        let diag = diag_script("10.0.0.201", "/index.html", 60);
+        assert!(!diag.contains('@'));
+        assert!(diag.contains("for port in 80 8080") && diag.contains("for c in 1 8 64"));
+        assert!(diag.contains("-D 15 -c$c http://$STAF:$port$P"));
         // The rounds alternate: odd begin with stafeto, even with Linux.
         assert!(client.contains("set -- stafeto $STAF linux $LIN"));
         assert!(client.contains("set -- linux $LIN stafeto $STAF"));
