@@ -281,6 +281,10 @@ pub fn handle(ack: Ack) {
         SGI_LOCK if gic::sgi_from(&ack, 0) && LOCK_GO[me].swap(0, Ordering::Acquire) != 0 => {
             lock_rounds(me)
         }
+        #[cfg(feature = "console-probe")]
+        SGI_LOCK if gic::sgi_from(&ack, 0) && CON_GO[me].swap(0, Ordering::Acquire) != 0 => {
+            console_rounds(me)
+        }
         _ => {}
     }
     gic::end(ack);
@@ -422,6 +426,80 @@ pub fn lock_probe() {
         "obj        {cpus} CPUs, {expected} sections: exclusion ok, longest wait {} ticks",
         LOCK_WAIT.load(Ordering::Relaxed)
     );
+}
+
+/// `CON_GO[cpu]`: CPU 0 asks the CPU to write the lines of the probe of the console.
+#[cfg(feature = "console-probe")]
+static CON_GO: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
+/// `CON_DONE[cpu]`: the CPU wrote the lines of the phase.
+#[cfg(feature = "console-probe")]
+static CON_DONE: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
+/// The CPUs that came to the start of a phase, summed over the phases: a CPU
+/// writes once it sees the CPUs of this phase and the earlier ones there.
+#[cfg(feature = "console-probe")]
+static CON_READY: AtomicU64 = AtomicU64::new(0);
+/// The phase now running: 0, 1 and 2 are the letters A, B and C of the lines.
+#[cfg(feature = "console-probe")]
+static CON_PHASE: AtomicU8 = AtomicU8::new(0);
+
+/// Lines each CPU writes in a phase of the probe of the console.
+#[cfg(feature = "console-probe")]
+pub const CON_LINES: usize = 100;
+
+/// One CPU's lines of a phase: it waits for the others at the start, then writes
+/// CON_LINES lines of 63 bytes with `kprintln!`, `smp con P C NN` and `x`s, as fast as
+/// it can. CPU 0 writes to the port, the others into their logs, which show on the port
+/// while the kernel has it.
+#[cfg(feature = "console-probe")]
+fn console_rounds(me: usize) {
+    let phase = CON_PHASE.load(Ordering::Acquire);
+    let cpus = cpus() as u64;
+    CON_READY.fetch_add(1, Ordering::AcqRel);
+    while CON_READY.load(Ordering::Acquire) < cpus * (u64::from(phase) + 1) {
+        core::hint::spin_loop();
+    }
+    let letter = char::from(b'A' + phase);
+    for n in 0..CON_LINES {
+        kprintln!("smp con {letter} {me} {n:02} {:x<48}", "");
+    }
+    CON_DONE[me].store(1, Ordering::Release);
+}
+
+/// The probe of the console's lines, on CPU 0, with every CPU up (xtask smp-console): in
+/// three phases every CPU writes CON_LINES lines at once. A: the kernel has the port. B:
+/// a device window covers it, as a driver's does: no line of the kernel may reach the
+/// port, CPU 0's included. C: the window is gone. Then the machine powers off, so that no
+/// init shows what the logs hold.
+#[cfg(feature = "console-probe")]
+pub fn console_probe() {
+    let cpus = cpus();
+    for phase in 0..3u8 {
+        if phase == 1 {
+            crate::console::window_made(0x0900_0000, 1);
+        }
+        for done in &CON_DONE {
+            done.store(0, Ordering::Release);
+        }
+        CON_PHASE.store(phase, Ordering::Release);
+        for (to, go) in CON_GO.iter().enumerate().take(cpus).skip(1) {
+            go.store(1, Ordering::Release);
+            gic::send_sgi(to, SGI_LOCK);
+        }
+        console_rounds(0);
+        let limit = timer::now() + WAIT_SECONDS * timer::frequency();
+        while (0..cpus).any(|c| CON_DONE[c].load(Ordering::Acquire) == 0) {
+            if timer::now() > limit {
+                panic!("console probe: a CPU did not finish its lines");
+            }
+            core::hint::spin_loop();
+        }
+        if phase == 1 {
+            crate::console::window_gone(0x0900_0000, 1);
+        }
+    }
+    kprintln!("smp con done");
+    crate::console::drain();
+    crate::psci::system_off()
 }
 
 /// What the probe of the period retires: a node, and whether the period

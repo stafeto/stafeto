@@ -122,6 +122,11 @@ break-asid-flush = ["asid-probe", "kcore/break-flush"]
 break-asid-aside = ["asid-probe", "kcore/break-aside"]
 break-asid-retire = ["asid-probe"]
 break-unmap-local = ["karch/break-unmap-local"]
+# Every CPU writes lines at once, with and without a device window over the console's
+# port, and the machine powers off (xtask smp-console).
+console-probe = []
+# The lines of the console go out with no lock on the port: the probe must fail.
+break-port-lock = ["console-probe"]
 # The CPUs poll in the idle loop everywhere (idle-poll), or nowhere
 # (no-idle-poll); with neither, where kcore::idlepoll::enabled says (the MIDR
 # of a guest of Apple's hypervisor).

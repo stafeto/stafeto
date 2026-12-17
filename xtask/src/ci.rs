@@ -422,6 +422,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("smp 4 probes EL2 GICv3", 34),
     ("smp 4 checks", 35),
     ("smp 4 cpu check", 7),
+    ("smp 4 console lines", 10),
     ("console dialog 512M", 2),
     ("trace dialog 512M", 7),
     ("console dialog GICv3", 2),

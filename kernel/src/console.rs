@@ -18,12 +18,22 @@
 //! into the kernel log of that CPU, which the console's driver shows with
 //! the rings of the other CPUs, and no lock is needed; a report that ends
 //! in a panic writes from whichever CPU it is on, once it took the port
-//! back (`take_back`). Interrupts are masked in the kernel: atomics with
-//! relaxed order stand for a lock.
+//! back (`take_back`). While a device window covers the port CPU 0 writes
+//! to the log as well: the port's driver is its only writer. Every write
+//! to the port, whole `kprintln!` line or record of the log, goes out under
+//! one spin lock (`PORT_LOCK`), so that the bytes of two CPUs never mix in a
+//! line: a `kprintln!` line is formatted into a stack buffer first and goes
+//! out in one write when it fits. The wait for the lock is at most the
+//! lines the other CPUs write ahead, each of up to `LINE` bytes; the panic
+//! path waits for it a bounded time and writes without it after that.
+//! Interrupts are masked in the kernel: atomics stand for a lock.
 
 use crate::arch::{mmio, timer};
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU32, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use kboot::bootinfo::{BootInfo, Region};
 use kcore::console::{self as rules, FR_TXFF, covers};
 use kcore::layout::LINEAR_BASE;
@@ -56,11 +66,65 @@ static WINDOWS: AtomicU32 = AtomicU32::new(0);
 static RETURNED: AtomicBool = AtomicBool::new(false);
 /// A report that ends in a panic took the port: its CPU writes to it.
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// The lock of the port: held by the CPU that puts bytes on it.
+static PORT_LOCK: AtomicBool = AtomicBool::new(false);
+/// A panic waited for `PORT_LOCK` for the whole bound: whoever holds it is
+/// stuck, and the panic path writes without it from now on.
+static LOCK_GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
-/// Whether this CPU writes to the port: there is one, and this is CPU 0 or
-/// a report that ends in a panic has it.
+/// The bytes of a line `print` puts out in one piece.
+const LINE: usize = 128;
+
+/// Whether this CPU writes to the port: a report that ends in a panic has
+/// it, or the kernel has it (no device window covers it) and this is CPU 0.
 fn writes_to_port() -> bool {
-    port().size > 0 && (crate::arch::cpu::this().index() == 0 || TAKEN.load(Relaxed))
+    port().size > 0
+        && (TAKEN.load(Relaxed) || (crate::arch::cpu::this().index() == 0 && is_kernels()))
+}
+
+/// The holder of `PORT_LOCK`, or of nothing after a panic gave up the wait.
+struct PortHeld(bool);
+
+impl Drop for PortHeld {
+    fn drop(&mut self) {
+        if self.0 {
+            PORT_LOCK.store(false, Release);
+        }
+    }
+}
+
+/// Takes the lock of the port: a spin while the kernel runs, as long as the
+/// other CPUs' lines take. A report that ends in a panic waits 50 ms of the
+/// counter for it, once; a holder that did not let go by then is stuck, and
+/// the report goes on without the lock. The feature `break-port-lock` takes
+/// none (xtask smp-console).
+fn lock_port() -> PortHeld {
+    if cfg!(feature = "break-port-lock") {
+        return PortHeld(false);
+    }
+    let try_take = || {
+        PORT_LOCK
+            .compare_exchange_weak(false, true, Acquire, Relaxed)
+            .is_ok()
+    };
+    if !TAKEN.load(Relaxed) {
+        while !try_take() {
+            core::hint::spin_loop();
+        }
+        return PortHeld(true);
+    }
+    if LOCK_GIVEN_UP.load(Relaxed) {
+        return PortHeld(false);
+    }
+    let deadline = timer::now().saturating_add(timer::frequency() / 20);
+    while !try_take() {
+        if timer::now() >= deadline {
+            LOCK_GIVEN_UP.store(true, Relaxed);
+            return PortHeld(false);
+        }
+        core::hint::spin_loop();
+    }
+    PortHeld(true)
 }
 
 fn port() -> Region {
@@ -222,10 +286,17 @@ fn putc_16550(byte: u8) {
 }
 
 /// Writes `bytes` to the port as they are, but for a CR before each LF,
-/// waiting for room in the transmit FIFO; the port is set up first when
-/// the last window over it went since the last write (spec 3.2). Nothing
-/// without a port.
+/// waiting for room in the transmit FIFO, all of them under the lock of the
+/// port: no other CPU's bytes come between them. The port is set up first
+/// when the last window over it went since the last write (spec 3.2).
+/// Nothing without a port.
 pub fn write_bytes(bytes: &[u8]) {
+    let _held = lock_port();
+    put_bytes(bytes);
+}
+
+/// The bytes of `write_bytes`, with the lock taken.
+fn put_bytes(bytes: &[u8]) {
     if RETURNED.swap(false, Relaxed) {
         set_up();
     }
@@ -282,11 +353,51 @@ pub fn writer() -> impl Write {
     Console
 }
 
-/// `args` to the port; with none, into the kernel log as one text of the
-/// kernel, in as few records as it fills (spec 3.2, 16.3).
+/// A line on its way to the port: formatted here, outside the lock, so that
+/// what the arguments do while they format (a panic of a `Display`, a long
+/// wait) never holds the port. A line longer than `LINE` goes out in pieces
+/// of `LINE`.
+struct Line {
+    buf: [u8; LINE],
+    len: usize,
+}
+
+impl Line {
+    fn flush(&mut self) {
+        if self.len > 0 {
+            write_bytes(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+}
+
+impl Write for Line {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let mut rest = s.as_bytes();
+        while !rest.is_empty() {
+            let n = rest.len().min(LINE - self.len);
+            self.buf[self.len..self.len + n].copy_from_slice(&rest[..n]);
+            self.len += n;
+            rest = &rest[n..];
+            if self.len == LINE {
+                self.flush();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `args` to the port, in one write under the port's lock when they fit
+/// `LINE` bytes; with no port for this CPU, into the kernel log as one text
+/// of the kernel, in as few records as it fills (spec 3.2, 16.3).
 pub fn print(args: fmt::Arguments<'_>) {
     if writes_to_port() {
-        let _ = Console.write_fmt(args);
+        let mut line = Line {
+            buf: [0; LINE],
+            len: 0,
+        };
+        let _ = line.write_fmt(args);
+        line.flush();
     } else {
         crate::log::kernel(|w| {
             let _ = w.write_fmt(args);

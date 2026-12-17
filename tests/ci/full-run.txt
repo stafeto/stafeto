@@ -184,6 +184,7 @@ lane 0: init fault
 lane 0: panic log
 lane 0: fault report
 lane 0: smp 4 cpu check
+lane 0: smp 4 console lines
 lane 0: stack overflow
 lane 0: test build symbols
 lane 0: strict panic

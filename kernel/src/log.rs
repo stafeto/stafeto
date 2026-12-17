@@ -53,7 +53,8 @@ pub const LOG_RECORDS: usize = 256;
 /// Written by `irq_ack` under `OBJ` and by the first record after it.
 static LOG_ARMED: AtomicBool = AtomicBool::new(false);
 
-/// A record's `bytes` on the kernel's port: a piece of a line longer than a
+/// A record's `bytes` on the kernel's port, in one write under the port's lock
+/// (console::write_bytes): a piece of a line longer than a
 /// record without its header (console_line::strip). A function of its own,
 /// so that the code of `record` keeps its form for `wcet bound`.
 #[inline(never)]
