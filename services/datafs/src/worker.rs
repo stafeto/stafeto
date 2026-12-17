@@ -450,7 +450,32 @@ impl Disk {
     fn cell() -> *mut u8 {
         BUFFER_AT as *mut u8
     }
+
+    /// Sleeps on the timer of the disk until `PROBE_DISK_DELAY_US` after `sent` (the sleep of a read of
+    /// an EBS volume: the CPU is free meanwhile).
+    #[cfg(feature = "probe-disk-delay")]
+    fn delay_until(&self, sent: u64) {
+        let until = rt::time::ticks_to_ns(sent) + PROBE_DISK_DELAY_US * 1000;
+        if rt::time::reached(until) || sys::timer_set(&self.timer, until).is_err() {
+            return;
+        }
+        loop {
+            match sys::receive(&self.own) {
+                Ok(Received::Notification {
+                    source: Source::Timer,
+                    ..
+                }) if rt::time::reached(until) => break,
+                Err(_) => break,
+                _ => {}
+            }
+        }
+    }
 }
+
+/// How long a read of the disk takes at the least in a build with `probe-disk-delay`, in microseconds
+/// from the request that goes out (a gp3 volume answers in about 600).
+#[cfg(feature = "probe-disk-delay")]
+const PROBE_DISK_DELAY_US: u64 = 600;
 
 impl Device for Disk {
     fn sectors(&self) -> u64 {
@@ -482,6 +507,8 @@ impl Device for Disk {
     fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError> {
         self.checkpoint()?;
         self.reads += 1;
+        #[cfg(feature = "probe-disk-delay")]
+        let sent = rt::time::now();
         #[cfg(feature = "steps")]
         stretch::end();
         for (i, chunk) in out.chunks_mut(CELL_BYTES as usize).enumerate() {
@@ -492,6 +519,8 @@ impl Device for Disk {
                 .io(Blk::Read, (chunk.len() / SECTOR) as u32, at)
                 .map_err(|_| DeviceError)?;
             self.finish(key).map_err(|_| DeviceError)?;
+            #[cfg(feature = "probe-disk-delay")]
+            self.delay_until(sent);
             #[cfg(feature = "steps")]
             WAITED.fetch_add(rt::time::now().saturating_sub(asked), Relaxed);
             #[cfg(feature = "steps")]
@@ -849,7 +878,12 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     }
     // What the report of the disk counters said last.
     #[cfg(feature = "count")]
-    let mut said = (0u64, 0u64, 0u64);
+    let mut said = (0u64, 0u64, 0u64, 0u64, 0u64);
+    // The jobs the worker has taken, and its own thread (the CPU it has used is read from it).
+    #[cfg(feature = "count")]
+    let mut jobs = 0u64;
+    #[cfg(feature = "count")]
+    let own_thread = sys::self_thread().ok();
     // The timer that wakes the worker when a lease lapses: the jobs that wait for it go then.
     let lease_timer = sys::timer_create(&kicks, level()).ok();
     loop {
@@ -880,6 +914,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             server.set_job_queued(job.queued_at.load(Acquire));
             stats::job_begin(job.kind, request, job.owner);
+            #[cfg(feature = "count")]
+            {
+                jobs += 1;
+            }
             #[cfg(feature = "steps")]
             let began = rt::time::now();
             #[cfg(feature = "steps")]
@@ -1258,17 +1296,35 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         // quiet for `REPORT_QUIET_NS` after a change.
         #[cfg(feature = "count")]
         if let Some(fs) = volume.as_mut() {
+            let cache = fs.cache_stats();
             let device = &fs.device().device;
-            let seen = (device.reads, device.writes, device.flushes);
+            let seen = (
+                device.reads,
+                device.writes,
+                device.flushes,
+                u64::from(cache.meta_hits) + u64::from(cache.data_hits),
+                jobs,
+            );
             if seen != said {
                 let now = rt::time::ticks_to_ns(rt::time::now());
                 if now.saturating_sub(idle.last_job) >= REPORT_QUIET_NS {
                     said = seen;
+                    let cpu = own_thread
+                        .as_ref()
+                        .and_then(|t| sys::thread_times(t).ok())
+                        .map_or(0, |(ran, _)| rt::time::ticks_to_ns(ran));
                     rt::println!(
-                        "datafs: disk reads {} writes {} flushes {}",
+                        "datafs: disk reads {} writes {} flushes {} cache meta {}/{} data {}/{} calls {} jobs {} cpu-ns {}",
                         seen.0,
                         seen.1,
-                        seen.2
+                        seen.2,
+                        cache.meta_hits,
+                        cache.meta_loads,
+                        cache.data_hits,
+                        cache.data_loads,
+                        cache.calls,
+                        jobs,
+                        cpu
                     );
                 } else if let Some(timer) = &timer {
                     let _ = sys::timer_set(timer, idle.last_job + REPORT_QUIET_NS);

@@ -20,10 +20,15 @@ bench = false
 [features]
 steps = ["rt/step-stats", "count"]
 # `count`: the service says how many reads, writes and flushes the disk has had (`datafs: disk reads
-# R writes W flushes F`) when it has been quiet for 100 ms after a change, for the probe of the
-# reads of a block (`cargo xtask data-posix fast`).
+# R writes W flushes F cache meta H/L data H/L reads-of-littlefs C jobs J cpu-ns N`) when it has been
+# quiet for 100 ms after a change of them, for the probe of the reads of a block (`cargo xtask
+# data-posix fast`) and of the cache of file data blocks (`cargo xtask nginx-probe cache`).
 count = []
 crash = []
+# Each read of the disk waits on a timer until 600 us after the request went out (`cargo xtask nginx-probe
+# cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
+# `count`, the line of the counters also says the cache hits and the CPU the worker used.
+probe-disk-delay = []
 # The probe of a restart of the service: an OPEN of the name `.die` at the root ends the service with the
 # exit code 1 (init starts it again), so that a program can see the descriptors of the old instance
 # answer EIO and the new instance take new opens.
@@ -63,6 +68,10 @@ break-datafs-alloc-unmarked = ["datafs/break-datafs-alloc-unmarked"]
 break-datafs-window-clean-kept = ["datafs/break-datafs-window-clean-kept"]
 break-datafs-walking-unanswered = ["datafs/break-datafs-walking-unanswered"]
 break-datafs-window-ignored = ["datafs/break-datafs-window-ignored"]
+# The cache of file data blocks (issue #951): `break-datafs-data-cache-off` never uses it, which `cargo
+# xtask nginx-probe cache` must catch; `break-datafs-data-cache-stale` keeps a block after it is rewritten.
+break-datafs-data-cache-off = ["datafs/break-datafs-data-cache-off"]
+break-datafs-data-cache-stale = ["datafs/break-datafs-data-cache-stale"]
 # The worker tells how long it takes to wake after a kick of the request thread (`datafs: worker
 # wake mean ... us max ... us over N`, at most once a second), for `cargo xtask layer-load`.
 wake-stats = []
