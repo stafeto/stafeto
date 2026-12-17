@@ -294,7 +294,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 20] = [
+const NET_NAMED: [&str; 22] = [
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
@@ -307,6 +307,8 @@ const NET_NAMED: [&str; 20] = [
     "fast-nginx",
     "fast-nginx-crash",
     "fast-nginx-steps",
+    "nginx-probe cache",
+    "nginx-probe cache break",
     "fast-scale",
     "fast-switch",
     "fast-switch-kill",
@@ -626,6 +628,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch", 36),
     ("efi EFI_EL2", 36),
     ("fast-nginx-steps", 36),
+    ("nginx-probe cache", 45),
+    ("nginx-probe cache break", 35),
     ("fast-switch-steps", 33),
     ("fast-switch-share", 13),
     ("fstack-probe", 12),
@@ -2606,6 +2610,8 @@ mod tests {
                 "fast-nginx",
                 "fast-nginx-crash",
                 "fast-nginx-steps",
+                "nginx-probe cache",
+                "nginx-probe cache break",
                 "fast-scale",
                 "fast-switch",
                 "fast-switch-kill",
