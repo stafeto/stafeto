@@ -11,6 +11,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(feature = "cost")]
+pub mod cost;
 pub mod device;
 pub mod labels;
 pub mod overrun;

@@ -525,7 +525,9 @@ impl Admin {
     /// The counters of the data path, every 10 s for three minutes and then every minute.
     fn say_stats(&mut self) {
         let now = time::ticks_to_ns(time::now());
-        let every = if self.stats_count < 18 {
+        // The image of the measurement (the feature `profile`) reports every 10 s for good: a
+        // run of it is longer than the three minutes.
+        let every = if self.stats_count < 18 || cfg!(feature = "profile") {
             10_000_000_000
         } else {
             60_000_000_000
@@ -556,6 +558,8 @@ impl Admin {
             STATS.tx_late.load(Ordering::Relaxed),
             self.ena.resets().by_reason[ena::regs::RESET_MISS_TX_CMPL as usize],
         );
+        #[cfg(feature = "profile")]
+        say_cost();
     }
 
     /// The admin thread's loop: a step on the timer or on a notification, for the life of
@@ -925,4 +929,43 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // The memory the threads use lives as long as this one, which never returns.
     let _keep = (object, net_object, bar, ecam, admin_view, admin_notify);
     admin.run()
+}
+
+/// The totals of the counters of the time of the two threads and of the passes of the switch, in
+/// records of at most 63 bytes (the image of the measurement, the feature `profile`): the frames
+/// of the wire, the passes of the switch with their ticks and the longest, the ticks the switch
+/// thread and the stack thread have run and spent in the kernel. A reader subtracts the totals of
+/// two records; `hz` is the counter's frequency.
+#[cfg(feature = "profile")]
+fn say_cost() {
+    use netd::profile::{self, Counter};
+    let now = profile::snapshot();
+    let at = |c: Counter| now.counters[c as usize];
+    // Each line is one write of the console (at most 63 bytes, the numbers of 12 digits at the
+    // most for a run of hours): `f` the counter's frequency and the frames the wire took and
+    // sent, `s` the passes of the switch, their ticks and the longest, `ts` and `tk` the ticks
+    // the switch thread and the stack thread ran and spent in the kernel.
+    rt::println!(
+        "net: cost f {} {} {}",
+        time::frequency(),
+        at(Counter::EnaRx),
+        at(Counter::EnaTx)
+    );
+    rt::println!(
+        "net: cost s {} {} {}",
+        at(Counter::StepSwitch),
+        at(Counter::SwitchTicks),
+        at(Counter::SwitchMax)
+    );
+    rt::println!(
+        "net: cost ts {} {}",
+        at(Counter::SwitchRan),
+        at(Counter::SwitchSys)
+    );
+    rt::println!(
+        "net: cost tk {} {}",
+        at(Counter::StackRan),
+        at(Counter::StackSys)
+    );
+    profile::take_maxima();
 }

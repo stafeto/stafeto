@@ -59,7 +59,13 @@ fn session_cost(hours: f64) -> f64 {
 /// keep-alive and file cache), the page fetched from the stafeto server (the same body), `ethtool`
 /// for the ENA counters, a line on the console when it serves. The machine shuts down after
 /// `minutes` (the instance ends then: its shutdown terminates), a limit that needs no AWS call.
-fn linux_server_script(stafeto: &str, path: &str, minutes: u64) -> String {
+fn linux_server_script(
+    stafeto: &str,
+    port: u16,
+    path: &str,
+    minutes: u64,
+    mtu: Option<u32>,
+) -> String {
     r##"#!/bin/bash
 exec 2>/dev/null
 O=/dev/console
@@ -67,7 +73,7 @@ shutdown -h +@MINUTES@
 dnf -y install nginx ethtool > /dev/null
 mkdir -p "/usr/share/nginx/html$(dirname @PATH@)"
 for i in $(seq 1 240); do
-  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@@PATH@ && break
+  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@:@SPORT@@PATH@ && break
   sleep 5
 done
 cat > /etc/nginx/nginx.conf <<'CONF'
@@ -90,12 +96,16 @@ http {
 }
 CONF
 nginx -t && systemctl enable --now nginx
+MTU=@MTU@
+[ -n "$MTU" ] && ip link set dev "$(ip -o route show to default | awk '{print $5; exit}')" mtu "$MTU"
 echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
 sleep 7200
 "##
     .replace("@STAFETO@", stafeto)
+    .replace("@SPORT@", &port.to_string())
     .replace("@PATH@", path)
     .replace("@MINUTES@", &minutes.to_string())
+    .replace("@MTU@", &mtu.map(|m| m.to_string()).unwrap_or_default())
 }
 
 /// The Python that turns the request log of `h2load` (start in microseconds, status, time in
@@ -146,6 +156,20 @@ print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
 "##;
 
+/// What the client's script is told besides the addresses: the rounds and the seconds of a run, and
+/// what the measurement changes from its default (the comparisons of the cost of an answer): the
+/// port of the stafeto server's nginx, the MTU the Linux server is set to, and a shell script the
+/// client runs on the stafeto server over SSH before the load (as base64 on one line, empty for
+/// none).
+#[derive(Debug, Clone)]
+struct Setup {
+    rounds: u32,
+    seconds: u32,
+    stafeto_port: u16,
+    linux_mtu: Option<u32>,
+    prep_b64: String,
+}
+
 /// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
 /// for each round and each system runs the idle sample, the ceiling and the open-loop run, and puts
 /// the record of each on the console. `@KEY@` is the private key of the session in base64 on one
@@ -154,16 +178,15 @@ fn client_script(
     stafeto: &str,
     linux: &str,
     path: &str,
-    rounds: u32,
-    seconds: u32,
     minutes: u64,
     key_b64: &str,
+    setup: &Setup,
 ) -> String {
     r##"#!/bin/bash
 exec 2>/dev/null
 O=/dev/console
 shutdown -h +@MINUTES@
-STAF=@STAFETO@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
+STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
 S=/tmp/step.out
 fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
@@ -183,13 +206,29 @@ hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'ge
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 delta() { awk -F= 'NR == FNR {a[$1] = $2; next} {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
-url() { echo "http://$1$P"; }
+url() { if [ "$1" = "$STAF" ]; then echo "http://$1:$SPORT$P"; else echo "http://$1$P"; fi; }
+IRQAWK='/(eth|ens|Tx-Rx|ena)/ && !/mgmnt/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+$/) s += $i} END {print s + 0}'
+iface() { ip -o route show to default | awk '{print $5; exit}'; }
+eth_local() { ethtool -S "$(iface)" 2> /dev/null | awk -F': *' 'NF == 2 {gsub(/ /, "", $1); print $1 "=" $2}'; }
+eth_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' 'NF == 2 {gsub(/ /, "", $1); print $1 "=" $2}'; }
+irq_local() { awk "$IRQAWK" /proc/interrupts; }
+irq_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" "awk '$IRQAWK' /proc/interrupts" 2> /dev/null; }
+mtu_local() { cat "/sys/class/net/$(iface)/mtu" 2> /dev/null; }
+mtu_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'cat /sys/class/net/$(ip -o route show to default | awk "{print \$5; exit}")/mtu' 2> /dev/null; }
+procs_of() { if [ "$1" != "$STAF" ]; then return; fi; $SSH "user@$1" 'for p in /proc/[0-9]*; do cat $p/stat 2> /dev/null; done' 2> /dev/null | awk '{c = $2; gsub(/[()]/, "", c); u[c] += $14; s[c] += $15} END {for (c in u) print c "=" u[c] "," s[c]}'; }
+changed() { awk -F= 'NR == FNR {a[$1] = $2; next} ($1 in a) && $2 != a[$1] {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
 wait_http() { for i in $(seq 1 240); do
   [ "$(curl -s -m 3 -o /tmp/page.$1 -w '%{http_code}' $(url $2))" = 200 ] && return 0; sleep 5; done; return 1; }
-wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
-wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail "the Linux server does not answer 200 for $P"; }
 for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
 [ -n "$(stat_of $STAF)" ] || { $SSH user@$STAF true > $S 2>&1; fail "no SSH to the stafeto server (the key of the session)"; }
+PREP='@PREP@'
+if [ -n "$PREP" ]; then
+  echo "$PREP" | base64 -d > /root/prep.sh
+  $SSH user@$STAF 'doas sh -s' < /root/prep.sh 2>&1 | emit prep.txt
+  sleep 5
+fi
+wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
+wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail "the Linux server does not answer 200 for $P"; }
 [ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
@@ -218,11 +257,17 @@ measure() {
   c1=$(stat_of $host | busy_of)
   grep -E '^(finished|requests|status codes|time for request|traffic)' /tmp/ceil.out > /tmp/ceil.keep
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
+  eth_local > /tmp/eth.l0; eth_remote $host > /tmp/eth.r0
+  local q0 q1 w0 w1; q0=$(irq_local); w0=$(irq_remote $host)
+  procs_of $host > /tmp/procs.0
   local s0 s1; s0=$(stat_of $host | busy_of)
   rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
   s1=$(stat_of $host | busy_of)
+  procs_of $host > /tmp/procs.1
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
+  eth_local > /tmp/eth.l1; eth_remote $host > /tmp/eth.r1
+  q1=$(irq_local); w1=$(irq_remote $host)
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
   echo "ceiling=$c"; echo "ceiling_busy_ticks=$((c1 - c0))"; echo "ceiling_seconds=$CSECS"
   sed -n 's/^requests: \(.*\)/ceiling_requests=\1/p; s/^status codes: \(.*\)/ceiling_status=\1/p; s/^time for request: \(.*\)/ceiling_time_for_request=\1/p' /tmp/ceil.keep
@@ -233,6 +278,11 @@ measure() {
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
   if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
+  changed /tmp/eth.l0 /tmp/eth.l1 | sed 's/^/eth_client./'
+  if [ -s /tmp/eth.r0 ]; then changed /tmp/eth.r0 /tmp/eth.r1 | sed 's/^/eth_server./'; fi
+  if [ -s /tmp/procs.0 ]; then awk -F'[=,]' 'NR == FNR {u[$1] = $2; s[$1] = $3; next} {du = $2 - u[$1]; ds = $3 - s[$1]; if (du + ds > 0) print "proc." $1 "=" du "," ds}' /tmp/procs.0 /tmp/procs.1; fi
+  echo "irq_client=$((q1 - q0))"; [ -n "$w0" ] && echo "irq_server=$((w1 - w0))"
+  echo "mtu_client=$(mtu_local)"; m=$(mtu_remote $host); [ -n "$m" ] && echo "mtu_server=$m"
 }
 for r in $(seq 1 $ROUNDS); do
   if [ $((r % 2)) -eq 1 ]; then set -- stafeto $STAF linux $LIN; else set -- linux $LIN stafeto $STAF; fi
@@ -245,10 +295,12 @@ echo STAFETO-BENCH-DONE > $O
 sleep 3600
 "##
     .replace("@STAFETO@", stafeto)
+    .replace("@SPORT@", &setup.stafeto_port.to_string())
+    .replace("@PREP@", &setup.prep_b64)
     .replace("@LINUX@", linux)
     .replace("@PATH@", path)
-    .replace("@ROUNDS@", &rounds.to_string())
-    .replace("@SECS@", &seconds.to_string())
+    .replace("@ROUNDS@", &setup.rounds.to_string())
+    .replace("@SECS@", &setup.seconds.to_string())
     .replace("@MINUTES@", &minutes.to_string())
     .replace("@CONNS@", &CONNECTIONS.to_string())
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
@@ -332,9 +384,17 @@ struct Run {
     hz: Option<f64>,
     idle_busy_ticks: Option<f64>,
     idle_seconds: f64,
+    /// The ticks the server was busy in the closed-loop ceiling run and the requests it answered.
+    ceiling_busy_ticks: Option<f64>,
+    ceiling_requests: Option<f64>,
     /// The `*allowance_exceeded` counters of the client and of the server (a stafeto server has
     /// none to read), as `side.name` and the change in the run.
     ena: Vec<(String, i64)>,
+    /// What the wire carried in the run, from the counters of the NIC and of the interrupts the
+    /// client read: `eth_client.<name>` and `eth_server.<name>` (the `ethtool -S` counters that
+    /// changed; the stafeto server has none), `irq_client` and `irq_server` (the interrupts of the
+    /// NIC from `/proc/interrupts`), `mtu_client` and `mtu_server`.
+    wire: BTreeMap<String, f64>,
 }
 
 fn num(kv: &BTreeMap<String, String>, key: &str) -> Option<f64> {
@@ -382,7 +442,21 @@ fn parse_run(text: &str) -> Result<Run, String> {
         hz: num(&kv, "hz").filter(|h| *h > 0.0),
         idle_busy_ticks: num(&kv, "idle_busy_ticks"),
         idle_seconds: num(&kv, "idle_seconds").unwrap_or(10.0),
+        ceiling_busy_ticks: num(&kv, "ceiling_busy_ticks"),
+        ceiling_requests: kv
+            .get("ceiling_requests")
+            .and_then(|v| v.split_whitespace().next()?.parse().ok()),
         ena,
+        wire: kv
+            .iter()
+            .filter(|(k, _)| {
+                k.starts_with("eth_client.")
+                    || k.starts_with("eth_server.")
+                    || k.starts_with("irq_")
+                    || k.starts_with("mtu_")
+            })
+            .filter_map(|(k, v)| Some((k.clone(), v.parse().ok()?)))
+            .collect(),
     })
 }
 
@@ -392,6 +466,35 @@ impl Run {
     fn cpu_us_per_answer(&self) -> Option<f64> {
         let (ticks, hz) = (self.busy_ticks?, self.hz?);
         (self.count > 0 && ticks >= 0.0).then(|| ticks / hz * 1e6 / self.count as f64)
+    }
+
+    /// The frames a side's NIC moved in `direction` (`rx` or `tx`) for one answer of the run: the
+    /// sum of the queues' `queue_<n>_<direction>_cnt` of `ethtool -S` over the answers. `side` is
+    /// `client` or `server`; unknown when the side has no counters.
+    fn frames_per_answer(&self, side: &str, direction: &str) -> Option<f64> {
+        let (head, tail) = (format!("eth_{side}.queue_"), format!("_{direction}_cnt"));
+        let mut found = false;
+        let sum: f64 = self
+            .wire
+            .iter()
+            .filter(|(k, _)| k.starts_with(&head) && k.ends_with(&tail))
+            .inspect(|_| found = true)
+            .map(|(_, v)| *v)
+            .sum();
+        (found && self.count > 0).then(|| sum / self.count as f64)
+    }
+
+    /// CPU microseconds one answer cost in the closed-loop ceiling run (the server is busy all
+    /// the time there, so this is the cost of an answer at the ceiling).
+    fn ceiling_cpu_us_per_answer(&self) -> Option<f64> {
+        let (ticks, hz, n) = (self.ceiling_busy_ticks?, self.hz?, self.ceiling_requests?);
+        (n > 0.0 && ticks >= 0.0).then(|| ticks / hz * 1e6 / n)
+    }
+
+    /// The interrupts of a side's NIC for one answer (`client` or `server`).
+    fn irqs_per_answer(&self, side: &str) -> Option<f64> {
+        let v = *self.wire.get(&format!("irq_{side}"))?;
+        (self.count > 0).then(|| v / self.count as f64)
     }
 
     /// The share of one CPU the idle server used, in percent.
@@ -549,13 +652,16 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | marks |"
     );
-    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(
+        o,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
@@ -568,7 +674,34 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
+            opt(r.ceiling_cpu_us_per_answer(), 1),
             r.marks().join(", ")
+        );
+    }
+    let _ = writeln!(
+        o,
+        "\nWhat the wire carried for one answer in the open-loop run, from the counters of the NICs (`ethtool -S` queue counts and the interrupts of `/proc/interrupts`); the stafeto server has none, its numbers are the client's and its own counters on its console:\n"
+    );
+    let _ = writeln!(
+        o,
+        "| round | system | client frames rx | client frames tx | server frames rx | server frames tx | client irq | server irq | MTU client | MTU server |"
+    );
+    let _ = writeln!(o, "|---|---|---|---|---|---|---|---|---|---|");
+    for r in runs {
+        let mtu = |k: &str| r.wire.get(k).map_or("-".into(), |v| format!("{v:.0}"));
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            r.round,
+            r.system,
+            opt(r.frames_per_answer("client", "rx"), 2),
+            opt(r.frames_per_answer("client", "tx"), 2),
+            opt(r.frames_per_answer("server", "rx"), 2),
+            opt(r.frames_per_answer("server", "tx"), 2),
+            opt(r.irqs_per_answer("client"), 2),
+            opt(r.irqs_per_answer("server"), 2),
+            mtu("mtu_client"),
+            mtu("mtu_server"),
         );
     }
     let all_marked: Vec<&str> = ["stafeto", "linux"]
@@ -679,8 +812,13 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .iter()
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
+            let wire: Vec<String> = r
+                .wire
+                .iter()
+                .map(|(k, v)| format!("{}: {v}", json_str(k)))
+                .collect();
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -699,6 +837,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
                 ena.join(", "),
+                wire.join(", "),
                 marks.join(", ")
             )
         })
@@ -804,6 +943,26 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let rounds = number("--rounds", 5, 1, 10)? as u32;
     let seconds = number("--seconds", 30, 10, 120)? as u32;
     let lifetime = number("--lifetime-hours", BENCH_LIFETIME_HOURS, 1, 12)?;
+    let stafeto_port = number("--stafeto-port", 80, 1, 65535)? as u16;
+    let linux_mtu = match flag(args, "--linux-mtu") {
+        None => None,
+        Some(_) => Some(number("--linux-mtu", 0, 576, 9001)? as u32),
+    };
+    // A shell script for the stafeto server, run by the client over SSH before the load.
+    let prep_b64 = match flag(args, "--stafeto-prep-file") {
+        None => String::new(),
+        Some(f) => {
+            let text = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
+            base64(&text).replace('\n', "")
+        }
+    };
+    let setup = Setup {
+        rounds,
+        seconds,
+        stafeto_port,
+        linux_mtu,
+        prep_b64,
+    };
     let path = flag(args, "--path").unwrap_or_else(|| "/index.html".into());
     if !valid_path(&path) {
         return Err(format!("--path {path:?} is no plain path"));
@@ -837,7 +996,13 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let linux_script = s.dir.join("bench-linux.sh");
         std::fs::write(
             &linux_script,
-            linux_server_script(&stafeto_ip, &path, lifetime * 60),
+            linux_server_script(
+                &stafeto_ip,
+                setup.stafeto_port,
+                &path,
+                lifetime * 60,
+                setup.linux_mtu,
+            ),
         )
         .map_err(|e| e.to_string())?;
         let client_file = s.dir.join("bench-client.sh");
@@ -850,10 +1015,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                     &stafeto_ip,
                     &linux_ip,
                     &path,
-                    rounds,
-                    seconds,
                     lifetime * 60,
                     &base64(&key_text).replace('\n', ""),
+                    &setup,
                 )
             },
         )?;
@@ -914,8 +1078,19 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let save_server_console = |name: &str| {
             let _ = std::fs::write(out.join(name), console(&stafeto_id).unwrap_or_default());
         };
+        let mut polls = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(15));
+            polls += 1;
+            // The console of the stafeto server keeps its last 64 KiB: a copy every five
+            // minutes, so the counters of the whole run (init's report of the CPU time, the
+            // network service's lines) are on disk.
+            if polls.is_multiple_of(20) {
+                let _ = std::fs::write(
+                    out.join(format!("stafeto-console-{}.log", polls / 20)),
+                    console(&stafeto_id).unwrap_or_default(),
+                );
+            }
             let text = console(&client_id).unwrap_or_default();
             for (k, v) in records(&text) {
                 if got.get(&k) != Some(&v) {
@@ -1141,6 +1316,30 @@ mod tests {
     }
 
     #[test]
+    fn the_counters_of_the_wire_give_frames_and_interrupts_for_one_answer() {
+        let (_, runs) = fixture();
+        let mut text = String::from("system=linux\nround=1\n");
+        let r0 = &runs[0];
+        text.push_str(&format!(
+            "rate={}\nseconds={}\nceiling=1\ncount=1000\nbad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=1\nraw_p99_us=1\nlag_max_us=1\nmax_gap_us=1\n",
+            r0.rate, r0.seconds
+        ));
+        text.push_str("eth_client.queue_0_rx_cnt=2000\neth_client.queue_0_tx_cnt=1000\neth_server.queue_0_rx_cnt=1000\neth_server.queue_0_tx_cnt=3000\nirq_client=1500\nirq_server=1200\nmtu_server=1500\n");
+        let r = parse_run(&text).unwrap();
+        assert_eq!(r.frames_per_answer("client", "rx"), Some(2.0));
+        assert_eq!(r.frames_per_answer("client", "tx"), Some(1.0));
+        assert_eq!(r.frames_per_answer("server", "tx"), Some(3.0));
+        assert_eq!(r.irqs_per_answer("client"), Some(1.5));
+        assert_eq!(r.irqs_per_answer("server"), Some(1.2));
+        assert_eq!(r.wire["mtu_server"], 1500.0);
+        // A side with no counters says nothing.
+        assert_eq!(runs[0].frames_per_answer("server", "rx"), None);
+        assert_eq!(runs[0].irqs_per_answer("server"), None);
+        let md = report_md(&Meta::default(), &[r]);
+        assert!(md.contains("| 1 | linux | 2.00 | 1.00 | 1.00 | 3.00 | 1.50 | 1.20 | - | 1500 |"));
+    }
+
+    #[test]
     fn a_record_without_a_number_it_needs_is_no_run() {
         assert!(
             parse_run("system=stafeto\nround=1\n")
@@ -1191,7 +1390,8 @@ mod tests {
             md.lines()
                 .filter(|l| l.starts_with("| 1 | ") || l.starts_with("| 2 | "))
                 .count(),
-            4
+            // The table of the runs and the table of the wire have a row for each run.
+            8
         );
         let json = report_json(&meta, &runs);
         assert!(json.contains("\"machine\": \"c6g.medium\""), "{json}");
@@ -1215,17 +1415,22 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux = linux_server_script("10.0.0.201", "/index.html", 180);
-        assert!(linux.contains("http://10.0.0.201/index.html"));
+        let linux = linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500));
+        assert!(linux.contains("http://10.0.0.201:8080/index.html"));
         assert!(!linux.contains('@'));
         let client = client_script(
             "10.0.0.201",
             "10.0.0.202",
             "/index.html",
-            5,
-            30,
             180,
             "S0VZ",
+            &Setup {
+                rounds: 5,
+                seconds: 30,
+                stafeto_port: 8080,
+                linux_mtu: None,
+                prep_b64: "cHJlcA==".into(),
+            },
         );
         assert!(
             !client.contains("@STAFETO@")
@@ -1262,6 +1467,12 @@ mod tests {
         let load_at = client.find("--log-file=/tmp/lat.tsv").unwrap();
         assert!(ceiling_at < load_at);
         assert!(client.contains("summary.py /tmp/lat.tsv $RATE"));
+        // The port of the stafeto server, the preparation and the counters of the wire.
+        assert!(client.contains("procs_of()") && client.contains("\"proc.\" $1"));
+        assert!(client.contains("SPORT=8080") && client.contains("PREP='cHJlcA=='"));
+        assert!(!client.contains("@SPORT@") && !client.contains("@PREP@"));
+        assert!(client.contains("eth_client.") && client.contains("irq_client="));
+        assert!(linux.contains("MTU=1500") && !linux.contains("@MTU@"));
         // The settings of the Linux server are those of tools/nginx/nginx.conf.
         for line in [
             "sendfile off;",
