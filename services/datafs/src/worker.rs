@@ -1567,10 +1567,10 @@ impl VolumeWalk {
 /// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
 /// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
 /// walk of the idle time (`idle_walk`) makes the first walk as it did before.
-/// 30 ms of waiting on a timer of its own (`probe-slow-walk`).
+/// 15 ms of waiting on a timer of its own (`probe-slow-walk`).
 #[cfg(feature = "probe-slow-walk")]
 fn slow_walk_pause() {
-    let until = rt::time::ticks_to_ns(rt::time::now()) + 30_000_000;
+    let until = rt::time::ticks_to_ns(rt::time::now()) + 15_000_000;
     let Ok(channel) = sys::channel_create(level()) else {
         return;
     };

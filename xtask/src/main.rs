@@ -12485,6 +12485,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // components, a merged listing of 1,024 names), none over 0.9 B; the break that walks the
         // layer in one step must fail the gate.
         job("layer-steps", || layer_steps::probe(&qemu::VIRT)),
+        // The cold walk of the data file service under the layer service (#922): the steps of the
+        // loop, the STAT, the changes and the signal through a walk of 24 s, and its seven breaks.
+        job("layer-steps walk", || layer_steps::walk(&qemu::VIRT)),
+        job("layer-steps walk breaks", || {
+            layer_steps::walk_breaks(&qemu::VIRT)
+        }),
         // The layer service and the data file service end and come back under a program that
         // keeps working (STALE for the descriptions of the old instance); the break that gives
         // every instance one epoch must fail it.

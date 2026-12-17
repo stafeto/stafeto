@@ -763,8 +763,12 @@ Every price is approximate and unverified by the tool (`xtask/src/aws.rs` says s
 constants). A t4g.small instance and a public IPv4 address bill by the hour while a test
 machine runs; the data volume is 2 GiB of gp3 (about 0.19 USD a month for whoever launches the
 image) and goes with the instance. `aws boot --try` prints the hourly and daily estimate
-before the launch. The tool starts only `t4g.small` and `t4g.nano`, with credits `standard`, at
-most four instances of the project at once.
+before the launch. The tool starts only `t4g.small` and `t4g.nano`, with credits `standard`, and
+the `c6g.medium` of `aws bench`, at most four instances of the project at once. Every instance
+ends at its `expires` tag by a timer of EventBridge Scheduler and terminates on a shutdown, and
+every command starts with a sweep that refuses a new session while an instance is past its
+`expires` (`--clean-stale` removes it first); [aws-bench.md](aws-bench.md) has the one-time setup of
+the role and the permissions.
 
 ## Versions
 

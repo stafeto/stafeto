@@ -270,7 +270,10 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copyfull") if args.len() == 2 && args[1] == "breaks" => copy_place_breaks(machine),
         Some("building") if args.len() == 1 => building(machine),
         Some("walking") if args.len() == 1 => walking(machine),
-        Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine),
+        Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine, None),
+        Some("walking") if args.len() == 3 && args[1] == "break" => {
+            walking_breaks(machine, Some(args[2].as_str()))
+        }
         Some("restartloop") if args.len() == 1 => restartloop(machine),
         Some("poison") if args.len() == 1 => poison(machine),
         Some("poison") if args.len() == 2 && args[1] == "breaks" => poison_breaks(machine),
@@ -1863,7 +1866,7 @@ const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 /// The walk must last at least this long for the signal of the probe to land in the middle of it, ms.
 const WALKING_MIN_MS: u64 = 5_000;
 
-fn walking_disk() -> Result<Disk, String> {
+pub(crate) fn walking_disk() -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-layer-posix-walking-{}-{}.img",
         std::process::id(),
@@ -1894,6 +1897,16 @@ pub fn walking_time(lines: &[String]) -> Result<u64, String> {
 /// O_TRUNC of a file of the layer waits and succeeds when the walk ends (the file is empty), and a
 /// signal ends the wait of a thread whose handler has no SA_RESTART with EINTR in the middle of the walk.
 pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
+    walking_on(machine, "layer-posix walking", walking_disk)
+}
+
+/// The row of the cold walk on the disk `disk` makes: `layer-posix walking` on the volume of the
+/// POSIX probe, `layer-steps walk` on the scale volume of 8,192 names (`walking_steps_disk`).
+pub(crate) fn walking_on(
+    machine: &qemu::Machine,
+    name: &str,
+    disk: fn() -> Result<Disk, String>,
+) -> Result<(), String> {
     let (output, seconds) = boot_with(
         machine,
         Build {
@@ -1902,7 +1915,7 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
             layerd: WALKING_LAYERD,
             ..Build::default()
         },
-        &walking_disk()?,
+        &disk()?,
         Vec::new(),
         WALKING_LIMIT,
     )?;
@@ -1912,7 +1925,7 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
     let walk = walking_time(&output.lines)?;
     if walk < WALKING_MIN_MS {
         return Err(format!(
-            "layer-posix walking: the walk took {walk} ms, under {WALKING_MIN_MS} ms: the signal cannot land in the middle of it"
+            "{name}: the walk took {walk} ms, under {WALKING_MIN_MS} ms: the signal cannot land in the middle of it"
         ));
     }
     qemu::expect_stopped_on(
@@ -1920,11 +1933,11 @@ pub fn walking(machine: &qemu::Machine) -> Result<(), String> {
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
     println!(
-        "layer-posix walking on {}: through the walk the loop took {} steps, the longest {} us of wall time (at most {WALK_STEP_MAX_US}), the longest gap between two steps {} us (the heartbeat period {} us), no direct call in the steps of the reaper, the commit and the changes",
+        "{name} on {}: through the walk the loop took {} steps, the longest {} us of wall time (at most {WALK_STEP_MAX_US}), the longest gap between two steps {} us (the heartbeat period {} us), no direct call in the steps of the reaper, the commit and the changes",
         machine.name, window.0, window.1, window.2, window.3
     );
     println!(
-        "layer-posix walking on {}: the walk of the data file service took {walk} ms; an open with O_TRUNC waited for it and the file is empty, a signal ended the wait of a thread without SA_RESTART with EINTR, in {seconds} s: ok",
+        "{name} on {}: the walk of the data file service took {walk} ms; an open with O_TRUNC waited for it and the file is empty, a signal ended the wait of a thread without SA_RESTART with EINTR, in {seconds} s: ok",
         machine.name
     );
     Ok(())
@@ -1944,7 +1957,7 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
             .split(|c: char| !c.is_ascii_digit())
             .filter_map(|w| w.parse().ok())
             .collect();
-        if let [steps, longest, gap, period, over] = nums[..]
+        if let [steps, longest, gap, period, over, _jobs] = nums[..]
             && best.is_none_or(|b| steps > b.0)
         {
             best = Some((steps, longest, gap, period, over));
@@ -2005,8 +2018,12 @@ const WALKING_BREAKS: [(&str, bool, &str); 4] = [
 ];
 
 /// Each break of the walking probe, one boot each: the row fails and says what the break leaves.
-pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
+pub fn walking_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
+    let wanted = |feature: &str| only.is_none_or(|f| f == feature);
     for (feature, in_probe, line) in WALKING_BREAKS {
+        if !wanted(feature) {
+            continue;
+        }
         let mut with = Build {
             probe: WALKING_PROBE,
             datafs: WALKING_DATAFS,
@@ -2040,55 +2057,89 @@ pub fn walking_breaks(machine: &qemu::Machine) -> Result<(), String> {
         println!("layer-posix walking breaks: {feature} is caught: {line} (in {seconds} s)");
     }
     // The loop holds one step for 80 ms in the walk: the row of the steps of the walk fails.
-    let (output, seconds) = boot_until(
-        machine,
-        Build {
-            probe: WALKING_PROBE,
-            datafs: WALKING_DATAFS,
-            layerd: &["steps", "break-layerd-walk-blocks"],
-            ..Build::default()
-        },
-        &walking_disk()?,
-        Vec::new(),
-        WALKING_LIMIT,
-        &[],
-        ENDS,
-    )?;
-    match walk_window(&output.lines) {
-        Err(e) if e.contains("a step of the loop took") => println!(
-            "layer-posix walking breaks: break-layerd-walk-blocks is caught: {e} (in {seconds} s)"
-        ),
-        other => {
-            return Err(format!(
-                "layer-posix walking breaks: break-layerd-walk-blocks is not caught: {other:?}"
-            ));
+    if wanted("break-layerd-walk-blocks") {
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe: WALKING_PROBE,
+                datafs: WALKING_DATAFS,
+                layerd: &["steps", "break-layerd-walk-blocks"],
+                ..Build::default()
+            },
+            &walking_disk()?,
+            Vec::new(),
+            WALKING_LIMIT,
+            &[],
+            ENDS,
+        )?;
+        match walk_window(&output.lines) {
+            Err(e) if e.contains("a step of the loop took") => println!(
+                "layer-posix walking breaks: break-layerd-walk-blocks is caught: {e} (in {seconds} s)"
+            ),
+            other => {
+                return Err(format!(
+                    "layer-posix walking breaks: break-layerd-walk-blocks is not caught: {other:?}"
+                ));
+            }
         }
     }
     // The loop asks for a step at every step: the steps come by thousands in a second.
-    let (output, seconds) = boot_until(
-        machine,
-        Build {
-            probe: WALKING_PROBE,
-            datafs: WALKING_DATAFS,
-            layerd: &["steps", "break-layerd-walk-chatter"],
-            ..Build::default()
-        },
-        &walking_disk()?,
-        Vec::new(),
-        std::time::Duration::from_secs(150),
-        &[],
-        ENDS,
-    )?;
-    match walk_window(&output.lines) {
-        // The loop that asks for a step at every step starves the walk, which then never ends in
-        // the time of the row: no window is told, or the window has the steps a second.
-        Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => println!(
-            "layer-posix walking breaks: break-layerd-walk-chatter is caught: {e} (in {seconds} s)"
-        ),
-        other => {
-            return Err(format!(
-                "layer-posix walking breaks: break-layerd-walk-chatter is not caught: {other:?}"
-            ));
+    if wanted("break-layerd-walk-chatter") {
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe: WALKING_PROBE,
+                datafs: WALKING_DATAFS,
+                layerd: &["steps", "break-layerd-walk-chatter"],
+                ..Build::default()
+            },
+            &walking_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(150),
+            &[],
+            ENDS,
+        )?;
+        match walk_window(&output.lines) {
+            // The loop that asks for a step at every step starves the walk, which then never ends in
+            // the time of the row: no window is told, or the window has the steps a second.
+            Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => {
+                println!(
+                    "layer-posix walking breaks: break-layerd-walk-chatter is caught: {e} (in {seconds} s)"
+                )
+            }
+            other => {
+                return Err(format!(
+                    "layer-posix walking breaks: break-layerd-walk-chatter is not caught: {other:?}"
+                ));
+            }
+        }
+    }
+    if wanted("break-layerd-walk-spin") {
+        let (output, seconds) = boot_until(
+            machine,
+            Build {
+                probe: WALKING_PROBE,
+                datafs: WALKING_DATAFS,
+                layerd: &["steps", "break-layerd-walk-spin"],
+                ..Build::default()
+            },
+            &walking_disk()?,
+            Vec::new(),
+            std::time::Duration::from_secs(150),
+            &[],
+            ENDS,
+        )?;
+        match walk_window(&output.lines) {
+            Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => {
+                println!(
+                    "layer-posix walking breaks: break-layerd-walk-spin is caught: {e} (in {seconds} s)"
+                );
+            }
+            other => {
+                return Err(format!(
+                    "layer-posix walking breaks: break-layerd-walk-spin is not caught: {other:?}"
+                ));
+            }
         }
     }
     Ok(())

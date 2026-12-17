@@ -1240,6 +1240,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if self.state != State::Starting {
             return true;
         }
+        self.scan.part = 20;
         if self.work_pending {
             self.clear_work_step();
             // `break-layerd-build-over-work`: the build goes on beside the emptying of `work/`.
@@ -1248,6 +1249,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             }
         }
         if let Some(from) = self.clearing {
+            self.scan.part = 21;
             self.clearing = self.index.clear_step(from);
             if self.clearing.is_none() {
                 self.scan.reset();
@@ -1261,6 +1263,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let root = layer_root(layer);
         // A sealed frozen layer is read from its MANIFEST when the volume has a loader (`feed`).
         if !self.layer_decided {
+            self.scan.part = 22;
             self.layer_decided = true;
             let sealed = self
                 .composition
@@ -1411,6 +1414,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     pub fn build_steps(&self) -> u32 {
         self.scan.steps
+    }
+
+    /// What the last step of the build did (`Scan::part`), for the detail of its line.
+    pub fn build_part(&self) -> u8 {
+        self.scan.part
     }
 
     // ------------------------------------------------------------------ proto_layer

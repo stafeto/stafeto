@@ -129,6 +129,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/kernel-size.md](docs/kernel-size.md) | where the bytes of the kernel image come from |
 | [docs/net-bench.md](docs/net-bench.md) | the measurement of HTTP on stafeto against Linux on Apple VZ, and its method |
 | [docs/nginx-bench.md](docs/nginx-bench.md) | the measurement of nginx on stafeto |
+| [docs/aws-bench.md](docs/aws-bench.md) | the measurement of HTTP on stafeto against Linux on AWS, and the expiry of every machine the AWS tool starts |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
 | [docs/debugging.md](docs/debugging.md) | debugging hangs and crashes |
