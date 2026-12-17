@@ -1,10 +1,10 @@
-# From a slow HTTP request to a guest timeline
+# Tracing: kernel and service timelines
 
-Proposal for [#953](https://github.com/stafeto/stafeto/issues/953) (Perfetto, 0.9.0) and [#952](https://github.com/stafeto/stafeto/issues/952) (OpenTelemetry, 1.0.0). The decisions at the end need review before implementation.
+Design for [#953](https://github.com/stafeto/stafeto/issues/953) (Perfetto, 0.9.0) and [#952](https://github.com/stafeto/stafeto/issues/952) (OpenTelemetry, 1.0.0). The baseline below describes existing code. The remaining sections specify the implementation.
 
 Start with one question: while nginx waited for a page, was the datafs worker runnable, waiting for a device, or executing? Put the client's blocked interval, server work, queue depth, interrupt delivery and actual CPU dispatch on one time axis. A cache hit should show the file operation with no device read. A long ENA switch pass should show how much work it accepted and where it stopped.
 
-**Recommendation:** keep a short rolling history, stop recording at a chosen boundary and encode the file in the guest after the load. Offer a lossy live reader with the same cursors. Reconstruct synchronous IPC from kernel decisions. Leave the message ABI alone. Keep transport and symbol lookup out of the recording path.
+First capture a long switch pass on AWS and profile the nginx-fast worker. Each phase gives one snapshot, encoded in the guest after the load. Detailed IPC reconstruction follows separately. Live reading belongs to #952. Keep transport and symbol lookup out of the recording path.
 
 ```text
 per-CPU kernel rings -> object_info portions --+
@@ -27,9 +27,19 @@ At `1bdc03d2f` there are two distinct kernel switches. This matters for both cos
 | [lib/trace](../../lib/trace/src/lib.rs), [POSIX layer](../../lib/posix-abi/src/tracing.rs) | `on` enables 32,768 two-word slots (512 KiB). Writers reserve via a shared relaxed increment, then store ticks and a valid bit with point and key. POSIX lazily allocates and registers an exit dump of up to 12,288 records. A reservation can precede publication. |
 | [netd dump](../../services/netd/src/kdump.rs), [net-trace](../../xtask/src/net_trace.rs) | `posix-net stat` drains text in parts; the first kernel portion freezes the rings. Worker exit supplies more `tr` lines. `show` joins frames by client port and low 16 bits of TCP end sequence or ACK, with temporal heuristics for loose events. Useful for old logs; collisions, retries and batching limit causal claims. |
 
-Use `trace` as the **image** option. Select kernel `stamps` plus a new dependent `stamps-detail` feature, instrumented packages and `traced` together. Keep the formatted kernel `trace` option separate. Preserve the [existing console workflow](../debugging.md#time-stamps-of-the-kernel) and old point numbers. New points require a versioned dictionary in the measurement image. Refuse mismatched image and decoder versions. No OTLP dependency in #953.
+Today's `lib/trace` also performs a shared `LAST.swap` for its silence log. The new per-writer rings omit both shared operations.
 
-Compile out the entire call site including argument evaluation, per-thread state, sampling countdown, mapping descriptors and registration hooks in plain builds. Gate dependencies, init entries and image contents at build time too. A runtime flag alone still costs a branch. Check feature resolution for accidental unification across packages and use the byte comparison below as the release gate.
+## Build options
+
+The "trace rings" in both issues are kernel `stamps` rings. The `trace` image option never enables kernel `trace`. Include instrumented packages and `traced`, preserve the [console workflow](../debugging.md#time-stamps-of-the-kernel) and old IDs, and reject mismatched point dictionaries. #953 has no OTLP dependency.
+
+| Image | Kernel features and coverage | `cargo xtask net-trace run` | `cargo xtask aws bench` |
+| --- | --- | --- | --- |
+| Timing | `stamps`: today's seven points | `--perfetto` | `--trace` |
+| Detail | `stamps,stamps-detail`: add syscall, IPC, interrupt end and thread lifetime | `--perfetto=detail` | Separate detail image for focused probes |
+| Profile | `stamps,stamps-pc`: add the independent PC sampler | `--profile` | `--profile` |
+
+Compile out entire call sites including argument evaluation, per-thread state, sampler deadlines, mapping descriptors and registration hooks in plain builds. Gate dependencies, init entries and image contents at build time too. Check feature unification and use the section comparison below as the release gate.
 
 ## Capture contract
 
@@ -37,102 +47,126 @@ Compile out the entire call site including argument evaluation, per-thread state
 
 Keep 8,192 records per CPU, 16 bytes each, 128 KiB allocated at boot. Word 0 is `CNTVCT_EL0`; word 1 has key bits 0..31, point 32..39, CPU 40..47, spare bits zero. The owner writes with interrupts masked, stores two words and publishes the next absolute head with release. Overflow replaces the oldest slot. No reader can slow the writer. A missing ring is a missing source.
 
-Use [stamps_read](../../lib/rt/src/sys.rs) and [INFO_STAMPS](../../kernel/src/syscall/info.rs) with a message buffer and a system resource carrying `KSTATS`. Discover online CPUs through `INFO_CPU`. For each CPU keep a private absolute cursor `first`, initially zero for retained history. Set `x2 = cpu << 48 | first` with bit 47 clear for live reads. End the session before the 47-bit cursor limit.
+Use [stamps_read](../../lib/rt/src/sys.rs) and [INFO_STAMPS](../../kernel/src/syscall/info.rs) with a message buffer and a system resource carrying `KSTATS`. Discover online CPUs through `INFO_CPU`. For each ring keep a private absolute cursor `first`, initially zero for retained history. Today's event read uses `x2 = cpu << 48 | first`, with the freeze flag clear.
 
 1. Read at most 60 records (960 bytes). Validate `torn <= count <= 60`, `count <= next <= head` and monotone heads within a boot. The first returned index is `next - count`.
 2. Count skipped indices before that start and discard the leading `torn` slots, including the slot a writer may be replacing. Emit a gap for both losses. Advance to `next` even when the whole portion was torn. A backwards cursor starts a new epoch with a gap.
-3. Visit sources round-robin, one portion per turn, up to a captured head per sweep. Sleep on empty or exhausted allowance. Suppress tracing of the reader's own stamp queries to limit feedback. Never chase a moving head in a kernel call.
+3. Visit sources round-robin, one portion per turn, up to the captured head. `traced` drops its own thread's events at decode. Never chase a moving head in a kernel call.
 
 The torn count is conservative even after freeze: a full ring can lose its oldest slot to the possible in-flight write. Separate pre-window overwrite from loss inside the selected request. Require intact coverage between its first and last events; retain both counts in the manifest.
 
-For the single-shot bench, arm a local end marker before loading the guest. Use one trusted control thread to set `STAMPS_FREEZE` once at the marker and close the user capture gate. The kernel clears each online CPU's write mask permanently; an in-flight write can finish. It neither suspends CPUs nor gives an atomic global cut. Recheck heads after draining, take one final bounded sweep, flag changes and clip to the common interval. Keep a deadline and mark incomplete sources. One frozen capture per boot. Disable competing `netd` dumps for this mode. Live mode never sets the bit; `KSTATS` currently grants freeze too, so keep it with the trusted reader.
+### One cut per phase (#953)
 
-At 1 million records/s on one CPU the retained tail is `8192 / 10^6 = 8.192 ms`. At 10,000 requests/s and 200 stamps/request it is 4.096 ms. These are sizing examples. A remote stop after the last response can miss the request entirely. Prefer a prearmed guest deadline or local trigger on a slow switch pass; the switch writes one marker and signals through a shared flag. Record trigger-to-freeze delay. If the low-priority reader misses the window, report the miss. An alternative for a dedicated probe is the existing switch-side freeze pattern, subject to separate approval of its CPU walk. Do not claim a whole benchmark round from a tail.
+Today `Ring::freeze` permanently clears each write mask. A level-2 thread can starve throughout a saturated one-vCPU run. Replace the write-mask test in `push` with a comparison against one kernel stop value shared by all event and sample rings. Drop ticks at or past the stop using the timestamp already in hand (one or two extra instructions). Extend `object_info(STAMPS)` with a privileged control operation accepting a future tick, now or `u64::MAX` (running). Program writers compare their own ticks against the same value on a gate page. Only the controller and the designated `netd` switch producer can write that page.
+
+- **Deadline:** before load, set both stops to one future tick, for example 14 s into a 15 s run. No thread runs to perform the cut. Every CPU and program uses the same exclusive upper bound.
+- **Event:** following the [switch-stamps pattern](../../services/netd/src/switch.rs#L609-L681), the switch records the end of the first qualifying pass and writes a single current counter value to the gate and kernel. Preserve the pass endpoints in the trigger metadata too. Use a control-only call with no batch copy. Keep the earlier stop if the deadline already won. Discard records at or past the selected tick during decode to cover publication skew. Flag a failed control call.
+- **Re-arm:** after load and drain, save each source's end cursor, set both stops to running and start a fresh epoch. Keep boot-time rings and take one snapshot per bench phase. Disable competing legacy dumps.
+
+At the measured 16,500 nginx-fast responses/s, 18-25 kernel entries per response suggest 55-75 detail records per response. That is about 0.9-1.24 million/s. Dividing 8,192 by that rate gives 6.6-9.0 ms, or 110-150 responses. The longest observed pass (171 us) takes 2-3% of this tail. Keep the size in one constant and revisit it after 953.A measures records per response.
 
 ### Services and programs
 
-For new captures, init hands out fixed, quota-charged memory objects before work starts. Give each participating thread one single-writer ring and give `traced` read-only views. Keep the point/key API. A proposed profile has 32 writers with 4,096 slots each (2 MiB of records plus headers). Register `(boot, service instance, process generation, thread slot, lifetime, role, source)` with the capture controller at startup. Bind each stream to its mapping. A child needs its own slot after fork; disable writes until bound. Reserve separate slots for reentrant paths or skip nested writes and count drops. No first-use allocation, `atexit`, shared fetch-add, text or IPC on a point.
+Before work starts, init hands out fixed, quota-charged memory objects. Give each participating thread one single-writer ring and give `traced` read-only views. Keep the point/key API. Size for 32 writers with 4,096 slots each (2 MiB of records plus headers). Register boot, service instance, process, thread number, role and source at startup. Bind each stream to its mapping. A child needs its own slot after fork; disable writes until bound. Skip nested writes and count drops. No first-use allocation, `atexit`, shared fetch-add, text or IPC on a point.
 
-Use the same two words with the source supplied by the mapping. For live readers publish a per-ring absolute head and a write-in-progress sequence around the atomic words: publish odd before overwriting with a store barrier, publish even with release after the head. Copy one portion between two sequence observations with acquire ordering and a read barrier before the second. Accept only equal even values. On contention defer once, then mark the portion lost and move to a validated watermark. A dead writer cannot stall the merge. An alternative is a sequence per slot for busy streams, costing 8 extra bytes per slot. Test both under sustained writes.
+For #953 use two atomic words per slot, an absolute head and no sequence word. The mapping identifies the writer. Reserve the slot before filling it. After the stop and a grace period take a snapshot, treating the newest reservation of every ring as possibly torn. Discard it, check head stability and mark an unstable source incomplete. Keep boundary uncertainty separate from loss inside the selected window. Use a final guard stamp after a triggering pass so discarding the newest slot preserves its end.
 
-Close the capture gate through a separate controller-owned page. Keep mappings alive through final drain or process exit. Treat every user header and record as untrusted: copy once, validate against fixed capacities, rate, dictionary and capture time, bound all indexing by reader-owned sizes, and quarantine a malformed source. Producer death or restart ends its epoch. No trace participant has to acknowledge a reader to continue serving.
+Keep mappings alive through final drain. Treat every user header and record as untrusted: copy once, validate against fixed capacities, dictionary and capture time, bound indexing by reader-owned sizes and quarantine malformed sources. Death or restart ends a source epoch. No producer waits for a reader.
 
 ### Clock and merge
 
 Use the same guest virtual counter in [karch](../../karch/src/timer.rs) and EL0 (`isb; mrs CNTVCT_EL0` in `lib/trace`). Capture the actual counter frequency, boot identity, build IDs and start/end tick anchors. Reject zero or disagreeing frequencies. The 24 MHz fallback belongs to archived text. Check inter-CPU skew with timestamped round trips before the load. Record the uncertainty; a counter tick is a time unit, independent of CPU frequency.
 
-Merge by raw ticks with a heap holding one front per source. Preserve source order, break ties by source and absolute slot, and use an explicit causal edge to order tied endpoints where available. Never infer a cross-CPU dependency from a tie. Convert each timestamp once using `u128(delta_ticks) * 1_000_000_000 / hz` from the same origin. Mark regressions or inconsistent edges; retain the raw ticks for diagnosis. For live export bound reordering to 2 ms and a fixed buffer; late arrivals become diagnostics. A silent ring cannot hold the watermark indefinitely. On loss end affected joins as incomplete and resume at the next unambiguous boundary.
+Merge by raw ticks with a heap holding one front per source. Preserve source order, break ties by source and absolute slot, and use an explicit causal edge to order tied endpoints where available. Never infer a cross-CPU dependency from a tie. Convert each timestamp once using `u128(delta_ticks) * 1_000_000_000 / hz` from the same origin. Mark regressions or inconsistent edges; retain raw ticks for diagnosis. On loss end affected joins as incomplete and resume at the next unambiguous boundary.
 
-## Events and causality
+## Flat profile (953.B)
 
-The existing [accept and reply paths](../../kernel/src/channel/message.rs) know the client, receiver and accepted request. **Add stamps there.** The current binary rings lack complete call/reply records. An exporter alone cannot recover them from thread switches. The proposal adds point IDs while preserving record size. Use a session-local dictionary of opaque channel numbers and thread lifetimes assigned outside hot paths. Never log raw handles, reply tokens or pointers.
+The [scheduler deadline](../../kcore/src/sched.rs#L1042-L1060) combines the round-robin quantum end, budget exhaustion and nearest program timer. These events are sparse and phase-dependent. With `stamps-pc` and sampling enabled, add a fourth deadline per CPU. Use a per-CPU shift register to spread successive intervals uniformly over 0.5-1.5 ms (mean 1 ms), avoiding phase lock to 1 ms budgets.
+
+Take a sample only when the visit began with an interrupt from EL0 and the sampling deadline was due at entry. Record the saved return PC and interrupted thread number. [Interrupt polling](../../kernel/src/interrupt.rs) can happen later on kernel exit. Count missed deadlines separately as kernel, idle or deferred; never attribute a stale frame to a later poll. Skip missed intervals without a catch-up burst. No unwinding or symbol lookup in the kernel.
+
+A millisecond-scale event tail holds too few samples. Allocate a separate `kcore::stamps::Ring` of 16,384 records (256 KiB) per CPU. Word 0 holds ticks; word 1 packs PC in bits 0..47 and thread number in 48..63. Assert at build time that [USER_END](../../kcore/src/layout.rs#L16) is at most 2^48. Add a ring selector bit to `INFO_STAMPS` and use the common stop value. At 1 kHz this retains about 16.4 s, enough for the 15 s ceiling phase at the mean rate. Report actual overwrites and phase coverage.
+
+The tree supplies neither ELF build IDs nor per-process load maps. Register an image table with `traced` at process start and every library load: ELF object name, file SHA-256 from the system image, base and length. Publish changes through preallocated registration memory while the reader sleeps. Keep mapping lifetimes for unload and reuse. After the cut include the table in the manifest and fold samples into `(thread, object, offset, count)` lines. Count unresolved samples in the denominator. The Mac checks hashes and resolves offsets with ELF files from the exact build. Manifest build IDs identify the image build independently of ELF metadata.
+
+Allow one extra timer visit per period (estimate 0.5-2 us on N1, measure first) and one sample record. In the profile response analysis add `ceil((w + J) / 0.5 ms) * C_s` for window `w`, release jitter `J` and worst sampler visit including its record `C_s`. Keep sampled runs out of throughput medians.
+
+## Events and causality (953.C)
+
+The [accept and reply paths](../../kernel/src/channel/message.rs) know both endpoints. Add point IDs while preserving record size. A [channel](../../kernel/src/channel/mod.rs#L72-L103) has no number. `Channel::server` can be stale; encode `NO_SERVER` as unknown. Never log raw handles, reply tokens or pointers in IPC events.
 
 | Proposed kernel point | Key and boundary | Added records |
 | --- | --- | ---: |
-| `THREAD_START`, `THREAD_END` | slot16, lifetime16; snapshot already live slots at arm time, invalidate on reuse or generation wrap | 1 each |
+| `THREAD_START`, `THREAD_END` | thread number16 at allocation and retirement | 1 each |
 | `SYS_IN`, `SYS_OUT` | thread16, syscall16 at dispatch and final return to EL0; retain pending state across blocking, fast handoff and long-call portions | 1 each |
-| `CALL` | client16, channel16 when a send commits, including direct delivery | 1 |
-| `ACCEPT` | client16, receiver16 at successful acceptance on either path | 1 |
+| `CALL` | client16 and last acceptor16 at queued commit; flag the latter as a hint in the point dictionary | 1 |
+| `ACCEPT` | client16 and exact receiver16 when a queued request is taken | 1 |
+| `CALL_DIRECT` | client16 and exact receiver16 at direct delivery to a waiting receiver, including `fast_send` | 1 |
 | `REPLY`, `CANCEL` | client16, actual responder16 or reason16 at terminal transition; split the two halves of `reply_receive` | 1 per terminal |
 | `IRQ_END` | interrupt ID after handling, including SGI return; pair with existing IRQ or SGI entry | 1 |
-| `PC_THREAD`, `PC_LO`, `PC_HI` | interrupted slot16 and mode/flags16, then both halves of saved PC; consecutive records from one sampled timer visit | 3 |
 
-Reserve sentinel values for missing identities. Validate width at registration; on exhaustion emit unknown and disable joining for that identity. Use adjacent groups with a shared tick for the PC triplet, reject broken groups across wrap or loss. Capture only when the timer is due and a valid interrupted EL0 frame belongs to this visit. Interrupts are polled on kernel exit and between cleanup portions ([interrupt.rs](../../kernel/src/interrupt.rs)); an arbitrary saved thread PC at a later poll is misleading. Count skipped idle, deferred and kernel visits. Default off, opt in per target, sample every N eligible timer visits with a per-CPU countdown. No extra periodic IRQ, unwind or symbol lookup. A tickless timer biases this flat profile; report eligible and captured counts. Resolve against build ID and load map offline on the Mac, then discard raw PCs.
+The [thread table](../../kernel/src/thread.rs#L478-L490) supplies numbers without generations. Rings run from boot, so a long-lived service's start usually falls outside the tail. `traced` counts lifetimes from start/end events within the window. After the cut it obtains thread and process names in user space from participant registrations and the process service, with no kernel scan. Show an unknown thread by number and avoid attaching names across uncertain reuse.
 
-Join `CALL -> ACCEPT -> REPLY/CANCEL` by the single outstanding synchronous send of a live client and an exporter-assigned call ordinal. Hold the channel from `CALL`; route the reply by client even when a different worker answers. Model queue wait, handling and reply-to-resume separately. A nested send from a receiver gets a parent only while the active work is unique. Emit explicit handoff stamps with a local work ID for a worker pool. Pair `SYS_IN/OUT` by thread lifetime; an exit, missing end, second open call, unknown mapping or loss cuts the chain. A gap on an unknown CPU invalidates all potentially affected outstanding joins. Bound active joins to 4,096 and expire after 1 s in live mode, counting evictions. Never manufacture a successful reply.
+Join `CALL -> ACCEPT -> REPLY` or `CALL_DIRECT -> REPLY` by the client's single outstanding synchronous send and an exporter-assigned ordinal. A cancellation can terminate either wait. Route by client even when a different worker replies. Separate queue wait, handling and reply-to-resume. Pair syscall boundaries by thread lifetime. End incomplete chains on exit, a second outstanding send or loss; invalidate all potentially affected joins after an unlocalised gap.
 
 Give nginx a request ordinal per worker and bracket its request processing. Connect POSIX operations on that thread and a single outstanding file request to it. For asynchronous network work, carry a local descriptor generation between switch and stack stamps; use a frame key only as corroboration. A shared batch, pipelined requests or ambiguous retransmit yields a link with confidence or an unjoined event. Keep service CPU time distinct from elapsed request time. The in-process stack path can bypass a netd socket call; keep its worker and switch tracks.
 
-**ABI alternative:** an opt-in, version-negotiated envelope carrying trace ID (16 bytes), parent span ID (8) and flags (1), rounded to 32 bytes at 8-byte alignment, adds four words each way if echoed. A 64-byte fast message would have only 32 bytes left for payload or cross the fast-path threshold. Every forwarding service, mixed-version peer and size check needs a policy. Prefer local reconstruction first. Measure unjoined eligible requests separately from loss; revisit propagation for asynchronous fan-out or if more than 5% remain ambiguous in loss-free runs. Legacy peers keep their original layout, start a new local root on missing context and treat remote IDs as untrusted metadata with no authority.
+**Message ABI through 1.0.0:** keep the current layout. A versioned envelope containing trace ID (16 bytes), parent span ID (8) and flags (1) rounds to 32 bytes at 8-byte alignment, half the register fast path. Mixed peers would need negotiation. Classify ambiguity by cause. On complete synchronous paths any ambiguity is a point or join defect. Shared rings and worker handoffs carry no IPC message: stamp both ends with a local work ID. Exclude loss and those paths from the propagation decision. Reconsider an envelope only if more than 5% of eligible message requests remain ambiguous after handoff instrumentation.
 
 ## Recording cost and points
 
-These are **engineering estimates for a warm cache**, to be replaced by measurements. Use a hypothetical 2.5 GHz core (2.5 cycles/ns). Budget one kernel record `K = 12` cycles for counter and ordering `+ 8` for local state, mask and slot `+ 6` for packing `+ 6` for two stores and release `= 32 cycles` (12.8 ns). Budget a user record `U = 32 + 8` for gate and sequence publication `+ 8` for ordering `= 48 cycles` (19.2 ns). Allow another 8 cycles per point for extracting already available integer fields: `k = 40`, `u = 56`. These allocations assume no extra lookups. Barriers, cache misses, shared-reader traffic and virtualization can exceed them. They are neither measured cycles nor WCET.
+**Measured when stamps landed:** about 20 instructions per record. Under `-icount` a null call grew from 365 to 373 instructions, a thread switch from 558 to 586, a fast send from 2,328 to 2,442 and a slow send from 2,558 to 2,705. VZ throughput was 0.98 times the plain image's.
+
+**Warm-cache estimate:** at an illustrative 2.5 GHz, allow 12 cycles for counter and ordering, 8 for local state, gate and slot, 6 for packing and 6 for stores and publication. Both `K` and snapshot `U` total 32 cycles (12.8 ns). Allow 8 more for extracting fields: `k = u = 40` cycles. These are estimates, subject to cache misses and virtualization. The `isb` in the 12-cycle term is the main unknown on N1; measure it first.
+
+Reuse [entry_started](../../kernel/src/sched.rs#L86-L94) for `SYS_IN` and IRQ entry from EL0 and the [return timestamp](../../kernel/src/thread.rs#L1364) for `SYS_OUT`. These boundaries need no extra counter read and agree with the kernel's user/system accounting. Count 28 cycles per reused timestamp in this model. A later polled IRQ uses its own time.
 
 Use distinct begin/end point numbers. Each row below specifies a 32-bit key per record. Pair by writer and order unless an explicit queue ID is given. Add one `u` for each optional depth sample (queue8, depth24, saturate and flag overflow). Keep point IDs in a single generated dictionary. Reuse existing boundaries where possible; costs below count the full group.
 
 | Producer and point | Fields, in recording order | Estimated cycles |
 | --- | --- | ---: |
-| nginx, POSIX, in-process stack | Request begin/end: ordinal32 each. Socket/epoll, pread and worker stack begin/end: operation16, local ordinal16 each. | 112 per pair |
-| datafs | Read begin/end: local operation24, result or cache class8. For each device read: block low32, high32, wait begin/end with request24 and status8. Elapsed wait comes from ticks. | 112 per read plus 224 per device wait |
-| NVMe | Submit/complete: queue16, command16 each; adjacent submit record for transfer length32. Driver interrupt observation: vector16, drained16. | 168 per command, 56 per interrupt |
-| ENA | RX/TX submit and completion use distinct points: queue8, generation8, descriptor16. Driver interrupt observation: vector16, batch16. Mark polled completions explicitly. | 112 per descriptor lifetime, 56 per interrupt |
-| netd switch and stack | Pass begin: reason8, queue8, pass16. End: RX12, TX12, stop reason8. Handoff out/in: queue8, generation8, descriptor16. Retain existing frame points. | 112 per pass, 112 per handoff, 56 per existing point excluding frame parsing |
-| datafs worker dispatch | Enqueue/dequeue: work32 shared by front and worker; bind to the current file request. | 112 per handoff |
-| layerd and pkgd | Step begin/end: job16, phase8, outcome8 (lookup, verify, map, publish). | 112 per step |
-| init | Death, restart attempt, ready: service8, instance16, reason8. | 168 per successful restart |
-| Timer sample | Countdown at each eligible visit, then three kernel records using the saved frame. | 4 per visit plus 120 per sample |
+| nginx, POSIX, in-process stack | Request begin/end: ordinal32 each. Socket/epoll, pread and worker stack begin/end: operation16, local ordinal16 each. | 80 per pair |
+| datafs | Read begin/end: local operation24, result or cache class8. For each device read: block low32, high32, wait begin/end with request24 and status8. Elapsed wait comes from ticks. | 80 per read plus 160 per device wait |
+| NVMe | Submit/complete: queue16, command16 each; adjacent submit record for transfer length32. Driver interrupt observation: vector16, drained16. | 120 per command, 40 per interrupt |
+| ENA | RX/TX submit and completion use distinct points: queue8, generation8, descriptor16. Driver interrupt observation: vector16, batch16. Mark polled completions explicitly. | 80 per descriptor lifetime, 40 per interrupt |
+| netd switch and stack | Pass begin: reason8, queue8, pass16. End: accepted RX12, TX12, stop reason8. Handoff out/in: queue8, generation8, descriptor16. Retain existing frame points. | 80 per pass, 80 per handoff, 40 per guard or existing point excluding frame parsing |
+| datafs worker dispatch | Enqueue/dequeue: work32 shared by front and worker; bind to the current file request. | 80 per handoff |
+| layerd and pkgd | Step begin/end: job16, phase8, outcome8 (lookup, verify, map, publish). | 80 per step |
+| init | Death, restart attempt, ready: service8, instance16, reason8. | 120 per successful restart |
+| Timer sample | One dedicated record with ticks, saved PC and thread number. | 40 per sample plus the timer visit |
 
 Count driver observations separately from GIC entry. One vector can service several completions. Retire descriptor IDs at completion, break correlations on reset, wrap ambiguity or duplicate submission. Use already decoded metadata; no extra MMIO, payload scan or traversal. At 2 million kernel points/s, `2e6 * 40 / 2.5e9 = 3.2%` of one illustrative CPU before any exporter work. Use separate timing, detailed IPC and PC profiles. Always pair a traced run with a plain baseline.
 
 ### Non-preemptible work and scheduling
 
-Apply these deltas to the [path inventory](../non-preemptible-paths.md) relative to `stamps` alone. Count actual transitions once, including those under `OBJ` or the scheduler lock.
+The [path inventory](../non-preemptible-paths.md) currently lacks a stamps-build section. The implementing PR adds one. Apply these deltas relative to `stamps` alone. [put](../../kernel/src/stamps.rs#L87-L91) clears `last_run`. Self-records `SYS_IN`, `SYS_OUT` and `CALL` must preserve it so a null syscall returning to the same thread produces no extra RUN.
 
 | Path | Additional work in that portion |
 | --- | --- |
-| Exception dispatch, final thread return | At most one `k` per boundary, 80 cycles for both. No repeated entry stamp for continued work. |
+| Null call, same thread | Two boundaries with reused ticks, 56 cycles total. |
 | Queued send, later receive, reply or interruption | One `k` each for commit, acceptance and terminal transition, respectively. |
-| Immediate send including `fast_send` | Two `k` for commit and acceptance, 80 cycles. |
+| Immediate send including `fast_send` | One `CALL_DIRECT`, 40 cycles. |
 | `reply_receive` | One terminal and at most one new acceptance, 80 cycles. |
-| IRQ, SGI, timer before resuming | One `k` for end; timer adds at most 124 cycles for sampling, total 164. |
+| IRQ, SGI or timer | Detail: one end, 40 cycles. Profile: one sample on an eligible sampler visit, 40 cycles plus visit cost. |
 | Thread allocation and retirement | One `k` each. Charge cancellation within an existing bounded cleanup step per cancelled client; cap emission to one cancellation per portion and mark further losses with a pending gap bit. |
-| `object_info` | Existing portion copies at most 120 words plus metadata. No new loop. Freeze costs one mask clear per online CPU once after load. |
+| `object_info` | Existing portion copies at most 120 words plus metadata. Stop control updates one shared value regardless of CPU count; measure its call and gate store once per event cut. |
 
-From a plain build also charge existing `READY`, emitted `RUN`, `HOLDER`, IRQ entry and SGI points at one `k` each, WFI entry/exit at two `k`. Count a fan-out of `n` actual wakes as `n*k` against that path's existing bound. For example a direct call with both syscall boundaries, two IPC points and one RUN costs `5*40 = 200` cycles before any additional wake or interrupt. No new scan, allocation, formatting, lock, notification or I/O in the writer. A path with no defensible record bound stays disabled pending review.
+From plain, include existing READY, emitted RUN, HOLDER, IRQ entry, SGI and WFI points. A direct round trip in a steady `reply_receive` loop has four syscall boundaries (client in/out, receiver out/in), `CALL_DIRECT`, `REPLY`, two RUN and typically two READY: ten records, `4*28 + 6*40 = 352` cycles. Two extra observations such as SGI send/receive give twelve records and 432 cycles. Count actual handoffs and wakes in each path. Keep the writer free of scans, allocation, formatting, locks and I/O.
 
-Put `traced` in the debug guest under init, on a spare CPU when available, otherwise CPU 0. Propose level and ceiling 2, C=100 us, T=10 ms, low=1, with a voluntary sleep until the next period after each allowance. Budget exhaustion lowers priority and can still allow background work. Limit work by time and records, use bounded chunks and preallocated memory, and accept starvation. Review level-1 peers explicitly. No synchronous producer calls into the exporter, inherited boosts, or dependency of IRQ acknowledgement, timer service, init supervision, datafs completion or packet delivery on a drain. File and network operations can wake higher services: defer them until after measurement for #953; rate-limit and account for them separately for #952. Exclude the exporter from request sampling to avoid feedback.
+The [Replies stage](../../kernel/src/process/teardown.rs#L35) wakes up to 32 clients per section, each with a stamp. Measured cleanup hold grew from 2,902 to 3,667 instructions with today's stamps, leaving only 133 below [CLEANUP_HOLD_MAX](../../xtask/src/main.rs#L14608). That is why a section gets only one CANCEL and a pending-gap bit for the rest. Invalidate affected joins on that gap.
 
-At 1% foreground share the example core gives 25 million cycles/s, only 12.5 cycles per record at 2 million/s. Live loss is expected. In the [level map](../levels.md) the switch runs at 58 with 400 us/ms and stack workers have 200 us/ms. Recompute each affected response bound with instrumented execution, lock blocking, IRQ interference, budget loans and induced service work. Require response within deadline and remaining budget slack before enabling that profile. Check switch passes, missed beats, IRQ latency, overruns and lower-level progress under saturation. Bound operations statically; measure warm/cold deltas with repeated batches, writer off/on and concurrent drains on each real target. Use counter frequency for time and measured core frequency or a validated cycle counter for cycles. Report maximum and distribution. QEMU checks ordering only.
+For #953 init starts `traced` at level and ceiling 2 without a reserved CPU or budget. From arming until the cut it stays blocked, holds no timer and makes no call. A bench command after load wakes it to drain and encode. No producer depends on it for IRQ acknowledgement, timer service, supervision, datafs completion or packet delivery.
+
+In the [level map](../levels.md) the switch runs at 58 with 400 us/ms and stack workers have 200 us/ms. Recompute response bounds including recording, blocking, IRQs, loans and induced work. Check missed beats, IRQ latency, overruns and lower-level progress under saturation. Instruction counts under `-icount` bound the paths; times come from hardware. Measure warm and cold batches with recording off and on, reporting maximum and distribution.
 
 ## Guest output and retrieval (#953)
 
-The shared decoder yields typed starts, ends, instants, counters, links and gaps with source, time, generation and confidence. Bound scratch space per session: 2 MiB user records, 128 KiB per CPU in the kernel, a proposed 4 MiB decoder arena and a 16 MiB guest file limit. Charge mappings, headers and output storage explicitly. Reserve final packet space for a loss summary. End on a packet boundary and mark truncation on exhaustion. Close capture before writing through the measured filesystem.
+The shared decoder yields typed starts, ends, instants, counters, links and gaps with source, time, generation and confidence. Bound storage: 2 MiB user records, 128 KiB per CPU plus 256 KiB per CPU for profiling, a 4 MiB decoder arena and a 16 MiB guest file limit. Charge mappings, headers and output explicitly. Reserve space for a loss summary and end on a packet boundary. Close capture before writing through the measured filesystem.
 
 Write a binary `Trace` stream of repeated length-delimited `TracePacket` fields. Use a stable nonzero `trusted_packet_sequence_id`, inline names, no incremental interning, and unique nonzero track UUIDs per capture. Set packet `timestamp` in guest boot nanoseconds and `timestamp_clock_id = 6` (BOOTTIME) using a boot anchor. If only a session origin is known, label times capture-relative and preserve the offset in metadata. Include a `ClockSnapshot` mapping boot to realtime only with a validated pair.
 
 - Emit `TrackDescriptor` packets first: named CPU tracks, process and thread descriptors with synthetic IDs per lifetime, separate child tracks for independent work and a `CounterDescriptor` per queue or loss series.
-- On CPU tracks use `TrackEvent` `TYPE_SLICE_BEGIN` and `TYPE_SLICE_END` for dispatch intervals, IRQ/SGI handling and WFI. Split interrupted execution at known boundaries. RUN is a dispatch observation; mark uncovered kernel time unknown. WFI measures sleep only.
+- On CPU tracks use `TrackEvent` `TYPE_SLICE_BEGIN` and `TYPE_SLICE_END` for dispatch intervals, IRQ/SGI handling with paired ends and WFI. In timing and profile images show interrupt entries as instants. RUN is a dispatch observation; mark uncovered kernel time unknown. WFI measures sleep only.
 - On thread tracks pair syscall boundaries, IPC send-to-reply waits, server handling and service passes. Keep overlapping asynchronous operations on distinct tracks. Use `TYPE_INSTANT` for READY, reply, cancellation, PC sample and loss. Connect endpoints using `flow_ids` and `terminating_flow_ids` on the corresponding events. Do not convert gaps to apparent latency.
 - Emit `TYPE_COUNTER` with `counter_value` for sampled queue depth, dropped records and late events. Include trigger, frequency, feature set, source coverage, build IDs and loss counts in the file and a small manifest. Use a separate sample track restricted to the local profile.
 
@@ -140,9 +174,19 @@ See the Perfetto [packet](https://github.com/google/perfetto/blob/main/protos/pe
 
 **QEMU and VZ:** `STAFETO_TRACE=1 cargo xtask net-trace run --perfetto ...` selects a trace image, arms one window, waits for the manifest and pulls the binary via a restricted guest SSH command over the bench link. Where SSH is unavailable, request numbered, checksummed base64 chunks over the existing console after load, with explicit end and timeout. Save `run-id/trace.pftrace` beside the measurements. Keep `show` for archived logs.
 
-**AWS:** `cargo xtask aws bench --trace` selects a matching instrumented image and one diagnostic round. The [bench client](../aws-bench.md) already reaches the guest over private SSH; add pinned host identity for artifact reads. Pull by run ID before shutdown. Extend the existing console result with the manifest alone. Propose an operator-provided, authenticated HTTPS artifact endpoint reachable outbound from the client. Stage a single size-limited upload scoped to that run, then have the Mac fetch and verify length, digest, boot and build IDs before cleanup. No public guest listener, secrets in console output or general file fetch. If no endpoint is approved, fail preflight or use an approved private client-to-Mac route. Bound retries and cleanup time; retain a failed-transfer diagnostic. Exclude traced rounds from ordinary throughput medians.
+**AWS:** the [stafeto server](../aws-bench.md#the-machines) has no way out and no port is open to the Mac. For `cargo xtask aws bench --trace` or `--profile`, the client pulls the file by private SSH. Send the trace or folded profile on its serial console using [the existing framing](../../xtask/src/aws_bench.rs#L167): numbered gzip and base64 records between `STAFETO-BEGIN` and `STAFETO-END`, at most 40 KiB of text each, paced 12 s apart. The Mac reads [get-console-output --latest](../../xtask/src/aws.rs#L1985), deduplicates parts, checks completeness and verifies length, SHA-256, boot and build IDs against the manifest. Reject missing or conflicting parts. Exclude instrumented rounds from throughput medians.
+
+Limit each capture to 1 MiB compressed. If necessary `traced` shortens the window, re-encodes and records the reduction in the manifest. Keep the file in the Mac session directory under the raw bench retention rules. Leave no bench artifacts in AWS after `clean`. PC-bearing files need no separate approval within the bench. PCs never enter OTLP. Only if captures outgrow the limit should the operator consider an object store with client write permission.
 
 ## OpenTelemetry follow-up (#952)
+
+### Live reader
+
+Run at level 2, C=100 us per 10 ms, low=1, without a reserved CPU. Limit work per wake and sleep voluntarily after the allowance. At 2.5 GHz the 1% foreground share gives 25 million cycles/s, only 12.5 per record at 2 million/s. Expect loss. Account separately for higher-level network work and drop the exporter's own records during decode.
+
+Use a write-in-progress sequence per user ring: publish odd before overwrite with a store barrier, publish even with release after the head. Copy a portion between acquire observations with a read barrier before the second. Accept only equal even values. Defer once on contention, then mark loss and advance to a validated watermark. Budget an extra 16 cycles per point for sequence publication and ordering, to be measured. Bound reordering to 2 ms and fixed storage. Late records become diagnostics. Expire active joins after 1 s, cap them at 4,096 and count evictions.
+
+### Sender
 
 Reuse the joins and clock conversion. Keep the guest sender behind a second opt-in. Implement a small bounded protobuf writer and a synchronous HTTP state machine with deadlines in a separate low-priority worker sharing the exporter allowance. A general async SDK would add a runtime to this image. Use a fixed schema subset and check encoded samples against an independent decoder.
 
@@ -158,34 +202,35 @@ Protocol references: [OTLP](https://github.com/open-telemetry/opentelemetry-prot
 
 | Check | Pass condition | Deliberate break and expected failure |
 | --- | --- | --- |
-| One HTTP request in QEMU | Use a fresh guest, one client, standard nginx socket path, cold `/data` fixture and a forced device miss. Verify response digest. Parse the pulled file with Perfetto Trace Processor. Follow one flow through netd RX and stack, POSIX receive completion, nginx file read, IPC acceptance by datafs, worker handoff, device wait and completion, reply, POSIX write, stack TX and switch submit. Require matching IDs, ordered causal edges, balanced slices and zero loss in the window. A receive may start before RX. | Suppress the datafs `ACCEPT` while retaining its reply. HTTP still succeeds; the required flow must fail. Swap wait endpoints in a fixture to catch a parser that checks names alone. |
-| Feature-off identity | Build pinned pre-change and candidate trees twice in clean directories with identical tools, path remapping, source epoch, image inputs and fixed version metadata. First establish reproducibility within each tree. Compare bytes and SHA-256 of kernel image, service and program binaries, package set and unsigned boot image for normal and CI profiles. Reject any difference and inspect sections, symbols and manifests. | Keep one referenced trace marker in the plain image. The byte comparison must fail even with tracing idle. |
+| 953.A AWS timing, `c6g.medium` | A switch pass of at least 147 us in the file, CPU track showing who held the CPU, zero loss inside that window, matching SHA-256. | Corrupt one console part; reject the transfer. |
+| 953.B AWS profile, `c6g.medium` | One ceiling phase yields at least 10,000 samples including at least 3,000 in the nginx-fast worker. Resolve at least 95% to functions. Require each thread's sample share within three percentage points of the corresponding process time counters, grouping threads by process for process-only totals. | Substitute a different ELF digest; reject the mapping. |
+| Standard nginx, one HTTP request in QEMU | Use a fresh guest, one client, cold `/data` fixture and forced device miss. Verify response digest. Parse the file with Perfetto Trace Processor. Follow netd RX and stack, POSIX receive completion, nginx file read, IPC acceptance by datafs, worker handoff, device wait and completion, reply, POSIX write, stack TX and switch submit. Require matching IDs, ordered causal edges, balanced slices and zero loss. A receive may start before RX. | Suppress `ACCEPT` or `CALL_DIRECT` for datafs while retaining the reply. HTTP still succeeds; the required flow must fail. |
+| nginx-fast, one HTTP request in QEMU | Require the same digest, ordering and loss checks through switch RX, consumer ring enqueue, worker dequeue, in-process stack RX, nginx request and file read, stack TX, consumer TX ring and switch submission. Match both handoffs by work ID. | Change the TX handoff ID only on dequeue. The response succeeds and the flow check fails. |
+| Feature-off identity | Build pinned baseline and candidate twice in clean directories with identical tools, path remapping, source epoch, inputs and fixed version metadata. Require reproducibility within each tree. For the kernel and every touched service and program binary in normal and CI builds, compare all section sizes and require identical bytes in `.text` and every executable section. A tool must list and validate every differing range; allow only `.rodata` line and column words of verified panic locations. Fail all other differences. | Keep a referenced trace marker that changes `.text` in the plain image; the check must fail even with tracing idle. |
+| Kernel hold bounds | Under `-icount` compare `stamps,stamps-detail` and `stamps,stamps-pc` against `stamps`. Require no growth in B or OBJ hold and cleanup section holds at most 3,800 instructions. | Inject an over-limit cleanup measurement and require rejection. |
 | Ring and time model | Fixtures for wrap, torn prefixes, partial groups, dead writer, source restart, equal ticks, clock steps, missing CPUs and collector outage; assert bounded memory, exact gaps and no invented parent. | Ignore `torn`, reuse a thread ID across restart or remove the queue cap. Each fixture must detect the duplicate, false link or excess allocation. |
 | #952 collector probe | Repeat the request at 100% sampling with a local test collector. Decode IDs, parents, timestamps and redaction. Stall the collector and check switch progress and drop counters. | Change one parent ID and inject a forbidden attribute; both checks must fail. |
 
-Run a second cache-hit fixture with no device wait. Use driver fixtures for NVMe and ENA where QEMU lacks the target hardware; confirm actual completion and interrupt tracks in a separate host-controlled hardware run. Test a corrupt transfer by changing one chunk and require digest rejection.
+Adding gated lines shifts panic locations. When stamps landed, `.text` matched by SHA-256 while six `.rodata` bytes changed. This explains the narrowly checked exception.
 
-## Delivery and decisions
+Run a cache-hit fixture with no device wait. Use driver fixtures for NVMe and ENA where QEMU lacks the target hardware; confirm actual completion and interrupt tracks in a separate hardware run.
 
-Estimates are executor-days including focused checks. No change to ordinary builds is required to review this design.
+## Delivery
 
-| Order | Deliverable | Days |
-| --- | --- | ---: |
-| #953.1 | Point dictionary, bounded join fixtures, feature-off baseline and kernel path review | 1 |
-| #953.2 | Syscall, IPC, IRQ and lifetime stamps; timer PC sample and symbol map | 2-3 |
-| #953.3 | Guest reader, shared user rings, gate and loss handling | 2 |
-| #953.4 | nginx, POSIX, datafs, netd, NVMe, ENA, layerd and init points | 2 |
-| #953.5 | Perfetto writer, Mac pull, QEMU order probe and deliberate breaks | 2 |
-| #953.6 | AWS relay, hardware cost checks and response-budget review | 1-2 |
-| #952.1 | pkgd points, sampled span model, clock mapping and redaction | 2 |
-| #952.2 | OTLP writer, transport, bounded retry and collector tests | 3-4 |
+953.A and 953.B come first and can start together. Both use today's kernel event vocabulary independently of the new pairs. Apply the corresponding AWS acceptance rows before moving on.
 
-Allow 10-12 days for #953 and 5-6 more for #952 assuming a usable authenticated transport. A one-week preview can deliver the existing scheduling and network points, guest file and local pull by deferring new kernel pairs, sampling and AWS transport. That preview cannot satisfy the complete request probe. Re-estimate if TLS or an artifact relay must be built.
+| Order | Deliverable |
+| --- | --- |
+| 953.A Timeline on AWS | Existing kernel and `lib/trace` points, ENA switch path and pass reason, accepted RX/TX counts and stop reason. Deadline and slow-pass cuts, one guest snapshot, Perfetto file, SSH pull on QEMU/VZ and console return for `cargo xtask aws bench --trace`. |
+| 953.B Profile | Independent sampler, image table, folded profile, Mac symbol lookup and `cargo xtask aws bench --profile`. |
+| 953.C Detail | `stamps-detail`, datafs, NVMe and ENA device points, both request probes, deliberate breaks, feature-off comparison and `-icount` bounds. |
+| 953.D Remaining services | layerd, init restarts, pkgd and remaining handoff coverage. |
+| 952 Live export | Bounded live reader, sampling, clock mapping, redaction, OTLP writer, retries and collector tests. |
 
-**Questions for review**
+## Decisions
 
-1. Approve the new binary event pairs and opt-in EL0 PC triplet after kernel review, or restrict the first file to currently observable instants?
-2. Is a short, single-shot history sufficient on one vCPU? If a trigger misses its window, prefer larger rings or authorize a measured producer-side freeze?
-3. Accept level 2 with 100 us per 10 ms and best-effort live loss, or reserve a separate CPU for live capture on larger machines?
-4. Which authenticated artifact route and retention policy can the AWS bench use? Should PC-bearing files require a separate operator opt-in for transfer?
-5. Is the proposed 5% ambiguity threshold sufficient to reopen message ABI design?
+1. **Separate timing, detail and profile images.** READY names only the client for a reply and only the receiver for a request, so `stamps-detail` adds explicit pairs. Only the kernel sees the interrupted PC; `stamps-pc` samples it while plain `stamps` keeps timing runs free of detail traffic.
+2. **Keep 8,192 event slots per CPU and allow producer cuts and re-arming.** A shared counter deadline costs one or two instructions and preserves a common cut even when a saturated vCPU starves the reader beyond any practical ring window.
+3. **Use level 2 without a reserved CPU.** A blocked, unbudgeted snapshot reader adds no exporter execution during #953 measurements. Reserve 100 us per 10 ms with low level 1 for #952 live reading.
+4. **Return files through the bench client's console, including PC data under existing bench approval.** This reuses the result channel without extra permissions, resources or open ports.
+5. **Keep the message ABI through 1.0.0.** The envelope consumes half the fast payload and cannot join shared-memory handoffs. Trigger a cause-specific review only above 5% ambiguity on eligible message paths after local handoff stamps are in place.
