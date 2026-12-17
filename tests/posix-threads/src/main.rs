@@ -178,48 +178,63 @@ fn waiting(thread: &Handle<Thread>) -> bool {
 
 #[cfg(not(feature = "cancel-input"))]
 fn waiting_registered(thread: &Handle<Thread>, registered: impl Fn() -> bool) -> bool {
-    let wake = sys::channel_create(30).expect("poll wake channel");
-    let timer = sys::timer_create(&wake, 30).expect("poll timer");
-    for _ in 0..100 {
-        // In a request of a service, or in receive on a channel of its own.
-        if sys::thread_info(thread).is_ok_and(|info| {
+    // In a request of a service, or in receive on a channel of its own; the registered wait is
+    // checked once the setup RPCs finished.
+    poll_until("a thread waiting in a request or receive", || {
+        sys::thread_info(thread).is_ok_and(|info| {
             matches!(
                 info.state,
                 ThreadState::AwaitingReply | ThreadState::Receiving
             )
         }) && registered()
-        {
-            return true;
-        }
-        // Let setup RPCs finish before checking the specific registered wait.
-        let deadline = sys::clock_now().expect("poll clock") + 1_000_000;
-        sys::timer_set(&timer, deadline).expect("poll deadline");
-        watchdog::receive(deadline, rt::abi::Error::Interrupted, |_| {
-            sys::receive(&wake)
-        })
-        .expect("poll wake");
-    }
-    false
+    })
 }
 
-/// Whether pthread `id` waits by address within 100 ms (its node linked
-/// in a bucket, posix-sync).
-#[cfg(not(feature = "cancel-input"))]
-fn futex_blocked(id: u64) -> bool {
+/// The guest time `poll_until` waits for its condition at most. The wait guards against a hang
+/// and nothing else: a loaded machine (the jobs of a pool share the host's CPUs) may need much
+/// longer than the 1 ms the condition takes alone.
+const POLL_LIMIT_NS: u64 = 10_000_000_000;
+/// The wait after which `poll_until` says how long the condition took.
+const POLL_SLOW_NS: u64 = 200_000_000;
+
+/// Polls `condition` every millisecond of guest time until it holds, for `POLL_LIMIT_NS` at most;
+/// a wait that took more than `POLL_SLOW_NS` says so. False when the limit passed.
+fn poll_until(what: &str, mut condition: impl FnMut() -> bool) -> bool {
     let wake = sys::channel_create(30).expect("poll wake channel");
     let timer = sys::timer_create(&wake, 30).expect("poll timer");
-    for _ in 0..100 {
-        if threads::probe_futex_waiting(id) {
+    let begun = sys::clock_now().expect("poll clock");
+    loop {
+        if condition() {
+            let took = sys::clock_now().expect("poll clock") - begun;
+            if took > POLL_SLOW_NS {
+                rt::println!("posix-thread-probe: {what} took {} ms", took / 1_000_000);
+            }
             return true;
         }
-        let deadline = sys::clock_now().expect("poll clock") + 1_000_000;
+        let now = sys::clock_now().expect("poll clock");
+        if now - begun >= POLL_LIMIT_NS {
+            rt::println!(
+                "posix-thread-probe: {what} not seen in {} ms",
+                (now - begun) / 1_000_000
+            );
+            return false;
+        }
+        let deadline = now + 1_000_000;
         sys::timer_set(&timer, deadline).expect("poll deadline");
         watchdog::receive(deadline, rt::abi::Error::Interrupted, |_| {
             sys::receive(&wake)
         })
         .expect("poll wake");
     }
-    false
+}
+
+/// Whether pthread `id` waits by address (its node linked in a bucket, posix-sync), seen within
+/// `POLL_LIMIT_NS`.
+#[cfg(not(feature = "cancel-input"))]
+fn futex_blocked(id: u64) -> bool {
+    poll_until("a thread blocking by address", || {
+        threads::probe_futex_waiting(id)
+    })
 }
 
 #[cfg(not(feature = "cancel-input"))]

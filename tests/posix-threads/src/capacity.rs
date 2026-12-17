@@ -30,20 +30,9 @@ unsafe extern "C" fn live(argument: *mut c_void) -> *mut c_void {
 }
 
 pub(super) fn receiving(native: &Handle<Thread>) -> bool {
-    let wake = sys::channel_create(30).expect("capacity poll channel");
-    let timer = sys::timer_create(&wake, 30).expect("capacity poll timer");
-    for _ in 0..100 {
-        if sys::thread_info(native).is_ok_and(|info| info.state == ThreadState::Receiving) {
-            return true;
-        }
-        let deadline = sys::clock_now().expect("capacity clock") + 1_000_000;
-        sys::timer_set(&timer, deadline).expect("capacity deadline");
-        crate::watchdog::receive(deadline, rt::abi::Error::Interrupted, |_| {
-            sys::receive(&wake)
-        })
-        .expect("capacity poll wake");
-    }
-    false
+    crate::poll_until("a capacity thread receiving", || {
+        sys::thread_info(native).is_ok_and(|info| info.state == ThreadState::Receiving)
+    })
 }
 
 pub(super) fn run() -> bool {
