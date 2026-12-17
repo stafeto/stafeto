@@ -1070,6 +1070,12 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-steps: the longest steps of the rename stage of a change job by step (ticks): {rename_steps:?}"
     );
+    let (us, loop_steps) = rename_over_directory(&output.lines)?;
+    println!(
+        "layer-steps: a rename over a directory (the probe's rename onto a directory of marks) took {us} us of wall time in {loop_steps} steps of the loop (told, #922: the stages stay split; the longest of them took {} ticks, 0.9 B is {})",
+        rename_steps.iter().max().copied().unwrap_or(0),
+        crate::TERM_B * 9 / 10
+    );
     let (dead, compact_steps) = compaction_line(&output.lines)?;
     if compact_steps < 2 {
         return Err(format!(
@@ -1147,7 +1153,32 @@ pub fn detail_rows(lines: &[String]) -> Vec<(u64, u64)> {
     rows
 }
 
-/// The breaks of the data file service that the gate of the reads of a step must catch: a walk of a
+/// The longest rename over a directory of the run, from the lines `layerd: a rename over a
+/// directory took W us of wall time in S steps of the loop`: its wall time (us) and its steps.
+/// The run has made at least one (the probe renames onto a directory of marks).
+pub fn rename_over_directory(lines: &[String]) -> Result<(u64, u64), String> {
+    let mut longest: Option<(u64, u64)> = None;
+    for l in lines {
+        let Some(rest) = l
+            .split_once("layerd: a rename over a directory took ")
+            .map(|p| p.1)
+        else {
+            continue;
+        };
+        let nums: Vec<u64> = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if let [us, steps] = nums[..] {
+            longest = Some(longest.map_or((us, steps), |old| (old.0.max(us), old.1.max(steps))));
+        }
+    }
+    longest.ok_or_else(|| {
+        "layer-steps: the service told no rename over a directory (the line `a rename over a directory took`)".to_owned()
+    })
+}
+
+/// The breaks of the data file service that the gate of the reads/// The breaks of the data file service that the gate of the reads of a step must catch: a walk of a
 /// deep path with no budget (a step reads the whole path) and the removal of a directory that walks
 /// the whole list of pairs (the volume has no map of predecessors).
 pub const DATAFS_BREAKS: [&str; 2] = ["break-datafs-step-uncapped", "break-datafs-walk-whole-tree"];
@@ -1323,13 +1354,42 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The row of the cold walk (#922): the data file service ends with its volume unclean and walks
+/// it for about 28 s while the layer service, which met the end and came back, serves. Through the
+/// walk no step of the loop takes over 50 ms of wall time, a step comes in each period of the
+/// heartbeat and the loop takes no more than 200 steps a second, a STAT of a name of the lower set
+/// and of the layer is answered within a second, the steps of the reaper, the commit and the changes
+/// make no direct call (the ratchet), changes answer WALKING and succeed after the walk, and a
+/// signal ends the wait of a thread. The probe is that of `layer-posix walking` (tests/layer-posix,
+/// phase `walking`) on the volume it makes; the build of the index of 8,192 names ends with the
+/// walk of the volume (the data file service serves one job of the build in each step of the walk,
+/// and the build takes over 250 of them), so the row has the volume of the POSIX probe, whose
+/// index is built before the walk is over.
+pub fn walk(machine: &qemu::Machine) -> Result<(), String> {
+    crate::layer_posix::walking_on(
+        machine,
+        "layer-steps walk",
+        crate::layer_posix::walking_disk,
+    )
+}
+
+/// The breaks of the row of the cold walk: `break-layerd-walk-blocks` (a step of 80 ms),
+/// `break-layerd-walk-chatter` and `break-layerd-walk-spin` (the loop asks itself for steps through
+/// the walk), `break-layerd-worker-walk-waits`, `break-layerd-walk-unnotified`, and the two of the
+/// client.
+pub fn walk_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    crate::layer_posix::walking_breaks(machine, None)
+}
+
 pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(machine),
         Some("nocopy") if args.len() == 1 => nocopy(machine),
+        Some("walk") if args.len() == 1 => walk(machine),
+        Some("walk") if args.len() == 2 && args[1] == "breaks" => walk_breaks(machine),
         Some("breaks") if args.len() <= 2 => breaks(machine, args.get(1).map(String::as_str)),
         Some(other) => Err(format!(
-            "layer-steps [breaks | nocopy]: unknown argument {other}"
+            "layer-steps [breaks | nocopy | walk [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1340,6 +1400,18 @@ mod tests {
 
     fn step(kind: usize, ticks: u64) -> String {
         format!("service step: {STEP_TAG} kind {kind} {ticks} ticks")
+    }
+
+    #[test]
+    fn the_rename_over_a_directory_is_read_from_its_line() {
+        let lines = vec![
+            "layerd: a rename over a directory took 5200 us of wall time in 9 steps of the loop"
+                .to_owned(),
+            "layerd: a rename over a directory took 7100 us of wall time in 8 steps of the loop"
+                .to_owned(),
+        ];
+        assert_eq!(rename_over_directory(&lines), Ok((7100, 9)));
+        assert!(rename_over_directory(&[]).is_err());
     }
 
     #[test]

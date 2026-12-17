@@ -119,10 +119,17 @@ static SERVE_START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 static LONGEST_WALL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// The steps of the loop while the data file service walks its volume (the window of the cold
 /// walk, #910): the end of the last step, the steps, the longest wall time of one, and the longest
-/// gap between the ends of two; the period of the heartbeat of init, ns.
+/// gap between the ends of two, the steps of change jobs among them (the loop asks a job that is
+/// held for the walk again at every notice under `break-layerd-walk-spin`); the period of the
+/// heartbeat of init, ns.
 #[cfg(feature = "steps")]
-static WALK_WINDOW: [core::sync::atomic::AtomicU64; 5] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; 5];
+static WALK_WINDOW: [core::sync::atomic::AtomicU64; 6] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 6];
+/// The wall time (us) and the steps of the loop of the last rename over a directory, until
+/// `measured_step` tells them (#922).
+#[cfg(feature = "steps")]
+static RENAME_OVER_DIR: [core::sync::atomic::AtomicU64; 2] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 2];
 #[cfg(feature = "steps")]
 static HEARTBEAT_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -637,7 +644,7 @@ fn main(_: u64) -> u64 {
         holding: false,
         jobs: [const { None }; JOBS],
         #[cfg(feature = "steps")]
-        job_clock: [(0, 0); JOBS],
+        job_clock: [(0, 0, false); JOBS],
         next_job: 0,
         changes,
         commit: false,
@@ -979,7 +986,7 @@ struct Layerd {
     /// When each job of the table began and how many steps it took (the feature `steps`, for the
     /// measurement of a STAT in the walk of the data file service, #910).
     #[cfg(feature = "steps")]
-    job_clock: [(u64, u32); JOBS],
+    job_clock: [(u64, u32, bool); JOBS],
     next_job: usize,
     changes: &'static mut [Change; JOBS + 1],
     /// The commit job (the last of `changes`) has a copy to make visible.
@@ -1419,6 +1426,10 @@ impl Layerd {
             kind,
             stage,
         });
+        #[cfg(feature = "steps")]
+        {
+            self.job_clock[place] = (rt::time::now(), 0, false);
+        }
         layerd::stamps::end(layerd::stamps::JOB, t_j);
         let t_n = layerd::stamps::begin();
         let _ = sys::notify(&self.walk_step, 1);
@@ -1470,7 +1481,7 @@ impl Layerd {
         });
         #[cfg(feature = "steps")]
         {
-            self.job_clock[place] = (rt::time::now(), 0);
+            self.job_clock[place] = (rt::time::now(), 0, false);
         }
         let _ = sys::notify(&self.walk_step, 1);
         Some(Answer::Deferred)
@@ -1653,7 +1664,32 @@ impl Layerd {
             } else {
                 data::kind(layerd::calls::CHANGE);
                 data::detail(layerd::calls::D_CHANGE);
+                // A rename over a directory is the one that has the detail 3001 (the source over
+                // the name after the target went into `work/`): its wall time and its steps are
+                // told for the measurement of #922.
+                #[cfg(feature = "steps")]
+                if place < JOBS && self.changes[place].detail() == 3001 {
+                    self.job_clock[place].2 = true;
+                }
                 self.change_job(place);
+                #[cfg(feature = "steps")]
+                if place < JOBS {
+                    let (born, steps, over_dir) = &mut self.job_clock[place];
+                    *steps += 1;
+                    if self.jobs[place].is_none() && *born != 0 {
+                        if *over_dir {
+                            // Told after the step (`measured_step`): the line of the console is
+                            // no part of the step it measures.
+                            RENAME_OVER_DIR[0].store(
+                                rt::time::ticks_to_ns(rt::time::now().saturating_sub(*born)) / 1000,
+                                core::sync::atomic::Ordering::Relaxed,
+                            );
+                            RENAME_OVER_DIR[1]
+                                .store(u64::from(*steps), core::sync::atomic::Ordering::Relaxed);
+                        }
+                        *born = 0;
+                    }
+                }
             }
         } else if let Some(job) = self.jobs[place].take() {
             if gone {
@@ -1669,7 +1705,7 @@ impl Layerd {
                 self.core.in_job = false;
                 #[cfg(feature = "steps")]
                 if place < JOBS {
-                    let (born, steps) = &mut self.job_clock[place];
+                    let (born, steps, _) = &mut self.job_clock[place];
                     *steps += 1;
                     if self.jobs[place].is_none() && *born != 0 {
                         let ms = rt::time::ticks_to_ns(rt::time::now().saturating_sub(*born))
@@ -3365,6 +3401,16 @@ impl Layerd {
             self.core.walk_hold = false;
             let _ = sys::notify(&self.walk_step, 1);
         }
+        // The break: a job that waits for the answer of the change thread (a WAIT for the end of
+        // the walk) is asked again at every notice, so each step asks for the next and the loop
+        // spins through the walk.
+        #[cfg(feature = "break-layerd-walk-spin")]
+        if self.walk_goes_on() && self.jobs.iter().flatten().any(|job| job.waits) {
+            for job in self.jobs.iter_mut().flatten() {
+                job.waits = false;
+            }
+            let _ = sys::notify(&self.walk_step, 1);
+        }
         // The write of COMPOSITION that came back WALKING is sent again.
         let t_w2 = layerd::stamps::begin();
         if let Some(kind) = self.core.bounce_due(rt::time::now(), walk_retry_ticks())
@@ -4397,18 +4443,33 @@ impl Service<0> for Layerd {
                     WALK_WINDOW[3].fetch_max(end.saturating_sub(last), Relaxed);
                 }
                 WALK_WINDOW[1].fetch_add(1, Relaxed);
+                if (1000..5000).contains(&sample.detail) {
+                    WALK_WINDOW[5].fetch_add(1, Relaxed);
+                }
                 WALK_WINDOW[2].fetch_max(sample.wall, Relaxed);
             } else if let last = WALK_WINDOW[0].swap(0, Relaxed)
                 && last != 0
             {
                 let us = |t: u64| rt::time::ticks_to_ns(t) / 1000;
                 rt::println!(
-                    "layerd: walk window: {} steps, the longest {} us of wall time, the longest gap between two steps {} us, heartbeat period {} us, over {} us",
+                    "layerd: walk window: {} steps, the longest {} us of wall time, the longest gap between two steps {} us, heartbeat period {} us, over {} us, {} steps of change jobs",
                     WALK_WINDOW[1].swap(0, Relaxed),
                     us(WALK_WINDOW[2].swap(0, Relaxed)),
                     us(WALK_WINDOW[3].swap(0, Relaxed)),
                     HEARTBEAT_NS.load(Relaxed) / 1000,
-                    us(last.saturating_sub(WALK_WINDOW[4].load(Relaxed)))
+                    us(last.saturating_sub(WALK_WINDOW[4].load(Relaxed))),
+                    WALK_WINDOW[5].swap(0, Relaxed)
+                );
+            }
+        }
+        {
+            use core::sync::atomic::Ordering::Relaxed;
+            let steps = RENAME_OVER_DIR[1].swap(0, Relaxed);
+            if steps != 0 {
+                rt::println!(
+                    "layerd: a rename over a directory took {} us of wall time in {} steps of the loop",
+                    RENAME_OVER_DIR[0].load(Relaxed),
+                    steps
                 );
             }
         }

@@ -91,7 +91,9 @@ break-layerd-reap-in-loop = []
 # (`cargo test -p layerd --features break-layerd-change-resent` fails the tests of `posted`).
 break-layerd-change-resent = []
 # `break-layerd-walk-spin`: a job held for the walk of the data file service is asked again at the
-# next notice, whatever the wait the change thread made (#910), so the loop spins during a walk.
+# next notice, whatever the wait the change thread made (#910), and a job that waits for the answer
+# of the change thread is asked again with it, so the loop spins during a walk (the row of the cold
+# walk of `layer-steps walk` counts the steps a second and catches it).
 break-layerd-walk-spin = []
 # `break-layerd-walk-blocks`: the loop holds one step for 80 ms of the clock while the data file
 # service walks its volume (the row of the cold walk of `layer-posix walking` catches it).

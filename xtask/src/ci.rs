@@ -506,6 +506,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-names-probe steps", 24),
     ("layer-names-probe breaks", 31),
     ("layer-steps", 298),
+    ("layer-steps walk", 45),
+    ("layer-steps walk breaks", 330),
     ("layer-steps break one-step", 36),
     ("layer-steps break slots", 90),
     ("layer-steps break compact-one-step", 91),

@@ -254,6 +254,8 @@ lane 0: layer-names-probe
 lane 0: layer-names-probe steps
 lane 0: layer-names-probe breaks
 lane 0: layer-steps
+lane 0: layer-steps walk
+lane 0: layer-steps walk breaks
 lane 0: layer-restart
 lane 0: layer-restart breaks
 lane 0: layer-posix
