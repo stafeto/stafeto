@@ -4412,6 +4412,31 @@ impl Service<0> for Layerd {
                 );
             }
         }
+        // The longest step of kind 64 of each detail over 15,000 ticks, told when it grows (the
+        // step line of the kind tells only the longest of the kind, #919).
+        if sample.kind == 64 && sample.took > 15_000 {
+            use core::sync::atomic::Ordering::Relaxed;
+            static DETAILS: [[core::sync::atomic::AtomicU64; 2]; 32] =
+                [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; 32];
+            let slot = DETAILS
+                .iter()
+                .find(|d| d[0].load(Relaxed) == sample.detail + 1)
+                .or_else(|| {
+                    DETAILS.iter().find(|d| {
+                        d[0].compare_exchange(0, sample.detail + 1, Relaxed, Relaxed)
+                            .is_ok()
+                    })
+                });
+            if let Some(slot) = slot
+                && sample.took > slot[1].fetch_max(sample.took, Relaxed)
+            {
+                rt::println!(
+                    "layerd: detail {} of kind 64 took {} ticks",
+                    sample.detail,
+                    sample.took
+                );
+            }
+        }
         // The steps of the rename stage of a change job (the detail 3000 and the number of the
         // step of the stage): the longest of each is told when it grows, for the measurement of
         // the rename over a directory (#910).
@@ -4644,6 +4669,8 @@ impl Service<0> for Layerd {
         // thousand ticks, and a step stays under the gate of 0.9 B).
         match self.tail {
             TAIL_GUARD => {
+                #[cfg(feature = "steps")]
+                rt::service::step_detail(5010);
                 // The root is decided by the names now: the write guard of the RAM file service
                 // goes on before READY, so the launcher starts nothing while a write can pass the
                 // layers. A refusal is tried again in the next step, and the instance ends after
@@ -4672,6 +4699,8 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_REPORT => {
+                #[cfg(feature = "steps")]
+                rt::service::step_detail(5011);
                 if core::mem::take(&mut self.core.squash.resume_refused) {
                     rt::println!(
                         "layerd: the squash line of COMPOSITION names a range that does not hold, the moves are not resumed"
@@ -4698,6 +4727,8 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_CALLS => {
+                #[cfg(feature = "steps")]
+                rt::service::step_detail(5012);
                 rt::println!(
                     "layerd: {} sealed layers built from their manifests",
                     self.core.manifest_layers
@@ -4715,6 +4746,8 @@ impl Service<0> for Layerd {
                 return;
             }
             TAIL_STARTING => {
+                #[cfg(feature = "steps")]
+                rt::service::step_detail(5013);
                 starting_line(true);
                 self.tail = TAIL_NONE;
                 // A SQUASH that a cut left goes on from the list of its moves.
@@ -4738,6 +4771,8 @@ impl Service<0> for Layerd {
             data::kind(layerd::calls::PREPARE);
         }
         let finished = self.core.build_step();
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(5100 + u64::from(self.core.build_part()));
         #[cfg(feature = "probe-slow-build")]
         slow_build();
         if let Some(names) = self.core.take_work_done() {

@@ -86,6 +86,8 @@ pub enum Progress {
 
 /// The entries of a batch one step takes into the index.
 pub const ENTRIES_PER_STEP: usize = 12;
+/// The lines of the MANIFEST of a sealed layer one step of the load takes into the index.
+pub const LOAD_LINES_PER_STEP: usize = 8;
 
 pub struct Scan {
     queue: [u32; SLOTS],
@@ -112,6 +114,11 @@ pub struct Scan {
     started: bool,
     /// The steps taken (for the probe's report).
     pub steps: u32,
+    /// What the last step did, for the detail of its line (`layer-steps`, #919): 1 pruning, 2 the
+    /// sweep of an opaque directory, 3 the next directory out of the queue, 4 its STAT, 5 the
+    /// look for its marker, 6 its OPEN, 7 the lifts at the end, 8 a batch read, 9 the entries of a
+    /// batch, 10 a step of the load of a sealed layer.
+    pub part: u8,
     /// The directories left unlisted because their path passes the volume's limit.
     pub skipped: u32,
     /// Whether a name that finds both buckets full ends the build (it starts again under another
@@ -173,6 +180,7 @@ impl Scan {
             open: None,
             started: false,
             steps: 0,
+            part: 0,
             skipped: 0,
             patient: true,
             skipped_names: 0,
@@ -257,7 +265,9 @@ impl Scan {
         root: &[u8],
     ) -> Result<Progress, Failure> {
         let Some((id, n)) = self.dir else {
+            self.part = 3;
             if self.head == self.tail {
+                self.part = 7;
                 // Every directory is listed: the directories reach as far as their children, the
                 // last first, a few in each step.
                 if self.lifted == 0 {
@@ -292,6 +302,7 @@ impl Scan {
         };
         let path = &self.dir_path[..n];
         if !self.statted {
+            self.part = 4;
             let stat = volume.stat(path).map_err(Failure::Volume)?;
             if stat.kind != proto_data::KIND_DIRECTORY {
                 return Err(Failure::Volume(proto_data::code(proto_data::NOT_DIRECTORY)));
@@ -310,6 +321,7 @@ impl Scan {
         // below `.wh..wh..opq` (`.cfg`, `-x`) comes first in the listing, and the names of the lower
         // layers must be out of the directory before the names of this layer go in.
         if !self.marker_checked {
+            self.part = 5;
             let mut marker = [0u8; 512];
             let m = n + 1 + OPAQUE_NAME.len();
             // A directory so deep that its marker would pass the volume's limit on paths has none.
@@ -331,6 +343,7 @@ impl Scan {
             self.marker_checked = true;
             return Ok(Progress::More);
         }
+        self.part = 6;
         let handle = volume
             .open(path, READ | DIRECTORY, 0)
             .map_err(Failure::Volume)?;
@@ -354,10 +367,12 @@ impl Scan {
         // What the layers above replaced is taken out first, a few entries in each step, so that
         // no step holds a whole subtree.
         if index.pruning() {
+            self.part = 1;
             index.prune_step();
             return Ok(Progress::More);
         }
         if let Some((key, from)) = self.sweep {
+            self.part = 2;
             self.sweep = index.opaque_step(key, layer, from).map(|next| (key, next));
             return Ok(Progress::More);
         }
@@ -371,7 +386,9 @@ impl Scan {
         // A batch of the directory in the stash: read in one step, taken in steps of
         // `ENTRIES_PER_STEP` entries (an insertion is about 450 ticks under -icount, a batch of a
         // directory of short names holds 48 entries).
+        self.part = 9;
         if self.batch_pos == self.batch_len && !self.batch_last {
+            self.part = 8;
             self.batch_pos = 0;
             self.batch_len = 0;
             match volume.read_dir_attr_raw(handle, &mut self.batch) {
@@ -487,6 +504,7 @@ impl Scan {
         layer: u8,
     ) -> Result<Progress, Failure> {
         self.steps += 1;
+        self.part = 10;
         self.load.waiting = false;
         if index.pruning() {
             index.prune_step();
@@ -501,12 +519,14 @@ impl Scan {
             self.push(0);
         }
         if self.load.lifting {
+            self.part = 12;
             self.head = self.tail;
             return self.lift_pass(index);
         }
         if !self.load.have {
             match volume.load_poll().map_err(Failure::Volume)? {
                 LoadPoll::Wait => {
+                    self.part = 13;
                     self.load.waiting = true;
                     return Ok(Progress::More);
                 }
@@ -520,6 +540,7 @@ impl Scan {
                     return Ok(Progress::More);
                 }
                 LoadPoll::Chunk => {
+                    self.part = 11;
                     self.load.have = true;
                     self.load.done = 0;
                     if volume.load_chunk().is_some_and(|c| c.first == 0)
@@ -542,7 +563,7 @@ impl Scan {
             let Some(chunk) = volume.load_chunk() else {
                 return Err(Failure::Mismatch);
             };
-            while taken < ENTRIES_PER_STEP && at < chunk.lines {
+            while taken < LOAD_LINES_PER_STEP && at < chunk.lines {
                 let line_no = chunk.first + at as u64;
                 result = self.load_line(index, &*volume, layer, chunk, at, line_no);
                 at += 1;
@@ -556,6 +577,7 @@ impl Scan {
         self.load.done = at;
         result?;
         if ended {
+            self.part = 14;
             self.load.have = false;
             volume.load_release();
         }

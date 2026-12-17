@@ -447,6 +447,24 @@ pub fn gate(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String> {
     Ok(rows)
 }
 
+/// The line the layer architect set for the growth of kind 64, the steps of the loop that serve the
+/// notifications, in ticks (judged): below the 0.9 B of 18,369 with room for the work of the next
+/// changes of the service (#919). The longest step of kind 64 was the load of a sealed layer, 12 lines
+/// in a step at 17,627 ticks, then 8 lines in a step; the longest is now the tell of a seal (detail
+/// 1150, 17,142).
+pub const KIND_64_LINE: u64 = 17_900;
+
+/// The longest step of kind 64 among `rows` (`gate`) is at most `KIND_64_LINE`.
+pub fn kind_64_line(rows: &[(usize, u64, u64)]) -> Result<(), String> {
+    match rows.iter().find(|r| r.0 == 64 && r.1 > KIND_64_LINE) {
+        Some(row) => Err(format!(
+            "layer-steps: a step of kind 64 took {} ticks (detail {}), over the line of {KIND_64_LINE} that stops the growth of the kind; all rows {rows:?}",
+            row.1, row.2
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The gate of the hold: the lines `layerd: commit hold H ticks, waited W ticks for the thread` of the
 /// service (the build with `steps`) name the longest time the lock of the changes was held for a
 /// write of COMPOSITION and the longest time a write waited for its thread; at least one is due (a
@@ -991,6 +1009,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         ));
     }
     let rows = gate(&output.lines)?;
+    kind_64_line(&rows)?;
     ratchet(&output.lines)?;
     let step_rows = reads_gate(&output.lines)?;
     println!(
@@ -1092,12 +1111,40 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         crate::step_line::longest_by_detail(&output.lines, STEP_TAG, 64)
     );
     println!(
+        "layer-steps: the longest step of kind 64 of each detail over 15,000 ticks, raw (#919): {:?}",
+        detail_rows(&output.lines)
+    );
+    println!(
         "layer-steps on {}: {names} names built in {steps} steps, a file at 247 components, a path of 253, a merged listing of {} names, a lower file of 64 MiB copied up meanwhile (a read of the copy in the RAM file service {read} ticks); steps of the layer service (kind, ticks, detail) {rows:?}, none over 0.9 B ({}) in {seconds} s: ok",
         machine.name,
         crate::data_image::STEPS_LISTED,
         crate::TERM_B * 9 / 10
     );
     Ok(())
+}
+
+/// The longest step of kind 64 of each detail that took over 15,000 ticks, from the lines
+/// `layerd: detail D of kind 64 took N ticks` (raw ticks, told when one grows): (detail, ticks).
+pub fn detail_rows(lines: &[String]) -> Vec<(u64, u64)> {
+    let mut rows: Vec<(u64, u64)> = Vec::new();
+    for l in lines {
+        let Some(rest) = l.split_once("layerd: detail ").map(|p| p.1) else {
+            continue;
+        };
+        let nums: Vec<u64> = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        // The kind (64) stands between the detail and the ticks.
+        if let [detail, 64, ticks] = nums[..] {
+            match rows.iter_mut().find(|r| r.0 == detail) {
+                Some(r) => r.1 = r.1.max(ticks),
+                None => rows.push((detail, ticks)),
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows
 }
 
 /// The breaks of the data file service that the gate of the reads of a step must catch: a walk of a
@@ -1293,6 +1340,13 @@ mod tests {
 
     fn step(kind: usize, ticks: u64) -> String {
         format!("service step: {STEP_TAG} kind {kind} {ticks} ticks")
+    }
+
+    #[test]
+    fn kind_64_over_its_line_fails_and_at_the_line_passes() {
+        assert!(kind_64_line(&[(64, 17_900, 1150), (63, 18_000, 7)]).is_ok());
+        let why = kind_64_line(&[(63, 10, 0), (64, 17_942, 2207)]).unwrap_err();
+        assert!(why.contains("17942") && why.contains("2207"), "{why}");
     }
 
     #[test]
