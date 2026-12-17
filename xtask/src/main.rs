@@ -1843,7 +1843,7 @@ const HUGE_DATA: u64 = abi::MAX_MEMORY + bootimg::PAGE_SIZE;
 enum Profile {
     Release,
     Checked,
-    /// `release` with no link-time optimization, 16 code generation units and line tables
+    /// `release` with thin link-time optimization, 16 code generation units and line tables
     /// only (Cargo.toml): the build of a probe with a deliberate break, whose verdict is a
     /// line of the probe. A check of ticks, of the size of a program or of the image that
     /// ships never takes it.
@@ -4701,7 +4701,12 @@ fn write_shared_boot_image(
                     layer_client::check(&target.join("libc-so").join("libc.so"), true)?;
                 } else {
                     layer_client::check(&built, false)?;
-                    layer_client::check_pages(&built)?;
+                    // The pages of the client are a size of the program: the light profile
+                    // links with thin link-time optimization, so its programs are larger, and
+                    // the images of the normal builds of the same programs keep the check.
+                    if profile != Profile::Light {
+                        layer_client::check_pages(&built)?;
+                    }
                 }
             }
             let elf = image_elf(&target, name, package);
@@ -18701,7 +18706,7 @@ mod tests {
         }
     }
 
-    /// The profile `light`: release with no link-time optimization and with more code generation
+    /// The profile `light`: release with thin link-time optimization and with more code generation
     /// units. Only the runs of the deliberate breaks whose verdict is a line of the probe take it
     /// (a count of ticks, a size or the image that ships never does), and these files name it
     /// (main.rs for the poll probe, ci.rs for the build ahead of the probes).
@@ -18715,7 +18720,7 @@ mod tests {
         let light = profile_section("light");
         for line in [
             "inherits = \"release\"",
-            "lto = false",
+            "lto = \"thin\"",
             "codegen-units = 16",
         ] {
             assert!(
