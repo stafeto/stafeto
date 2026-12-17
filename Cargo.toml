@@ -63,6 +63,16 @@ opt-level = 2
 inherits = "release"
 debug-assertions = true
 
+# The programs of the images that only show a deliberate break caught (`breaks` of the
+# probes whose verdict is a line of the probe, never a count of ticks, the size of a
+# program or the image that ships): release with no link-time optimization and with 16
+# code generation units, which builds in a part of the time. See `Profile::Light`.
+[profile.light]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = "line-tables-only"
+
 [profile.dev]
 panic = "abort"
 

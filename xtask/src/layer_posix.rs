@@ -181,6 +181,9 @@ pub(crate) struct Build {
     pub(crate) loader: &'static [&'static str],
     pub(crate) layerd: &'static [&'static str],
     pub(crate) datafs: &'static [&'static str],
+    /// The programs build with `Profile::Light`: the boot of a deliberate break whose verdict
+    /// is the name of a check of the probe that failed.
+    pub(crate) light: bool,
 }
 
 /// The image's programs; the probe is built with `probe` features, the RAM file service with
@@ -192,6 +195,7 @@ fn programs(build: Build) -> Vec<ImageProgram> {
         loader,
         layerd,
         datafs,
+        light: _,
     } = build;
     vec![
         ("init", "init", INIT_STACK_SIZE, &["table-layer-posix"][..]),
@@ -541,7 +545,17 @@ fn boot_machine(
     let kernel = build(Variant::Normal)?;
     let image = {
         let _writing = IMAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let made = write_boot_image_files(IMAGE, &programs(with), BOOT_PROFILE, env, extra)?;
+        let made = write_boot_image_files(
+            IMAGE,
+            &programs(with),
+            if with.light {
+                crate::Profile::Light
+            } else {
+                BOOT_PROFILE
+            },
+            env,
+            extra,
+        )?;
         let own = made.with_file_name(format!(
             "boot-layer-posix-run-{}-{}.img",
             std::process::id(),
@@ -688,18 +702,22 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
         let build = match program {
             "ramfs" => Build {
                 ramfs: features,
+                light: true,
                 ..Build::default()
             },
             "loader" => Build {
                 loader: features,
+                light: true,
                 ..Build::default()
             },
             "datafsd" => Build {
                 datafs: features,
+                light: true,
                 ..Build::default()
             },
             _ => Build {
                 probe: features,
+                light: true,
                 ..Build::default()
             },
         };
@@ -784,6 +802,7 @@ pub fn script_breaks(machine: &qemu::Machine) -> Result<(), String> {
             machine,
             Build {
                 probe,
+                light: true,
                 ..Build::default()
             },
         )?;
@@ -894,6 +913,7 @@ pub fn boot_breaks(machine: &qemu::Machine) -> Result<(), String> {
             Build {
                 probe: BARE_PROBE,
                 ramfs,
+                light: true,
                 ..Build::default()
             },
         )?;
@@ -967,6 +987,7 @@ pub fn write_breaks(machine: &qemu::Machine) -> Result<(), String> {
         let write_build = Build {
             probe: WRITE_PROBE,
             layerd,
+            light: true,
             ..Build::default()
         };
         let (mut output, mut seconds) = boot_on(machine, write_build, &disk)?;
@@ -976,6 +997,7 @@ pub fn write_breaks(machine: &qemu::Machine) -> Result<(), String> {
             let build = Build {
                 probe: REREAD_PROBE,
                 layerd,
+                light: true,
                 ..Build::default()
             };
             let (second, more) = boot_on(machine, build, &disk)?;

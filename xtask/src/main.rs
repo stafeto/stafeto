@@ -1843,6 +1843,11 @@ const HUGE_DATA: u64 = abi::MAX_MEMORY + bootimg::PAGE_SIZE;
 enum Profile {
     Release,
     Checked,
+    /// `release` with no link-time optimization, 16 code generation units and line tables
+    /// only (Cargo.toml): the build of a probe with a deliberate break, whose verdict is a
+    /// line of the probe. A check of ticks, of the size of a program or of the image that
+    /// ships never takes it.
+    Light,
 }
 
 impl Profile {
@@ -1851,6 +1856,7 @@ impl Profile {
         match self {
             Profile::Release => &["--release"],
             Profile::Checked => &["--profile", "checked"],
+            Profile::Light => &["--profile", "light"],
         }
     }
 
@@ -1859,6 +1865,7 @@ impl Profile {
         match self {
             Profile::Release => "release",
             Profile::Checked => "checked",
+            Profile::Light => "light",
         }
     }
 }
@@ -6577,7 +6584,8 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
     let image = build_boot_image(
         "boot-posix-poll.img",
         Box::leak(Box::new(programs)),
-        BOOT_PROFILE,
+        // The break of the poll probe is told by a row of the probe, and builds light.
+        if broken { Profile::Light } else { BOOT_PROFILE },
     )?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
@@ -18636,6 +18644,44 @@ mod tests {
                 "[profile.checked] has no line {line}"
             );
         }
+    }
+
+    /// The profile `light`: release with no link-time optimization and with more code generation
+    /// units. Only the runs of the deliberate breaks whose verdict is a line of the probe take it
+    /// (a count of ticks, a size or the image that ships never does), and these files name it
+    /// (main.rs for the poll probe).
+    #[test]
+    fn light_profile_is_for_the_breaks_that_name_it() {
+        assert_eq!(Profile::Light.args(), ["--profile", "light"]);
+        assert_eq!(
+            cargo_output(Path::new("/t"), PROGRAM_TARGET, Profile::Light, "probe"),
+            Path::new("/t/aarch64-unknown-none/light/probe")
+        );
+        let light = profile_section("light");
+        for line in [
+            "inherits = \"release\"",
+            "lto = false",
+            "codegen-units = 16",
+        ] {
+            assert!(
+                light.iter().any(|l| l == line),
+                "[profile.light] has no line {line}"
+            );
+        }
+        let mut users: Vec<_> = texts(&["xtask/src"])
+            .into_iter()
+            .filter(|(name, text)| !name.ends_with("main.rs") && text.contains("Profile::Light"))
+            .map(|(name, _)| name)
+            .collect();
+        users.sort();
+        assert_eq!(
+            users,
+            [
+                "xtask/src/layer_posix.rs",
+                "xtask/src/posix_fdx.rs",
+                "xtask/src/wl_pair.rs"
+            ]
+        );
     }
 
     /// Spec 5.4: the boot image that ships builds with `--release`, whose

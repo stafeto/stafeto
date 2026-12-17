@@ -17,8 +17,8 @@
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, POSIX_STACK_SIZE,
-    TERM_B, Variant, build, build_boot_image, longest_steps, qemu, relibc, root, run_until_all,
-    step_line,
+    Profile, TERM_B, Variant, build, build_boot_image, longest_steps, qemu, relibc, root,
+    run_until_all, step_line,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -376,18 +376,19 @@ fn judge(lines: &[String], part: Option<&str>) -> Result<(), String> {
 
 fn run_guest(steps: bool) -> Result<Vec<String>, String> {
     let programs: &[ImageProgram] = if steps { &PROGRAMS_STEPS } else { &PROGRAMS };
-    run_programs("boot-posix-fdx.img", programs)
+    run_programs("boot-posix-fdx.img", programs, BOOT_PROFILE)
 }
 
 fn run_programs(
     name: &'static str,
     programs: &'static [ImageProgram],
+    profile: Profile,
 ) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let image = build_boot_image(name, programs, profile)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let output = run_until_all(
@@ -416,7 +417,7 @@ fn break_probe(name: &str) -> Result<(), String> {
         &std::fs::read_to_string(probe_dir().join("linux.txt"))
             .map_err(|e| format!("linux.txt: {e}"))?,
     )?;
-    let lines = run_programs("boot-posix-fdx-break.img", programs)?;
+    let lines = run_programs("boot-posix-fdx-break.img", programs, Profile::Light)?;
     let guest = map(&rows(&lines)?, None)?;
     for name in *rows_named {
         let outcome = guest
