@@ -404,8 +404,8 @@ impl Run {
     /// that says an allowance was exceeded (the client is the one side both systems have; the
     /// counters of the Linux server are recorded and mark nothing), fewer than 95 % of the answers
     /// the rate asks for or `h2load` taking more than 105 % of the asked time (the schedule fell
-    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals of the rate, above
-    /// 0.5 ms, the rule of `docs/net-bench.md`).
+    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals
+    /// of the rate, above `STALL_US`).
     fn marks(&self) -> Vec<&'static str> {
         let mut m = Vec::new();
         if self.bad > 0 || self.failed > 0 {
@@ -423,12 +423,19 @@ impl Run {
         {
             m.push("saturated");
         }
-        if self.max_gap_us - 4.0 * 1e6 / self.rate > 500.0 {
+        if self.max_gap_us - 4.0 * 1e6 / self.rate > STALL_US {
             m.push("generator");
         }
         m
     }
 }
+
+/// The stall of the load generator that marks a run, in microseconds. The client is a single
+/// vCPU shared by `h2load`, its 64 timers and the network interrupts, and on it the largest gap
+/// between two starts of a clean run is 2.5 to 6.7 ms (the runs of 2026-12-17, all of which had
+/// a logged p99 below 2.2 ms); the 0.5 ms of the Mac loopback marked every one of them. The runs
+/// whose p50 and p99 were lifted by a stall had gaps of 12 to 21 ms, so the line sits at 10 ms.
+const STALL_US: f64 = 10_000.0;
 
 /// The middle of the values (the mean of the two middle ones for an even number), `None` for none.
 fn median(mut v: Vec<f64>) -> Option<f64> {
@@ -452,11 +459,28 @@ struct Meta {
     plan: BTreeMap<String, String>,
 }
 
-/// The median of one number over the unmarked runs of a system.
+/// The runs of a system the medians are taken over: the unmarked ones, and all of them (the
+/// flag is true) when every run of the system is marked, so the table is never empty.
+fn median_pool<'a>(runs: &'a [Run], system: &str) -> (Vec<&'a Run>, bool) {
+    let own: Vec<&Run> = runs.iter().filter(|r| r.system == system).collect();
+    let clean: Vec<&Run> = own
+        .iter()
+        .copied()
+        .filter(|r| r.marks().is_empty())
+        .collect();
+    if clean.is_empty() && !own.is_empty() {
+        (own, true)
+    } else {
+        (clean, false)
+    }
+}
+
+/// The median of one number over the runs of `median_pool`.
 fn system_median(runs: &[Run], system: &str, f: impl Fn(&Run) -> Option<f64>) -> Option<f64> {
     median(
-        runs.iter()
-            .filter(|r| r.system == system && r.marks().is_empty())
+        median_pool(runs, system)
+            .0
+            .into_iter()
             .filter_map(f)
             .collect(),
     )
@@ -547,7 +571,18 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             r.marks().join(", ")
         );
     }
+    let all_marked: Vec<&str> = ["stafeto", "linux"]
+        .into_iter()
+        .filter(|s| median_pool(runs, s).1)
+        .collect();
     let _ = writeln!(o, "\nMedians of the runs without marks:\n");
+    if !all_marked.is_empty() {
+        let _ = writeln!(
+            o,
+            "Every run of {} is marked, so its medians are over all its runs, marks included.\n",
+            all_marked.join(" and ")
+        );
+    }
     let _ = writeln!(
         o,
         "| system | runs | ceiling req/s | p50 ms | p99 ms | p99.9 ms | CPU us/answer |"
@@ -555,10 +590,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let _ = writeln!(o, "|---|---|---|---|---|---|---|");
     let med = |sys: &str, f: fn(&Run) -> Option<f64>| system_median(runs, sys, f);
     for sys in ["stafeto", "linux"] {
-        let n = runs
-            .iter()
-            .filter(|r| r.system == sys && r.marks().is_empty())
-            .count();
+        let n = median_pool(runs, sys).0.len();
         let _ = writeln!(
             o,
             "| {sys} | {n} | {} | {} | {} | {} | {} |",
@@ -595,7 +627,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians. Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -1063,10 +1095,49 @@ mod tests {
         r.count = 100_000;
         assert_eq!(r.marks(), ["saturated"]);
         let mut r = runs[0].clone();
-        r.max_gap_us = 4.0 * 1e6 / r.rate + 501.0;
+        r.max_gap_us = 4.0 * 1e6 / r.rate + STALL_US + 1.0;
         assert_eq!(r.marks(), ["generator"]);
-        r.max_gap_us = 4.0 * 1e6 / r.rate + 400.0;
+        r.max_gap_us = 4.0 * 1e6 / r.rate + STALL_US - 1.0;
         assert!(r.marks().is_empty());
+    }
+
+    /// The run of 2026-12-17 on c6g.medium at 4600 a second: the clean runs had gaps of 2.5 to
+    /// 6.7 ms and were all marked by the old line of 0.5 ms; the runs with a stall had 12 to 21 ms.
+    #[test]
+    fn the_gaps_of_the_clean_aws_runs_are_kept_and_a_real_stall_is_marked() {
+        let (_, runs) = fixture();
+        let mut r = runs[0].clone();
+        r.rate = 4600.0;
+        r.seconds = 30.0;
+        r.count = 138_000;
+        r.finished_s = None;
+        for gap in [2536.0, 4169.0, 4540.0, 5131.0, 5602.0, 5664.0, 6742.0] {
+            r.max_gap_us = gap;
+            assert!(r.marks().is_empty(), "{gap}: {:?}", r.marks());
+        }
+        for gap in [12160.0, 14180.0, 21121.0] {
+            r.max_gap_us = gap;
+            assert_eq!(r.marks(), ["generator"], "{gap}");
+        }
+    }
+
+    #[test]
+    fn the_medians_are_over_all_runs_when_every_run_of_a_system_is_marked() {
+        let (meta, runs) = fixture();
+        let mut runs = runs;
+        for r in runs.iter_mut().filter(|r| r.system == "linux") {
+            r.bad = 1;
+        }
+        let md = report_md(&meta, &runs);
+        assert!(
+            md.contains("Every run of linux is marked, so its medians are over all its runs"),
+            "{md}"
+        );
+        assert!(!md.contains("| linux | 0 |"), "{md}");
+        assert!(!md.contains("Every run of stafeto"), "{md}");
+        // With a clean run in each system there is no such line.
+        let (meta, runs) = fixture();
+        assert!(!report_md(&meta, &runs).contains("Every run of"));
     }
 
     #[test]
