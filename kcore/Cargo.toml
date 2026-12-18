@@ -21,6 +21,11 @@ abi = { path = "../lib/abi" }
 kboot = { path = "../kboot" }
 
 [features]
+# Host integration tests only, selected by tools/interleave.py.
+break-model-ring = []
+break-model-bell = []
+break-model-notify = []
+break-model-grace = []
 atomic-locks = []
 # The judgment of a window of the poll for the probe kernels (feature idle-probe of the kernel).
 idle-probe = []
