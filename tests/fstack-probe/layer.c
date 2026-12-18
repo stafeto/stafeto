@@ -1331,6 +1331,27 @@ rules_stack(int t)
 static int watch_epfd, watch_pipe[2];
 static volatile uint64_t watch_written;
 
+/* How late a sleep of 10 ms ends in this guest now: on a loaded host the vCPU
+ * is not run for a while and every timer of the guest, the stack's tick among
+ * them, ends late by as much. The most of `count` sleeps, in ms. */
+static uint64_t
+sleep_slip(int count)
+{
+    struct timespec ten = { 0, 10 * 1000 * 1000 };
+    uint64_t worst = 0;
+    int i;
+
+    for (i = 0; i < count; i++) {
+        uint64_t t = now_ms(), took;
+
+        nanosleep(&ten, NULL);
+        took = now_ms() - t;
+        if (took > 10 && took - 10 > worst)
+            worst = took - 10;
+    }
+    return worst;
+}
+
 static void *
 watch_thread(void *arg)
 {
@@ -1355,7 +1376,7 @@ rules_watch(int t)
 {
     struct epoll_event ev, out[8];
     int quiet[2], n, i;
-    uint64_t before, started, calls = 0, elapsed;
+    uint64_t before, started, calls = 0, elapsed, slip;
     pthread_t thread;
     struct sockaddr_in a = inet(9100);
 
@@ -1385,11 +1406,17 @@ rules_watch(int t)
      * kept do not hold the new record, so they are made again). */
     before = stafeto_probe_watch_builds();
     REQUIRE(pthread_create(&thread, NULL, watch_thread, NULL) == 0);
+    slip = sleep_slip(3);
     n = epoll_wait(watch_epfd, out, 8, 3000);
     started = now_ms();
     REQUIRE(n == 1 && out[0].data.ptr == (void *)9);
-    REQUIRE(watch_written != 0 && started - watch_written <= 20);
     REQUIRE(pthread_join(thread, NULL) == 0);
+    slip += sleep_slip(3);
+    /* The call notices the record at the end of the sleep it is in (one tick of
+     * 10 ms) and the write is seen at once by the build that follows; a guest
+     * that sleeps late by `slip` ms ends it late by as much, with the loop or
+     * with a plain nanosleep. */
+    REQUIRE(watch_written != 0 && started - watch_written <= 20 + slip);
     REQUIRE(stafeto_probe_watch_builds() - before == 1);
     {
         char byte;
