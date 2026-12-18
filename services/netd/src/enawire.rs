@@ -133,8 +133,10 @@ pub fn unpack_ask(word: u64, epoch: u32) -> Option<u32> {
 pub enum Rx {
     /// No completion waits.
     Empty,
-    /// A frame of `len` bytes after the header, in receiving buffer `n`.
-    Frame { n: u16, len: usize },
+    /// A frame of `len` bytes after the header, in receiving buffer `n`; `sum_ok` says the device
+    /// checked the sums of the segment and found them good (the owner still looks at the IPv4
+    /// header and the protocol before it vouches for the segment, `sums::wire_sum_ok`).
+    Frame { n: u16, len: usize, sum_ok: bool },
     /// A completion that was no frame: counted, the buffer is back in the queue.
     Skipped,
     /// A completion the pair does not know: the queue is out of step.
@@ -429,7 +431,11 @@ impl<P: Platform + Clone> Wire<P> {
         let used = HDR_LEN + usize::from(rx.len);
         let frame = rx.whole && rx.len > 0 && used <= slice.len();
         match frames::classify(slice, used) {
-            RxFrame::Frame(len) if frame => Rx::Frame { n: rx.n, len },
+            RxFrame::Frame(len) if frame => Rx::Frame {
+                n: rx.n,
+                len,
+                sum_ok: rx.sum_ok,
+            },
             _ => {
                 self.counts.rx_dropped += 1;
                 self.rx_free(rx.n);
@@ -498,7 +504,7 @@ impl<P: Platform + Clone> Wire<P> {
                     break;
                 }
                 Rx::Skipped => budget -= 1,
-                Rx::Frame { n, len } => {
+                Rx::Frame { n, len, .. } => {
                     budget -= 1;
                     if lane.rx_ready.push(pack_frame(n, len as u16, false)) {
                         self.passed();

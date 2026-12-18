@@ -5,9 +5,11 @@
 //! stack, the rings of the consumers and the budgets of `switch.rs`, over the wire of
 //! `enawire.rs` where the Virtio switch has its two queues. The rules are the Virtio switch's
 //! for a device with no offload and no merged segments (what the consumers are told at ATTACH:
-//! `offload` and `tso` false): the consumers complete their own sums, a frame of the
-//! segmentation offload is refused, a frame of the wire is routed by `switchlogic::route`
-//! and copied into the ring of its consumer or passed to the stack's lane.
+//! `offload` and `tso` false): the consumers complete their own sums, a received TCP segment
+//! the device checked goes to its consumer flagged `DONE_SUM_OK` (the device's receive offload
+//! is the device's own, no ATTACH word), a frame of the segmentation offload is refused, a
+//! frame of the wire is routed by `switchlogic::route` and copied into the ring of its consumer
+//! or passed to the stack's lane.
 //!
 //! The step here replaces `Wire::step` when the service has consumers; everything it decides
 //! runs on the host over the model of the device (the tests below). One instance of the
@@ -610,14 +612,14 @@ impl Routed {
                 break;
             }
             taken += 1;
-            let (n, len) = match wire.rx_take() {
+            let (n, len, sum_ok) = match wire.rx_take() {
                 Rx::Empty => break,
                 Rx::Broken => return true,
                 Rx::Skipped => {
                     budget -= 1;
                     continue;
                 }
-                Rx::Frame { n, len } => (n, len),
+                Rx::Frame { n, len, sum_ok } => (n, len, sum_ok),
             };
             budget -= 1;
             let slice = wire.bytes(n);
@@ -632,7 +634,13 @@ impl Routed {
                         stats.rx_consumer.fetch_add(1, Relaxed);
                         stats.rx_by[usize::from(consumer) % 8].fetch_add(1, Relaxed);
                     }
-                    if !route::deliver(&mut self.tables, d, frame) {
+                    // A segment the device checked goes to a consumer with its sum vouched for
+                    // (`DONE_SUM_OK`), so the stack of the consumer does not sum it again.
+                    let vouched = sums::wire_sum_ok(sum_ok, frame);
+                    if vouched && matches!(d, Decision::Consumer { .. }) {
+                        stats.sum_rx.fetch_add(1, Relaxed);
+                    }
+                    if !route::deliver(&mut self.tables, sums::mark(d, vouched), frame) {
                         wire.consumed(n);
                     } else if *room == 0 {
                         stats.lane_full.fetch_add(1, Relaxed);
@@ -927,6 +935,48 @@ mod tests {
         }
         assert_eq!(r.wire.counts().doubles, 0);
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The flags of the DONE entry that the member of `r` which got the frame has for it.
+    fn done_flags(r: &Rig) -> u16 {
+        (0..2)
+            .find_map(|c| {
+                let (d, _) = r.rings[c].done(0);
+                (d.len > 0).then_some(d.flags)
+            })
+            .expect("a member got it")
+    }
+
+    #[test]
+    fn a_segment_the_device_checked_goes_to_a_consumer_with_its_sum_vouched_for() {
+        use virtio_net::frames::fill_sums;
+        let whole = |proto: u8, part: &[u8]| {
+            let mut f = ip_frame(PEER, ME, proto, part);
+            fill_sums(&mut f);
+            f
+        };
+        // The device checked the sums and the header is good: the flag, and the count.
+        let mut r = rig();
+        r.model.set_sum_checked(true);
+        assert!(r.model.inject(&whole(6, &tcp_part(40000, 8080, 2))));
+        r.step();
+        assert_eq!(done_flags(&r) & sw::DONE_SUM_OK, sw::DONE_SUM_OK);
+        assert_eq!(r.stats.sum_rx.load(Relaxed), 1);
+        // The device said nothing of the sums: no flag (the stack sums the segment).
+        let mut r = rig();
+        assert!(r.model.inject(&whole(6, &tcp_part(40000, 8080, 2))));
+        r.step();
+        assert_eq!(done_flags(&r) & sw::DONE_SUM_OK, 0);
+        assert_eq!(r.stats.sum_rx.load(Relaxed), 0);
+        // The device checked, but the header of IPv4 is bad: its sum is looked at here.
+        let mut r = rig();
+        r.model.set_sum_checked(true);
+        let mut bad = whole(6, &tcp_part(40000, 8080, 2));
+        bad[14 + 10] ^= 1;
+        assert!(r.model.inject(&bad));
+        r.step();
+        assert_eq!(done_flags(&r) & sw::DONE_SUM_OK, 0);
+        assert_eq!(r.stats.sum_rx.load(Relaxed), 0);
     }
 
     #[test]
