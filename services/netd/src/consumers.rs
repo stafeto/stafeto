@@ -25,7 +25,7 @@ use netd::switchlogic::tables::{BLOCK_PORTS, Blocks, Both, MAX_CONSUMERS};
 use proto_net::switch::{self as sw, Attached};
 use proto_net::{Config, code};
 use proto_wire::Status;
-use rt::handle::{Channel, Handle, Memory, Outgoing};
+use rt::handle::{Channel, Handle, Memory, MsiDevice, Outgoing};
 use rt::service::{Answer, Request, Session};
 use rt::sys;
 use virtio_mmio::PAGE;
@@ -58,6 +58,44 @@ struct Entry {
     leaving: bool,
     /// The ring is being taken out of the map (the switch is done with it).
     unmapping: bool,
+    /// The number of the pin of the ring to the MSI device (`dma_pin`), and the pages of the
+    /// cells whose addresses the table of the consumer holds (`netd::switchlogic::zc`): the
+    /// device reads the bodies of frames from the cells once the table is whole.
+    pin: Option<u32>,
+    zc_next: usize,
+    zc_total: usize,
+    zc_first: usize,
+}
+
+/// The MSI device of the service, when the rings are pinned to it (the queue of sending lies in
+/// the device).
+fn msi() -> Option<core::mem::ManuallyDrop<Handle<MsiDevice>>> {
+    let raw = switch::INNER.msi();
+    (raw != 0).then(|| Handle::<MsiDevice>::borrowed(abi::Handle(raw)))
+}
+
+/// The pages of the array of cells of a ring of `layout`, or None when the table of addresses
+/// cannot hold them.
+fn cell_pages(layout: &sw::Layout) -> Option<usize> {
+    let pages = layout.tx_slots as usize * sw::CELL / PAGE;
+    (pages <= netd::switchlogic::zc::PAGES).then_some(pages)
+}
+
+/// Pins `ring` to the MSI device, so that its frames stay out of the allocator while the device
+/// may read the cells (kernel decision llq, 2026-12-18), and empties the table of consumer `c`.
+/// None when the queue is in the host's memory or the pin is refused: the frames of the consumer
+/// then go by the copy.
+fn pin_ring(c: u8, layout: &sw::Layout, ring: &Handle<Memory>) -> Option<u32> {
+    netd::switchlogic::zc::TABLES[usize::from(c)].clear();
+    let device = msi()?;
+    cell_pages(layout)?;
+    match sys::dma_pin(&device, ring) {
+        Ok(number) => Some(number),
+        Err(error) => {
+            rt::println!("net: switch attach: pinning the ring of {c}: {error:?}");
+            None
+        }
+    }
 }
 
 /// The pages of a ring mapped or unmapped in one step of the stack (the bound of a step
@@ -241,6 +279,10 @@ impl Driver<'_> {
             size,
             chunks,
             mapped: 0,
+            pin: pin_ring(c, &layout, &ring),
+            zc_next: 0,
+            zc_total: cell_pages(&layout).unwrap_or(0),
+            zc_first: layout.tx_cells() / PAGE,
             ring: Some(ring),
             pending: Some(attach),
             given: false,
@@ -294,11 +336,33 @@ impl Driver<'_> {
                 }
                 e.mapped += len;
                 left = true;
-                if e.mapped == e.size {
-                    // The mappings keep the object.
-                    e.ring = None;
-                }
                 continue;
+            }
+            // The addresses of the pages of the cells for the device, 16 pages a step, while the
+            // handle of the ring is still here (the call names the pin by its number).
+            if let (Some(number), Some(ring), Some(device)) = (e.pin, e.ring.as_ref(), msi()) {
+                let _ = ring;
+                if e.zc_next < e.zc_total {
+                    let n = (e.zc_total - e.zc_next).min(abi::DMA_PAGES_MAX as usize);
+                    let mut pages = [0u64; abi::DMA_PAGES_MAX as usize];
+                    let first = (e.zc_first + e.zc_next) as u64;
+                    let table = &netd::switchlogic::zc::TABLES[c];
+                    if sys::dma_pages(&device, number, first, &mut pages[..n]).is_ok()
+                        && table.push(&pages[..n])
+                    {
+                        e.zc_next += n;
+                    } else {
+                        // The device cannot name the pages: the frames of the consumer go by
+                        // the copy, and the pin is given back at the end.
+                        e.zc_next = e.zc_total;
+                        table.clear();
+                    }
+                    left = true;
+                }
+            }
+            if e.mapped == e.size && (e.pin.is_none() || e.zc_next >= e.zc_total) {
+                // The mappings keep the object.
+                e.ring = None;
             }
             if let Some(cmd) = e.pending
                 && switch::command(cmd)
@@ -554,6 +618,15 @@ impl Driver<'_> {
             e.unmapping = true;
             e.pending = None;
             e.ring = None;
+            // The device reads no more of the cells (the switch answered `Detached` once it held no
+            // frame of the consumer, or the pair was reset): the pages go back to their owner when
+            // the mappings go (kernel decision llq, 2026-12-18).
+            if let Some(number) = e.pin.take()
+                && let Some(device) = msi()
+            {
+                let _ = sys::dma_unpin(&device, u64::from(number));
+            }
+            netd::switchlogic::zc::TABLES[usize::from(c)].clear();
         }
         self.tell(crate::BACK);
     }

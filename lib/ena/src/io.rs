@@ -724,6 +724,21 @@ impl<P: Platform> Io<P> {
     /// buffers; its first `llq::Config::header_max` bytes go in the line as the header, the rest
     /// stay in the buffers.
     fn tx_submit_llq_chain(&mut self, pieces: &[(u16, u16)]) -> bool {
+        self.tx_submit_llq_with(pieces, TxSum::default())
+    }
+
+    /// `tx_submit` of one buffer for the queue in the device, with the sums asked of the device.
+    /// False for a queue in the host's memory.
+    pub fn tx_submit_with(&mut self, n: u16, len: u16, sum: TxSum) -> bool {
+        self.llq.is_some()
+            && usize::from(n) < usize::from(self.bufs.count)
+            && len > 0
+            && usize::from(len) <= PIECE_LEN
+            && self.tx_descs[usize::from(n)] == 0
+            && self.tx_submit_llq_with(&[(n, len)], sum)
+    }
+
+    fn tx_submit_llq_with(&mut self, pieces: &[(u16, u16)], sum: TxSum) -> bool {
         let Some(cfg) = self.llq.as_ref().map(|l| l.info.config) else {
             return false;
         };
@@ -751,7 +766,7 @@ impl<P: Platform> Io<P> {
             header: &header[..have],
             body: &body[..parts],
             req: pieces[0].0,
-            sum: TxSum::default(),
+            sum,
         })
     }
 

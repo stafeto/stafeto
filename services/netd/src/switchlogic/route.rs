@@ -558,6 +558,39 @@ pub fn check_tso(t: &mut Tables, c: u8, head: &[u8], headers: usize) -> Verdict 
     v
 }
 
+/// `check_tx` for the headers of a frame of the zero-copy path: `head` is the copy of its first
+/// bytes, `headers` of them the Ethernet, IPv4 and TCP or UDP headers (`ring::zc_header_len`),
+/// and `len` the frame's length, which the IP length must say. The rules of section 4 hold for the
+/// headers as for a frame that has no data; the verdict is the frame's (a frame for the tables
+/// is a `Hairpin`, and the caller copies it out whole).
+pub fn check_tx_head(t: &mut Tables, c: u8, head: &[u8], headers: usize, len: usize) -> Verdict {
+    t.guard.check();
+    let total = u16::from_be_bytes([head[ETHERNET_HEADER + 2], head[ETHERNET_HEADER + 3]]);
+    if usize::from(total) != len - ETHERNET_HEADER || len > frame_limit(t, c) {
+        refuse_tx(t, c, Reason::Length);
+        return Verdict::Refuse(Reason::Length);
+    }
+    let mut only = [0u8; super::ring::ZC_HEAD_MAX];
+    let Some(only) = only.get_mut(..headers) else {
+        return Verdict::Refuse(Reason::Length);
+    };
+    only.copy_from_slice(&head[..headers]);
+    only[ETHERNET_HEADER + 2..ETHERNET_HEADER + 4]
+        .copy_from_slice(&((headers - ETHERNET_HEADER) as u16).to_be_bytes());
+    let v = verdict(t, c, only, false);
+    if let Verdict::Refuse(r) = v {
+        refuse_tx(t, c, r);
+    }
+    v
+}
+
+/// The longest frame the interface of consumer `c` carries.
+fn frame_limit(t: &Tables, c: u8) -> usize {
+    t.consumers[usize::from(c)]
+        .as_ref()
+        .map_or(FRAME_MAX, |x| x.ring.max_frame())
+}
+
 /// An entry of consumer `c` the switch refuses after `check_tx` passed it (a `TX_SUM` on a
 /// frame that is no whole segment of TCP): counted as `check_tx` counts its own.
 pub fn refuse_tx(t: &mut Tables, c: u8, r: Reason) {

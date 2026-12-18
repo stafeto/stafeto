@@ -5,7 +5,9 @@
 //! stack, the rings of the consumers and the budgets of `switch.rs`, over the wire of
 //! `enawire.rs` where the Virtio switch has its two queues. The rules are the Virtio switch's
 //! for a device with no offload and no merged segments (what the consumers are told at ATTACH:
-//! `offload` and `tso` false): the consumers complete their own sums, a received TCP segment
+//! `offload` and `tso` false; with the queue of sending in the device (LLQ) `offload` is true, the
+//! device sums the segment and reads the bodies of frames from the cells of the consumers, section
+//! "The frames the device reads from the cells" of `docs/ena.md`): the consumers complete their own sums, a received TCP segment
 //! the device checked goes to its consumer flagged `DONE_SUM_OK` (the device's receive offload
 //! is the device's own, no ATTACH word), a frame of the segmentation offload is refused, a
 //! frame of the wire is routed by `switchlogic::route` and copied into the ring of its consumer
@@ -32,7 +34,7 @@ use crate::ring::{
 use crate::spsc::{pack_frame, unpack_frame};
 use crate::stats::Stats;
 use crate::switchlogic::commands::{self, Commands};
-use crate::switchlogic::ring::Tx;
+use crate::switchlogic::ring::{Tx, ZcFrame};
 use crate::switchlogic::route::{self, Decision, Reason, Source, Verdict};
 use crate::switchlogic::sums;
 use crate::switchlogic::tables::{MAX_CONSUMERS, Tables};
@@ -201,6 +203,11 @@ impl Routed {
             self.epoch = wire.epoch();
             self.inflight = [0; MAX_CONSUMERS + 1];
             self.polling = false;
+            // The frames of the old pair are lost with it: the entries of the cells they held are
+            // free, and the device holds none of them.
+            for x in self.tables.consumers.iter_mut().flatten() {
+                x.ring.zc_reset();
+            }
         }
         let frames_before = {
             let c = wire.counts();
@@ -250,9 +257,15 @@ impl Routed {
             }
         }
         let inflight = &mut self.inflight;
+        let consumers = &mut self.tables.consumers;
         out.broken |= wire.reclaim(|owner| {
             let slot = &mut inflight[usize::from(owner).min(STACK)];
             *slot = slot.saturating_sub(1);
+            // The device is done with a frame of a consumer that it read where the cells lie: the
+            // oldest of them (the device completes in order) frees its entries.
+            if let Some(Some(x)) = consumers.get_mut(usize::from(owner)) {
+                x.ring.zc_complete();
+            }
         });
         out.lent = wire.lend(
             lane,
@@ -481,7 +494,15 @@ impl Routed {
                     continue;
                 };
                 let began = clock;
-                match x.ring.take_tx(&mut self.scratch) {
+                if x.ring.closing {
+                    continue;
+                }
+                let taken_tx = if wire.llq_on() && x.ring.zc_ready() {
+                    x.ring.take_tx_zc(&mut self.scratch)
+                } else {
+                    x.ring.take_tx(&mut self.scratch)
+                };
+                match taken_tx {
                     Tx::Empty => {}
                     Tx::Refused => {
                         x.ring.refused = x.ring.refused.wrapping_add(1);
@@ -500,12 +521,25 @@ impl Routed {
                         self.consumer_frame(wire, lane, stats, c as u8, len);
                     }
                     Tx::Sum(len) => {
-                        // ATTACH said the device has no offload: the entry is refused.
                         progressed = true;
                         budget -= 1;
                         taken += 1;
-                        let _ = len;
-                        route::refuse_tx(&mut self.tables, c as u8, Reason::Sum);
+                        if wire.llq_on() {
+                            // The device sums the segment (the queue in the device).
+                            self.consumer_frame_sum(wire, lane, stats, c as u8, len);
+                        } else {
+                            // ATTACH said the device has no offload: the entry is refused.
+                            route::refuse_tx(&mut self.tables, c as u8, Reason::Sum);
+                        }
+                    }
+                    Tx::Cells(f) => {
+                        progressed = true;
+                        budget -= 1;
+                        taken += 1;
+                        if f.len > PIECE_LEN {
+                            charge(&mut budget, &mut taken, BIG_WEIGHT - 1);
+                        }
+                        self.consumer_zc(wire, lane, stats, c as u8, f);
                     }
                     Tx::Loop(len) => {
                         progressed = true;
@@ -609,6 +643,103 @@ impl Routed {
                     }
                 }
             }
+        }
+    }
+
+    /// A frame of consumer `c` the device reads where the cells lie (`Tx::Cells`): the headers
+    /// in `scratch` are checked and go in the line, the body goes by the addresses of the pages
+    /// of the cells, and the entries are free once the device completes the frame. A frame the
+    /// tables take, a refused one or one the device cannot take is finished or goes by the copy.
+    fn consumer_zc<P: Platform + Clone>(
+        &mut self,
+        wire: &mut Wire<P>,
+        lane: &Rings<'_>,
+        stats: &Stats,
+        c: u8,
+        f: ZcFrame,
+    ) {
+        let verdict = route::check_tx_head(&mut self.tables, c, &self.scratch, f.head, f.len);
+        let Some(x) = self.tables.consumers[usize::from(c)].as_mut() else {
+            return;
+        };
+        match verdict {
+            Verdict::Send => {
+                // The headers the device gets are the checked copy, whatever the cells say now.
+                if cfg!(feature = "break-zc-header-from-cell") {
+                    x.ring.zc_read(&f, 0, &mut self.scratch[..f.head]);
+                }
+                let mut sum = ena::io::TxSum::default();
+                if f.sum {
+                    match sums::seed_head(&mut self.scratch[..f.head], f.len) {
+                        Some(s) => sum = s,
+                        None => {
+                            route::refuse_tx(&mut self.tables, c, Reason::Proto);
+                            if let Some(x) = self.tables.consumers[usize::from(c)].as_mut() {
+                                x.ring.zc_finish_last();
+                            }
+                            return;
+                        }
+                    }
+                }
+                let mut body = [(0u64, 0u16); ena::io::BODY_MAX];
+                let n = x.ring.zc_body(&f, &mut body);
+                let queued = (n > 0 || f.len == f.head)
+                    && wire.submit_push(&self.scratch[..f.head], &body[..n], sum, c);
+                if queued {
+                    stats.tx_consumer.fetch_add(1, Relaxed);
+                    self.inflight[usize::from(c)] += 1;
+                    return;
+                }
+            }
+            Verdict::Refuse(_) | Verdict::Loop | Verdict::Broke => {
+                x.ring.zc_finish_last();
+                return;
+            }
+            Verdict::Hairpin => {}
+        }
+        // The frame goes by the copy: a frame for the tables or one the device did not take.
+        let len = f.len.min(self.scratch.len());
+        x.ring.zc_read(&f, 0, &mut self.scratch[..len]);
+        x.ring.zc_finish_last();
+        if f.sum {
+            self.consumer_frame_sum(wire, lane, stats, c, len);
+        } else {
+            self.consumer_frame(wire, lane, stats, c, len);
+        }
+    }
+
+    /// The frame of consumer `c` in `scratch` with `TX_SUM`, on a device that sums the segment:
+    /// checked, its pseudo-header sum written, and sent with the sums asked of the device (a
+    /// frame for the tables keeps its partial sum, which the stack there completes).
+    fn consumer_frame_sum<P: Platform + Clone>(
+        &mut self,
+        wire: &mut Wire<P>,
+        lane: &Rings<'_>,
+        stats: &Stats,
+        c: u8,
+        len: usize,
+    ) {
+        let t = &mut self.tables;
+        let verdict = route::check_tx(t, c, &self.scratch[..len]);
+        if !matches!(verdict, Verdict::Send) {
+            // A frame for the tables or a refused one goes the way of a frame with no sum.
+            if matches!(verdict, Verdict::Hairpin) {
+                self.consumer_frame(wire, lane, stats, c, len);
+            }
+            return;
+        }
+        let head = len.min(ena::io::PIECE_LEN);
+        let Some(sum) = sums::seed_head(&mut self.scratch[..head.min(94)], len) else {
+            route::refuse_tx(&mut self.tables, c, Reason::Proto);
+            return;
+        };
+        let Some(n) = wire.tx_alloc() else {
+            return;
+        };
+        wire.bytes(n)[HDR_LEN..HDR_LEN + len].copy_from_slice(&self.scratch[..len]);
+        if wire.submit_sum(n, len as u16, c, sum) {
+            stats.tx_consumer.fetch_add(1, Relaxed);
+            self.inflight[usize::from(c)] += 1;
         }
     }
 
@@ -831,6 +962,7 @@ mod tests {
     use crate::switchlogic::ring::tests::Rig as RingRig;
     use crate::switchlogic::tables::tests::{OWN, SECRET, tag};
     use crate::switchlogic::tables::{Flow, Flows};
+    use crate::switchlogic::zc;
     use core::sync::atomic::AtomicBool;
     use ena::device::Event;
     use ena::io::{BUFFER_LEN, Buffers, IO_END};
@@ -930,8 +1062,29 @@ mod tests {
 
     /// A rig whose device and consumers carry frames up to `mtu`.
     fn rig_with(mtu: u32) -> Rig {
+        rig_build(mtu, false)
+    }
+
+    /// A rig with the queue of sending in the device and the cells of the consumers pinned: the
+    /// model reads the bodies of frames from the rings' memory by the addresses of the table.
+    fn rig_llq(mtu: u32) -> Rig {
+        rig_build(mtu, true)
+    }
+
+    /// Where the memory of the ring of consumer `c` is for the device in the tests.
+    const RING_PA: u64 = 0x4_5000_0000;
+
+    fn rig_build(mtu: u32, llq: bool) -> Rig {
         let mem = region(IO_END, 0x4_3000_0000);
-        let model = Model::new(mem, 0, Scenario::default());
+        let model = Model::new(
+            mem,
+            0,
+            Scenario {
+                llq,
+                llq_window: llq,
+                ..Scenario::default()
+            },
+        );
         let buffers = region(512 * BUFFER_LEN, 0x4_3200_0000);
         model.add_region(buffers);
         model.set_vectors(MSI);
@@ -966,6 +1119,23 @@ mod tests {
             rig.fill(&(0..256).collect::<Vec<_>>());
             let mut ring = rig.ring();
             ring.set_max_frame(mtu as usize + 14);
+            if llq {
+                // The device addresses the ring at `RING_PA` and the page after page: the table
+                // holds the address of each page of the array of cells.
+                let pa = RING_PA + u64::from(c) * 0x100_0000;
+                model.add_region(ena::Region {
+                    va: rig.buf.as_ptr() as usize,
+                    pa,
+                    len: rig.layout.total(),
+                });
+                let table: &'static zc::Table = Box::leak(Box::new(zc::Table::new()));
+                let first = rig.layout.tx_cells() / 4096;
+                let pages: Vec<u64> = (0..rig.layout.tx_slots as usize * 2048 / 4096)
+                    .map(|i| pa + ((first + i) * 4096) as u64)
+                    .collect();
+                assert!(table.push(&pages));
+                ring.set_zc(table);
+            }
             assert!(t.attach(c, 1, ring, BLOCK0 + 512 * u16::from(c)));
             rings.push(rig);
         }
@@ -1739,5 +1909,250 @@ mod tests {
         r.step();
         r.step();
         assert_eq!(r.model.sent_frames().last().unwrap(), &g);
+    }
+
+    // The frames the device reads from the cells of a consumer (kernel decision llq, 2026-12-18).
+
+    /// A TCP segment of consumer `c` with `data` bytes of data, its data offset right.
+    fn seg(c: usize, data: usize) -> Vec<u8> {
+        let mut part = tcp_part(BLOCK0 + 512 * c as u16 + 9, 80, 2);
+        part[12] = 0x50;
+        part.extend((0..data).map(|i| (i * 7 % 251) as u8));
+        ip_frame(ME, PEER, 6, &part)
+    }
+
+    /// The `TX_TAIL` the switch showed the consumer.
+    fn tx_tail(r: &Rig, c: usize) -> u32 {
+        r.rings[c].mem().load(sw::TX_TAIL)
+    }
+
+    #[test]
+    fn a_frame_of_a_cell_goes_with_its_headers_in_the_line_and_its_body_by_address() {
+        let mut r = rig_llq(1500);
+        let f = seg(2, 1000);
+        r.send(2, &f, sw::TX_FLAGS);
+        r.step();
+        assert_eq!(r.model.sent_frames().last().unwrap(), &f);
+        // The line holds the 54 bytes of headers, the cell the rest: no copy of the body.
+        assert_eq!(r.model.0.borrow().llq_headers.last().unwrap()[..], f[..54]);
+        assert_eq!(r.wire.counts().tx, 1);
+        // Entries stay in the ring until the device completes the frame: the first step sent
+        // it, the next one saw the completion.
+        assert_eq!(tx_tail(&r, 2), 0, "the cell is the device's still");
+        r.step();
+        assert_eq!(tx_tail(&r, 2), 1, "the completion freed the entry");
+        assert_eq!(r.routed.inflight[2], 0);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_large_frame_goes_in_pieces_by_address_with_no_copy_of_its_body() {
+        let mut r = rig_llq(9001);
+        let f = seg(1, 8960);
+        assert_eq!(f.len(), 9014);
+        r.rings[1].send_big(&f);
+        r.step();
+        assert_eq!(r.model.sent_frames().last().unwrap(), &f);
+        assert_eq!(
+            r.routed.tables.consumers[1]
+                .as_ref()
+                .unwrap()
+                .ring
+                .zc_in_flight(),
+            1
+        );
+        r.step();
+        assert_eq!(tx_tail(&r, 1), sw::cells(f.len()));
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The headers the device reads are the ones the switch checked, whatever the consumer
+    /// writes into its cell after the check. Fails under `break-zc-header-from-cell`.
+    #[test]
+    fn the_headers_of_the_line_are_the_checked_copy_and_not_the_cell() {
+        let mut r = rig_llq(1500);
+        let f = seg(2, 500);
+        r.send(2, &f, sw::TX_FLAGS);
+        r.routed.tables.consumers[2].as_mut().unwrap().ring.poll();
+        let Tx::Cells(z) = r.routed.tables.consumers[2]
+            .as_mut()
+            .unwrap()
+            .ring
+            .take_tx_zc(&mut r.routed.scratch)
+        else {
+            panic!("a frame of cells");
+        };
+        // The consumer changes the destination address in its cell after the check began.
+        let mut evil = f.clone();
+        evil[30..34].copy_from_slice(&[10, 9, 9, 9]);
+        r.rings[2].mem().write(z.cell, &evil[..54]);
+        let lane = r.lane;
+        r.routed
+            .consumer_zc(&mut r.wire, &lane.rings(), r.stats, 2, z);
+        r.step();
+        assert_eq!(r.model.0.borrow().llq_headers.last().unwrap()[..], f[..54]);
+    }
+
+    /// A run of cells over the end of the array breaks the ring (it is no frame); the check is
+    /// the descriptor rule of `take_big`. Fails under `break-zc-cell-unchecked`.
+    #[test]
+    fn a_run_of_cells_over_the_end_of_the_array_breaks_the_ring() {
+        let mut r = rig_llq(9001);
+        // 62 entries go first: the next run of 5 entries crosses the end of the 64.
+        for _ in 0..62 {
+            r.send(0, &seg(0, 10), sw::TX_FLAGS);
+            r.step();
+            r.step();
+        }
+        let f = seg(0, 8000);
+        // The entry of 5 cells at index 62 and the bytes of the two cells that exist.
+        let m = r.rings[0].mem();
+        let head = m.load(sw::TX_HEAD);
+        let first = sw::TxEntry {
+            len: f.len() as u16,
+            flags: sw::TX_FLAGS,
+            spare: 0,
+        };
+        m.write(r.rings[0].layout.tx_entry(head), &first.to_bytes());
+        for i in 1..5 {
+            m.write(r.rings[0].layout.tx_entry(head + i), &[0; 8]);
+        }
+        m.write(r.rings[0].layout.tx_cell(head), &f[..4096]);
+        m.store(sw::TX_HEAD, head + 5);
+        r.step();
+        assert!(
+            r.routed.tables.consumers[0]
+                .as_ref()
+                .unwrap()
+                .ring
+                .is_broken(),
+            "the run crosses the end of the array"
+        );
+        assert_ne!(r.model.sent_frames().last().unwrap(), &f);
+    }
+
+    /// A consumer that leaves while the device holds a frame of its cells is answered after the
+    /// last completion, not before. Fails under `break-zc-unpin-in-flight`.
+    #[test]
+    fn a_consumer_that_leaves_with_a_frame_at_the_device_is_answered_after_its_completion() {
+        let mut r = rig_llq(1500);
+        r.send(2, &seg(2, 800), sw::TX_FLAGS);
+        r.step();
+        assert_eq!(
+            r.routed.tables.consumers[2]
+                .as_ref()
+                .unwrap()
+                .ring
+                .zc_in_flight(),
+            1
+        );
+        assert!(
+            r.commands
+                .to_switch
+                .push(commands::Command::Detach { consumer: 2 })
+        );
+        r.step();
+        assert!(
+            r.commands.to_stack.pop().is_none(),
+            "the answer waits for the device"
+        );
+        r.step();
+        assert!(matches!(
+            r.commands.to_stack.pop(),
+            Some(commands::Back::Detached { consumer: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn the_entry_with_a_sum_asks_the_device_for_the_sum_of_the_segment() {
+        let mut r = rig_llq(1500);
+        let f = seg(2, 600);
+        r.send(2, &f, sw::TX_SUM);
+        r.step();
+        let sent = r.model.sent_frames().last().unwrap().clone();
+        // The segment carries the sum of its pseudo-header, the rest as it was.
+        let want = {
+            let mut w = f.clone();
+            let tcp_len = (f.len() - 34) as u32;
+            let word = |at: usize| u32::from(f[at]) << 8 | u32::from(f[at + 1]);
+            let mut sum = word(26) + word(28) + word(30) + word(32) + 6 + tcp_len;
+            sum = (sum & 0xFFFF) + (sum >> 16);
+            sum = (sum & 0xFFFF) + (sum >> 16);
+            w[50..52].copy_from_slice(&(sum as u16).to_be_bytes());
+            w
+        };
+        assert_eq!(sent, want);
+        let descs = r.model.0.borrow().llq_descs.clone();
+        let (meta, first) = (descs[0][0], descs[0][1]);
+        assert_eq!(meta[2], 20 | 14 << 8 | 5 << 16);
+        assert_eq!(first[1] >> 8 & 0x1F, 12, "TCP");
+        assert_ne!(first[1] & 1 << 14, 0, "the device sums the segment");
+        assert_eq!(
+            first[1] & 1 << 13,
+            0,
+            "the header's own sum is the consumer's"
+        );
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_sum_without_the_queue_in_the_device_is_refused_as_before() {
+        let mut r = rig();
+        r.send(2, &seg(2, 600), sw::TX_SUM);
+        r.step();
+        assert_eq!(r.routed.tables.refused[Reason::Sum as usize], 1);
+    }
+
+    #[test]
+    fn a_frame_that_is_no_tcp_or_udp_goes_by_the_copy_after_the_frames_before_it() {
+        let mut r = rig_llq(1500);
+        let f = seg(2, 300);
+        r.send(2, &f, sw::TX_FLAGS);
+        // An ARP request from the consumer's own addresses: no zero-copy header.
+        let mut arp = vec![0u8; 42];
+        arp[..6].fill(0xFF);
+        arp[6..12].copy_from_slice(&ME.0);
+        arp[12..14].copy_from_slice(&[8, 6]);
+        arp[14..22].copy_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
+        arp[22..28].copy_from_slice(&ME.0);
+        arp[28..32].copy_from_slice(&ME.1);
+        arp[38..42].copy_from_slice(&PEER.1);
+        r.send(2, &arp, sw::TX_FLAGS);
+        for _ in 0..4 {
+            r.step();
+        }
+        let sent = r.model.sent_frames();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0], f, "the frame of cells first");
+        assert_eq!(sent[1], arp);
+        assert_eq!(tx_tail(&r, 2), 2);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_reset_of_the_pair_frees_the_entries_the_device_held() {
+        let mut r = rig_llq(1500);
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(2, &seg(2, 400), sw::TX_FLAGS);
+        r.step();
+        assert_eq!(
+            r.routed.tables.consumers[2]
+                .as_ref()
+                .unwrap()
+                .ring
+                .zc_in_flight(),
+            1
+        );
+        r.wire.sync(3, ena::io::Info::default());
+        r.step();
+        assert_eq!(
+            r.routed.tables.consumers[2]
+                .as_ref()
+                .unwrap()
+                .ring
+                .zc_in_flight(),
+            0
+        );
+        assert_eq!(tx_tail(&r, 2), 1);
     }
 }

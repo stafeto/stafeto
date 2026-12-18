@@ -637,6 +637,13 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // The window of BAR 2 for the queue in the device and the device of MSI that pins memory to it,
     // when init's table gave them (a record with a prefetchable BAR 2).
     let llq_object = s.take::<Memory>("llq").ok();
+    // The device of MSI that pins the memory of the consumers' rings for the device: the service
+    // keeps a copy with the one right it uses (MANAGE) for as long as it lives.
+    let msi_raw = s
+        .take::<rt::handle::MsiDevice>("msi")
+        .ok()
+        .and_then(|d| sys::handle_duplicate(&d, rt::abi::Rights::MANAGE).ok())
+        .map_or(0, |d| d.into_raw().0);
     // The time budgets of the switch and the stack (init's table), bound before the threads start.
     let budgets = crate::budgets::Budgets::take(&mut s);
     let args = ServiceArgs::read(s.args()).ok();
@@ -813,6 +820,15 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     {
         ena.hold_event_head(true);
         rt::println!("ena: break: the event head is held");
+    }
+    // The queue of sending in the device: the device completes the sums of TCP, and the rings of
+    // the consumers are pinned so that it reads their cells (told to the consumers at ATTACH).
+    if ena.io_info().is_some_and(|i| i.llq.is_some()) {
+        crate::switch::INNER.set_llq(msi_raw);
+        rt::println!(
+            "net: ena llq, the sums of sending by the device, rings pinned: {}",
+            if msi_raw != 0 { "yes" } else { "no" }
+        );
     }
     let mac = ena.info().mac;
     let device_mtu = ena.mtu();

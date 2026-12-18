@@ -432,6 +432,70 @@ impl<P: Platform + Clone> Wire<P> {
         taken
     }
 
+    /// `submit` for a frame whose sums the device completes (the queue in the device).
+    pub fn submit_sum(&mut self, n: u16, len: u16, owner: u8, sum: ena::io::TxSum) -> bool {
+        let taken = usize::from(n) >= RX_BUFFERS
+            && usize::from(n) < BUFFERS
+            && self
+                .io
+                .as_mut()
+                .is_some_and(|io| io.tx_submit_with(n, len, sum));
+        if taken {
+            let i = usize::from(n) - RX_BUFFERS;
+            set(&mut self.tx_out, i, true);
+            self.chain_len[i] = 0;
+            self.owner[i] = owner;
+            self.watch.sent(i, self.clock);
+            self.counts.tx += 1;
+        } else {
+            self.book.release(n);
+            self.counts.tx_dropped += 1;
+        }
+        taken
+    }
+
+    /// A frame for the queue of sending in the device whose body the device reads where it lies
+    /// (the cells of a consumer, kernel decision llq, 2026-12-18): `header` goes in the line,
+    /// `body` is the pieces the device reads (its addresses and bytes), `sum` what is asked of it.
+    /// A buffer of the pool stands for the frame in the books (its number is the request of the
+    /// completion), on `owner`'s account. False, with nothing taken, when the pool has none, the
+    /// pair is down, the queue is not in the device or it takes no more.
+    pub fn submit_push(
+        &mut self,
+        header: &[u8],
+        body: &[(u64, u16)],
+        sum: ena::io::TxSum,
+        owner: u8,
+    ) -> bool {
+        if self.io.is_none() {
+            self.counts.tx_dropped += 1;
+            return false;
+        }
+        let Some(n) = self.book.alloc() else {
+            return false;
+        };
+        let queued = self.io.as_mut().is_some_and(|io| {
+            io.tx_push(&ena::io::Push {
+                header,
+                body,
+                req: n,
+                sum,
+            })
+        });
+        if !queued {
+            self.book.release(n);
+            self.counts.tx_dropped += 1;
+            return false;
+        }
+        let i = usize::from(n) - RX_BUFFERS;
+        set(&mut self.tx_out, i, true);
+        self.chain_len[i] = 0;
+        self.owner[i] = owner;
+        self.watch.sent(i, self.clock);
+        self.counts.tx += 1;
+        true
+    }
+
     /// The frame (`frame.len()` bytes from the Ethernet header, more than a buffer of sending
     /// holds, `PIECE_LEN`) goes in the queue of sending in as many buffers of the pool as it
     /// needs, one descriptor for each, on `owner`'s account. The number of buffers it took (the

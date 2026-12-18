@@ -140,6 +140,9 @@ pub struct Inner {
     frames_tx: AtomicU32,
     /// The device completes the sums of TCP (set when the switch starts, before the stack runs).
     offload: AtomicBool,
+    /// The raw handle of the MSI device the memory of the consumers' rings is pinned to, 0 when
+    /// the queue of sending lies in the host's memory (`set_llq`).
+    msi: AtomicU64,
     /// The MTU the device was asked for (large frames, `jumbo` of `netd.conf`): 1 500 unless
     /// the ENA service raised it before the stack runs.
     device_mtu: AtomicU32,
@@ -388,6 +391,7 @@ impl Inner {
             bells_tx: AtomicU32::new(0),
             frames_tx: AtomicU32::new(0),
             offload: AtomicBool::new(false),
+            msi: AtomicU64::new(0),
             device_mtu: AtomicU32::new(proto_net::switch::MTU_DEFAULT),
             merged: AtomicBool::new(false),
             cut_wait: AtomicBool::new(false),
@@ -416,6 +420,20 @@ impl Inner {
 
     pub fn offload(&self) -> bool {
         self.offload.load(Ordering::Relaxed)
+    }
+
+    /// The queue of sending lies in the device (LLQ): the device completes the sums of TCP, and
+    /// reads the bodies of the frames of the consumers where their cells lie, for which the
+    /// rings are pinned to `msi`, the raw handle of the device of MSI (0: not pinned). Set
+    /// before the stack runs.
+    pub fn set_llq(&self, msi: u64) {
+        self.offload.store(true, Ordering::Release);
+        self.msi.store(msi, Ordering::Release);
+    }
+
+    /// The raw handle of the MSI device that pins the rings, 0 for none.
+    pub fn msi(&self) -> u64 {
+        self.msi.load(Ordering::Acquire)
     }
 
     /// The MTU of the device: what a consumer's interface may take at most.
@@ -1532,7 +1550,8 @@ impl Switch {
                 };
                 let began = clock;
                 match x.ring.take_tx(&mut self.scratch) {
-                    Tx::Empty => {}
+                    // Only `take_tx_zc` of the ENA kind gives frames of cells.
+                    Tx::Empty | Tx::Cells(_) => {}
                     Tx::Refused => {
                         x.ring.refused = x.ring.refused.wrapping_add(1);
                         progressed = true;
