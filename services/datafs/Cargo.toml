@@ -24,6 +24,9 @@ steps = ["rt/step-stats", "count"]
 # quiet for 100 ms after a change of them, for the probe of the reads of a block (`cargo xtask
 # data-posix fast`) and of the cache of file data blocks (`cargo xtask nginx-probe cache`).
 count = []
+# `read-cost`: the worker and the request thread time the stages of each job and say the mean every 1000 jobs
+# (`readcost.rs`, with `count`).
+read-cost = ["count", "datafs/read-cost"]
 crash = []
 # Each read of the disk waits on a timer until 600 us after the request went out (`cargo xtask nginx-probe
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With

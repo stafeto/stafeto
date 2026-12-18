@@ -20,6 +20,8 @@ pub mod admit;
 pub mod attr;
 pub mod binding;
 pub mod chain;
+#[cfg(feature = "read-cost")]
+pub mod cost;
 pub mod fs;
 pub mod gpt;
 pub mod idle;
@@ -31,6 +33,8 @@ pub mod server;
 pub mod stop;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cost;
 #[cfg(test)]
 mod tests_ctz;
 #[cfg(test)]

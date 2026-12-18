@@ -1183,10 +1183,16 @@ impl Server {
         request: &[u8],
         cell: Cell<'_>,
     ) -> Writer {
+        #[cfg(feature = "read-cost")]
+        let cost_whole = crate::cost::now();
+        #[cfg(feature = "read-cost")]
+        crate::cost::mark();
         let mut w = Writer::new();
         let done = w
             .u32(0)
             .and_then(|()| self.run(fs, owner, aux, request, cell, &mut w));
+        #[cfg(feature = "read-cost")]
+        crate::cost::add(crate::cost::WHOLE, cost_whole);
         match done {
             Ok(()) => w,
             Err(status) => {
@@ -1338,6 +1344,8 @@ impl Server {
             }
             Method::ReadInto | Method::PreadInto | Method::WriteFrom | Method::PwriteFrom => {
                 let part = p::read_part(method, r)?;
+                #[cfg(feature = "read-cost")]
+                crate::cost::lap(crate::cost::ROUTE);
                 self.run_part(fs, si, &caller, method, &part, cell, w)
             }
             // WINDOW carries a handle and RELEASE a lease; the worker takes the handle (see
@@ -1945,6 +1953,8 @@ impl Server {
         pos: u32,
         out: &mut [u8],
     ) -> Res<usize> {
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::PART);
         let d = self.descriptions[di];
         // A directory read as a file is EISDIR; one opened with no access bits has no READ at all.
         if d.kind != Kind::File {
@@ -1959,8 +1969,12 @@ impl Server {
         }
         let ni = usize::from(d.object);
         let file = self.place(fs, ni, pos)?;
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::PLACE);
         self.nodes[ni].at = None;
         let n = volume(fs.read(file, out))?;
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::READ);
         self.nodes[ni].at = Some(pos + n as u32);
         Ok(n)
     }
@@ -2082,6 +2096,8 @@ impl Server {
                 }
             }
         }
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::TAIL);
         done.map(drop)
     }
 

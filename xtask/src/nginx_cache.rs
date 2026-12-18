@@ -87,10 +87,12 @@ pub fn programs(broken: bool) -> &'static [ImageProgram] {
             crate::blk_probe::BLK_STACK_SIZE,
             &[],
         ));
-        let datafs: &'static [&'static str] = if broken {
-            &["count", "probe-disk-delay", BREAK]
-        } else {
-            &["count", "probe-disk-delay"]
+        // `STAFETO_READ_COST=1`: the service times the stages of each job (`readcost.rs`).
+        let cost = std::env::var_os("STAFETO_READ_COST").is_some();
+        let datafs: &'static [&'static str] = match (broken, cost) {
+            (true, _) => &["count", "probe-disk-delay", BREAK],
+            (false, true) => &["count", "probe-disk-delay", "read-cost"],
+            (false, false) => &["count", "probe-disk-delay"],
         };
         programs.push(("datafsd", "datafsd", 32 * 1024, datafs));
         programs
@@ -293,6 +295,10 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
     crate::data_image::make(&disk, VOLUME_BYTES)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
+    // `STAFETO_READ_COST_ICOUNT=1`: the guest's clock counts its instructions (16 ns each).
+    if std::env::var_os("STAFETO_READ_COST_ICOUNT").is_some() {
+        cmd.args(["-icount", "shift=4,sleep=on"]);
+    }
     cmd.args(qemu::store(&disk, None));
     cmd.args(qemu::net(&[
         Forward {
