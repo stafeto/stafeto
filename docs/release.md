@@ -193,6 +193,18 @@ FTL asks a distribution to say that the software is based in part on the work
 of the FreeType Team). Write the summary before tagging: what the release
 brings, how to try it, its limits.
 
+### Rebuild relibc offline
+
+Verify `stafeto-<version>-gpl-sources.tar.xz` against the release `SHA256SUMS` before unpacking it. Inside the resulting directory unpack `stafeto-<version>.tar` and enter `stafeto-<version>/`. Keep the adjacent `relibc-pin-*.tar` intact: its Git archive header carries the full commit ID. The script checks that ID against its pin; the outer checksum covers the bytes.
+
+Prepare Python 3.12 or newer, Git, LLVM, Bash, Make, rustup with `nightly-2026-05-24` and `rust-src`, and `cbindgen` 0.29.4 at `target/tools/bin/cbindgen` before going offline. The fork includes its vendored dependencies. Run:
+
+```sh
+python3 tools/build-relibc.py --source-archive ../relibc-pin-*.tar
+```
+
+The script unpacks a temporary tree and writes headers and libraries to `target/relibc-offline/sysroot`. This local rebuild leaves the regular CI and release sysroot untouched.
+
 ## Series and ABI
 
 The series is `major.minor` of the version. The packages of a series run on
