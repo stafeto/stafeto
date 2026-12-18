@@ -3,9 +3,9 @@
 
 //! The table of the shell on EC2 (t4g.small): the dialog of
 //! `ramfs::BUSYBOX_DIALOG_TABLE` with the 16550 the SPCR names for the
-//! console, polled, and nothing that needs Virtio, NVMe or the network
-//! device besides the ENA's service `net` (polled, optional): no Virtio
-//! window. The entropy service has no driver here (the t4g has no device of
+//! console, polled, and no Virtio window. The optional ENA service `net`
+//! and NVMe service `datadisk` each bind two MSI-X vectors.
+//! The entropy service has no driver here (the t4g has no device of
 //! random bytes): the boot loader puts the seed it took from the firmware
 //! in the device tree, the kernel gives it to init, and init to the
 //! service (`ENTROPY`). The package service (`pkgd`) keeps its store in memory, on the
@@ -13,7 +13,8 @@
 //! `pkg` are gone after a reboot, since their store is in memory whatever the root holds. The second EBS volume of
 //! the image (`/dev/sdf`, 2 GiB) is the data volume: the disk service `datadisk` serves it
 //! only when the name EBS gives it is `sdf`, `datafs` keeps the files of `/data` on it, and
-//! `datakey` keeps the SSH host key there. An instance launched without that volume leaves
+//! `datakey` keeps the SSH host key there. With a layered root the live layer also
+//! keeps changes on that volume. An instance launched without that volume leaves
 //! `datadisk` out and makes a new host key at each boot.
 
 use super::{
