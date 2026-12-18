@@ -37,7 +37,7 @@ const VOLUME_GIB: u32 = 20;
 const BENCH_LIFETIME_HOURS: u64 = 3;
 /// The share of the lower ceiling that the open-loop rate takes, the rule of the method.
 const OPEN_LOOP_SHARE: f64 = 0.5;
-/// The connections of every load.
+/// The connections of every load, unless `--connections` says otherwise.
 const CONNECTIONS: u32 = 64;
 /// How long the command waits for the end of the run, in seconds, after the client started.
 const WAIT_SECS: u64 = 75 * 60;
@@ -168,6 +168,8 @@ struct Setup {
     stafeto_port: u16,
     linux_mtu: Option<u32>,
     prep_b64: String,
+    /// The connections of every load (`--connections`, 64 by default).
+    connections: u32,
 }
 
 /// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
@@ -302,7 +304,7 @@ sleep 3600
     .replace("@ROUNDS@", &setup.rounds.to_string())
     .replace("@SECS@", &setup.seconds.to_string())
     .replace("@MINUTES@", &minutes.to_string())
-    .replace("@CONNS@", &CONNECTIONS.to_string())
+    .replace("@CONNS@", &setup.connections.to_string())
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
     .replace("@SUMMARY@", SUMMARY_PY.trim_end())
@@ -1048,6 +1050,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     };
     let rounds = number("--rounds", 5, 1, 10)? as u32;
     let seconds = number("--seconds", 30, 10, 120)? as u32;
+    let connections = number("--connections", u64::from(CONNECTIONS), 1, 1024)? as u32;
     let lifetime = number("--lifetime-hours", BENCH_LIFETIME_HOURS, 1, 12)?;
     let stafeto_port = number("--stafeto-port", 80, 1, 65535)? as u16;
     let linux_mtu = match flag(args, "--linux-mtu") {
@@ -1068,6 +1071,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         stafeto_port,
         linux_mtu,
         prep_b64,
+        connections,
     };
     let path = flag(args, "--path").unwrap_or_else(|| "/index.html".into());
     if !valid_path(&path) {
@@ -1602,6 +1606,7 @@ mod tests {
                 stafeto_port: 8080,
                 linux_mtu: None,
                 prep_b64: "cHJlcA==".into(),
+                connections: CONNECTIONS,
             },
         );
         assert!(

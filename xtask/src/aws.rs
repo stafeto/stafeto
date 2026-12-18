@@ -135,12 +135,12 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost] [--profile] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo]] [--profile] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--session S]
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
@@ -2434,7 +2434,10 @@ fn image(args: &[String]) -> Result<(), String> {
         unsafe {
             std::env::set_var("STAFETO_COST", "1");
             // The image of the measurement carries the large frames of the VPC.
-            std::env::set_var("STAFETO_JUMBO", "1");
+            // `--no-jumbo` keeps the old frames (1 500) on the image of the measurement.
+            if !args.iter().any(|a| a == "--no-jumbo") {
+                std::env::set_var("STAFETO_JUMBO", "1");
+            }
         }
     }
     // The image of the profile of the program counter: the kernel with the sampler (`stamps-pc`),
