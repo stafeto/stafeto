@@ -549,19 +549,39 @@ fn the_process_ends_with_a_last_step_and_on_loss() {
     assert!(fork.contains("crate::fastnet::after_fork()"));
 }
 
-/// The loop keeps its subscriptions for the call and makes them again only
-/// when the records change.
+/// The loop keeps its subscriptions between the calls of a thread and makes them again only
+/// when the records change; they end with the events that the lease of the place lists.
 #[test]
 fn the_loop_keeps_its_subscriptions_for_the_call() {
     let epoll = text("lib/posix-abi/src/epoll.rs");
     let pwait = body(&epoll, "fn pwait_fast(");
-    assert!(pwait.contains("Sharing::new()") && pwait.contains("sharing.end()"));
+    // The call takes the thread's place (a call that finds it busy makes its own), keeps the
+    // subscriptions after a good end or a signal, and ends them after any other result.
+    assert!(pwait.contains("Kept::take(id)") && pwait.contains("Sharing::new()"));
+    assert!(pwait.contains("lease.keep()") && pwait.contains("lease.end()"));
+    assert!(pwait.contains("Ok(_) | Err(EINTR)"));
+    assert!(pwait.contains("own.end()"));
     let round = body(&epoll, "fn fast_round(");
     assert!(!round.contains("round_once("));
     assert_eq!(round.matches("sharing.turn(").count(), 2);
     let turn = body(&epoll, "fn turn(");
     assert!(turn.contains("same_records(old, &fresh)"));
     assert!(turn.contains(".build(") && turn.contains("&fresh.items"));
+    // The ends: another thread's or instance's call, a close of a descriptor, the instance, a
+    // fork, the thread.
+    let take = body(&epoll, "fn take(id: u32)");
+    assert!(take.contains("before == KEPT_IDLE && !mine"));
+    let closed = body(&epoll, "fn closed_of_instances(");
+    assert!(closed.contains("Kept::closed(fd as u32)"));
+    assert!(body(&epoll, "pub fn release(id: u32)").contains("Kept::dropped(id)"));
+    assert!(body(&epoll, "pub fn forking()").contains("Kept::forking()"));
+    assert!(body(&epoll, "pub fn thread_ended(").contains("Kept::ended(id)"));
+    let fork = text("lib/posix-abi/src/fork.rs");
+    assert!(fork.contains("crate::epoll::forking()"));
+    let relibc = text("lib/posix-abi/src/relibc.rs");
+    assert!(body(&relibc, "pub fn exit_thread(").contains("crate::epoll::thread_ended(id)"));
+    // The end gives the holds on the descriptions back with the subscriptions.
+    assert!(body(&epoll, "fn end(&mut self)").contains("self.watching.unpin()"));
 }
 
 /// The wait on the service's set asks for what the turn has room for.
@@ -616,6 +636,10 @@ fn the_builds_of_the_waits_are_counted_for_the_probe() {
     let platform = text("lib/posix-platform/src/lib.rs");
     assert!(platform.contains("pub extern \"C\" fn stafeto_probe_watch_builds()"));
     let probe = text("tests/fstack-probe/layer.c");
+    // One build for the first call that sleeps, none for the calls that follow with the same
+    // records, one for a record that changes (and one after the close of a descriptor the kept
+    // subscriptions hold).
     assert!(probe.contains("stafeto_probe_watch_builds() - before == 1"));
-    assert!(probe.contains("stafeto_probe_watch_builds() - before == 2"));
+    assert!(probe.contains("stafeto_probe_watch_builds() - before == 0"));
+    assert!(!probe.contains("stafeto_probe_watch_builds() - before == 2"));
 }

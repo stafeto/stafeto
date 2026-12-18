@@ -35,7 +35,7 @@
 use crate::constants::*;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use posix_sync::{LayerLock, Woken};
-use posix_thread::{Block, effective_level, flag};
+use posix_thread::{Block, effective_level};
 use rt::abi::Policy;
 use rt::handle::{Handle, Thread};
 use rt::sys;
@@ -173,7 +173,7 @@ pub(crate) fn for_new_thread(creator: &Block) -> Result<(u64, u8, Policy), i32> 
 /// (its effective level), unless it is in a section of the layer, whose end
 /// sets it. `tail` puts the thread at the tail of the new level.
 fn apply(block: &Block, native: &Handle<Thread>, tail: bool) {
-    if block.flags.load(Ordering::SeqCst) & (flag::BUCKET | flag::RAISED_MASK) != 0 {
+    if posix_sync::at_ceiling(block) {
         return;
     }
     let level = effective_level(block);

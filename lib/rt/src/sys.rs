@@ -738,7 +738,7 @@ pub fn stamps_read(
     freeze: bool,
     records: &mut [[u64; 2]; STAMPS_BATCH],
 ) -> Result<StampsBatch, Error> {
-    if cpu >= 1 << (64 - abi::STAMPS_CPU_SHIFT) || first >= abi::STAMPS_FREEZE {
+    if cpu >= 1 << (64 - abi::STAMPS_CPU_SHIFT) || first >= abi::STAMPS_FIRST_LIMIT {
         return Err(Error::InvalidArgs);
     }
     let args = [
@@ -766,6 +766,75 @@ pub fn stamps_read(
         ];
     }
     Ok(batch)
+}
+
+/// object_info(STAMPS) with `STAMPS_PC` (the kernel feature `stamps-pc`): up
+/// to abi::STAMPS_BATCH samples of the program counter of `cpu` from number
+/// `first` on, as the words of `abi::pack_pc`. INVALID_ARGS from a kernel
+/// without the feature.
+pub fn pc_read(
+    resource: &Handle<Resource>,
+    cpu: u64,
+    first: u64,
+    records: &mut [[u64; 2]; STAMPS_BATCH],
+) -> Result<StampsBatch, Error> {
+    if cpu >= 1 << (64 - abi::STAMPS_CPU_SHIFT) || first >= abi::STAMPS_FIRST_LIMIT {
+        return Err(Error::InvalidArgs);
+    }
+    let args = [
+        resource.raw().0,
+        abi::INFO_STAMPS,
+        cpu << abi::STAMPS_CPU_SHIFT | abi::STAMPS_PC | first,
+    ];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    let batch = StampsBatch {
+        count: x[1],
+        next: x[2],
+        head: x[3],
+        torn: x[4],
+    };
+    for (i, record) in records
+        .iter_mut()
+        .enumerate()
+        .take((batch.count as usize).min(STAMPS_BATCH))
+    {
+        let mut bytes = [0u8; STAMPS_RECORD];
+        msgbuf::read(i * STAMPS_RECORD, &mut bytes);
+        *record = [
+            u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")),
+            u64::from_le_bytes(bytes[8..].try_into().expect("8 bytes")),
+        ];
+    }
+    Ok(batch)
+}
+
+/// The counters of the sampler of `cpu` (abi::STAMPS_PC_STATS): the samples
+/// taken, the deadlines missed with the kernel running and with the CPU idle,
+/// and the mean period in ticks.
+pub fn pc_stats(resource: &Handle<Resource>, cpu: u64) -> Result<[u64; 4], Error> {
+    if cpu >= 1 << (64 - abi::STAMPS_CPU_SHIFT) {
+        return Err(Error::InvalidArgs);
+    }
+    let args = [
+        resource.raw().0,
+        abi::INFO_STAMPS,
+        cpu << abi::STAMPS_CPU_SHIFT | abi::STAMPS_PC | abi::STAMPS_PC_STATS,
+    ];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok([x[1], x[2], x[3], x[4]])
+}
+
+/// The serial of the process of the thread or process `handle`
+/// (abi::STAMPS_PC_PROCESS), the `process` of its samples.
+pub fn pc_process(resource: &Handle<Resource>, handle: u64) -> Result<u16, Error> {
+    let args = [
+        resource.raw().0,
+        abi::INFO_STAMPS,
+        abi::STAMPS_PC | abi::STAMPS_PC_PROCESS,
+        handle,
+    ];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[1] as u16)
 }
 
 /// Reads the log at `next` (sequence plus one) without advancing the

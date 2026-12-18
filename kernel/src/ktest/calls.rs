@@ -687,7 +687,8 @@ pub fn object_info_stamps_exists_only_in_the_stamps_build(_: &Boot) -> Result<()
                 c.fails(n, &[stats.0, abi::INFO_STAMPS, past], Error::InvalidArgs)?;
                 // The caller has no message buffer: the records have no place to go.
                 c.fails(n, &[stats.0, abi::INFO_STAMPS, 0], Error::InvalidArgs)?;
-                stamps_cases(cpus as usize)
+                stamps_cases(cpus as usize)?;
+                stamps_pc_calls(c, stats, plain, cpus)
             } else {
                 for args in [[stats.0, abi::INFO_STAMPS, 0], [0, abi::INFO_STAMPS, past]] {
                     c.fails(n, &args, Error::InvalidArgs)?;
@@ -736,6 +737,108 @@ fn stamps_cases(cpus: usize) -> Result<(), &'static str> {
 #[cfg(not(feature = "stamps"))]
 fn stamps_cases(_: usize) -> Result<(), &'static str> {
     Ok(())
+}
+
+/// The sampler's ring and its calls (`stamps-pc`): a ring on every CPU that is up, the
+/// counters and the serial in registers, and the bounds of the ring: a full ring gives
+/// the newest records, in portions of at most STAMPS_BATCH, the cursor inside what it holds.
+#[cfg(feature = "stamps-pc")]
+fn stamps_pc_calls(
+    c: &Caller,
+    stats: Handle,
+    plain: Handle,
+    cpus: u64,
+) -> Result<(), &'static str> {
+    let n = Call::ObjectInfo.number();
+    let pc = abi::STAMPS_PC;
+    let past = cpus << abi::STAMPS_CPU_SHIFT;
+    for cpu in 0..cpus as usize {
+        check(
+            crate::stamps::pc_read(cpu, 0, |_, _| {}).is_some()
+                && crate::stamps::pc_stats(cpu).is_some(),
+            "a CPU that is up has no ring of samples",
+        )?;
+    }
+    c.fails(n, &[plain.0, abi::INFO_STAMPS, pc], Error::AccessDenied)?;
+    c.fails(
+        n,
+        &[stats.0, abi::INFO_STAMPS, pc | past],
+        Error::InvalidArgs,
+    )?;
+    c.fails(
+        n,
+        &[stats.0, abi::INFO_STAMPS, pc | abi::STAMPS_PC_STATS | past],
+        Error::InvalidArgs,
+    )?;
+    // The caller has no message buffer: the samples have no place to go.
+    c.fails(n, &[stats.0, abi::INFO_STAMPS, pc], Error::InvalidArgs)?;
+    // The counters need none, and the period is the 1 ms of the counter's frequency.
+    let x = c.call(n, &[stats.0, abi::INFO_STAMPS, pc | abi::STAMPS_PC_STATS]);
+    check(
+        x[0] == 0 && x[4] == timer::frequency() / 1000,
+        "the counters of the sampler did not come back",
+    )?;
+    // A handle that is neither a thread nor a process has no serial.
+    check(
+        c.call(
+            n,
+            &[
+                stats.0,
+                abi::INFO_STAMPS,
+                pc | abi::STAMPS_PC_PROCESS,
+                stats.0,
+            ],
+        )[0] != 0,
+        "a resource has a process serial",
+    )?;
+    let here = arch::cpu::this().index();
+    let at = |first| crate::stamps::pc_read(here, first, |_, _| {}).ok_or("no ring of samples");
+    let before = at(0)?.head;
+    crate::stamps::pc_push_test(abi::pack_pc(5, 0x40_0abc, 12, 3));
+    let mut got = [0u64; 2];
+    let b = crate::stamps::pc_read(here, before, |_, w| got = w).ok_or("no ring of samples")?;
+    check(
+        b.head == before + 1
+            && b.count == 1
+            && b.torn == 0
+            && abi::unpack_pc(got) == (5, 0x40_0abc, 12, 3),
+        "the sample did not come back whole",
+    )?;
+    // A ring written past its size: the head counts them all, a read from the first
+    // record holds the newest ones in portions that stay within the batch, and the
+    // cursor never lies before what the ring holds.
+    let made = kcore::stamps::PC_RECORDS as u64 + 3;
+    for i in 0..made {
+        crate::stamps::pc_push_test(abi::pack_pc(i, 0x1000 + i, 1, 1));
+    }
+    let b = at(0)?;
+    check(b.head == before + 1 + made, "the head lost a sample")?;
+    check(
+        b.count <= abi::STAMPS_BATCH as u64
+            && b.next <= b.head
+            && b.next - b.count + 1 >= b.head - kcore::stamps::PC_RECORDS as u64,
+        "a read of a full ring went outside the portion or before the oldest record",
+    )?;
+    let b = at(b.head - 1)?;
+    check(
+        b.count == 1 && b.next == b.head,
+        "the last record is not the last",
+    )
+}
+
+#[cfg(not(feature = "stamps"))]
+fn stamps_pc_calls(_: &Caller, _: Handle, _: Handle, _: u64) -> Result<(), &'static str> {
+    Ok(())
+}
+
+#[cfg(all(feature = "stamps", not(feature = "stamps-pc")))]
+fn stamps_pc_calls(c: &Caller, stats: Handle, _: Handle, _: u64) -> Result<(), &'static str> {
+    // The kernel with points only does not know the sampler's bit.
+    c.fails(
+        Call::ObjectInfo.number(),
+        &[stats.0, abi::INFO_STAMPS, abi::STAMPS_PC],
+        Error::InvalidArgs,
+    )
 }
 
 /// A handle holds its object: the last close queues a thread and a

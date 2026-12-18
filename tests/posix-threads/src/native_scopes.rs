@@ -130,6 +130,9 @@ fn await_return(channel: &Handle<Channel>, round: usize) -> bool {
 
 #[inline(never)]
 pub(super) fn run() -> bool {
+    // The thread below is made by the kernel call and not by the layer's `pthread_create`, which
+    // would tell the layer that the process has a second thread: this probe tells it.
+    posix_sync::second_thread();
     let main = unsafe { threads::probe_native(ffi::pthread_self()) }.expect("main identity");
     let original_info = sys::thread_info(&main).expect("main priority");
     let original = original_info.base;

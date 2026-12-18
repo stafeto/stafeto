@@ -2140,14 +2140,15 @@ mod tests {
     }
 
     #[test]
-    fn the_nginx_settings_of_the_image_have_two_workers_and_the_ports() {
+    fn the_nginx_settings_of_the_image_have_their_workers_and_the_ports() {
         let conf = rootfs::try_nginx_conf();
         assert!(conf.contains("worker_processes 2;"));
         assert!(conf.contains("include /etc/nginx/tls.conf;"));
         assert!(conf.contains("server_tokens off;") && conf.contains("keepalive_timeout 15;"));
         assert!(listen_ports(conf).contains(&80));
         let fast = rootfs::try_fast_conf();
-        assert!(fast.contains("worker_processes 2;"));
+        assert!(fast.contains("worker_processes 1;"));
+        assert!(!fast.contains("worker_processes 2;"));
         assert!(fast.contains("server_tokens off;") && fast.contains("keepalive_timeout 15;"));
         assert_eq!(listen_ports(fast), [8080]);
         assert_eq!(listen_ports(crate::nginx_probe::TLS_CONF), [443]);

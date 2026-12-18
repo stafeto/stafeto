@@ -368,3 +368,28 @@ wait in the run queue and the work of the programs, for all requests and for the
 slowest 1 %; `--worst N` lists the records of the kernel and of the programs
 inside the N slowest windows. `cargo xtask net-bench run --stamps` runs the plain
 images on the kernel with the stamps, to measure what the stamps cost.
+
+## Profile of the program counter
+
+The kernel feature `stamps-pc` (it includes `stamps`) is the "profile" build: no
+normal or ci image has it. Each CPU adds its own deadline to the timer, 1 ms on
+average and drawn uniformly from 0.5 to 1.5 ms by a shift register of the CPU, so
+that the samples do not keep step with the 1 ms budgets. An interrupt that comes
+from EL0 while the deadline is due records the saved address, the thread and the
+process in a ring of 16 384 records (256 KiB) of that CPU. A deadline that comes
+due while the kernel runs or the CPU idles is counted (`kernel`, `idle`) and
+skipped, with no burst afterwards. The same freeze word stops these rings and the
+sampler. `object_info` with `STAMPS` and the bit `STAMPS_PC` reads a ring in
+portions of 60 records; `STAMPS_PC_STATS` returns the counters and
+`STAMPS_PC_PROCESS` the serial of the process of a thread handle. Without the
+feature every hook is empty, and `cargo xtask pc-identity` checks that the
+executable sections of the normal and the test kernel keep the bytes of the base
+commit.
+
+`tests/pc-probe` shows how to read the rings and write them to the console as
+`pcp` lines. `cargo xtask profile LOG --image-dir DIR` turns such a log and the
+ELF files of the image (`target/images/<image>/`) into a flat profile: samples,
+percent and function, with the unresolved samples in the denominator.
+`cargo xtask pc-profile` runs the probe on QEMU and requires the busy function on
+top; `cargo xtask pc-breaks` shows that a wrong address, a fixed period and a
+catch-up burst each fail. Profiled runs stay out of throughput medians.

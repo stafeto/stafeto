@@ -388,9 +388,10 @@ fn failed(stage: usize) -> bool {
     false
 }
 
-/// The holders of the locks of the heap and of the files run at the
-/// process ceiling, which the init table puts one above main; the process
-/// has no helper thread.
+/// The holders of the locks of the heap and of the files run at the process ceiling, which the
+/// init table puts one above main, once the process has a second thread; while it has its first
+/// alone they stay at main's level (no thread can delay them), and the second thread moves them
+/// up at its making. The process has no helper thread.
 #[cfg(not(feature = "cancel-input"))]
 fn priorities() -> bool {
     // The level main started at is the top of the levels of the process; with
@@ -399,9 +400,46 @@ fn priorities() -> bool {
     let main = if top > 32 { top - 32 } else { top };
     let me = unsafe { threads::probe_native(ffi::pthread_self()) }.expect("own handle");
     let level = || sys::thread_info(&me).map_or(0, |info| info.base);
-    let (mut heap, mut files) = (0, 0);
-    abi::allocation::probe_hold(|| heap = level());
-    abi::shared::probe_hold(|| files = level());
+    let held = || {
+        let (mut heap, mut files) = (0, 0);
+        abi::allocation::probe_hold(|| heap = level());
+        abi::shared::probe_hold(|| files = level());
+        (heap, files)
+    };
+    // The first thread alone: no call of the kernel for a section.
+    let (heap, files) = held();
+    if !posix_sync::solo() || heap != main || files != main || level() != main {
+        rt::println!(
+            "posix-thread-probe: alone: main {} heap {} files {}",
+            main,
+            heap,
+            files
+        );
+        return failed(452);
+    }
+    // The second thread: the holders go up to the ceiling, also the one of a section that stands
+    // while the thread is made.
+    let mut child = 0;
+    let mut during = 0;
+    {
+        let _section = posix_sync::raise_section();
+        if level() != main {
+            return failed(454);
+        }
+        if unsafe { ffi::pthread_create(&mut child, ptr::null(), Some(noop), ptr::null_mut()) } == 0
+        {
+            during = level();
+        }
+    }
+    if child == 0
+        || during != top + 1
+        || unsafe { ffi::pthread_join(child, ptr::null_mut()) } != 0
+        || posix_sync::solo()
+    {
+        rt::println!("posix-thread-probe: second thread: section at {}", during);
+        return failed(453);
+    }
+    let (heap, files) = held();
     if heap != top + 1 || files != heap || level() != main {
         rt::println!(
             "posix-thread-probe: main {} heap {} files {}",
@@ -411,8 +449,15 @@ fn priorities() -> bool {
         );
         return failed(451);
     }
-    rt::println!("priority-probe: heap and files at the ceiling above main, no helper thread");
+    rt::println!(
+        "priority-probe: alone at main's level, at the ceiling above main from the second thread, no helper thread"
+    );
     true
+}
+
+#[cfg(not(feature = "cancel-input"))]
+unsafe extern "C" fn noop(argument: *mut c_void) -> *mut c_void {
+    argument
 }
 
 #[cfg(not(feature = "cancel-input"))]

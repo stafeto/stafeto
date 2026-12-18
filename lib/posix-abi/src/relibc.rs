@@ -947,6 +947,9 @@ pub unsafe fn create(
         undo(0, channel.into_raw().0, 0, 0);
         return Err(EAGAIN);
     };
+    // From here the process has more than one thread: the raising locks of the layer lift their
+    // holders (a section of this thread that stands is lifted now), before the new thread runs.
+    posix_sync::second_thread();
     // SAFETY: the caller's promise: the stack and entry are the thread's.
     let made = unsafe {
         sys::thread_create_on(
@@ -1659,6 +1662,7 @@ pub fn exit_thread(stack: usize, length: usize) -> ! {
     // A call of parts on `/data` that a handler's `pthread_exit` leaves gives its cell and lease up.
     crate::data::abandon_thread();
     let id = current();
+    crate::epoll::thread_ended(id);
     if let Some(place) = usize::try_from(id)
         .ok()
         .and_then(|id| id.checked_sub(1))

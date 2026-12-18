@@ -2,7 +2,7 @@
 # service. It starts only when the image has the program and its settings and
 # `/etc/netd.conf` asks for the switch (the image of the try-out has it); otherwise one line
 # says why it stays off. The settings are `/etc/nginx/nginx-fast-try.conf` (the image of the
-# try-out: port 8080, two workers) or, without that file, the package's own. Regular nginx on
+# try-out: port 8080, one worker) or, without that file, the package's own. Regular nginx on
 # 80 and 443 uses the sockets of the service and starts from /etc/rc.d/web.
 #
 # Console lines of a good start: `fast: nginx-fast on 8080` and, from the service,

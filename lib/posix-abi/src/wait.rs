@@ -129,6 +129,13 @@ impl Pins {
 }
 impl Drop for Pins {
     fn drop(&mut self) {
+        self.release();
+    }
+}
+impl Pins {
+    /// Gives the holds back: the descriptions may close. Taking the targets out, a second call
+    /// finds none.
+    fn release(&mut self) {
         let Some(transport) = self.transport else {
             return;
         };
@@ -1397,6 +1404,15 @@ impl Watching {
             }
         }
         outcome
+    }
+
+    /// Gives the holds on the descriptions back, after `close`: the entries are no more
+    /// (`revents` finds none). A wait that builds again, or leaves for good while its owner stays,
+    /// calls it.
+    pub(crate) fn unpin(&mut self) {
+        self.pins.release();
+        self.len = 0;
+        self.locals = 0;
     }
 
     /// Cancels every subscription (and `net`'s wait) and empties what late

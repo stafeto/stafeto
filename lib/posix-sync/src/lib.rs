@@ -56,10 +56,14 @@ pub mod bit {
 
 pub mod fast_bank;
 mod preparation;
+mod raising;
 pub mod receiver;
 pub use preparation::DeliveryPreparation;
 
 static CEILING: AtomicU8 = AtomicU8::new(0);
+/// The process has had no thread but its first (`raising`): its raising locks leave the level
+/// of the holder alone. Goes false at the first `pthread_create` and stays.
+static SOLO: AtomicBool = AtomicBool::new(true);
 static DEFERRED: AtomicUsize = AtomicUsize::new(0);
 
 /// The ceiling of the process, which the lock of a bucket raises its holder
@@ -68,6 +72,37 @@ static DEFERRED: AtomicUsize = AtomicUsize::new(0);
 pub fn configure(ceiling: u8, deferred: fn()) {
     CEILING.store(ceiling, Ordering::Relaxed);
     DEFERRED.store(deferred as usize, Ordering::Release);
+}
+
+/// Whether the process has had one thread so far (a lock of the layer has no rival then).
+pub fn solo() -> bool {
+    SOLO.load(Ordering::SeqCst)
+}
+
+/// Whether the thread of `block` runs at the ceiling of the process for a section of the layer,
+/// so that the change of its level waits for the section's end (`posix_abi::sched`).
+pub fn at_ceiling(block: &Block) -> bool {
+    raising::at_ceiling(in_section(block), solo())
+}
+
+/// Whether the thread of `block` is in a section of the layer: it holds or waits for a raising
+/// lock, or holds the lock of a bucket.
+fn in_section(block: &Block) -> bool {
+    block.flags.load(Ordering::SeqCst) & (flag::RAISED_MASK | flag::BUCKET) != 0
+}
+
+/// The process makes its second thread: called by the creator before the new thread exists. From
+/// here the raising locks lift their holders, and a section of the creator that stands is lifted
+/// now (the new thread may wait for the lock it holds).
+pub fn second_thread() {
+    if !SOLO.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(block) = current()
+        && raising::lifts_at_second_thread(in_section(block), CEILING.load(Ordering::Relaxed))
+    {
+        set_level(block, CEILING.load(Ordering::Relaxed));
+    }
 }
 
 fn current() -> Option<&'static Block> {
@@ -197,7 +232,7 @@ fn lock(bucket: &'static Bucket) -> Held<'static> {
             "one lock of a bucket at a time"
         );
         let ceiling = CEILING.load(Ordering::Relaxed);
-        if ceiling != 0 && !raised(block) {
+        if ceiling != 0 && !raised(block) && !solo() {
             set_level(block, ceiling);
         }
     }
@@ -237,7 +272,7 @@ impl Drop for Held<'_> {
                 block.flags.fetch_and(!flag::BUCKET, Ordering::Relaxed) & flag::BUCKET != 0
             );
             // A holder of a raising lock of the layer stays at the ceiling.
-            if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) {
+            if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) && !solo() {
                 set_level(block, posix_thread::effective_level(block));
             }
         }
@@ -869,7 +904,7 @@ fn raise() -> bool {
         old & flag::RAISED_MASK != flag::RAISED_MASK,
         "raising locks nest too deep"
     );
-    if old & flag::RAISED_MASK == 0 && ceiling != 0 {
+    if raising::lifts_at_enter(old & flag::RAISED_MASK != 0, solo(), ceiling) {
         set_level(block, ceiling);
     }
     true
@@ -883,7 +918,11 @@ fn lower() {
     };
     let old = block.flags.fetch_sub(flag::RAISED_ONE, Ordering::SeqCst);
     debug_assert!(old & flag::RAISED_MASK != 0, "balanced raising locks");
-    if old & flag::RAISED_MASK == flag::RAISED_ONE && CEILING.load(Ordering::Relaxed) != 0 {
+    if raising::lowers_at_leave(
+        old & flag::RAISED_MASK == flag::RAISED_ONE,
+        solo(),
+        CEILING.load(Ordering::Relaxed),
+    ) {
         set_level(block, posix_thread::effective_level(block));
     }
 }

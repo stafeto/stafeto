@@ -1692,17 +1692,17 @@ fn try_http(text: &str) -> String {
     crate::nginx_probe::replaced(&text, "keepalive_timeout 65;", "keepalive_timeout 15;")
 }
 
-/// The settings of nginx-fast on EC2: the package's on port 8080 with two workers (the switch
-/// spreads the connections over them).
+/// The settings of nginx-fast on EC2: the package's (one worker, which the stack of the process
+/// gives a whole vCPU: a second worker on a machine of two CPUs costs more in the switch than it
+/// brings) on port 8080.
 pub fn try_fast_conf() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| {
-        let text = crate::nginx_probe::replaced(
-            crate::fast_nginx::NGINX_FAST_CONF,
-            "worker_processes 1;",
-            "worker_processes 2;",
-        );
-        crate::nginx_probe::replaced(&try_http(&text), "listen 80;", "listen 8080;")
+        crate::nginx_probe::replaced(
+            &try_http(crate::fast_nginx::NGINX_FAST_CONF),
+            "listen 80;",
+            "listen 8080;",
+        )
     })
 }
 

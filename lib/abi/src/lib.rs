@@ -1047,6 +1047,47 @@ pub const STAMPS_CPU_SHIFT: u32 = 48;
 /// do not write over what the load made); the first record wanted is below
 /// it.
 pub const STAMPS_FREEZE: u64 = 1 << 47;
+/// object_info STAMPS x2 (the kernel feature `stamps-pc`): read the ring of
+/// samples of the program counter of the CPU (the ring of points is not read).
+/// A record is `pack_pc`'s two words.
+pub const STAMPS_PC: u64 = 1 << 46;
+/// object_info STAMPS x2 with `STAMPS_PC`: the reply is the counters of the
+/// sampler of the CPU (x1 samples taken, x2 deadlines that came due with the
+/// kernel running, x3 deadlines that came due with the CPU idle, x4 the
+/// period in ticks), and no record goes to the buffer.
+pub const STAMPS_PC_STATS: u64 = 1 << 45;
+/// object_info STAMPS x2 with `STAMPS_PC`: x3 holds a handle of a thread or a
+/// process, and the reply is the serial of its process in x1 (the `process`
+/// of the samples it made).
+pub const STAMPS_PC_PROCESS: u64 = 1 << 44;
+/// The first record wanted lies below this bit.
+pub const STAMPS_FIRST_LIMIT: u64 = 1 << 44;
+/// The bits of the ticks a sample of the program counter keeps.
+pub const PC_TICKS_BITS: u32 = 48;
+/// The bits of the address a sample keeps: user addresses lie below 2^48.
+pub const PC_ADDRESS_BITS: u32 = 48;
+
+/// The two words of a sample of the program counter at EL0: word 0 holds the
+/// low 48 bits of the counter ticks and, above them, the serial of the
+/// process; word 1 holds the address in bits 0-47 and the thread number
+/// above. A reader extends the ticks from the counter it reads at the dump.
+pub const fn pack_pc(ticks: u64, pc: u64, thread: u16, process: u16) -> [u64; 2] {
+    [
+        ticks & ((1 << PC_TICKS_BITS) - 1) | (process as u64) << PC_TICKS_BITS,
+        pc & ((1 << PC_ADDRESS_BITS) - 1) | (thread as u64) << PC_ADDRESS_BITS,
+    ]
+}
+
+/// What `pack_pc` put in: the ticks (low 48 bits), the address, the thread
+/// and the process.
+pub const fn unpack_pc(words: [u64; 2]) -> (u64, u64, u16, u16) {
+    (
+        words[0] & ((1 << PC_TICKS_BITS) - 1),
+        words[1] & ((1 << PC_ADDRESS_BITS) - 1),
+        (words[1] >> PC_ADDRESS_BITS) as u16,
+        (words[0] >> PC_TICKS_BITS) as u16,
+    )
+}
 /// The bytes of one stamp as the message buffer takes it.
 pub const STAMPS_RECORD: usize = 16;
 /// The stamps one object_info(STAMPS) gives at most: 960 bytes of the buffer.
@@ -2538,6 +2579,12 @@ mod tests {
         assert_eq!(IrqInfo::from_words(lpi.to_words()), lpi);
         assert_eq!((INFO_MSI_DEVICE, MAX_MSI_EVENTS), (17, 64));
         assert_eq!((INFO_STAMPS, STAMPS_RECORD, STAMPS_BATCH), (18, 16, 60));
+        assert_eq!(unpack_pc(pack_pc(7, 0x40_1234, 9, 3)), (7, 0x40_1234, 9, 3));
+        assert_eq!(
+            pack_pc(u64::MAX, u64::MAX, 0, 0),
+            [(1 << 48) - 1, (1 << 48) - 1]
+        );
+        assert_eq!(STAMPS_PC & STAMPS_FREEZE, 0);
         let msi = MsiInfo {
             device_id: 8,
             events: 3,

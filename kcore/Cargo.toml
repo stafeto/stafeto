@@ -39,6 +39,10 @@ break-aside = []
 # over, and a portion whose cursor jumps a record.
 break-stamps-wrap = []
 break-stamps-portion = []
+# Deliberate breaks of the sampler of the program counter: a fixed period, and
+# a deadline that counts from the last deadline (a burst after a miss).
+break-pc-no-jitter = []
+break-pc-catch-up = []
 # Deliberate breaks of the ITS command counter and the portions of teardown, for
 # the host tests that must catch them (xtask its-breaks): a counter of 32 bits, a
 # target compared by its place on the ring, a sender outside `OBJ` that takes the

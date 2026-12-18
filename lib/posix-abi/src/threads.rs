@@ -221,12 +221,11 @@ pub fn set_level(level: u8) -> Result<(), i32> {
 /// a wake leaves nothing of the old level behind; its timer follows the
 /// level at the next wait with a deadline (`posix_sync::wait_timer`).
 pub(crate) fn move_to(level: u8, policy: Policy, tail: bool) -> Result<(), i32> {
-    use posix_thread::flag;
     let block = own_block();
     let thread = Handle::<Thread>::borrowed(rt::abi::Handle(block.thread.load(Ordering::Relaxed)));
     block.base_level.store(u32::from(level), Ordering::Relaxed);
     block.policy.store(policy as u64, Ordering::Relaxed);
-    if block.flags.load(Ordering::SeqCst) & (flag::BUCKET | flag::RAISED_MASK) == 0 {
+    if !posix_sync::at_ceiling(block) {
         let level = posix_thread::effective_level(block);
         let moved = if tail {
             sys::thread_set_priority_tail(&thread, level, policy)

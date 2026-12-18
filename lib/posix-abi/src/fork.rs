@@ -671,6 +671,8 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     if crate::fast::claimed() {
         return Err(crate::constants::EPERM);
     }
+    // The subscriptions an `epoll_pwait` kept stay in the parent.
+    crate::epoll::forking();
     // A program init started has no code in its map: nothing to stop for.
     let at = resume as *const () as u64;
     let code = crate::allocation::regions(|map| {

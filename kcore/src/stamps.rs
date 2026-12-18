@@ -90,16 +90,27 @@ impl Ring {
         self.mask.load(Relaxed) != 0
     }
 
+    /// Whether the ring takes records: it has memory and no freeze came.
+    pub fn is_live(&self) -> bool {
+        self.write_mask.load(Relaxed) != 0
+    }
+
     /// Writes a record, over the oldest when the ring is full. The owner
     /// only, with interrupts masked. O(1): about a dozen instructions.
     #[inline(always)]
     pub fn push(&self, time: u64, point: u8, cpu: u8, key: u32) {
+        self.push_words(pack(time, point, cpu, key));
+    }
+
+    /// Writes a record of two words that the caller packed (`push`, and the
+    /// samples of the program counter, abi::pack_pc).
+    #[inline(always)]
+    pub fn push_words(&self, [w0, w1]: [u64; 2]) {
         let mask = self.write_mask.load(Relaxed);
         if mask == 0 {
             return;
         }
         let n = self.head.load(Relaxed);
-        let [w0, w1] = pack(time, point, cpu, key);
         // SAFETY: `install` gave `mask + 1` records of two words, and the
         // place is below that.
         unsafe {
@@ -161,6 +172,123 @@ impl Ring {
         }
     }
 }
+
+/// The sampler of the program counter of one CPU (the kernel feature
+/// `stamps-pc`): its own deadline, which the timer takes besides the others,
+/// and the counters of what came of the deadlines. The owner CPU only writes
+/// (the fields are atomics so that a reader on another CPU may load them).
+///
+/// A period is spread uniformly over half to one and a half of the mean, by
+/// a shift register of the CPU (xorshift32), so that the samples do not fall
+/// in step with periods of the system (a budget of 1 ms, a watchdog of
+/// 250 us). The next deadline counts from the instant of the sample, never
+/// from the last deadline: a deadline that came due while the kernel ran
+/// or the CPU slept is skipped with no catch-up burst.
+pub struct Sampler {
+    /// The ticks when a sample is due; 0 while none is set.
+    due: AtomicU64,
+    /// The shift register; never 0.
+    shift: AtomicU64,
+    taken: AtomicU64,
+    kernel: AtomicU64,
+    idle: AtomicU64,
+}
+
+impl Sampler {
+    pub const fn new() -> Sampler {
+        Sampler {
+            due: AtomicU64::new(0),
+            shift: AtomicU64::new(1),
+            taken: AtomicU64::new(0),
+            kernel: AtomicU64::new(0),
+            idle: AtomicU64::new(0),
+        }
+    }
+
+    /// Seeds the register (the CPU's number and the ticks), never to 0.
+    pub fn seed(&self, seed: u64) {
+        self.shift.store((seed as u32 | 1) as u64, Relaxed);
+    }
+
+    /// The interval to the next deadline for the mean `period` ticks: from
+    /// half of it up to one and a half, uniformly.
+    pub fn interval(&self, period: u64) -> u64 {
+        let mut x = self.shift.load(Relaxed) as u32;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.shift.store(u64::from(x), Relaxed);
+        if cfg!(feature = "break-pc-no-jitter") {
+            return period;
+        }
+        period / 2 + ((u64::from(x) * period) >> 32)
+    }
+
+    /// The deadline the timer takes at `now`: the one set, or a new one when
+    /// none is set or the one set is older than the longest period (the CPU
+    /// slept or ran the kernel, and the first sample of a stint at EL0 would
+    /// be its first instant).
+    pub fn deadline(&self, now: u64, period: u64) -> u64 {
+        let due = self.due.load(Relaxed);
+        if due == 0 || due.saturating_add(period * 3 / 2) < now {
+            let due = now + self.interval(period);
+            self.due.store(due, Relaxed);
+            return due;
+        }
+        due
+    }
+
+    /// An interrupt came from EL0 at `now`: whether a sample is due (the
+    /// caller records the saved address). The next deadline begins at `now`.
+    pub fn take(&self, now: u64, period: u64) -> bool {
+        let due = self.due.load(Relaxed);
+        if due == 0 || now < due {
+            return false;
+        }
+        let next = if cfg!(feature = "break-pc-catch-up") {
+            due + self.interval(period)
+        } else {
+            now + self.interval(period)
+        };
+        self.due.store(next, Relaxed);
+        self.taken.store(self.taken.load(Relaxed) + 1, Relaxed);
+        true
+    }
+
+    /// The deadline came due at `now` with no entry from EL0 behind it
+    /// (the kernel ran, or the CPU was idle): counted, skipped.
+    pub fn miss(&self, now: u64, period: u64, idle: bool) {
+        let due = self.due.load(Relaxed);
+        if due == 0 || now < due {
+            return;
+        }
+        self.due.store(now + self.interval(period), Relaxed);
+        let c = if idle { &self.idle } else { &self.kernel };
+        c.store(c.load(Relaxed) + 1, Relaxed);
+    }
+
+    /// The samples taken, the deadlines missed with the kernel running and
+    /// with the CPU idle.
+    pub fn counts(&self) -> [u64; 3] {
+        [
+            self.taken.load(Relaxed),
+            self.kernel.load(Relaxed),
+            self.idle.load(Relaxed),
+        ]
+    }
+}
+
+impl Default for Sampler {
+    fn default() -> Sampler {
+        Sampler::new()
+    }
+}
+
+/// The records of a ring of samples of the program counter: 16 384 of 16
+/// bytes, 256 KiB.
+pub const PC_RECORDS: usize = 16384;
+const _: () = ::core::assert!(crate::layout::USER_END <= 1 << abi::PC_ADDRESS_BITS);
+const _: () = ::core::assert!(PC_RECORDS.is_power_of_two());
 
 impl Default for Ring {
     fn default() -> Ring {
@@ -324,5 +452,99 @@ mod tests {
         assert_eq!(ring.head.load(Relaxed), 1);
         assert_eq!(words[0], 11);
         assert_eq!(words[1], pack(11, 5, 1, 99)[1]);
+    }
+
+    const P: u64 = 1000;
+
+    #[test]
+    fn a_pc_ring_of_the_full_size_keeps_the_newest_records_and_bounds_its_reads() {
+        let (ring, _) = ring(PC_RECORDS);
+        let made = PC_RECORDS as u64 + 100;
+        for n in 0..made {
+            ring.push_words(abi::pack_pc(n, 0x1000 + n, (n % 7) as u16, 1));
+        }
+        let (all, batches) = dump(&ring, 0);
+        // The oldest record of a full ring may be the one being written over.
+        assert_eq!(all.len(), PC_RECORDS - 1);
+        assert_eq!(abi::unpack_pc(all[0]).0, 101);
+        assert_eq!(abi::unpack_pc(*all.last().unwrap()).0, made - 1);
+        assert!(batches.iter().all(|b| b.count <= STAMPS_BATCH as u64));
+        assert_eq!(batches[0].head, made);
+    }
+
+    #[test]
+    fn a_pc_record_keeps_ticks_address_thread_and_process() {
+        let [w0, w1] = abi::pack_pc(5, 0x40_0abc, 12, 3);
+        let (ring, _) = ring(16);
+        ring.push_words([w0, w1]);
+        let mut got = [0; 2];
+        ring.read(0, |_, w| got = w);
+        assert_eq!(abi::unpack_pc(got), (5, 0x40_0abc, 12, 3));
+    }
+
+    #[test]
+    fn the_intervals_spread_over_half_to_one_and_a_half_periods() {
+        let s = Sampler::new();
+        s.seed(0x1234_5678);
+        let (mut lo, mut hi, mut sum) = (u64::MAX, 0, 0);
+        for _ in 0..20_000 {
+            let i = s.interval(P);
+            assert!((P / 2..=P + P / 2).contains(&i), "{i}");
+            (lo, hi, sum) = (lo.min(i), hi.max(i), sum + i);
+        }
+        // Uniform: the extremes near the bounds and the mean near the period.
+        assert!(lo < P / 2 + 20 && hi > P + P / 2 - 20, "{lo} {hi}");
+        let mean = sum / 20_000;
+        assert!(mean.abs_diff(P) < 10, "{mean}");
+        // No two intervals in a row alike, as a fixed period would give.
+        let a = s.interval(P);
+        assert!((0..50).any(|_| s.interval(P) != a));
+    }
+
+    #[test]
+    fn a_deadline_that_came_due_is_taken_once_with_no_catch_up() {
+        let s = Sampler::new();
+        s.seed(7);
+        let first = s.deadline(10_000, P);
+        assert!(first >= 10_000 + P / 2);
+        // Not due yet: no sample, the deadline stands.
+        assert!(!s.take(first - 1, P));
+        assert_eq!(s.deadline(first - 1, P), first);
+        // Due 5 periods late: one sample, and the next deadline is a period
+        // from the sample, not a burst of past ones.
+        let late = first + 5 * P;
+        assert!(s.take(late, P));
+        assert!(!s.take(late + 1, P), "a second sample at once");
+        let next = s.deadline(late + 1, P);
+        assert!(next >= late + P / 2, "{next}");
+        assert_eq!(s.counts(), [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_missed_deadline_is_counted_by_where_it_came_due() {
+        let s = Sampler::new();
+        s.seed(9);
+        let due = s.deadline(0, P);
+        s.miss(due - 1, P, false);
+        assert_eq!(s.counts(), [0, 0, 0]);
+        s.miss(due, P, false);
+        let due = s.deadline(due, P);
+        s.miss(due, P, true);
+        assert_eq!(s.counts(), [0, 1, 1]);
+        // A missed deadline gives no sample.
+        assert!(!s.take(due, P));
+        assert_eq!(s.counts()[0], 0);
+    }
+
+    #[test]
+    fn a_stale_deadline_is_made_anew() {
+        let s = Sampler::new();
+        s.seed(3);
+        let old = s.deadline(100, P);
+        // The CPU slept for a second: the first sample after it is not at the
+        // first instant.
+        let now = 1_000_000;
+        let new = s.deadline(now, P);
+        assert!(new > old && new >= now + P / 2);
     }
 }
