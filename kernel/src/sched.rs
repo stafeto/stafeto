@@ -917,9 +917,17 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
-    let deadline = g.s.deadline(next_timer);
+    let deadline =
+        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);
     Some(Some(r))
+}
+
+/// Whether this CPU has no thread to run (the sampler's counters tell a
+/// deadline that came due while it idled).
+#[cfg(feature = "stamps-pc")]
+pub fn is_idle() -> bool {
+    local().sched.lock().s.running().is_none()
 }
 
 /// The CPU enters the kernel for an interrupt, at `now`: the running
@@ -1139,7 +1147,8 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
         // part of its latency.
         g.fired = (0, false);
     }
-    let deadline = g.s.deadline(next_timer);
+    let deadline =
+        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);
     Some(decision)
 }

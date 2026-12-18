@@ -286,19 +286,55 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 #[cfg(feature = "stamps")]
 fn stamps_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
-    if thread::buffer_page(thread).is_none() {
+    // The counters and the serial of a process go in registers.
+    let in_registers =
+        a[2] & (abi::STAMPS_PC | abi::STAMPS_PC_STATS | abi::STAMPS_PC_PROCESS) > abi::STAMPS_PC;
+    if !in_registers && thread::buffer_page(thread).is_none() {
         return Err(Error::InvalidArgs);
     }
     let cpu = usize::try_from(a[2] >> abi::STAMPS_CPU_SHIFT).map_err(|_| Error::InvalidArgs)?;
     if a[2] & abi::STAMPS_FREEZE != 0 {
         crate::stamps::freeze();
     }
-    let first = a[2] & (abi::STAMPS_FREEZE - 1);
+    let first = a[2] & (abi::STAMPS_FIRST_LIMIT - 1);
+    if a[2] & abi::STAMPS_PC != 0 {
+        return pc_info(thread, a, cpu, first);
+    }
     let b = crate::stamps::read(cpu, first, |i, words| {
         thread::write_words(thread, i * abi::STAMPS_RECORD, &words)
     })
     .ok_or(Error::InvalidArgs)?;
     Ok(Values::new(&[b.count, b.next, b.head, b.torn]))
+}
+
+/// STAMPS with `STAMPS_PC` (the feature `stamps-pc`): the samples of the
+/// program counter of CPU `cpu` from `first` on, or with `STAMPS_PC_STATS`
+/// the counters of its sampler, or with `STAMPS_PC_PROCESS` the serial of the
+/// process of the thread (or process) whose handle is x3.
+#[cfg(feature = "stamps-pc")]
+fn pc_info(thread: NonNull<Thread>, a: &Args, cpu: usize, first: u64) -> Result<Values, Error> {
+    if a[2] & abi::STAMPS_PC_PROCESS != 0 {
+        let process = match lookup(thread, a[3], Rights::NONE, Object::thread) {
+            // SAFETY: the handle holds the thread, and the thread its process.
+            Ok(t) => unsafe { t.as_ref() }.process(),
+            Err(_) => lookup(thread, a[3], Rights::NONE, Object::process)?,
+        };
+        return Ok(Values::new(&[u64::from(crate::process::serial(process))]));
+    }
+    if a[2] & abi::STAMPS_PC_STATS != 0 {
+        let counts = crate::stamps::pc_stats(cpu).ok_or(Error::InvalidArgs)?;
+        return Ok(Values::new(&counts));
+    }
+    let b = crate::stamps::pc_read(cpu, first, |i, words| {
+        thread::write_words(thread, i * abi::STAMPS_RECORD, &words)
+    })
+    .ok_or(Error::InvalidArgs)?;
+    Ok(Values::new(&[b.count, b.next, b.head, b.torn]))
+}
+
+#[cfg(all(feature = "stamps", not(feature = "stamps-pc")))]
+fn pc_info(_: NonNull<Thread>, _: &Args, _: usize, _: u64) -> Result<Values, Error> {
+    Err(Error::InvalidArgs)
 }
 
 /// CPU: x0 and x1's reserved word are 0 and x2 is a CPU that is up; its
