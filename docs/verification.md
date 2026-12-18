@@ -12,6 +12,8 @@ Cargo locks Loom as a `cfg(loom)` development dependency. With the pinned Rust 1
 
 ## Two participants
 
+Run `cargo xtask interleave` from the repository root with Python 3 and the pinned host Rust toolchain. `nightly-stress` runs it alongside `cargo xtask kani`. The ordinary CI group skips both commands. The runner passes `--cfg loom` and a generated source path to Cargo; use the shortcut for local runs.
+
 `python3 tools/interleave.py` compiles the current ring methods from `kernel/src/cmd.rs`, `ring` and `poll` from `kernel/src/idle.rs` and `Grace` from `kcore/src/qsbr.rs` into a temporary test module. It changes atomic imports, constant initializers and test switches. Source delimiters and replacements must match. The notification test calls `kcore::notify` directly under one model mutex representing the object lock. All four cases use Loom's default exploration without a preemption cutoff. Times include one warm test process per row. The suite with the four expected failures took 2.34 seconds with cached dependencies.
 
 | Property | Bound | Seconds | Detected control (`break-model-` prefix) |

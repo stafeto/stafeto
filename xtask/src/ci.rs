@@ -126,7 +126,7 @@ const NIGHTLY_BREAKS: [&str; 5] = [
 
 /// The name of each nightly stress case and the words after `cargo xtask`.
 /// The group runs the cases in order and fails when any case fails.
-const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"])];
+const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"]), ("interleave", &["interleave"])];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {
@@ -2856,8 +2856,13 @@ mod tests {
     }
 
     #[test]
-    fn kani_runs_only_in_nightly_stress() {
+    fn verification_runs_only_in_nightly_stress() {
         assert!(NIGHTLY_STRESS.iter().any(|(_, args)| *args == ["kani"]));
+        assert!(
+            NIGHTLY_STRESS
+                .iter()
+                .any(|(_, args)| *args == ["interleave"])
+        );
         assert!(
             nightly_all_for(NIGHTLY_STRESS)
                 .iter()
@@ -2869,7 +2874,7 @@ mod tests {
         assert!(
             regular
                 .iter()
-                .all(|s| s.name != "stress cases" && s.name != "kani")
+                .all(|s| !matches!(s.name.as_str(), "stress cases" | "kani" | "interleave"))
         );
     }
 
