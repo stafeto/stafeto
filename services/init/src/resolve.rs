@@ -634,6 +634,18 @@ mod tests {
             ),
             ("llq", 0x8000_0000, 0x10_0000, true)
         );
+        // The record of EC2, resolved on a c6g.medium, has the window fixed and passes the check
+        // of the table (the check of the table of init after the places were found).
+        let net = [crate::table::aws::NET];
+        let found = resolve_one(&net, &mut pci::fake::c6g()).unwrap();
+        let record = found.table[0];
+        assert!(
+            record
+                .windows
+                .iter()
+                .any(|w| w.name == "llq" && w.write_combine)
+        );
+        assert_eq!(crate::table::check_record(&record), Ok(()));
         // No BAR 2 (a t4g.small).
         let found = resolve_one(&t, &mut t4g()).unwrap();
         assert_eq!(found.table[0].windows.len(), 1);

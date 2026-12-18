@@ -1492,7 +1492,7 @@ pub fn binding_route(r: &Record, i: usize, bound: bool) -> Through {
 }
 
 /// The checks of one record by itself, from its levels on (`check`).
-fn check_record(r: &Record) -> Result<(), TableError<'static>> {
+pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     let record = r.name;
     if r.priority == 0 || r.priority > r.ceiling || r.ceiling > MAX_CEILING {
         return Err(TableError::Levels {
@@ -1544,8 +1544,10 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         }
     }
     for w in r.windows {
-        // A write-combined window is over a BAR, and it travels to no one else.
-        let combined_ok = !w.write_combine || (!w.duplicate && matches!(w.at, At::Bar { .. }));
+        // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
+        // from a prefetchable BAR alone), and it travels to no one else.
+        let combined_ok =
+            !w.write_combine || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::Fixed));
         if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
         {
             return Err(TableError::Window {
@@ -3307,7 +3309,19 @@ mod tests {
             record: "device",
             name: "llq",
         });
-        assert_eq!(with(combined(At::Fixed, false), &[]), refused);
+        assert_eq!(
+            with(
+                combined(
+                    At::Config {
+                        id: 0x1d0f_ec20,
+                        index: 0
+                    },
+                    false
+                ),
+                &[]
+            ),
+            refused
+        );
         assert_eq!(with(combined(bar, true), &[]), refused);
         // Room: four others besides the window, and `msi` is a name of its own.
         let others: &'static [Window] = Box::leak(Box::new([
@@ -5239,6 +5253,21 @@ mod tests {
     /// A write init makes to stop, start or release a device, or a confirmation or a gate of it,
     /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
     /// init maps its windows of writes as device memory and never as write-combined.
+    /// No record of the static tables holds a fixed write-combined window: the one `resolve`
+    /// makes from a prefetchable BAR is the only kind there is.
+    #[test]
+    fn no_static_record_has_a_fixed_write_combined_window() {
+        for r in TABLE.iter().chain(aws::TABLE.iter()) {
+            assert!(
+                r.windows
+                    .iter()
+                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. })),
+                "{}",
+                r.name
+            );
+        }
+    }
+
     #[test]
     fn a_write_that_names_the_write_combined_window_is_refused() {
         assert!(aws::NET.windows.iter().any(|w| w.name == "llq"));
