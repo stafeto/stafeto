@@ -879,6 +879,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "otlp"
+version = "0.1.0"
+dependencies = [
+ "pbw",
+]
+
+[[package]]
 name = "pbw"
 version = "0.1.0"
 

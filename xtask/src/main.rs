@@ -13274,6 +13274,8 @@ fn host_tests() -> Result<(), String> {
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
+        "otlp",
+        "--package",
         "abi",
         "--package",
         "bootimg",
@@ -16605,6 +16607,8 @@ fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
         "clippy",
+        "--package",
+        "otlp",
         "--package",
         "pbw",
         "--package",
