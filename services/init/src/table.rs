@@ -3267,7 +3267,7 @@ mod tests {
     }
 
     /// A write-combined window is over a BAR (`At::Bar`) and cannot be duplicated, and it is
-    /// a name of the start data (with `msi`), not of the reply to REGISTER: a record may hold
+    /// a name of the start data (with `msi`) and stays out of the reply to REGISTER: a record may hold
     /// four windows and bindings besides it (kernel decision llq, 2026-12-18).
     #[test]
     fn a_write_combined_window_is_over_a_bar_and_goes_in_the_start_data() {

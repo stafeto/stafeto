@@ -21,7 +21,7 @@ use kcore::args::{cpu_arg, event_flags_arg, line_arg, priority_arg, trigger_arg,
 /// rounded out to whole pages (spec 9); x1 returns a handle to it with
 /// abi::WINDOW_RIGHTS, which mem_map shows as Device-nGnRE, never
 /// executable (spec 7.4). With abi::WINDOW_WRITE_COMBINE in x3 its pages are
-/// Normal Non-cacheable instead, also never executable. The checks in the
+/// Normal Non-cacheable (and never executable). The checks in the
 /// order of spec 11: a bit of x3 other than WINDOW_WRITE_COMBINE
 /// (INVALID_ARGS, first), a length of 0, a range that wraps around, ends past 2^48 or holds more than
 /// abi::MAX_MEMORY (INVALID_ARGS, kcore::window::round_out); x0

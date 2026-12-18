@@ -1824,7 +1824,7 @@ mod llq {
         }));
     }
 
-    /// The queue holds 256 lines: a frame is refused for want of room, not accepted over the head.
+    /// The queue holds 256 lines: a frame that finds no room is refused.
     #[test]
     fn a_full_queue_refuses_the_frame() {
         let mut r = rig();
