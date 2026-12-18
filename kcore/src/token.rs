@@ -145,6 +145,10 @@ impl<T, const N: usize> Table<T, N> {
         let e = &mut self.entries[index];
         e.holder = Holder { thread };
         e.word = e.word & MAX_COUNT | TAKEN;
+        #[cfg(all(kani, feature = "break-kani-reuse"))]
+        {
+            e.word = TAKEN;
+        }
         self.taken += 1;
         Ok(index as u16)
     }
@@ -167,7 +171,10 @@ impl<T, const N: usize> Table<T, N> {
         e.holder = Holder { next: NONE };
         self.taken -= 1;
         if e.word & MAX_COUNT == MAX_COUNT {
-            self.retired += 1;
+            #[cfg(not(all(kani, feature = "break-kani-retire")))]
+            {
+                self.retired += 1;
+            }
             return;
         }
         match self.last_free {

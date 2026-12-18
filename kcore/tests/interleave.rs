@@ -3,11 +3,9 @@
 
 #![cfg(loom)]
 
-use kcore::notify::{Queue, Slot};
-use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use loom::sync::{Arc, Mutex};
+use loom::sync::Arc;
+use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use loom::thread;
-use std::ptr::NonNull;
 
 const RING: usize = 2;
 include!(env!("STAFETO_MODEL"));
@@ -31,9 +29,39 @@ fn command_fifo() {
     });
 }
 
+#[test]
+fn slot_reuse() {
+    loom::model(|| {
+        let ring = Arc::new(Ring::new());
+        ring.push(11);
+        ring.push(22);
+        // Initialize the witness before spawning, so lazy initialization
+        // cannot synchronize the reader with the observation below.
+        assert!(!READ.load(Ordering::Relaxed));
+        let writer = ring.clone();
+        let task = thread::spawn(move || {
+            // Only push when there is room. The relaxed probe gives no ordering
+            // to the slot access; push rechecks head with Acquire.
+            let reused = writer.head.0.load(Ordering::Relaxed) == 1;
+            if reused {
+                writer.push(33);
+            }
+            reused
+        });
+        assert_eq!(ring.pop(), Some(11));
+        if !task.join().unwrap() {
+            ring.push(33);
+        }
+        assert_eq!(ring.pop(), Some(22));
+        assert_eq!(ring.pop(), Some(33));
+        assert!(ring.is_empty());
+    });
+}
+
 // One target CPU. A pending SGI suffices even when it precedes poll entry.
 struct Word(AtomicU32);
 loom::lazy_static! {
+    static ref READ: AtomicBool = AtomicBool::new(false);
     static ref IDLE: [Word; 1] = [Word(AtomicU32::new(0))];
     static ref SENT: AtomicBool = AtomicBool::new(false);
 }
@@ -102,53 +130,38 @@ fn idle_wake() {
     });
 }
 
-struct Channel {
-    queue: Queue<()>,
-    slot: Box<Slot<()>>,
-}
-
-// SAFETY: the only link points into the owned box. The mutex serializes
-// both queue and slot access, and no pointer escapes the channel.
-unsafe impl Send for Channel {}
-
-impl Channel {
-    fn post(&mut self, bits: u64) {
-        if cfg!(feature = "break-model-notify") && !self.queue.is_empty() {
-            return;
-        }
-        // SAFETY: the box stays alive and belongs to this queue alone.
-        unsafe { self.queue.post(NonNull::from(&mut *self.slot), bits) };
-    }
-
-    fn take(&mut self) -> (u64, u32) {
-        if self.queue.take_slot().is_some() {
-            self.slot.take()
-        } else {
-            (0, 0)
-        }
-    }
-}
-
 #[test]
-fn notification_union() {
+fn bell_publishes_command() {
     loom::model(|| {
-        let channel = Arc::new(Mutex::new(Channel {
-            queue: Queue::new(),
-            slot: Box::new(Slot::new(1, ())),
-        }));
-        let sender = channel.clone();
-        let task = thread::spawn(move || sender.lock().unwrap().post(1));
-        channel.lock().unwrap().post(2);
-        let (bits, count) = channel.lock().unwrap().take();
-        task.join().unwrap();
-        let mut c = channel.lock().unwrap();
-        let (rest, more) = c.take();
-        assert_eq!(
-            (bits | rest, count + more),
-            (3, 2),
-            "control: notification_union"
-        );
-        assert!(c.queue.is_empty());
+        let queue = Arc::new(Ring::new());
+        let pending = Arc::new(AtomicU8::new(0));
+        let reader = queue.clone();
+        let flags = pending.clone();
+        let task = thread::spawn(move || {
+            if poll(0).bell {
+                assert_eq!(reader.pop(), Some(11), "control: bell_publishes_command");
+                assert_eq!(flags.swap(0, Ordering::Acquire), 3);
+                true
+            } else {
+                false
+            }
+        });
+        // cmd::post coalesces two flags for one thread before cmd::flush.
+        assert_eq!(pending.fetch_or(1, Ordering::Release), 0);
+        assert_eq!(pending.fetch_or(2, Ordering::Release), 1);
+        if cfg!(feature = "break-model-publish") {
+            ring(0);
+        }
+        queue.push(11);
+        if !cfg!(feature = "break-model-publish") {
+            ring(0);
+        }
+        if !task.join().unwrap() {
+            assert!(SENT.load(Ordering::Relaxed));
+            assert_eq!(queue.pop(), Some(11));
+            assert_eq!(pending.swap(0, Ordering::Acquire), 3);
+        }
+        assert!(queue.is_empty());
     });
 }
 

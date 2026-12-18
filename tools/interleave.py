@@ -6,6 +6,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -14,7 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def between(text, start, end):
     first = text.index(start)
-    return text[first:text.index(end, first)]
+    body = text[first:text.index(end, first)]
+    if re.search(r"\b(?:core|std)\s*::\s*sync\b", body):
+        raise ValueError(f"{start}: core::sync or std::sync would bypass Loom")
+    return body
 
 
 def replace(text, old, new):
@@ -34,6 +38,15 @@ def model():
     ring = replace(ring, "tail.wrapping_add(1), Ordering::Release",
                    "tail.wrapping_add(1), if cfg!(feature=\"break-model-ring\") "
                    "{ Ordering::Relaxed } else { Ordering::Release }")
+    # A relaxed witness records the read before head publication. Only the
+    # acquire inside push can make this read visible to the reusing writer.
+    ring = replace(ring, "self.head.0.store(head.wrapping_add(1), Ordering::Release);",
+                   "READ.store(true, Ordering::Relaxed);\n"
+                   "self.head.0.store(head.wrapping_add(1), if cfg!(feature=\"break-model-head\") "
+                   "{ Ordering::Relaxed } else { Ordering::Release });")
+    slot = "self.slots[tail as usize % RING].store(value, Ordering::Relaxed);"
+    ring = replace(ring, slot, 'if tail as usize == RING { '
+                   'assert!(READ.load(Ordering::Relaxed), "control: slot_reuse"); }\n' + slot)
     # Keep the existing split doorbell control. The hardware hooks in the
     # harness give the poll one iteration and record the interrupt decision.
     bell = between(idle, "const POLLING:", "/// The word of a CPU")
@@ -50,6 +63,9 @@ def model():
                           "std::array::from_fn(|_| AtomicU64::new(0))")
     grace = replace(grace, "self.seen[..cpus]", "self.seen[..if "
                     "cfg!(feature=\"break-model-grace\") { cpus - 1 } else { cpus }]")
+    grace = replace(grace, "self.epoch.load(Ordering::SeqCst), Ordering::SeqCst",
+                    "self.epoch.load(Ordering::SeqCst), if cfg!(feature=\"break-model-mark\") "
+                    "{ Ordering::Relaxed } else { Ordering::SeqCst }")
     return ring + bell + "pub mod qsbr { use super::*;\n" + grace + "}\nuse qsbr::Grace;\n"
 
 
@@ -62,8 +78,9 @@ def main():
         env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " --cfg loom"
         cmd = ["cargo", "test", "--locked", "-p", "kcore", "--test", "interleave"]
         subprocess.run(cmd, cwd=ROOT, env=env, check=True)
-        for feature, test in [("ring", "command_fifo"), ("bell", "idle_wake"),
-                              ("notify", "notification_union"), ("grace", "grace_period")]:
+        for feature, test in [("ring", "command_fifo"), ("head", "slot_reuse"),
+                              ("bell", "idle_wake"), ("publish", "bell_publishes_command"),
+                              ("grace", "grace_period"), ("mark", "grace_period")]:
             result = subprocess.run(cmd + ["--features", "break-model-" + feature, "--",
                                            "--exact", test], cwd=ROOT, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

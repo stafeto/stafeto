@@ -91,6 +91,8 @@ impl Account {
         let rest = self.limit - self.returned;
         self.returned = self.limit;
         self.closed = true;
+        #[cfg(all(kani, feature = "break-kani-refund"))]
+        let rest = rest.saturating_sub(1);
         rest
     }
 }

@@ -684,6 +684,10 @@ impl<T: Linked> ReadyQueue<T> {
             l.next = Some(head);
             link(tail).next = Some(t);
             link(head).prev = Some(t);
+            #[cfg(all(kani, feature = "break-kani-fifo"))]
+            {
+                self.heads[level] = Some(t);
+            }
         }
     }
 

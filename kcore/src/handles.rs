@@ -321,7 +321,9 @@ impl<T> HandleTable<T> {
     ) -> Result<U, Error> {
         let (object, rights) = self.get(h)?;
         let typed = kind(object).ok_or(Error::WrongType)?;
-        if rights.contains(required) {
+        if rights.contains(required)
+            || (cfg!(all(kani, feature = "break-kani-transfer")) && required == Rights::TRANSFER)
+        {
             Ok(typed)
         } else {
             Err(Error::AccessDenied)

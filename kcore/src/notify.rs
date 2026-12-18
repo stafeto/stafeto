@@ -83,6 +83,10 @@ impl<O: Copy> Slot<O> {
 
     /// ORs `bits` in and counts one more post, saturating at u32::MAX.
     pub fn post(&mut self, bits: u64) -> Posted {
+        #[cfg(all(kani, feature = "break-kani-merge"))]
+        {
+            self.bits = 0;
+        }
         self.bits |= bits;
         self.count = self.count.saturating_add(1);
         if self.link.is_queued() {
