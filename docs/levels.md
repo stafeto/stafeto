@@ -62,6 +62,45 @@ The columns:
 
 The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
 
+## Conditional response times
+
+Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The report uses the two-CPU assignments of `lib/levels`, one CPU per partition. It takes every enabled budget from the image records and checks its CPU, allowance, period and low level against the corresponding role. Optional devices are present. The diagnostic spinners of the service-budget probe run in separate phases and are excluded.
+
+[contracts.toml](contracts.toml) gives execution demand C, deadline D, release jitter J and source for one activation per period T. Times are integer nanoseconds. The initial design scenario spends the entire allowance once a period, with zero jitter and a deadline at the end of the period. The switch contract comes from the overload analysis below. The other period deadlines are analysis targets. Measured steps are observations; the table supplies no proof of worst-case execution. In particular the observed overruns of `pipe` and `datafs` fall outside the contract.
+
+Following Joseph and Pandya (1986) [3] and Audsley, Burns, Richardson, Tindell and Wellings (1993) [4], start at `w = C_i + B` and iterate `w' = C_i + B + sum_j ceil((w + J_j) / T_j) C_j` to equality. `R_i = w + J_i`, slack is `D_i - R_i`. Charge all other same-CPU servers at or above the target's level, including all equal-level peers as potential predecessors. The budgeted data worker uses its bound level. The analysis treats each foreground server as sporadic [18]: consumed capacity returns after a period. This assumes one bounded activation, timely dispatch and replenishment, and no carry-in beyond the stated jitter. Once a bound exceeds D the table records a failed sufficient test. Its deficit describes that single activation; backlog can increase it.
+
+Under `-icount` each tick costs 16 ns. [Kernel paths](non-preemptible-paths.md) reserves `TERM_B` ticks for blocking and allows one additional `OBJ_HOLD_MAX` per other CPU. The tool uses both constants from xtask. Uncontracted roles such as `init` have no arrival bound and appear separately. The calculation assumes they are quiet. It omits background work after exhaustion, loans, dynamic boosts, remote commands, message copying outside B, interrupts, context switches and cache-related preemption delay. The results give conditional estimates for the stated partitions. They cannot establish hardware deadlines. The switch timings measured below include a different workload.
+
+`cargo test -p xtask rta::tests` checks the generated block and the blocking allowance. Refresh the block from the end of the command output after reviewing changes.
+
+<!-- rta:start -->
+Maximum conditional response across image sets, B = 390560 ns.
+
+| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result |
+|---|---:|---:|---:|---:|---|
+| `datafs` | 0 | 2940560 | 10000000 | 7059440 | meets |
+| `datafs-worker` | 1 | 6840560 | 10000000 | 3159440 | meets |
+| `layerd` | 0 | 2990560 | 10000000 | 7009440 | meets |
+| `layerd-changes` | 1 | 6840560 | 10000000 | 3159440 | meets |
+| `layerd-data` | 1 | 6840560 | 10000000 | 3159440 | meets |
+| `layerd-hasher` | 1 | 6840560 | 10000000 | 3159440 | meets |
+| `layerd-worker` | 1 | 6840560 | 10000000 | 3159440 | meets |
+| `netd-stack0` | 0 | 1940560 | 1000000 | -940560 | miss |
+| `netd-stack0-frame` | 0 | 1315560 | 1000000 | -315560 | miss |
+| `netd-stack1` | 1 | 590560 | 1000000 | 409440 | meets |
+| `netd-stack1-frame` | 1 | 465560 | 1000000 | 534440 | meets |
+| `netd-switch` | 0 | 940560 | 1000000 | 59440 | meets |
+| `netd-switch-frame` | 0 | 690560 | 1000000 | 309440 | meets |
+| `nvme` | 0 | 2840560 | 10000000 | 7159440 | meets |
+| `pipe` | 0 | 2740560 | 5000000 | 2259440 | meets |
+| `ramfs` | 0 | 2740560 | 5000000 | 2259440 | meets |
+| `tty` | 0 | 1415560 | 5000000 | 3584440 | meets |
+| `uart` | 0 | 540560 | 10000000 | 9459440 | meets |
+<!-- rta:end -->
+
+Sources: [3] Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); [4] Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); [18] Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Task Set D](https://studylib.net/doc/5630543/real-time-systems-and-programming-languages) and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
+
 ## The first change of the map (#752)
 
 The first change moves one thread and what stands around it, and nothing else:
