@@ -25,7 +25,7 @@ Three machines of one type (`c6g.medium`, one vCPU, no credits and so no credit 
 | machine | image | what it does |
 |---|---|---|
 | stafeto server | the image under test | its own nginx on port 80; no public address |
-| Linux server | Amazon Linux 2023, nginx from its repository, one worker for each CPU, `access_log off`, `sendfile on` | serves the bytes it fetched from the stafeto server, so the two serve one file by its SHA-256 |
+| Linux server | Amazon Linux 2023, nginx from its repository, one worker for each CPU, `access_log off`, `sendfile off` | serves the bytes it fetched from the stafeto server, so the two serve one file by its SHA-256 |
 | client | Amazon Linux 2023 | runs the whole measurement from its user data |
 
 The group of the session lets its members talk to each other on every port and lets the Linux server and the client out on TCP 80 and 443 and UDP 53, to install packages; nothing comes in from outside. The stafeto server has no way out. The client reaches the servers by SSH with the key pair of the session (its private key is in the user data of the client, and `clean` removes the file) to read their CPU, and returns every result on its serial console as a record of `cargo xtask aws neighbour`, so no port is open to the Mac.

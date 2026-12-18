@@ -858,7 +858,7 @@ only an image whose table has the record `blk` uses it.
 
 ### The store in memory
 
-The image for EC2 (`table-aws`) has no disk. Its record `blk` is the memory disk,
+The image for EC2 (`table-aws`) keeps the package store on a memory disk. Its `blk` record runs
 `services/mem-blk`: the same protocol as the Virtio driver (`proto/blk`), with the sectors in a
 memory object of 256 MiB (`pkg::MEMORY_STORE_BYTES`) that the service makes before it registers.
 The object is zero at the start, so `pkgd` formats it, and it is gone with the service: the
@@ -866,7 +866,7 @@ record never restarts it, since a new instance would show a running `pkgd` an em
 packages installed with `pkg` are gone after a reboot, since their store is in memory whatever the root holds; the service
 says so on the console (`mem-blk: 524288 sectors in memory; installed packages are gone after a
 reboot`). The official repository is the one of the series, `/etc/pkg/official` as in the base
-image. The packages stay in memory on EC2. The data volume of the image (below) keeps the SSH host key.
+image. The optional data volume keeps the SSH host key, `/data` and changes to the layered root.
 `cargo xtask pkg-probe memory` runs the install steps on this store (init's feature
 `memory-store` turns the base table's disk into the memory disk, on the 2 GiB machine with no
 disk), removes Doom, installs it again, and boots the machine anew: the store holds no package

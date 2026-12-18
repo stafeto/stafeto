@@ -107,6 +107,8 @@ The switch gives the entries of the consumers' rings at most a share S of each m
 
 ## Loans and budgets
 
+Under web load, `datafs` (100 us per 10 ms) and `pipe` (75 us per 5 ms) repeatedly exhaust their `serve` budgets: in one run `init` reported cumulative kernel counts of 4,025 and 1,486 overruns respectively.
+
 In any window of l ticks the levels below all the budgets of a CPU get at least l less the sum over the budgets of ceil(l / T) times C, and less the loans. A loan is the work a server does for a client above `low`: once the server has spent its own budget it works for the client at the client's level until its reply, and the debt goes to the client's budget afterwards (`take_loan`, `owe`). A client with a budget that sends a request in the window adds up to one request of its server's work, S_srv, to what the levels above `low` take in l. The loan stops at a server with no budget: it runs at its own level, `settle_loan` of the kernel returns at once for it, and no budget pays its work. The requests of a client are limited by the client's own budget, so the work such a server does in one period is at most (C / C_send) times S_srv, with C_send the cost of one send. The response-time analysis counts that work as ordinary work above the level that has no budget (rule 6.6).
 
 ## What is wrong with today's map
