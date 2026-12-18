@@ -1,0 +1,24 @@
+[package]
+name = "pc-capture"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The capture of the sampler of the program counter on a machine with no way out but its console"
+
+[[bin]]
+name = "pc-capture"
+test = false
+bench = false
+
+[features]
+# The check on QEMU (`cargo xtask pc-capture`): the program spins in two functions for 1.5 s and
+# captures at once, with no load to wait for.
+check = []
+
+[dependencies]
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }
+abi = { path = "../../lib/abi" }
+pcfold = { path = "../../lib/pcfold" }

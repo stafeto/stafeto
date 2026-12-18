@@ -49,6 +49,19 @@ pub fn row(name: &str, times: Option<(u64, u64)>) -> impl fmt::Display + '_ {
     Row(name, times)
 }
 
+/// The line of the serial of a record's process in the samples of the program counter (feature
+/// `pc-capture`, kernel feature `stamps-pc`): the program of the record and the serial.
+#[cfg(feature = "pc-capture")]
+pub fn pc_serial(program: &str, serial: u16) -> impl fmt::Display + '_ {
+    struct Serial<'a>(&'a str, u16);
+    impl fmt::Display for Serial<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "init: cost pcserial {} {}", self.0, self.1)
+        }
+    }
+    Serial(program, serial)
+}
+
 /// The line of a CPU: the ticks since it started, those it was idle and those its entries from
 /// EL0 spent in the kernel.
 pub fn cpu(index: u64, since: u64, idle: u64, system: u64) -> impl fmt::Display {
@@ -85,6 +98,11 @@ mod tests {
             std::format!("init: cost cpu7 {m} {m} {m}", m = u64::MAX)
         );
         assert!(widest.len() + 1 <= 96);
+        #[cfg(feature = "pc-capture")]
+        assert_eq!(
+            pc_serial("netd", 7).to_string(),
+            "init: cost pcserial netd 7"
+        );
         let name = row("datafs-long-name-of-a-record", Some((u64::MAX, u64::MAX))).to_string();
         assert!(name.len() < 96);
     }

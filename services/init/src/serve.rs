@@ -824,6 +824,13 @@ impl Init {
                         sys::process_times(&instance.process).ok()
                     )
                 );
+                #[cfg(feature = "pc-capture")]
+                if let Ok(serial) = sys::pc_process(&self.resource, instance.process.raw().0) {
+                    println!(
+                        "{}",
+                        init::cost::pc_serial(table::table()[place].program, serial)
+                    );
+                }
             }
         }
         for cpu in 0..8 {

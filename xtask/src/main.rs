@@ -1303,6 +1303,14 @@ pub(crate) fn cost_requested() -> bool {
     std::env::var("STAFETO_COST").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the profile of the program counter (`cargo xtask aws
+/// image --profile`): the kernel with the sampler, the capture program replacing the power
+/// button's service, and the report of the CPU time (`cost_requested`) with the serial of each
+/// record's process.
+pub(crate) fn profile_requested() -> bool {
+    std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1327,11 +1335,13 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "init",
             "init",
             INIT_STACK_SIZE,
-            match (layered, cost_requested()) {
-                (true, true) => &["table-aws", "layered-root", "cost"],
-                (true, false) => &["table-aws", "layered-root"],
-                (false, true) => &["table-aws", "cost"],
-                (false, false) => &["table-aws"],
+            match (layered, cost_requested(), profile_requested()) {
+                (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
+                (false, _, true) => panic!("the image of the profile has the layered root"),
+                (true, true, false) => &["table-aws", "layered-root", "cost"],
+                (true, false, false) => &["table-aws", "layered-root"],
+                (false, true, false) => &["table-aws", "cost"],
+                (false, false, false) => &["table-aws"],
             },
         );
         programs.extend(package_programs(&packages));
@@ -1380,7 +1390,12 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
-        programs.push(("power", "power", 32 * 1024, &[]));
+        // The image of the profile has the capture of the sampler in its place.
+        if profile_requested() {
+            programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
+        } else {
+            programs.push(("power", "power", 32 * 1024, &[]));
+        }
         // The network service with the ENA of the instance (init's record `net`).
         // `STAFETO_ENA_BREAK` builds the one that holds the head of the event
         // queue on purpose (`aws image --ena-break-aenq`).
@@ -1394,7 +1409,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             ),
             Err(_) => &[],
         };
-        let net_features: &'static [&'static str] = if cost_requested() {
+        let net_features: &'static [&'static str] = if cost_requested() || profile_requested() {
             &["profile"]
         } else {
             break_aenq
@@ -2752,7 +2767,8 @@ commands:
             echo, INTR, raw reads with VMIN 1, output that waits for the
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
-  profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter
+  profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
+  pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
   pc-identity [BASE] the kernel built without stamps-pc has the executable bytes of BASE (default origin/main)
@@ -3451,6 +3467,7 @@ fn main() {
         Some("console-lines") => console_lines::probe(),
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
+        Some("pc-capture") => pc_profile::capture(),
         Some("pc-breaks") => pc_profile::breaks(),
         Some("pc-identity") => pc_profile::identity(&args[1..]),
         Some("pc-identity-break") => pc_profile::identity_break(),
@@ -16908,6 +16925,8 @@ fn ci_lints() -> Result<(), String> {
         "console-lines",
         "--package",
         "pc-probe",
+        "--package",
+        "pc-capture",
         "--package",
         "entropy",
         "--package",

@@ -10,7 +10,7 @@ use super::Record;
 
 /// The probe: the entropy probe's record with the console, its quota, and the
 /// resource with KSTATS that object_info STAMPS takes.
-const PROBE: Record = Record {
+pub(super) const PROBE: Record = Record {
     name: "pc-probe",
     program: "pc-probe",
     connects: &[],

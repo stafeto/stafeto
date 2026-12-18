@@ -879,12 +879,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pc-capture"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "pcfold",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "pc-probe"
 version = "0.1.0"
 dependencies = [
  "abi",
  "proto-init",
  "rt",
+]
+
+[[package]]
+name = "pcfold"
+version = "0.1.0"
+dependencies = [
+ "abi",
 ]
 
 [[package]]
@@ -2270,6 +2287,7 @@ dependencies = [
  "layerd",
  "levels",
  "netd",
+ "pcfold",
  "pkgd",
  "pkgfmt",
  "posix-fd",
