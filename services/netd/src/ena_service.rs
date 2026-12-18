@@ -1014,4 +1014,5 @@ fn say_cost() {
         at(Counter::StackSys)
     );
     profile::take_maxima();
+    ena_switch::say_peak();
 }
