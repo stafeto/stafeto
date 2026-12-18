@@ -1051,6 +1051,17 @@ kind`, every kind, the code of a test included) that takes `OBJ` more than once 
 stretch, and a kind from 41 to 55 that holds it more than 3,800 instructions; the test builds with the checks stop at a
 portion of cleanup that took it twice.
 
+## The profile build (`stamps-pc`)
+
+Relative to `stamps`, the sampler adds no section of `OBJ` and no loop. At an entry
+for an interrupt from EL0 it reads the deadline of the CPU (6 instructions), and
+when the sample is due it draws the next interval and writes two words (about 45
+instructions, no lock). `decide` and the fast hand-off fold the deadline into the
+timer's, 8 instructions inside the scheduler's lock that is held anyway. The timer
+visit that handles an expired deadline with no entry from EL0 behind it only
+counts it. The build is checked by `cargo xtask kernel-test 512M icount-stamps-pc`
+against the same limits as the other builds.
+
 ## History of the rules
 
 The rules in the introduction came in steps, and numbers of earlier steps
