@@ -38,12 +38,14 @@ mod deep;
 mod lease;
 mod mount;
 mod names;
+mod owed;
 mod tail;
 
 pub use deep::Prewalk;
 pub use lease::{CANDIDATES_MAX, Candidate, LEASE_CLIENT_MAX_NS, LEASE_GAP_NS, Lapse, Pick};
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
+pub use owed::quiet_request;
 pub use tail::TAIL_SLICE_BLOCKS;
 
 /// The memory of one cell of a window for the job of one part (`Server::handle_with`): the worker
@@ -412,6 +414,14 @@ pub struct Server {
     lapse: lease::Lapse,
     /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     tail_after: usize,
+    /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
+    tail_hint: bool,
+    /// A lease was taken since the last scan that found none held (`owed.rs`).
+    lease_hint: bool,
+    /// The leases held changed since the worker published their numbers; a job that may have
+    /// changed the volume ran since the worker last found nothing to do after a job (`owed.rs`).
+    lease_unpub: bool,
+    work_hint: bool,
     #[cfg(test)]
     pub(crate) tail_steps: u32,
     #[cfg(test)]
@@ -723,6 +733,10 @@ impl Server {
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
             tail_after: 0,
+            tail_hint: false,
+            lease_hint: false,
+            lease_unpub: false,
+            work_hint: false,
             #[cfg(test)]
             tail_steps: 0,
             #[cfg(test)]
@@ -1183,10 +1197,16 @@ impl Server {
         request: &[u8],
         cell: Cell<'_>,
     ) -> Writer {
+        #[cfg(feature = "read-cost")]
+        let cost_whole = crate::cost::now();
+        #[cfg(feature = "read-cost")]
+        crate::cost::mark();
         let mut w = Writer::new();
         let done = w
             .u32(0)
             .and_then(|()| self.run(fs, owner, aux, request, cell, &mut w));
+        #[cfg(feature = "read-cost")]
+        crate::cost::add(crate::cost::WHOLE, cost_whole);
         match done {
             Ok(()) => w,
             Err(status) => {
@@ -1338,6 +1358,8 @@ impl Server {
             }
             Method::ReadInto | Method::PreadInto | Method::WriteFrom | Method::PwriteFrom => {
                 let part = p::read_part(method, r)?;
+                #[cfg(feature = "read-cost")]
+                crate::cost::lap(crate::cost::ROUTE);
                 self.run_part(fs, si, &caller, method, &part, cell, w)
             }
             // WINDOW carries a handle and RELEASE a lease; the worker takes the handle (see
@@ -1945,6 +1967,8 @@ impl Server {
         pos: u32,
         out: &mut [u8],
     ) -> Res<usize> {
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::PART);
         let d = self.descriptions[di];
         // A directory read as a file is EISDIR; one opened with no access bits has no READ at all.
         if d.kind != Kind::File {
@@ -1959,8 +1983,12 @@ impl Server {
         }
         let ni = usize::from(d.object);
         let file = self.place(fs, ni, pos)?;
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::PLACE);
         self.nodes[ni].at = None;
         let n = volume(fs.read(file, out))?;
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::READ);
         self.nodes[ni].at = Some(pos + n as u32);
         Ok(n)
     }
@@ -2082,6 +2110,8 @@ impl Server {
                 }
             }
         }
+        #[cfg(feature = "read-cost")]
+        crate::cost::lap(crate::cost::TAIL);
         done.map(drop)
     }
 
