@@ -244,7 +244,7 @@ pub fn flat(cap: &Capture, images: &[Symbols], names: &BTreeMap<u16, String>) ->
 
 /// `n` out of `total` as a percentage with two decimals.
 fn percent(n: u64, total: u64) -> String {
-    let hundredths = if total == 0 { 0 } else { n * 10_000 / total };
+    let hundredths = (n * 10_000).checked_div(total).unwrap_or(0);
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
@@ -624,7 +624,9 @@ fn base_tree(root: &Path) -> Result<PathBuf, String> {
 
 /// Builds the normal kernel and the one of the kernel tests in `tree` with
 /// its own target directory, and the code sections of each.
-fn built_code(tree: &Path) -> Result<Vec<(String, BTreeMap<String, Vec<u8>>)>, String> {
+type Sections = BTreeMap<String, Vec<u8>>;
+
+fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
     let mut out = Vec::new();
     for (label, features) in [("normal", None), ("ktest", Some("ktest"))] {
         let target = tree.join("target-identity");

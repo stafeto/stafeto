@@ -221,7 +221,7 @@ impl Sampler {
         if cfg!(feature = "break-pc-no-jitter") {
             return period;
         }
-        period / 2 + (u64::from(x) * period >> 32)
+        period / 2 + ((u64::from(x) * period) >> 32)
     }
 
     /// The deadline the timer takes at `now`: the one set, or a new one when

@@ -89,10 +89,7 @@ fn main(_: u64) -> u64 {
     while let Ok([taken, kernel, idle, period]) = rt::sys::pc_stats(&log, cpu) {
         let mut next = 0;
         let mut head = 0;
-        loop {
-            let Ok(b) = rt::sys::pc_read(&log, cpu, next, &mut records) else {
-                break;
-            };
+        while let Ok(b) = rt::sys::pc_read(&log, cpu, next, &mut records) {
             head = b.head;
             for w in records.iter().take(b.count as usize).skip(b.torn as usize) {
                 rt::println!("pcp rec {cpu} {:x} {:x}", w[0], w[1]);
