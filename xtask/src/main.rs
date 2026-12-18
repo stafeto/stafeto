@@ -148,6 +148,7 @@ mod obj_sites;
 mod openposix;
 mod ostest;
 mod packages;
+mod pc_profile;
 mod pci_walk;
 mod pkg;
 mod pkg_probe;
@@ -1909,6 +1910,21 @@ enum Variant {
     /// the second image of them (`kernel-test 512M icount-stamps`).
     TestIcountStamps,
     TestIcountStampsEl0,
+    /// The "profile" kernel (feature `stamps-pc`): the sampler of the program counter
+    /// (`cargo xtask pc-profile`, `cargo xtask profile`); no ci image of the system has it.
+    StampsPc,
+    /// The profile kernel with a wrong address in the sample, a fixed period and a catch-up
+    /// after a miss: the probe `pc-profile` must fail on each (`cargo xtask pc-breaks`).
+    StampsPcAddress,
+    StampsPcNoJitter,
+    StampsPcCatchUp,
+    /// The normal kernel with code a build without `stamps-pc` must not have
+    /// (`break-pc-text`): `cargo xtask pc-identity` must see its `.text` differ.
+    TextBreak,
+    /// The kernel tests of the icount build with the sampler in (`kernel-test 512M
+    /// icount-stamps-pc`), and the second image of them.
+    TestIcountStampsPc,
+    TestIcountStampsPcEl0,
     FaultProbe,
     OverflowProbe,
     /// PSCI refuses CPU_ON for the third CPU (`smp_cpu_on`).
@@ -2132,7 +2148,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 89] = [
+    const ALL: [Variant; 96] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2142,6 +2158,13 @@ impl Variant {
         Variant::Stamps,
         Variant::TestIcountStamps,
         Variant::TestIcountStampsEl0,
+        Variant::StampsPc,
+        Variant::StampsPcAddress,
+        Variant::StampsPcNoJitter,
+        Variant::StampsPcCatchUp,
+        Variant::TextBreak,
+        Variant::TestIcountStampsPc,
+        Variant::TestIcountStampsPcEl0,
         Variant::FaultProbe,
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
@@ -2239,6 +2262,13 @@ impl Variant {
             Variant::Stamps => Some("stamps"),
             Variant::TestIcountStamps => Some("icount,stamps"),
             Variant::TestIcountStampsEl0 => Some("icount,stamps,el0-half"),
+            Variant::StampsPc => Some("stamps-pc"),
+            Variant::StampsPcAddress => Some("break-pc-address"),
+            Variant::StampsPcNoJitter => Some("break-pc-no-jitter"),
+            Variant::StampsPcCatchUp => Some("break-pc-catch-up"),
+            Variant::TextBreak => Some("break-pc-text"),
+            Variant::TestIcountStampsPc => Some("icount,stamps-pc"),
+            Variant::TestIcountStampsPcEl0 => Some("icount,stamps-pc,el0-half"),
             Variant::FaultProbe => Some("fault-probe"),
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
@@ -2333,6 +2363,7 @@ impl Variant {
             Variant::Trace => Some(Variant::TraceEl0),
             Variant::TestIcount => Some(Variant::TestIcountEl0),
             Variant::TestIcountStamps => Some(Variant::TestIcountStampsEl0),
+            Variant::TestIcountStampsPc => Some(Variant::TestIcountStampsPcEl0),
             Variant::TestIcountItsSlow => Some(Variant::TestIcountItsSlowEl0),
             Variant::TestIcountItsLoop => Some(Variant::TestIcountItsLoopEl0),
             _ => None,
@@ -2354,6 +2385,13 @@ impl Variant {
             Variant::Stamps => "stafeto-stamps",
             Variant::TestIcountStamps => "stafeto-ktest-icount-stamps",
             Variant::TestIcountStampsEl0 => "stafeto-ktest-icount-stamps-el0",
+            Variant::StampsPc => "stafeto-stamps-pc",
+            Variant::StampsPcAddress => "stafeto-stamps-pc-address",
+            Variant::StampsPcNoJitter => "stafeto-stamps-pc-no-jitter",
+            Variant::StampsPcCatchUp => "stafeto-stamps-pc-catch-up",
+            Variant::TextBreak => "stafeto-text-break",
+            Variant::TestIcountStampsPc => "stafeto-ktest-icount-stamps-pc",
+            Variant::TestIcountStampsPcEl0 => "stafeto-ktest-icount-stamps-pc-el0",
             Variant::FaultProbe => "stafeto-probe",
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
@@ -2697,6 +2735,11 @@ commands:
             echo, INTR, raw reads with VMIN 1, output that waits for the
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
+  profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter
+  pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
+  pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
+  pc-identity [BASE] the kernel built without stamps-pc has the executable bytes of BASE (default origin/main)
+  pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
             under -icount: fills, a restart of the driver, its longest
@@ -3077,6 +3120,8 @@ fn main() {
                 Variant::TestIcount
             } else if args.get(2).is_some_and(|a| a == "icount-stamps") {
                 Variant::TestIcountStamps
+            } else if args.get(2).is_some_and(|a| a == "icount-stamps-pc") {
+                Variant::TestIcountStampsPc
             } else if args.get(2).is_some_and(|a| a == "icount-its-slow") {
                 Variant::TestIcountItsSlow
             } else if args.get(2).is_some_and(|a| a == "icount-its-loop") {
@@ -3385,6 +3430,11 @@ fn main() {
         Some("posix-tty-steps") => posix_tty_probe(false, true),
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
+        Some("profile") => pc_profile::profile(&args[1..]),
+        Some("pc-profile") => pc_profile::probe(),
+        Some("pc-breaks") => pc_profile::breaks(),
+        Some("pc-identity") => pc_profile::identity(&args[1..]),
+        Some("pc-identity-break") => pc_profile::identity_break(),
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
@@ -12562,6 +12612,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("tty", || tty_probe(false)),
         job("console-lines", console_lines::probe),
+        // The sampler of the program counter (stafeto#953): the probe on QEMU, the breaks it
+        // must catch, the kernel tests under -icount with it in, and the kernel without it
+        // with the code it had.
+        job("pc-profile", pc_profile::probe),
+        job("pc-breaks", pc_profile::breaks),
+        job("pc-identity break", pc_profile::identity_break),
+        job("kernel tests 512M icount stamps-pc", || {
+            kernel_tests(&qemu::VIRT, Variant::TestIcountStampsPc).map(drop)
+        }),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
         // The bus walk of QEMU's `virt` with the disk: the numbers of
@@ -14499,6 +14558,7 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         variant,
         Variant::TestIcount
             | Variant::TestIcountStamps
+            | Variant::TestIcountStampsPc
             | Variant::TestIcountItsSlow
             | Variant::TestIcountItsLoop
     );
@@ -14606,6 +14666,7 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         Variant::TestIcount => measure::record_as(m, &lines, measure::ICOUNT),
         // The numbers of a debug build stay out of the files of measures.
         Variant::TestIcountStamps
+        | Variant::TestIcountStampsPc
         | Variant::TestIcountItsSlow
         | Variant::TestIcountItsLoop
         | Variant::TestItsWaitNoPoll
@@ -16826,6 +16887,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "console-lines",
         "--package",
+        "pc-probe",
+        "--package",
         "entropy",
         "--package",
         "virtio-gpu",
@@ -18736,6 +18799,7 @@ mod tests {
             (Variant::Trace, Variant::TraceEl0),
             (Variant::TestIcount, Variant::TestIcountEl0),
             (Variant::TestIcountStamps, Variant::TestIcountStampsEl0),
+            (Variant::TestIcountStampsPc, Variant::TestIcountStampsPcEl0),
         ] {
             assert_eq!(whole.el0_half(), Some(half));
             assert_eq!(
