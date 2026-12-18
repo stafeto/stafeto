@@ -590,7 +590,12 @@ impl<P: Platform> Io<P> {
         // one descriptor with no bytes.
         let descs = usize::from(meta_needed) + push.body.len().max(1);
         let lines = cfg.lines_for(descs);
-        if usize::from(self.tx_out) + lines > usize::from(DEPTH) {
+        // A frame longer in lines than the burst the device takes between two doorbells cannot
+        // be announced whole: it is refused (the owner sends it by the copy of the host's queue
+        // or drops it), not cut.
+        if usize::from(self.tx_out) + lines > usize::from(DEPTH)
+            || cfg.burst > 0 && lines > usize::from(cfg.burst)
+        {
             return false;
         }
         // A burst: the device takes `burst` lines between two doorbells.

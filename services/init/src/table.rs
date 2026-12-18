@@ -1602,19 +1602,29 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         let bytes = u64::from(q.bits / 8);
         let width = matches!(q.bits, 8 | 32) && (q.bits == 32 || q.value <= 0xFF);
         let gate = q.only_if.is_none_or(|g| {
-            r.windows
-                .iter()
-                .any(|w| w.name == g.window && g.offset.is_multiple_of(4) && g.offset + 4 <= w.len)
+            r.windows.iter().any(|w| {
+                w.name == g.window
+                    && !w.write_combine
+                    && g.offset.is_multiple_of(4)
+                    && g.offset + 4 <= w.len
+            })
         });
         let confirm = q.confirm.is_none_or(|c| {
-            r.windows
-                .iter()
-                .any(|w| w.name == c.window && c.offset.is_multiple_of(4) && c.offset + 4 <= w.len)
+            r.windows.iter().any(|w| {
+                w.name == c.window
+                    && !w.write_combine
+                    && c.offset.is_multiple_of(4)
+                    && c.offset + 4 <= w.len
+            })
         });
         let within = width
             && gate
             && confirm
-            && window.is_some_and(|w| q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len);
+            // A write-combined window is written only by the service that holds it: init's
+            // writes to a device go through windows of the ordinary kind.
+            && window.is_some_and(|w| {
+                !w.write_combine && q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len
+            });
         if !within {
             return Err(TableError::Quiesce {
                 record,
@@ -5224,6 +5234,46 @@ mod tests {
             check_record(&bad),
             Err(TableError::Quiesce { window: "bar", .. })
         ));
+    }
+
+    /// A write init makes to stop, start or release a device, or a confirmation or a gate of it,
+    /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
+    /// init maps its windows of writes as device memory and never as write-combined.
+    #[test]
+    fn a_write_that_names_the_write_combined_window_is_refused() {
+        assert!(aws::NET.windows.iter().any(|w| w.name == "llq"));
+        static ON_LLQ: [Write; 1] = [Write {
+            window: "llq",
+            offset: 0,
+            ..aws::NET.quiesce[0]
+        }];
+        static GATED: [Write; 1] = [Write {
+            only_if: Some(Gate {
+                window: "llq",
+                offset: 0,
+                bits: 32,
+            }),
+            ..aws::NET.quiesce[0]
+        }];
+        static CONFIRMED: [Write; 1] = [Write {
+            confirm: Some(Confirm {
+                window: "llq",
+                offset: 0,
+                mask: 1,
+                value: 1,
+            }),
+            ..aws::NET.quiesce[0]
+        }];
+        for quiesce in [&ON_LLQ[..], &GATED[..], &CONFIRMED[..]] {
+            let bad = Record {
+                quiesce,
+                ..aws::NET
+            };
+            assert!(
+                matches!(check_record(&bad), Err(TableError::Quiesce { .. })),
+                "{quiesce:?}"
+            );
+        }
     }
 
     /// Only the services of ROOT_SERVICES get the mark of a root, each its

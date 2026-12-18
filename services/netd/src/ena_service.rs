@@ -753,7 +753,10 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
                     None
                 }
             }
-            None => None,
+            None => {
+                rt::println!("ena: llq off (no window)");
+                None
+            }
         }
     } else {
         None

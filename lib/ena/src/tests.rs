@@ -1824,6 +1824,38 @@ mod llq {
         }));
     }
 
+    /// A frame that needs more lines than the burst the device lists is refused whole (a burst
+    /// of one line, a frame of four descriptors: two lines), and one that fits is taken.
+    #[test]
+    fn a_frame_longer_than_a_burst_is_refused_and_one_within_it_is_taken() {
+        let mut r = rig_with(Scenario {
+            llq_burst_bytes: 128,
+            ..scenario()
+        });
+        let mut io = r.up();
+        assert_eq!(io.llq().unwrap().config.burst, 1);
+        let header = frame(1, 54);
+        let pieces: Vec<(u64, u16)> = (0..4)
+            .map(|k| (r.fill_cell(k * 2048, &frame(9, 100)), 100))
+            .collect();
+        assert!(!io.tx_push(&Push {
+            header: &header,
+            body: &pieces,
+            req: 20,
+            sum: TxSum::default(),
+        }));
+        assert!(!io.tx_bell_due(), "a refusal writes nothing");
+        assert!(io.tx_push(&Push {
+            header: &header,
+            body: &pieces[..1],
+            req: 21,
+            sum: TxSum::default(),
+        }));
+        io.tx_bell();
+        assert_eq!(r.model.sent_frames().len(), 1);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
     /// The queue holds 256 lines: a frame that finds no room is refused.
     #[test]
     fn a_full_queue_refuses_the_frame() {
