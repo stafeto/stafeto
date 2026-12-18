@@ -112,6 +112,11 @@ break-layerd-ready-unnotified = []
 # `break-layerd-walk-unnotified`: the end of the hold of the changes tells nobody waiting for the end of
 # the walk: the programs find it by the recheck of their timer.
 break-layerd-walk-unnotified = []
+# `break-layerd-walk-end-lost`: the thread that tells the end of the walk of the data file service waits 200 ms
+# before it gives the loop the answer WALKING of its order, and the loop holds the step even when the end
+# was told since the order was posted: the reaper waits for a notice that is gone, the file of a failed copy
+# stays in `work/` with its blocks (`cargo xtask layer-posix copy full breaks`, #966).
+break-layerd-walk-end-lost = []
 # `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
 # build longer than the start deadline of init gets the service restarted (`cargo xtask
 # layer-posix building breaks`: init says the service is not ready after 30 s).

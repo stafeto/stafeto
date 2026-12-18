@@ -1808,6 +1808,61 @@ fn the_reaper_that_meets_the_walk_of_the_data_service_keeps_its_item_and_its_pla
     );
 }
 
+/// The reaper posts the removal of the file of a failed copy; the data service answers WALKING and the
+/// change thread tells the end of the walk. `told_before_the_answer` is whether the loop takes that
+/// notice before it takes the answer (the thread tells as soon as the walk is over, and the answer
+/// reaches the step later). Returns whether the file is gone when the loop has no more to do, and
+/// whether the reaper was left held.
+fn reaper_with_the_walk_end(told_before_the_answer: bool) -> (bool, bool) {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    core.volume.file("/.layers/work/c0-1", 0o600, 0, b"x");
+    core.volume.waits_every_call = true;
+    crate::volume::Volume::walk_waits(&mut core.volume, false);
+    core.volume.walking_at = Some("unlink");
+    core.posting_changes = true;
+    assert!(core.work.push(b"/.layers/work/c0-1", false, 0));
+    let mut notified = false;
+    for _ in 0..100 {
+        if core.reap_waits {
+            // The answer of the order is there: the loop takes it at its next step.
+            core.reap_waits = false;
+            if told_before_the_answer && !notified {
+                core.walk_ended();
+                notified = true;
+            }
+        }
+        if !core.reap_runnable() {
+            break;
+        }
+        core.reap_step();
+        if core.walk_hold && !notified {
+            // The walk ends after the hold was set: the notice releases it.
+            core.walk_ended();
+            notified = true;
+        }
+    }
+    let gone = !core
+        .volume
+        .nodes
+        .contains_key(b"/.layers/work/c0-1".as_slice());
+    (gone, core.walk_hold)
+}
+
+#[test]
+fn the_reaper_that_met_the_walk_goes_on_when_the_end_was_told_after_its_order() {
+    assert_eq!(reaper_with_the_walk_end(false), (true, false));
+}
+
+/// #966: the end of the walk is told by the change thread before the loop takes the answer WALKING of
+/// the removal; the hold set after that notice waited for a notice that never came, and the file of
+/// the failed copy stayed in `work/` with its blocks.
+#[test]
+fn the_reaper_does_not_wait_for_an_end_of_the_walk_that_was_told_before_it_took_the_answer() {
+    assert_eq!(reaper_with_the_walk_end(true), (true, false));
+}
+
 #[test]
 fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
     use crate::changejob::ChangeStep;

@@ -232,6 +232,14 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// has sent WAIT for it (#910), and the notification `LABEL_WALKEND` clears the hold. Without
     /// a thread the hold is cleared at the next notice, as before.
     pub walk_wait: bool,
+    /// The ends of the walk of the data file service the loop has been told of (`LABEL_WALKEND`),
+    /// counted. An order that came back WALKING holds its job only when no end came since the order
+    /// was posted: the thread tells the end as soon as the walk is over, which can be before the
+    /// loop takes the answer, and a hold set after that notice would wait for a notice that is gone
+    /// (#966).
+    pub walk_ends: u32,
+    /// `walk_ends` when the reaper posted the order it waits for.
+    pub reap_walk_seen: u32,
     /// The reaper has an order at the change thread and waits for its answer (`LABEL_DATA` clears
     /// it).
     pub reap_waits: bool,
@@ -532,6 +540,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             work_walking: false,
             walk_hold: false,
             walk_wait: false,
+            walk_ends: 0,
+            reap_walk_seen: 0,
             reap_waits: false,
             wipe: WorkClear::new(),
             work_done: false,
@@ -1123,6 +1133,25 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// is made again when the notice comes (`maintenance`).
     pub fn walk_held(&mut self) {
         self.walk_hold = true;
+    }
+
+    /// The data file service told the end of its walk: the held changes go on.
+    pub fn walk_ended(&mut self) {
+        self.walk_ends = self.walk_ends.wrapping_add(1);
+        self.walk_wait = false;
+        self.walk_hold = false;
+    }
+
+    /// An order of the change thread came back WALKING: the loop holds the step until the end of the
+    /// walk is told, unless it was told since the order was posted (`seen` is `walk_ends` then):
+    /// the step is made again at once. Whether the hold was set.
+    pub fn hold_for_walk(&mut self, posts: bool, seen: u32) -> bool {
+        if posts && seen != self.walk_ends && !cfg!(feature = "break-layerd-walk-end-lost") {
+            return false;
+        }
+        self.walk_hold = true;
+        self.walk_wait = posts;
+        true
     }
 
     /// The reaper has work it can do now (not while the data service walks its volume).

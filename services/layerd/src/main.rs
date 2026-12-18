@@ -4625,8 +4625,7 @@ impl Service<0> for Layerd {
         self.tell_stamps();
         // The data file service ended its walk: the changes that were held go on.
         if notice.label == LABEL_WALKEND {
-            self.core.walk_wait = false;
-            self.core.walk_hold = false;
+            self.core.walk_ended();
             self.tell_walk();
             let _ = sys::notify(&self.walk_step, 1);
             return;
