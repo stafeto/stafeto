@@ -1662,6 +1662,7 @@ pub fn exit_thread(stack: usize, length: usize) -> ! {
     // A call of parts on `/data` that a handler's `pthread_exit` leaves gives its cell and lease up.
     crate::data::abandon_thread();
     let id = current();
+    crate::epoll::thread_ended(id);
     if let Some(place) = usize::try_from(id)
         .ok()
         .and_then(|id| id.checked_sub(1))

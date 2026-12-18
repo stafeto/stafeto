@@ -1137,16 +1137,32 @@ fn pwait_fast(
     // again, so a call that holds some returns them, as Linux does; the
     // handler has run, and the signal is not lost.
     let mut held = 0;
-    let mut sharing = Sharing::new();
+    // The subscriptions of the thread's last call on this instance, when they are still
+    // good (`Kept`), or one made for this call.
+    let mut lease = Kept::take(id);
+    let mut own = Sharing::new();
+    let sharing = match lease.as_mut() {
+        Some(lease) => lease.sharing(),
+        None => &mut own,
+    };
     let result = wait::boundary(timeout, mask, |until, handled| {
-        let round = fast_round(id, kq, out, until, handled, &mut consumed, &mut sharing);
+        let round = fast_round(id, kq, out, until, handled, &mut consumed, sharing);
         if let Ok(n) = round {
             held = n;
         }
         round
     });
-    // The subscriptions of the call end with it.
-    let ended = sharing.end();
+    // The subscriptions of a call that ended well or by a signal stay for the next one (a call
+    // costs a look at the services, not the making and cancelling of its subscriptions); those of
+    // any other end, and the call's own, end with it.
+    let ended = match lease {
+        Some(lease) if matches!(result, Ok(_) | Err(EINTR)) => {
+            lease.keep();
+            Ok(())
+        }
+        Some(lease) => lease.end(),
+        None => own.end(),
+    };
     let result = match result {
         Err(EINTR) if held > 0 => Ok(held),
         other => other,
@@ -1159,6 +1175,136 @@ fn pwait_fast(
         restore(id, &consumed);
     }
     result
+}
+
+/// The subscriptions that one thread keeps between its calls of `epoll_pwait` on one instance
+/// with fast records (`Sharing`), so that a call that sleeps looks at the services and does not
+/// make and cancel its subscriptions again. One place for the process: the loop of the stack is
+/// one thread's, and a call that finds the place taken (a handler's, another thread's) makes
+/// its own as before.
+///
+/// What the subscriptions hold meanwhile (the descriptions of their descriptors, notifications on
+/// the thread's channel) ends at the first of: a call of the thread with other records (the
+/// turn compares them), a call on another instance or of another thread (it takes the place and
+/// ends them), a close of a descriptor they hold (`Kept::closed`), the close of the instance
+/// (`Kept::dropped`), a fork or the end of the thread (`Kept::ended`), and a call that fails
+/// other than by a signal.
+struct Kept {
+    state: AtomicU32,
+    owner: AtomicU64,
+    instance: AtomicU32,
+    sharing: core::cell::UnsafeCell<Sharing>,
+}
+
+// SAFETY: `sharing` is touched only by the holder of `BUSY`, taken by a compare-exchange.
+unsafe impl Sync for Kept {}
+
+const KEPT_FREE: u32 = 0;
+const KEPT_IDLE: u32 = 1;
+const KEPT_BUSY: u32 = 2;
+
+static KEPT: Kept = Kept {
+    state: AtomicU32::new(KEPT_FREE),
+    owner: AtomicU64::new(0),
+    instance: AtomicU32::new(0),
+    sharing: core::cell::UnsafeCell::new(Sharing::new()),
+};
+
+/// The place while a call uses it.
+struct Lease(());
+
+impl Kept {
+    /// The place for a call of this thread on instance `id`, or None when another call holds it.
+    /// Subscriptions of another thread or instance end first.
+    fn take(id: u32) -> Option<Lease> {
+        let me = crate::threads::thread_number();
+        let before = KEPT
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state != KEPT_BUSY).then_some(KEPT_BUSY)
+            })
+            .ok()?;
+        let mut lease = Lease(());
+        let mine =
+            KEPT.owner.load(Ordering::Relaxed) == me && KEPT.instance.load(Ordering::Relaxed) == id;
+        if before == KEPT_IDLE && !mine {
+            // The subscriptions of another call of the process: they end here.
+            let _ = lease.sharing().end();
+        }
+        KEPT.owner.store(me, Ordering::Relaxed);
+        KEPT.instance.store(id, Ordering::Relaxed);
+        Some(lease)
+    }
+
+    /// Ends the subscriptions at the place when `fits` says they are the caller's concern; no
+    /// call of the place is on its way (a handler's or another thread's call that holds it ends
+    /// its own subscriptions at its end when its result says so).
+    fn end_if(fits: impl FnOnce(&Sharing) -> bool) {
+        if KEPT
+            .state
+            .compare_exchange(KEPT_IDLE, KEPT_BUSY, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        // SAFETY: `BUSY` is ours.
+        let sharing = unsafe { &mut *KEPT.sharing.get() };
+        if fits(sharing) {
+            let _ = sharing.end();
+            KEPT.state.store(KEPT_FREE, Ordering::Release);
+        } else {
+            KEPT.state.store(KEPT_IDLE, Ordering::Release);
+        }
+    }
+
+    /// The descriptor `fd` closed: subscriptions that hold its description end now, so that the
+    /// description closes with the descriptor (a peer sees the end of a pipe).
+    fn closed(fd: u32) {
+        Self::end_if(|sharing| {
+            sharing
+                .gathered
+                .as_ref()
+                .is_some_and(|g| g.items[..g.len].iter().any(|item| item.fd == fd as i32))
+        });
+    }
+
+    /// Instance `id` is closed.
+    fn dropped(id: u32) {
+        if KEPT.instance.load(Ordering::Relaxed) == id {
+            Self::end_if(|_| true);
+        }
+    }
+
+    /// A fork copies the process: nothing of the subscriptions goes into the child.
+    fn forking() {
+        Self::end_if(|_| true);
+    }
+
+    /// The thread `me` ends: its subscriptions end with it.
+    fn ended(me: u64) {
+        if KEPT.owner.load(Ordering::Relaxed) == me {
+            Self::end_if(|_| true);
+        }
+    }
+}
+
+impl Lease {
+    fn sharing(&mut self) -> &mut Sharing {
+        // SAFETY: the lease is the holder of `BUSY`.
+        unsafe { &mut *KEPT.sharing.get() }
+    }
+
+    /// The call is over and the subscriptions stay for the next one.
+    fn keep(self) {
+        KEPT.state.store(KEPT_IDLE, Ordering::Release);
+    }
+
+    /// The call is over and the subscriptions end.
+    fn end(mut self) -> Result<(), i32> {
+        let ended = self.sharing().end();
+        KEPT.state.store(KEPT_FREE, Ordering::Release);
+        ended
+    }
 }
 
 /// The wait on the instance's records that are not fast, kept for the whole
@@ -1200,7 +1346,10 @@ impl Sharing {
     fn end(&mut self) -> Result<(), i32> {
         self.gathered = None;
         let closed = if core::mem::take(&mut self.built) {
-            self.watching.close(self.net.as_mut())
+            let closed = self.watching.close(self.net.as_mut());
+            // The descriptions go back with the subscriptions.
+            self.watching.unpin();
+            closed
         } else {
             Ok(())
         };
@@ -1662,6 +1811,7 @@ pub fn release(id: u32) {
     let Some((set, after_fork, pages, by_fd, kq)) = taken else {
         return;
     };
+    Kept::dropped(id);
     if kq >= 0 && !after_fork {
         fastnet::close_raw(kq);
     }
@@ -1676,6 +1826,16 @@ pub fn release(id: u32) {
             unsafe { crate::allocation::unmap_pages(page, 4096) };
         }
     }
+}
+
+/// A fork is about to copy the process: the subscriptions the thread keeps between calls end.
+pub fn forking() {
+    Kept::forking();
+}
+
+/// The thread `id` (its number in the layer's table) ends: its subscriptions end with it.
+pub fn thread_ended(id: u64) {
+    Kept::ended(id);
 }
 
 /// The child of a fork: its instances are the parent's, whose set the
@@ -1746,6 +1906,7 @@ fn closed_of_instances(fd: u32) {
     });
     mark(&WATCHED, fd, false);
     mark(&EDGE_FDS, fd, false);
+    Kept::closed(fd as u32);
     for id in flush_ids.into_iter().flatten() {
         let _ = flush(id);
     }

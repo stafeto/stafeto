@@ -1323,8 +1323,11 @@ rules_stack(int t)
     ok("stack_rules");
 }
 
-/* The subscriptions of the loop are built once for a call and again when the
- * records change (stafeto_probe_watch_builds counts the builds). */
+/* The subscriptions of the loop are built once for the first call that sleeps
+ * and kept for the next calls of the thread on the instance, and built again
+ * when the records change (stafeto_probe_watch_builds counts the builds). They
+ * end with a close of a descriptor they hold: the peer sees the end of its pipe
+ * at once. */
 static int watch_epfd, watch_pipe[2];
 static volatile uint64_t watch_written;
 
@@ -1370,8 +1373,16 @@ rules_watch(int t)
     REQUIRE(epoll_wait(watch_epfd, out, 8, 300) == 0);
     REQUIRE(stafeto_probe_watch_builds() - before == 1);
 
+    /* The next calls with the same records build nothing: the subscriptions of
+     * the call before are the ones they use. */
+    before = stafeto_probe_watch_builds();
+    REQUIRE(epoll_wait(watch_epfd, out, 8, 50) == 0);
+    REQUIRE(epoll_wait(watch_epfd, out, 8, 50) == 0);
+    REQUIRE(stafeto_probe_watch_builds() - before == 0);
+
     /* A record another thread adds is built in at the next tick, and the
-     * write that follows ends the call within 20 ms: two builds. */
+     * write that follows ends the call within 20 ms: one build (the subscriptions
+     * kept do not hold the new record, so they are made again). */
     before = stafeto_probe_watch_builds();
     REQUIRE(pthread_create(&thread, NULL, watch_thread, NULL) == 0);
     n = epoll_wait(watch_epfd, out, 8, 3000);
@@ -1379,11 +1390,40 @@ rules_watch(int t)
     REQUIRE(n == 1 && out[0].data.ptr == (void *)9);
     REQUIRE(watch_written != 0 && started - watch_written <= 20);
     REQUIRE(pthread_join(thread, NULL) == 0);
-    REQUIRE(stafeto_probe_watch_builds() - before == 2);
+    REQUIRE(stafeto_probe_watch_builds() - before == 1);
     {
         char byte;
 
         REQUIRE(read(watch_pipe[0], &byte, 1) == 1);
+    }
+
+    /* A descriptor the kept subscriptions hold closes: its description goes with
+     * it, so the writer of the pipe gets EPIPE at once, with no call of the loop
+     * between. */
+    {
+        int held[2];
+        struct sigaction ignore, previous;
+
+        REQUIRE(pipe(held) == 0);
+        ev.events = EPOLLIN;
+        ev.data.ptr = (void *)5;
+        REQUIRE(epoll_ctl(watch_epfd, EPOLL_CTL_ADD, held[0], &ev) == 0);
+        REQUIRE(epoll_wait(watch_epfd, out, 8, 30) == 0);
+        before = stafeto_probe_watch_builds();
+        REQUIRE(epoll_wait(watch_epfd, out, 8, 30) == 0);
+        REQUIRE(stafeto_probe_watch_builds() - before == 0);
+        memset(&ignore, 0, sizeof(ignore));
+        ignore.sa_handler = SIG_IGN;
+        REQUIRE(sigaction(SIGPIPE, &ignore, &previous) == 0);
+        REQUIRE(close(held[0]) == 0);
+        errno = 0;
+        REQUIRE(write(held[1], "x", 1) == -1 && errno == EPIPE);
+        REQUIRE(sigaction(SIGPIPE, &previous, NULL) == 0);
+        close(held[1]);
+        /* Without it the next call makes its subscriptions again. */
+        before = stafeto_probe_watch_builds();
+        REQUIRE(epoll_wait(watch_epfd, out, 8, 30) == 0);
+        REQUIRE(stafeto_probe_watch_builds() - before == 1);
     }
 
     /* Under load, with events in each call: no more builds than ticks. */
