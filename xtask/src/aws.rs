@@ -138,7 +138,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo]] [--profile] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
-       xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
+       xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
        xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--session S]
        xtask aws clean --session S [--keep-image]
@@ -3384,11 +3384,12 @@ fn neighbour(args: &[String]) -> Result<(), String> {
     let script = s.dir.join("neighbour.sh");
     std::fs::write(&script, NEIGHBOUR_SCRIPT).map_err(|e| e.to_string())?;
     let ami = neighbour_ami()?;
+    let ty = flag(args, "--type").unwrap_or_else(|| "t4g.small".to_string());
     let (id, started) = launch(
         &s,
         &Launch {
             ami: &ami,
-            ty: "t4g.small",
+            ty: &ty,
             user_data: Some(&script),
             extra_snapshot: snapshot.as_deref(),
             group: None,
