@@ -929,7 +929,7 @@ fn valid_path(p: &str) -> bool {
 
 /// The unstripped files of the programs of the image of the profile, by the name of the record's
 /// program: the linker's files of the services (`target/<triple>/release/<package>`), and the
-/// POSIX program the worker is (`nginx-fast`).
+/// POSIX program the worker is (`nginx-fast`) with the library it loads.
 fn profile_elfs() -> Vec<(String, PathBuf)> {
     let target = crate::target_dir();
     let mut out: Vec<(String, PathBuf)> = crate::aws_programs()
@@ -945,6 +945,12 @@ fn profile_elfs() -> Vec<(String, PathBuf)> {
     let fast = target.join("libc-so").join("programs").join("nginx-fast");
     if fast.is_file() {
         out.push(("nginx-fast".to_owned(), fast));
+        // The shared library of the POSIX programs: linked at its own address (0x4000000), clear
+        // of the program's.
+        let libc = target.join("libc-so").join("libc.so");
+        if libc.is_file() {
+            out.push(("nginx-fast+libc.so".to_owned(), libc));
+        }
     }
     out
 }

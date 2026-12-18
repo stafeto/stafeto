@@ -205,6 +205,15 @@ pub struct Flat {
     pub by_process: BTreeMap<u16, u64>,
 }
 
+/// Whether the file `file` belongs to the image `name`: the image's own file, or a file of the
+/// libraries it loads, named `<image>+<library>` (`nginx-fast+libc.so`).
+fn of_image(file: &str, name: &str) -> bool {
+    file == name
+        || file
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('+'))
+}
+
 /// Folds the samples of `cap` into functions. The image of a process is the
 /// one `names` (the user's choice) or the capture names; a process with no
 /// name takes the only image that holds the address.
@@ -220,8 +229,8 @@ pub fn flat(cap: &Capture, images: &[Symbols], names: &BTreeMap<u16, String>) ->
         let found = match named {
             Some(name) => images
                 .iter()
-                .find(|i| i.image == *name)
-                .and_then(|i| i.lookup(s.pc).map(|f| (i, f))),
+                .filter(|i| of_image(&i.image, name))
+                .find_map(|i| i.lookup(s.pc).map(|f| (i, f))),
             None => {
                 let mut all = images.iter().filter_map(|i| i.lookup(s.pc).map(|f| (i, f)));
                 match (all.next(), all.next()) {
@@ -376,7 +385,8 @@ pub fn kernel_share_tenths(cap: &Capture) -> Option<u64> {
 
 /// The profile of a capture for each image: the samples of the processes the names (`names`, then
 /// the capture's own, then `unnamed` for a serial that has none) put on one image, a flat profile
-/// of that image's functions, with the percent of the image's samples and of all samples. Images
+/// of that image's functions, with the percent of the image's samples and of all samples. A
+/// serial with no name takes `unnamed` only when it holds a fiftieth of the samples. Images
 /// with under a tenth of a percent of all samples are left out.
 pub fn render_by_image(
     cap: &Capture,
@@ -391,9 +401,15 @@ pub fn render_by_image(
     }
     let serials_seen: std::collections::BTreeSet<u16> =
         cap.samples.iter().map(|s| s.process).collect();
+    // A POSIX process the report of init does not name is read as `unnamed` when it holds at
+    // least a fiftieth of the samples (the worker); the shells and the commands that ran for a
+    // moment stay together as `(unnamed)`.
     if let Some(default) = unnamed {
         for p in &serials_seen {
-            all.entry(*p).or_insert_with(|| default.to_owned());
+            let n = cap.samples.iter().filter(|s| s.process == *p).count() as u64;
+            if n * 50 >= cap.samples.len() as u64 {
+                all.entry(*p).or_insert_with(|| default.to_owned());
+            }
         }
     }
     let mut groups: BTreeMap<String, Vec<u16>> = BTreeMap::new();
@@ -455,8 +471,13 @@ pub fn render_by_image(
         ));
         out.push_str("  samples  percent  of-all  function\n");
         for r in f.rows.iter().take(top) {
+            let library = r
+                .image
+                .strip_prefix(image.as_str())
+                .and_then(|l| l.strip_prefix('+'))
+                .map_or(String::new(), |l| format!(" [{l}]"));
             out.push_str(&format!(
-                "{:9}  {:>7}  {:>6}  {}\n",
+                "{:9}  {:>7}  {:>6}  {}{library}\n",
                 r.samples,
                 percent(r.samples, n),
                 percent(r.samples, total),
@@ -1225,6 +1246,35 @@ mod tests {
         assert!(hot.trim_start().starts_with("100 "), "{hot}");
         assert!(text.contains("unresolved"), "{text}");
         assert!(text.contains("10  "), "{text}");
+    }
+
+    #[test]
+    fn the_files_of_the_libraries_of_an_image_resolve_its_samples_and_a_short_process_stays_unnamed()
+     {
+        // The program holds 0x200100.., the library 0x4000000..; serial 8 is a process of 2 of 1000
+        // samples (the 50th is the bar), serial 9 one of 1.
+        let mut rows = vec![(0x200104, 7); 600];
+        rows.extend(vec![(0x4000010, 7); 300]);
+        rows.extend(vec![(0x200104, 8); 20]);
+        rows.push((0x200104, 9));
+        let record = record_of(&rows);
+        let lib = Symbols::from_nm(
+            "pc-probe+libc.so",
+            "0000000004000000 0000000000000100 T memcpy\n",
+        );
+        let images = [images().remove(0), lib];
+        let text =
+            profile_record(&record, "", &images, &BTreeMap::new(), Some("pc-probe"), 5).unwrap();
+        assert!(text.contains("memcpy [libc.so]"), "{text}");
+        assert!(
+            text.contains("== pc-probe (processes [7, 8]): 920 samples"),
+            "{text}"
+        );
+        assert!(
+            text.contains("== (unnamed) (processes [9]): 1 samples")
+                || !text.contains("processes [9]"),
+            "{text}"
+        );
     }
 
     #[test]

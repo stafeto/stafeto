@@ -393,3 +393,16 @@ percent and function, with the unresolved samples in the denominator.
 `cargo xtask pc-profile` runs the probe on QEMU and requires the busy function on
 top; `cargo xtask pc-breaks` shows that a wrong address, a fixed period and a
 catch-up burst each fail. Profiled runs stay out of throughput medians.
+
+On AWS the machine has no way out but its console, so the program `tests/pc-capture`
+(library `lib/pcfold`) folds the samples in the guest by CPU, process, thread and
+address, writes the fold as a compact record (`PCF1`, varints, addresses as steps from
+the one before), wraps it in gzip of stored blocks and base64, and puts it between
+`STAFETO-BEGIN profile.pcf` and `STAFETO-END profile.pcf`, the framing `aws bench`
+reads. It captures once, when a load of 8 s has ended (the trigger of `pcfold`). A fold
+longer than 40 KiB is shortened by cutting the addresses to larger lines. `cargo xtask
+aws image --profile` builds the image, `cargo xtask aws bench --profile` reads the record and
+prints the flat profile of each image (see docs/aws-bench.md), and `cargo xtask profile
+RECORD --console LOG --image-dir DIR --unnamed nginx-fast` does the same from files.
+`cargo xtask pc-capture` runs the capture program on QEMU and checks that the record
+comes back through the console format with the hot function on top.
