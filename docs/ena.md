@@ -107,3 +107,11 @@ that the watchdog notices within the hint plus the cover of the table, that the 
 frames back, that one late completion asks for nothing, and that a down link and a refused frame
 count nothing. `cargo xtask ena-breaks` includes `break-no-txwd` of `netd`, which switches the
 watchdog off: the same tests must fail with it.
+
+## Frames in several buffers (large frames, step 4 of the parity plan)
+
+The device cuts a frame longer than one buffer of receiving (2 036 bytes after the 12-byte header) into several descriptors: the first completion carries the first flag, the last one the last flag, and the flags of the sums are the last one's (as in the reference driver). `Io::rx_frame` gathers the buffers of one frame in the order of the wire (`Taken::Frame`, at most `PIECES_MAX` = 5 pieces, which the largest frame of a jumbo wire needs: 9 001 bytes of MTU and 14 of header). A frame that took more pieces, and the pieces that follow it up to its last, come back in `Taken::Dropped` for the owner to give to the device again. A continuation with no first piece, a first piece inside a frame and a piece longer than its buffer are the device out of step (`Bad::Unknown`, the owner asks for a reset).
+
+A frame of sending that lies in several buffers takes one descriptor for each (`Io::tx_submit_chain`): the first carries the first flag and the number of its buffer as the request of the completion, the last carries the last flag, and only the first asks for the completion, as the reference driver writes them. The device completes the frame once, and the completion frees all its descriptors.
+
+The MTU the bring-up sets is the owner's (`Ena::set_mtu`, 1 500 by default), lowered to the `max_mtu` the device says. The model drops a frame longer than the MTU and 14 bytes and counts a frame of sending longer than that as a violation. The break `break-rx-continuation` throws away the pieces after the first (`cargo xtask ena-breaks`).

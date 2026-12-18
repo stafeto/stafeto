@@ -891,28 +891,52 @@ impl Inner {
         }
         while self.sqs[i].head != self.sqs[i].tail {
             let q = self.sqs[i];
-            let slot = usize::from(q.head % io::DEPTH);
-            let va = self.va(q.base) + slot * io::TX_DESC;
-            let d = self.mem_get(va, io::TX_DESC);
-            let word = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
-            let phase = u32::from((q.head / io::DEPTH).is_multiple_of(2));
-            if word(0) >> io::TX_PHASE_SHIFT & 1 != phase {
-                self.violations_push("a descriptor of sending with the wrong phase");
-                return;
+            // The descriptors of one frame: the first with the first flag and the request of the
+            // completion, the others with neither, the last with the last flag.
+            let mut frame = Vec::new();
+            let mut req = 0usize;
+            let mut at = q.head;
+            let mut first = true;
+            loop {
+                if at == q.tail {
+                    self.violations_push("a frame of sending without its last descriptor");
+                    return;
+                }
+                let slot = usize::from(at % io::DEPTH);
+                let va = self.va(q.base) + slot * io::TX_DESC;
+                let d = self.mem_get(va, io::TX_DESC);
+                let word = |k: usize| u32::from_le_bytes(d[k..k + 4].try_into().unwrap());
+                let phase = u32::from((at / io::DEPTH).is_multiple_of(2));
+                if word(0) >> io::TX_PHASE_SHIFT & 1 != phase {
+                    self.violations_push("a descriptor of sending with the wrong phase");
+                    return;
+                }
+                let flags = word(0);
+                if (flags & io::TX_FIRST != 0) != first || (flags & io::TX_COMP_REQ != 0) != first {
+                    self.violations_push(
+                        "a descriptor of sending with the first flag or the completion request in the wrong place",
+                    );
+                }
+                let len = (flags & io::TX_LEN_MASK) as usize;
+                if first {
+                    req = ((word(4) & io::TX_REQ_ID_LO_MASK) >> io::TX_REQ_ID_LO_SHIFT
+                        | (flags & io::TX_REQ_ID_HI_MASK) >> io::TX_REQ_ID_HI_SHIFT << 10)
+                        as usize;
+                }
+                let pa = u64::from(word(8)) | u64::from(word(12) & io::TX_ADDR_HI_MASK) << 32;
+                self.check_pa(pa, "a buffer of sending");
+                frame.extend_from_slice(&self.mem_get(self.va(pa), len));
+                at = at.wrapping_add(1);
+                first = false;
+                if flags & io::TX_LAST != 0 {
+                    break;
+                }
             }
-            let flags = word(0);
-            if flags & io::TX_FIRST == 0 || flags & io::TX_LAST == 0 || flags & io::TX_COMP_REQ == 0
-            {
-                self.violations_push("a descriptor of sending without first, last or completion");
+            if self.mtu != 0 && frame.len() > self.mtu as usize + 14 {
+                self.violations_push("a frame of sending longer than the MTU");
             }
-            let len = (flags & io::TX_LEN_MASK) as usize;
-            let req = (word(4) & io::TX_REQ_ID_LO_MASK) >> io::TX_REQ_ID_LO_SHIFT
-                | (flags & io::TX_REQ_ID_HI_MASK) >> io::TX_REQ_ID_HI_SHIFT << 10;
-            let pa = u64::from(word(8)) | u64::from(word(12) & io::TX_ADDR_HI_MASK) << 32;
-            self.check_pa(pa, "a buffer of sending");
-            let frame = self.mem_get(self.va(pa), len);
             self.sent.push(frame);
-            self.sqs[i].head = q.head.wrapping_add(1);
+            self.sqs[i].head = at;
             let mut c = vec_of(io::TX_CDESC);
             c[io::TX_CDESC_REQ_ID..][..2].copy_from_slice(&(req as u16).to_le_bytes());
             if self.scenario.lose_tx_completions {
@@ -925,49 +949,75 @@ impl Inner {
         }
     }
 
-    /// A frame from the wire into the next descriptor of receiving.
+    /// A frame from the wire into the next descriptor of receiving, or into as many as it
+    /// takes when it is longer than the buffer of one (each completes on its own, the first
+    /// with the first flag and the last with the last flag). A frame longer than the MTU, or
+    /// one that finds fewer descriptors than it needs, is dropped whole.
     fn receive(&mut self, frame: &[u8]) -> bool {
         let Some(i) = self.sq_of(true) else {
             return false;
         };
         let q = self.sqs[i];
-        if q.head == q.tail {
+        if q.head == q.tail || (self.mtu != 0 && frame.len() > self.mtu as usize + 14) {
             self.rx_dropped += 1;
             return false;
         }
-        let slot = usize::from(q.head % io::DEPTH);
-        let va = self.va(q.base) + slot * io::RX_DESC;
-        let d = self.mem_get(va, io::RX_DESC);
-        let phase = u8::from((q.head / io::DEPTH).is_multiple_of(2));
-        if d[io::RX_DESC_CTRL] & io::RX_CTRL_PHASE != phase {
-            self.violations_push("a descriptor of receiving with the wrong phase");
-            return false;
+        let mut left = frame;
+        let mut at = q.head;
+        let mut first = true;
+        let mut pieces = 0;
+        // The length of each buffer is its own descriptor's: the frame goes into as many
+        // as it fills, checked before anything is written.
+        let mut plan = Vec::new();
+        while first || !left.is_empty() {
+            if at == q.tail {
+                self.rx_dropped += 1;
+                return false;
+            }
+            let slot = usize::from(at % io::DEPTH);
+            let va = self.va(q.base) + slot * io::RX_DESC;
+            let d = self.mem_get(va, io::RX_DESC);
+            let phase = u8::from((at / io::DEPTH).is_multiple_of(2));
+            if d[io::RX_DESC_CTRL] & io::RX_CTRL_PHASE != phase {
+                self.violations_push("a descriptor of receiving with the wrong phase");
+                return false;
+            }
+            let length = usize::from(u16::from_le_bytes([d[0], d[1]]));
+            let req = u16::from_le_bytes([d[io::RX_DESC_REQ_ID], d[io::RX_DESC_REQ_ID + 1]]);
+            let pa = u64::from(u32::from_le_bytes(d[8..12].try_into().unwrap()))
+                | u64::from(u16::from_le_bytes([d[12], d[13]])) << 32;
+            self.check_pa(pa, "a buffer of receiving");
+            let take = left.len().min(length);
+            plan.push((pa, req, left[..take].to_vec()));
+            left = &left[take..];
+            at = at.wrapping_add(1);
+            first = false;
+            pieces += 1;
         }
-        let length = usize::from(u16::from_le_bytes([d[0], d[1]]));
-        let req = u16::from_le_bytes([d[io::RX_DESC_REQ_ID], d[io::RX_DESC_REQ_ID + 1]]);
-        let pa = u64::from(u32::from_le_bytes(d[8..12].try_into().unwrap()))
-            | u64::from(u16::from_le_bytes([d[12], d[13]])) << 32;
-        self.check_pa(pa, "a buffer of receiving");
-        if frame.len() > length {
-            self.rx_dropped += 1;
-            return false;
+        for (k, (pa, req, bytes)) in plan.into_iter().enumerate() {
+            let va = self.va(pa);
+            self.mem_put(va, &bytes);
+            let mut c = vec_of(io::RX_CDESC);
+            c[io::RX_CDESC_LENGTH..][..2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
+            c[io::RX_CDESC_REQ_ID..][..2].copy_from_slice(&req.to_le_bytes());
+            let mut status = 0;
+            if k == 0 {
+                status |= io::RX_STATUS_FIRST;
+            }
+            if k + 1 == pieces {
+                status |= io::RX_STATUS_LAST;
+                if self.sum_checked {
+                    status |= io::RX_STATUS_L4_CSUM_CHECKED;
+                }
+            }
+            c[0..4].copy_from_slice(&status.to_le_bytes());
+            self.post(usize::from(q.cq), c, |e, p| {
+                let mut w = u32::from_le_bytes(e[0..4].try_into().unwrap());
+                w = w & !io::RX_STATUS_PHASE | u32::from(p) << 24;
+                e[0..4].copy_from_slice(&w.to_le_bytes());
+            });
         }
-        let at = self.va(pa);
-        self.mem_put(at, frame);
-        self.sqs[i].head = q.head.wrapping_add(1);
-        let mut c = vec_of(io::RX_CDESC);
-        c[io::RX_CDESC_LENGTH..][..2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
-        c[io::RX_CDESC_REQ_ID..][..2].copy_from_slice(&req.to_le_bytes());
-        let mut status = io::RX_STATUS_FIRST | io::RX_STATUS_LAST;
-        if self.sum_checked {
-            status |= io::RX_STATUS_L4_CSUM_CHECKED;
-        }
-        c[0..4].copy_from_slice(&status.to_le_bytes());
-        self.post(usize::from(q.cq), c, |e, p| {
-            let mut w = u32::from_le_bytes(e[0..4].try_into().unwrap());
-            w = w & !io::RX_STATUS_PHASE | u32::from(p) << 24;
-            e[0..4].copy_from_slice(&w.to_le_bytes());
-        });
+        self.sqs[i].head = at;
         true
     }
 

@@ -106,7 +106,8 @@ const DEFAULT_RESET_NS: u64 = 3_000 * NS_PER_MS;
 /// Three failures in a row inside this window end the in-place recovery.
 const FAILURES: usize = 3;
 const FAILURE_WINDOW_NS: u64 = 60_000 * NS_PER_MS;
-/// The MTU the device is given (the stack runs at 1 500).
+/// The MTU the device is given unless the owner asks for another (`Ena::set_mtu`): the stack
+/// runs at 1 500.
 pub const MTU: u32 = 1500;
 
 /// How a register is read.
@@ -376,6 +377,8 @@ pub struct Ena<P: Platform> {
     /// A toggle of the MSI-X table was asked for, and is running.
     toggle_asked: bool,
     toggling: bool,
+    /// The MTU the bring-up sets (`set_mtu`), and the one the device took.
+    mtu: u32,
 }
 
 impl<P: Platform> Ena<P> {
@@ -453,6 +456,7 @@ impl<P: Platform> Ena<P> {
             cq_rx: 0,
             toggle_asked: false,
             toggling: false,
+            mtu: MTU,
         })
     }
 
@@ -514,6 +518,28 @@ impl<P: Platform> Ena<P> {
         self.bufs = Some(bufs);
         self.msix_table = msix_table;
         Ok(())
+    }
+
+    /// The MTU the bring-up asks the device for (before the first `poll`; 1 500 until then): a
+    /// value above what the device says it can take (`Info::max_mtu`) is lowered to it, and one
+    /// below 68 (RFC 791) is not taken.
+    pub fn set_mtu(&mut self, mtu: u32) {
+        if mtu >= 68 {
+            self.mtu = mtu;
+        }
+    }
+
+    /// The MTU the bring-up gave the device.
+    pub fn mtu(&self) -> u32 {
+        self.mtu_to_set()
+    }
+
+    fn mtu_to_set(&self) -> u32 {
+        if self.info.max_mtu >= 68 {
+            self.mtu.min(self.info.max_mtu)
+        } else {
+            self.mtu
+        }
     }
 
     /// Writes the MSI-X table again once, with the sequence of the first fill (everything
@@ -1298,9 +1324,10 @@ impl<P: Platform> Ena<P> {
                     },
                 );
             } else {
+                let mtu = self.mtu_to_set();
                 self.submit(adm::SET_FEATURE, Pending::Set { id: adm::MTU }, now, |e| {
                     e[adm::FEAT_ID] = adm::MTU;
-                    e[adm::FEAT_DATA + adm::MTU_VALUE..][..4].copy_from_slice(&MTU.to_le_bytes());
+                    e[adm::FEAT_DATA + adm::MTU_VALUE..][..4].copy_from_slice(&mtu.to_le_bytes());
                 });
             }
             return Event::Progress;
@@ -1327,8 +1354,10 @@ impl<P: Platform> Ena<P> {
                     now,
                 );
             }
-            self.p
-                .log(format_args!("ena: mtu {MTU} refused, status {status}"));
+            self.p.log(format_args!(
+                "ena: mtu {} refused, status {status}",
+                self.mtu_to_set()
+            ));
         }
         if at == 0 {
             self.p.log(format_args!(
