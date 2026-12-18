@@ -476,7 +476,6 @@ pub fn dist() -> Result<(), String> {
     build(None)?;
     let dir = directory();
     let packages = dir.join("pkg");
-    let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     pkg_sign::sign_command(&["--dir".to_string(), packages.display().to_string()])?;
     for image in [BASE_IMAGE, FULL_IMAGE] {
         pkg_sign::repack_command(&[
@@ -485,23 +484,34 @@ pub fn dist() -> Result<(), String> {
             packages.display().to_string(),
         ])?;
     }
-    repo::command(&{
-        let mut a = args(&["--from"]);
-        a.push(packages.display().to_string());
-        a.extend(args(&["--serial", "1"]));
-        if relative_index(version()) {
-            a.push("--relative".to_string());
-        } else {
-            a.push("--storage".to_string());
-        }
-        a
-    })?;
+    repo::command(&dist_index_args(&packages))?;
     pack(&crate::target_dir().join("dist"))
+}
+
+fn dist_index_args(packages: &Path) -> Vec<String> {
+    let mode = if relative_index(version()) {
+        "--relative"
+    } else {
+        "--storage"
+    };
+    vec![
+        "--from".into(),
+        packages.display().to_string(),
+        "--serial".into(),
+        "1".into(),
+        mode.into(),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_index_keeps_the_official_repository() {
+        let args = dist_index_args(Path::new("pkg"));
+        assert_eq!(repo::parse_options(&args).unwrap().repository, "stafeto");
+    }
 
     fn release_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("stafeto-rcheck-{tag}-{}", std::process::id()));
