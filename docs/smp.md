@@ -42,9 +42,9 @@ bounded, and how to measure them.
 | `OBJ_HOLD_MAX` | 4 000 | longest hold of `OBJ`, instructions (icount) |
 | `B4_MAX` | 32 000 | B_4, below |
 | `S5_ICOUNT_MAX` | 3 063 | S5 on one CPU, instructions |
-| `S5X_HVF_MAX` | 9 150 / 2 550 ns (GICv3), none yet (GICv2) | median of S5x on HVF in nanoseconds (ticks of the 24 MHz counter, 41.67 ns each, times the period): target in WFI / behind a lower thread; the guard of a regression |
+| `S5X_HVF_NS` | 9 150 / 2 550 ns (GICv3), none yet (GICv2) | median of S5x on HVF in nanoseconds (ticks of the 24 MHz counter, 41.67 ns each, times the period): target in WFI / behind a lower thread; the guard of a regression |
 
-`S5X_HVF_MAX` is the guard of a regression: it bounds the median, which a host
+`S5X_HVF_NS` is the guard of a regression: it bounds the median, which a host
 that preempts a vCPU leaves alone. The real-time limit of S5x bounds the longest
 request, and the board (stage 7) gives it.
 
@@ -121,7 +121,7 @@ preempted spent holding or waiting for the lock, so the board (stage 7) decides.
   longest hold; prints the table and the verdict of the rule; writes
   `target/measure/smp-<mode>.txt`.
 - `cargo xtask smp-probe [machine]`: the test init on 4 CPUs; on HVF it checks the
-  median of S5x against `S5X_HVF_MAX`, runs the litmus tests MP (release and
+  median of S5x against `S5X_HVF_NS`, runs the litmus tests MP (release and
   acquire) and SB (dmb) for up to 10^6 rounds (on HVF the forbidden outcomes
   are 0, and SB without dmb shows both threads reading 0 in 9 rounds of 10)
   and a lock torture of 250 ms (some 850 000 calls on HVF).

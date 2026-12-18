@@ -124,11 +124,9 @@ const NIGHTLY_BREAKS: [&str; 5] = [
     "net-try restart breaks",
 ];
 
-/// The long runs of random inputs (the fuzz targets of stafeto/stafeto#762) and of storage under
-/// stress (#774, #750): the name of each and the words after `cargo xtask` that run it. None
-/// exists yet, so the list is empty. The step `stress cases` of the group `nightly-stress` runs
-/// every entry of the list, each one on its own, and the group fails when one does.
-const NIGHTLY_STRESS: &[(&str, &[&str])] = &[];
+/// The name of each nightly stress case and the words after `cargo xtask`.
+/// The group runs the cases in order and fails when any case fails.
+const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"])];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {
@@ -549,6 +547,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy breaks", 213),
     ("layer-posix copy race", 42),
     ("layer-posix copy full", 57),
+    ("layer-posix copy full breaks", 50),
     ("layer-posix freeze", 45),
     ("layer-posix freeze breaks", 205),
     // The lane `SOLO` of the group `net` runs both (NET_NAMED) and prints no time for a probe of its
@@ -2854,6 +2853,24 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert!(workflow.contains(&format!("'[{all}]'")), "{all}");
+    }
+
+    #[test]
+    fn kani_runs_only_in_nightly_stress() {
+        assert!(NIGHTLY_STRESS.iter().any(|(_, args)| *args == ["kani"]));
+        assert!(
+            nightly_all_for(NIGHTLY_STRESS)
+                .iter()
+                .any(|g| g == "nightly-stress")
+        );
+        let nightly = select(all_steps(1), Some("nightly-stress"));
+        assert!(nightly.iter().any(|s| s.name == "stress cases"));
+        let regular = select(all_steps(1), None);
+        assert!(
+            regular
+                .iter()
+                .all(|s| s.name != "stress cases" && s.name != "kani")
+        );
     }
 
     /// The parts of the breaks of `lib/datafs` together are every break, each in one part.

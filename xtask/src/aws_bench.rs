@@ -927,6 +927,73 @@ fn valid_path(p: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
+/// The unstripped files of the programs of the image of the profile, by the name of the record's
+/// program: the linker's files of the services (`target/<triple>/release/<package>`), and the
+/// POSIX program the worker is (`nginx-fast`) with the library it loads.
+fn profile_elfs() -> Vec<(String, PathBuf)> {
+    let target = crate::target_dir();
+    let mut out: Vec<(String, PathBuf)> = crate::aws_programs()
+        .iter()
+        .map(|p| {
+            (
+                p.0.to_owned(),
+                crate::cargo_output(&target, crate::PROGRAM_TARGET, crate::BOOT_PROFILE, p.1),
+            )
+        })
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    let fast = target.join("libc-so").join("programs").join("nginx-fast");
+    if fast.is_file() {
+        out.push(("nginx-fast".to_owned(), fast));
+        // The shared library of the POSIX programs: linked at its own address (0x4000000), clear
+        // of the program's.
+        let libc = target.join("libc-so").join("libc.so");
+        if libc.is_file() {
+            out.push(("nginx-fast+libc.so".to_owned(), libc));
+        }
+    }
+    out
+}
+
+/// The program the POSIX processes the init report does not name are read as: the worker of
+/// nginx-fast is the only one of them that runs while the ceiling is measured.
+const PROFILE_UNNAMED: &str = "nginx-fast";
+
+/// The profile of the record the capture program put on the console of the stafeto server: the
+/// flat profile of each image, from the unstripped files of the programs, with the serials the
+/// init report names. Written to `profile.txt` in `out` and returned.
+fn profile_report(out: &Path, record: &[u8], consoles: &str) -> Result<String, String> {
+    let elfs = profile_elfs();
+    if elfs.is_empty() {
+        return Err("no unstripped file of a program of the image is built".into());
+    }
+    let mut images = Vec::new();
+    for (name, path) in &elfs {
+        match crate::pc_profile::symbols_of(name, path) {
+            Ok(s) => images.push(s),
+            Err(e) => eprintln!("bench: no symbols of {name}: {e}"),
+        }
+    }
+    let text = crate::pc_profile::profile_record(
+        record,
+        consoles,
+        &images,
+        &BTreeMap::new(),
+        Some(PROFILE_UNNAMED),
+        25,
+    )?;
+    let text = format!(
+        "images read: {}\nserials of POSIX processes (no name from init) are read as {PROFILE_UNNAMED}\n{text}",
+        images
+            .iter()
+            .map(|i| i.image.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    std::fs::write(out.join("profile.txt"), &text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let stafeto_ami = flag(args, "--stafeto-ami").ok_or("bench needs --stafeto-ami")?;
     let ty = flag(args, "--type").unwrap_or_else(|| BENCH_TYPE.into());
@@ -977,6 +1044,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         None => neighbour_ami()?,
     };
     let diag = args.iter().any(|a| a == "--diag");
+    // The image is the one of `aws image --profile`: the capture program puts the record of the
+    // profile of the program counter on the console of the stafeto server after the first
+    // ceiling, and the sampler costs time, so the runs stay out of the medians of throughput.
+    let profile = args.iter().any(|a| a == "--profile");
+    if profile {
+        println!(
+            "bench: --profile: the runs of this session carry the cost of the sampler and stay out of the medians"
+        );
+    }
     let s = Session::open(flag(args, "--session"))?;
     let expires = utc_stamp(now_epoch() + lifetime * 3600);
     let started = Instant::now();
@@ -1079,9 +1155,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             let _ = std::fs::write(out.join(name), console(&stafeto_id).unwrap_or_default());
         };
         let mut polls = 0u32;
+        let mut profile_record: Option<Vec<u8>> = None;
+        let mut profile_console = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(15));
             polls += 1;
+            // The record of the profile comes on the console of the stafeto server, which keeps
+            // its last 64 KiB; the program puts it out three times, 30 s apart.
+            if profile && profile_record.is_none() {
+                let text = console(&stafeto_id).unwrap_or_default();
+                if let Some(rec) = records(&text).remove("profile.pcf") {
+                    let _ = std::fs::write(out.join("records").join("profile.pcf"), &rec);
+                    let _ = std::fs::write(out.join("stafeto-console-profile.log"), &text);
+                    println!("bench: record profile.pcf ({} bytes)", rec.len());
+                    profile_record = Some(rec);
+                    profile_console = text;
+                }
+            }
             // The console of the stafeto server keeps its last 64 KiB: a copy every five
             // minutes, so the counters of the whole run (init's report of the CPU time, the
             // network service's lines) are on disk.
@@ -1115,6 +1205,26 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         // The console of an instance trails the instance by up to a minute.
         std::thread::sleep(Duration::from_secs(60));
         save_server_console("stafeto-console-after.log");
+        if profile {
+            let after =
+                std::fs::read_to_string(out.join("stafeto-console-after.log")).unwrap_or_default();
+            // The last copy of the record on the console after the run, if none came before.
+            if profile_record.is_none() {
+                profile_record = records(&after).remove("profile.pcf");
+            }
+            match &profile_record {
+                None => eprintln!(
+                    "bench: no record profile.pcf came on the console of the stafeto server (is the image the one of `aws image --profile`?)"
+                ),
+                Some(rec) => {
+                    let consoles = format!("{profile_console}\n{after}");
+                    match profile_report(&out, rec, &consoles) {
+                        Ok(text) => println!("{text}"),
+                        Err(e) => eprintln!("bench: the profile: {e}"),
+                    }
+                }
+            }
+        }
         if consoles.contains(FAILED_LINE) {
             let why = got
                 .get("failed.txt")

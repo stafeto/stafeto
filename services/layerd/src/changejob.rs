@@ -402,6 +402,8 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     /// The number of the work file the call in hand names, taken once: a call that is an order is
     /// asked again until the answer is there, and must be the same order each time (`work_once`).
     work_next: u32,
+    /// `Core::walk_ends` when the order the job waits for was posted.
+    walk_seen: u32,
     ino: u64,
     written: usize,
     err: Option<Status>,
@@ -498,6 +500,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
             handle: 0,
             work: 0,
             work_next: 0,
+            walk_seen: 0,
             ino: 0,
             written: 0,
             err: None,
@@ -846,6 +849,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         // A call of the step is an order and its answer is not there: the job asks again when the
         // thread has answered.
         if matches!(&step, Err(Stop::Status(s)) if crate::volume::is_wait(s)) {
+            job.walk_seen = self.walk_ends;
             return ChangeStep::Posted;
         }
         // The number of a work file lasts for the asking again of one call only.
@@ -853,10 +857,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         // The first call that changes the volume met the walk of the data service: nothing was
         // changed, and the job takes the same step again at the next notice.
         if matches!(&step, Err(Stop::Status(Status::Unknown(d::WALKING)))) {
-            self.walk_hold = true;
             // The change thread asked the data file service to tell the end of the walk: the hold
-            // lasts until it does.
-            self.walk_wait = posts;
+            // lasts until it does, unless it did since the order was posted.
+            if !self.hold_for_walk(posts, job.walk_seen) {
+                return ChangeStep::More;
+            }
             return ChangeStep::Walking;
         }
         let result = match step {

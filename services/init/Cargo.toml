@@ -90,6 +90,11 @@ table-aws = []
 # `cost`: init prints the CPU time of the records and of the CPUs every 10 s (cost.rs), for the
 # measurement of where the time of a request goes; only the image of that measurement has it.
 cost = []
+# `pc-capture`: the image of the profile of the program counter (`cargo xtask aws image --profile`): the
+# record of the capture program takes the place of the power button's service in the table of EC2,
+# and the report of the CPU time (`cost`) tells the serial of the process of each record, which the
+# kernel's samples carry.
+pc-capture = ["cost"]
 table-aws-qemu = []
 table-rtbench-vz = []
 table-rtbench-posix = []

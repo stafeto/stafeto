@@ -3,9 +3,9 @@
 
 //! The table of the shell on EC2 (t4g.small): the dialog of
 //! `ramfs::BUSYBOX_DIALOG_TABLE` with the 16550 the SPCR names for the
-//! console, polled, and nothing that needs Virtio, NVMe or the network
-//! device besides the ENA's service `net` (polled, optional): no Virtio
-//! window. The entropy service has no driver here (the t4g has no device of
+//! console, polled, and no Virtio window. The optional ENA service `net`
+//! and NVMe service `datadisk` each bind two MSI-X vectors.
+//! The entropy service has no driver here (the t4g has no device of
 //! random bytes): the boot loader puts the seed it took from the firmware
 //! in the device tree, the kernel gives it to init, and init to the
 //! service (`ENTROPY`). The package service (`pkgd`) keeps its store in memory, on the
@@ -13,7 +13,8 @@
 //! `pkg` are gone after a reboot, since their store is in memory whatever the root holds. The second EBS volume of
 //! the image (`/dev/sdf`, 2 GiB) is the data volume: the disk service `datadisk` serves it
 //! only when the name EBS gives it is `sdf`, `datafs` keeps the files of `/data` on it, and
-//! `datakey` keeps the SSH host key there. An instance launched without that volume leaves
+//! `datakey` keeps the SSH host key there. With a layered root the live layer also
+//! keeps changes on that volume. An instance launched without that volume leaves
 //! `datadisk` out and makes a new host key at each boot.
 
 use super::{
@@ -509,13 +510,54 @@ pub const LAUNCHER_LAYERED: Record = Record {
     ..LAUNCHER
 };
 
+/// The capture of the sampler of the program counter (tests/pc-capture, `cargo xtask aws image
+/// --profile`): a client of init with the console and the kernel's counters (KSTATS, `log`), which
+/// waits for a load and then the quiet after it and writes the fold of the samples to the
+/// console. In the image of the profile it takes the place of the power button's service.
+#[cfg(feature = "pc-capture")]
+pub const PC_CAPTURE: Record = Record {
+    name: "pc-capture",
+    program: "pc-capture",
+    quota: 64 * PAGE,
+    args: b"",
+    log: true,
+    ..super::pc_probe::PROBE
+};
+
+/// The table of the shell on EC2 with the layer service for the image of the profile: the table
+/// with the layer service, the record of the capture replacing the power service's.
+#[cfg(feature = "pc-capture")]
+const TABLE_PROFILE: &[Record] = &{
+    const N: usize = 16;
+    assert!(TABLE_LAYERED.len() == N);
+    let mut out = [TABLE_LAYERED[0]; N];
+    let mut at = 0;
+    let mut swapped = 0;
+    while at < N {
+        out[at] = if same(TABLE_LAYERED[at].name, super::POWER_SERVICE) {
+            swapped += 1;
+            PC_CAPTURE
+        } else {
+            TABLE_LAYERED[at]
+        };
+        at += 1;
+    }
+    assert!(swapped == 1);
+    out
+};
+
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
 /// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
+#[cfg(not(feature = "pc-capture"))]
 pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
     TABLE_LAYERED
 } else {
     TABLE_PLAIN
 };
+
+/// The table of the image of the profile (feature `pc-capture`).
+#[cfg(feature = "pc-capture")]
+pub const TABLE: &[Record] = TABLE_PROFILE;
 
 /// The table of the shell on EC2 without the layer service.
 const TABLE_PLAIN: &[Record] = &[
@@ -708,6 +750,7 @@ mod tests {
     /// t4g sample: the device `GPO0` (`ARMH0061`) with Memory32Fixed 0x09030000 of 0x1000 bytes,
     /// the Extended Interrupt 39 (level), and `_AEI` with a rising-edge GpioInt on pin 3 whose
     /// method `_E03` notifies the power button.
+    #[cfg(not(feature = "pc-capture"))]
     #[test]
     fn the_power_record_is_the_gpio_block_the_dsdt_names_with_its_interrupt_and_pin() {
         let dsdt =
@@ -779,6 +822,7 @@ mod tests {
 
     /// The table with `power` passes the check of the name (`check_power`), and the stop goes
     /// in waves with `power` in the first and the console's driver last.
+    #[cfg(not(feature = "pc-capture"))]
     #[test]
     fn power_stops_in_the_first_wave_and_the_console_last() {
         {
@@ -808,6 +852,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "pc-capture"))]
     #[test]
     fn a_power_record_that_is_a_client_or_connects_to_the_process_service_is_refused() {
         let mut client = *TABLE_PLAIN.iter().find(|r| r.name == "power").unwrap();
@@ -1241,6 +1286,24 @@ mod tests {
         );
         assert!(crate::table::check(TABLE_LAYERED).is_ok());
         assert!(crate::table::check(QEMU_TABLE_LAYERED).is_ok());
+    }
+
+    #[cfg(feature = "pc-capture")]
+    #[test]
+    fn the_table_of_the_profile_swaps_the_power_service_for_the_capture_and_passes_the_check() {
+        assert_eq!(TABLE.len(), TABLE_LAYERED.len());
+        assert!(crate::table::check(TABLE).is_ok());
+        assert!(TABLE.iter().all(|r| r.name != crate::table::POWER_SERVICE));
+        let c = TABLE.iter().find(|r| r.name == "pc-capture").unwrap();
+        assert!(c.log && c.console && c.connects.is_empty());
+        assert_eq!(c.program, "pc-capture");
+        let others = |t: &[Record]| {
+            t.iter()
+                .filter(|r| r.name != "pc-capture" && r.name != crate::table::POWER_SERVICE)
+                .map(|r| r.name)
+                .collect::<std::vec::Vec<_>>()
+        };
+        assert_eq!(others(TABLE), others(TABLE_LAYERED));
     }
 
     #[test]

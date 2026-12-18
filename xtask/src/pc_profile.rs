@@ -42,7 +42,12 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 /// loop's own code and the entries.
 const HOT: &str = "pc_probe_hot";
 const COLD: &str = "pc_probe_cold";
-const HOT_MIN_PERCENT: u64 = 75;
+/// The hot loop's share of all samples; the probe's own `__rt_main` loop takes some (17 % in a
+/// run under host load), so the split of hot against cold is the sharper test.
+const HOT_MIN_PERCENT: u64 = 60;
+/// The hot loop's share of the samples of the hot and the cold loop together: the probe spends
+/// nine tenths of the spin in the hot one.
+const HOT_OF_PAIR_MIN_PERCENT: u64 = 80;
 const COLD_MIN_PERCENT: u64 = 1;
 const UNRESOLVED_MAX_PERCENT: u64 = 5;
 const SAMPLES_MIN: u64 = 300;
@@ -205,6 +210,15 @@ pub struct Flat {
     pub by_process: BTreeMap<u16, u64>,
 }
 
+/// Whether the file `file` belongs to the image `name`: the image's own file, or a file of the
+/// libraries it loads, named `<image>+<library>` (`nginx-fast+libc.so`).
+fn of_image(file: &str, name: &str) -> bool {
+    file == name
+        || file
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('+'))
+}
+
 /// Folds the samples of `cap` into functions. The image of a process is the
 /// one `names` (the user's choice) or the capture names; a process with no
 /// name takes the only image that holds the address.
@@ -220,8 +234,8 @@ pub fn flat(cap: &Capture, images: &[Symbols], names: &BTreeMap<u16, String>) ->
         let found = match named {
             Some(name) => images
                 .iter()
-                .find(|i| i.image == *name)
-                .and_then(|i| i.lookup(s.pc).map(|f| (i, f))),
+                .filter(|i| of_image(&i.image, name))
+                .find_map(|i| i.lookup(s.pc).map(|f| (i, f))),
             None => {
                 let mut all = images.iter().filter_map(|i| i.lookup(s.pc).map(|f| (i, f)));
                 match (all.next(), all.next()) {
@@ -304,6 +318,196 @@ pub fn render(cap: &Capture, f: &Flat, top: usize) -> String {
     out
 }
 
+/// The serials of the processes of the records of init, from the lines of the report of the CPU
+/// time that the image of the profile prints (`init: cost pcserial <program> <serial>`); the last
+/// line of a serial wins.
+pub fn serials(console: &str) -> BTreeMap<u16, String> {
+    let mut out = BTreeMap::new();
+    for line in console.lines() {
+        let Some(at) = line.find("init: cost pcserial ") else {
+            continue;
+        };
+        let w: Vec<&str> = line[at..].split_whitespace().collect();
+        if let [_, _, _, program, serial] = w.as_slice()
+            && let Ok(serial) = serial.parse::<u16>()
+        {
+            out.insert(serial, (*program).to_owned());
+        }
+    }
+    out
+}
+
+/// A record of the capture program (tests/pc-capture, `pcfold`) as a capture: a sample for every
+/// count of the entries (the ticks are not kept).
+pub fn from_record(d: &pcfold::Decoded, processes: BTreeMap<u16, String>) -> Capture {
+    let mut cap = Capture {
+        hz: d.hz,
+        processes,
+        done: true,
+        ..Capture::default()
+    };
+    for (cpu, c) in d.cpus.iter().enumerate() {
+        let written = d
+            .entries
+            .iter()
+            .filter(|e| e.cpu == cpu as u64)
+            .map(|e| e.count)
+            .sum();
+        cap.stats.push(CpuStats {
+            cpu: cpu as u64,
+            taken: c.taken,
+            kernel: c.kernel,
+            idle: c.idle,
+            period: c.period,
+            head: c.head,
+            written,
+        });
+    }
+    for e in &d.entries {
+        for _ in 0..e.count {
+            cap.samples.push(Sample {
+                cpu: e.cpu,
+                ticks: 0,
+                pc: e.pc,
+                thread: e.thread,
+                process: e.process,
+            });
+        }
+    }
+    cap
+}
+
+/// The share of the time the kernel ran among the deadlines of the sampler that came due while
+/// a CPU was not idle: a deadline that came due in the kernel is counted and skipped, so this is
+/// the kernel's share of the busy time of the CPUs, in tenths of a percent (None without any).
+pub fn kernel_share_tenths(cap: &Capture) -> Option<u64> {
+    let (taken, kernel) = cap
+        .stats
+        .iter()
+        .fold((0, 0), |(t, k), s| (t + s.taken, k + s.kernel));
+    (1000 * kernel).checked_div(taken + kernel)
+}
+
+/// The profile of a capture for each image: the samples of the processes the names (`names`, then
+/// the capture's own, then `unnamed` for a serial that has none) put on one image, a flat profile
+/// of that image's functions, with the percent of the image's samples and of all samples. A
+/// serial with no name takes `unnamed` only when it holds a fiftieth of the samples. Images
+/// with under a tenth of a percent of all samples are left out.
+pub fn render_by_image(
+    cap: &Capture,
+    images: &[Symbols],
+    names: &BTreeMap<u16, String>,
+    unnamed: Option<&str>,
+    top: usize,
+) -> String {
+    let mut all = names.clone();
+    for (p, n) in &cap.processes {
+        all.entry(*p).or_insert_with(|| n.clone());
+    }
+    let serials_seen: std::collections::BTreeSet<u16> =
+        cap.samples.iter().map(|s| s.process).collect();
+    // A POSIX process the report of init does not name is read as `unnamed` when it holds at
+    // least a fiftieth of the samples (the worker); the shells and the commands that ran for a
+    // moment stay together as `(unnamed)`.
+    if let Some(default) = unnamed {
+        for p in &serials_seen {
+            let n = cap.samples.iter().filter(|s| s.process == *p).count() as u64;
+            if n * 50 >= cap.samples.len() as u64 {
+                all.entry(*p).or_insert_with(|| default.to_owned());
+            }
+        }
+    }
+    let mut groups: BTreeMap<String, Vec<u16>> = BTreeMap::new();
+    for p in &serials_seen {
+        let image = all
+            .get(p)
+            .cloned()
+            .unwrap_or_else(|| "(unnamed)".to_owned());
+        groups.entry(image).or_default().push(*p);
+    }
+    let total = cap.samples.len() as u64;
+    let mut out = String::new();
+    out.push_str(&format!("samples {total}\n"));
+    for s in &cap.stats {
+        out.push_str(&format!(
+            "cpu {}: taken {} (in the ring {}), deadlines missed with the kernel running {}, with the CPU idle {}, period {} ticks\n",
+            s.cpu, s.taken, s.head, s.kernel, s.idle, s.period
+        ));
+    }
+    if let Some(k) = kernel_share_tenths(cap) {
+        out.push_str(&format!(
+            "kernel share of the busy time (deadlines due in the kernel over those due in the kernel or in EL0): {}.{}%\n",
+            k / 10,
+            k % 10
+        ));
+    }
+    let mut order: Vec<(String, Vec<u16>, u64)> = groups
+        .into_iter()
+        .map(|(image, serials)| {
+            let n = cap
+                .samples
+                .iter()
+                .filter(|s| serials.contains(&s.process))
+                .count() as u64;
+            (image, serials, n)
+        })
+        .collect();
+    order.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    for (image, serials, n) in order {
+        if n * 1000 < total {
+            continue;
+        }
+        let sub = Capture {
+            hz: cap.hz,
+            processes: all.clone(),
+            stats: Vec::new(),
+            samples: cap
+                .samples
+                .iter()
+                .filter(|s| serials.contains(&s.process))
+                .copied()
+                .collect(),
+            done: true,
+        };
+        let f = flat(&sub, images, &all);
+        out.push_str(&format!(
+            "\n== {image} (processes {serials:?}): {n} samples, {}% of all\n",
+            percent(n, total)
+        ));
+        out.push_str("  samples  percent  of-all  function\n");
+        for r in f.rows.iter().take(top) {
+            let library = r
+                .image
+                .strip_prefix(image.as_str())
+                .and_then(|l| l.strip_prefix('+'))
+                .map_or(String::new(), |l| format!(" [{l}]"));
+            out.push_str(&format!(
+                "{:9}  {:>7}  {:>6}  {}{library}\n",
+                r.samples,
+                percent(r.samples, n),
+                percent(r.samples, total),
+                r.function
+            ));
+        }
+        if f.rows.len() > top {
+            let rest: u64 = f.rows[top..].iter().map(|r| r.samples).sum();
+            out.push_str(&format!(
+                "{rest:9}  {:>7}  {:>6}  {} more functions\n",
+                percent(rest, n),
+                percent(rest, total),
+                f.rows.len() - top
+            ));
+        }
+        out.push_str(&format!(
+            "{:9}  {:>7}  {:>6}  unresolved (no function of the image holds the address)\n",
+            f.unresolved,
+            percent(f.unresolved, n),
+            percent(f.unresolved, total)
+        ));
+    }
+    out
+}
+
 /// The tenth to ninetieth percentile spread of the intervals between
 /// consecutive samples of each CPU, in tenths of `period` (0 when there are
 /// too few intervals to say).
@@ -357,6 +561,12 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
         return Err(format!(
             "{COLD} has {} of the samples, under {COLD_MIN_PERCENT}%",
             percent(cold, f.total)
+        ));
+    }
+    if hot * 100 < (hot + cold) * HOT_OF_PAIR_MIN_PERCENT {
+        return Err(format!(
+            "{HOT} has {} of the samples of the two loops, under {HOT_OF_PAIR_MIN_PERCENT}%",
+            percent(hot, hot + cold)
         ));
     }
     if f.unresolved * 100 > f.total * UNRESOLVED_MAX_PERCENT {
@@ -422,7 +632,7 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
 }
 
 /// The functions of the ELF file `path` as `name`.
-fn symbols_of(name: &str, path: &Path) -> Result<Symbols, String> {
+pub(crate) fn symbols_of(name: &str, path: &Path) -> Result<Symbols, String> {
     let nm = stdout_of(
         Command::new(llvm_tool("llvm-nm")?)
             .args(["-C", "--print-size", "--defined-only"])
@@ -440,11 +650,13 @@ fn symbols_of(name: &str, path: &Path) -> Result<Symbols, String> {
 
 /// `cargo xtask profile`.
 pub fn profile(args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo xtask profile LOG [--elf NAME=PATH]... [--image-dir DIR] [--process SERIAL=NAME]... [--top N]";
+    let usage = "usage: cargo xtask profile LOG [--elf NAME=PATH]... [--image-dir DIR] [--process SERIAL=NAME]... [--console FILE]... [--unnamed NAME] [--top N]";
     let mut log = None;
     let mut elfs: Vec<(String, PathBuf)> = Vec::new();
     let mut names = BTreeMap::new();
     let mut top = 30;
+    let mut consoles: Vec<String> = Vec::new();
+    let mut unnamed: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let value =
@@ -473,6 +685,8 @@ pub fn profile(args: &[String]) -> Result<(), String> {
                     n.to_owned(),
                 );
             }
+            "--console" => consoles.push(value(&mut it)?),
+            "--unnamed" => unnamed = Some(value(&mut it)?),
             "--top" => top = value(&mut it)?.parse().map_err(|e| format!("--top: {e}"))?,
             _ if log.is_none() => log = Some(a.clone()),
             _ => return Err(usage.to_owned()),
@@ -482,15 +696,55 @@ pub fn profile(args: &[String]) -> Result<(), String> {
     if elfs.is_empty() {
         return Err(format!("no ELF file given\n{usage}"));
     }
-    let text = std::fs::read_to_string(&log).map_err(|e| format!("{log}: {e}"))?;
-    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let cap = parse(&lines)?;
     let images = elfs
         .iter()
         .map(|(n, p)| symbols_of(n, p))
         .collect::<Result<Vec<_>, _>>()?;
+    let bytes = std::fs::read(&log).map_err(|e| format!("{log}: {e}"))?;
+    if bytes.starts_with(pcfold::MAGIC) {
+        // The record of the capture program (`aws bench --profile`): the serials of init's
+        // records come from the consoles.
+        let mut text = String::new();
+        for f in &consoles {
+            text.push_str(&std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?);
+            text.push('\n');
+        }
+        print!(
+            "{}",
+            profile_record(&bytes, &text, &images, &names, unnamed.as_deref(), top)?
+        );
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let cap = parse(&lines)?;
     print!("{}", render(&cap, &flat(&cap, &images, &names), top));
     Ok(())
+}
+
+/// The text of the profile of a record of the capture program: the names of the serials come
+/// from `console` (init's report), then from `names`; a serial still without one is `unnamed`.
+pub fn profile_record(
+    record: &[u8],
+    console: &str,
+    images: &[Symbols],
+    names: &BTreeMap<u16, String>,
+    unnamed: Option<&str>,
+    top: usize,
+) -> Result<String, String> {
+    let d = pcfold::decode(record)?;
+    let mut all = serials(console);
+    all.extend(names.iter().map(|(k, v)| (*k, v.clone())));
+    let cap = from_record(&d, BTreeMap::new());
+    let mut out = String::new();
+    out.push_str(&format!(
+        "record: {} entries, addresses cut to {} bytes, {} samples left out for room\n",
+        d.entries.len(),
+        1u64 << d.shift,
+        d.dropped
+    ));
+    out.push_str(&render_by_image(&cap, images, &all, unnamed, top));
+    Ok(out)
 }
 
 /// The probe on the kernel `variant` (the profile kernel, or one with a
@@ -514,6 +768,124 @@ fn run_probe(variant: Variant) -> Result<String, String> {
     let f = flat(&cap, &images, &BTreeMap::new());
     let report = render(&cap, &f, 8);
     verdict(&cap, &f).map_err(|e| format!("{e}\n{report}"))
+}
+
+const CAPTURE_IMAGE: &str = "boot-pc-capture.img";
+/// The capture program with its check on: the record `pc-probe` of init's table `table-pc-probe`
+/// runs the package `pc-capture`, which spins in the two functions of the probe and captures at
+/// once.
+const CAPTURE_PROGRAMS: [ImageProgram; 3] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-pc-probe"]),
+    ("uart", "uart", UART_STACK_SIZE, &[]),
+    ("pc-probe", "pc-capture", SVC_STACK_SIZE, &["check"]),
+];
+
+/// The verdict on the record the capture program wrote on the console: the number of samples it
+/// says it took is the number of samples in the record, the hot function is on top with most of
+/// the samples, the cold one is seen, and little is unresolved.
+pub fn capture_verdict(cap: &Capture, f: &Flat, reported: u64) -> Result<String, String> {
+    let share = |name: &str| {
+        f.rows
+            .iter()
+            .filter(|r| r.function.contains(name))
+            .map(|r| r.samples)
+            .sum::<u64>()
+    };
+    let (hot, cold) = (share(HOT), share(COLD));
+    if f.total != reported {
+        return Err(format!(
+            "the program says {reported} samples and the record has {}",
+            f.total
+        ));
+    }
+    if f.total < SAMPLES_MIN {
+        return Err(format!(
+            "{} samples, fewer than {SAMPLES_MIN} for a spin of 1.5 s",
+            f.total
+        ));
+    }
+    match f.rows.first() {
+        Some(top) if top.function.contains(HOT) => {}
+        top => return Err(format!("{HOT} is not on top: {top:?}")),
+    }
+    if hot * 100 < f.total * HOT_MIN_PERCENT {
+        return Err(format!(
+            "{HOT} has {} of the samples, under {HOT_MIN_PERCENT}%",
+            percent(hot, f.total)
+        ));
+    }
+    if cold * 100 < f.total * COLD_MIN_PERCENT {
+        return Err(format!(
+            "{COLD} has {} of the samples, under {COLD_MIN_PERCENT}%",
+            percent(cold, f.total)
+        ));
+    }
+    if hot * 100 < (hot + cold) * HOT_OF_PAIR_MIN_PERCENT {
+        return Err(format!(
+            "{HOT} has {} of the samples of the two loops, under {HOT_OF_PAIR_MIN_PERCENT}%",
+            percent(hot, hot + cold)
+        ));
+    }
+    if f.unresolved * 100 > f.total * UNRESOLVED_MAX_PERCENT {
+        return Err(format!(
+            "{} of the samples are unresolved, over {UNRESOLVED_MAX_PERCENT}%",
+            percent(f.unresolved, f.total)
+        ));
+    }
+    if cap.stats.is_empty() {
+        return Err("the record has no counters of a CPU".to_owned());
+    }
+    Ok(format!(
+        "{} samples, {HOT} {} and {COLD} {}, {} unresolved",
+        f.total,
+        percent(hot, f.total),
+        percent(cold, f.total),
+        percent(f.unresolved, f.total)
+    ))
+}
+
+/// `cargo xtask pc-capture`: the capture program on QEMU gives the record of the profile on the
+/// console, in the framing `aws bench` reads, and the host reads it back.
+pub fn capture() -> Result<(), String> {
+    let image = build_boot_image(CAPTURE_IMAGE, &CAPTURE_PROGRAMS, BOOT_PROFILE)?;
+    let kernel = build(Variant::StampsPc)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let waited = run.expect_seen("pcp done", TIMEOUT);
+    let output = run.stop();
+    waited?;
+    let text = output.lines.join("\n");
+    let _ = std::fs::write(target_dir().join("pc-capture.log"), &text);
+    let record = crate::aws::records(&text)
+        .remove("profile.pcf")
+        .ok_or("no record profile.pcf came on the console (or its gzip check failed)")?;
+    let reported = text
+        .lines()
+        .find_map(|l| {
+            let w: Vec<&str> = l[l.find("pcp capture ")?..].split_whitespace().collect();
+            match w.as_slice() {
+                ["pcp", "capture", "samples", n, "dropped", d, ..] => {
+                    Some(n.parse::<u64>().ok()? - d.parse::<u64>().ok()?)
+                }
+                _ => None,
+            }
+        })
+        .ok_or("the program printed no `pcp capture` line")?;
+    let d = pcfold::decode(&record)?;
+    let cap = from_record(&d, BTreeMap::new());
+    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-capture");
+    let images = [symbols_of("pc-capture", &elf)?];
+    let names = BTreeMap::new();
+    let mut all = names.clone();
+    for p in cap.samples.iter().map(|s| s.process) {
+        all.entry(p).or_insert_with(|| "pc-capture".to_owned());
+    }
+    let f = flat(&cap, &images, &all);
+    let report = render_by_image(&cap, &images, &names, Some("pc-capture"), 8);
+    let summary = capture_verdict(&cap, &f, reported).map_err(|e| format!("{e}\n{report}"))?;
+    println!("pc-capture: {summary} ({} bytes of record)", record.len());
+    Ok(())
 }
 
 /// `cargo xtask pc-profile`.
@@ -829,6 +1201,164 @@ mod tests {
         v.extend(vec![(0x200210, 7); cold]);
         v.extend(vec![(0x500000, 7); outside]);
         v
+    }
+
+    fn record_of(rows: &[(u64, u16)]) -> Vec<u8> {
+        let mut recs: Vec<pcfold::Rec> = rows
+            .iter()
+            .map(|&(pc, process)| pcfold::from_words(0, abi::pack_pc(1, pc, 3, process)))
+            .collect();
+        pcfold::coarsen(&mut recs, 2);
+        pcfold::sort(&mut recs);
+        let header = pcfold::Header {
+            hz: 24_000_000,
+            cpus: &[pcfold::Counters {
+                taken: rows.len() as u64,
+                kernel: 100,
+                idle: 5,
+                period: 24_000,
+                head: rows.len() as u64,
+            }],
+            dropped: 0,
+        };
+        let mut buf = vec![0u8; 100_000];
+        let n = pcfold::encode(&header, &recs, 2, &mut buf).unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    #[test]
+    fn init_names_the_serials_in_its_report_and_the_last_line_wins() {
+        let text = "x\ninit: cost at 1 hz 2\ninit: cost pcserial netd 7\nfoo init: cost pcserial datafsd 9\ninit: cost pcserial netd 8\ninit: cost pcserial bad x\ninit: cost netd 5 1\n";
+        let got = serials(text);
+        assert_eq!(got.get(&7).map(String::as_str), Some("netd"));
+        assert_eq!(got.get(&8).map(String::as_str), Some("netd"));
+        assert_eq!(got.get(&9).map(String::as_str), Some("datafsd"));
+        assert_eq!(got.len(), 3);
+    }
+
+    #[test]
+    fn a_record_reads_back_as_the_samples_it_folded_and_the_profile_names_the_images() {
+        let mut rows = rows(60, 30, 10);
+        rows.extend(vec![(0x200104, 8); 40]);
+        let record = record_of(&rows);
+        let console = "init: cost pcserial pc-probe 7\n";
+        let text = profile_record(
+            &record,
+            console,
+            &images(),
+            &BTreeMap::new(),
+            Some("pc-probe"),
+            5,
+        )
+        .unwrap();
+        assert!(text.contains("samples 140\n"), "{text}");
+        // Serial 7 is named by init; serial 8 takes the image of the unnamed.
+        assert!(
+            text.contains("== pc-probe (processes [7, 8]): 140 samples"),
+            "{text}"
+        );
+        assert!(text.contains("kernel share of the busy time"), "{text}");
+        let hot = text.lines().find(|l| l.contains("pc_probe_hot")).unwrap();
+        assert!(hot.trim_start().starts_with("100 "), "{hot}");
+        assert!(text.contains("unresolved"), "{text}");
+        assert!(text.contains("10  "), "{text}");
+    }
+
+    #[test]
+    fn the_files_of_the_libraries_of_an_image_resolve_its_samples_and_a_short_process_stays_unnamed()
+     {
+        // The program holds 0x200100.., the library 0x4000000..; serial 8 is a process of 2 of 1000
+        // samples (the 50th is the bar), serial 9 one of 1.
+        let mut rows = vec![(0x200104, 7); 600];
+        rows.extend(vec![(0x4000010, 7); 300]);
+        rows.extend(vec![(0x200104, 8); 20]);
+        rows.push((0x200104, 9));
+        let record = record_of(&rows);
+        let lib = Symbols::from_nm(
+            "pc-probe+libc.so",
+            "0000000004000000 0000000000000100 T memcpy\n",
+        );
+        let images = [images().remove(0), lib];
+        let text =
+            profile_record(&record, "", &images, &BTreeMap::new(), Some("pc-probe"), 5).unwrap();
+        assert!(text.contains("memcpy [libc.so]"), "{text}");
+        assert!(
+            text.contains("== pc-probe (processes [7, 8]): 920 samples"),
+            "{text}"
+        );
+        assert!(
+            text.contains("== (unnamed) (processes [9]): 1 samples")
+                || !text.contains("processes [9]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_image_the_names_do_not_give_to_a_process_resolves_nothing_of_it() {
+        let record = record_of(&rows(50, 0, 0));
+        let console = "init: cost pcserial netd 7\n";
+        let text = profile_record(&record, console, &images(), &BTreeMap::new(), None, 5).unwrap();
+        // Serial 7 is netd, an image the list does not have.
+        assert!(
+            text.contains("== netd (processes [7]): 50 samples"),
+            "{text}"
+        );
+        assert!(!text.contains("pc_probe_hot"), "{text}");
+    }
+
+    #[test]
+    fn the_kernel_share_counts_the_deadlines_due_in_the_kernel() {
+        let cap = from_record(
+            &pcfold::decode(&record_of(&rows(900, 0, 0))).unwrap(),
+            BTreeMap::new(),
+        );
+        // taken 900, kernel 100: a tenth.
+        assert_eq!(kernel_share_tenths(&cap), Some(100));
+        assert_eq!(kernel_share_tenths(&Capture::default()), None);
+    }
+
+    #[test]
+    fn the_capture_verdict_passes_a_good_record_and_fails_what_is_wrong_with_it() {
+        let good = from_record(
+            &pcfold::decode(&record_of(&rows(900, 90, 10))).unwrap(),
+            BTreeMap::new(),
+        );
+        let mut names = BTreeMap::new();
+        names.insert(7u16, "pc-probe".to_owned());
+        let f = flat(&good, &images(), &names);
+        assert!(capture_verdict(&good, &f, 1000).is_ok());
+        assert!(capture_verdict(&good, &f, 999).unwrap_err().contains("999"));
+        let cold = from_record(
+            &pcfold::decode(&record_of(&rows(300, 600, 0))).unwrap(),
+            BTreeMap::new(),
+        );
+        let f = flat(&cold, &images(), &names);
+        assert!(
+            capture_verdict(&cold, &f, 900)
+                .unwrap_err()
+                .contains("not on top")
+        );
+        let few = from_record(
+            &pcfold::decode(&record_of(&rows(90, 9, 1))).unwrap(),
+            BTreeMap::new(),
+        );
+        let f = flat(&few, &images(), &names);
+        assert!(
+            capture_verdict(&few, &f, 100)
+                .unwrap_err()
+                .contains("fewer than")
+        );
+        let lost = from_record(
+            &pcfold::decode(&record_of(&rows(890, 50, 60))).unwrap(),
+            BTreeMap::new(),
+        );
+        let f = flat(&lost, &images(), &names);
+        assert!(
+            capture_verdict(&lost, &f, 1000)
+                .unwrap_err()
+                .contains("unresolved")
+        );
     }
 
     #[test]

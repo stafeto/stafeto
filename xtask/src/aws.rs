@@ -135,12 +135,12 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost] [--profile] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--session S]
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
@@ -2433,6 +2433,18 @@ fn image(args: &[String]) -> Result<(), String> {
         // SAFETY: xtask is single-threaded here, before the image is built.
         unsafe { std::env::set_var("STAFETO_COST", "1") };
     }
+    // The image of the profile of the program counter: the kernel with the sampler (`stamps-pc`),
+    // the capture program and the serials of the processes in init's report (`profile_requested`),
+    // with the counters of the cost image.
+    let profile = args.iter().any(|a| a == "--profile");
+    if profile {
+        // Read once, where the program list of the image is made.
+        // SAFETY: xtask is single-threaded here, before the image is built.
+        unsafe {
+            std::env::set_var("STAFETO_PROFILE", "1");
+            std::env::set_var("STAFETO_COST", "1");
+        }
+    }
     let its_align = args.iter().any(|a| a == "--its-align-4k");
     let its_int = its_align || args.iter().any(|a| a == "--its-int");
     // A disk built before: registered as it is, nothing is built.
@@ -2442,7 +2454,9 @@ fn image(args: &[String]) -> Result<(), String> {
     if dump {
         features.push("dump");
     }
-    let variant = if marks {
+    let variant = if profile {
+        Variant::StampsPc
+    } else if marks {
         features.push("early-marks");
         Variant::EarlyMarks
     } else if its_align {
@@ -2473,6 +2487,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "old-disk"
     } else if layered {
         "layered"
+    } else if profile {
+        "profile"
     } else if args.iter().any(|a| a == "--cost") {
         "cost"
     } else if its_align {
@@ -3208,7 +3224,7 @@ fn record_fragment(line: &str) -> Option<&str> {
 /// Joins the records `STAFETO-BEGIN name` ... `STAFETO-END name` of a console
 /// text into (name, base64 text) and decodes them. Lines of other text between the
 /// two markers are skipped; a record the gzip check refuses is dropped.
-fn records(text: &str) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn records(text: &str) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut name: Option<String> = None;
     let mut body = String::new();

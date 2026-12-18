@@ -1,0 +1,18 @@
+[package]
+name = "pcfold"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The capture of the sampler of the program counter: fold by (CPU, process, thread, address), the compact record, gzip and base64 for the console, and the trigger"
+
+[lib]
+bench = false
+
+[features]
+# The reader of a record (the host side, `cargo xtask profile`).
+std = []
+
+[dependencies]
+abi = { path = "../abi" }

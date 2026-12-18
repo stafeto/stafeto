@@ -203,6 +203,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// The answer of an order of the step is not there: the reaper waits for the thread.
     fn reap_wait(&mut self) -> bool {
         self.reap_waits = true;
+        self.reap_walk_seen = self.walk_ends;
         true
     }
 
@@ -308,8 +309,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         }
                         // The data service walks its volume: the name stays, the step is made again.
                         if e == proto_wire::Status::Unknown(d::WALKING) {
-                            self.walk_hold = true;
-                            self.walk_wait = self.posting_changes;
+                            self.hold_for_walk(self.posting_changes, self.reap_walk_seen);
                             return true;
                         }
                         w.fails += 1;
@@ -334,8 +334,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                             return self.reap_wait();
                         }
                         if e == proto_wire::Status::Unknown(d::WALKING) {
-                            self.walk_hold = true;
-                            self.walk_wait = self.posting_changes;
+                            self.hold_for_walk(self.posting_changes, self.reap_walk_seen);
                             return true;
                         }
                         w.fails += 1;
@@ -362,8 +361,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return self.reap_wait();
                 }
                 if gone == Err(proto_wire::Status::Unknown(d::WALKING)) {
-                    self.walk_hold = true;
-                    self.walk_wait = self.posting_changes;
+                    self.hold_for_walk(self.posting_changes, self.reap_walk_seen);
                     return true;
                 }
                 w.head_done();

@@ -310,6 +310,7 @@ mod tests {
         assert_eq!(in_waves, table.len(), "each record stops once");
     }
 
+    #[cfg(not(feature = "pc-capture"))]
     #[test]
     fn the_aws_table_stops_in_the_order_of_the_decision() {
         // The table of the shell on EC2, with its record `power`.

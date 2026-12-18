@@ -14,7 +14,7 @@ The shortcut runs `cargo kani -p kcore --output-format terse`. It stays outside 
 
 ## Bounds and results
 
-For a separate nightly job, run `cargo xtask kani` from the workspace root after setup. All eight passed in 117.40 s wall time with a maximum resident set size of 3.88 GiB (4,168,024,064 bytes, macOS `/usr/bin/time -l`). These are observations on one Mac. Times below are Kani's verification times from that run. Unwinding checks stayed enabled.
+The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stress`. After setup, run that group locally with `cargo xtask ci --group nightly-stress` from the workspace root. A missing verifier or failed proof fails the group. Allow about two minutes and 3.9 GiB for the proofs: all eight passed in 117.40 s wall time with a maximum resident set size of 3.88 GiB (4,168,024,064 bytes, macOS `/usr/bin/time -l`). Times below are Kani's verification times from that run. Unwinding checks stayed enabled.
 
 | Harness | Model | Unwind | Seconds |
 | --- | --- | ---: | ---: |

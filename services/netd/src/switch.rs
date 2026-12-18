@@ -1061,7 +1061,14 @@ impl Switch {
                 // A frame turned into the tables costs a copy and a route as a frame of a
                 // consumer does: past the first few the step goes on only while it is short.
                 taken += usize::from(turned);
-                if turned && !netd::books::may_take(taken, SWITCH_BASE, self.over_soft()) {
+                // The clock is read only past the base: below it the answer is "not over".
+                if turned
+                    && !netd::books::may_take(
+                        taken,
+                        SWITCH_BASE,
+                        taken >= SWITCH_BASE && self.over_soft(),
+                    )
+                {
                     sub_budget = 0;
                 }
             }
@@ -1262,7 +1269,7 @@ impl Switch {
 
     /// The step has run longer than `ticks`.
     fn over_time(&self, ticks: u64) -> bool {
-        rt::time::now().saturating_sub(self.step_began) > ticks
+        rt::time::now_relaxed().saturating_sub(self.step_began) > ticks
     }
 
     #[cfg(feature = "steps")]
@@ -1424,7 +1431,12 @@ impl Switch {
     /// left.
     fn consumer_frames(&mut self) -> bool {
         let cap = self.consumer_cap();
-        self.period.refresh(now_ns());
+        // One clock read per entry: the end of an entry is the start of the next and the time the
+        // soft share is judged at (the loop between them is a few instructions, charged to the
+        // consumer that follows). The reads are `now_relaxed` (no ISB; two may come out of order,
+        // hence `saturating_sub`), and `ticks_to_ns` is taken of the difference.
+        let mut clock = rt::time::now_relaxed();
+        self.period.refresh(rt::time::ticks_to_ns(clock));
         let mut budget = SWITCH_CTX;
         let mut taken = 0;
         let mut progressed = true;
@@ -1437,7 +1449,11 @@ impl Switch {
                     break;
                 }
                 // Frames past the first few go on only while the step is short.
-                if !netd::books::may_take(taken, SWITCH_BASE, self.over_soft()) {
+                if !netd::books::may_take(
+                    taken,
+                    SWITCH_BASE,
+                    taken >= SWITCH_BASE && clock.saturating_sub(self.step_began) > SWITCH_SOFT,
+                ) {
                     budget = 0;
                     break;
                 }
@@ -1458,7 +1474,7 @@ impl Switch {
                         spent = true;
                         continue;
                     }
-                    let began = now_ns();
+                    let began = clock;
                     match self.tso_step(c) {
                         TsoStep::Copied => {
                             progressed = true;
@@ -1473,7 +1489,9 @@ impl Switch {
                         TsoStep::Waits => blocked = true,
                         TsoStep::Gone => {}
                     }
-                    self.period.spend(now_ns().wrapping_sub(began));
+                    clock = rt::time::now_relaxed();
+                    self.period
+                        .spend(rt::time::ticks_to_ns(clock.saturating_sub(began)));
                     continue;
                 }
                 // A frame waits in its ring while this consumer holds its share of the
@@ -1494,7 +1512,7 @@ impl Switch {
                 let Some(x) = t.consumers[c].as_mut() else {
                     continue;
                 };
-                let began = now_ns();
+                let began = clock;
                 match x.ring.take_tx(&mut self.scratch) {
                     Tx::Empty => {}
                     Tx::Refused => {
@@ -1532,7 +1550,9 @@ impl Switch {
                         self.consumer_tso(c as u8, len, mss);
                     }
                 }
-                self.period.spend(now_ns().wrapping_sub(began));
+                clock = rt::time::now_relaxed();
+                self.period
+                    .spend(rt::time::ticks_to_ns(clock.saturating_sub(began)));
             }
         }
         #[cfg(feature = "switch-period-trace")]
