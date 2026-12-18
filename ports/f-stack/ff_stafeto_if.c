@@ -1183,13 +1183,41 @@ ff_stafeto_next_tick_ns(void)
     return now >= next_tick_ns ? 0 : next_tick_ns - now;
 }
 
+/* A switch that polls by a timer (it keeps the interrupt closed while this
+ * thread runs) is poked once as this thread goes to sleep: it then sends what
+ * is in TX and opens the interrupt. The idle flag is on (full barrier in
+ * dev_notify) before the read of the switch's word. The one place for both
+ * loops that sleep: ff_stafeto_sleep and the epoll path of the POSIX layer
+ * (ff_stafeto_notify(2)). */
+static void
+poke_before_sleep(void)
+{
+    if (port_on && vnet_port_switch_polls()) {
+        (void)stafeto_fast_poke();
+        stats.kicks++;
+        TRACE_POINT(TP_KICK, 3);
+    }
+}
+
 /* The wake flag of the device on (with a full barrier and a look at the
  * ring) or off: the interrupts of the device, or `consumer_idle` of the
- * switch's ring. */
+ * switch's ring. `on` 2 is the poke of a caller that sleeps after `on` 1 and
+ * a look that found nothing (the epoll path of the POSIX layer). */
 void
 ff_stafeto_notify(int on)
 {
-    if (!port_on)
+    if (on == 2) {
+        /* STAFETO_FAST_BREAK_NO_POKE: the deliberate break of the probe of
+         * the nginx worker (the call is dropped, and not counted). */
+        static int broken = -1;
+
+        if (broken < 0)
+            broken = getenv("STAFETO_FAST_BREAK_NO_POKE") != NULL;
+        if (broken)
+            return;
+        stats.sleeps++;
+        poke_before_sleep();
+    } else if (!port_on)
         vnet_notify(on);
     else if (on)
         (void)vnet_port_sleep_begin();
@@ -1233,15 +1261,7 @@ ff_stafeto_sleep(uint64_t max_ns)
         dev_notify(0);
         return 1;
     }
-    /* A switch that polls by a timer (it keeps the interrupt closed while this
-     * thread runs) is poked once as this thread goes to sleep: it then sends
-     * what is in TX and opens the interrupt. The idle flag is on (full
-     * barrier in dev_notify) before the read of the switch's word. */
-    if (port_on && vnet_port_switch_polls()) {
-        (void)stafeto_fast_poke();
-        stats.kicks++;
-        TRACE_POINT(TP_KICK, 3);
-    }
+    poke_before_sleep();
     if (stafeto_fast_wait(wait, &bits) == 0) {
         TRACE_POINT(TP_WAKE, bits);
         ff_stafeto_absorb(bits);

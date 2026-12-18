@@ -232,7 +232,9 @@ struct stafeto_fast_table {
     int (*pass)(void);
     /* Nanoseconds to the next clock tick, 0 when due. */
     uint64_t (*next_tick_ns)(void);
-    /* The device's interrupts on (with a full barrier) or off. */
+    /* The device's interrupts on (with a full barrier) or off. 2: the caller
+     * sleeps next, after 1 and a look that found nothing; a switch that polls
+     * by a timer is poked once to send what is in TX. */
     void (*notify)(int on);
     /* The bits of STAFETO_FAST_* that the layer took off the channel. */
     void (*absorb)(uint32_t bits);

@@ -1560,6 +1560,9 @@ fn fast_round(
         // asked before each receive; a notification that lands in between
         // ends the receive at once.
         SLEEPS.fetch_add(1, Ordering::Relaxed);
+        // One poke of a switch that polls by a timer, after the idle flag and the last look: it
+        // sends the answers in TX and opens the interrupt (`ff_stafeto_sleep` does the same).
+        fastnet::poke_before_sleep();
         let tick = fastnet::next_tick_ns().min(TICK_NS);
         let wake_at = wait::now().saturating_add(tick);
         let sleep_until = until.map_or(wake_at, |deadline| deadline.min(wake_at));
