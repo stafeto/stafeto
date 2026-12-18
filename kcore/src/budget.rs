@@ -632,6 +632,28 @@ mod proofs {
             }
         }
     }
+
+    // Three complete foreground bursts, with no blocking or dispatch lag.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn consecutive_burst_windows() {
+        let c = u64::from(kani::any::<u8>());
+        let t = u64::from(kani::any::<u8>());
+        kani::assume((2..=8).contains(&c) && t > c && t <= 32);
+        let mut s = Server::new(c, t, 1, 0);
+        s.unblock(0);
+        let mut start = 0;
+        for _ in 0..3 {
+            s.run(start);
+            ::core::assert!(s.exhaust_at() == start + c);
+            s.stop(start + c, false, false);
+            let next = s.queue()[0].time;
+            // Equal offsets in successive bursts must be at least T apart.
+            ::core::assert!(next >= start + t);
+            s.replenish(next);
+            start = next;
+        }
+    }
 }
 
 #[cfg(test)]

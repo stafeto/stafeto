@@ -126,7 +126,7 @@ const NIGHTLY_BREAKS: [&str; 5] = [
 
 /// The name of each nightly stress case and the words after `cargo xtask`.
 /// The group runs the cases in order and fails when any case fails.
-const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"])];
+const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"]), ("interleave", &["interleave"])];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {
@@ -1592,6 +1592,9 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::disasm::check_counter_read_sites(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    steps.push(step("host", "interleave", &[], || {
+        xtask_again(&["interleave"])
+    }));
     // The Python tests of the tools (`tools/test_*.py`): the release tools, the build scripts and
     // the checks of their inputs. Those that read the sysroot of relibc run when it is built.
     steps.push(step("host", TOOLS_TESTS, &[RELIBC], || {
@@ -2856,8 +2859,13 @@ mod tests {
     }
 
     #[test]
-    fn kani_runs_only_in_nightly_stress() {
+    fn interleave_runs_on_host_and_in_nightly_stress_while_kani_stays_nightly() {
         assert!(NIGHTLY_STRESS.iter().any(|(_, args)| *args == ["kani"]));
+        assert!(
+            NIGHTLY_STRESS
+                .iter()
+                .any(|(_, args)| *args == ["interleave"])
+        );
         assert!(
             nightly_all_for(NIGHTLY_STRESS)
                 .iter()
@@ -2869,7 +2877,12 @@ mod tests {
         assert!(
             regular
                 .iter()
-                .all(|s| s.name != "stress cases" && s.name != "kani")
+                .any(|s| s.group == "host" && s.name == "interleave")
+        );
+        assert!(
+            regular
+                .iter()
+                .all(|s| !matches!(s.name.as_str(), "stress cases" | "kani"))
         );
     }
 

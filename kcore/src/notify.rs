@@ -83,6 +83,10 @@ impl<O: Copy> Slot<O> {
 
     /// ORs `bits` in and counts one more post, saturating at u32::MAX.
     pub fn post(&mut self, bits: u64) -> Posted {
+        #[cfg(all(kani, feature = "break-kani-merge"))]
+        {
+            self.bits = 0;
+        }
         self.bits |= bits;
         self.count = self.count.saturating_add(1);
         if self.link.is_queued() {
@@ -302,6 +306,22 @@ impl<O: Copy> Default for Queue<O> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(2)]
+fn saturated_notification() {
+    let mut slot = Slot::new(1, ());
+    let bits: u64 = kani::any();
+    let more: u64 = kani::any();
+    let count: u32 = kani::any();
+    slot.count = count;
+    slot.bits = bits;
+    slot.post(more);
+    let expected = (u64::from(count) + 1).min(u64::from(u32::MAX));
+    ::core::assert!(slot.take() == (bits | more, expected as u32));
+    ::core::assert!(slot.take() == (0, 0));
 }
 
 #[cfg(test)]
