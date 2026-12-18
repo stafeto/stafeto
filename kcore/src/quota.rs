@@ -251,6 +251,35 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(3)]
+    fn two_children_close() {
+        let limit = kani::any::<u64>();
+        let split = kani::any::<u64>();
+        kani::assume(split <= limit);
+        let mut parent = Account::new(limit);
+        let mut children = [Account::new(split), Account::new(limit - split)];
+        for child in &mut children {
+            parent.charge(child.limit()).unwrap();
+            let used = kani::any();
+            kani::assume(used <= child.limit());
+            child.charge(used).unwrap();
+        }
+        for child in &mut children {
+            parent.refund(child.return_free());
+        }
+        ::core::assert!(parent.used() == children[0].used() + children[1].used());
+        let first = usize::from(kani::any::<bool>());
+        for i in [first, 1 - first] {
+            let child = &mut children[i];
+            child.refund(child.used());
+            parent.refund(child.return_rest());
+            ::core::assert!(child.returned() == child.limit());
+            ::core::assert!(parent.used() == children[1 - i].used());
+        }
+        ::core::assert!(parent.used() == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
     fn quota_closure() {
         let limit = kani::any();
         let mut parent = Account::new(limit);

@@ -545,6 +545,29 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(65)]
+    fn message_move() {
+        let mut src = Storage;
+        let mut sender = HandleTable::new(1).unwrap();
+        let mut receiver = HandleTable::new(1).unwrap();
+        let rights = Rights(kani::any());
+        let h = sender.insert(&mut src, 7, rights).unwrap();
+        let permitted = sender.get_as(h, Rights::TRANSFER, |_| Some(())).is_ok();
+        ::core::assert!(permitted == (rights.0 & Rights::TRANSFER.0 != 0));
+        if permitted {
+            receiver.reserve(&mut src, 1).unwrap();
+            let (object, moved) = sender.remove(h).unwrap();
+            let received = receiver.insert(&mut src, object, moved).unwrap();
+            ::core::assert!(receiver.get(received) == Ok((&7, rights)));
+            ::core::assert!(sender.get(h) == Err(Error::BadHandle));
+        } else {
+            ::core::assert!(receiver.is_empty() && sender.get(h) == Ok((&7, rights)));
+        }
+        assert!(sender.release_step(&mut src, CHUNK, |_, _| {}));
+        assert!(receiver.release_step(&mut src, CHUNK, |_, _| {}));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
     fn copy_rights() {
         let have = Rights(kani::any());
         let want = Rights(kani::any());

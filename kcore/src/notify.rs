@@ -304,6 +304,22 @@ impl<O: Copy> Default for Queue<O> {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(2)]
+fn saturated_notification() {
+    let mut slot = Slot::new(1, ());
+    let bits: u64 = kani::any();
+    let more: u64 = kani::any();
+    let count: u32 = kani::any();
+    slot.count = count;
+    slot.bits = bits;
+    slot.post(more);
+    let expected = (u64::from(count) + 1).min(u64::from(u32::MAX));
+    ::core::assert!(slot.take() == (bits | more, expected as u32));
+    ::core::assert!(slot.take() == (0, 0));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

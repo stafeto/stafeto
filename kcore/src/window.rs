@@ -66,6 +66,41 @@ pub fn check(base: u64, pages: u64, forbidden: &[Region]) -> Result<(), Error> {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn rounded_coverage() {
+        let addr: u64 = kani::any();
+        let len: u64 = kani::any();
+        let end = u128::from(addr) + u128::from(len);
+        let page = u128::from(PAGE_SIZE);
+        let base = addr / PAGE_SIZE * PAGE_SIZE;
+        let top = end.div_ceil(page) * page;
+        let valid = len > 0
+            && top <= u128::from(OUTPUT_END)
+            && top - u128::from(base) <= u128::from(MAX_MEMORY);
+        let result = round_out(addr, len);
+        ::core::assert!(result.is_ok() == valid);
+        if let Ok((start, pages)) = result {
+            ::core::assert!(start == base && u128::from(start) + u128::from(pages) * page == top);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn forbidden_page() {
+        let page = u64::from(kani::any::<u16>());
+        let addr = u64::from(kani::any::<u32>());
+        let size = u64::from(kani::any::<u16>());
+        let base = page * PAGE_SIZE;
+        let overlap = size > 0 && addr < base + PAGE_SIZE && base < addr + size;
+        ::core::assert!(check(base, 1, &[Region { base: addr, size }]).is_err() == overlap);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

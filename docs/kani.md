@@ -29,6 +29,10 @@ The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stres
 
 Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`.
 
+## Extended checks
+
+The [verification inventory](verification.md) gives the nine additional bounds, times and negative controls. The full set now has 17 proofs. `consecutive_burst_windows` trades arbitrary blocking for a longer horizon. `message_move` covers one transfer check, reservation, removal and insertion on two real tables. The [message path](../kernel/src/syscall/messages.rs#L255-L261) also validates descriptors, checks room and handles delivery errors outside this model. `two_children_close` checks sibling grants and both orders of final refund. The limits below describe the original eight harnesses.
+
 ## Limits
 
 The window check measures the distance from each foreground tick to the tick C runs earlier. A distance below T puts C+1 ticks in one window. This requires immediate dispatch, timely replenishment and exact stops. Background time, loans, overruns and interference are outside the model. The existing budget test with C=14, T=27 and 13 ticks of interference shows why the unrestricted claim fails: 27 foreground ticks fit in one period.

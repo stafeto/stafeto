@@ -1890,6 +1890,32 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(4)]
+    fn equal_level_fifo() {
+        let priority = level();
+        let mut a = Item(Link::new(priority));
+        let mut b = Item(Link::new(priority));
+        let mut c = Item(Link::new(priority));
+        let items = [
+            NonNull::from(&mut a),
+            NonNull::from(&mut b),
+            NonNull::from(&mut c),
+        ];
+        let mut q = ReadyQueue::new();
+        // SAFETY: the three distinct locals stay fixed through removal.
+        unsafe {
+            for p in items {
+                q.push_tail(p);
+            }
+            for p in items {
+                ::core::assert!(q.first(priority) == Some(p));
+                q.remove(p);
+            }
+        }
+        ::core::assert!(q.mask() == 0);
+    }
+
+    #[kani::proof]
     #[kani::unwind(2)]
     fn ready_bitmap() {
         let probe: u8 = kani::any();

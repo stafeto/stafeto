@@ -271,6 +271,50 @@ impl<T, const N: usize> Default for Table<T, N> {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn token_reuse() {
+        let mut table = Table::<u8, 1>::new();
+        let mut x = 0;
+        let mut y = 0;
+        let id = table.alloc(NonNull::from(&mut x)).unwrap();
+        let count = kani::any();
+        kani::assume(count < MAX_COUNT - 1);
+        table.skip_to(id, count);
+        let old = table.accept(id);
+        table.mark_dead(id);
+        ::core::assert!(table.check(old) == Err(Error::PeerClosed));
+        table.free(id);
+        let next = NonNull::from(&mut y);
+        let reused = table.alloc(next).unwrap();
+        let fresh = table.accept(reused);
+        ::core::assert!(old != fresh && table.check(fresh) == Ok(next));
+        ::core::assert!(table.check(old) == Err(Error::BadState));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn token_retirement() {
+        let mut table = Table::<u8, 1>::new();
+        let mut x = 0;
+        let p = NonNull::from(&mut x);
+        let id = table.alloc(p).unwrap();
+        table.skip_to(id, MAX_COUNT - 1);
+        let token = table.accept(id);
+        if kani::any() {
+            table.mark_dead(id);
+        }
+        ::core::assert!(table.check_count(id) == Err(Error::BadState));
+        table.free(id);
+        ::core::assert!(table.available() == 0 && table.alloc(p).is_err());
+        ::core::assert!(table.check(token).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
