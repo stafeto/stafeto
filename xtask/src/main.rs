@@ -12632,6 +12632,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("pc-profile", pc_profile::probe),
         job("pc-breaks", pc_profile::breaks),
         job("pc-identity break", pc_profile::identity_break),
+        job("pc-identity", || pc_profile::identity(&[])),
         job("kernel tests 512M stamps-pc", || {
             kernel_tests(&qemu::VIRT, Variant::TestStampsPc).map(drop)
         }),

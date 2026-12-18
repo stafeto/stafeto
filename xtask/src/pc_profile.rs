@@ -567,26 +567,23 @@ pub fn breaks() -> Result<(), String> {
 /// The bytes of every section of `elf` that holds code, by name: what
 /// `cargo xtask pc-identity` compares.
 fn code_sections(elf: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let readelf = stdout_of(
-        Command::new(llvm_tool("llvm-readelf")?)
-            .args(["-S", "-W"])
+    let headers = stdout_of(
+        Command::new(llvm_tool("llvm-objdump")?)
+            .args(["-h", "-w"])
             .arg(elf),
     )?;
-    let mut names = Vec::new();
-    for l in readelf.lines() {
-        // `[ 1] .text PROGBITS addr off size es Flg ...`: the flags hold X for code.
-        let l = l.trim_start();
-        let Some(rest) = l.strip_prefix('[') else {
-            continue;
-        };
-        let Some((_, rest)) = rest.split_once(']') else {
-            continue;
-        };
-        let f: Vec<&str> = rest.split_whitespace().collect();
-        if f.len() >= 7 && f[1] == "PROGBITS" && f[6].contains('X') {
-            names.push(f[0].to_owned());
-        }
-    }
+    // `Idx Name Size VMA LMA Type`: the type TEXT is a section of code.
+    let names: Vec<String> = headers
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 5
+                && f[0].parse::<u32>().is_ok()
+                && f.last() == Some(&"TEXT")
+                && f[2] != "00000000")
+                .then(|| f[1].to_owned())
+        })
+        .collect();
     if names.is_empty() {
         return Err(format!("{}: no section with code", elf.display()));
     }
@@ -607,13 +604,26 @@ fn code_sections(elf: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     Ok(sections)
 }
 
+/// Whether `x` and `y` are the same `mov w2, #imm16` with another immediate: how
+/// a panic location's line number reaches the code (the argument that follows
+/// the file name), the one difference a change of lines makes.
+fn is_line_word(x: u32, y: u32) -> bool {
+    const MOVZ_W2: u32 = 0x5280_0002;
+    const MASK: u32 = 0xffe0_001f;
+    x != y && x & MASK == MOVZ_W2 && y & MASK == MOVZ_W2
+}
+
 /// The sections of code that differ between two ELF files: names with the
-/// length of each side and the first byte that differs.
+/// length of each side and the first byte that differs. A word that differs
+/// only as the line of a panic location (`is_line_word`) is not a difference;
+/// the count of those goes back as the second value, so that the report lists
+/// it.
 pub fn code_differences(
     a: &BTreeMap<String, Vec<u8>>,
     b: &BTreeMap<String, Vec<u8>>,
-) -> Vec<String> {
+) -> (Vec<String>, usize) {
     let mut out = Vec::new();
+    let mut lines = 0;
     for name in a
         .keys()
         .chain(b.keys())
@@ -621,6 +631,24 @@ pub fn code_differences(
     {
         match (a.get(name), b.get(name)) {
             (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) if x.len() == y.len() && x.len() % 4 == 0 => {
+                let word = |s: &[u8], i: usize| u32::from_le_bytes(s[i..i + 4].try_into().unwrap());
+                let mut first = None;
+                for i in (0..x.len()).step_by(4) {
+                    let (p, q) = (word(x, i), word(y, i));
+                    if p == q {
+                        continue;
+                    }
+                    if is_line_word(p, q) {
+                        lines += 1;
+                    } else if first.is_none() {
+                        first = Some(i);
+                    }
+                }
+                if let Some(at) = first {
+                    out.push(format!("{name}: same length, first difference at {at}"));
+                }
+            }
             (Some(x), Some(y)) => out.push(format!(
                 "{name}: {} and {} bytes, first difference at {}",
                 x.len(),
@@ -636,7 +664,7 @@ pub fn code_differences(
             )),
         }
     }
-    out
+    (out, lines)
 }
 
 /// The path of the tree of the base: this tree's path with its last letter
@@ -659,7 +687,7 @@ type Sections = BTreeMap<String, Vec<u8>>;
 fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
     let mut out = Vec::new();
     for (label, features) in [("normal", None), ("ktest", Some("ktest"))] {
-        let target = tree.join("target-identity");
+        let target = tree.join("target").join("identity");
         let mut cmd = crate::cargo();
         cmd.current_dir(tree)
             .env("CARGO_TARGET_DIR", &target)
@@ -700,15 +728,18 @@ pub fn identity(args: &[String]) -> Result<(), String> {
         let theirs = built_code(&base)?;
         let ours = built_code(&here)?;
         let mut differences = Vec::new();
+        let mut line_words = 0;
         for ((label, a), (_, b)) in theirs.iter().zip(&ours) {
-            for d in code_differences(a, b) {
+            let (hard, lines) = code_differences(a, b);
+            line_words += lines;
+            for d in hard {
                 differences.push(format!("{label}: {d}"));
             }
         }
         if differences.is_empty() {
             let bytes: usize = ours[0].1.values().map(Vec::len).sum();
             println!(
-                "pc-identity: the executable sections of the normal and the test kernel match {base_ref} ({bytes} bytes of code in the normal one)"
+                "pc-identity: the executable sections of the normal and the test kernel match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
             );
             Ok(())
         } else {
@@ -733,7 +764,7 @@ pub fn identity(args: &[String]) -> Result<(), String> {
 pub fn identity_break() -> Result<(), String> {
     let clean = code_sections(&build(Variant::Normal)?.elf)?;
     let broken = code_sections(&build(Variant::TextBreak)?.elf)?;
-    let d = code_differences(&clean, &broken);
+    let (d, _) = code_differences(&clean, &broken);
     if d.is_empty() {
         return Err(
             "a kernel with extra code has the same executable bytes: the check is blind".to_owned(),
@@ -930,13 +961,35 @@ mod tests {
     fn code_differences_name_the_section_and_the_first_byte() {
         let a = BTreeMap::from([(".text".to_owned(), vec![1, 2, 3])]);
         let b = BTreeMap::from([(".text".to_owned(), vec![1, 9, 3])]);
-        assert!(code_differences(&a, &a).is_empty());
-        let d = code_differences(&a, &b);
+        assert!(code_differences(&a, &a).0.is_empty());
+        let d = code_differences(&a, &b).0;
         assert_eq!(d.len(), 1);
         assert!(d[0].contains(".text") && d[0].ends_with("at 1"), "{d:?}");
         let c = BTreeMap::from([(".text".to_owned(), vec![1, 2, 3, 4])]);
-        assert_eq!(code_differences(&a, &c).len(), 1);
-        assert_eq!(code_differences(&a, &BTreeMap::new()).len(), 1);
+        assert_eq!(code_differences(&a, &c).0.len(), 1);
+        assert_eq!(code_differences(&a, &BTreeMap::new()).0.len(), 1);
+    }
+
+    #[test]
+    fn a_changed_line_of_a_panic_location_is_no_difference_and_other_code_is() {
+        // mov w2, #0x45b and mov w2, #0x46c, then nop.
+        let mov = |imm: u32| (0x5280_0002u32 | imm << 5).to_le_bytes();
+        let nop = 0xd503_201fu32.to_le_bytes();
+        let make = |imm: u32| {
+            let mut v = mov(imm).to_vec();
+            v.extend(nop);
+            BTreeMap::from([(".text".to_owned(), v)])
+        };
+        assert_eq!(code_differences(&make(0x45b), &make(0x46c)), (vec![], 1));
+        // The same length with another instruction is a difference.
+        let mut other = make(0x45b);
+        other.get_mut(".text").unwrap()[4..8].copy_from_slice(&mov(1));
+        assert_eq!(code_differences(&make(0x45b), &other).0.len(), 1);
+        // A mov into another register is not a line.
+        let mut w3 = make(0x45b);
+        w3.get_mut(".text").unwrap()[..4]
+            .copy_from_slice(&(0x5280_0003u32 | 0x46c << 5).to_le_bytes());
+        assert_eq!(code_differences(&make(0x45b), &w3).0.len(), 1);
     }
 
     #[test]

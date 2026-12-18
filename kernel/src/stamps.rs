@@ -187,17 +187,16 @@ pub fn pc_entered(thread: NonNull<Thread>, now: u64) {
 /// no entry from EL0 behind it, it is counted as missed (the kernel ran, or
 /// the CPU was idle) and skipped.
 #[inline(always)]
-pub fn pc_missed(now: u64) {
+pub fn pc_missed() {
     #[cfg(feature = "stamps-pc")]
     {
         let pc = &crate::local::local().stamps.pc;
         if pc.ring.is_live() {
+            let now = crate::arch::timer::now();
             let idle = crate::sched::is_idle();
             pc.sampler.miss(now, pc_period(), idle);
         }
     }
-    #[cfg(not(feature = "stamps-pc"))]
-    let _ = now;
 }
 
 #[cfg(feature = "stamps")]

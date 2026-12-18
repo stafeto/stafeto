@@ -45,7 +45,7 @@ pub fn handle(ack: Ack) {
         // followed a disarm: without the timer's condition the interrupt is
         // spurious.
         if timer::fired() {
-            crate::stamps::pc_missed(timer::now());
+            crate::stamps::pc_missed();
             // The line is level-triggered and has to be quiet before the
             // EOI: the scheduler turns the timer off, ends a quantum that is
             // over and queues the firing of each level whose timers of
