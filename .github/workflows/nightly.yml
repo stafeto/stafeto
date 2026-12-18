@@ -141,7 +141,7 @@ jobs:
         # of the input, so that no free text reaches this expression). `nightly-stress` joins the
         # list here when `NIGHTLY_STRESS` in xtask/src/ci.rs holds a case; a test holds the two
         # together. It can always be chosen by name.
-        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks","nightly-datafs-1","nightly-datafs-2"]' || format('["{0}"]', inputs.group)) }}
+        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.group == 'all') && '["nightly-boots","nightly-breaks","nightly-datafs-1","nightly-datafs-2","nightly-stress"]' || format('["{0}"]', inputs.group)) }}
     env:
       GROUP: ${{ matrix.group }}
     steps:
@@ -166,6 +166,12 @@ jobs:
           build-qemu: "true"
 
       - uses: ./.github/actions/fetch-build
+
+      - name: Install Kani for the kcore proofs
+        if: matrix.group == 'nightly-stress'
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
 
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
