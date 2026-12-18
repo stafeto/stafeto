@@ -1048,7 +1048,7 @@ pub const STAMPS_CPU_SHIFT: u32 = 48;
 /// it.
 pub const STAMPS_FREEZE: u64 = 1 << 47;
 /// object_info STAMPS x2 (the kernel feature `stamps-pc`): read the ring of
-/// samples of the program counter of the CPU instead of the ring of points.
+/// samples of the program counter of the CPU (the ring of points is not read).
 /// A record is `pack_pc`'s two words.
 pub const STAMPS_PC: u64 = 1 << 46;
 /// object_info STAMPS x2 with `STAMPS_PC`: the reply is the counters of the
