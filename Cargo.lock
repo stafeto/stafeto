@@ -879,6 +879,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pc-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "pci"
 version = "0.1.0"
 

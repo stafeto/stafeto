@@ -210,6 +210,11 @@ lane 0: kernel tests 512M icount
 lane 0: kernel tests 2G icount
 lane 0: tty
 lane 0: console-lines
+lane 0: pc-profile
+lane 0: pc-breaks
+lane 0: pc-identity break
+lane 0: pc-identity
+lane 0: kernel tests 512M stamps-pc
 lane 0: entropy
 lane 0: pci-walk
 lane 0: blk-probe

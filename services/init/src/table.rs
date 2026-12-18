@@ -1712,6 +1712,7 @@ pub mod lvgl;
 pub mod net;
 pub mod never;
 pub mod normal;
+pub mod pc_probe;
 pub mod pkg;
 pub mod ramfs;
 pub mod shutdown;
@@ -1776,6 +1777,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-rtbench-posix-vz") as usize
     + cfg!(feature = "table-tty") as usize
     + cfg!(feature = "table-console-lines") as usize
+    + cfg!(feature = "table-pc-probe") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
     + cfg!(feature = "table-service-budget") as usize
@@ -1929,6 +1931,7 @@ const _: () = assert!(
     feature = "table-rtbench-posix-vz",
     feature = "table-tty",
     feature = "table-console-lines",
+    feature = "table-pc-probe",
     feature = "table-tty-vz",
     feature = "table-tty-steps",
     feature = "table-service-budget",
@@ -2137,6 +2140,8 @@ pub const TABLE: &[Record] = journal::TABLE;
 pub const TABLE: &[Record] = ramfs::TTY_TABLE;
 #[cfg(feature = "table-console-lines")]
 pub const TABLE: &[Record] = console_lines::TABLE;
+#[cfg(feature = "table-pc-probe")]
+pub const TABLE: &[Record] = pc_probe::TABLE;
 #[cfg(feature = "table-tty-vz")]
 pub const TABLE: &[Record] = vz::TTY_TABLE;
 #[cfg(feature = "table-tty-steps")]
@@ -2304,6 +2309,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::TABLE,
     entropy::VZ_TABLE,
     console_lines::TABLE,
+    pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,
     fstack::FAST_NGINX_TABLE,

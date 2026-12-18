@@ -25,10 +25,20 @@ const ORDER: u8 = 5;
 #[cfg(feature = "stamps")]
 const _: () = ::core::assert!(RECORDS * abi::STAMPS_RECORD == (kcore::PAGE_SIZE as usize) << ORDER);
 
+/// The sampler of the program counter of one CPU (the feature `stamps-pc`):
+/// its own ring and its own deadline.
+#[cfg(feature = "stamps-pc")]
+pub struct Pc {
+    ring: kcore::stamps::Ring,
+    sampler: kcore::stamps::Sampler,
+}
+
 /// What one CPU keeps (`Local::stamps`).
 #[cfg(feature = "stamps")]
 pub struct Stamps {
     ring: kcore::stamps::Ring,
+    #[cfg(feature = "stamps-pc")]
+    pc: Pc,
     /// 1 plus the number of the thread whose last record is a `run`, with no
     /// other record since: a thread that goes on after a call makes no second one.
     last_run: core::sync::atomic::AtomicU32,
@@ -42,6 +52,11 @@ impl Stamps {
     pub const fn new() -> Stamps {
         Stamps {
             ring: kcore::stamps::Ring::new(),
+            #[cfg(feature = "stamps-pc")]
+            pc: Pc {
+                ring: kcore::stamps::Ring::new(),
+                sampler: kcore::stamps::Sampler::new(),
+            },
             last_run: core::sync::atomic::AtomicU32::new(0),
             origin: core::sync::atomic::AtomicU8::new(0),
         }
@@ -53,6 +68,8 @@ impl Stamps {
 /// stamps on that CPU and says so.
 #[cfg(feature = "stamps")]
 pub fn init(index: usize) {
+    #[cfg(feature = "stamps-pc")]
+    init_pc(index);
     // A CPU that was refused leaves its block prepared, and the next CPU
     // takes the same index: the memory stays.
     if crate::arch::cpu::block(index)
@@ -79,6 +96,106 @@ pub fn init(index: usize) {
             };
         }
         Err(_) => log_line!("stamps     CPU {index}: no memory for the ring"),
+    }
+}
+
+/// Gives CPU `index` the memory of its ring of samples (256 KiB, 64 frames).
+#[cfg(feature = "stamps-pc")]
+fn init_pc(index: usize) {
+    const PC_ORDER: u8 = 6;
+    const _: () = ::core::assert!(
+        kcore::stamps::PC_RECORDS * abi::STAMPS_RECORD == (kcore::PAGE_SIZE as usize) << PC_ORDER
+    );
+    let pc = &crate::arch::cpu::block(index).local.stamps.pc;
+    if pc.ring.is_installed() {
+        return;
+    }
+    let mut quota =
+        kcore::quota::Account::new((kcore::stamps::PC_RECORDS * abi::STAMPS_RECORD) as u64);
+    match crate::mm::phys::alloc_zeroed(PC_ORDER, &mut quota) {
+        Ok(frame) => {
+            let words = (kcore::layout::LINEAR_BASE + frame.into_raw() as usize) as *mut u64;
+            // SAFETY: the block is 2^PC_ORDER frames of RAM that nothing else
+            // uses and that live for good, the linear map covers them, and
+            // PC_RECORDS is a power of two.
+            unsafe { pc.ring.install(words, kcore::stamps::PC_RECORDS) };
+            pc.sampler
+                .seed(((index as u64 + 1) << 20) ^ crate::arch::timer::now());
+        }
+        Err(_) => log_line!("stamps     CPU {index}: no memory for the ring of samples"),
+    }
+}
+
+/// The mean period of the sampler: 1 ms.
+#[cfg(feature = "stamps-pc")]
+#[inline(always)]
+fn pc_period() -> u64 {
+    crate::arch::timer::frequency() / 1000
+}
+
+/// The deadline the timer arms, `next` (the scheduler's, which the sampler's
+/// joins) at `now`, while a thread runs: a CPU that idles has no sample to
+/// take, and the sampler wakes it for none. Without `stamps-pc` it is `next`.
+#[inline(always)]
+pub fn pc_deadline(running: bool, now: u64, next: Option<u64>) -> Option<u64> {
+    #[cfg(feature = "stamps-pc")]
+    {
+        let pc = &crate::local::local().stamps.pc;
+        // The kernel tests expect no interrupt they did not arm: their build has no deadline
+        // of the sampler (the tests push samples themselves).
+        if running && pc.ring.is_live() && !cfg!(feature = "ktest") {
+            let due = pc.sampler.deadline(now, pc_period());
+            return Some(next.map_or(due, |n| n.min(due)));
+        }
+    }
+    // A deliberate difference in the code of a build with no sampler.
+    #[cfg(all(feature = "break-pc-text", not(feature = "stamps-pc")))]
+    let next = core::hint::black_box(next.map(|n| n.wrapping_add(running as u64 * now)));
+    #[cfg(not(feature = "stamps-pc"))]
+    let _ = (running, now);
+    next
+}
+
+/// An interrupt came in from EL0 at `now` (the vector, with the program's
+/// registers in `thread`): when the CPU's sampling deadline is due, the saved
+/// address, the thread and its process go in the ring of samples.
+#[inline(always)]
+pub fn pc_entered(thread: NonNull<Thread>, now: u64) {
+    #[cfg(feature = "stamps-pc")]
+    {
+        let pc = &crate::local::local().stamps.pc;
+        if pc.ring.is_live() && pc.sampler.take(now, pc_period()) {
+            // SAFETY: the running thread is alive and holds its process.
+            let (elr, process) = unsafe {
+                let t = thread.as_ref();
+                (t.regs.elr, crate::process::serial(t.process()))
+            };
+            let elr = if cfg!(feature = "break-pc-address") {
+                elr.wrapping_add(0x10_0000)
+            } else {
+                elr
+            };
+            let number = crate::thread::try_index(thread).unwrap_or(u16::MAX);
+            pc.ring.push_words(abi::pack_pc(now, elr, number, process));
+        }
+    }
+    #[cfg(not(feature = "stamps-pc"))]
+    let _ = (thread, now);
+}
+
+/// The timer's interrupt is handled: when the sampling deadline came due with
+/// no entry from EL0 behind it, it is counted as missed (the kernel ran, or
+/// the CPU was idle) and skipped.
+#[inline(always)]
+pub fn pc_missed() {
+    #[cfg(feature = "stamps-pc")]
+    {
+        let pc = &crate::local::local().stamps.pc;
+        if pc.ring.is_live() {
+            let now = crate::arch::timer::now();
+            let idle = crate::sched::is_idle();
+            pc.sampler.miss(now, pc_period(), idle);
+        }
     }
 }
 
@@ -211,7 +328,10 @@ pub fn holder(t: NonNull<Thread>, kind: u8, level: u8, top: u8) {
 #[cfg(feature = "stamps")]
 pub fn freeze() {
     for cpu in 0..crate::smp::cpus() {
-        crate::arch::cpu::block(cpu).local.stamps.ring.freeze();
+        let stamps = &crate::arch::cpu::block(cpu).local.stamps;
+        stamps.ring.freeze();
+        #[cfg(feature = "stamps-pc")]
+        stamps.pc.ring.freeze();
     }
 }
 
@@ -229,4 +349,40 @@ pub fn read(
     }
     let ring = &crate::arch::cpu::block(cpu).local.stamps.ring;
     ring.is_installed().then(|| ring.read(first, put))
+}
+
+/// object_info STAMPS with `STAMPS_PC`: up to abi::STAMPS_BATCH samples of
+/// the ring of CPU `cpu` from number `first` on, each to `put`.
+#[cfg(feature = "stamps-pc")]
+pub fn pc_read(
+    cpu: usize,
+    first: u64,
+    put: impl FnMut(usize, [u64; 2]),
+) -> Option<kcore::stamps::Batch> {
+    if cpu >= crate::smp::cpus() {
+        return None;
+    }
+    let ring = &crate::arch::cpu::block(cpu).local.stamps.pc.ring;
+    ring.is_installed().then(|| ring.read(first, put))
+}
+
+/// object_info STAMPS with `STAMPS_PC_STATS`: the samples taken, the
+/// deadlines missed with the kernel running and with the CPU idle, and the
+/// mean period in ticks.
+#[cfg(feature = "stamps-pc")]
+pub fn pc_stats(cpu: usize) -> Option<[u64; 4]> {
+    if cpu >= crate::smp::cpus() {
+        return None;
+    }
+    let pc = &crate::arch::cpu::block(cpu).local.stamps.pc;
+    let [taken, kernel, idle] = pc.sampler.counts();
+    pc.ring
+        .is_installed()
+        .then_some([taken, kernel, idle, pc_period()])
+}
+
+/// A sample put in the ring of this CPU (the kernel tests).
+#[cfg(all(feature = "stamps-pc", feature = "ktest"))]
+pub fn pc_push_test(words: [u64; 2]) {
+    crate::local::local().stamps.pc.ring.push_words(words);
 }
