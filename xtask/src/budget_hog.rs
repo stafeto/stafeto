@@ -753,6 +753,36 @@ fn host_breaks() -> Result<(), String> {
             "budget-breaks: break-consumer-share-over-budget fails the host test of the share"
         );
     }
+    // The timer of the ENA switch (parity step 2): with `break-switch-timer-cancel` the end of a
+    // polling cancels the timer and sets nothing again, so a request for a later deadline is
+    // lost, and the host test of the alarm names the break.
+    {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(crate::root())
+                .args([
+                    "test",
+                    "-p",
+                    "netd",
+                    "--lib",
+                    "--features",
+                    "break-switch-timer-cancel",
+                ])
+                .output()
+                .map_err(|e| format!("cargo test: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if out.status.success()
+            || !text.lines().any(|l| {
+                l == "test routed::tests::a_timer_request_survives_the_end_of_the_polling_that_held_the_timer ... FAILED"
+            })
+        {
+            return Err(
+                "the host test of the timer request did not fail with break-switch-timer-cancel"
+                    .to_owned(),
+            );
+        }
+        println!("budget-breaks: break-switch-timer-cancel fails the host test of the timer");
+    }
     Ok(())
 }
 

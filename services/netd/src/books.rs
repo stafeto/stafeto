@@ -565,6 +565,81 @@ pub const fn poll_next(
     (may_enter, 0)
 }
 
+/// The one timer of the ENA switch thread: the deadline it is set for, the deadline the polling
+/// put there, and the earliest deadline the pass asked for. Times are absolute nanoseconds; the
+/// caller's `set` is told `Some(at)` to set the timer and `None` to cancel it, and says whether
+/// the call worked.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Alarm {
+    due: Option<u64>,
+    poll_at: Option<u64>,
+    want: Option<u64>,
+}
+
+impl Alarm {
+    pub const fn new() -> Alarm {
+        Alarm {
+            due: None,
+            poll_at: None,
+            want: None,
+        }
+    }
+
+    /// The deadline the timer is set for, if it is set.
+    pub const fn due(&self) -> Option<u64> {
+        self.due
+    }
+
+    /// A pass begins: what the last one asked for is not wanted any more.
+    pub fn begin(&mut self) {
+        self.want = None;
+    }
+
+    /// The timer fired.
+    pub fn fired(&mut self) {
+        self.due = None;
+    }
+
+    /// The timer is set for `at`, unless it is set for an earlier time. True when it was set.
+    pub fn arm(&mut self, at: u64, set: &mut dyn FnMut(Option<u64>) -> bool) -> bool {
+        if self.due.is_none_or(|due| at < due) && set(Some(at)) {
+            self.due = Some(at);
+            return true;
+        }
+        false
+    }
+
+    /// The pass needs a timer at `at` (the sweep, entries that wait for a period). The request
+    /// is kept until the pass ends, so that the end of a polling brings it back.
+    pub fn request(&mut self, at: u64, set: &mut dyn FnMut(Option<u64>) -> bool) {
+        self.want = Some(self.want.map_or(at, |w| w.min(at)));
+        self.arm(at, set);
+    }
+
+    /// The polling asks for its period's deadline `at`: it is remembered when it is the timer's.
+    pub fn poll(&mut self, at: u64, set: &mut dyn FnMut(Option<u64>) -> bool) {
+        if self.arm(at, set) {
+            self.poll_at = Some(at);
+        }
+    }
+
+    /// The polling ended: the timer of its period would bring a pass for nothing and is
+    /// cancelled, and the deadline a pass asked for that the polling's timer was ahead of is
+    /// set again.
+    pub fn polling_ended(&mut self, set: &mut dyn FnMut(Option<u64>) -> bool) {
+        if self.poll_at.take().is_some_and(|at| self.due == Some(at)) {
+            let _ = set(None);
+            self.due = None;
+            if cfg!(feature = "break-switch-timer-cancel") {
+                return;
+            }
+            if let Some(at) = self.want {
+                self.arm(at, set);
+            }
+        }
+    }
+}
+
 /// Whether a step that has taken `taken` frames may take another: the first `base` go
 /// whatever the time, the rest only while the step is short.
 pub const fn may_take(taken: usize, base: usize, over_soft: bool) -> bool {

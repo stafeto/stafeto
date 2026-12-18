@@ -1087,7 +1087,7 @@ mod tests {
         let one = r.step_with(false);
         assert!(
             one.poll,
-            "{BATCH_QUIET} quiet passes end the polling, not one"
+            "one quiet pass leaves the polling on, {BATCH_QUIET} end it"
         );
         let two = r.step_with(false);
         assert!(!two.poll && !r.routed.polling());
@@ -1111,6 +1111,53 @@ mod tests {
         let out = r.step_with(false);
         assert!(!out.poll && !out.more && !r.routed.polling());
         assert_eq!(idle_word(&r, 0), sw::SWITCH_ASLEEP);
+    }
+
+    #[test]
+    fn a_timer_request_survives_the_end_of_the_polling_that_held_the_timer() {
+        use crate::books::Alarm;
+        use crate::ring::BATCH_PERIOD_NS;
+        let mut r = rig();
+        // The kernel's timer as the switch thread sees it: one deadline, set or cancelled.
+        let mut timer: Option<u64> = None;
+        let mut alarm = Alarm::new();
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(last.poll);
+        let now = 10 * MS;
+        // The polling holds the timer for the pass of its period.
+        alarm.begin();
+        alarm.poll(now + BATCH_PERIOD_NS, &mut |t| {
+            timer = t;
+            true
+        });
+        assert_eq!(timer, Some(now + BATCH_PERIOD_NS));
+        // A consumer spent its share: its entries wait for the next period, 600 us away, later
+        // than the polling's deadline. Every consumer then sleeps and the polling ends.
+        for ring in &r.rings {
+            ring.mem().store(sw::CONSUMER_IDLE, 1);
+        }
+        let later = now + 100_000;
+        alarm.begin();
+        alarm.request(later + 600_000, &mut |t| {
+            timer = t;
+            true
+        });
+        let out = r.step_with(false);
+        assert!(!out.poll);
+        alarm.polling_ended(&mut |t| {
+            timer = t;
+            true
+        });
+        assert_eq!(
+            timer,
+            Some(later + 600_000),
+            "the request of the period is not lost with the polling's timer"
+        );
     }
 
     #[test]

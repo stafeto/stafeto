@@ -33,6 +33,7 @@ use crate::trace::{self, P_N_STEP, P_N_WAKE};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
+use netd::books::Alarm;
 use netd::enawire::{Ack, Rings, Step, Vector, Wire};
 use netd::profile::{self, Counter};
 use netd::ring::{BATCH_PERIOD_NS, Stepper, drive};
@@ -66,11 +67,8 @@ pub struct EnaSwitch {
     vectors: [Vector; 2],
     timer: Handle<Timer>,
     _view: Handle<Channel>,
-    /// When the timer fires, if it is set.
-    due: Option<u64>,
-    /// The deadline the polling set, if it is the timer's now: the end of the polling takes
-    /// it back, so that the pass it would bring does not come for nothing.
-    poll_at: Option<u64>,
+    /// The deadlines of the timer (`books::Alarm`).
+    alarm: Alarm,
     /// The consumers of the switch, none without `switch N`.
     routed: Option<Routed>,
     /// The pair's vector is in use (the device has the table filled).
@@ -80,6 +78,14 @@ pub struct EnaSwitch {
     wake: Wake,
     rx_seen: u64,
     said: [bool; 2],
+}
+
+/// The calls of the alarm: `Some(at)` sets the timer, `None` cancels it.
+fn set_timer(timer: &Handle<Timer>) -> impl FnMut(Option<u64>) -> bool + '_ {
+    move |at| match at {
+        Some(at) => sys::timer_set(timer, at).is_ok(),
+        None => sys::timer_cancel(timer).is_ok(),
+    }
 }
 
 fn now_ns() -> u64 {
@@ -104,8 +110,7 @@ impl EnaSwitch {
             vectors: [Vector::new(); 2],
             timer,
             _view: view,
-            due: None,
-            poll_at: None,
+            alarm: Alarm::new(),
             routed,
             msi,
             polled: false,
@@ -116,13 +121,9 @@ impl EnaSwitch {
     }
 
     /// The timer fires `after` nanoseconds from now, unless it is set for an earlier time.
-    fn arm(&mut self, after: u64) -> Option<u64> {
+    fn arm(&mut self, after: u64) {
         let at = now_ns() + after;
-        if self.due.is_none_or(|due| at < due) && sys::timer_set(&self.timer, at).is_ok() {
-            self.due = Some(at);
-            return Some(at);
-        }
-        None
+        self.alarm.arm(at, &mut set_timer(&self.timer));
     }
 
     /// Acknowledges vector `v` when one is owed: true when the device's vector may be
@@ -197,8 +198,12 @@ impl EnaSwitch {
                 if out.back {
                     lane.tell_back();
                 }
+                // The request stays with the alarm until this pass ends: the end of a polling
+                // that cancels the timer of its period sets it again.
+                self.alarm.begin();
                 if let Some(after) = out.timer {
-                    self.arm(after);
+                    self.alarm
+                        .request(now_ns() + after, &mut set_timer(&self.timer));
                 }
                 Step {
                     passed: out.passed,
@@ -273,17 +278,13 @@ impl EnaSwitch {
             if !core::mem::replace(&mut self.polled, true) {
                 profile::count(Counter::PollBegun);
             }
-            if let Some(at) = self.arm(BATCH_PERIOD_NS) {
-                self.poll_at = Some(at);
-            }
+            self.alarm
+                .poll(now_ns() + BATCH_PERIOD_NS, &mut set_timer(&self.timer));
             return false;
         }
         self.polled = false;
         // The polling ended: the timer of its period would bring a pass for nothing.
-        if self.poll_at.take().is_some_and(|at| self.due == Some(at)) {
-            let _ = sys::timer_cancel(&self.timer);
-            self.due = None;
-        }
+        self.alarm.polling_ended(&mut set_timer(&self.timer));
         let began = profile::now();
         let ready = self.acknowledge(1);
         if !ready {
@@ -396,7 +397,7 @@ extern "C" fn run(_: u64) -> ! {
             Ok(sys::Received::Notification { source, label, .. }) => {
                 INNER.switch_told.seen();
                 if source == abi::Source::Timer {
-                    switch.due = None;
+                    switch.alarm.fired();
                     switch.wake = Wake::Timer;
                     profile::count(Counter::WakeTimer);
                 }
