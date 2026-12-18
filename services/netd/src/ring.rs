@@ -316,6 +316,10 @@ pub const TX_SHARE: usize = TX_BUFFERS;
 /// its account) once consumers are attached; the rest of the 256 serves the consumers, who
 /// share it by their count (`switch::Switch::consumer_cap`).
 pub const STACK_SHARE: usize = 192;
+/// The same with large frames (`jumbo 1`): the stack of the service sends frames of 1 500 bytes
+/// and has little to send, and the consumers send chains of up to five buffers.
+pub const JUMBO_STACK_SHARE: usize = 64;
+const _: () = assert!(JUMBO_STACK_SHARE < STACK_SHARE);
 /// The frames of the wire the switch routes in a step when consumers are attached, and the
 /// frames of consumers it takes in a step: each costs a header parse, a hash and one or two
 /// copies of up to 1 514 bytes, about 1 500 ticks under -icount.

@@ -873,6 +873,9 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
         let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
         routed.set_share(budgets.consumer_share_ns());
+        if settings.jumbo() {
+            routed.set_jumbo();
+        }
         routed
     });
     let Some(switch) = EnaSwitch::new(
@@ -972,6 +975,15 @@ fn say_cost() {
         time::frequency(),
         at(Counter::EnaRx),
         at(Counter::EnaTx)
+    );
+    // `d`: frames the wire dropped on the way in and on the way out, frames of several buffers
+    // each way (large frames), and frames the interface of a consumer did not take.
+    rt::println!(
+        "net: cost d {} {} {} {}",
+        at(Counter::EnaRxDropped),
+        at(Counter::EnaTxDropped),
+        at(Counter::EnaRxBig),
+        at(Counter::EnaTxBig)
     );
     rt::println!(
         "net: cost s {} {} {}",

@@ -25,8 +25,9 @@ use crate::books::{self, Woken};
 use crate::enawire::{Rings, Rx, Wire};
 use crate::frames::HDR_LEN;
 use crate::ring::{
-    BATCH_QUIET, BIG_WEIGHT, PARK_GIVE, Period, RX_AHEAD, STACK_SHARE, SWEEP_IDLE_NS, SWEEP_PIECE,
-    SWITCH_BASE, SWITCH_CTX, SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX, TX_BUFFERS, charge,
+    BATCH_QUIET, BIG_WEIGHT, JUMBO_STACK_SHARE, PARK_GIVE, Period, RX_AHEAD, STACK_SHARE,
+    SWEEP_IDLE_NS, SWEEP_PIECE, SWITCH_BASE, SWITCH_CTX, SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX,
+    TX_BUFFERS, charge,
 };
 use crate::spsc::{pack_frame, unpack_frame};
 use crate::stats::Stats;
@@ -91,6 +92,9 @@ pub struct Routed {
     /// The switch polls (`Out::poll`), and the passes in a row that moved no frame.
     polling: bool,
     quiet: u8,
+    /// The buffers of sending the stack of the service may hold (`STACK_SHARE`; fewer with large
+    /// frames, `set_jumbo`, so that the consumers have buffers for chains).
+    stack_share: usize,
     /// The thread's clock in ticks (the soft share of a step is in them) and in nanoseconds
     /// (the period of the consumers), and the ticks at the start of the step.
     ticks: fn() -> u64,
@@ -130,6 +134,7 @@ impl Routed {
             idle_set: false,
             polling: false,
             quiet: 0,
+            stack_share: STACK_SHARE,
             ticks,
             nanos,
             step_began: 0,
@@ -139,7 +144,25 @@ impl Routed {
 
     /// The buffers of the queue of sending one consumer may have at a time.
     fn consumer_cap(&self) -> usize {
-        ((TX_BUFFERS - STACK_SHARE) / attached(&self.tables).max(1)).max(4)
+        ((TX_BUFFERS - self.stack_share) / attached(&self.tables).max(1)).max(4)
+    }
+
+    /// The service carries large frames: the stack of the service, whose frames are of 1 500
+    /// bytes, holds fewer buffers of sending (`JUMBO_STACK_SHARE`) and the consumers have the
+    /// rest, for the chains of up to five buffers a frame of theirs takes.
+    pub fn set_jumbo(&mut self) {
+        self.stack_share = JUMBO_STACK_SHARE;
+    }
+
+    /// The buffers of sending a frame of consumer `c` needs at most: one, or a whole chain when
+    /// its interface carries large frames. The switch takes no frame from its ring before the
+    /// pool has them, since a frame it took and could not queue would be lost (and TCP would
+    /// wait for its timer to send it again).
+    fn need(&self, c: usize) -> usize {
+        match self.tables.consumers[c].as_ref() {
+            Some(x) if x.ring.max_frame() > PIECE_LEN => ena::io::PIECES_MAX,
+            _ => 1,
+        }
     }
 
     fn over_soft(&self) -> bool {
@@ -233,7 +256,7 @@ impl Routed {
         });
         out.lent = wire.lend(
             lane,
-            STACK_SHARE,
+            self.stack_share,
             lane.tx_sub.len() + usize::from(self.inflight[STACK]),
         );
         let more_c = self.consumer_frames(wire, lane, stats);
@@ -333,10 +356,14 @@ impl Routed {
                 .enumerate()
                 .filter_map(|(c, x)| {
                     x.as_ref().map(|x| {
-                        (
-                            x.ring.tx_pending() && self.period.left(),
-                            usize::from(self.inflight[c]),
-                        )
+                        // A consumer that needs more buffers than the pool has is blocked: its
+                        // share counts as spent.
+                        let inflight = if free < self.need(c) {
+                            cap
+                        } else {
+                            usize::from(self.inflight[c])
+                        };
+                        (x.ring.tx_pending() && self.period.left(), inflight)
                     })
                 }),
             cap,
@@ -438,7 +465,9 @@ impl Routed {
                 let c = (usize::from(self.next_c) + k) % MAX_CONSUMERS;
                 // A frame waits in its ring while this consumer holds its share of the queue,
                 // or no buffer is free.
-                if books::blocked(usize::from(self.inflight[c]), cap, wire.tx_free()) {
+                if books::blocked(usize::from(self.inflight[c]), cap, wire.tx_free())
+                    || wire.tx_free() < self.need(c)
+                {
                     blocked = true;
                     continue;
                 }
@@ -955,7 +984,13 @@ mod tests {
             model,
             wire,
             lane,
-            routed: Routed::new(t, ticks, nanos),
+            routed: {
+                let mut routed = Routed::new(t, ticks, nanos);
+                if mtu > 1500 {
+                    routed.set_jumbo();
+                }
+                routed
+            },
             rings,
             commands: Box::leak(Box::new(Commands::new())),
             stats: Box::leak(Box::new(Stats::new())),
@@ -1281,6 +1316,41 @@ mod tests {
         }
         assert_eq!(r.wire.counts().tx_big, 3);
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_large_frame_stays_in_its_ring_while_the_pool_has_fewer_buffers_than_a_chain_takes() {
+        let mut r = rig_with(9001);
+        // The consumer's SYN first, so that its flow is there.
+        r.send(
+            2,
+            &ip_frame(ME, PEER, 6, &tcp_part(BLOCK0 + 512 * 2 + 9, 80, 2)),
+            sw::TX_FLAGS,
+        );
+        r.step();
+        r.step();
+        // The pool is drained to four buffers: a frame of two may go, none of a chain of five is
+        // taken (a frame taken and not queued is a frame lost, and TCP waits a timeout for it).
+        let mut held = Vec::new();
+        while r.wire.tx_free() > 4 {
+            held.push(r.wire.tx_alloc().unwrap());
+        }
+        let mut part = tcp_part(BLOCK0 + 512 * 2 + 9, 80, 0x10);
+        part.extend(vec![5u8; 3000]);
+        let f = ip_frame(ME, PEER, 6, &part);
+        let sent = r.model.sent_frames().len();
+        r.rings[2].send_big(&f);
+        r.step();
+        assert_eq!(r.model.sent_frames().len(), sent, "waits in the ring");
+        assert_eq!(r.wire.counts().tx_dropped, 0, "nothing was taken and lost");
+        assert!(r.rings[2].mem().load(sw::TX_TAIL) < r.rings[2].mem().load(sw::TX_HEAD));
+        for n in held {
+            r.wire.tx_release(n);
+        }
+        r.step();
+        r.step();
+        assert_eq!(r.model.sent_frames().last().unwrap(), &f);
+        assert_eq!(r.wire.counts().tx_dropped, 0);
     }
 
     #[test]
