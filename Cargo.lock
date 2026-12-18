@@ -2298,6 +2298,7 @@ dependencies = [
  "layerd",
  "levels",
  "netd",
+ "otlp",
  "pbw",
  "pcfold",
  "pkgd",

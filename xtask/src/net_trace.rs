@@ -9,6 +9,7 @@
 //! points and its share of the round trip, and how often each stage found its queue empty and
 //! slept.
 
+use otlp::records::{Ev, Item, Kev};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -73,15 +74,7 @@ const IRQ_LOOK_BACK_US: f64 = 5000.0;
 /// bits 24-31; that of an SGI sent the target CPU and, in bit 8, whether the SGI was sent (a
 /// polling CPU takes the bell alone); that of a thread that got the CPU its number; that of
 /// `wfi` 0 for the entry and 1 for the exit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Kev {
-    t: u64,
-    cpu: u8,
-    point: u8,
-    key: u32,
-}
-
-/// The number of the CPU in the label `k<cpu>` of a ring of the kernel.
+/// Read the CPU number from the label.
 fn kernel_cpu(label: &str) -> Option<u8> {
     label.strip_prefix('k')?.parse().ok()
 }
@@ -119,14 +112,6 @@ fn parse_kernel(text: &str) -> Vec<Kev> {
         .collect();
     out.sort_by_key(|k| k.t);
     out
-}
-
-#[derive(Clone, Debug)]
-struct Ev {
-    t: u64,
-    id: u8,
-    key: u32,
-    label: String,
 }
 
 /// The records of the lines `tr ...` of a console log, in time order, and the ticks per
@@ -679,22 +664,6 @@ fn report_pooled(
     duration_rows(&events, tpu, &mut out);
     let pooled = kernel_report(&events, &kernel, &kernel_given(text), tpu, worst, &mut out);
     (out, pooled)
-}
-
-/// A record of a ring of a program or of the kernel.
-#[derive(Clone, Copy, Debug)]
-enum Item<'a> {
-    User(&'a Ev),
-    Kernel(&'a Kev),
-}
-
-impl Item<'_> {
-    fn time(&self) -> u64 {
-        match self {
-            Item::User(e) => e.t,
-            Item::Kernel(k) => k.t,
-        }
-    }
 }
 
 /// The records of the programs and of the kernel between `from` and `to` ticks, in the order of

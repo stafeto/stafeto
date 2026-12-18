@@ -17,6 +17,7 @@ break-stamps-split = []
 [dependencies]
 frame-load = { path = "../tests/frame-load" }
 abi = { path = "../lib/abi" }
+otlp = { path = "../lib/otlp" }
 pbw = { path = "../lib/pbw" }
 pcfold = { path = "../lib/pcfold", features = ["std"] }
 console-line = { path = "../lib/console-line" }
