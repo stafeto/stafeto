@@ -50,6 +50,8 @@ use rt::{Handle, sys, time};
 const ENA_AT: usize = 0x10_0000_0000;
 const BAR_AT: usize = 0x10_1000_0000;
 const ECAM_AT: usize = 0x10_2000_0000;
+/// Where BAR 2 (the window `llq`, write-combined) is mapped.
+const LLQ_AT: usize = 0x10_3000_0000;
 const PAGE: u64 = 4096;
 const TIMER_LABEL: u64 = 1;
 /// The step of the admin side once the device runs: half the watchdog's 100 ms. The tick
@@ -101,6 +103,10 @@ const ADMIN_BIT: u64 = 1;
 /// The pair's epoch: odd while the queues are not usable, even and new for each pair.
 pub static EPOCH: netd::enawire::Epoch = netd::enawire::Epoch::new();
 static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+/// The queue of sending in the device (`ena::llq::Info`): the entry in bytes (0 for a queue in the
+/// host's memory), the burst, whether every frame carries its meta descriptor, the offset of the
+/// lines in BAR 2.
+static LLQ_INFO: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
 /// the reason plus one, 0 for none.
 static RESET_ASK: AtomicU64 = AtomicU64::new(0);
@@ -141,6 +147,17 @@ pub fn io_info() -> Info {
         tx_cq_head_db: INFO[2].load(Ordering::Relaxed),
         rx_cq_head_db: INFO[3].load(Ordering::Relaxed),
         rx_unmask: INFO[4].load(Ordering::Relaxed),
+        llq: match LLQ_INFO[0].load(Ordering::Relaxed) {
+            0 => None,
+            entry => Some(ena::llq::Info {
+                config: ena::llq::Config {
+                    entry: entry as u16,
+                    burst: LLQ_INFO[1].load(Ordering::Relaxed) as u16,
+                    meta_every_frame: LLQ_INFO[2].load(Ordering::Relaxed) != 0,
+                },
+                offset: LLQ_INFO[3].load(Ordering::Relaxed),
+            }),
+        },
     }
 }
 
@@ -190,6 +207,9 @@ pub struct Hw {
     msix_at: Option<usize>,
     /// The pending bit array of the vectors: its offset in BAR 0.
     pba: Option<u32>,
+    /// The window of BAR 2 for the queue of sending in the device, mapped at `LLQ_AT`, when the
+    /// row `llq 1` is in `netd.conf` and init gave the window (its length in bytes).
+    llq: Option<usize>,
 }
 
 /// The clock of the switch's budgets: the counter without the ISB, in nanoseconds.
@@ -226,6 +246,13 @@ impl Platform for Hw {
         self.msi.get(usize::from(vector)).copied().flatten()
     }
 
+    fn llq_window(&self) -> Option<ena::llq::Window> {
+        // SAFETY: the window `llq` of init is mapped at LLQ_AT for `len` bytes, read and write,
+        // write-combined and never executable; the pair's switch thread is its only writer.
+        self.llq
+            .map(|len| unsafe { ena::llq::Window::new(LLQ_AT, len) })
+    }
+
     fn msix_control(&self, enable: bool, function_mask: bool) {
         let Some(at) = self.msix_at else {
             return;
@@ -256,6 +283,17 @@ impl Platform for Hw {
                     info.rx_cq_head_db,
                     info.rx_unmask,
                 ]) {
+                    cell.store(value, Ordering::Relaxed);
+                }
+                let llq = info.llq.map(|l| {
+                    [
+                        u32::from(l.config.entry),
+                        u32::from(l.config.burst),
+                        u32::from(l.config.meta_every_frame),
+                        l.offset,
+                    ]
+                });
+                for (cell, value) in LLQ_INFO.iter().zip(llq.unwrap_or([0; 4])) {
                     cell.store(value, Ordering::Relaxed);
                 }
                 // Odd to even: a new pair.
@@ -596,6 +634,9 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let Ok(net_object) = s.take::<Memory>("net") else {
         return NO_START_DATA;
     };
+    // The window of BAR 2 for the queue in the device and the device of MSI that pins memory to it,
+    // when init's table gave them (a record with a prefetchable BAR 2).
+    let llq_object = s.take::<Memory>("llq").ok();
     // The time budgets of the switch and the stack (init's table), bound before the threads start.
     let budgets = crate::budgets::Budgets::take(&mut s);
     let args = ServiceArgs::read(s.args()).ok();
@@ -700,6 +741,23 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     if msix_at.is_some() {
         wait_mapped(&irq, &s.parent, &admin_channel, &admin_timer);
     }
+    // The window of the queue of sending in the device, when the row asks for it and init gave it.
+    let llq = if settings.llq() {
+        match llq_object {
+            Some(window) => {
+                let len = sys::memory_info(&window).map_or(0, |i| i.size);
+                if len != 0 && sys::mem_map(&s.process, &window, 0, len, LLQ_AT, rw).is_ok() {
+                    Some(len as usize)
+                } else {
+                    rt::println!("ena: llq off (the window is not mapped)");
+                    None
+                }
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     let hw = Hw {
         bar: {
             // SAFETY: BAR 0 is mapped at BAR_AT for 4 pages (the window of init's table).
@@ -708,6 +766,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         msi: messages,
         msix_at,
         pba,
+        llq,
     };
     let region = Region {
         va: ENA_AT,

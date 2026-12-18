@@ -1605,6 +1605,20 @@ mod llq {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    #[test]
+    fn several_frames_complete_in_one_reclaim() {
+        let mut r = rig();
+        let mut io = r.up();
+        for n in 256..259u16 {
+            r.fill_frame(n, &frame(n as u8, 100));
+            assert!(io.tx_submit(n, 100));
+        }
+        io.tx_bell();
+        let mut back = Vec::new();
+        assert_eq!(io.tx_reclaim(8, |b| back.push(b)).unwrap(), 3);
+        assert_eq!(back, [256, 257, 258]);
+    }
+
     /// The first descriptor says how long the header is, the frame under 96 bytes has no body
     /// and the header is the whole of it, and a longer one has its header of 96 bytes the same as
     /// the bytes of the frame (the copy the checks run on).

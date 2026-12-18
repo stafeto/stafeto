@@ -550,6 +550,11 @@ impl<P: Platform + Clone> Wire<P> {
     }
 
     /// The buffers of sending in the pool.
+    /// Whether the queue of sending lies in the device (LLQ).
+    pub fn llq_on(&self) -> bool {
+        self.io.as_ref().is_some_and(|io| io.llq().is_some())
+    }
+
     pub fn tx_free(&self) -> usize {
         self.book.free()
     }
@@ -1004,6 +1009,44 @@ mod tests {
             // SAFETY: inside the buffers' block, nobody else touches it in the test.
             unsafe { virtio_net::rings::buffer_at(self.bufs.va, n) }
         }
+    }
+
+    fn llq_rig() -> Rig {
+        rig_with(|s| {
+            s.llq = true;
+            s.llq_window = true;
+        })
+    }
+
+    /// With the queue in the device the frames of the stack and a large frame go out as lines
+    /// and arrive whole, their buffers come back, and the model finds nothing wrong (QEMU has no
+    /// LLQ: the model of `lib/ena` is the device).
+    #[test]
+    fn frames_of_the_stack_and_a_large_frame_go_as_lines_when_the_queue_is_in_the_device() {
+        let mut r = llq_rig();
+        assert!(r.wire.llq_on());
+        r.send(5);
+        assert_eq!(r.model.sent_frames().len(), 5);
+        assert!(r.model.sent_frames().iter().all(|f| f == &arp(1)));
+        let mut done = 0;
+        r.run(2);
+        for _ in 0..4 {
+            r.wire.reclaim(|_| done += 1);
+            r.step();
+        }
+        // Four completions came in the step that rang the burst, one after it.
+        assert!(done >= 1);
+        assert_eq!(r.model.0.borrow().llq_rings, [4, 1]);
+        // A frame of 1514 bytes: the first 96 are the header and the rest the body by address.
+        let big: Vec<u8> = (0..1514).map(|i| (i % 251) as u8).collect();
+        // The buffers lent to the stack come back to the pool for the frame.
+        while let Some(b) = r.lane.tx_supply.pop() {
+            r.wire.tx_release(b as u16);
+        }
+        assert_eq!(r.wire.submit_big(&big, 3), 1);
+        r.wire.bells(&r.lane.rings());
+        assert_eq!(r.model.sent_frames().last().unwrap(), &big);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
     type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
