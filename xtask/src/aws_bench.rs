@@ -115,9 +115,9 @@ sleep 7200
 /// the request was due: the requests sorted by their start are the schedule `t0 + i / rate`, where
 /// `t0` is set by the least late request (the rule of `docs/net-bench.md`), the lag of a request is
 /// its start less its due time, and its latency is the lag plus the time `h2load` logged. The
-/// percentiles of the logged time alone are kept as `raw_p99_us`.
-const SUMMARY_PY: &str = r##"import sys
-top = 120000000
+/// percentiles of the logged time alone have the prefix `raw_`.
+const SUMMARY_PY: &str = r##"import sys, json, os
+from collections import Counter
 rate = float(sys.argv[2])
 rows = []
 for line in open(sys.argv[1]):
@@ -125,35 +125,54 @@ for line in open(sys.argv[1]):
     if len(f) >= 3:
         rows.append((int(f[0]), int(f[1]), int(f[2])))
 rows.sort()
-step = 1e6 / rate
+step = 1e6 / rate if rate else 0
 t0 = min((r[0] - i * step for i, r in enumerate(rows)), default=0)
-h = []
-raw = []
+h = Counter()
+raw = Counter()
 bad = lagmax = 0
 for i, (start, code, took) in enumerate(rows):
     if not 200 <= code < 300:
         bad += 1
-    lag = max(0, int(start - (t0 + i * step)))
+    lag = max(0, int(start - (t0 + i * step))) if rate else 0
     lagmax = max(lagmax, lag)
-    raw.append(min(max(took, 1), top))
-    h.append(min(max(lag + took, 1), top))
-h.sort()
-raw.sort()
+    raw[took] += 1
+    if rate:
+        h[lag + took] += 1
 
 
-def at(v, tenths):
-    return v[min(len(v) - 1, len(v) * tenths // 1000)] if v else 0
+def report(prefix, counts):
+    # Nearest rank: first value with cumulative count >= ceil(n*q/1000).
+    n = sum(counts.values())
+    seen = 0
+    ranks = iter((("p50", 500), ("p90", 900), ("p99", 990), ("p999", 999), ("max", 1000)))
+    name, q = next(ranks)
+    for value in sorted(counts):
+        seen += counts[value]
+        while seen * 1000 >= n * q:
+            print("%s%s_us=%d" % (prefix, name, value))
+            if q == 1000:
+                return
+            name, q = next(ranks)
 
 
 gap = max((b[0] - a[0] for a, b in zip(rows, rows[1:])), default=0)
 print("count=%d" % len(rows))
 print("bad=%d" % bad)
-for name, q in (("p50", 500), ("p90", 900), ("p99", 990), ("p999", 999)):
-    print("%s_us=%d" % (name, at(h, q)))
-print("max_us=%d" % (h[-1] if h else 0))
-print("raw_p99_us=%d" % at(raw, 990))
+report("", h)
+report("raw_", raw)
 print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
+if len(sys.argv) > 3:
+    path = sys.argv[3]
+    if os.path.exists(path):
+        with open(path) as f:
+            for dst, src in zip((h, raw), json.load(f)):
+                dst.update({int(k): v for k, v in src.items()})
+    with open(path, "w") as f:
+        json.dump([h, raw], f)
+    print("pool_count=%d" % sum(raw.values()))
+    report("pool_", h)
+    report("pool_raw_", raw)
 "##;
 
 /// What the client's script is told besides the addresses: the rounds and the seconds of a run, and
@@ -163,6 +182,7 @@ print("max_gap_us=%d" % gap)
 /// none).
 #[derive(Debug, Clone)]
 struct Setup {
+    connections: u32,
     rounds: u32,
     seconds: u32,
     stafeto_port: u16,
@@ -274,7 +294,7 @@ measure() {
   echo "finished_s=$(sed -n 's/^finished in \([0-9.]*\)s.*/\1/p' /tmp/h2.out)"
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
-  python3 /root/summary.py /tmp/lat.tsv $RATE
+  python3 /root/summary.py /tmp/lat.tsv $RATE "$POOL/$sys"
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
   if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
@@ -284,6 +304,7 @@ measure() {
   echo "irq_client=$((q1 - q0))"; [ -n "$w0" ] && echo "irq_server=$((w1 - w0))"
   echo "mtu_client=$(mtu_local)"; m=$(mtu_remote $host); [ -n "$m" ] && echo "mtu_server=$m"
 }
+POOL=$(mktemp -d) || fail "no directory for latency counts"
 for r in $(seq 1 $ROUNDS); do
   if [ $((r % 2)) -eq 1 ]; then set -- stafeto $STAF linux $LIN; else set -- linux $LIN stafeto $STAF; fi
   while [ $# -gt 0 ]; do
@@ -302,7 +323,7 @@ sleep 3600
     .replace("@ROUNDS@", &setup.rounds.to_string())
     .replace("@SECS@", &setup.seconds.to_string())
     .replace("@MINUTES@", &minutes.to_string())
-    .replace("@CONNS@", &CONNECTIONS.to_string())
+    .replace("@CONNS@", &setup.connections.to_string())
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
     .replace("@SUMMARY@", SUMMARY_PY.trim_end())
@@ -321,7 +342,10 @@ STAF=@STAFETO@; P=@PATH@
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
 S=/tmp/step.out
 fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
-dnf -y install nghttp2 > $S 2>&1 || fail "dnf install nghttp2 failed"
+cat > /root/summary.py <<'PY'
+@SUMMARY@
+PY
+dnf -y install nghttp2 python3 > $S 2>&1 || fail "dnf install nghttp2 python3 failed"
 command -v h2load > $S 2>&1 || fail "h2load is missing after the install"
 for i in $(seq 1 240); do
   [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://$STAF$P)" = 200 ] && break; sleep 5; done
@@ -333,7 +357,13 @@ echo "h2load=$(h2load --version | head -1)" | emit diag-start.txt
 sleep 45
 for port in 80 8080; do
   for c in 1 8 64; do
-    { echo "port=$port connections=$c"; h2load --h1 -t1 -m1 -D 15 -c$c http://$STAF:$port$P 2>&1; } | emit diag-$port-c$c.txt
+    {
+      echo "port=$port connections=$c"
+      rm -f /tmp/lat.tsv
+      h2load --h1 -t1 -m1 --log-file=/tmp/lat.tsv -D 15 -c$c http://$STAF:$port$P 2>&1
+      echo
+      python3 /root/summary.py /tmp/lat.tsv 0
+    } | emit diag-$port-c$c.txt
   done
 done
 echo done | emit diag-load-done.txt
@@ -344,6 +374,7 @@ sleep 3600
     .replace("@STAFETO@", stafeto)
     .replace("@PATH@", path)
     .replace("@MINUTES@", &minutes.to_string())
+    .replace("@SUMMARY@", SUMMARY_PY.trim_end())
 }
 
 // ---- the records and the report ---------------------------------------------------------------
@@ -355,6 +386,31 @@ fn key_values(text: &str) -> BTreeMap<String, String> {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Latency([Option<f64>; 5]);
+
+impl Latency {
+    fn read(kv: &BTreeMap<String, String>, prefix: &str) -> Self {
+        Self(["p50", "p90", "p99", "p999", "max"].map(|key| num(kv, &format!("{prefix}{key}_us"))))
+    }
+
+    fn md(&self) -> String {
+        self.0.map(|v| opt(v, 0)).join(" | ")
+    }
+
+    fn json(&self) -> String {
+        let [a, b, c, d, e] = self.0.map(json_num);
+        format!(r#"{{"p50_us": {a}, "p90_us": {b}, "p99_us": {c}, "p999_us": {d}, "max_us": {e}}}"#)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Pool {
+    count: u64,
+    scheduled: Latency,
+    measured: Latency,
 }
 
 /// One run: a system, a round, and what the client measured.
@@ -375,6 +431,8 @@ struct Run {
     max_us: f64,
     /// The p99 of the time `h2load` logged, without the lag behind the schedule that `p99_us` has.
     raw_p99_us: f64,
+    measured: Latency,
+    pool: Option<Pool>,
     lag_max_us: f64,
     max_gap_us: f64,
     /// The seconds `h2load` says the run took.
@@ -435,6 +493,12 @@ fn parse_run(text: &str) -> Result<Run, String> {
         p999_us: need("p999_us")?,
         max_us: need("max_us")?,
         raw_p99_us: need("raw_p99_us")?,
+        measured: Latency::read(&kv, "raw_"),
+        pool: num(&kv, "pool_count").map(|n| Pool {
+            count: n as u64,
+            scheduled: Latency::read(&kv, "pool_"),
+            measured: Latency::read(&kv, "pool_raw_"),
+        }),
         lag_max_us: need("lag_max_us")?,
         max_gap_us: need("max_gap_us")?,
         finished_s: num(&kv, "finished_s"),
@@ -526,10 +590,14 @@ impl Run {
         {
             m.push("saturated");
         }
-        if self.max_gap_us - 4.0 * 1e6 / self.rate > STALL_US {
+        if self.max_gap_us > self.generator_line() {
             m.push("generator");
         }
         m
+    }
+
+    fn generator_line(&self) -> f64 {
+        STALL_US + 4e6 / self.rate
     }
 }
 
@@ -605,6 +673,16 @@ fn ratio(a: Option<f64>, b: Option<f64>) -> String {
     }
 }
 
+fn pools(runs: &[Run]) -> impl Iterator<Item = (&str, &Pool)> {
+    ["stafeto", "linux"].into_iter().filter_map(|system| {
+        let latest = runs
+            .iter()
+            .filter(|r| r.system == system)
+            .max_by_key(|r| r.round)?;
+        Some((system, latest.pool.as_ref()?))
+    })
+}
+
 /// The Markdown of a session: the setting, the table of every run in the order the runs were made,
 /// and the medians of the unmarked ones with the ratio of stafeto to Linux.
 fn report_md(meta: &Meta, runs: &[Run]) -> String {
@@ -677,6 +755,36 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             opt(r.ceiling_cpu_us_per_answer(), 1),
             r.marks().join(", ")
         );
+    }
+    o.push_str("\nLatency in microseconds (nearest rank). System pools include marked runs. A gap strictly above the line marks the generator. A dash means unavailable.\n\n| system | round | clock | p50 | p90 | p99 | p99.9 | max | longest start gap | generator line |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    for r in runs {
+        let scheduled = Latency([r.p50_us, r.p90_us, r.p99_us, r.p999_us, r.max_us].map(Some));
+        let _ = writeln!(
+            o,
+            "| {} | {} | scheduled | {} | {} | {:.3} |",
+            r.system,
+            r.round,
+            scheduled.md(),
+            r.max_gap_us,
+            r.generator_line()
+        );
+        let _ = writeln!(
+            o,
+            "| {} | {} | measured | {} | - | - |",
+            r.system,
+            r.round,
+            r.measured.md()
+        );
+    }
+    for (system, p) in pools(runs) {
+        for (clock, latency) in [("scheduled", &p.scheduled), ("measured", &p.measured)] {
+            let _ = writeln!(
+                o,
+                "| {system} | pool ({}) | {clock} | {} | - | - |",
+                p.count,
+                latency.md()
+            );
+        }
     }
     let _ = writeln!(
         o,
@@ -802,6 +910,18 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
         .map(|(k, v)| format!("{}: {}", json_str(k), json_str(v)))
         .collect();
     o.push_str(&plan.join(", "));
+    o.push_str("},\n  \"percentile_method\": \"nearest-rank\",\n  \"pooled_all_runs\": {");
+    let pooled: Vec<_> = pools(runs)
+        .map(|(sys, p)| {
+            format!(
+                r#""{sys}": {{"count": {}, "scheduled": {}, "measured": {}}}"#,
+                p.count,
+                p.scheduled.json(),
+                p.measured.json()
+            )
+        })
+        .collect();
+    o.push_str(&pooled.join(", "));
     o.push_str("},\n  \"runs\": [\n");
     let rows: Vec<String> = runs
         .iter()
@@ -818,7 +938,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -834,6 +954,8 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 r.raw_p99_us,
                 r.lag_max_us,
                 r.max_gap_us,
+                r.generator_line(),
+                r.measured.json(),
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
                 ena.join(", "),
@@ -845,6 +967,52 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
     o.push_str(&rows.join(",\n"));
     o.push_str("\n  ]\n}\n");
     o
+}
+
+fn diagnostic_report(records: &BTreeMap<String, Vec<u8>>) -> (String, String) {
+    let mut md = String::from(
+        "# Diagnostic latency (stafeto)\n\nClosed loop: measured microseconds, nearest rank. No send schedule or generator threshold. Missing request logs leave only the h2load summary in the record.\n\n| port | connections | requests | p50 | p90 | p99 | p99.9 | max | longest start gap | record |\n|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    let mut rows = Vec::new();
+    for (file, data) in records {
+        if !file.starts_with("diag-") || !file.contains("-c") {
+            continue;
+        }
+        let text = String::from_utf8_lossy(data);
+        let Some((port, conns)) = text
+            .lines()
+            .next()
+            .and_then(|s| s.strip_prefix("port="))
+            .and_then(|s| s.split_once(" connections="))
+        else {
+            continue;
+        };
+        let (Ok(port), Ok(conns)) = (port.parse::<u16>(), conns.parse::<u32>()) else {
+            continue;
+        };
+        let kv = key_values(&text);
+        let latency = Latency::read(&kv, "raw_");
+        let count = num(&kv, "count");
+        let gap = num(&kv, "max_gap_us");
+        let reason = if latency.0[0].is_none() {
+            "\"no per-request log; see h2load summary\""
+        } else {
+            "null"
+        };
+        let _ = writeln!(
+            md,
+            "| {port} | {conns} | {} | {} | {} | {file} |",
+            opt(count, 0),
+            latency.md(),
+            opt(gap, 0)
+        );
+        rows.push(format!(r#"{{"system":"stafeto","port":{port},"connections":{conns},"answers":{},"measured":{},"scheduled":null,"max_gap_us":{},"generator_line_us":null,"reason":{},"record":{}}}"#, json_num(count), latency.json(), json_num(gap), reason, json_str(file)));
+    }
+    let json = format!(
+        "{{\"mode\":\"closed-loop diagnostic\",\"percentile_method\":\"nearest-rank\",\"runs\":[{}]}}\n",
+        rows.join(",")
+    );
+    (md, json)
 }
 
 /// The runs and the plan among the records of a console: the plan has the key `rate`, a run is
@@ -1024,6 +1192,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
     };
     let setup = Setup {
+        connections: number("--connections", u64::from(CONNECTIONS), 1, 1024)? as u32,
         rounds,
         seconds,
         stafeto_port,
@@ -1241,6 +1410,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             ));
         }
         if diag {
+            let (md, json) = diagnostic_report(&got);
+            std::fs::write(out.join("bench.md"), &md).map_err(|e| e.to_string())?;
+            std::fs::write(out.join("bench.json"), json).map_err(|e| e.to_string())?;
+            println!("{md}");
             for (k, v) in &got {
                 if k.starts_with("diag-") {
                     println!("---- {k}\n{}", String::from_utf8_lossy(v));
@@ -1535,6 +1708,7 @@ mod tests {
             180,
             "S0VZ",
             &Setup {
+                connections: CONNECTIONS,
                 rounds: 5,
                 seconds: 30,
                 stafeto_port: 8080,
@@ -1598,6 +1772,81 @@ mod tests {
     /// the 11th on every request is sent 50 ms late (the generator stalled and went on from
     /// there) and each logs 1 ms: the time `h2load` logged shows no stall, the corrected latency
     /// carries it.
+    #[test]
+    fn archived_latency_records_keep_their_gaps_and_missing_fields() {
+        // Round one: parity-step1 C-port80, parity-step4a A-nojumbo-64,
+        // and aws-bench-2026-12-17 bench2-dir. Their client kept summaries.
+        let runs: Vec<_> = include_str!("aws_bench_latency.txt")
+            .split("\n\n")
+            .map(|s| parse_run(s).unwrap())
+            .collect();
+        let md = report_md(&Meta::default(), &runs);
+        let json = report_json(&Meta::default(), &runs);
+        assert_eq!(runs.len(), 3);
+        assert!(md.contains("6101 | 9202 | 11608 | 12898 | 22860 | 16336 | 10493.827"));
+        assert!(md.contains("14760 | 16490 | 17428 | 17963 | 22806 | 17223 | 10128.205"));
+        assert!(md.contains("2521 | 4667 | 6296 | 7000 | 8800 | 6742 | 10869.565"));
+        assert!(
+            json.contains("\"measured\": {\"p50_us\": null, \"p90_us\": null, \"p99_us\": 2147")
+        );
+        assert!(runs[0].marks().contains(&"generator"));
+        assert!(!runs[2].marks().contains(&"generator"));
+    }
+
+    #[test]
+    fn nearest_rank_and_pooled_counts_include_the_long_tail() {
+        let dir = std::env::temp_dir().join(format!("bench-ranks-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let log = dir.join("lat.tsv");
+        let summarize = |rate: &str, pool: bool| {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-I", "-c", SUMMARY_PY]).arg(&log).arg(rate);
+            if pool {
+                cmd.arg(dir.join("pool"));
+            }
+            let result = cmd.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let rows: String = (1..=1000)
+            .rev()
+            .map(|i| format!("{}\t200\t{i}\n", i * 1000))
+            .collect();
+        std::fs::write(&log, &rows).unwrap();
+        let first = key_values(&summarize("1000", true));
+        for prefix in ["", "raw_", "pool_", "pool_raw_"] {
+            assert_eq!(
+                Latency::read(&first, prefix).md(),
+                "500 | 900 | 990 | 999 | 1000"
+            );
+        }
+        let diag = format!("port=80 connections=8\n{}", summarize("0", false));
+        let (md, json) = diagnostic_report(&BTreeMap::from([(
+            "diag-80-c8.txt".into(),
+            diag.into_bytes(),
+        )]));
+        assert!(md.contains("80 | 8 | 1000 | 500 | 900 | 990 | 999 | 1000 | 1000"));
+        assert!(json.contains("\"scheduled\":null"));
+        assert!(json.contains("\"generator_line_us\":null"));
+        std::fs::write(&log, "0\t200\t3000\n").unwrap();
+        let second = summarize("1000", true);
+        let run = parse_run(&format!(
+            "system=linux\nround=2\nrate=1000\nseconds=1\nceiling=1000\n{second}"
+        ))
+        .unwrap();
+        let json = report_json(&Meta::default(), std::slice::from_ref(&run));
+        assert!(json.contains("\"count\": 1001, \"scheduled\": {\"p50_us\": 501"));
+        assert!(
+            report_md(&Meta::default(), &[run])
+                .contains("pool (1001) | measured | 501 | 901 | 991 | 1000 | 3000")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_summary_counts_latency_from_the_time_a_request_was_due() {
         let Ok(py) = Command::new("python3").arg("--version").output() else {

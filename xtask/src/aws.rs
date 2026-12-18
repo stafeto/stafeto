@@ -140,7 +140,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--diag] [--session S]
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
