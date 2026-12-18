@@ -272,6 +272,7 @@ lane 0: layer-posix copy
 lane 0: layer-posix copy breaks
 lane 0: layer-posix copy race
 lane 0: layer-posix copy full
+lane 0: layer-posix copy full breaks
 lane 0: layer-posix restart
 lane 0: layer-posix restart breaks
 lane 0: layer-posix building
