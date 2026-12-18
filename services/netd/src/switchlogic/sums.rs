@@ -78,6 +78,33 @@ pub fn seed_head(head: &mut [u8], len: usize) -> Option<ena::io::TxSum> {
     })
 }
 
+/// What the device is asked of a frame of the stack whose segment sum is partial (the stack left
+/// the sum of the pseudo-header in the field, `partial` in the word of its ring): the lengths of
+/// the headers and the protocol, from the frame itself. None for a frame that is no TCP or UDP of
+/// IPv4 without options.
+pub fn tx_sum_of(frame: &[u8]) -> Option<ena::io::TxSum> {
+    let l4 = ETHERNET_HEADER + 20;
+    if frame.len() < l4 + 8 || frame[ETHERNET_HEADER] != 0x45 {
+        return None;
+    }
+    let (proto, words) = match frame[ETHERNET_HEADER + 9] {
+        6 if frame.len() >= l4 + 20 => (ena::io::L4::Tcp, frame[l4 + 12] >> 4),
+        17 => (ena::io::L4::Udp, 2),
+        _ => return None,
+    };
+    if !(2..=15).contains(&words) {
+        return None;
+    }
+    Some(ena::io::TxSum {
+        l3_off: ETHERNET_HEADER as u8,
+        l3_len: 20,
+        l4_words: words,
+        l3_sum: false,
+        l4: Some(proto),
+        df: frame[ETHERNET_HEADER + 6] & 0x40 != 0,
+    })
+}
+
 /// Whether an entry of a consumer may say `TX_SUM`: only on a device with the offload, which
 /// ATTACH told the consumer. Without it the consumer sums its own segments, and the switch's
 /// step does not pay for the pass over the segment.

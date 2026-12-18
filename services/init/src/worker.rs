@@ -513,7 +513,12 @@ fn write_combined(
         made = sys::msi_create(resource, rid, table::msi_events(record, rid));
     }
     let device = made?;
-    let copy = sys::handle_duplicate(&device, Rights::MANAGE | Rights::TRANSFER)?;
+    // The service narrows its copy to MANAGE alone (it needs DUPLICATE for that, and drops the
+    // copy it was given).
+    let copy = sys::handle_duplicate(
+        &device,
+        Rights::MANAGE | Rights::TRANSFER | Rights::DUPLICATE,
+    )?;
     let _ = giver.give(table::MSI, copy.erase());
     Ok(Some(device))
 }

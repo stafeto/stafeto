@@ -456,8 +456,18 @@ impl Routed {
             return true;
         }
         // The stack sums its own segments on a device with no offload (`partial` is never
-        // set): the frame goes as it is.
-        if wire.submit(n, len as u16, STACK as u8) {
+        // set): the frame goes as it is. On a device that sums (the queue in the device) the
+        // stack leaves the sum of the pseudo-header, and the device completes the segment.
+        let sum = if partial && !cfg!(feature = "break-stack-sum-ignored") {
+            sums::tx_sum_of(&wire.bytes(n)[HDR_LEN..HDR_LEN + len])
+        } else {
+            None
+        };
+        let queued = match sum {
+            Some(sum) => wire.submit_sum(n, len as u16, STACK as u8, sum),
+            None => wire.submit(n, len as u16, STACK as u8),
+        };
+        if queued {
             self.inflight[STACK] += 1;
         }
         false
@@ -2174,6 +2184,31 @@ mod tests {
             0,
             "it never reaches the device"
         );
+    }
+
+    /// A frame of the stack with a partial sum (the device sums, ATTACH said `offload`) goes
+    /// out with the sums asked of the device: the stack of the service leaves the sum of the
+    /// pseudo-header, and a frame the device does not sum leaves the segment wrong (a session of
+    /// the stack, SSH, never opens). Fails under `break-stack-sum-ignored`.
+    #[test]
+    fn a_frame_of_the_stack_with_a_partial_sum_is_sent_for_the_device_to_sum() {
+        let mut r = rig_llq(1500);
+        r.step();
+        let n = r.lane.tx_supply.pop().expect("a buffer") as u16;
+        let mut part = tcp_part(22, 40000, 0x12);
+        part[12] = 0x60;
+        part.extend([0u8; 4]);
+        let f = ip_frame(ME, PEER, 6, &part);
+        r.buffer(n)[HDR_LEN..HDR_LEN + f.len()].copy_from_slice(&f);
+        assert!(r.lane.tx_sub.push(pack_frame(n, f.len() as u16, true)));
+        r.step();
+        assert_eq!(r.model.sent_frames().last().unwrap(), &f);
+        let descs = r.model.0.borrow().llq_descs.clone();
+        let (meta, first) = (descs[0][0], descs[0][1]);
+        assert_eq!(meta[2], 20 | 14 << 8 | 6 << 16);
+        assert_eq!(first[1] >> 8 & 0x1F, 12, "TCP");
+        assert_ne!(first[1] & 1 << 14, 0, "the device sums the segment");
+        assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
     #[test]
