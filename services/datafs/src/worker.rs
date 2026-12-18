@@ -9,6 +9,8 @@
 
 use crate::clock::Clock;
 use crate::identity::{Identities, Notary};
+#[cfg(feature = "read-cost")]
+use crate::readcost;
 use crate::shared::*;
 use crate::stats;
 use crate::window::{self, Windows};
@@ -830,6 +832,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     let mut identities = Identities::new();
     let mut windows = Windows::new();
     let kicks = Handle::<Channel>::borrowed(abi::Handle(JOBS_CHANNEL.load(Acquire)));
+    #[cfg(feature = "read-cost")]
+    datafs::cost::set_clock(readcost::now);
     // The idle work: the first walk after READY, and the walk that finds the blocks removals gave
     // back. A timer on the kick channel wakes the thread when the queue has been empty for
     // `datafs::idle::QUIET_NS` (the first walk and the refresh walk alike); without one (the kernel
@@ -890,7 +894,19 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         if let Some(fs) = volume.as_ref() {
             publish_walk(server, fs, wake);
         }
-        while let Some(i) = next_job(server, &mut volume) {
+        // With `read-cost` off the stage timer lines vanish and the loop reads as a `while let`;
+        // it stays a `loop` so the timer can start before `next_job` is called.
+        #[cfg_attr(not(feature = "read-cost"), allow(clippy::while_let_loop))]
+        loop {
+            #[cfg(feature = "read-cost")]
+            let cost_next = readcost::now();
+            let Some(i) = next_job(server, &mut volume) else {
+                break;
+            };
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::NEXT, cost_next);
+            #[cfg(feature = "read-cost")]
+            let cost_pre = readcost::now();
             if STOPPING.load(Acquire) && stop_decision() == Drain::GiveUp {
                 break;
             }
@@ -900,8 +916,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             let request = &job.request[..job.request_len];
             // The time of this job, and the look at the binding of its session (rule 1): a moved
             // generation of the client's record asks Vouch again with the stored copy.
+            #[cfg(feature = "read-cost")]
+            let cost_a = readcost::now();
             if volume.is_some() {
                 server.set_now(clock.now_ns());
+                #[cfg(feature = "read-cost")]
+                readcost::add(readcost::PRE_NOW, cost_a);
+                #[cfg(feature = "read-cost")]
+                let cost_v = readcost::now();
                 if job.kind == REQUEST && !proto_data::is_root(job.owner) {
                     let owner = job.owner;
                     datafs::vouching::before_job(
@@ -911,7 +933,11 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         || identities.get(owner).and_then(|copy| notary.vouch(copy)),
                     );
                 }
+                #[cfg(feature = "read-cost")]
+                readcost::add(readcost::PRE_VOUCH, cost_v);
             }
+            #[cfg(feature = "read-cost")]
+            let cost_r = readcost::now();
             server.set_job_queued(job.queued_at.load(Acquire));
             stats::job_begin(job.kind, request, job.owner);
             #[cfg(feature = "count")]
@@ -956,6 +982,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // kept, or it closes at the end of this job.
             let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
                 .then(|| Handle::<Memory>::from_raw(abi::Handle(job.aux)));
+            #[cfg(feature = "read-cost")]
+            let mut cost_reply = 0u64;
             match (&mut volume, job.kind) {
                 // At the stop a job that would take blocks from an empty window would walk the
                 // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
@@ -1023,6 +1051,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     .then(|| (fs.device().device.reads, rt::time::now()));
                     #[cfg(feature = "steps")]
                     let before = (work_ran().0, WAITED.load(Relaxed));
+                    #[cfg(feature = "read-cost")]
+                    {
+                        readcost::add(readcost::PRE, cost_pre);
+                        readcost::add(readcost::PRE_REST, cost_r);
+                    }
+                    #[cfg(feature = "read-cost")]
+                    let cost_handle = readcost::now();
                     let reply = match datafs::server::part_of(request) {
                         // A part with a cell: the worker maps the cell for the job.
                         Some((method, cell, count))
@@ -1039,6 +1074,11 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         }
                         _ => server.handle(fs, job.owner, job.aux, request),
                     };
+                    #[cfg(feature = "read-cost")]
+                    {
+                        let _ = cost_handle;
+                        cost_reply = readcost::now();
+                    }
                     #[cfg(feature = "probe-restart")]
                     if let Some((reads, began)) = first_change
                         && !server.walking()
@@ -1092,6 +1132,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     let bytes = reply.as_bytes();
                     job.reply[..bytes.len()].copy_from_slice(bytes);
                     job.reply_len = bytes.len();
+                    #[cfg(feature = "read-cost")]
+                    readcost::add(readcost::RP_COPY, cost_reply);
                     if let Some(peaks) = server.take_peaks() {
                         rt::println!(
                             "datafs: peak {} of {} sessions, {} of {} descriptions, {} of {} open files",
@@ -1128,7 +1170,17 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
             }
             // The roots of the sessions this job made or ended, for the request thread's count.
-            ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
+            #[cfg(feature = "read-cost")]
+            let cost_roots = readcost::now();
+            // A read, a seek and a stat change no root, no lease, no walk and no window: the work
+            // after the job (`Server::work_owed`) runs only when something needs it.
+            let quiet = job.kind == REQUEST && datafs::server::quiet_request(request);
+            server.note_job(quiet);
+            if !quiet {
+                ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
+            }
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::RP_ROOTS, cost_roots);
             #[cfg(feature = "steps")]
             if job.kind == REQUEST {
                 let reads = volume
@@ -1162,14 +1214,24 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             // The gap of a lease a part ran under counts from the answer to it, and the request
             // thread learns which leases are live.
-            server.leases_stamp(now_ns());
-            let mut live = [0u32; proto_data::LEASES];
-            server.lease_numbers(&mut live);
-            for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
-                number.store(*slot, Release);
+            #[cfg(feature = "read-cost")]
+            let cost_stamp = readcost::now();
+            if server.leases_owed() {
+                server.leases_stamp(now_ns());
+                let mut live = [0u32; proto_data::LEASES];
+                server.lease_numbers(&mut live);
+                for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
+                    number.store(*slot, Release);
+                }
             }
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::RP_STAMP, cost_stamp);
             // A creation that found the estimate at the cap counted the pairs: the line tells it.
+            #[cfg(feature = "read-cost")]
+            let cost_pairs = readcost::now();
             tell_pairs();
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::RP_PAIRS, cost_pairs);
             #[cfg(feature = "steps")]
             stretch::end();
             stats::job_end();
@@ -1178,6 +1240,12 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             if let Some(fs) = volume.as_ref() {
                 publish_walk(server, fs, wake);
             }
+            #[cfg(feature = "read-cost")]
+            if cost_reply != 0 {
+                readcost::add(readcost::REPLY, cost_reply);
+            }
+            #[cfg(feature = "read-cost")]
+            let cost_notify = readcost::now();
             state(i).store(DONE, Release);
             idle.last_job = rt::time::ticks_to_ns(rt::time::now());
             LIVE_FAILED.store(false, Release);
@@ -1185,6 +1253,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 STOP_JOBS.fetch_add(1, Release);
             }
             let _ = sys::notify(wake, 1);
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::NOTIFY, cost_notify);
+            #[cfg(feature = "read-cost")]
+            let cost_after = readcost::now();
             // One step of a copy of a tail after each job: the jobs of other files wait for at
             // most one step, and a job that waits for the file itself is not left behind.
             if let Some(fs) = volume.as_mut()
@@ -1192,8 +1264,34 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                } else if !tail_slice(server, fs) {
-                    live_slice(server, fs, true);
+                } else if server.work_owed(fs) {
+                    #[cfg(feature = "read-cost")]
+                    let cost_t = readcost::now();
+                    let tail = tail_slice(server, fs);
+                    #[cfg(feature = "read-cost")]
+                    readcost::add(readcost::AF_TAIL, cost_t);
+                    if !tail {
+                        #[cfg(feature = "read-cost")]
+                        let cost_l = readcost::now();
+                        let live = live_slice(server, fs, true);
+                        #[cfg(feature = "read-cost")]
+                        readcost::add(readcost::AF_LIVE, cost_l);
+                        // Nothing ran and the pace of the walk does not hold it back: the next
+                        // look is after a job that may change the volume.
+                        if !live
+                            && rt::time::ticks_to_ns(rt::time::now()) >= LIVE_NEXT.load(Acquire)
+                        {
+                            server.work_settled();
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "read-cost")]
+            {
+                readcost::add(readcost::AFTER, cost_after);
+                if cost_reply != 0 {
+                    let times = own_thread.as_ref().and_then(|t| sys::thread_times(t).ok());
+                    readcost::job_done(times);
                 }
             }
         }
@@ -1926,9 +2024,29 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     let Some(fs) = volume.as_mut() else {
         return oldest();
     };
+    #[cfg(feature = "read-cost")]
+    let cost_g = readcost::now();
     server.set_mono(now_ns());
     if STOPPING.load(Acquire) {
         server.leases_end_all(fs);
+    } else if server.selection_trivial() {
+        // No lease, tail or walk of chains can hold a job back, so none is parked and the choice
+        // is the oldest by its ticket: the tables of the queue are not built.
+        let lone = oldest_unparking();
+        let Some(i) = lone else {
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::NJ_GATHER, cost_g);
+            return None;
+        };
+        #[cfg(feature = "probe-lapse")]
+        {
+            // SAFETY: the job is QUEUED: the main thread does not touch it until it is DONE.
+            let queued = unsafe { (*job(i)).queued_at.load(Acquire) };
+            server.lapse_waiter_ran(queued, now_ns());
+        }
+        #[cfg(feature = "read-cost")]
+        readcost::add(readcost::NJ_GATHER, cost_g);
+        return Some(i);
     }
     let mut seen = [datafs::server::Candidate {
         id: 0,
@@ -1953,16 +2071,32 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
             n += 1;
         }
     }
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::NJ_GATHER, cost_g);
     // The leases whose time is over end first, except those whose next part is queued.
     if !STOPPING.load(Acquire) {
+        #[cfg(feature = "read-cost")]
+        let cost_s = readcost::now();
         server.leases_sweep(fs, &seen[..n]);
+        #[cfg(feature = "read-cost")]
+        readcost::add(readcost::NJ_SWEEP, cost_s);
         // The jobs that would flush a file with the tail of a rewrite wait for its copy, which the
         // loop runs in steps (`Server::tail_step`).
+        #[cfg(feature = "read-cost")]
+        let cost_t = readcost::now();
         server.tails_start(fs, &seen[..n]);
+        #[cfg(feature = "read-cost")]
+        readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
         server.tails_finish(fs);
     }
+    #[cfg(feature = "read-cost")]
+    let cost_p = readcost::now();
     let choice = server.pick(&seen[..n]);
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::NJ_PICK, cost_p);
+    #[cfg(feature = "read-cost")]
+    let cost_m = readcost::now();
     // The jobs that wait for a lease are marked, so that the request thread and the heartbeat see them.
     for (k, c) in seen[..n].iter().enumerate() {
         let wanted = if choice.parked & (1 << k) != 0 {
@@ -1983,7 +2117,29 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         let queued = unsafe { (*job(i)).queued_at.load(Acquire) };
         server.lapse_waiter_ran(queued, now_ns());
     }
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::NJ_MARK, cost_m);
     choice.run
+}
+
+/// The waiting job with the least ticket, None for an empty queue; a parked job is queued again
+/// (nothing holds it back any more).
+fn oldest_unparking() -> Option<usize> {
+    let mut best: Option<(u64, usize)> = None;
+    for i in 0..JOBS {
+        if waiting_job(i) {
+            let at = state(i);
+            if at.load(Acquire) == PARKED {
+                at.store(QUEUED, Release);
+            }
+            // SAFETY: a QUEUED job's ticket is set before the state is released.
+            let ticket = unsafe { (*job(i)).ticket.load(Acquire) };
+            if best.is_none_or(|(t, _)| ticket < t) {
+                best = Some((ticket, i));
+            }
+        }
+    }
+    best.map(|(_, i)| i)
 }
 
 /// The oldest QUEUED job.
@@ -2075,12 +2231,22 @@ fn cell_job(
         };
         return server.handle_with(fs, owner, 0, request, none);
     }
+    #[cfg(feature = "read-cost")]
+    let cost_get = readcost::now();
     let Some(window) = windows.get(owner) else {
         return failed(proto_data::IO);
     };
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::GET, cost_get);
+    #[cfg(feature = "read-cost")]
+    let cost_map = readcost::now();
     let Ok(mapped) = window::map(process, window, cell, count, !writing) else {
         return failed(proto_data::IO);
     };
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::MAP, cost_map);
+    #[cfg(feature = "read-cost")]
+    let cost_serve = readcost::now();
     // SAFETY: the cell is mapped for `count` bytes at WINDOW_AT until `unmap`. The client may change
     // the bytes while the job runs; the service reads no field of the protocol from them.
     let reply = unsafe {
@@ -2092,7 +2258,13 @@ fn cell_job(
         };
         server.handle_with(fs, owner, 0, request, memory)
     };
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::HANDLE, cost_serve);
+    #[cfg(feature = "read-cost")]
+    let cost_unmap = readcost::now();
     window::unmap(process, mapped);
+    #[cfg(feature = "read-cost")]
+    readcost::add(readcost::UNMAP, cost_unmap);
     reply
 }
 

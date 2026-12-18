@@ -14,6 +14,8 @@
 
 mod clock;
 mod identity;
+#[cfg(feature = "read-cost")]
+mod readcost;
 mod shared;
 mod stats;
 mod window;
@@ -623,6 +625,8 @@ impl Datafs {
     /// At most `SETTLE_AT_ONCE` replies go in one step, so that a step stays short whatever the worker
     /// has finished; when more are done, the service tells itself again and the rest follow.
     fn settle(&mut self) {
+        #[cfg(feature = "read-cost")]
+        let cost_from = readcost::now();
         let mut sent = 0;
         let mut more = false;
         for i in 0..JOBS {
@@ -656,6 +660,11 @@ impl Datafs {
         }
         self.release_waiting();
         self.close_forgotten();
+        #[cfg(feature = "read-cost")]
+        if sent > 0 {
+            readcost::add(readcost::SETTLE, cost_from);
+            readcost::settled();
+        }
     }
 
     /// Keeps a SESSION request of the root channel until a job is admitted: the answer is deferred
@@ -737,6 +746,8 @@ impl Service<0> for Datafs {
     type Data = ();
 
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+        #[cfg(feature = "read-cost")]
+        let cost_from = readcost::now();
         if STOPPING.load(Acquire) {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
@@ -804,6 +815,11 @@ impl Service<0> for Datafs {
         self.outgoing[i] = handle.0;
         self.carried[i] = handle.1;
         self.queue(i, REQUEST, owner, aux, r.bytes());
+        #[cfg(feature = "read-cost")]
+        {
+            readcost::add(readcost::REQUEST, cost_from);
+            readcost::requested();
+        }
         Answer::Deferred
     }
 

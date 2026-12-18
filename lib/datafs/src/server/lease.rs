@@ -261,6 +261,8 @@ impl Server {
             g => g + 1,
         };
         let d = self.descriptions[di];
+        self.lease_hint = true;
+        self.lease_unpub = true;
         self.leases[slot] = Lease {
             used: true,
             generation,
@@ -315,6 +317,7 @@ impl Server {
             return;
         }
         self.leases[slot].used = false;
+        self.lease_unpub = true;
         if cfg!(feature = "break-datafs-lease-deref") {
             return;
         }
@@ -455,7 +458,8 @@ impl Server {
 
     /// The numbers of the leases held, 0 for a free slot: the worker publishes them for the request
     /// thread, which admits the part of a live lease outside the shares (`admit::holder_part`).
-    pub fn lease_numbers(&self, out: &mut [u32; p::LEASES]) {
+    pub fn lease_numbers(&mut self, out: &mut [u32; p::LEASES]) {
+        self.lease_unpub = false;
         for (slot, number) in out.iter_mut().enumerate() {
             *number = if self.leases[slot].used {
                 self.lease_number(slot)

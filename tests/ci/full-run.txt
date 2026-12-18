@@ -160,6 +160,7 @@ lane 0: random breaks
 lane 1: random restart breaks
 lane 0: entropy seed
 lane 0: its slow
+lane 0: its mapped
 lane 2: smp 4 window
 lane 1: smp 4 asid
 lane 0: smp 4 probes GICv2

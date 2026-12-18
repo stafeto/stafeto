@@ -49,6 +49,7 @@ pub(super) enum Tail {
 impl Server {
     /// A write ran on node `ni`: its handle may hold a tail.
     pub(super) fn tail_maybe(&mut self, ni: usize) {
+        self.tail_hint = true;
         if self.nodes[ni].tail == Tail::None {
             self.nodes[ni].tail = Tail::Maybe;
         }

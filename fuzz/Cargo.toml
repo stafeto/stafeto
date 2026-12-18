@@ -1,0 +1,82 @@
+[package]
+name = "netd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+authors = ["Sergey Subbotin <ssubbotin@gmail.com>"]
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+# The fuzz project is a workspace of its own: the targets run on the host, with the toolchain of
+# cargo-fuzz (a nightly), apart from the workspace of the system.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+netd = { path = "../services/netd" }
+virtio-net = { path = "../lib/virtio-net" }
+proto-net = { path = "../proto/net" }
+rawframe = { path = "../lib/rawframe" }
+# The stack of netd with the DHCP client, the same version and the patched source of the system.
+smoltcp = { path = "../third-party/smoltcp", default-features = false, features = [
+    "std",
+    "medium-ethernet",
+    "proto-ipv4",
+    "socket-icmp",
+    "socket-udp",
+    "socket-tcp",
+    "socket-tcp-reno",
+    "socket-dhcpv4",
+    "auto-icmp-echo-reply",
+    "iface-neighbor-cache-count-16",
+] }
+
+[profile.release]
+debug = 1
+opt-level = 3
+overflow-checks = true
+debug-assertions = true
+
+[[bin]]
+name = "frames_rx"
+path = "fuzz_targets/frames_rx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "switch_route"
+path = "fuzz_targets/switch_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "switch_ring"
+path = "fuzz_targets/switch_ring.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dhcp_stack"
+path = "fuzz_targets/dhcp_stack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "netd_conf"
+path = "fuzz_targets/netd_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seeds"
+path = "seeds.rs"
+test = false
+doc = false
+bench = false

@@ -69,6 +69,13 @@ pub const TX_HEAD: usize = 5 * LINE;
 pub const TX_TAIL: usize = 6 * LINE;
 pub const CONSUMER_IDLE: usize = 7 * LINE;
 pub const SWITCH_IDLE: usize = 8 * LINE;
+/// The values of the word at `SWITCH_IDLE`. 0: the switch runs, the consumer pokes nothing.
+/// `SWITCH_ASLEEP`: the switch sleeps, and the consumer pokes it after publishing frames of TX.
+/// `SWITCH_POLLING`: the switch keeps the interrupt of the device closed while the consumer runs and looks
+/// at the rings itself at a fixed period; the consumer pokes it only when it is about to sleep
+/// itself (`vnet_port_switch_polls`), so that the switch opens the interrupt again.
+pub const SWITCH_ASLEEP: u32 = 1;
+pub const SWITCH_POLLING: u32 = 2;
 /// Line 9: `rx_full` (u32) and `tx_refused` (u32), the switch's counters.
 pub const COUNTERS: usize = 9 * LINE;
 

@@ -16,7 +16,10 @@
 //! and no section waits for one. The room a section asks for is counted
 //! against the last count of commands run that anyone saw, which only lags. Commands are counted in 64 bits (`SENT`):
 //! a call waits for a count, and what the ITS has run is that count less
-//! the commands it has still to read (kcore::its::done). A wait is one
+//! the commands it has still to read (kcore::its::done). The check of a
+//! count looks first at the last count seen run (`DONE_CACHE`), which only
+//! lags the ITS, and reads GITS_CREADR only while that count is short of the
+//! target. A wait is one
 //! segment of POLLS reads of GITS_CREADR at most in a call (`wait_once`; it
 //! ends at a pending interrupt too),
 //! and in a portion of cleanup one look at the count (`step`). Programs
@@ -97,6 +100,9 @@ static CPU_LOG: [[AtomicU64; 16]; cpu::MAX_CPUS] =
 const RWP_DIV: u64 = 10;
 /// The wait of the boot self-test for one LPI: 10 ms of the counter.
 const SELFTEST_HZ_DIV: u64 = 100;
+/// The reads of GITS_CREADR made so far, for the tests.
+#[cfg(feature = "ktest")]
+static READS: AtomicU64 = AtomicU64::new(0);
 /// The longest segment of a wait, in counter ticks (`its command ticks`).
 #[cfg(feature = "ktest")]
 static LONGEST: AtomicU64 = AtomicU64::new(0);
@@ -775,6 +781,8 @@ fn observe(done: u64) {
 /// count it was read against, so a look never shows more commands run than
 /// there are. Outside `OBJ`.
 fn look() -> Option<u64> {
+    #[cfg(feature = "ktest")]
+    READS.fetch_add(1, Ordering::Relaxed);
     let sent = SENT.load(Ordering::Acquire);
     let creadr = (read64(its::GITS_CREADR) & its::OFFSET_MASK) as usize;
     if SENT.load(Ordering::Acquire) != sent {
@@ -851,6 +859,8 @@ fn put(commands: &[Command], keep: usize) -> Option<Position> {
 /// Reads GITS_CREADR and notes the commands run, with `RING_LOCK` held:
 /// what the room of the next section is counted against.
 fn refresh() {
+    #[cfg(feature = "ktest")]
+    READS.fetch_add(1, Ordering::Relaxed);
     let sent = SENT.load(Ordering::Acquire);
     let creadr = (read64(its::GITS_CREADR) & its::OFFSET_MASK) as usize;
     if SENT.load(Ordering::Acquire) == sent {
@@ -944,12 +954,23 @@ fn reached(pos: Position) -> bool {
     {
         return false;
     }
+    // The count of commands seen run only lags the ITS: at or past `pos`
+    // the commands ran, and no register is read.
+    #[cfg(not(feature = "break-its-mapped-reads"))]
+    if DONE_CACHE.load(Ordering::Relaxed) >= pos.0 {
+        return true;
+    }
+    // The deliberate break: the commands sent are taken for commands run.
+    #[cfg(feature = "break-its-mapped-trusts-sent")]
+    if SENT.load(Ordering::Relaxed) >= pos.0 {
+        return true;
+    }
     look().is_some_and(|done| done >= pos.0)
 }
 
 /// Whether the commands up to the count `target` have run, for a binding
-/// that kept the count of its mapping; outside `OBJ` or in a section, one
-/// read of GITS_CREADR.
+/// that kept the count of its mapping; outside `OBJ`. No read of GITS_CREADR
+/// once the count was seen run.
 pub fn mapped(target: u64) -> bool {
     reached(Position(target))
 }
@@ -1092,6 +1113,12 @@ pub fn drained() -> bool {
 #[cfg(all(feature = "ktest", feature = "its-slow"))]
 pub fn slow_left() -> u32 {
     SLOW_LEFT.load(Ordering::Relaxed)
+}
+
+/// The reads of GITS_CREADR made so far (`look`, `refresh`).
+#[cfg(feature = "ktest")]
+pub fn creadr_reads() -> u64 {
+    READS.load(Ordering::Relaxed)
 }
 
 /// The reads of a segment of a wait, for the tests.

@@ -33,9 +33,10 @@ use crate::trace::{self, P_N_STEP, P_N_WAKE};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
+use netd::books::Alarm;
 use netd::enawire::{Ack, Rings, Step, Vector, Wire};
 use netd::profile::{self, Counter};
-use netd::ring::{Stepper, drive};
+use netd::ring::{BATCH_PERIOD_NS, Stepper, drive};
 use netd::routed::Routed;
 use rt::handle::{Budget, Channel, Interrupt, Process, Thread, Timer};
 use rt::{Handle, Stack, sys};
@@ -66,15 +67,25 @@ pub struct EnaSwitch {
     vectors: [Vector; 2],
     timer: Handle<Timer>,
     _view: Handle<Channel>,
-    /// When the timer fires, if it is set.
-    due: Option<u64>,
+    /// The deadlines of the timer (`books::Alarm`).
+    alarm: Alarm,
     /// The consumers of the switch, none without `switch N`.
     routed: Option<Routed>,
     /// The pair's vector is in use (the device has the table filled).
     msi: bool,
+    /// The last pass left the interrupt closed (counted once for a run of passes).
+    polled: bool,
     wake: Wake,
     rx_seen: u64,
     said: [bool; 2],
+}
+
+/// The calls of the alarm: `Some(at)` sets the timer, `None` cancels it.
+fn set_timer(timer: &Handle<Timer>) -> impl FnMut(Option<u64>) -> bool + '_ {
+    move |at| match at {
+        Some(at) => sys::timer_set(timer, at).is_ok(),
+        None => sys::timer_cancel(timer).is_ok(),
+    }
 }
 
 fn now_ns() -> u64 {
@@ -99,9 +110,10 @@ impl EnaSwitch {
             vectors: [Vector::new(); 2],
             timer,
             _view: view,
-            due: None,
+            alarm: Alarm::new(),
             routed,
             msi,
+            polled: false,
             wake: Wake::Other,
             rx_seen: 0,
             said: [false; 2],
@@ -111,9 +123,7 @@ impl EnaSwitch {
     /// The timer fires `after` nanoseconds from now, unless it is set for an earlier time.
     fn arm(&mut self, after: u64) {
         let at = now_ns() + after;
-        if self.due.is_none_or(|due| at < due) && sys::timer_set(&self.timer, at).is_ok() {
-            self.due = Some(at);
-        }
+        self.alarm.arm(at, &mut set_timer(&self.timer));
     }
 
     /// Acknowledges vector `v` when one is owed: true when the device's vector may be
@@ -125,11 +135,14 @@ impl EnaSwitch {
         let Some(binding) = self.irq[v].as_ref() else {
             return true;
         };
+        let began = profile::now();
         let answer = match sys::irq_ack(binding) {
             Ok(()) => Ack::Done,
             Err(abi::Error::WouldBlock) => Ack::NotYet,
             Err(_) => Ack::Gone,
         };
+        profile::count(Counter::Acks);
+        profile::add(Counter::AckTicks, profile::now().saturating_sub(began));
         let may = self.vectors[v].answered(answer);
         if answer == Ack::NotYet {
             self.arm(RETRY_NS);
@@ -156,6 +169,9 @@ impl EnaSwitch {
         let now = now_ns();
         self.wire.tick(now);
         let lane = &INNER.lanes[0];
+        // An interrupt of the pair came and is not acknowledged: a consumer that runs may keep
+        // it closed (`Routed::step`).
+        let may_poll = self.vectors[1].owed();
         let rings = Rings {
             rx_ready: &lane.rx_ready,
             rx_back: &lane.rx_back,
@@ -173,6 +189,7 @@ impl EnaSwitch {
                     now,
                     &COMMANDS,
                     &INNER.stats,
+                    may_poll,
                     &mut |handle| {
                         let channel = Handle::<Channel>::borrowed(rt::abi::Handle(handle));
                         let _ = sys::notify(&channel, proto_net::switch::WAKE_RING);
@@ -181,8 +198,12 @@ impl EnaSwitch {
                 if out.back {
                     lane.tell_back();
                 }
+                // The request stays with the alarm until this pass ends: the end of a polling
+                // that cancels the timer of its period sets it again.
+                self.alarm.begin();
                 if let Some(after) = out.timer {
-                    self.arm(after);
+                    self.alarm
+                        .request(now_ns() + after, &mut set_timer(&self.timer));
                 }
                 Step {
                     passed: out.passed,
@@ -248,10 +269,30 @@ impl EnaSwitch {
             self.arm(POLL_NS);
             return false;
         }
-        if !self.acknowledge(1) {
+        // A consumer runs and takes the frames itself: the interrupt stays closed (not
+        // acknowledged, not unmasked), and the next pass comes from the timer of the period,
+        // from the consumer when it is about to sleep, or from the stack. The timer moves to
+        // the deadline only when the pass was not the timer's own (`arm` keeps an earlier
+        // deadline), so a pass costs no system call when one is armed.
+        if self.routed.as_ref().is_some_and(Routed::polling) {
+            if !core::mem::replace(&mut self.polled, true) {
+                profile::count(Counter::PollBegun);
+            }
+            self.alarm
+                .poll(now_ns() + BATCH_PERIOD_NS, &mut set_timer(&self.timer));
+            return false;
+        }
+        self.polled = false;
+        // The polling ended: the timer of its period would bring a pass for nothing.
+        self.alarm.polling_ended(&mut set_timer(&self.timer));
+        let began = profile::now();
+        let ready = self.acknowledge(1);
+        if !ready {
+            profile::add(Counter::SettleTicks, profile::now().saturating_sub(began));
             return false;
         }
         let again = self.wire.settle(rings);
+        profile::add(Counter::SettleTicks, profile::now().saturating_sub(began));
         if again {
             if let Some(routed) = self.routed.as_mut() {
                 routed.clear_idle();
@@ -356,11 +397,13 @@ extern "C" fn run(_: u64) -> ! {
             Ok(sys::Received::Notification { source, label, .. }) => {
                 INNER.switch_told.seen();
                 if source == abi::Source::Timer {
-                    switch.due = None;
+                    switch.alarm.fired();
                     switch.wake = Wake::Timer;
+                    profile::count(Counter::WakeTimer);
                 }
                 if source == abi::Source::Interrupt {
                     switch.interrupted(label);
+                    profile::count(Counter::WakeIrq);
                 }
                 source == abi::Source::Interrupt
             }

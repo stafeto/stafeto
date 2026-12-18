@@ -360,7 +360,7 @@ impl<T> HandleTable<T> {
     /// A new handle to the same object with a subset of the rights; the
     /// original must carry DUPLICATE. For tests: the kernel copies
     /// through `get_as` and `insert`.
-    #[cfg(test)]
+    #[cfg(any(test, kani))]
     pub fn duplicate(
         &mut self,
         src: &mut impl ChunkSource<T>,
@@ -480,6 +480,90 @@ impl<T> Drop for HandleTable<T> {
             self.directory.is_none(),
             "handle table dropped without release"
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    extern crate alloc;
+
+    use super::*;
+    use alloc::boxed::Box;
+    use core::mem::MaybeUninit;
+
+    struct Storage;
+
+    // SAFETY: each allocation is a fresh aligned box reclaimed after release.
+    unsafe impl ChunkSource<u8> for Storage {
+        fn alloc_chunk(&mut self) -> Option<NonNull<Chunk<u8>>> {
+            NonNull::new(Box::into_raw(Box::<Chunk<u8>>::new_uninit()).cast())
+        }
+
+        unsafe fn free_chunk(&mut self, chunk: NonNull<Chunk<u8>>) {
+            // SAFETY: alloc_chunk handed out this box.
+            drop(unsafe { Box::from_raw(chunk.cast::<MaybeUninit<Chunk<u8>>>().as_ptr()) });
+        }
+
+        fn alloc_directory(&mut self) -> Option<NonNull<Directory<u8>>> {
+            NonNull::new(Box::into_raw(Box::<Directory<u8>>::new_uninit()).cast())
+        }
+
+        unsafe fn free_directory(&mut self, dir: NonNull<Directory<u8>>) {
+            // SAFETY: alloc_directory handed out this box.
+            drop(unsafe { Box::from_raw(dir.cast::<MaybeUninit<Directory<u8>>>().as_ptr()) });
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn stale_after_reuse() {
+        let mut src = Storage;
+        let mut table = HandleTable::new(2).unwrap();
+        let first = table.insert(&mut src, 1, Rights::SEND).unwrap();
+        let other = table.insert(&mut src, 2, Rights::SEND).unwrap();
+
+        // Start immediately before removal at any live generation.
+        let generation = kani::any();
+        kani::assume((1..=Handle::MAX_GENERATION).contains(&generation));
+        table.entry_mut(first.index()).generation = generation;
+        let old = Handle::new(first.index(), generation);
+        assert!(table.remove(old) == Ok((1, Rights::SEND)));
+        let replacement = table.insert(&mut src, 3, Rights::SEND);
+        if generation == Handle::MAX_GENERATION {
+            assert!(replacement == Err(Error::LimitReached));
+            assert!(table.retired() == 1);
+        } else {
+            let new = replacement.unwrap();
+            assert!(new.index() == old.index());
+            assert!(table.get(new) == Ok((&3, Rights::SEND)));
+        }
+        ::core::assert!(table.get(old) == Err(Error::BadHandle));
+        ::core::assert!(table.get_as(old, Rights::SEND, |v| Some(*v)) == Err(Error::BadHandle));
+        assert!(table.get(other) == Ok((&2, Rights::SEND)));
+        assert!(table.release_step(&mut src, CHUNK, |_, _| {}));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(65)]
+    fn copy_rights() {
+        let have = Rights(kani::any());
+        let want = Rights(kani::any());
+        let mut table = HandleTable::new(2).unwrap();
+        let mut src = Storage;
+        let h = table.insert(&mut src, 7, have).unwrap();
+        let allowed = have.0 & Rights::DUPLICATE.0 != 0 && want.0 & !have.0 == 0;
+        let access = table.get_as(h, Rights::DUPLICATE | want, |v| Some(*v));
+        assert!(access.is_ok() == allowed);
+        let copy = table.duplicate(&mut src, h, want);
+        if allowed {
+            let (_, rights) = table.get(copy.unwrap()).unwrap();
+            assert!(rights == want && rights.0 & !have.0 == 0);
+        } else {
+            assert!(copy == Err(Error::AccessDenied));
+            assert!(table.len() == 1);
+        }
+        assert!(table.get(h).unwrap().1 == have);
+        assert!(table.release_step(&mut src, CHUNK, |_, _| {}));
     }
 }
 

@@ -171,6 +171,10 @@ const TESTS: &[(&str, TestFn)] = &[
         its_wait_ends_at_a_pending_interrupt,
     ),
     (
+        "its_mapped_waits_for_the_count_run",
+        its_mapped_waits_for_the_count_run,
+    ),
+    (
         "asids_are_as_wide_as_tcr_allows",
         asids_are_as_wide_as_tcr_allows,
     ),
@@ -909,6 +913,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "waits_for_the_its_are_one_segment_and_portions_do_not_wait",
         calls::waits_for_the_its_are_one_segment_and_portions_do_not_wait,
+    ),
+    (
+        "irq_ack_of_a_mapped_event_reads_no_register",
+        calls::irq_ack_of_a_mapped_event_reads_no_register,
     ),
     (
         "irq_bind_refuses_lines_past_the_distributor",
@@ -1876,6 +1884,52 @@ fn its_wait_ends_at_a_pending_interrupt(_: &Boot) -> Result<(), &'static str> {
     #[cfg(not(feature = "its-slow"))]
     check(ran, "the first read of a wait did not see the commands run")?;
     Ok(())
+}
+
+/// The check of a count (`its::mapped`, what irq_ack asks) says no for
+/// commands the ITS was not told about, reading GITS_CREADR to know, and says
+/// yes once they ran, with no further read. The commands sent are not the
+/// commands run (kernel decision irq-ack, 2026-12-18): a check that takes
+/// them for run commands loses the first MSI of a binding. Nothing to test
+/// where there is no ITS.
+fn its_mapped_waits_for_the_count_run(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    // Everything sent so far has run, so the count seen is the count sent.
+    arch::its::ring();
+    arch::its::wait(
+        arch::its::send(&[kcore::its::Command::sync(arch::its::rdbase(0))]),
+        "SYNC",
+    );
+    arch::its::hold_back(1);
+    let target = arch::its::stats().2;
+    #[cfg(not(feature = "its-slow"))]
+    let before = arch::its::creadr_reads();
+    check(
+        !arch::its::mapped(target),
+        "a command the ITS was not told about was taken for run",
+    )?;
+    // With `its-slow` the ITS seems slow and answers without a read.
+    #[cfg(not(feature = "its-slow"))]
+    check(
+        arch::its::creadr_reads() > before,
+        "the check did not read GITS_CREADR for a count not seen run",
+    )?;
+    arch::its::ring();
+    check(
+        (0..10_000_000).any(|_| arch::its::mapped(target)),
+        "the ITS did not run the commands it was told about",
+    )?;
+    let after = arch::its::creadr_reads();
+    check(
+        arch::its::mapped(target),
+        "the commands ran and the check says they did not",
+    )?;
+    check(
+        arch::its::creadr_reads() == after,
+        "the check read GITS_CREADR for a count seen run",
+    )
 }
 
 fn asids_are_as_wide_as_tcr_allows(_: &Boot) -> Result<(), &'static str> {

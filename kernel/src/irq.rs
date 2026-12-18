@@ -437,8 +437,8 @@ pub fn ack(b: NonNull<Irq>, mapping: &mut Option<u64>, recheck: &mut bool) -> Re
             return Err(Error::PeerClosed);
         }
         // An event: the count its mapping is at, which the caller compares
-        // with the commands run once its section ended, since that reads a
-        // register of the ITS.
+        // with the commands run once its section ended, since a first look
+        // at the count reads a register of the ITS.
         if (*p).event.is_some() {
             *mapping = Some((*p).mapped_at);
         }

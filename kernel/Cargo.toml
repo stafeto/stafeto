@@ -40,6 +40,13 @@ break-its-loop = ["its-slow"]
 # The segment of a wait for the ITS does not end at a pending interrupt
 # (xtask its-slow): the test its_wait_ends_at_a_pending_interrupt must fail.
 break-its-wait-no-poll = ["its-slow"]
+# The check of the mapping of an event reads GITS_CREADR on every call, as it
+# did before the count seen run was looked at first (xtask its-mapped): the
+# test irq_ack_of_a_mapped_event_reads_no_register must fail.
+break-its-mapped-reads = []
+# The check of the mapping takes the commands sent for commands run (xtask
+# its-mapped): the test its_mapped_waits_for_the_count_run must fail.
+break-its-mapped-trusts-sent = []
 # The first look of the self-test of the ITS (xtask its-int): the kernel maps
 # one event of a device of its own to the collection of each CPU, has the ITS
 # raise it by INT, and prints the LPI each CPU received. Never in a shipped

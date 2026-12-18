@@ -19,18 +19,18 @@ const C: u64 = 13;
 
 /// A volume with `/d/f` of 300,000 bytes and the sessions A, B, C (each with a window and its own
 /// user), and a handle of A, B and C on it (read and write).
-struct Fx {
-    rig: Rig,
+pub(crate) struct Fx {
+    pub(crate) rig: Rig,
     /// The clock of the worker, in nanoseconds: every part arrives, runs and is answered at it, and the
     /// lease is stamped after it, as the worker does.
-    now: u64,
-    c: [Vec<u8>; 2],
-    ha: u32,
-    hb: u32,
-    hc: u32,
+    pub(crate) now: u64,
+    pub(crate) c: [Vec<u8>; 2],
+    pub(crate) ha: u32,
+    pub(crate) hb: u32,
+    pub(crate) hc: u32,
 }
 
-fn fixture() -> Fx {
+pub(crate) fn fixture() -> Fx {
     let mut rig = volume();
     // The sessions of the rig are bound already: OWNER, GROUP and OTHER.
     for label in [A, B, C] {
@@ -70,7 +70,7 @@ fn fixture() -> Fx {
 
 impl Fx {
     /// A part of `who` on handle `h`: `lease` and `more` as the call carries them.
-    fn part(
+    pub(crate) fn part(
         &mut self,
         who: u64,
         method: Method,
@@ -90,7 +90,7 @@ impl Fx {
     }
 
     /// The clock moves to `ns`.
-    fn at(&mut self, ns: u64) {
+    pub(crate) fn at(&mut self, ns: u64) {
         self.now = ns;
         self.rig.server.set_mono(ns);
     }
@@ -102,7 +102,7 @@ impl Fx {
     }
 
     /// The first part of a write call that goes on: the lease number.
-    fn write_lease(&mut self, who: u64, h: u32) -> u32 {
+    pub(crate) fn write_lease(&mut self, who: u64, h: u32) -> u32 {
         let r = self.part(who, Method::PwriteFrom, h, 100, 0, true).unwrap();
         assert!(r.lease != 0 && r.flags == 0, "{r:?}");
         r.lease
