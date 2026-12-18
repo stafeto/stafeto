@@ -34,6 +34,8 @@ pub mod stop;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_copy;
+#[cfg(test)]
 mod tests_cost;
 #[cfg(test)]
 mod tests_ctz;

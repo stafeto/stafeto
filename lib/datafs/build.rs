@@ -50,6 +50,7 @@ fn main() {
         build.define("DATAFS_BREAK_CONSISTENT", None);
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_CONSISTENT");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_COPY_TAIL");
     if env::var_os("CARGO_FEATURE_BREAK_DATAFS_CTZ_HINTS").is_some() {
         build.define("LFS_CTZ_HINTS_NO_DROP", None);
     }
@@ -134,7 +135,11 @@ fn main() {
             .flag("-mno-outline-atomics")
             .pic(false);
         let mut shim = cc::Build::new();
+        if env::var_os("CARGO_FEATURE_BREAK_DATAFS_COPY_TAIL").is_some() {
+            shim.define("DATAFS_BREAK_COPY_TAIL", None);
+        }
         shim.file(own.join("csrc/shim.c"))
+            .file(own.join("csrc/copy.c"))
             .compiler(env::var("CC_aarch64_unknown_none").unwrap_or_else(|_| "clang".into()))
             .flag("--target=aarch64-none-elf")
             .flag("-ffreestanding")
@@ -149,6 +154,15 @@ fn main() {
         shim.compile("datafs_shim");
     }
     build.compile("datafs_c");
+    if !bare {
+        // The copy of the target, for its host test.
+        let mut copy = cc::Build::new();
+        copy.file(own.join("csrc/copy.c")).opt_level_str("2");
+        if env::var_os("CARGO_FEATURE_BREAK_DATAFS_COPY_TAIL").is_some() {
+            copy.define("DATAFS_BREAK_COPY_TAIL", None);
+        }
+        copy.compile("datafs_copy");
+    }
     println!("cargo:rerun-if-changed=csrc");
     // An edit of the sources of littlefs rebuilds the C side as well (rerun-if-changed above
     // would otherwise leave the old library after a change of lfs.c).

@@ -45,6 +45,8 @@ break-datafs-layers-visible = []
 # `break-datafs-short-pick`: the worker takes the oldest queued job at once even when a lease is held, a tail may
 # be left or a walk owns the chains (`Server::selection_trivial` says true always).
 break-datafs-short-pick = []
+# `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
+break-datafs-copy-tail = []
 # `break-datafs-work-skip`: the worker finds nothing to do after a job (the steps of a tail copy and of the walk
 # beside the changes, the numbers of the leases) even when something needs it.
 break-datafs-work-skip = []
