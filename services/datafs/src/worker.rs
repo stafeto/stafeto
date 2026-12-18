@@ -894,6 +894,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         if let Some(fs) = volume.as_ref() {
             publish_walk(server, fs, wake);
         }
+        // With `read-cost` off the stage timer lines vanish and the loop reads as a `while let`;
+        // it stays a `loop` so the timer can start before `next_job` is called.
+        #[cfg_attr(not(feature = "read-cost"), allow(clippy::while_let_loop))]
         loop {
             #[cfg(feature = "read-cost")]
             let cost_next = readcost::now();
