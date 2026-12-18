@@ -495,7 +495,7 @@ pub fn attach(out: &mut FastClaim) -> Result<(), i32> {
         snapshot: [0; wire::SNAPSHOT_WORDS],
         config: config_of(&attached.config),
     };
-    out.snapshot[..7].copy_from_slice(&[
+    out.snapshot[..8].copy_from_slice(&[
         attached.consumer,
         attached.generation,
         layout.rx_slots,
@@ -504,6 +504,8 @@ pub fn attach(out: &mut FastClaim) -> Result<(), i32> {
         attached.block_count,
         // Bit 0: the device completes the sums of TCP; bit 1: it cuts frames of TCP (`TX_TSO`).
         u32::from(attached.offload) | u32::from(attached.tso) << 1,
+        // The MTU of the interface: frames of 14 bytes more are carried (1 500 or up to 9 001).
+        attached.mtu,
     ]);
     crate::allocation::heap(|state| -> Result<(), i32> {
         out.window = state.map_fast(ring, pages, 0)? as u64;

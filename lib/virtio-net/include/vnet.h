@@ -138,6 +138,18 @@ void vnet_port_tx_submit_sum(uint32_t len);
 uint8_t *vnet_port_tx_span(uint32_t len);
 void vnet_port_tx_submit_tso(uint32_t len, uint32_t mss);
 
+/* Large frames (the interface MTU of the claim, snapshot[7], above 1 500; a frame is the header
+ * of 14 bytes and the MTU at most, 9 015 for the MTU of 9 001). vnet_port_tx_span_big(len) gives
+ * the first of the cells in a row that a frame of len bytes (more than one cell, at most 9 015)
+ * takes, as vnet_port_tx_span does, or NULL when TX has no room;
+ * vnet_port_tx_submit_big(len) makes its entries (flags 0, the first with the length, zero
+ * entries after it). The sums of the frame are the stack's (no flag). A large frame
+ * received is a chain: vnet_port_rx_burst gives its entries one after the other, every one but the
+ * last with the flag 0x200 (more), and a burst never ends inside a chain; the frame is the bytes
+ * of the cells in the order of the entries. */
+uint8_t *vnet_port_tx_span_big(uint32_t len);
+void vnet_port_tx_submit_big(uint32_t len);
+
 /* The entry for the packet in the cell is a packet of the loopback network (flag 4): both its
  * addresses are in 127.0.0.0/8 and its port is no port of this stack's; the switch routes it. */
 void vnet_port_tx_submit_loop(uint32_t len);
