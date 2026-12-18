@@ -547,6 +547,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy breaks", 213),
     ("layer-posix copy race", 42),
     ("layer-posix copy full", 57),
+    ("layer-posix copy full breaks", 50),
     ("layer-posix freeze", 45),
     ("layer-posix freeze breaks", 205),
     // The lane `SOLO` of the group `net` runs both (NET_NAMED) and prints no time for a probe of its

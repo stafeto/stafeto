@@ -199,6 +199,9 @@ extern "C" fn run(_: u64) -> ! {
                 == proto_data::WALKING
         {
             walk_end_wait(&session);
+            // The break: the end is told to the loop long before it takes the answer.
+            #[cfg(feature = "break-layerd-walk-end-lost")]
+            pause(200_000_000);
         }
         ORDERS.finish(place, &answer[..n], handle);
         #[cfg(feature = "steps")]

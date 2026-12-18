@@ -270,6 +270,9 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copy") if args.len() == 2 && args[1] == "breaks" => copy_breaks(machine),
         Some("copy") if args.len() == 2 && args[1] == "race" => copy_race(machine),
         Some("copy") if args.len() == 2 && args[1] == "full" => copy_full(machine),
+        Some("copy") if args.len() == 3 && args[1] == "full" && args[2] == "breaks" => {
+            copy_full_breaks(machine)
+        }
         Some("copyfull") if args.len() == 1 => copy_place(machine),
         Some("copyfull") if args.len() == 2 && args[1] == "breaks" => copy_place_breaks(machine),
         Some("building") if args.len() == 1 => building(machine),
@@ -303,7 +306,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -3493,6 +3496,40 @@ pub fn copy_race(machine: &qemu::Machine) -> Result<(), String> {
         "layer-posix copy race on {}: {} checks of names that change during a copy in {seconds} s: ok",
         machine.name,
         RACE_CHECKS.len()
+    );
+    Ok(())
+}
+
+/// The break of the probe of the volume too small for a copy: `break-layerd-walk-end-lost` (the end of the
+/// walk of the data file service is told to the loop before it takes the answer WALKING of the removal
+/// of the file the failed copy left in `work/`, and the loop holds the reaper for a notice that is gone):
+/// the file stays, its blocks stay used, and the probe finds no room for 64 KiB (#966).
+pub fn copy_full_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = small_disk("fullbreak", FULL_DISK_BYTES)?;
+    let (first, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-copyfull"],
+            layerd: &["break-layerd-walk-end-lost"],
+            ..Build::default()
+        },
+        &disk,
+        full_lower_files(),
+        COPY_LIMIT,
+    )?;
+    let caught = first
+        .lines
+        .iter()
+        .any(|l| l.contains("the lower file is whole after a copy without space FAILED"))
+        && first.lines.iter().any(|l| l.contains("made (errno 28)"));
+    if !caught {
+        return Err(
+            "layer-posix copy full breaks: break-layerd-walk-end-lost did not hold the probe"
+                .to_owned(),
+        );
+    }
+    println!(
+        "layer-posix copy full breaks: break-layerd-walk-end-lost is caught by the probe (no room for 64 KiB after the copy, in {seconds} s)"
     );
     Ok(())
 }
