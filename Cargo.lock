@@ -879,6 +879,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "otlp"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "pbw",
+ "trace",
+]
+
+[[package]]
+name = "pbw"
+version = "0.1.0"
+
+[[package]]
 name = "pc-capture"
 version = "0.1.0"
 dependencies = [
@@ -2287,6 +2300,8 @@ dependencies = [
  "layerd",
  "levels",
  "netd",
+ "otlp",
+ "pbw",
  "pcfold",
  "pkgd",
  "pkgfmt",
