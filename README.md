@@ -105,6 +105,8 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/status.md](docs/status.md) | each part of the system in detail, the numbers with their conditions, and the known limits |
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
+| [docs/kani.md](docs/kani.md) | the Kani proofs of small kernel properties: what each proves, its bound and run time, and what lies outside it |
+| [docs/fuzzing.md](docs/fuzzing.md) | the fuzz targets of the network switch and the network service: how to run them, the seeds and the results of the first campaign |
 | [docs/non-preemptible-paths.md](docs/non-preemptible-paths.md) | bounded kernel paths and their costs |
 | [docs/layers.md](docs/layers.md) | the layered root: its limits, what a program sees at each limit and the command `layer` |
 | [docs/data.md](docs/data.md) | the data volume as `/data` for programs: the rules, the large calls, the leases and the limits |
@@ -152,6 +154,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | `third-party/` | the vendored littlefs and smoltcp with the changes of stafeto |
 | `packages/` | descriptions of third-party programs |
 | `tests/` | guest test programs and probes |
+| `fuzz/` | cargo-fuzz targets of the network switch and the network service, a workspace of its own |
 | `tools/` | builds of relibc and the packages, the VZ runner, release and licence tools |
 | `xtask/` | build, run, test and measurement commands |
 | `docs/` | documentation |
