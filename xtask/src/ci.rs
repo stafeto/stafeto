@@ -1592,6 +1592,9 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::disasm::check_counter_read_sites(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    steps.push(step("host", "interleave", &[], || {
+        xtask_again(&["interleave"])
+    }));
     // The Python tests of the tools (`tools/test_*.py`): the release tools, the build scripts and
     // the checks of their inputs. Those that read the sysroot of relibc run when it is built.
     steps.push(step("host", TOOLS_TESTS, &[RELIBC], || {
@@ -2856,7 +2859,7 @@ mod tests {
     }
 
     #[test]
-    fn verification_runs_only_in_nightly_stress() {
+    fn interleave_runs_on_host_and_in_nightly_stress_while_kani_stays_nightly() {
         assert!(NIGHTLY_STRESS.iter().any(|(_, args)| *args == ["kani"]));
         assert!(
             NIGHTLY_STRESS
@@ -2874,7 +2877,12 @@ mod tests {
         assert!(
             regular
                 .iter()
-                .all(|s| !matches!(s.name.as_str(), "stress cases" | "kani" | "interleave"))
+                .any(|s| s.group == "host" && s.name == "interleave")
+        );
+        assert!(
+            regular
+                .iter()
+                .all(|s| !matches!(s.name.as_str(), "stress cases" | "kani"))
         );
     }
 
