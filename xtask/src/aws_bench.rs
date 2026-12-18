@@ -400,11 +400,53 @@ struct Run {
     /// The longest step of the switch thread of the stafeto server in the session, in
     /// microseconds, from its console; unknown for Linux and without a console.
     switch_max_us: Option<f64>,
+    /// The overruns of the budget of the switch thread in the session (`net: cost o`, the last
+    /// reading minus the first of the consoles) and the longest charged time of a sampled pass
+    /// in microseconds (`net: split`, the CPU field): what marks a run `switch` (#969).
+    switch_overruns: Option<u64>,
+    switch_charged_us: Option<f64>,
 }
 
-/// The longest step of the switch thread, in microseconds, that a run may show: a run over it is
-/// marked `switch`.
-const SWITCH_MAX_LIMIT_US: f64 = 200.0;
+/// The longest charged time of a pass of the switch thread, in microseconds, that a run may
+/// show; and no overrun of its budget (decision of #969, 2026-12-18). The wall time of the
+/// longest pass (`switch_max_us`) stays in the report for information: it holds the wait at
+/// the level 1 after an overrun.
+const SWITCH_CHARGED_LIMIT_US: f64 = 50.0;
+
+/// The overruns of the budget of the switch thread a console shows: the last `net: cost o`.
+fn switch_overruns(console: &str) -> Option<u64> {
+    console
+        .lines()
+        .filter_map(|l| l.split_once("net: cost o ")?.1.trim().parse::<u64>().ok())
+        .next_back()
+}
+
+/// The longest charged time of a sampled pass of the switch thread, in microseconds: the
+/// largest CPU field of the lines `net: split WALL CPU FLAGS VALID` over the clock of
+/// `init: cost at`.
+fn switch_charged_us(console: &str) -> Option<f64> {
+    let hz: f64 = console
+        .lines()
+        .filter_map(|l| {
+            l.split_once("init: cost at ")?
+                .1
+                .split_once(" hz ")?
+                .1
+                .trim()
+                .parse()
+                .ok()
+        })
+        .next_back()?;
+    let max = console
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_once("net: split ")?.1.split_whitespace();
+            w.next()?;
+            w.next()?.parse::<f64>().ok()
+        })
+        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))?;
+    (hz > 0.0).then(|| max / hz * 1e6)
+}
 
 /// The longest step of the switch thread a console of the stafeto server shows: the largest third
 /// number of the lines `net: cost s` (ticks of the clock) over the clock of `init: cost at`.
@@ -494,6 +536,8 @@ fn parse_run(text: &str) -> Result<Run, String> {
             .filter_map(|(k, v)| Some((k.clone(), v.parse().ok()?)))
             .collect(),
         switch_max_us: None,
+        switch_overruns: None,
+        switch_charged_us: None,
     })
 }
 
@@ -566,7 +610,11 @@ impl Run {
         if self.max_gap_us - 4.0 * 1e6 / self.rate > STALL_US {
             m.push("generator");
         }
-        if self.switch_max_us.is_some_and(|u| u > SWITCH_MAX_LIMIT_US) {
+        if self.switch_overruns.is_some_and(|n| n > 0)
+            || self
+                .switch_charged_us
+                .is_some_and(|u| u > SWITCH_CHARGED_LIMIT_US)
+        {
             m.push("switch");
         }
         m
@@ -1302,8 +1350,19 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             .iter()
             .filter_map(|n| switch_max_us(&std::fs::read_to_string(out.join(n)).ok()?))
             .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+        let consoles: Vec<String> = ["stafeto-console-before.log", "stafeto-console-after.log"]
+            .iter()
+            .filter_map(|n| std::fs::read_to_string(out.join(n)).ok())
+            .collect();
+        let overruns = consoles.iter().filter_map(|c| switch_overruns(c)).max();
+        let charged = consoles
+            .iter()
+            .filter_map(|c| switch_charged_us(c))
+            .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
         for r in runs.iter_mut().filter(|r| r.system == "stafeto") {
             r.switch_max_us = longest;
+            r.switch_overruns = overruns;
+            r.switch_charged_us = charged;
         }
         let meta = Meta {
             date: utc_stamp(now_epoch()),
@@ -1419,10 +1478,20 @@ mod tests {
         assert_eq!(switch_max_us("net: cost s 1 2 3\n"), None);
         let (_, runs) = fixture();
         let mut r = runs[0].clone();
-        r.switch_max_us = Some(200.0);
+        // The wall time of the longest pass marks nothing now (it holds the wait at level 1).
+        r.switch_max_us = Some(483.0);
         assert!(r.marks().is_empty());
-        r.switch_max_us = Some(200.1);
+        // An overrun of the budget, or a charged pass over 50 us, does.
+        r.switch_overruns = Some(0);
+        assert!(r.marks().is_empty());
+        r.switch_overruns = Some(1);
         assert_eq!(r.marks(), ["switch"]);
+        r.switch_overruns = Some(0);
+        r.switch_charged_us = Some(50.1);
+        assert_eq!(r.marks(), ["switch"]);
+        let c = "init: cost at 1000 hz 100000000\nnet: split 9000 1200 4 5\nnet: split 700 5100 0 5\nnet: cost o 3\nnet: cost o 7\n";
+        assert_eq!(switch_overruns(c), Some(7));
+        assert!((switch_charged_us(c).unwrap() - 51.0).abs() < 1e-9);
     }
 
     #[test]

@@ -98,6 +98,17 @@ mod probe {
     }
 }
 
+/// The overruns of the budget of the switch thread since it started (`BudgetInfo::overruns`),
+/// when the thread has its budget: the count the bench report marks a run `switch` by (#969).
+#[cfg(feature = "profile")]
+pub fn overruns() -> Option<u64> {
+    let raw = probe::BUDGET.load(Ordering::Relaxed);
+    (raw != 0)
+        .then(|| sys::budget_info(&Handle::<Budget>::borrowed(abi::Handle(raw))).ok())
+        .flatten()
+        .map(|i| i.overruns)
+}
+
 #[cfg(feature = "profile")]
 pub fn say_peak() {
     let v = probe::PEAK.swap(0, Ordering::Relaxed);

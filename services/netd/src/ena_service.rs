@@ -988,6 +988,8 @@ fn say_cost() {
         at(Counter::SwitchTicks),
         at(Counter::SwitchMax)
     );
+    // `o`: the overruns of the budget of the switch thread since it started.
+    rt::println!("net: cost o {}", crate::ena_switch::overruns().unwrap_or(0));
     rt::println!(
         "net: cost a {} {} {}",
         at(Counter::Acks),
