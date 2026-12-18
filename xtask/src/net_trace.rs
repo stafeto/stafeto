@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: cargo xtask net-trace run [net-bench run options] | show [--worst N] [--from-us T --to-us T] FILE|DIR...";
+mod perfetto;
+
+const USAGE: &str = "usage: cargo xtask net-trace run [net-bench run options] | show [--worst N] [--from-us T --to-us T] FILE|DIR... | perfetto FILE|DIR... -o OUT.pftrace";
 /// The counter of the archived logs that do not give its frequency in the point-0 line: the generic
 /// counter of VZ, 24 MHz, in ticks per microsecond.
 const DEFAULT_TICKS_PER_US: f64 = 24.0;
@@ -1149,6 +1151,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             println!("\nin {}", dir.display());
             result
         }
+        Some("perfetto") => perfetto::command(&args[1..]),
         Some("show") => {
             print!("{}", show(&args[1..])?);
             Ok(())
@@ -1306,7 +1309,7 @@ mod tests {
     /// log says 1 000 000 Hz, one tick a microsecond). The step of the stack on CPU 0 ends at 1000
     /// and wakes the worker (thread 5) on CPU 2, asleep in `wfi`; the worker runs, calls the stack
     /// (thread 3, CPU 0, asleep too), and the stack passes the frame at 2000.
-    fn s4_log() -> String {
+    pub(super) fn s4_log() -> String {
         [
             "tr n 0 0 1 f4240".to_owned(),
             line("n", N_RX, 900, 0xa),

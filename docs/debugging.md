@@ -369,6 +369,12 @@ slowest 1 %; `--worst N` lists the records of the kernel and of the programs
 inside the N slowest windows. `cargo xtask net-bench run --stamps` runs the plain
 images on the kernel with the stamps, to measure what the stamps cost.
 
+### Open the timeline in Perfetto
+
+`cargo xtask net-trace perfetto FILE_OR_DIR... -o run.pftrace` reads the same console logs as `show`. Open the result at <https://ui.perfetto.dev>. Each log gets separate tracks and a consecutive window starting at its first event on the capture-relative timeline. The exporter uses the recorded counter frequency (24 MHz for old logs without one).
+
+CPU slices show dispatch observations up to the next dispatch, interrupt entry or idle boundary. READY and RUN also identify threads. The kernel stamps give interrupt entries only; socket calls and epoll waits come from program stamps. Unpaired boundaries appear as instants. Counter tracks show ring totals and holder levels. Unknown point numbers stop the export. The separate `pcp` profile format uses `cargo xtask profile`.
+
 ## Profile of the program counter
 
 The kernel feature `stamps-pc` (it includes `stamps`) is the "profile" build: no
