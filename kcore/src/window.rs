@@ -26,9 +26,10 @@ pub type Forbidden = RegionList<{ MEMORY_REGIONS + GIC_REGIONS + 1 }>;
 /// range that wraps around or ends past OUTPUT_END, and more pages than a
 /// memory object has (abi::MAX_MEMORY).
 pub fn round_out(addr: u64, len: u64) -> Result<(u64, u64), Error> {
-    let end = addr
-        .checked_add(len)
-        .filter(|_| len > 0 || cfg!(all(kani, feature = "break-kani-empty")));
+    #[cfg(not(all(kani, feature = "break-kani-empty")))]
+    let end = addr.checked_add(len).filter(|_| len > 0);
+    #[cfg(all(kani, feature = "break-kani-empty"))]
+    let end = addr.checked_add(len);
     let top = end.and_then(|e| e.checked_next_multiple_of(PAGE_SIZE));
     let base = addr & !(PAGE_SIZE - 1);
     match top {
@@ -59,9 +60,11 @@ pub fn check(base: u64, pages: u64, forbidden: &[Region]) -> Result<(), Error> {
     let touches = forbidden.iter().any(|r| {
         let first = r.base & !(PAGE_SIZE - 1);
         let last = r.base.saturating_add(r.size).next_multiple_of(PAGE_SIZE);
-        let starts_inside =
-            first < end || (cfg!(all(kani, feature = "break-kani-adjacent")) && first == end);
-        r.size > 0 && starts_inside && base < last
+        #[cfg(all(kani, feature = "break-kani-adjacent"))]
+        if first == end {
+            return r.size > 0 && base < last;
+        }
+        r.size > 0 && first < end && base < last
     });
     if touches {
         Err(Error::InvalidArgs)
