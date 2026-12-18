@@ -12,7 +12,7 @@
 //! data. The switch thread (`ena_switch.rs`, above the stack and the services) owns the
 //! pair's rings, the doorbells and vector 1. The stack instance is the one of
 //! the Virtio kinds. The admin side tells the switch thread that the pair is
-//! up or down by an epoch (`IO_EPOCH`, odd while down) and the registers of its
+//! up or down by an epoch (`EPOCH`, odd while down, confirmed by the switch thread) and the registers of its
 //! doorbells (`io_info`).
 //!
 //! The device is brought up before the stack is built, since the stack takes
@@ -99,7 +99,7 @@ const ADMIN_BIT: u64 = 1;
 
 // What the admin thread tells the switch thread, and the other way round.
 /// The pair's epoch: odd while the queues are not usable, even and new for each pair.
-pub static IO_EPOCH: AtomicU32 = AtomicU32::new(1);
+pub static EPOCH: netd::enawire::Epoch = netd::enawire::Epoch::new();
 static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 /// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
 /// the reason plus one, 0 for none.
@@ -247,7 +247,6 @@ impl Platform for Hw {
     }
 
     fn io_state(&self, up: Option<&Info>) {
-        let epoch = IO_EPOCH.load(Ordering::Relaxed);
         match up {
             Some(info) => {
                 for (cell, value) in INFO.iter().zip([
@@ -260,17 +259,15 @@ impl Platform for Hw {
                     cell.store(value, Ordering::Relaxed);
                 }
                 // Odd to even: a new pair.
-                if epoch % 2 == 1 {
-                    IO_EPOCH.store(epoch + 1, Ordering::Release);
-                }
+                EPOCH.up();
             }
-            None => {
-                if epoch.is_multiple_of(2) {
-                    IO_EPOCH.store(epoch + 1, Ordering::Release);
-                }
-            }
+            None => EPOCH.down(),
         }
         wake_switch();
+    }
+
+    fn io_quiet(&self) -> bool {
+        EPOCH.quiet()
     }
 }
 
@@ -453,7 +450,7 @@ impl Admin {
         let asked = RESET_ASK.swap(0, Ordering::AcqRel);
         if asked != 0 {
             // A request for a pair that a reset has replaced since is dropped.
-            match netd::enawire::unpack_ask(asked, IO_EPOCH.load(Ordering::Acquire)) {
+            match netd::enawire::unpack_ask(asked, EPOCH.now()) {
                 Some(reason) => {
                     rt::println!("ena: the switch asks for a reset, reason {reason}");
                     self.ena.request_reset(reason);
