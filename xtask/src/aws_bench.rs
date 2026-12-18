@@ -395,6 +395,40 @@ struct Run {
     /// changed; the stafeto server has none), `irq_client` and `irq_server` (the interrupts of the
     /// NIC from `/proc/interrupts`), `mtu_client` and `mtu_server`.
     wire: BTreeMap<String, f64>,
+    /// The longest step of the switch thread of the stafeto server in the session, in
+    /// microseconds, from its console; unknown for Linux and without a console.
+    switch_max_us: Option<f64>,
+}
+
+/// The longest step of the switch thread, in microseconds, that a run may show: a run over it is
+/// marked `switch`.
+const SWITCH_MAX_LIMIT_US: f64 = 200.0;
+
+/// The longest step of the switch thread a console of the stafeto server shows: the largest third
+/// number of the lines `net: cost s` (ticks of the clock) over the clock of `init: cost at`.
+fn switch_max_us(console: &str) -> Option<f64> {
+    let hz: f64 = console
+        .lines()
+        .filter_map(|l| {
+            l.split_once("init: cost at ")?
+                .1
+                .split_once(" hz ")?
+                .1
+                .trim()
+                .parse()
+                .ok()
+        })
+        .next_back()?;
+    let max = console
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_once("net: cost s ")?.1.split_whitespace();
+            w.next()?;
+            w.next()?;
+            w.next()?.parse::<f64>().ok()
+        })
+        .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))?;
+    (hz > 0.0).then(|| max / hz * 1e6)
 }
 
 fn num(kv: &BTreeMap<String, String>, key: &str) -> Option<f64> {
@@ -457,6 +491,7 @@ fn parse_run(text: &str) -> Result<Run, String> {
             })
             .filter_map(|(k, v)| Some((k.clone(), v.parse().ok()?)))
             .collect(),
+        switch_max_us: None,
     })
 }
 
@@ -507,7 +542,7 @@ impl Run {
     /// that says an allowance was exceeded (the client is the one side both systems have; the
     /// counters of the Linux server are recorded and mark nothing), fewer than 95 % of the answers
     /// the rate asks for or `h2load` taking more than 105 % of the asked time (the schedule fell
-    /// behind), or a stall of the generator (the largest gap between two starts, less four intervals
+    /// behind), a longest switch step over `SWITCH_MAX_LIMIT_US`, or a stall of the generator (the largest gap between two starts, less four intervals
     /// of the rate, above `STALL_US`).
     fn marks(&self) -> Vec<&'static str> {
         let mut m = Vec::new();
@@ -528,6 +563,9 @@ impl Run {
         }
         if self.max_gap_us - 4.0 * 1e6 / self.rate > STALL_US {
             m.push("generator");
+        }
+        if self.switch_max_us.is_some_and(|u| u > SWITCH_MAX_LIMIT_US) {
+            m.push("switch");
         }
         m
     }
@@ -818,7 +856,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -836,6 +874,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 r.max_gap_us,
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
+                json_num(r.switch_max_us),
                 ena.join(", "),
                 wire.join(", "),
                 marks.join(", ")
@@ -1249,9 +1288,18 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             println!("bench: the records and consoles are in {}", out.display());
             return Ok(());
         }
-        let (plan, runs, bad) = collect(&got);
+        let (plan, mut runs, bad) = collect(&got);
         for b in &bad {
             eprintln!("bench: {b}");
+        }
+        // The longest step of the switch thread over the consoles of the stafeto server: a run of
+        // stafeto is marked when it is over `SWITCH_MAX_LIMIT_US`.
+        let longest = ["stafeto-console-before.log", "stafeto-console-after.log"]
+            .iter()
+            .filter_map(|n| switch_max_us(&std::fs::read_to_string(out.join(n)).ok()?))
+            .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+        for r in runs.iter_mut().filter(|r| r.system == "stafeto") {
+            r.switch_max_us = longest;
         }
         let meta = Meta {
             date: utc_stamp(now_epoch()),
@@ -1357,6 +1405,20 @@ mod tests {
         assert!((r.idle_cpu_percent().unwrap() - 2.5).abs() < 1e-9);
         assert_eq!(r.p99_us, 1_900.0);
         assert!(r.marks().is_empty(), "{:?}", r.marks());
+    }
+
+    #[test]
+    fn a_run_whose_longest_switch_step_is_over_the_limit_is_marked() {
+        let console = "init: cost at 1000 hz 100000000\nnet: cost s 5 300 1000\nnet: cost s 5 300 25000\nnet: cost s 5 300 3000\n";
+        // 25 000 ticks at 100 MHz: 250 us.
+        assert!((switch_max_us(console).unwrap() - 250.0).abs() < 1e-9);
+        assert_eq!(switch_max_us("net: cost s 1 2 3\n"), None);
+        let (_, runs) = fixture();
+        let mut r = runs[0].clone();
+        r.switch_max_us = Some(200.0);
+        assert!(r.marks().is_empty());
+        r.switch_max_us = Some(200.1);
+        assert_eq!(r.marks(), ["switch"]);
     }
 
     #[test]

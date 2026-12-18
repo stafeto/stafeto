@@ -1318,6 +1318,55 @@ mod tests {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    /// The bytes one step copies when large frames wait on both sides. The step takes at most
+    /// three large frames of each kind (the base share and the soft share of the bench image,
+    /// where the clock never runs out inside a step), and every one is copied twice. The
+    /// constant is the bound `docs/levels.md` states for the image of the measurement.
+    const STEP_COPY_BOUND: usize = 2 * 6 * 9015;
+
+    #[test]
+    fn a_step_with_large_frames_on_both_sides_copies_no_more_than_the_stated_bound() {
+        let mut r = rig_with(9001);
+        assert!(
+            r.model
+                .inject(&ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2)))
+        );
+        r.step();
+        let flow = tcp_part(BLOCK0 + 512 * 2 + 9, 80, 2);
+        r.send(2, &ip_frame(ME, PEER, 6, &flow), sw::TX_FLAGS);
+        r.step();
+        r.step();
+        let mut part = tcp_part(BLOCK0 + 512 * 2 + 9, 80, 0x10);
+        part.extend(vec![9u8; 9015 - 14 - 20 - part.len()]);
+        let out = ip_frame(ME, PEER, 6, &part);
+        assert_eq!(out.len(), 9015);
+        for _ in 0..8 {
+            r.rings[2].send_big(&out);
+            assert!(r.model.inject(&data_frame(9015, 0x10)));
+        }
+        let before = r.wire.counts();
+        r.step();
+        let after = r.wire.counts();
+        let (rx, tx) = (after.rx_big - before.rx_big, after.tx_big - before.tx_big);
+        assert_eq!(
+            (rx, tx),
+            (3, 3),
+            "the step takes three large frames of each kind"
+        );
+        let copied = 2 * (rx + tx) as usize * 9015;
+        assert!(
+            copied <= STEP_COPY_BOUND,
+            "{rx} large frames in and {tx} out: {copied} bytes copied in one step"
+        );
+        // Drain: every frame arrives, so the bound limits a step and loses nothing.
+        for _ in 0..8 {
+            r.step();
+            r.model.advance(MS);
+        }
+        assert_eq!(r.wire.counts().tx_dropped, 0);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
     #[test]
     fn a_large_frame_stays_in_its_ring_while_the_pool_has_fewer_buffers_than_a_chain_takes() {
         let mut r = rig_with(9001);
