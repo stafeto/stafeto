@@ -208,10 +208,14 @@ impl Routed {
             self.epoch = wire.epoch();
             self.inflight = [0; MAX_CONSUMERS + 1];
             self.polling = false;
-            // The frames of the old pair are lost with it: the entries of the cells they held are
-            // free, and the device holds none of them.
-            for x in self.tables.consumers.iter_mut().flatten() {
-                x.ring.zc_reset();
+            // The frames of the old pair are lost with it, but the device holds them until it has
+            // stopped: the entries of the cells they held are free once the new pair is there
+            // (an even epoch, after the reset ended), and never when the device failed (init
+            // unpins after it stopped the device).
+            if wire.epoch().is_multiple_of(2) || cfg!(feature = "break-zc-reset-early") {
+                for x in self.tables.consumers.iter_mut().flatten() {
+                    x.ring.zc_reset();
+                }
             }
         }
         let frames_before = {
@@ -263,12 +267,21 @@ impl Routed {
         }
         let inflight = &mut self.inflight;
         let consumers = &mut self.tables.consumers;
-        out.broken |= wire.reclaim(|owner| {
+        out.broken |= wire.reclaim_zc(|owner, zc| {
             let slot = &mut inflight[usize::from(owner).min(STACK)];
             *slot = slot.saturating_sub(1);
-            // The device is done with a frame of a consumer that it read where the cells lie: the
-            // oldest of them (the device completes in order) frees its entries.
-            if let Some(Some(x)) = consumers.get_mut(usize::from(owner)) {
+            // The device is done with a frame of a consumer whose body it read where the cells
+            // lie: the oldest of them (the device completes in order) frees its entries. The
+            // completion of a copied frame of the same consumer frees none.
+            if zc
+                && let Some(Some(x)) = consumers.get_mut(usize::from(owner))
+                && !cfg!(feature = "break-zc-complete-any")
+            {
+                x.ring.zc_complete();
+            }
+            if cfg!(feature = "break-zc-complete-any")
+                && let Some(Some(x)) = consumers.get_mut(usize::from(owner))
+            {
                 x.ring.zc_complete();
             }
         });
@@ -502,7 +515,10 @@ impl Routed {
                 if x.ring.closing {
                     continue;
                 }
-                let taken_tx = if wire.llq_on() && x.ring.zc_ready() {
+                // A ring that has frames at the device is read by the zero-copy take whatever the
+                // wire is now (the pair may be down): the copy take would read them again.
+                let taken_tx = if (wire.llq_on() || x.ring.zc_in_flight() > 0) && x.ring.zc_ready()
+                {
                     x.ring.take_tx_zc(&mut self.scratch)
                 } else {
                     x.ring.take_tx(&mut self.scratch)
@@ -536,7 +552,7 @@ impl Routed {
                         taken += 1;
                         if wire.llq_on() {
                             // The device sums the segment (the queue in the device).
-                            self.consumer_frame_sum(wire, lane, stats, c as u8, len);
+                            self.consumer_frame_sum(wire, lane, stats, c as u8, len, None);
                         } else {
                             // ATTACH said the device has no offload: the entry is refused.
                             route::refuse_tx(&mut self.tables, c as u8, Reason::Sum);
@@ -600,9 +616,27 @@ impl Routed {
         c: u8,
         len: usize,
     ) {
+        self.consumer_frame_with(wire, lane, stats, c, len, None);
+    }
+
+    /// `consumer_frame` for a frame whose verdict is known already (`pre`: the headers of a frame
+    /// of the zero-copy path were checked, and the checks and their counters move once).
+    fn consumer_frame_with<P: Platform + Clone>(
+        &mut self,
+        wire: &mut Wire<P>,
+        lane: &Rings<'_>,
+        stats: &Stats,
+        c: u8,
+        len: usize,
+        pre: Option<Verdict>,
+    ) {
         let t = &mut self.tables;
         let frame = &self.scratch[..len];
-        match route::check_tx(t, c, frame) {
+        let verdict = match pre {
+            Some(v) => v,
+            None => route::check_tx(t, c, frame),
+        };
+        match verdict {
             // `check_tx` never answers the last two (the entries flagged `TX_LOOP` go through
             // `check_tx_loop`).
             Verdict::Refuse(_) | Verdict::Loop | Verdict::Broke => {}
@@ -717,10 +751,12 @@ impl Routed {
         x.ring.zc_read(&f, 0, &mut self.scratch[..len]);
         self.tx_copied += (len - f.head) as u64;
         x.ring.zc_finish_last();
+        // The headers were checked once: the copy goes with their verdict.
+        let pre = (!cfg!(feature = "break-zc-checks-twice")).then_some(verdict);
         if f.sum {
-            self.consumer_frame_sum(wire, lane, stats, c, len);
+            self.consumer_frame_sum(wire, lane, stats, c, len, pre);
         } else {
-            self.consumer_frame(wire, lane, stats, c, len);
+            self.consumer_frame_with(wire, lane, stats, c, len, pre);
         }
     }
 
@@ -734,13 +770,17 @@ impl Routed {
         stats: &Stats,
         c: u8,
         len: usize,
+        pre: Option<Verdict>,
     ) {
         let t = &mut self.tables;
-        let verdict = route::check_tx(t, c, &self.scratch[..len]);
+        let verdict = match pre {
+            Some(v) => v,
+            None => route::check_tx(t, c, &self.scratch[..len]),
+        };
         if !matches!(verdict, Verdict::Send) {
             // A frame for the tables or a refused one goes the way of a frame with no sum.
             if matches!(verdict, Verdict::Hairpin) {
-                self.consumer_frame(wire, lane, stats, c, len);
+                self.consumer_frame_with(wire, lane, stats, c, len, Some(verdict));
             }
             return;
         }
@@ -2019,7 +2059,7 @@ mod tests {
     /// The headers the device reads are the ones the switch checked, whatever the consumer
     /// writes into its cell after the check. Fails under `break-zc-header-from-cell`.
     #[test]
-    fn the_headers_of_the_line_are_the_checked_copy_and_not_the_cell() {
+    fn the_headers_of_the_line_are_the_checked_copy_whatever_the_cell_says_now() {
         let mut r = rig_llq(1500);
         let f = seg(2, 500);
         r.send(2, &f, sw::TX_FLAGS);
@@ -2082,7 +2122,7 @@ mod tests {
     }
 
     /// A consumer that leaves while the device holds a frame of its cells is answered after the
-    /// last completion, not before. Fails under `break-zc-unpin-in-flight`.
+    /// last completion. Fails under `break-zc-unpin-in-flight`.
     #[test]
     fn a_consumer_that_leaves_with_a_frame_at_the_device_is_answered_after_its_completion() {
         let mut r = rig_llq(1500);
@@ -2111,6 +2151,29 @@ mod tests {
             r.commands.to_stack.pop(),
             Some(commands::Back::Detached { consumer: 2, .. })
         ));
+    }
+
+    /// A frame of cells for the tables (a hairpin to a member of the group) is checked once, and
+    /// goes out of the cells by the copy: the checks and what they count move once. Fails under
+    /// `break-zc-checks-twice`.
+    #[test]
+    fn a_frame_of_cells_that_goes_by_the_copy_is_checked_once() {
+        let mut r = rig_llq(1500);
+        // A SYN from consumer 2 to the shared address and the port the group holds.
+        let mut part = tcp_part(BLOCK0 + 512 * 2 + 9, 8080, 2);
+        part[12] = 0x50;
+        part.extend([1u8; 300]);
+        let f = ip_frame(ME, ME, 6, &part);
+        let before = r.routed.tables.checks;
+        r.send(2, &f, sw::TX_FLAGS);
+        r.step();
+        assert_eq!(r.routed.tables.checks - before, 1);
+        assert_eq!(r.stats.hairpin.load(Relaxed), 1);
+        assert_eq!(
+            r.model.sent_frames().len(),
+            0,
+            "it never reaches the device"
+        );
     }
 
     #[test]
@@ -2179,30 +2242,121 @@ mod tests {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    /// The pair goes down (an odd epoch) while the device holds frames of a consumer's cells:
+    /// the device has not stopped, the entries stay the device's; they are free once the new
+    /// pair is there (an even epoch). Fails under `break-zc-reset-early`.
     #[test]
-    fn a_reset_of_the_pair_frees_the_entries_the_device_held() {
+    fn a_reset_frees_the_entries_the_device_held_only_when_the_new_pair_is_there() {
         let mut r = rig_llq(1500);
         r.model.set(|s| s.lose_tx_completions = true);
         r.send(2, &seg(2, 400), sw::TX_FLAGS);
         r.step();
-        assert_eq!(
+        let in_flight = |r: &Rig| {
             r.routed.tables.consumers[2]
                 .as_ref()
                 .unwrap()
                 .ring
-                .zc_in_flight(),
-            1
-        );
+                .zc_in_flight()
+        };
+        assert_eq!(in_flight(&r), 1);
         r.wire.sync(3, ena::io::Info::default());
         r.step();
-        assert_eq!(
+        assert_eq!(in_flight(&r), 1, "the device is not stopped yet");
+        assert_eq!(tx_tail(&r, 2), 0);
+        r.wire.sync(4, r._ena.io_info().expect("up"));
+        r.step();
+        assert_eq!(in_flight(&r), 0);
+        assert_eq!(tx_tail(&r, 2), 1);
+    }
+
+    /// The completion of a copied frame of a consumer frees no entry of its frames the device
+    /// reads from the cells: ten copied frames go ahead of eight of cells, and the first
+    /// reclaim (16 completions at most) ends inside the cells' frames. Fails under
+    /// `break-zc-complete-any`.
+    #[test]
+    fn the_completion_of_a_copied_frame_does_not_free_a_frame_of_cells() {
+        let mut r = rig_llq(1500);
+        r.model.set(|s| s.lose_tx_completions = true);
+        let mut arp = vec![0u8; 42];
+        arp[..6].fill(0xFF);
+        arp[6..12].copy_from_slice(&ME.0);
+        arp[12..14].copy_from_slice(&[8, 6]);
+        arp[14..22].copy_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
+        arp[22..28].copy_from_slice(&ME.0);
+        arp[28..32].copy_from_slice(&ME.1);
+        arp[38..42].copy_from_slice(&PEER.1);
+        for _ in 0..10 {
+            r.send(2, &arp, sw::TX_FLAGS);
+        }
+        for _ in 0..8 {
+            r.send(2, &seg(2, 800), sw::TX_FLAGS);
+        }
+        for _ in 0..6 {
+            r.step();
+        }
+        assert_eq!(r.model.sent_frames().len(), 18);
+        let in_flight = |r: &Rig| {
             r.routed.tables.consumers[2]
                 .as_ref()
                 .unwrap()
                 .ring
-                .zc_in_flight(),
-            0
+                .zc_in_flight()
+        };
+        assert_eq!(in_flight(&r), 8);
+        r.model.set(|s| s.lose_tx_completions = false);
+        r.model.release_held();
+        r.step();
+        // The first reclaim took 16 completions: the 10 copied and the first 6 of cells.
+        assert_eq!(
+            in_flight(&r),
+            2,
+            "two frames of cells are the device's still"
         );
-        assert_eq!(tx_tail(&r, 2), 1);
+        assert_eq!(
+            tx_tail(&r, 2),
+            10 + 6 - 0,
+            "entries of the copied and of six frames"
+        );
+        r.step();
+        assert_eq!(in_flight(&r), 0);
+    }
+
+    /// Frames of cells leave `ZC_RESERVE_LINES` of the queue free: the stack's frame finds room
+    /// when the zero-copy frames of consumers fill all they may. Fails under
+    /// `break-llq-no-reserve`.
+    #[test]
+    fn frames_of_cells_leave_lines_of_the_queue_for_the_stack_and_the_copy_path() {
+        let mut r = rig_llq(9001);
+        r.model.set(|s| s.lose_tx_completions = true);
+        // Large frames of cells, two lines each, from the three consumers, until the queue refuses.
+        for round in 0..60 {
+            for c in 0..3usize {
+                let f = seg(c, 2500);
+                let queued =
+                    r.rings[c].mem().load(sw::TX_HEAD) - r.rings[c].mem().load(sw::TX_TAIL);
+                if queued + 2 <= 64 {
+                    r.rings[c].send_big(&f);
+                }
+            }
+            r.step();
+            let _ = round;
+        }
+        let held: u32 = (0..3)
+            .map(|c| {
+                r.routed.tables.consumers[c]
+                    .as_ref()
+                    .unwrap()
+                    .ring
+                    .zc_in_flight() as u32
+            })
+            .sum();
+        assert!(held > 0);
+        // A frame of the stack still goes out.
+        let n = r.wire.tx_alloc().expect("a buffer");
+        r.wire.bytes(n)[HDR_LEN..HDR_LEN + 60].fill(7);
+        assert!(
+            r.wire.submit(n, 60, STACK as u8),
+            "the stack's frame finds room"
+        );
     }
 }

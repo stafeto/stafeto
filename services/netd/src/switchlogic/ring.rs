@@ -162,6 +162,11 @@ pub struct ConsumerRing {
     fly_dev: [bool; ZC_FLY],
     fly_head: usize,
     fly_len: usize,
+    /// The slots of `fly` of the frames the device holds, oldest first: the device completes them
+    /// in this order, and a completion is one step (no search).
+    devq: [u8; ZC_FLY],
+    devq_head: usize,
+    devq_len: usize,
     /// The consumer leaves while the device holds frames of it: nothing more is taken.
     pub closing: bool,
     /// The longest frame the consumer's interface takes and sends (the Ethernet header and its
@@ -204,6 +209,9 @@ impl ConsumerRing {
             fly_dev: [false; ZC_FLY],
             fly_head: 0,
             fly_len: 0,
+            devq: [0; ZC_FLY],
+            devq_head: 0,
+            devq_len: 0,
             closing: false,
             max_frame: sw::FRAME_MAX,
             rx_full: 0,
@@ -329,6 +337,10 @@ impl ConsumerRing {
     /// `Tso` with its headers in `out` and holds its entries until `tso_done`; nothing else is
     /// taken meanwhile.
     pub fn take_tx(&mut self, out: &mut [u8]) -> Tx {
+        // Entries the device holds are not taken again.
+        if self.zc_ahead > 0 {
+            return Tx::Empty;
+        }
         while !self.is_broken() && self.held == 0 && self.tx_head != self.tx_tail {
             // Two atomic reads, so that the length checked is the length used.
             let at = self.layout.tx_entry(self.tx_tail);
@@ -534,6 +546,8 @@ impl ConsumerRing {
         }
         let slot = (self.fly_head + self.fly_len) % ZC_FLY;
         (self.fly[slot], self.fly_done[slot], self.fly_dev[slot]) = (k as u8, false, true);
+        self.devq[(self.devq_head + self.devq_len) % ZC_FLY] = slot as u8;
+        self.devq_len += 1;
         self.fly_len += 1;
         if cfg!(feature = "break-zc-free-before-completion") {
             // The entries are free at once: the consumer may write the cells the device reads.
@@ -594,13 +608,13 @@ impl ConsumerRing {
     /// before it are), and TX_TAIL moves past them at the next `publish`. False when the device
     /// held none.
     pub fn zc_complete(&mut self) -> bool {
-        let Some(i) = (0..self.fly_len)
-            .map(|i| (self.fly_head + i) % ZC_FLY)
-            .find(|&s| self.fly_dev[s] && !self.fly_done[s])
-        else {
+        if self.devq_len == 0 {
             return false;
-        };
-        self.fly_done[i] = true;
+        }
+        let slot = usize::from(self.devq[self.devq_head]);
+        self.devq_head = (self.devq_head + 1) % ZC_FLY;
+        self.devq_len -= 1;
+        self.fly_done[slot] = true;
         self.zc_release();
         true
     }
@@ -612,6 +626,7 @@ impl ConsumerRing {
             return;
         }
         let s = (self.fly_head + self.fly_len - 1) % ZC_FLY;
+        self.devq_forget(s);
         (self.fly_done[s], self.fly_dev[s]) = (true, false);
         self.zc_release();
     }
@@ -623,6 +638,7 @@ impl ConsumerRing {
             return;
         }
         let s = (self.fly_head + self.fly_len - 1) % ZC_FLY;
+        self.devq_forget(s);
         self.zc_ahead -= u32::from(self.fly[s]);
         self.fly_len -= 1;
     }
@@ -631,6 +647,14 @@ impl ConsumerRing {
     pub fn zc_read(&self, f: &ZcFrame, from: usize, out: &mut [u8]) {
         debug_assert!(from + out.len() <= f.len);
         self.mem.read(f.cell + from, out);
+    }
+
+    /// The frame in `slot`, the last taken, is not the device's: it leaves the queue of the
+    /// device's frames, whose last it is when the device held it.
+    fn devq_forget(&mut self, slot: usize) {
+        if self.fly_dev[slot] && !self.fly_done[slot] && self.devq_len > 0 {
+            self.devq_len -= 1;
+        }
     }
 
     /// The entries of the frames at the head that are done are free.
@@ -649,14 +673,12 @@ impl ConsumerRing {
         self.tx_tail = self.tx_tail.wrapping_add(self.zc_ahead);
         self.zc_ahead = 0;
         self.fly_len = 0;
+        self.devq_len = 0;
     }
 
-    /// The frames the device holds (not the ones that wait to be released behind them).
+    /// The frames the device holds, apart from those that wait to be released behind them.
     pub fn zc_at_device(&self) -> usize {
-        (0..self.fly_len)
-            .map(|i| (self.fly_head + i) % ZC_FLY)
-            .filter(|&s| self.fly_dev[s] && !self.fly_done[s])
-            .count()
+        self.devq_len
     }
 
     /// The switch's indices and counters, for the consumer's eyes.

@@ -191,11 +191,17 @@ pub const SWITCH_NETD_CONF_TSO: &[u8] = b"switch 8\nflows 16384\ntso 1\n";
 /// consumers the one the lease names).
 pub const SWITCH_NETD_CONF_JUMBO: &[u8] = b"switch 8\nflows 16384\njumbo 1\n";
 
+/// The same with the queue of sending in the device asked for (`llq 1`, `aws image --cost
+/// --llq`, #759): a private image of the measurement only.
+pub const SWITCH_NETD_CONF_JUMBO_LLQ: &[u8] = b"switch 8\nflows 16384\njumbo 1\nllq 1\n";
+
 /// `/etc/netd.conf` of the image of EC2: the switch of the images, and the large frames when the
 /// build is the image of a measurement (`STAFETO_JUMBO=1`, set by `aws image --cost` and
 /// `--profile`). Every other image keeps 1 500.
 pub fn aws_netd_conf() -> &'static [u8] {
-    if crate::jumbo_requested() {
+    if crate::jumbo_requested() && std::env::var("STAFETO_LLQ").as_deref() == Ok("1") {
+        SWITCH_NETD_CONF_JUMBO_LLQ
+    } else if crate::jumbo_requested() {
         SWITCH_NETD_CONF_JUMBO
     } else {
         SWITCH_NETD_CONF

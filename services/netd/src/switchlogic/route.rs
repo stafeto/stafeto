@@ -521,6 +521,7 @@ fn refuse(r: Reason) -> Verdict {
 /// Whether a consumer may send `frame` (a copy in the switch's buffer).
 pub fn check_tx(t: &mut Tables, c: u8, frame: &[u8]) -> Verdict {
     t.guard.check();
+    t.checks += 1;
     let v = verdict(t, c, frame, false);
     if let Verdict::Refuse(r) = v {
         t.refused[r as usize] += 1;
@@ -565,6 +566,7 @@ pub fn check_tso(t: &mut Tables, c: u8, head: &[u8], headers: usize) -> Verdict 
 /// is a `Hairpin`, and the caller copies it out whole).
 pub fn check_tx_head(t: &mut Tables, c: u8, head: &[u8], headers: usize, len: usize) -> Verdict {
     t.guard.check();
+    t.checks += 1;
     let total = u16::from_be_bytes([head[ETHERNET_HEADER + 2], head[ETHERNET_HEADER + 3]]);
     if usize::from(total) != len - ETHERNET_HEADER || len > frame_limit(t, c) {
         refuse_tx(t, c, Reason::Length);

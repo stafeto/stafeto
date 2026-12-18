@@ -40,5 +40,6 @@ break-rx-continuation = []
 # rings before the lines that pass the device's limit of a burst (`cargo xtask ena-breaks`).
 break-llq-no-wmb = []
 break-llq-burst = []
+break-llq-no-reserve = []
 # The model of the device for the tests of a service (`ena::model`).
 model = []

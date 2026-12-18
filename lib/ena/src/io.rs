@@ -305,6 +305,9 @@ pub struct Push<'a> {
     pub sum: TxSum,
 }
 
+/// The lines of the queue in the device that frames of the zero-copy path leave free.
+pub const ZC_RESERVE_LINES: usize = 32;
+
 /// The most pieces of body a frame of the queue in the device has.
 pub const BODY_MAX: usize = 8;
 
@@ -568,6 +571,22 @@ impl<P: Platform> Io<P> {
     /// follow. False when the queue has no room, the header is longer than a line holds, there
     /// is no queue in the device, or the frame has more than `BODY_MAX` pieces or an empty one.
     pub fn tx_push(&mut self, push: &Push<'_>) -> bool {
+        self.tx_push_keeping(push, 0)
+    }
+
+    /// `tx_push` for a frame whose body the device reads from the cells of a consumer: it leaves
+    /// `ZC_RESERVE_LINES` of the queue free, so that the frames of the stack and of the copy path
+    /// find room whatever the consumers hold (a large frame takes two lines or more).
+    pub fn tx_push_zc(&mut self, push: &Push<'_>) -> bool {
+        let keep = if cfg!(feature = "break-llq-no-reserve") {
+            0
+        } else {
+            ZC_RESERVE_LINES
+        };
+        self.tx_push_keeping(push, keep)
+    }
+
+    fn tx_push_keeping(&mut self, push: &Push<'_>, keep: usize) -> bool {
         let Some(l) = self.llq.as_ref() else {
             return false;
         };
@@ -592,8 +611,8 @@ impl<P: Platform> Io<P> {
         let lines = cfg.lines_for(descs);
         // A frame longer in lines than the burst the device takes between two doorbells cannot
         // be announced whole: it is refused (the owner sends it by the copy of the host's queue
-        // or drops it), not cut.
-        if usize::from(self.tx_out) + lines > usize::from(DEPTH)
+        // or drops it).
+        if usize::from(self.tx_out) + lines + keep > usize::from(DEPTH)
             || cfg.burst > 0 && lines > usize::from(cfg.burst)
         {
             return false;

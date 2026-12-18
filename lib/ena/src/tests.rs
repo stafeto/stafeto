@@ -1856,6 +1856,45 @@ mod llq {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    /// Frames of the zero-copy path (`tx_push_zc`) stop short of the end of the queue and leave
+    /// `ZC_RESERVE_LINES` free, so that a frame of the copy path or of the stack still goes in.
+    /// Fails under `break-llq-no-reserve`.
+    #[test]
+    fn frames_of_cells_leave_lines_of_the_queue_free_for_the_other_frames() {
+        let mut r = rig_with(Scenario {
+            llq_burst_bytes: 0,
+            llq_accel: 1 << adm::LLQ_DISABLE_META_CACHING,
+            ..scenario()
+        });
+        let mut io = r.up();
+        let header = frame(1, 54);
+        let pieces: Vec<(u64, u16)> = (0..3)
+            .map(|k| (r.fill_cell(k * 2048, &frame(9, 100)), 100))
+            .collect();
+        let mut taken = 0;
+        for k in 0..300u16 {
+            let ok = io.tx_push_zc(&Push {
+                header: &header,
+                body: &pieces,
+                req: k,
+                sum: TxSum::default(),
+            });
+            if !ok {
+                break;
+            }
+            taken += 1;
+        }
+        assert_eq!(io.tx_held(), 2 * taken);
+        assert!(
+            io.tx_held() as usize <= 256 - io::ZC_RESERVE_LINES,
+            "{}",
+            io.tx_held()
+        );
+        // The frame of the copy path finds room.
+        r.fill_frame(300, &frame(2, 100));
+        assert!(io.tx_submit(300, 100));
+    }
+
     /// The queue holds 256 lines: a frame that finds no room is refused.
     #[test]
     fn a_full_queue_refuses_the_frame() {

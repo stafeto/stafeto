@@ -160,6 +160,8 @@ pub struct Wire<P: Platform + Clone> {
     book: TxBook,
     /// Who each buffer of sending in the queue was submitted for (`submit`).
     owner: [u8; RX_BUFFERS],
+    /// The buffers of sending that stand for a frame the device reads from the cells of a consumer.
+    zc_tok: [bool; RX_BUFFERS],
     counts: Counts,
     /// When each buffer of sending went to the device, for the watchdog of the missing
     /// completions.
@@ -239,6 +241,7 @@ impl<P: Platform + Clone> Wire<P> {
             tx_out: [0; RX_BUFFERS / 64],
             book: TxBook::new(),
             owner: [0; RX_BUFFERS],
+            zc_tok: [false; RX_BUFFERS],
             counts: Counts::default(),
             watch: TxWatch::new(),
             clock: 0,
@@ -338,6 +341,7 @@ impl<P: Platform + Clone> Wire<P> {
         self.epoch = epoch;
         self.watch.clear();
         self.chain_len = [0; RX_BUFFERS];
+        self.zc_tok = [false; RX_BUFFERS];
         // The buffers of sending the old pair held went without a confirmation.
         if had {
             for i in 0..RX_BUFFERS {
@@ -475,7 +479,7 @@ impl<P: Platform + Clone> Wire<P> {
             return false;
         };
         let queued = self.io.as_mut().is_some_and(|io| {
-            io.tx_push(&ena::io::Push {
+            io.tx_push_zc(&ena::io::Push {
                 header,
                 body,
                 req: n,
@@ -490,6 +494,7 @@ impl<P: Platform + Clone> Wire<P> {
         let i = usize::from(n) - RX_BUFFERS;
         set(&mut self.tx_out, i, true);
         self.chain_len[i] = 0;
+        self.zc_tok[i] = true;
         self.owner[i] = owner;
         self.watch.sent(i, self.clock);
         self.counts.tx += 1;
@@ -545,6 +550,13 @@ impl<P: Platform + Clone> Wire<P> {
     /// was submitted for. True when a completion is one the pair does not know (the queue is
     /// out of step).
     pub fn reclaim(&mut self, mut each: impl FnMut(u8)) -> bool {
+        self.reclaim_zc(|owner, _| each(owner))
+    }
+
+    /// `reclaim` that also says, for each completion, whether the frame was one whose body the
+    /// device read from the cells of a consumer (`submit_push`): only those free entries of a
+    /// ring, a copied frame of the same consumer frees none.
+    pub fn reclaim_zc(&mut self, mut each: impl FnMut(u8, bool)) -> bool {
         let mut broken = false;
         let mut done = [0u16; RECLAIM_STEP];
         let mut taken = 0;
@@ -568,14 +580,14 @@ impl<P: Platform + Clone> Wire<P> {
                     self.counts.tx_late += 1;
                 }
                 self.book.release(n);
-                each(self.owner[i]);
+                each(self.owner[i], core::mem::take(&mut self.zc_tok[i]));
                 // The buffers after the first of a frame of several go back with it, each on the
                 // account of the owner.
                 for k in 0..usize::from(self.chain_len[i]) {
                     let m = self.chain[i][k];
                     set(&mut self.tx_out, usize::from(m) - RX_BUFFERS, false);
                     self.book.release(m);
-                    each(self.owner[i]);
+                    each(self.owner[i], false);
                 }
                 self.chain_len[i] = 0;
             } else {
