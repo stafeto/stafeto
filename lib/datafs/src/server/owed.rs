@@ -53,6 +53,74 @@ impl Server {
     }
 }
 
+/// Whether the request leaves the volume, the roots of the sessions and the walks as they are: a
+/// read, a seek, a stat. After such a job the worker has no walk to begin, and the window of the
+/// allocator is as it was. (A read that flushes the tail of a node runs only while a node may hold
+/// one, which `work_owed` sees.)
+pub fn quiet_request(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    let Ok(header) = Header::read(&mut r) else {
+        return false;
+    };
+    matches!(
+        Method::from_number(header.method),
+        Some(
+            Method::Read
+                | Method::ReadInto
+                | Method::Pread
+                | Method::PreadInto
+                | Method::Seek
+                | Method::Stat
+                | Method::Fstat
+                | Method::Access
+                | Method::Where
+                | Method::GetFlags
+        )
+    )
+}
+
+impl Server {
+    /// A job ran; `quiet` when it was a request `quiet_request` accepts. Any other job may have
+    /// changed what the work after a job looks at.
+    pub fn note_job(&mut self, quiet: bool) {
+        if !quiet {
+            self.work_hint = true;
+        }
+    }
+
+    /// Whether the worker has work to do after a job (a step of a copy of a tail, of the walk beside
+    /// the changes, the walk a client waits for, the conversion): something that needs it is on, or a
+    /// job that may have changed the volume ran since the worker found nothing. The break
+    /// `break-datafs-work-skip` says false always.
+    pub fn work_owed<D: Device>(&mut self, fs: &Fs<'_, D>) -> bool {
+        if cfg!(feature = "break-datafs-work-skip") {
+            return false;
+        }
+        self.work_hint
+            || self.walking
+            || self.walk_owed
+            || self.conversion.is_some()
+            || self.tails_may_be()
+            || fs.walk_info().active
+    }
+
+    /// The worker looked for work after a job and found none to run: it looks again after a job
+    /// that may have changed the volume.
+    pub fn work_settled(&mut self) {
+        self.work_hint = false;
+    }
+
+    /// Whether the leases need the worker after a job: the gap of a lease starts at the answer
+    /// (`leases_stamp`), and the numbers held go to the request thread (`lease_numbers`) when they
+    /// changed. The break `break-datafs-work-skip` says false always.
+    pub fn leases_owed(&mut self) -> bool {
+        if cfg!(feature = "break-datafs-work-skip") {
+            return false;
+        }
+        self.lease_unpub || self.leases_may_be()
+    }
+}
+
 #[cfg(test)]
 impl Server {
     /// A job owns the chains of a walk in steps, for the tests.

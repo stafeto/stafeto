@@ -1169,7 +1169,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // The roots of the sessions this job made or ended, for the request thread's count.
             #[cfg(feature = "read-cost")]
             let cost_roots = readcost::now();
-            ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
+            // A read, a seek and a stat change no root, no lease, no walk and no window: the work
+            // after the job (`Server::work_owed`) runs only when something needs it.
+            let quiet = job.kind == REQUEST && datafs::server::quiet_request(request);
+            server.note_job(quiet);
+            if !quiet {
+                ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
+            }
             #[cfg(feature = "read-cost")]
             readcost::add(readcost::RP_ROOTS, cost_roots);
             #[cfg(feature = "steps")]
@@ -1207,11 +1213,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // thread learns which leases are live.
             #[cfg(feature = "read-cost")]
             let cost_stamp = readcost::now();
-            server.leases_stamp(now_ns());
-            let mut live = [0u32; proto_data::LEASES];
-            server.lease_numbers(&mut live);
-            for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
-                number.store(*slot, Release);
+            if server.leases_owed() {
+                server.leases_stamp(now_ns());
+                let mut live = [0u32; proto_data::LEASES];
+                server.lease_numbers(&mut live);
+                for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
+                    number.store(*slot, Release);
+                }
             }
             #[cfg(feature = "read-cost")]
             readcost::add(readcost::RP_STAMP, cost_stamp);
@@ -1253,7 +1261,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                } else {
+                } else if server.work_owed(fs) {
                     #[cfg(feature = "read-cost")]
                     let cost_t = readcost::now();
                     let tail = tail_slice(server, fs);
@@ -1262,9 +1270,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     if !tail {
                         #[cfg(feature = "read-cost")]
                         let cost_l = readcost::now();
-                        live_slice(server, fs, true);
+                        let live = live_slice(server, fs, true);
                         #[cfg(feature = "read-cost")]
                         readcost::add(readcost::AF_LIVE, cost_l);
+                        // Nothing ran and the pace of the walk does not hold it back: the next
+                        // look is after a job that may change the volume.
+                        if !live
+                            && rt::time::ticks_to_ns(rt::time::now()) >= LIVE_NEXT.load(Acquire)
+                        {
+                            server.work_settled();
+                        }
                     }
                 }
             }

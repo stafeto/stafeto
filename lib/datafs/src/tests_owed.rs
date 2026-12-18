@@ -130,3 +130,114 @@ fn the_owner_of_the_chains_of_a_walk_in_steps_turns_the_short_path_off() {
     fx.rig.server.test_own_chains(None);
     assert!(fx.rig.server.selection_trivial());
 }
+
+fn quiet_fixture() -> crate::tests_lease::Fx {
+    let mut fx = fixture();
+    fx.rig.ok(A, |w| p::handle_call(Method::Fsync, fx.ha, w));
+    // The jobs of the fixture were not quiet: the worker finds nothing and settles.
+    fx.rig.server.note_job(false);
+    assert!(fx.rig.server.work_owed(&fx.rig.fs));
+    fx.rig.server.work_settled();
+    // The numbers of the leases of the fixture were published.
+    fx.rig.server.lease_numbers(&mut [0u32; p::LEASES]);
+    fx
+}
+
+#[test]
+fn nothing_is_owed_after_quiet_jobs_on_a_quiet_service() {
+    let mut fx = quiet_fixture();
+    assert!(!fx.rig.server.work_owed(&fx.rig.fs));
+    assert!(!fx.rig.server.leases_owed());
+    fx.rig.server.note_job(true);
+    assert!(!fx.rig.server.work_owed(&fx.rig.fs));
+}
+
+#[test]
+fn a_job_that_may_change_the_volume_owes_the_work_after_it_until_the_worker_settles() {
+    let mut fx = quiet_fixture();
+    fx.rig.server.note_job(false);
+    assert!(
+        fx.rig.server.work_owed(&fx.rig.fs),
+        "the window may have moved"
+    );
+    fx.rig.server.work_settled();
+    assert!(!fx.rig.server.work_owed(&fx.rig.fs));
+}
+
+#[test]
+fn a_tail_a_walk_and_a_walk_owed_each_owe_the_work_after_a_quiet_job() {
+    // A tail: a write in the middle left bytes past it.
+    let mut fx = quiet_fixture();
+    fx.rig.write(A, fx.ha, b"mid").unwrap();
+    fx.rig.server.work_settled();
+    fx.rig.server.note_job(true);
+    assert!(
+        fx.rig.server.work_owed(&fx.rig.fs),
+        "a copy of a tail may be left"
+    );
+    fx.rig.ok(A, |w| p::handle_call(Method::Fsync, fx.ha, w));
+    fx.rig.server.work_settled();
+    assert!(!fx.rig.server.work_owed(&fx.rig.fs));
+    // A walk of the volume at the mount.
+    fx.rig.server.set_walking(true);
+    assert!(fx.rig.server.work_owed(&fx.rig.fs));
+    fx.rig.server.set_walking(false);
+    assert!(!fx.rig.server.work_owed(&fx.rig.fs));
+    // A walk a client waits for.
+    fx.rig.server.owe_walk();
+    assert!(fx.rig.server.work_owed(&fx.rig.fs));
+    fx.rig.server.owed_walk(&mut fx.rig.fs);
+    // A walk beside the changes that runs.
+    fx.rig.server.begin_live_walk(&mut fx.rig.fs);
+    assert!(fx.rig.fs.walk_info().active);
+    fx.rig.server.work_settled();
+    assert!(
+        fx.rig.server.work_owed(&fx.rig.fs),
+        "a step of the walk is due"
+    );
+}
+
+#[test]
+fn the_leases_are_owed_while_held_and_once_more_after_the_last_ends() {
+    let mut fx = quiet_fixture();
+    assert!(!fx.rig.server.leases_owed());
+    let lease = fx.write_lease(A, fx.ha);
+    assert!(fx.rig.server.leases_owed(), "the gap starts at the answer");
+    fx.rig.server.leases_stamp(fx.now);
+    let mut live = [0u32; p::LEASES];
+    fx.rig.server.lease_numbers(&mut live);
+    assert!(live.iter().any(|n| *n != 0));
+    assert!(fx.rig.server.leases_owed(), "a lease is still held");
+    fx.part(A, Method::PwriteFrom, fx.ha, 50, lease, false)
+        .unwrap();
+    assert_eq!(fx.rig.server.lease_count(), 0);
+    assert!(
+        fx.rig.server.leases_owed(),
+        "the request thread still has the number of the ended lease"
+    );
+    fx.rig.server.lease_numbers(&mut live);
+    assert!(live.iter().all(|n| *n == 0));
+    assert!(!fx.rig.server.leases_owed());
+}
+
+#[test]
+fn only_reads_seeks_and_stats_are_quiet() {
+    let req = |build: &dyn Fn(&mut Writer) -> Result<(), proto_wire::Status>| {
+        let mut w = Writer::new();
+        build(&mut w).unwrap();
+        w.as_bytes().to_vec()
+    };
+    assert!(crate::server::quiet_request(&req(&|w| p::read(1, 10, w))));
+    assert!(crate::server::quiet_request(&req(&|w| p::pread(
+        1, 10, 0, w
+    ))));
+    assert!(!crate::server::quiet_request(&req(&|w| p::write(
+        1, b"x", w
+    ))));
+    assert!(!crate::server::quiet_request(&req(&|w| p::handle_call(
+        Method::Close,
+        1,
+        w
+    ))));
+    assert!(!crate::server::quiet_request(&[]));
+}

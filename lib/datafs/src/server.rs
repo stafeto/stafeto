@@ -45,6 +45,7 @@ pub use deep::Prewalk;
 pub use lease::{CANDIDATES_MAX, Candidate, LEASE_CLIENT_MAX_NS, LEASE_GAP_NS, Lapse, Pick};
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
+pub use owed::quiet_request;
 pub use tail::TAIL_SLICE_BLOCKS;
 
 /// The memory of one cell of a window for the job of one part (`Server::handle_with`): the worker
@@ -417,6 +418,10 @@ pub struct Server {
     tail_hint: bool,
     /// A lease was taken since the last scan that found none held (`owed.rs`).
     lease_hint: bool,
+    /// The leases held changed since the worker published their numbers; a job that may have
+    /// changed the volume ran since the worker last found nothing to do after a job (`owed.rs`).
+    lease_unpub: bool,
+    work_hint: bool,
     #[cfg(test)]
     pub(crate) tail_steps: u32,
     #[cfg(test)]
@@ -730,6 +735,8 @@ impl Server {
             tail_after: 0,
             tail_hint: false,
             lease_hint: false,
+            lease_unpub: false,
+            work_hint: false,
             #[cfg(test)]
             tail_steps: 0,
             #[cfg(test)]
