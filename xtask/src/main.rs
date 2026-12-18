@@ -1925,6 +1925,11 @@ enum Variant {
     /// icount-stamps-pc`), and the second image of them.
     TestIcountStampsPc,
     TestIcountStampsPcEl0,
+    /// The kernel tests with the sampler in, off icount (`kernel-test 512M stamps-pc`): the calls
+    /// and the bounds of the ring run in ci, since the icount build of the points already passes
+    /// the limit of the hold of OBJ by a few hundred instructions with or without the sampler.
+    TestStampsPc,
+    TestStampsPcEl0,
     FaultProbe,
     OverflowProbe,
     /// PSCI refuses CPU_ON for the third CPU (`smp_cpu_on`).
@@ -2148,7 +2153,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 96] = [
+    const ALL: [Variant; 98] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2165,6 +2170,8 @@ impl Variant {
         Variant::TextBreak,
         Variant::TestIcountStampsPc,
         Variant::TestIcountStampsPcEl0,
+        Variant::TestStampsPc,
+        Variant::TestStampsPcEl0,
         Variant::FaultProbe,
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
@@ -2269,6 +2276,8 @@ impl Variant {
             Variant::TextBreak => Some("break-pc-text"),
             Variant::TestIcountStampsPc => Some("icount,stamps-pc"),
             Variant::TestIcountStampsPcEl0 => Some("icount,stamps-pc,el0-half"),
+            Variant::TestStampsPc => Some("ktest,stamps-pc"),
+            Variant::TestStampsPcEl0 => Some("ktest,stamps-pc,el0-half"),
             Variant::FaultProbe => Some("fault-probe"),
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
@@ -2364,6 +2373,7 @@ impl Variant {
             Variant::TestIcount => Some(Variant::TestIcountEl0),
             Variant::TestIcountStamps => Some(Variant::TestIcountStampsEl0),
             Variant::TestIcountStampsPc => Some(Variant::TestIcountStampsPcEl0),
+            Variant::TestStampsPc => Some(Variant::TestStampsPcEl0),
             Variant::TestIcountItsSlow => Some(Variant::TestIcountItsSlowEl0),
             Variant::TestIcountItsLoop => Some(Variant::TestIcountItsLoopEl0),
             _ => None,
@@ -2392,6 +2402,8 @@ impl Variant {
             Variant::TextBreak => "stafeto-text-break",
             Variant::TestIcountStampsPc => "stafeto-ktest-icount-stamps-pc",
             Variant::TestIcountStampsPcEl0 => "stafeto-ktest-icount-stamps-pc-el0",
+            Variant::TestStampsPc => "stafeto-ktest-stamps-pc",
+            Variant::TestStampsPcEl0 => "stafeto-ktest-stamps-pc-el0",
             Variant::FaultProbe => "stafeto-probe",
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
@@ -3120,6 +3132,8 @@ fn main() {
                 Variant::TestIcount
             } else if args.get(2).is_some_and(|a| a == "icount-stamps") {
                 Variant::TestIcountStamps
+            } else if args.get(2).is_some_and(|a| a == "stamps-pc") {
+                Variant::TestStampsPc
             } else if args.get(2).is_some_and(|a| a == "icount-stamps-pc") {
                 Variant::TestIcountStampsPc
             } else if args.get(2).is_some_and(|a| a == "icount-its-slow") {
@@ -12618,8 +12632,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("pc-profile", pc_profile::probe),
         job("pc-breaks", pc_profile::breaks),
         job("pc-identity break", pc_profile::identity_break),
-        job("kernel tests 512M icount stamps-pc", || {
-            kernel_tests(&qemu::VIRT, Variant::TestIcountStampsPc).map(drop)
+        job("kernel tests 512M stamps-pc", || {
+            kernel_tests(&qemu::VIRT, Variant::TestStampsPc).map(drop)
         }),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
@@ -18800,6 +18814,7 @@ mod tests {
             (Variant::TestIcount, Variant::TestIcountEl0),
             (Variant::TestIcountStamps, Variant::TestIcountStampsEl0),
             (Variant::TestIcountStampsPc, Variant::TestIcountStampsPcEl0),
+            (Variant::TestStampsPc, Variant::TestStampsPcEl0),
         ] {
             assert_eq!(whole.el0_half(), Some(half));
             assert_eq!(

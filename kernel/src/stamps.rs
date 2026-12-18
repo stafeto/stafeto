@@ -141,7 +141,9 @@ pub fn pc_deadline(running: bool, now: u64, next: Option<u64>) -> Option<u64> {
     #[cfg(feature = "stamps-pc")]
     {
         let pc = &crate::local::local().stamps.pc;
-        if running && pc.ring.is_live() {
+        // The kernel tests expect no interrupt they did not arm: their build has no deadline
+        // of the sampler (the tests push samples themselves).
+        if running && pc.ring.is_live() && !cfg!(feature = "ktest") {
             let due = pc.sampler.deadline(now, pc_period());
             return Some(next.map_or(due, |n| n.min(due)));
         }

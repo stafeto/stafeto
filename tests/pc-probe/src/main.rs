@@ -10,7 +10,8 @@
 //!
 //! - `pcp hz <ticks per second>`;
 //! - `pcp proc <serial> pc-probe`, the serial of this process in the samples;
-//! - `pcp stats <cpu> <taken> <kernel> <idle> <period ticks> <head>` for each CPU;
+//! - `pcp stats <cpu> <taken> <kernel> <idle> <period ticks> <head> <written>` for each CPU,
+//!   `written` being the `pcp rec` lines of that CPU, which the reader checks against what came;
 //! - `pcp rec <cpu> <word 0> <word 1>` in hex, a sample each (abi::pack_pc);
 //! - `pcp done`.
 
@@ -25,6 +26,16 @@ rt::entry!(main);
 
 /// How long the program spins.
 const SPIN_NS: u64 = 1_500_000_000;
+/// The pause after each line of the dump: the console's driver takes the kernel's log at a few records a millisecond.
+const PACE_NS: u64 = 1_500_000;
+
+fn spin(ns: u64) {
+    let end = time::now() + time::ns_to_ticks(ns);
+    while time::now() < end {
+        core::hint::spin_loop();
+    }
+}
+
 /// The work of one round of a function, in steps of the loop.
 const ROUND: u64 = 4000;
 
@@ -89,17 +100,21 @@ fn main(_: u64) -> u64 {
     while let Ok([taken, kernel, idle, period]) = rt::sys::pc_stats(&log, cpu) {
         let mut next = 0;
         let mut head = 0;
+        let mut written = 0u64;
         while let Ok(b) = rt::sys::pc_read(&log, cpu, next, &mut records) {
             head = b.head;
             for w in records.iter().take(b.count as usize).skip(b.torn as usize) {
                 rt::println!("pcp rec {cpu} {:x} {:x}", w[0], w[1]);
+                written += 1;
+                // The kernel's log holds 64 records between two takes of the console's driver.
+                spin(PACE_NS);
             }
             next = b.next;
             if b.count == 0 || b.next >= b.head {
                 break;
             }
         }
-        rt::println!("pcp stats {cpu} {taken} {kernel} {idle} {period} {head}");
+        rt::println!("pcp stats {cpu} {taken} {kernel} {idle} {period} {head} {written}");
         cpu += 1;
     }
     rt::println!("pcp done");

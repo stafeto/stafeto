@@ -25,8 +25,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, UART_STACK_SIZE, Variant, build,
-    build_boot_image, image_elf, llvm_tool, qemu, root, run_cmd, stdout_of, target_dir,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, PROGRAM_TARGET, SVC_STACK_SIZE, UART_STACK_SIZE,
+    Variant, build, build_boot_image, cargo_output, llvm_tool, qemu, root, run_cmd, stdout_of,
+    target_dir,
 };
 
 const IMAGE: &str = "boot-pc-profile.img";
@@ -48,7 +49,7 @@ const SAMPLES_MIN: u64 = 300;
 /// The spread of the intervals, between the tenth and the ninetieth
 /// percentile, in tenths of the period: a uniform draw over half to one and a
 /// half of the period has 8; a fixed period has near 0.
-const SPREAD_MIN_TENTHS: u64 = 4;
+const SPREAD_MIN_TENTHS: u64 = 5;
 
 /// One sample, as the kernel wrote it (abi::pack_pc).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,8 @@ pub struct CpuStats {
     pub idle: u64,
     pub period: u64,
     pub head: u64,
+    /// The samples the guest says it wrote for the CPU.
+    pub written: u64,
 }
 
 /// What a guest wrote: the `pcp` lines (tests/pc-probe).
@@ -103,13 +106,24 @@ pub fn parse(lines: &[String]) -> Result<Capture, String> {
                 c.processes
                     .insert(number(serial, 10, line)? as u16, (*name).to_owned());
             }
-            ["pcp", "stats", cpu, taken, kernel, idle, period, head] => c.stats.push(CpuStats {
+            [
+                "pcp",
+                "stats",
+                cpu,
+                taken,
+                kernel,
+                idle,
+                period,
+                head,
+                written,
+            ] => c.stats.push(CpuStats {
                 cpu: number(cpu, 10, line)?,
                 taken: number(taken, 10, line)?,
                 kernel: number(kernel, 10, line)?,
                 idle: number(idle, 10, line)?,
                 period: number(period, 10, line)?,
                 head: number(head, 10, line)?,
+                written: number(written, 10, line)?,
             }),
             ["pcp", "rec", cpu, w0, w1] => {
                 let (ticks, pc, thread, process) =
@@ -321,12 +335,6 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
     if !cap.done {
         return Err("the capture has no end line".to_owned());
     }
-    if f.total < SAMPLES_MIN {
-        return Err(format!(
-            "{} samples, fewer than {SAMPLES_MIN} for a spin of 1.5 s",
-            f.total
-        ));
-    }
     let share = |name: &str| {
         f.rows
             .iter()
@@ -357,21 +365,39 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
             percent(f.unresolved, f.total)
         ));
     }
-    if f.by_process.len() != 1 || cap.processes.len() != 1 {
+    if f.total < SAMPLES_MIN {
         return Err(format!(
-            "the samples come from processes {:?}, the probe named {:?}",
-            f.by_process.keys().collect::<Vec<_>>(),
-            cap.processes
+            "{} samples, fewer than {SAMPLES_MIN} for a spin of 1.5 s",
+            f.total
         ));
     }
-    if !f.by_process.keys().all(|p| cap.processes.contains_key(p)) {
-        return Err("the process of the samples is not the probe's".to_owned());
+    // The kernel's own entries into the other processes (init, the console's driver) take a
+    // few samples while the probe spins: the probe's process holds nearly all of them.
+    let named: Vec<u16> = cap.processes.keys().copied().collect();
+    let probe_samples: u64 = named.iter().filter_map(|p| f.by_process.get(p)).sum();
+    if named.len() != 1 || probe_samples * 100 < f.total * 95 {
+        return Err(format!(
+            "the probe's process {named:?} has {probe_samples} of {} samples: {:?}",
+            f.total, f.by_process
+        ));
     }
-    let threads: std::collections::BTreeSet<u16> = cap.samples.iter().map(|s| s.thread).collect();
+    let threads: std::collections::BTreeSet<u16> = cap
+        .samples
+        .iter()
+        .filter(|s| named.contains(&s.process))
+        .map(|s| s.thread)
+        .collect();
     if threads.len() != 1 {
         return Err(format!("the samples have threads {threads:?}, not one"));
     }
     for s in &cap.stats {
+        let came = cap.samples.iter().filter(|x| x.cpu == s.cpu).count() as u64;
+        if came != s.written {
+            return Err(format!(
+                "CPU {}: the guest wrote {} samples and {came} came to the console: lines were lost",
+                s.cpu, s.written
+            ));
+        }
         if s.taken != s.head {
             return Err(format!(
                 "CPU {}: the sampler took {} and the ring made {}",
@@ -478,8 +504,12 @@ fn run_probe(variant: Variant) -> Result<String, String> {
     let waited = run.expect_seen("pcp done", TIMEOUT);
     let output = run.stop();
     waited?;
+    // The lines stay for `cargo xtask profile`.
+    let _ = std::fs::write(target_dir().join("pc-profile.log"), output.lines.join("\n"));
     let cap = parse(&output.lines)?;
-    let elf = image_elf(&target_dir(), IMAGE, "pc-probe");
+    // The copy in the image has no symbols; the linker's file next to it has them and the
+    // same addresses.
+    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-probe");
     let images = [symbols_of("pc-probe", &elf)?];
     let f = flat(&cap, &images, &BTreeMap::new());
     let report = render(&cap, &f, 8);
@@ -748,6 +778,7 @@ mod tests {
             idle: 0,
             period: 24_000,
             head: rows.len() as u64,
+            written: rows.len() as u64,
         });
         c
     }
@@ -789,7 +820,7 @@ mod tests {
             "pcp hz 24000000".to_owned(),
             "[0.1] pcp proc 7 pc-probe".to_owned(),
             format!("pcp rec 0 {:x} {:x}\r", w[0], w[1]),
-            "pcp stats 0 1 2 3 24000 1".to_owned(),
+            "pcp stats 0 1 2 3 24000 1 1".to_owned(),
             "pcp done".to_owned(),
         ]
         .to_vec();
@@ -874,9 +905,16 @@ mod tests {
         let mut c = cap_of(&good, jittered);
         c.stats[0].taken += 1;
         assert!(verdict(&c, &flat(&c, &images(), &BTreeMap::new())).is_err());
+        // The console lost a line.
+        let mut c = cap_of(&good, jittered);
+        c.stats[0].written += 1;
+        let e = verdict(&c, &flat(&c, &images(), &BTreeMap::new())).unwrap_err();
+        assert!(e.contains("lines were lost"), "{e}");
         // A second process.
         let mut c = cap_of(&good, jittered);
-        c.samples[0].process = 9;
+        for s in c.samples.iter_mut().take(100) {
+            s.process = 9;
+        }
         assert!(verdict(&c, &flat(&c, &images(), &BTreeMap::new())).is_err());
     }
 

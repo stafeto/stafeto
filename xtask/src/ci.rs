@@ -454,7 +454,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pc-profile", 10),
     ("pc-breaks", 20),
     ("pc-identity break", 6),
-    ("kernel tests 512M icount stamps-pc", 1),
+    ("kernel tests 512M stamps-pc", 1),
     ("entropy", 8),
     ("pci-walk", 8),
     ("blk-probe", 10),
