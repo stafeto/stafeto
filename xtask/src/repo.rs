@@ -23,6 +23,7 @@ const EXPIRES_MAX_DAYS: u64 = 30;
 
 #[derive(Clone)]
 pub struct Options {
+    pub repository: String,
     pub serial: u64,
     pub expires_days: u64,
     pub sources: bool,
@@ -65,6 +66,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            repository: "stafeto".into(),
             serial: 1,
             expires_days: EXPIRES_MAX_DAYS,
             sources: true,
@@ -109,6 +111,15 @@ pub fn parse_options(args: &[String]) -> Result<Options, String> {
             String::new()
         };
         match flag {
+            "--repository" => {
+                // The device's settings limit names to 31 bytes even though INDEX fits 32.
+                if value.len() > 31 || pkgfmt::Name::new(&value).is_err() {
+                    return Err(format!(
+                        "--repository {value:?}: expected 1 to 31 characters from a-z, 0-9 and -"
+                    ));
+                }
+                o.repository = value;
+            }
             "--previous" => o.previous = Some(value),
             "--from" => o.from = Some(value.into()),
             "--storage" => o.storage = true,
@@ -245,7 +256,7 @@ fn write_repository(dir: &Path, rows: &[Row], o: &Options) -> Result<(), String>
     let signed_at = now();
     let series = pkg::series();
     let header = Header {
-        repository: "stafeto",
+        repository: &o.repository,
         series: &series,
         arch: "aarch64",
         serial: o.serial,
@@ -701,7 +712,7 @@ fn check_remote(base: &str, dir: &Path, roots: &[Key]) -> Result<usize, String> 
     check_with(dir, roots, false)
 }
 
-/// `cargo xtask repo [--serial N] [--expires-days D] [--no-sources] [--key K.key --cert K.cert] [--check [--official]]`.
+/// `cargo xtask repo [--repository NAME] [--serial N] [--expires-days D] [--no-sources] [--key K.key --cert K.cert] [--check [--official]]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("resign") {
         return crate::resign::command(&args[1..]);
@@ -1176,6 +1187,23 @@ mod tests {
     }
 
     #[test]
+    fn signed_index_uses_the_device_repository_name() {
+        let (dir, _) = repository("custom-name");
+        let name = "games-2026";
+        let options = parse_options(&["--repository".into(), name.into()]).unwrap();
+        from_files(&dir, &options).unwrap();
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        assert_eq!(Index::parse(&text).unwrap().header.repository, name);
+        assert!(parse_options(&["--repository".into(), "a".repeat(31)]).is_ok());
+        for bad in ["", "Games", "a.b", "a b", &"a".repeat(32)] {
+            let error = parse_options(&["--repository".into(), bad.into()])
+                .err()
+                .unwrap();
+            assert!(error.contains("1 to 31"), "{error}");
+        }
+    }
+
+    #[test]
     fn an_index_from_files_names_the_new_files_on_the_package_host() {
         let (dir, _) = repository("from");
         std::fs::remove_file(dir.join("INDEX")).unwrap();
@@ -1190,6 +1218,7 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
         let index = Index::parse(&text).unwrap();
         assert_eq!(index.header.serial, 9);
+        assert_eq!(index.header.repository, "stafeto");
         let entries: Vec<Entry<'_>> = index.entries().collect();
         let base = crate::pkg::official_address();
         assert_eq!(entries[0].name, "demo");

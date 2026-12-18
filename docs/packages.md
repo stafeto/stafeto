@@ -567,7 +567,7 @@ link programs (for a package with programs) and `build-depends <name>
   on the device and passes the policy before it is moved to its place. The
   development keys of `target/keys/` sign (`keys.rs`); the signature block
   holds the certificate of `stafeto-dev-release` from `stafeto-dev-root`.
-- `cargo xtask repo [--serial N] [--expires-days D] [--no-sources]
+- `cargo xtask repo [--repository NAME] [--serial N] [--expires-days D] [--no-sources]
   [--key K.key --cert K.cert] [--dir D] [--check]` builds all packages and lays out
   `target/repo/<series>/aarch64/` (or `D`, which must be new, empty or under `target/`: `repo` deletes only what it made there): the packages, `INDEX` and `INDEX.sig`,
   `revoked` and `revoked.sig` (an empty list signed by the development
@@ -578,8 +578,7 @@ link programs (for a package with programs) and `build-depends <name>
   linked into it as their SHA-256 sums pin them, the files of the tree that the
   recipe names, and a README. `--check` verifies a directory: the signatures,
   the size and SHA-256 and `meta` of every package, the policy, the sources.
-  The index it writes always has the header `repository stafeto` (`xtask/src/repo.rs`), so
-  `repo` cannot release the index of a repository of your own.
+  The signed `repository` header defaults to `stafeto`. See [Publishing a third-party store](#publishing-a-third-party-store).
 - `cargo xtask pkg-build --previous INDEX` and `cargo xtask repo --previous
   INDEX` carry packages from a published index (`INDEX` is the directory or
   the `https://` address of `<series>/aarch64`, `carry.rs`). The list of
@@ -694,6 +693,16 @@ link programs (for a package with programs) and `build-depends <name>
   with their sources. `cargo xtask pkg-ci` runs `pkg-build`, `repo`, `abi --check`,
   `pkg-identity` and `dist-licenses` in a row;
   it is the job `pkg` of the CI.
+
+### Publishing a third-party store
+
+Choose a name of 1 to 31 characters from `a-z`, `0-9` and `-`. The device reserves `stafeto` for the official repository. Sign the packages and the index with the same dedicated Ed25519 key. For example, with packages already signed by `games-release` in `DIR`, run:
+
+```sh
+cargo xtask repo --repository games --from DIR --relative --serial 1 --key "$HOME/.stafeto-keys/games-release.key"
+```
+
+This signs the index and preserves the package signatures. Serve `INDEX`, `INDEX.sig`, the packages and their source files at the relative paths under one HTTPS address. Increase the serial on each update. Give the owner `games-release.pub` through an independent channel. As superuser on the device, run `pkg repo add games https://example.org/games games-release.pub`, compare the printed fingerprint with the publisher's and run `pkg update`. The client checks the signed header against `games`; the key is trusted for that store alone.
 
 ### Reproducible builds
 

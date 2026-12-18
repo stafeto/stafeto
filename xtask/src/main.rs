@@ -2698,6 +2698,7 @@ commands:
             of the fingerprints instead; `--previous INDEX` carries the packages whose recipe did not
             change from a published index (docs/packages.md)
   repo      build the package files and a signed repository of them in target/repo
+            --repository NAME sets the signed index name (default stafeto)
             (`--check` checks one; `--no-sources` skips the source archives; `--dir D` puts it
             in another directory, which must be empty or new, or under target/; `--previous INDEX`
             carries; `--from DIR [--storage | --relative]` writes the index of the files of DIR without a
@@ -2946,6 +2947,8 @@ commands:
             of the guest; one file per step in target/net-bench/<time>/,
             `--resume DIR` repeats nothing done; see docs/net-bench.md
   net-trace run [net-bench run options] | show [--worst N] FILE|DIR...
+            perfetto FILE|DIR... -o OUT.pftrace writes a host timeline
+            otlp FILE|DIR... -o OUT.bin writes a local replay of service and program spans
             where the time of a request goes: `run` is `net-bench run --trace` (needs
             STAFETO_TRACE=1 for the build of the images with the time stamps along the packet
             path, lib/trace) and the table of each path's segments (median, p90, p99, share
@@ -13281,6 +13284,8 @@ fn host_tests() -> Result<(), String> {
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
+        "otlp",
+        "--package",
         "abi",
         "--package",
         "bootimg",
@@ -16612,6 +16617,10 @@ fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
         "clippy",
+        "--package",
+        "otlp",
+        "--package",
+        "pbw",
         "--package",
         "abi",
         "--package",
