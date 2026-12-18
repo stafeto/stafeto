@@ -92,7 +92,7 @@
 #   4. In the session on the instance:
 #        posix-net stat                        (a test program of tests/posix-so: the image has no
 #                                              /bin/posix-net, so this line runs only where it is
-#                                              added) `consumers` equal to the workers of nginx-fast (2),
+#                                              added) `consumers` equal to the workers of nginx-fast (1),
 #                                              `rx_consumer` and `tx_consumer` above 0 after the
 #                                              curl of 8080, `tx_refused 0`, `rx_full 0`
 #        date -u                               within a few seconds of the host's `date -u` (before pkg update)

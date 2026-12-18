@@ -26,8 +26,8 @@
 #        ena: reset reason          (no reset in the hour)
 #   3. From the shell on the EC2 serial console: `posix-net stat`. Expected: `consumers 0`,
 #      `tx_refused 0`, `rx_full 0`; the address and ping of the gateway work as without the switch.
-#   4. nginx-fast starts from /etc/rc.d/fast with `/etc/nginx/nginx-fast-try.conf` (port 8080, two
-#      workers). Expected console line: `fast: nginx-fast on 8080`. `posix-net stat` then shows
+#   4. nginx-fast starts from /etc/rc.d/fast with `/etc/nginx/nginx-fast-try.conf` (port 8080, one
+#      worker). Expected console line: `fast: nginx-fast on 8080`. `posix-net stat` then shows
 #      `consumers` equal to the worker count. After `curl http://ADDRESS:8080/` from another host in the
 #      security group: `rx_consumer` and `tx_consumer` above 0, `tx_refused 0`, `rx_full 0`.
 #   5. Regular nginx on 80 (/etc/rc.d/web) through the sockets of the service still answers

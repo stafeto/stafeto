@@ -303,7 +303,7 @@ pub const COMMAND_QUOTA: u64 = super::fstack::FAST_COMMAND_QUOTA;
 
 /// The quotas of a command in the pool of the process service. The image of the try-out runs
 /// at once the boot script and its waiting subshells (about six), the shell of the console,
-/// nginx (a master and two workers), nginx-fast (a master and two workers), the SSH server and
+/// nginx (a master and two workers), nginx-fast (a master and a worker), the SSH server and
 /// its sessions (two processes each: the server's child and the shell it starts), and the
 /// commands of the visitor (`pkg`, `openssl`, `curl`). Twenty-four hold that with room for
 /// four sessions; a fork that finds the pool empty fails with an out-of-memory error and the
