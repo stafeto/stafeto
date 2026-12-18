@@ -458,8 +458,9 @@ pub fn counter_read_sites(root: &Path) -> Result<Vec<(String, usize)>, String> {
 }
 
 /// The places allowed to read the counter, with the number of reads in each.
-/// The shipping code: the kernel's `timer::now` and the three reads of
-/// user space. The rest are tests and benchmarks that time themselves, and
+/// The shipping code: the kernel's `timer::now` and the four reads of
+/// user space (`rt::time` has two: `now` with an ISB and `now_relaxed` for
+/// budgets; both need the same erratum workaround when the A64 port lands). The rest are tests and benchmarks that time themselves, and
 /// the time stamps of `lib/trace`, which only measurement images build.
 pub const COUNTER_READ_SITES: [(&str, usize); 11] = [
     ("karch/src/timer.rs", 1),
@@ -467,7 +468,7 @@ pub const COUNTER_READ_SITES: [(&str, usize); 11] = [
     ("kernel/src/ktest/el0.S", 11),
     ("lib/posix-abi/src/signals.rs", 1),
     ("lib/rt/src/sys.rs", 1),
-    ("lib/rt/src/time.rs", 1),
+    ("lib/rt/src/time.rs", 2),
     ("lib/trace/src/lib.rs", 1),
     ("tests/init/src/main.rs", 2),
     ("tests/posix-so/dyn/so-hello.c", 1),
