@@ -1988,6 +1988,12 @@ enum Variant {
     /// end at a pending interrupt (`break-its-wait-no-poll`): the test
     /// `its_wait_ends_at_a_pending_interrupt` must fail.
     TestItsWaitNoPoll,
+    /// The kernel tests with a check of the mapping that reads GITS_CREADR on
+    /// every call (`break-its-mapped-reads`), and with one that takes the
+    /// commands sent for commands run (`break-its-mapped-trusts-sent`)
+    /// (`cargo xtask its-mapped`).
+    TestItsMappedReads,
+    TestItsMappedTrustsSent,
     TestIcountItsSlowEl0,
     TestIcountItsLoopEl0,
     /// The self-test of the ITS (kernel feature `its-int`, `cargo xtask
@@ -2122,7 +2128,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 86] = [
+    const ALL: [Variant; 88] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2165,6 +2171,8 @@ impl Variant {
         Variant::TestIcountItsSlow,
         Variant::TestIcountItsLoop,
         Variant::TestItsWaitNoPoll,
+        Variant::TestItsMappedReads,
+        Variant::TestItsMappedTrustsSent,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
         Variant::ItsInt,
@@ -2259,6 +2267,8 @@ impl Variant {
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
             Variant::TestIcountItsLoop => Some("icount,its-slow,break-its-loop"),
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
+            Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
+            Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
             Variant::ItsInt => Some("its-int"),
@@ -2371,6 +2381,8 @@ impl Variant {
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
             Variant::TestIcountItsLoop => "stafeto-ktest-icount-its-loop",
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
+            Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
+            Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
             Variant::ItsInt => "stafeto-its-int",
@@ -2942,6 +2954,7 @@ commands:
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
+  its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3044,6 +3057,7 @@ fn main() {
         Some("random-restart-breaks") => entropy::random_restart_breaks(),
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
+        Some("its-mapped") => its_mapped(),
         Some("efi-time") => efi::time(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
@@ -3998,6 +4012,32 @@ fn its_slow() -> Result<(), String> {
         )),
         Ok(_) => Err("the wait that ignores a pending interrupt passed the kernel tests".into()),
     }
+}
+
+/// `cargo xtask its-mapped`: the check of the mapping of an event that reads
+/// GITS_CREADR on every call fails the test that counts the reads, and the
+/// one that takes the commands sent for commands run fails the test that
+/// waits for the count (kernel decision irq-ack, 2026-12-18).
+fn its_mapped() -> Result<(), String> {
+    for (variant, test) in [
+        (
+            Variant::TestItsMappedReads,
+            "irq_ack_of_a_mapped_event_reads_no_register",
+        ),
+        (
+            Variant::TestItsMappedTrustsSent,
+            "its_mapped_waits_for_the_count_run",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT_ITS, variant) {
+            Err(why) if why.contains(test) => {
+                println!("its-mapped: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
 }
 
 /// `cargo xtask console-strip-break`: the init tests on a kernel that writes
@@ -12392,6 +12432,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("random restart breaks", entropy::random_restart_breaks),
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
+        job("its mapped", its_mapped),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -14555,7 +14596,9 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         Variant::TestIcountStamps
         | Variant::TestIcountItsSlow
         | Variant::TestIcountItsLoop
-        | Variant::TestItsWaitNoPoll => {}
+        | Variant::TestItsWaitNoPoll
+        | Variant::TestItsMappedReads
+        | Variant::TestItsMappedTrustsSent => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
