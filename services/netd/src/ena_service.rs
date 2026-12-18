@@ -958,6 +958,18 @@ fn say_cost() {
         at(Counter::SwitchMax)
     );
     rt::println!(
+        "net: cost a {} {} {}",
+        at(Counter::Acks),
+        at(Counter::AckTicks),
+        at(Counter::SettleTicks)
+    );
+    rt::println!(
+        "net: cost w {} {} {}",
+        at(Counter::WakeTimer),
+        at(Counter::WakeIrq),
+        at(Counter::PollBegun)
+    );
+    rt::println!(
         "net: cost ts {} {}",
         at(Counter::SwitchRan),
         at(Counter::SwitchSys)

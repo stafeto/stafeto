@@ -45,6 +45,9 @@
  *   address and the MAC are the shared ones of the attach. ARP and DHCP
  *   belong to the service. The switch is poked only while it sleeps, and
  *   the thread sleeps with consumer_idle set (full barrier on both sides).
+ *   While the switch polls by a timer (its word is 2, the interrupt of the
+ *   device closed) a flush pokes nothing, and the thread pokes it once as it
+ *   goes to sleep.
  *   A frame to the shared address goes into the ring like any other: the
  *   switch turns it round (stafeto.patch keeps it off lo0).
  * - Settings: ff_load_config reads the file (the [dpdk] section only for
@@ -1138,6 +1141,15 @@ ff_stafeto_sleep(uint64_t max_ns)
     if (wait == 0) {
         dev_notify(0);
         return 1;
+    }
+    /* A switch that polls by a timer (it keeps the interrupt closed while this
+     * thread runs) is poked once as this thread goes to sleep: it then sends
+     * what is in TX and opens the interrupt. The idle flag is on (full
+     * barrier in dev_notify) before the read of the switch's word. */
+    if (port_on && vnet_port_switch_polls()) {
+        (void)stafeto_fast_poke();
+        stats.kicks++;
+        TRACE_POINT(TP_KICK, 3);
     }
     if (stafeto_fast_wait(wait, &bits) == 0) {
         TRACE_POINT(TP_WAKE, bits);

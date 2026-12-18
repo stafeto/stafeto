@@ -6,6 +6,10 @@ asynchronous event queue, the keep-alive watchdog, the reset in place, the queue
 `enawire.rs` the books of the pair). It is tested on the host against a model of the device
 (`lib/ena/src/model.rs`).
 
+## The interrupt of the pair
+
+The pair's vector is masked by the device after each interrupt. A run of passes ends with `settle`: the acknowledgement (`irq_ack`, which does not leave the guest once the kernel has seen the mapping of the event run: kernel decision irq-ack, 2026-12-18), one write that unmasks the vector, and a look at the queue. While a consumer runs when the interrupt comes, the switch leaves the vector closed and takes frames at the passes of a timer of 250 us and of a consumer that is about to sleep (`docs/levels.md`, "The switch of the ENA device with the interrupt closed"); the counters `poll_begun`, `wake_timer`, `wake_irq`, `acks`, `ack_ticks` and `settle_ticks` of the image of the measurement (`net: cost a`, `net: cost w`) say how often.
+
 ## Watchdogs
 
 Two watchdogs reset the device in place, through the same path (`Ena::request_reset`, the

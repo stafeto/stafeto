@@ -35,7 +35,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
 use netd::enawire::{Ack, Rings, Step, Vector, Wire};
 use netd::profile::{self, Counter};
-use netd::ring::{Stepper, drive};
+use netd::ring::{BATCH_PERIOD_NS, Stepper, drive};
 use netd::routed::Routed;
 use rt::handle::{Budget, Channel, Interrupt, Process, Thread, Timer};
 use rt::{Handle, Stack, sys};
@@ -68,10 +68,15 @@ pub struct EnaSwitch {
     _view: Handle<Channel>,
     /// When the timer fires, if it is set.
     due: Option<u64>,
+    /// The deadline the polling set, if it is the timer's now: the end of the polling takes
+    /// it back, so that the pass it would bring does not come for nothing.
+    poll_at: Option<u64>,
     /// The consumers of the switch, none without `switch N`.
     routed: Option<Routed>,
     /// The pair's vector is in use (the device has the table filled).
     msi: bool,
+    /// The last pass left the interrupt closed (counted once for a run of passes).
+    polled: bool,
     wake: Wake,
     rx_seen: u64,
     said: [bool; 2],
@@ -100,8 +105,10 @@ impl EnaSwitch {
             timer,
             _view: view,
             due: None,
+            poll_at: None,
             routed,
             msi,
+            polled: false,
             wake: Wake::Other,
             rx_seen: 0,
             said: [false; 2],
@@ -109,11 +116,13 @@ impl EnaSwitch {
     }
 
     /// The timer fires `after` nanoseconds from now, unless it is set for an earlier time.
-    fn arm(&mut self, after: u64) {
+    fn arm(&mut self, after: u64) -> Option<u64> {
         let at = now_ns() + after;
         if self.due.is_none_or(|due| at < due) && sys::timer_set(&self.timer, at).is_ok() {
             self.due = Some(at);
+            return Some(at);
         }
+        None
     }
 
     /// Acknowledges vector `v` when one is owed: true when the device's vector may be
@@ -125,11 +134,14 @@ impl EnaSwitch {
         let Some(binding) = self.irq[v].as_ref() else {
             return true;
         };
+        let began = profile::now();
         let answer = match sys::irq_ack(binding) {
             Ok(()) => Ack::Done,
             Err(abi::Error::WouldBlock) => Ack::NotYet,
             Err(_) => Ack::Gone,
         };
+        profile::count(Counter::Acks);
+        profile::add(Counter::AckTicks, profile::now().saturating_sub(began));
         let may = self.vectors[v].answered(answer);
         if answer == Ack::NotYet {
             self.arm(RETRY_NS);
@@ -156,6 +168,9 @@ impl EnaSwitch {
         let now = now_ns();
         self.wire.tick(now);
         let lane = &INNER.lanes[0];
+        // An interrupt of the pair came and is not acknowledged: a consumer that runs may keep
+        // it closed (`Routed::step`).
+        let may_poll = self.vectors[1].owed();
         let rings = Rings {
             rx_ready: &lane.rx_ready,
             rx_back: &lane.rx_back,
@@ -173,6 +188,7 @@ impl EnaSwitch {
                     now,
                     &COMMANDS,
                     &INNER.stats,
+                    may_poll,
                     &mut |handle| {
                         let channel = Handle::<Channel>::borrowed(rt::abi::Handle(handle));
                         let _ = sys::notify(&channel, proto_net::switch::WAKE_RING);
@@ -248,10 +264,34 @@ impl EnaSwitch {
             self.arm(POLL_NS);
             return false;
         }
-        if !self.acknowledge(1) {
+        // A consumer runs and takes the frames itself: the interrupt stays closed (not
+        // acknowledged, not unmasked), and the next pass comes from the timer of the period,
+        // from the consumer when it is about to sleep, or from the stack. The timer moves to
+        // the deadline only when the pass was not the timer's own (`arm` keeps an earlier
+        // deadline), so a pass costs no system call when one is armed.
+        if self.routed.as_ref().is_some_and(Routed::polling) {
+            if !core::mem::replace(&mut self.polled, true) {
+                profile::count(Counter::PollBegun);
+            }
+            if let Some(at) = self.arm(BATCH_PERIOD_NS) {
+                self.poll_at = Some(at);
+            }
+            return false;
+        }
+        self.polled = false;
+        // The polling ended: the timer of its period would bring a pass for nothing.
+        if self.poll_at.take().is_some_and(|at| self.due == Some(at)) {
+            let _ = sys::timer_cancel(&self.timer);
+            self.due = None;
+        }
+        let began = profile::now();
+        let ready = self.acknowledge(1);
+        if !ready {
+            profile::add(Counter::SettleTicks, profile::now().saturating_sub(began));
             return false;
         }
         let again = self.wire.settle(rings);
+        profile::add(Counter::SettleTicks, profile::now().saturating_sub(began));
         if again {
             if let Some(routed) = self.routed.as_mut() {
                 routed.clear_idle();
@@ -358,9 +398,11 @@ extern "C" fn run(_: u64) -> ! {
                 if source == abi::Source::Timer {
                     switch.due = None;
                     switch.wake = Wake::Timer;
+                    profile::count(Counter::WakeTimer);
                 }
                 if source == abi::Source::Interrupt {
                     switch.interrupted(label);
+                    profile::count(Counter::WakeIrq);
                 }
                 source == abi::Source::Interrupt
             }

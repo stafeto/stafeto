@@ -23,8 +23,8 @@ use crate::books::{self, Woken};
 use crate::enawire::{Rings, Rx, Wire};
 use crate::frames::HDR_LEN;
 use crate::ring::{
-    PARK_GIVE, Period, RX_AHEAD, STACK_SHARE, SWEEP_IDLE_NS, SWEEP_PIECE, SWITCH_BASE, SWITCH_CTX,
-    SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX, TX_BUFFERS,
+    BATCH_QUIET, PARK_GIVE, Period, RX_AHEAD, STACK_SHARE, SWEEP_IDLE_NS, SWEEP_PIECE, SWITCH_BASE,
+    SWITCH_CTX, SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX, TX_BUFFERS,
 };
 use crate::spsc::{pack_frame, unpack_frame};
 use crate::stats::Stats;
@@ -35,7 +35,7 @@ use crate::switchlogic::sums;
 use crate::switchlogic::tables::{MAX_CONSUMERS, Tables};
 use core::sync::atomic::Ordering::Relaxed;
 use ena::Platform;
-use proto_net::switch::CELL;
+use proto_net::switch::{CELL, SWITCH_ASLEEP, SWITCH_POLLING};
 
 /// The account of the stack's own frames in the queue of sending.
 const STACK: usize = MAX_CONSUMERS;
@@ -53,6 +53,10 @@ pub struct Out {
     pub broken: bool,
     /// The switch put answers in `Commands::to_stack` that the stack has not looked at.
     pub back: bool,
+    /// The switch polls: the caller keeps the interrupt of the pair closed (it is not acknowledged
+    /// and not unmasked) and the next pass comes from its timer (`BATCH_PERIOD_NS`), from a
+    /// consumer that is about to sleep and from the stack.
+    pub poll: bool,
     /// A timer is wanted after this many nanoseconds (the sweep of the flows, entries that
     /// wait for a buffer or for the next period).
     pub timer: Option<u64>,
@@ -80,6 +84,9 @@ pub struct Routed {
     woken: Woken,
     /// The `switch_idle` flags are set in the rings.
     idle_set: bool,
+    /// The switch polls (`Out::poll`), and the passes in a row that moved no frame.
+    polling: bool,
+    quiet: u8,
     /// The thread's clock in ticks (the soft share of a step is in them) and in nanoseconds
     /// (the period of the consumers), and the ticks at the start of the step.
     ticks: fn() -> u64,
@@ -114,6 +121,8 @@ impl Routed {
             consumers_before: 0,
             woken: Woken::new(),
             idle_set: false,
+            polling: false,
+            quiet: 0,
             ticks,
             nanos,
             step_began: 0,
@@ -130,10 +139,19 @@ impl Routed {
         (self.ticks)().saturating_sub(self.step_began) > SWITCH_SOFT
     }
 
+    /// Whether the switch polls now.
+    pub fn polling(&self) -> bool {
+        self.polling
+    }
+
     /// The frames of the stack and of the consumers come in the lane's rings, the sent buffers
     /// come back, the frames of the wire go to the stack or to a consumer, and the doorbells
     /// ring. `now` is in nanoseconds; `wake` is told the raw handle of each consumer that
-    /// sleeps and has news.
+    /// sleeps and has news. `may_poll`: an interrupt of the pair came and is not acknowledged,
+    /// so that a pass that finds a consumer running may start to poll (`Out::poll`).
+    // The inputs of a pass are the wire, the lane, the clock, the queues of commands and
+    // counters, the poll flag and the wake: each is another owner's.
+    #[allow(clippy::too_many_arguments)]
     pub fn step<P: Platform + Clone>(
         &mut self,
         wire: &mut Wire<P>,
@@ -141,16 +159,23 @@ impl Routed {
         now: u64,
         queue: &Commands,
         stats: &Stats,
+        may_poll: bool,
         wake: &mut dyn FnMut(u64),
     ) -> Out {
         let mut out = Out::default();
-        if self.idle_set {
+        // While the switch polls the flags stay as they are: a consumer pokes at its sleep alone.
+        if self.idle_set && !self.polling {
             self.clear_idle();
         }
         if wire.epoch() != self.epoch {
             self.epoch = wire.epoch();
             self.inflight = [0; MAX_CONSUMERS + 1];
+            self.polling = false;
         }
+        let frames_before = {
+            let c = wire.counts();
+            c.rx.wrapping_add(c.tx)
+        };
         self.step_began = (self.ticks)();
         self.passed = false;
         let more_park;
@@ -227,11 +252,37 @@ impl Routed {
             || !lane.tx_back.is_empty()
             || !queue.to_switch.is_empty();
         if !more {
+            // Whether the next pass comes from a timer with the interrupt closed (a consumer
+            // runs), decided before the flags go up (they say it to the consumers).
+            let moved = {
+                let c = wire.counts();
+                c.rx.wrapping_add(c.tx) != frames_before
+            };
+            let awake = self.consumer_awake();
+            (self.polling, self.quiet) = books::poll_next(
+                self.polling,
+                self.quiet,
+                may_poll,
+                awake,
+                moved,
+                BATCH_QUIET,
+            );
             // The consumers' flags go up before the last look at their rings.
             more = self.go_idle(wire, queue);
         }
+        out.poll = self.polling && !more;
         out.more = wire.bells(lane) || more;
         out
+    }
+
+    /// Whether an attached consumer is not sleeping (its idle flag is down): it runs, or waits
+    /// for something else, and it looks at its ring itself.
+    fn consumer_awake(&self) -> bool {
+        self.tables
+            .consumers
+            .iter()
+            .flatten()
+            .any(|x| !x.ring.consumer_idle())
     }
 
     /// The end of a run when the caller looked at the queue once more and found a frame: the
@@ -250,7 +301,12 @@ impl Routed {
         for x in self.tables.consumers.iter().flatten() {
             // A consumer that spent its budget does not poke the switch: its entries wait for
             // the timer of the next period.
-            x.ring.set_switch_idle(self.period.left());
+            let left = self.period.left();
+            x.ring.set_switch_state(match (left, self.polling) {
+                (false, _) => 0,
+                (true, true) => SWITCH_POLLING,
+                (true, false) => SWITCH_ASLEEP,
+            });
             any = true;
         }
         if !any {
@@ -819,6 +875,10 @@ mod tests {
 
     impl Rig {
         fn step(&mut self) -> Out {
+            self.step_with(false)
+        }
+
+        fn step_with(&mut self, may_poll: bool) -> Out {
             let woken = &mut self.woken;
             self.routed.step(
                 &mut self.wire,
@@ -826,6 +886,7 @@ mod tests {
                 nanos(),
                 self.commands,
                 self.stats,
+                may_poll,
                 &mut |h| woken.push(h),
             )
         }
@@ -970,6 +1031,125 @@ mod tests {
         assert!(!out.more, "idle: nothing left to do");
         assert!(r.routed.idle_set);
         assert_eq!(r.woken.len(), 1, "no news, no second wake");
+    }
+
+    fn idle_word(r: &Rig, c: usize) -> u32 {
+        r.rings[c].mem().load(sw::SWITCH_IDLE)
+    }
+
+    #[test]
+    fn an_interrupt_that_finds_a_consumer_running_starts_the_polling_and_the_rings_say_so() {
+        let mut r = rig();
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        // No interrupt waits for its acknowledgement: nothing to hold closed.
+        let out = r.step_with(false);
+        assert!(!out.poll && !r.routed.polling());
+        let again = r.step_with(false);
+        assert!(!again.more && !again.poll);
+        assert_eq!(idle_word(&r, 0), sw::SWITCH_ASLEEP, "the old way: poke me");
+        // The interrupt came while the consumers run (no idle flag is up).
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40001, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(last.poll && r.routed.polling());
+        for c in 0..2 {
+            assert_eq!(
+                idle_word(&r, c),
+                sw::SWITCH_POLLING,
+                "ring {c}: poke at the sleep"
+            );
+        }
+        // The polling goes on across passes that move frames, with no interrupt owed.
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40002, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(false);
+        while last.more {
+            last = r.step_with(false);
+        }
+        assert!(last.poll, "a pass that moved a frame goes on polling");
+    }
+
+    #[test]
+    fn a_polling_that_finds_no_frame_for_the_quiet_passes_ends_and_the_rings_say_asleep() {
+        let mut r = rig();
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(last.poll);
+        // One quiet pass: still polling. The second ends it, and a flush pokes again.
+        let one = r.step_with(false);
+        assert!(
+            one.poll,
+            "{BATCH_QUIET} quiet passes end the polling, not one"
+        );
+        let two = r.step_with(false);
+        assert!(!two.poll && !r.routed.polling());
+        assert_eq!(idle_word(&r, 0), sw::SWITCH_ASLEEP);
+    }
+
+    #[test]
+    fn a_consumer_that_goes_to_sleep_ends_the_polling_at_the_next_pass() {
+        let mut r = rig();
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(last.poll);
+        // Every consumer sleeps (the poke of the one that did said so): the switch opens up.
+        for ring in &r.rings {
+            ring.mem().store(sw::CONSUMER_IDLE, 1);
+        }
+        let out = r.step_with(false);
+        assert!(!out.poll && !out.more && !r.routed.polling());
+        assert_eq!(idle_word(&r, 0), sw::SWITCH_ASLEEP);
+    }
+
+    #[test]
+    fn a_sleeping_consumer_leaves_the_interrupt_to_the_old_way() {
+        let mut r = rig();
+        for ring in &r.rings {
+            ring.mem().store(sw::CONSUMER_IDLE, 1);
+        }
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(
+            !last.poll,
+            "the consumer is woken, and the interrupt opens as before"
+        );
+    }
+
+    #[test]
+    fn a_reset_ends_the_polling() {
+        let mut r = rig();
+        let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+        assert!(r.model.inject(&syn));
+        let mut last = r.step_with(true);
+        while last.more {
+            last = r.step_with(true);
+        }
+        assert!(r.routed.polling());
+        let info = r._ena.io_info().expect("up");
+        r.wire.sync(3, info);
+        r.step_with(false);
+        r.wire.sync(4, info);
+        let out = r.step_with(false);
+        assert!(
+            !r.routed.polling() || out.poll,
+            "the state follows the consumers again"
+        );
     }
 
     #[test]

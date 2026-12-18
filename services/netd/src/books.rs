@@ -540,6 +540,31 @@ pub const fn may_send_small(waiting: bool) -> bool {
     !waiting
 }
 
+/// What the end of a pass of the ENA switch decides about polling (the interrupt of the pair stays
+/// closed and the passes come from a timer and from a consumer that is about to sleep), given
+/// `polling` now, `quiet` passes in a row that moved no frame, `may_enter` (an interrupt came that
+/// has not been acknowledged), `awake` (a consumer that is not sleeping) and `moved` (this pass
+/// moved a frame). Returns the new state and count. A consumer that runs when the interrupt comes
+/// starts polling; polling goes on while a consumer runs and passes find frames, and stops when
+/// every consumer sleeps or `quiet_max` passes in a row find none.
+pub const fn poll_next(
+    polling: bool,
+    quiet: u8,
+    may_enter: bool,
+    awake: bool,
+    moved: bool,
+    quiet_max: u8,
+) -> (bool, u8) {
+    if !awake {
+        return (false, 0);
+    }
+    if polling {
+        let quiet = if moved { 0 } else { quiet.saturating_add(1) };
+        return (quiet < quiet_max, quiet);
+    }
+    (may_enter, 0)
+}
+
 /// Whether a step that has taken `taken` frames may take another: the first `base` go
 /// whatever the time, the rest only while the step is short.
 pub const fn may_take(taken: usize, base: usize, over_soft: bool) -> bool {
@@ -549,6 +574,34 @@ pub const fn may_take(taken: usize, base: usize, over_soft: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_starts_at_an_interrupt_that_finds_a_consumer_running() {
+        assert_eq!(poll_next(false, 0, true, true, true, 2), (true, 0));
+        // No interrupt waiting for its acknowledgement: the vector is open, nothing to hold.
+        assert_eq!(poll_next(false, 0, false, true, true, 2), (false, 0));
+        // Every consumer sleeps: the old way (acknowledge, open the vector).
+        assert_eq!(poll_next(false, 0, true, false, true, 2), (false, 0));
+    }
+
+    #[test]
+    fn polling_goes_on_while_passes_move_frames_and_stops_when_the_consumers_sleep() {
+        assert_eq!(poll_next(true, 1, false, true, true, 2), (true, 0));
+        assert_eq!(poll_next(true, 0, false, false, true, 2), (false, 0));
+    }
+
+    #[test]
+    fn polling_stops_after_the_quiet_passes_of_a_consumer_that_runs_and_does_nothing() {
+        let (p, q) = poll_next(true, 0, false, true, false, 2);
+        assert_eq!((p, q), (true, 1));
+        let (p, q) = poll_next(p, q, false, true, false, 2);
+        assert_eq!((p, q), (false, 2));
+        // The count saturates, whatever the run.
+        assert_eq!(
+            poll_next(true, u8::MAX, false, true, false, 2),
+            (false, u8::MAX)
+        );
+    }
 
     #[test]
     fn eight_default_rings_take_88_of_the_108_and_the_tenth_is_refused() {

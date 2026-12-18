@@ -136,6 +136,17 @@ counters! {
     Cons5 = "cons5",
     Cons6 = "cons6",
     Cons7 = "cons7",
+    // The acknowledgements of the pair's interrupt (`irq_ack`) and their ticks, the ticks of the
+    // end of a run that opens the interrupt again (`settle`: the acknowledgement, the unmask and
+    // the look at the queue), the runs of the switch thread that began with a wake by timer and by
+    // an interrupt, and the times the switch began to poll (the interrupt left closed while a
+    // consumer runs).
+    Acks = "acks",
+    AckTicks = "ack_ticks",
+    SettleTicks = "settle_ticks",
+    WakeTimer = "wake_timer",
+    WakeIrq = "wake_irq",
+    PollBegun = "poll_begun",
     // The maxima: the counters from here on are not differences.
     RingMax = "ring_max",
     IsrMax = "isr_max",

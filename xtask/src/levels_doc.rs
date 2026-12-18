@@ -350,6 +350,7 @@ mod tests {
     const SWITCH_SYS_CALLS: &[&str] = &[
         "notify",
         "timer_set",
+        "timer_cancel",
         "timer_create",
         "receive",
         "irq_ack",
