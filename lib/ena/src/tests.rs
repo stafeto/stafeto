@@ -909,6 +909,224 @@ mod data {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    /// The buffers of a frame that spread over several, put together again in the order of the
+    /// wire.
+    fn gathered(r: &Rig, p: &io::Pieces) -> Vec<u8> {
+        let mut out = Vec::new();
+        for k in 0..p.count {
+            out.extend(r.frame_at(p.n[k], usize::from(p.len[k])));
+        }
+        out
+    }
+
+    fn jumbo_rig() -> Rig {
+        let mut r = rig();
+        r.ena.set_mtu(io::JUMBO_MTU);
+        r
+    }
+
+    /// Fails under `break-rx-continuation`: the pieces after the first are thrown away.
+    #[test]
+    fn a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        assert_eq!(r.model.mtu(), 9001);
+        for n in 0..256 {
+            assert!(io.rx_give(n));
+        }
+        io.rx_bell();
+        r.model.set_sum_checked(true);
+        // 1 piece, 2, 3, and the longest frame of the jumbo wire (5 pieces), twice round the queue.
+        for (round, len) in [60usize, 2036, 2037, 5000, 9015, 4072, 4073]
+            .into_iter()
+            .cycle()
+            .take(70)
+            .enumerate()
+        {
+            let f = frame(round as u8, len);
+            assert!(r.model.inject(&f), "frame {round} of {len} bytes");
+            let io::Taken::Frame { pieces, sum_ok } = io.rx_frame().unwrap() else {
+                panic!("frame {round} of {len} bytes did not come out");
+            };
+            assert_eq!(pieces.count, len.div_ceil(io::PIECE_LEN).max(1), "{len}");
+            assert_eq!(pieces.total(), len);
+            assert_eq!(gathered(&r, &pieces), f, "frame {round}");
+            assert!(sum_ok, "the sum is the device's word on the last piece");
+            assert_eq!(io.rx_frame().unwrap(), io::Taken::Empty);
+            for &n in pieces.buffers() {
+                assert!(io.rx_give(n));
+            }
+            io.rx_bell();
+        }
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+        assert_eq!(r.model.rx_dropped(), 0);
+    }
+
+    #[test]
+    fn a_frame_over_the_mtu_is_dropped_by_the_device_and_one_of_1514_bytes_is_not() {
+        let mut r = rig();
+        let mut io = r.up();
+        for n in 0..16 {
+            io.rx_give(n);
+        }
+        io.rx_bell();
+        assert!(!r.model.inject(&frame(1, 1515)));
+        assert_eq!(r.model.rx_dropped(), 1);
+        let f = frame(2, 1514);
+        assert!(r.model.inject(&f));
+        let io::Taken::Frame { pieces, .. } = io.rx_frame().unwrap() else {
+            panic!("no frame");
+        };
+        assert_eq!(pieces.count, 1);
+        assert_eq!(gathered(&r, &pieces), f);
+    }
+
+    #[test]
+    fn a_frame_that_finds_too_few_buffers_in_the_queue_is_dropped_whole() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        io.rx_give(0);
+        io.rx_give(1);
+        io.rx_bell();
+        assert!(!r.model.inject(&frame(1, 5000)), "three buffers are needed");
+        assert_eq!(r.model.rx_dropped(), 1);
+        assert_eq!(io.rx_frame().unwrap(), io::Taken::Empty);
+        // The buffers are still the device's: a frame of two fits.
+        assert!(r.model.inject(&frame(2, 4000)));
+        assert!(matches!(
+            io.rx_frame().unwrap(),
+            io::Taken::Frame { pieces, .. } if pieces.count == 2
+        ));
+    }
+
+    #[test]
+    fn a_frame_of_more_pieces_than_the_longest_takes_goes_back_with_every_piece() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        for n in 0..32 {
+            io.rx_give(n);
+        }
+        io.rx_bell();
+        // A device that lets a frame of 12 000 bytes through (six buffers).
+        r.model.0.borrow_mut().mtu = 20_000;
+        assert!(r.model.inject(&frame(1, 12_000)));
+        let io::Taken::Dropped(p) = io.rx_frame().unwrap() else {
+            panic!("a frame of six pieces is no frame");
+        };
+        assert_eq!(p.count, 6);
+        assert_eq!(p.buffers(), [0, 1, 2, 3, 4, 5]);
+        // Nine pieces: the first six go back, then the rest one at a time up to the last.
+        assert!(r.model.inject(&frame(2, 18_000)));
+        let mut back = 0;
+        loop {
+            match io.rx_frame().unwrap() {
+                io::Taken::Dropped(p) => back += p.count,
+                io::Taken::Empty => break,
+                io::Taken::Frame { .. } => panic!("a frame of nine pieces came out whole"),
+            }
+        }
+        assert_eq!(back, 9);
+        // The queue goes on: a frame of one buffer is a frame.
+        r.model.0.borrow_mut().mtu = 9001;
+        let f = frame(3, 100);
+        assert!(r.model.inject(&f));
+        assert!(
+            matches!(io.rx_frame().unwrap(), io::Taken::Frame { pieces, .. } if pieces.count == 1)
+        );
+    }
+
+    /// A piece that is a continuation with no first piece before it is the device out of step.
+    #[test]
+    fn a_continuation_with_no_first_piece_is_the_device_out_of_step() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        for n in 0..4 {
+            io.rx_give(n);
+        }
+        io.rx_bell();
+        assert!(r.model.inject(&frame(1, 4000)));
+        // The status of the first completion loses its first flag.
+        let at = r.mem.va + io::RX_CQ_AT + io::RX_CDESC_STATUS;
+        // SAFETY: the first entry of the completion queue, in the model's block.
+        unsafe {
+            let w = core::ptr::read_volatile(at as *const u32);
+            core::ptr::write_volatile(at as *mut u32, w & !io::RX_STATUS_FIRST);
+        }
+        assert_eq!(io.rx_frame(), Err(io::Bad::Unknown));
+    }
+
+    #[test]
+    fn the_mtu_the_driver_asks_for_is_the_owners_and_never_above_what_the_device_takes() {
+        let mut r = rig();
+        r.ena.set_mtu(10_000);
+        r.up();
+        assert_eq!(r.model.mtu(), 9001, "the device says max_mtu 9001");
+        let mut r = rig();
+        r.ena.set_mtu(10);
+        r.up();
+        assert_eq!(r.model.mtu(), 1500, "below 68 is not a value");
+        let mut r = rig();
+        r.ena.set_mtu(9001);
+        r.up();
+        assert_eq!(r.model.mtu(), 9001);
+    }
+
+    #[test]
+    fn a_frame_of_several_buffers_goes_out_as_one_frame_with_one_completion() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        let f = frame(9, 5000);
+        let parts: Vec<(u16, u16)> = f
+            .chunks(io::PIECE_LEN)
+            .enumerate()
+            .map(|(k, c)| {
+                let n = 300 + k as u16;
+                r.fill_frame(n, c);
+                (n, c.len() as u16)
+            })
+            .collect();
+        assert_eq!(parts.len(), 3);
+        assert!(io.tx_submit_chain(&parts));
+        assert!(
+            !io.tx_submit(300, 64),
+            "a buffer in the queue is not submitted again"
+        );
+        assert_eq!(io.tx_held(), 3, "one descriptor each");
+        assert!(io.tx_bell());
+        let mut back = Vec::new();
+        assert_eq!(io.tx_reclaim(8, |b| back.push(b)).unwrap(), 1);
+        assert_eq!(back, [300], "the completion names the first buffer");
+        assert_eq!(io.tx_held(), 0);
+        assert_eq!(r.model.sent_frames(), [f]);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_chain_the_queue_cannot_hold_or_that_is_no_chain_is_refused() {
+        let mut r = jumbo_rig();
+        let mut io = r.up();
+        for n in 256..512 {
+            r.fill_frame(n, &frame(n as u8, 64));
+        }
+        assert!(!io.tx_submit_chain(&[]));
+        assert!(!io.tx_submit_chain(&[(300, 64); io::PIECES_MAX + 1]));
+        assert!(!io.tx_submit_chain(&[(300, 0)]));
+        assert!(!io.tx_submit_chain(&[(300, 2037)]));
+        assert!(!io.tx_submit_chain(&[(900, 64)]));
+        // 254 frames of one descriptor, then one of three does not fit the 256.
+        for n in 256..510 {
+            assert!(io.tx_submit(n, 64));
+        }
+        assert!(!io.tx_submit_chain(&[(510, 64), (511, 64), (400, 64)]));
+        assert!(io.tx_submit_chain(&[(510, 64), (511, 64)]));
+        assert_eq!(io.tx_held(), 256);
+        assert!(!io.tx_submit(400, 64));
+        io.tx_bell();
+        assert_eq!(io.tx_reclaim(1000, |_| {}).unwrap(), 255);
+        assert_eq!(io.tx_held(), 0);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
     #[test]
     fn the_queue_of_sending_is_full_at_256_and_the_completions_free_it() {
         let mut r = rig();

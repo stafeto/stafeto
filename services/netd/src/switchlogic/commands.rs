@@ -100,6 +100,8 @@ pub enum Command {
         rx_slots: u16,
         tx_slots: u16,
         block: u16,
+        /// The longest frame of the consumer's interface (the Ethernet header and its MTU).
+        frame_max: u16,
         /// The raw handle of the consumer's channel (NOTIFY) in the stack's handle table; the
         /// stack keeps it open until it hears `Back::Detached`.
         wake: u64,
@@ -217,11 +219,16 @@ fn apply(t: &mut Tables, cmd: Command, back: &Queue<Back, RING>) {
             rx_slots,
             tx_slots,
             block,
+            frame_max,
             wake,
         } => {
             let ring = Layout::new(u32::from(rx_slots), u32::from(tx_slots)).and_then(|l| {
                 // SAFETY: the stack mapped the object at `base` for the whole layout, page aligned.
                 ConsumerRing::new(unsafe { Mem::new(base as *mut u8, l.total()) }, l)
+            });
+            let ring = ring.map(|mut r| {
+                r.set_max_frame(usize::from(frame_max));
+                r
             });
             if !ring.is_some_and(|r| t.attach(consumer, generation, r, block)) {
                 send(
@@ -396,6 +403,7 @@ mod tests {
                 rx_slots,
                 tx_slots: 512,
                 block,
+                frame_max: 1514,
                 wake: 0,
             };
             q.to_switch.push(attach(5, 52224, 2048));
@@ -520,6 +528,7 @@ mod tests {
                 rx_slots: 100,
                 tx_slots: 512,
                 block: 0,
+                frame_max: 1514,
                 wake: 0,
             });
             q.to_switch.push(Command::Hold {

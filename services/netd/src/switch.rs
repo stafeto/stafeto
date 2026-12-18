@@ -140,6 +140,9 @@ pub struct Inner {
     frames_tx: AtomicU32,
     /// The device completes the sums of TCP (set when the switch starts, before the stack runs).
     offload: AtomicBool,
+    /// The MTU the device was asked for (large frames, `jumbo` of `netd.conf`): 1 500 unless
+    /// the ENA service raised it before the stack runs.
+    device_mtu: AtomicU32,
     /// The device merges the segments it receives (the ring of receiving is chains of 64, and the
     /// stack reads its frames in the buffers of a pool, `netd::pool`).
     merged: AtomicBool,
@@ -385,6 +388,7 @@ impl Inner {
             bells_tx: AtomicU32::new(0),
             frames_tx: AtomicU32::new(0),
             offload: AtomicBool::new(false),
+            device_mtu: AtomicU32::new(proto_net::switch::MTU_DEFAULT),
             merged: AtomicBool::new(false),
             cut_wait: AtomicBool::new(false),
             ports_base: AtomicUsize::new(0),
@@ -412,6 +416,20 @@ impl Inner {
 
     pub fn offload(&self) -> bool {
         self.offload.load(Ordering::Relaxed)
+    }
+
+    /// The MTU of the device: what a consumer's interface may take at most.
+    pub fn device_mtu(&self) -> u32 {
+        self.device_mtu.load(Ordering::Relaxed)
+    }
+
+    /// The MTU a new consumer is told: the device's.
+    pub fn consumer_mtu(&self) -> u32 {
+        netd::published::consumer_mtu(self.device_mtu(), netd::published::lease_mtu())
+    }
+
+    pub fn set_device_mtu(&self, mtu: u32) {
+        self.device_mtu.store(mtu, Ordering::Relaxed);
     }
 
     /// Whether the device cuts the frames of TCP it is given whole (`HOST_TSO4`): the device

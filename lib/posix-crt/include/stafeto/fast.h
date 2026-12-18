@@ -50,7 +50,8 @@ struct stafeto_fast_config {
  * consumer's number, its generation, rx_slots, tx_slots, the first port of
  * the block of ephemeral ports, how many there are, and the offloads of the device: bit 0
  * when it completes the TCP sums (the stack may then send segments with TX_SUM), bit 1 when
- * it cuts frames of TCP into segments (TX_TSO, up to 16 KiB in one frame); config: the shared
+ * it cuts frames of TCP into segments (TX_TSO, up to 16 KiB in one frame), and the MTU of the
+ * interface (snapshot[7], 1 500 unless the service runs with large frames); config: the shared
  * address of the service's device (the MAC and the lease); the rest is 0. */
 #define STAFETO_FAST_PORT 3
 
@@ -231,7 +232,9 @@ struct stafeto_fast_table {
     int (*pass)(void);
     /* Nanoseconds to the next clock tick, 0 when due. */
     uint64_t (*next_tick_ns)(void);
-    /* The device's interrupts on (with a full barrier) or off. */
+    /* The device's interrupts on (with a full barrier) or off. 2: the caller
+     * sleeps next, after 1 and a look that found nothing; a switch that polls
+     * by a timer is poked once to send what is in TX. */
     void (*notify)(int on);
     /* The bits of STAFETO_FAST_* that the layer took off the channel. */
     void (*absorb)(uint32_t bits);

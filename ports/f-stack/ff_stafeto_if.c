@@ -111,8 +111,14 @@ extern void stafeto_trace_frame(unsigned id, const void *frame, unsigned len, in
 #define PORT_WAKE_BROKEN 2u
 #define PORT_WAKE_ADDRESS 4u
 #define PORT_WAKE_GONE 8u
-/* The longest frame of the wire the interface takes: header and MTU. */
+/* The longest frame of the wire the interface takes: header and MTU, of the interface of 1 500
+ * (the claim's MTU, snapshot[7], raises it for the switch's ring: port_frame_max). */
 #define FF_STAFETO_FRAME_MAX 1514
+/* The bytes of a cell of the switch's ring: a larger frame takes cells in a row (tx) or a chain
+ * of entries (rx, flag VNET_PORT_DONE_MORE). */
+#define FF_STAFETO_CELL 2048
+#define VNET_PORT_DONE_MORE 0x200
+#define FF_STAFETO_MTU_MAX 9001
 /* The longest frame of the segmentation offload (the headers and 16 KiB of data) and the
  * bits of the offload word of the claim (snapshot[6]): the device completes the sums of
  * TCP, and it cuts frames of TCP (entry flags TX_SUM | TX_TSO). */
@@ -168,6 +174,9 @@ static int tx_batch;
 static int tx_stalled;
 /* The device cuts frames of TCP (the claim says so, and the interface offers TSO). */
 static int tso_on;
+/* The MTU of the switch's ring interface and the longest frame it carries (the claim, snapshot[7]). */
+static uint32_t port_mtu = 1500;
+static uint32_t port_frame_max = FF_STAFETO_FRAME_MAX;
 static int bypass_batch;
 static struct ff_stafeto_device_stats stats;
 
@@ -375,6 +384,11 @@ ff_dpdk_init(int argc, char **argv)
         stats.ticks_per_second = frequency;
         stats.free_low = vnet_port_fill_free();
         tso_on = (dev_claim.snapshot[6] & VNET_PORT_OFFLOAD_TSO) != 0;
+        /* 0 is a service from before the word: 1 500. */
+        if (dev_claim.snapshot[7] > 1500 && dev_claim.snapshot[7] <= FF_STAFETO_MTU_MAX) {
+            port_mtu = dev_claim.snapshot[7];
+            port_frame_max = port_mtu + 14;
+        }
     } else if (dev_on) {
         int opened = vnet_open(&dev_claim);
 
@@ -433,6 +447,12 @@ ff_dpdk_if_up(void)
         cfg.netmask = mask;
         cfg.broadcast = bcast;
         cfg.gateway = gateway;
+        if (port_on && port_mtu != 1500) {
+            /* The interface takes the MTU of the lease (F-Stack sets it from the port's
+             * config when mtu_enable is on). */
+            cfg.mtu = (uint16_t)port_mtu;
+            ff_global_cfg.dpdk.mtu_enable = 1;
+        }
         if (port_on) {
             cfg.hw_features.rx_csum = 1;
             /* Only a device that completes the sums (snapshot[6]) takes
@@ -555,6 +575,18 @@ tx_queue(uint32_t buf, uint32_t len)
     return 0;
 }
 
+/* Where a frame of `total` bytes is built on the switch's ring: a cell, or the first of a row of
+ * cells (a frame of the offload, a large frame). NULL when TX has no room. */
+static uint8_t *
+tx_place(int total, uint16_t tso_mss)
+{
+    if (tso_mss != 0)
+        return vnet_port_tx_span((uint32_t)total);
+    if (total > FF_STAFETO_CELL)
+        return vnet_port_tx_span_big((uint32_t)total);
+    return vnet_port_tx_cell();
+}
+
 /*
  * The frame of the stack (a chain of mbufs) is copied once into a buffer
  * of the pool, and the mbufs are freed. The answer goes up through
@@ -591,7 +623,8 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
         if (total > FF_STAFETO_FRAME_MAX && offload.tso_seg_size != 0 && offload.tcp_csum)
             tso_mss = offload.tso_seg_size;
     }
-    if (total <= 0 || total > (tso_mss != 0 ? FF_STAFETO_TSO_FRAME_MAX : FF_STAFETO_FRAME_MAX)) {
+    if (total <= 0 ||
+        total > (tso_mss != 0 ? FF_STAFETO_TSO_FRAME_MAX : (int)(port_on ? port_frame_max : FF_STAFETO_FRAME_MAX))) {
         stats.tx_long++;
         ff_mbuf_free(m);
         return ff_EMSGSIZE;
@@ -599,15 +632,15 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
     if (port_on) {
         uint64_t until;
 
-        /* A frame of the offload takes the cells it needs in a row. */
-        to = tso_mss != 0 ? vnet_port_tx_span((uint32_t)total) : vnet_port_tx_cell();
+        /* A frame of the offload, and a large frame (past one cell), take the cells they
+         * need in a row. */
+        to = tx_place(total, tso_mss);
         if (to == NULL && !tx_stalled) {
             /* TX is full: publish what waits and give the switch up to
              * FF_STAFETO_TX_WAIT_US to take entries. */
             until = counter() + stats.ticks_per_second * FF_STAFETO_TX_WAIT_US / 1000000;
             tx_flush();
-            while ((to = tso_mss != 0 ? vnet_port_tx_span((uint32_t)total) :
-                        vnet_port_tx_cell()) == NULL) {
+            while ((to = tx_place(total, tso_mss)) == NULL) {
                 if (counter() >= until) {
                     tx_stalled = 1;
                     break;
@@ -663,7 +696,11 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
              * it. */
             if (offload.udp_csum || offload.ip_csum)
                 vnet_fill_sums(to, (size_t)off);
-            vnet_port_tx_submit((uint32_t)off);
+            if (off > FF_STAFETO_CELL) {
+                vnet_port_tx_submit_big((uint32_t)off);
+            } else {
+                vnet_port_tx_submit((uint32_t)off);
+            }
         }
         stats.tx_frames++;
         if (++tx_batch >= FF_STAFETO_TX_BATCH)
@@ -907,7 +944,7 @@ port_rx_one(const struct vnet_port_rx *r)
     uint8_t sum_ok = (r->flags & VNET_PORT_DONE_SUM_OK) != 0;
 
     stats.rx_frames++;
-    if (len < ETH || len > FF_STAFETO_FRAME_MAX + 4) {
+    if (len < ETH || len > port_frame_max + 4) {
         vnet_port_rx_return(r->cell);
         return;
     }
@@ -951,6 +988,56 @@ port_rx_one(const struct vnet_port_rx *r)
     stats.rx_input_ticks += counter() - handed;
 }
 
+/* A large frame of DONE: `r` is its first entry and the entries after it, every one but the last
+ * flagged VNET_PORT_DONE_MORE (a burst never ends inside a chain). The cells are joined into one
+ * block (one copy: the frame is rare on the path of the answers, which are the large frames of the
+ * other direction) and go back to FILL at once, and the block is the mbuf's storage. The number
+ * of entries the frame took. */
+static int
+port_rx_chain(const struct vnet_port_rx *r)
+{
+    uint32_t total = 0, at = 0;
+    int k = 0, i;
+    uint8_t *block;
+    void *hdr;
+    uint8_t sum_ok = (r->flags & VNET_PORT_DONE_SUM_OK) != 0;
+    uint64_t began, handed;
+
+    do {
+        total += r[k].len;
+    } while (r[k++].flags & VNET_PORT_DONE_MORE);
+    stats.rx_frames++;
+    block = total >= ETH && total <= port_frame_max + 4 ? malloc(total) : NULL;
+    if (block != NULL) {
+        for (i = 0; i < k; i++) {
+            vnet_copy(block + at, r[i].frame, r[i].len);
+            at += r[i].len;
+        }
+    }
+    for (i = 0; i < k; i++)
+        vnet_port_rx_return(r[i].cell);
+    if (block == NULL) {
+        stats.rx_no_mbuf++;
+        return k;
+    }
+    if (sum_ok)
+        stats.rx_sum_ok++;
+    TRACE_FRAME(TP_RX, block, total, 1);
+    began = counter();
+    hdr = ff_mbuf_gethdr(block, (uint16_t)total, block, (uint16_t)total, sum_ok);
+    if (hdr == NULL) {
+        stats.rx_no_mbuf++;
+        free(block);
+        return k;
+    }
+    stats.rx_copied++;
+    handed = counter();
+    stats.rx_layer_ticks += handed - began;
+    ff_veth_process_packet(dev_ctx->ifp, hdr);
+    stats.rx_input_ticks += counter() - handed;
+    return k;
+}
+
 /* Up to a burst of frames from DONE. The number taken. */
 static int
 port_rx_pass(void)
@@ -965,8 +1052,12 @@ port_rx_pass(void)
         dev_lost = 1;
         return 0;
     }
-    for (i = 0; i < n; i++)
-        port_rx_one(&got[i]);
+    for (i = 0; i < n; i++) {
+        if (got[i].flags & VNET_PORT_DONE_MORE)
+            i += port_rx_chain(&got[i]) - 1;
+        else
+            port_rx_one(&got[i]);
+    }
     free_now = vnet_port_fill_free();
     if (free_now < stats.free_low)
         stats.free_low = free_now;
@@ -1092,13 +1183,41 @@ ff_stafeto_next_tick_ns(void)
     return now >= next_tick_ns ? 0 : next_tick_ns - now;
 }
 
+/* A switch that polls by a timer (it keeps the interrupt closed while this
+ * thread runs) is poked once as this thread goes to sleep: it then sends what
+ * is in TX and opens the interrupt. The idle flag is on (full barrier in
+ * dev_notify) before the read of the switch's word. The one place for both
+ * loops that sleep: ff_stafeto_sleep and the epoll path of the POSIX layer
+ * (ff_stafeto_notify(2)). */
+static void
+poke_before_sleep(void)
+{
+    if (port_on && vnet_port_switch_polls()) {
+        (void)stafeto_fast_poke();
+        stats.kicks++;
+        TRACE_POINT(TP_KICK, 3);
+    }
+}
+
 /* The wake flag of the device on (with a full barrier and a look at the
  * ring) or off: the interrupts of the device, or `consumer_idle` of the
- * switch's ring. */
+ * switch's ring. `on` 2 is the poke of a caller that sleeps after `on` 1 and
+ * a look that found nothing (the epoll path of the POSIX layer). */
 void
 ff_stafeto_notify(int on)
 {
-    if (!port_on)
+    if (on == 2) {
+        /* STAFETO_FAST_BREAK_NO_POKE: the deliberate break of the probe of
+         * the nginx worker (the call is dropped, and not counted). */
+        static int broken = -1;
+
+        if (broken < 0)
+            broken = getenv("STAFETO_FAST_BREAK_NO_POKE") != NULL;
+        if (broken)
+            return;
+        stats.sleeps++;
+        poke_before_sleep();
+    } else if (!port_on)
         vnet_notify(on);
     else if (on)
         (void)vnet_port_sleep_begin();
@@ -1142,15 +1261,7 @@ ff_stafeto_sleep(uint64_t max_ns)
         dev_notify(0);
         return 1;
     }
-    /* A switch that polls by a timer (it keeps the interrupt closed while this
-     * thread runs) is poked once as this thread goes to sleep: it then sends
-     * what is in TX and opens the interrupt. The idle flag is on (full
-     * barrier in dev_notify) before the read of the switch's word. */
-    if (port_on && vnet_port_switch_polls()) {
-        (void)stafeto_fast_poke();
-        stats.kicks++;
-        TRACE_POINT(TP_KICK, 3);
-    }
+    poke_before_sleep();
     if (stafeto_fast_wait(wait, &bits) == 0) {
         TRACE_POINT(TP_WAKE, bits);
         ff_stafeto_absorb(bits);

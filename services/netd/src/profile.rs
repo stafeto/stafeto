@@ -98,6 +98,10 @@ counters! {
     // wire's own books; the counters `frames_rx` and `frames_tx` are the Virtio kinds'.
     EnaRx = "ena_rx",
     EnaTx = "ena_tx",
+    EnaRxDropped = "ena_rx_dropped",
+    EnaTxDropped = "ena_tx_dropped",
+    EnaRxBig = "ena_rx_big",
+    EnaTxBig = "ena_tx_big",
     CopyN = "copy_n",
     CopyBytes = "copy_bytes",
     Calls = "calls",

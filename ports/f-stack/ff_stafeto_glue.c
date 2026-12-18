@@ -271,10 +271,10 @@ glue_wakes(void)
     ff_stafeto_device_stats(&st);
     stafeto_fast_wake_counts(wakes);
     fprintf(stderr,
-        "fast: wakes sleeps=%llu bell=%llu deadline=%llu other=%llu deadline_found=%llu\n",
+        "fast: wakes sleeps=%llu bell=%llu deadline=%llu other=%llu deadline_found=%llu poked=%llu\n",
         (unsigned long long)wakes[0], (unsigned long long)wakes[1],
         (unsigned long long)wakes[2], (unsigned long long)wakes[3],
-        (unsigned long long)st.deadline_found);
+        (unsigned long long)st.deadline_found, (unsigned long long)st.sleeps);
 }
 
 static int

@@ -126,6 +126,36 @@ impl Default for Published {
 /// The address the service's instances share.
 pub static ADDRESS: Published = Published::new();
 
+/// The interface MTU of the last DHCP acknowledgement (option 26), 0 for none: the device's stack
+/// writes it as the frame comes in, before the client takes the lease, and the thread that
+/// answers ATTACH reads it (`consumer_mtu`).
+static LEASE_MTU: AtomicU32 = AtomicU32::new(0);
+
+/// Keeps the interface MTU of an acknowledgement.
+pub fn set_lease_mtu(mtu: u16) {
+    LEASE_MTU.store(u32::from(mtu), Ordering::Relaxed);
+}
+
+/// The interface MTU of the lease, if its acknowledgement had one.
+pub fn lease_mtu() -> Option<u16> {
+    match LEASE_MTU.load(Ordering::Relaxed) {
+        0 => None,
+        m => Some(m as u16),
+    }
+}
+
+/// The MTU a consumer's interface takes: 1 500 on a device that does not carry large frames
+/// (`device` at most 1 500) and with a lease that names no MTU; else what the lease names, at
+/// least 1 500 and at most the device's. A lease below 1 500 is not followed: the stack of the
+/// service and the switch's checks are made for 1 500 as the least.
+pub fn consumer_mtu(device: u32, lease: Option<u16>) -> u32 {
+    if device <= 1500 {
+        1500
+    } else {
+        lease.map_or(1500, |m| u32::from(m).clamp(1500, device))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +168,23 @@ mod tests {
         gateway: Some([10, 0, 2, 2]),
         servers: [Some([10, 0, 2, 3]), Some([8, 8, 8, 8]), None],
     };
+
+    #[test]
+    fn the_consumers_mtu_is_the_leases_between_1500_and_the_devices() {
+        for (device, lease, want) in [
+            (1500, Some(9001), 1500),
+            (1500, None, 1500),
+            (9001, None, 1500),
+            (9001, Some(9001), 9001),
+            (9001, Some(4000), 4000),
+            (9001, Some(1500), 1500),
+            (9001, Some(576), 1500),
+            (9001, Some(65535), 9001),
+            (4000, Some(9001), 4000),
+        ] {
+            assert_eq!(consumer_mtu(device, lease), want, "{device} {lease:?}");
+        }
+    }
 
     #[test]
     fn a_published_record_reads_back_whole_and_moves_the_generation() {

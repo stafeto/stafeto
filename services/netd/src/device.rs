@@ -399,6 +399,9 @@ pub struct NetDevice<const D: usize = 0> {
     /// The second device's stack has a DHCP client (its server's messages
     /// reach it); false with a static address.
     pub takes_dhcp: bool,
+    /// The interface MTU of a server's DHCP acknowledgement is kept for the switch
+    /// (`published::set_lease_mtu`): large frames are on (`jumbo 1`).
+    pub watch_mtu: bool,
 }
 
 /// A frame taken from a ring, on its way to the stack.
@@ -421,6 +424,7 @@ impl<const D: usize> NetDevice<D> {
             deferred: None,
             bad_sum: 0,
             takes_dhcp: true,
+            watch_mtu: false,
         }
     }
 
@@ -445,6 +449,7 @@ impl<const D: usize> NetDevice<D> {
             addr_of_mut!((*at).deferred).write(None);
             addr_of_mut!((*at).bad_sum).write(0);
             addr_of_mut!((*at).takes_dhcp).write(true);
+            addr_of_mut!((*at).watch_mtu).write(false);
         }
     }
 
@@ -568,6 +573,11 @@ impl<const D: usize> NetDevice<D> {
                 continue;
             }
             profile::count(Counter::FramesRx);
+            if self.watch_mtu
+                && let Some(mtu) = netd::lines::dhcp_interface_mtu(frame)
+            {
+                netd::published::set_lease_mtu(mtu);
+            }
             let dest = frames::target(frame);
             // The second device only runs DHCP (lines::second_device_takes).
             if D != DEVICE && !second_device_takes(frame, self.takes_dhcp) {

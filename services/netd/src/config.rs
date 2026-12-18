@@ -34,6 +34,14 @@
 //!   receiving ring is 64 chains of a head and a 64 KiB tail instead of 256 buffers); 0 or no
 //!   line keeps the checksum offload alone. Only the record with the tails (`NETD_VZ_TSO`, the
 //!   VZ image that asks for it) can take it; elsewhere the line changes nothing.
+//! * `jumbo 0` or `jumbo 1`: whether the service carries large frames (the MTU of the VPC, 9 001):
+//!   the ENA device is asked for that MTU, the consumers of the switch take the interface MTU
+//!   the lease says (option 26 of DHCP) up to it, and a frame for the stack of the service
+//!   stays at 1 500. 0 or no line keeps 1 500 everywhere. The stack has no path MTU discovery:
+//!   turn it on only where every peer of the network takes frames of the MTU (a VPC does not
+//!   fragment, and a router that cuts to a smaller MTU would stall a connection). It needs
+//!   `switch N` (the stack of the service alone drops a large frame); on a device that is no
+//!   ENA the line changes nothing.
 //! * A key twice, an unknown key, a word more, a bad address: an error with
 //!   the line's number, counted from 1.
 //!
@@ -75,6 +83,7 @@ pub struct Settings {
     pub flows_line: Option<u32>,
     pub instances_line: Option<u8>,
     pub tso_line: Option<bool>,
+    pub jumbo_line: Option<bool>,
 }
 
 impl Settings {
@@ -98,6 +107,11 @@ impl Settings {
         self.tso_line.unwrap_or(false)
     }
 
+    /// Whether the service carries large frames (`jumbo 1` with a switch).
+    pub fn jumbo(&self) -> bool {
+        self.jumbo_line.unwrap_or(false) && self.consumers() > 0
+    }
+
     /// The flows the table of the switch holds.
     pub fn flows(&self) -> u32 {
         self.flows_line.unwrap_or(FLOWS_DEFAULT)
@@ -118,6 +132,7 @@ pub enum Reason {
     BadPrefix,
     BadHandover,
     BadTso,
+    BadJumbo,
     BadBuffers,
     BadSwitch,
     BadFlows,
@@ -143,6 +158,7 @@ impl Reason {
             Reason::BadPrefix => "bad prefix length",
             Reason::BadHandover => "handover is 0 or 1",
             Reason::BadTso => "tso is 0 or 1",
+            Reason::BadJumbo => "jumbo is 0 or 1",
             Reason::BadBuffers => "buffers is a number from 0 to 64",
             Reason::BadSwitch => "switch is a number from 0 to 8",
             Reason::BadFlows => "flows is a number from 256 to 131072",
@@ -273,6 +289,7 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             | b"flows"
             | b"instances"
             | b"tso"
+            | b"jumbo"
     );
     if !known {
         return Err(Reason::UnknownKey);
@@ -322,6 +339,11 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             b"0" => set(&mut settings.tso_line, false),
             b"1" => set(&mut settings.tso_line, true),
             _ => Err(Reason::BadTso),
+        },
+        b"jumbo" => match value {
+            b"0" => set(&mut settings.jumbo_line, false),
+            b"1" => set(&mut settings.jumbo_line, true),
+            _ => Err(Reason::BadJumbo),
         },
         b"flows" => {
             let n = number(value, FLOWS_RANGE.1).ok_or(Reason::BadFlows)?;
@@ -531,6 +553,24 @@ mod tests {
         assert_eq!(fault(b"tso"), (1, Reason::NoValue));
         assert_eq!(fault(b"tso 1\ntso 1"), (2, Reason::KeyTwice));
         assert_eq!(fault(b"tso 1 1"), (1, Reason::ExtraWord));
+    }
+
+    #[test]
+    fn jumbo_is_zero_or_one_off_without_the_line_and_needs_a_switch() {
+        assert!(!parse(b"").unwrap().jumbo());
+        assert!(!parse(b"switch 8\n").unwrap().jumbo());
+        assert!(parse(b"switch 8\njumbo 1").unwrap().jumbo());
+        assert!(!parse(b"switch 8\njumbo 0").unwrap().jumbo());
+        assert!(
+            !parse(b"jumbo 1").unwrap().jumbo(),
+            "no consumer takes a large frame"
+        );
+        assert_eq!(parse(b"jumbo 1").unwrap().jumbo_line, Some(true));
+        assert_eq!(fault(b"jumbo 2"), (1, Reason::BadJumbo));
+        assert_eq!(fault(b"jumbo on"), (1, Reason::BadJumbo));
+        assert_eq!(fault(b"jumbo"), (1, Reason::NoValue));
+        assert_eq!(fault(b"jumbo 1\njumbo 1"), (2, Reason::KeyTwice));
+        assert_eq!(fault(b"jumbo 1 1"), (1, Reason::ExtraWord));
     }
 
     #[test]

@@ -316,6 +316,10 @@ pub const TX_SHARE: usize = TX_BUFFERS;
 /// its account) once consumers are attached; the rest of the 256 serves the consumers, who
 /// share it by their count (`switch::Switch::consumer_cap`).
 pub const STACK_SHARE: usize = 192;
+/// The same with large frames (`jumbo 1`): the stack of the service sends frames of 1 500 bytes
+/// and has little to send, and the consumers send chains of up to five buffers.
+pub const JUMBO_STACK_SHARE: usize = 64;
+const _: () = assert!(JUMBO_STACK_SHARE < STACK_SHARE);
 /// The frames of the wire the switch routes in a step when consumers are attached, and the
 /// frames of consumers it takes in a step: each costs a header parse, a hash and one or two
 /// copies of up to 1 514 bytes, about 1 500 ticks under -icount.
@@ -418,6 +422,20 @@ const _: () = assert!(
     SWITCH_BASE.div_ceil(SUM_WEIGHT) * (1_800 + SUM_TICKS) <= SWITCH_BASE * 1_800
         && SWITCH_BASE.div_ceil(SUM_WEIGHT) * (1_500 + SUM_TICKS) <= SWITCH_BASE * 1_500
 );
+/// A large frame (one that does not fit a buffer of sending, `ena::io::PIECE_LEN`; only on an
+/// interface whose MTU is above 1 500) is copied twice by the switch, out of the consumer's cells
+/// into its scratch and from there into the buffers of the device, or from the buffers of the
+/// device into the scratch and from there into the cells of its consumer: up to 9 015 bytes each
+/// time, about 0.6 ticks a byte under -icount (the figure of `COPY_TICKS`: 900 for 1 514 bytes),
+/// 10 800 ticks for the two, and 1 800 for the header work: `BIG_TICKS`. It weighs the whole
+/// base share like a heavy frame (`SUM_WEIGHT`), so the frames a step always takes hold at most
+/// one of them, and the step that takes it ends after it (its time is past the soft share, which
+/// is 5 600 ticks under -icount). The estimate is for the images that count steps, which have
+/// no large frames (QEMU's Virtio device has an MTU of 1 500); a real clock runs the same copies
+/// in about two microseconds (`docs/levels.md`).
+pub const BIG_TICKS: usize = 12_600;
+pub const BIG_WEIGHT: usize = SWITCH_BASE;
+const _: () = assert!(BIG_WEIGHT == SWITCH_BASE && BIG_TICKS == 2 * 5_400 + 1_800);
 /// A chunk of a frame of the segmentation offload is a copy of `CHUNK` (4 096) bytes out of the
 /// consumer's cells into the device's buffers, about 2 460 ticks under -icount, and the
 /// bookkeeping of the chunk: `TSO_TICKS`. The taking of the chain (nine allocations and the

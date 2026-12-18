@@ -32,7 +32,7 @@ use crate::ring::{
 };
 use crate::spsc::{Spsc, pack_frame, unpack_frame};
 use core::sync::atomic::{AtomicBool, Ordering};
-use ena::io::{Buffers, Info, Io};
+use ena::io::{Buffers, Info, Io, PIECE_LEN, PIECES_MAX, Taken};
 use ena::txwd::{Hints, Policy, TxWatch};
 use ena::{Platform, Region};
 use virtio_net::books::{BUFFERS, TxBook};
@@ -82,6 +82,12 @@ pub struct Counts {
     pub tx_missing: u64,
     pub tx_late: u64,
     pub tx_resets: u32,
+    /// Frames that came in several buffers, and the buffers of sending the frames that went out in
+    /// several took beyond their first (large frames, `jumbo` of `netd.conf`).
+    pub rx_big: u64,
+    pub tx_big: u64,
+    /// Frames of the wire longer than the interface takes (`Wire::set_frame_max`), dropped.
+    pub rx_long: u64,
 }
 
 /// The accesses to the registers of the device the longest step makes: two
@@ -113,6 +119,15 @@ pub struct Wire<P: Platform + Clone> {
     gap_ns: u64,
     /// The last reclaim took all it may: more completions may be waiting.
     reclaim_full: bool,
+    /// The longest frame the wire takes in: the Ethernet header and the MTU the device was
+    /// asked for (`set_frame_max`).
+    frame_max: usize,
+    /// A frame that came in several buffers, put together.
+    big: [u8; PIECES_MAX * PIECE_LEN],
+    /// The buffers after the first of each frame of sending that took several, by its first
+    /// buffer (`n - RX_BUFFERS`), and how many there are (0 for a frame of one buffer).
+    chain: [[u16; PIECES_MAX - 1]; RX_BUFFERS],
+    chain_len: [u8; RX_BUFFERS],
 }
 
 /// A request for a reset as the switch thread writes it for the admin thread: the epoch of the
@@ -137,6 +152,9 @@ pub enum Rx {
     /// checked the sums of the segment and found them good (the owner still looks at the IPv4
     /// header and the protocol before it vouches for the segment, `sums::wire_sum_ok`).
     Frame { n: u16, len: usize, sum_ok: bool },
+    /// A frame that came in several buffers, put together in `Wire::big` (`len` bytes, from the
+    /// Ethernet header); its buffers are back in the queue already. `sum_ok` as for `Frame`.
+    Big { len: usize, sum_ok: bool },
     /// A completion that was no frame: counted, the buffer is back in the queue.
     Skipped,
     /// A completion the pair does not know: the queue is out of step.
@@ -175,7 +193,22 @@ impl<P: Platform + Clone> Wire<P> {
             ticked: false,
             gap_ns: 0,
             reclaim_full: false,
+            frame_max: frames::MAX_FRAME,
+            big: [0; PIECES_MAX * PIECE_LEN],
+            chain: [[0; PIECES_MAX - 1]; RX_BUFFERS],
+            chain_len: [0; RX_BUFFERS],
         }
+    }
+
+    /// The longest frame the wire takes in, the Ethernet header and the MTU of the device
+    /// (`frames::MAX_FRAME` until the owner says more): a longer frame is dropped and counted.
+    pub fn set_frame_max(&mut self, bytes: usize) {
+        self.frame_max = bytes.clamp(frames::MAX_FRAME, PIECES_MAX * PIECE_LEN);
+    }
+
+    /// The frame of the last `Rx::Big`.
+    pub fn big(&self, len: usize) -> &[u8] {
+        &self.big[..len]
     }
 
     /// The time of the step that starts: every frame submitted in it carries this stamp, so
@@ -239,6 +272,7 @@ impl<P: Platform + Clone> Wire<P> {
         let had = self.io.take().is_some();
         self.epoch = epoch;
         self.watch.clear();
+        self.chain_len = [0; RX_BUFFERS];
         // The buffers of sending the old pair held went without a confirmation.
         if had {
             for i in 0..RX_BUFFERS {
@@ -322,6 +356,7 @@ impl<P: Platform + Clone> Wire<P> {
         if taken {
             let i = usize::from(n) - RX_BUFFERS;
             set(&mut self.tx_out, i, true);
+            self.chain_len[i] = 0;
             self.owner[i] = owner;
             self.watch.sent(i, self.clock);
             self.counts.tx += 1;
@@ -330,6 +365,51 @@ impl<P: Platform + Clone> Wire<P> {
             self.counts.tx_dropped += 1;
         }
         taken
+    }
+
+    /// The frame (`frame.len()` bytes from the Ethernet header, more than a buffer of sending
+    /// holds, `PIECE_LEN`) goes in the queue of sending in as many buffers of the pool as it
+    /// needs, one descriptor for each, on `owner`'s account. The number of buffers it took (the
+    /// caller counts that many on the account), or 0 when the pool has too few, the pair is down
+    /// or the queue is full: the frame is dropped and counted, and every buffer is back in the
+    /// pool.
+    pub fn submit_big(&mut self, frame: &[u8], owner: u8) -> usize {
+        let k = frame.len().div_ceil(PIECE_LEN);
+        if k == 0 || k > PIECES_MAX || self.book.free() < k || self.io.is_none() {
+            self.counts.tx_dropped += 1;
+            return 0;
+        }
+        let mut pieces = [(0u16, 0u16); PIECES_MAX];
+        for (slot, bytes) in pieces.iter_mut().zip(frame.chunks(PIECE_LEN)) {
+            // The pool has `k` free buffers.
+            let n = self.book.alloc().expect("a free buffer");
+            self.buffer(n)[HDR_LEN..HDR_LEN + bytes.len()].copy_from_slice(bytes);
+            *slot = (n, bytes.len() as u16);
+        }
+        let queued = self
+            .io
+            .as_mut()
+            .is_some_and(|io| io.tx_submit_chain(&pieces[..k]));
+        if !queued {
+            for &(n, _) in &pieces[..k] {
+                self.book.release(n);
+            }
+            self.counts.tx_dropped += 1;
+            return 0;
+        }
+        let first = usize::from(pieces[0].0) - RX_BUFFERS;
+        for (k, &(n, _)) in pieces[..k].iter().enumerate() {
+            set(&mut self.tx_out, usize::from(n) - RX_BUFFERS, true);
+            if k > 0 {
+                self.chain[first][k - 1] = n;
+            }
+        }
+        self.chain_len[first] = (k - 1) as u8;
+        self.owner[first] = owner;
+        self.watch.sent(first, self.clock);
+        self.counts.tx += 1;
+        self.counts.tx_big += 1;
+        k
     }
 
     /// The completions of sending: each buffer returns to the pool and `each` hears the owner it
@@ -360,6 +440,15 @@ impl<P: Platform + Clone> Wire<P> {
                 }
                 self.book.release(n);
                 each(self.owner[i]);
+                // The buffers after the first of a frame of several go back with it, each on the
+                // account of the owner.
+                for k in 0..usize::from(self.chain_len[i]) {
+                    let m = self.chain[i][k];
+                    set(&mut self.tx_out, usize::from(m) - RX_BUFFERS, false);
+                    self.book.release(m);
+                    each(self.owner[i]);
+                }
+                self.chain_len[i] = 0;
             } else {
                 broken = true;
             }
@@ -411,37 +500,98 @@ impl<P: Platform + Clone> Wire<P> {
     /// long, martian or not Ethernet) are counted and their buffers go back at once. A frame's
     /// buffer is the caller's until it goes to a lane (`passed`) or back (`dropped`).
     pub fn rx_take(&mut self) -> Rx {
-        let popped = match self.io.as_mut() {
-            Some(io) => io.rx_pop(),
-            None => Ok(None),
+        let taken = match self.io.as_mut() {
+            Some(io) => io.rx_frame(),
+            None => Ok(Taken::Empty),
         };
-        let rx = match popped {
-            Ok(Some(rx)) => rx,
-            Ok(None) => return Rx::Empty,
+        let (pieces, sum_ok) = match taken {
+            Ok(Taken::Empty) => return Rx::Empty,
             Err(_) => return Rx::Broken,
+            Ok(Taken::Dropped(pieces)) => {
+                if !self.claim(&pieces) {
+                    return Rx::Broken;
+                }
+                self.counts.rx_dropped += 1;
+                for &n in pieces.buffers() {
+                    self.rx_free(n);
+                }
+                return Rx::Skipped;
+            }
+            Ok(Taken::Frame { pieces, sum_ok }) => (pieces, sum_ok),
         };
-        let i = usize::from(rx.n);
-        if !bit(&self.rx_out, i) {
-            // A completion of a buffer the device does not hold.
+        if !self.claim(&pieces) {
             return Rx::Broken;
         }
-        set(&mut self.rx_out, i, false);
-        let slice = self.buffer(rx.n);
-        slice[..HDR_LEN].fill(0);
-        let used = HDR_LEN + usize::from(rx.len);
-        let frame = rx.whole && rx.len > 0 && used <= slice.len();
-        match frames::classify(slice, used) {
-            RxFrame::Frame(len) if frame => Rx::Frame {
-                n: rx.n,
-                len,
-                sum_ok: rx.sum_ok,
-            },
+        if pieces.count == 1 {
+            let n = pieces.n[0];
+            let slice = self.buffer(n);
+            slice[..HDR_LEN].fill(0);
+            let used = HDR_LEN + usize::from(pieces.len[0]);
+            let frame = pieces.len[0] > 0 && used <= slice.len();
+            return match frames::classify_ena(slice, used, self.frame_max) {
+                RxFrame::Frame(len) if frame => Rx::Frame { n, len, sum_ok },
+                other => {
+                    if frame
+                        && other == RxFrame::Invalid
+                        && usize::from(pieces.len[0]) > self.frame_max
+                    {
+                        self.counts.rx_long += 1;
+                    }
+                    self.counts.rx_dropped += 1;
+                    self.rx_free(n);
+                    Rx::Skipped
+                }
+            };
+        }
+        // A frame in several buffers: put together in one place, the buffers back to the device.
+        let total = pieces.total();
+        let mut at = 0;
+        for k in 0..pieces.count {
+            let len = usize::from(pieces.len[k]);
+            let from = &self.buffer(pieces.n[k])[HDR_LEN..HDR_LEN + len];
+            self.big[at..at + len].copy_from_slice(from);
+            at += len;
+        }
+        for &n in pieces.buffers() {
+            self.rx_free(n);
+        }
+        if total > self.frame_max {
+            self.counts.rx_long += 1;
+            self.counts.rx_dropped += 1;
+            return Rx::Skipped;
+        }
+        match frames::classify_frame(&self.big[..total], self.frame_max) {
+            RxFrame::Frame(len) => {
+                self.counts.rx_big += 1;
+                Rx::Big { len, sum_ok }
+            }
             _ => {
                 self.counts.rx_dropped += 1;
-                self.rx_free(rx.n);
                 Rx::Skipped
             }
         }
+    }
+
+    /// The buffers of a frame the device completed are no longer its: false when it never held
+    /// one of them (the queue is out of step).
+    fn claim(&mut self, pieces: &ena::io::Pieces) -> bool {
+        for &n in pieces.buffers() {
+            if !bit(&self.rx_out, usize::from(n)) {
+                return false;
+            }
+            set(&mut self.rx_out, usize::from(n), false);
+        }
+        true
+    }
+
+    /// The frame of a `Rx::Big` went to a consumer.
+    pub fn big_passed(&mut self) {
+        self.counts.rx += 1;
+    }
+
+    /// The frame of a `Rx::Big` went nowhere (the tables drop it, or it is for the stack).
+    pub fn big_dropped(&mut self) {
+        self.counts.rx_dropped += 1;
     }
 
     /// A frame from `rx_take` went to a lane or to a consumer.
@@ -504,6 +654,16 @@ impl<P: Platform + Clone> Wire<P> {
                     break;
                 }
                 Rx::Skipped => budget -= 1,
+                // The stack of the lane takes no frame of several buffers.
+                Rx::Big { .. } => {
+                    budget -= 1;
+                    self.counts.rx_dropped += 1;
+                }
+                // Nor one longer than the frame its own MTU carries.
+                Rx::Frame { n, len, .. } if len > frames::MAX_FRAME => {
+                    budget -= 1;
+                    self.dropped(n);
+                }
                 Rx::Frame { n, len, .. } => {
                     budget -= 1;
                     if lane.rx_ready.push(pack_frame(n, len as u16, false)) {
@@ -1193,7 +1353,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_took_two_descriptors_is_dropped_and_its_buffer_regiven() {
+    fn a_frame_whose_last_descriptor_has_not_come_waits_and_is_not_passed() {
         let mut r = rig();
         r.model.inject(&arp(1));
         // The completion says the frame is not the last of its descriptors.
@@ -1205,7 +1365,8 @@ mod tests {
         }
         let s = r.step();
         assert!(!s.passed);
-        assert_eq!(r.wire.counts().rx_dropped, 1);
+        assert_eq!(r.wire.counts().rx_dropped, 0);
+        assert_eq!(r.wire.counts().rx, 0);
     }
 
     impl Rig {

@@ -186,6 +186,22 @@ pub const SWITCH_NETD_CONF: &[u8] = b"switch 8\nflows 16384\n";
 /// The same with the segmentation offload asked for (`tso 1`).
 pub const SWITCH_NETD_CONF_TSO: &[u8] = b"switch 8\nflows 16384\ntso 1\n";
 
+/// The same for the images of the measurement on AWS (`aws image --cost`, `--profile`), with the
+/// large frames of the VPC asked for (`jumbo 1`: the device takes an MTU of 9 001 and the
+/// consumers the one the lease names).
+pub const SWITCH_NETD_CONF_JUMBO: &[u8] = b"switch 8\nflows 16384\njumbo 1\n";
+
+/// `/etc/netd.conf` of the image of EC2: the switch of the images, and the large frames when the
+/// build is the image of a measurement (`STAFETO_JUMBO=1`, set by `aws image --cost` and
+/// `--profile`). Every other image keeps 1 500.
+pub fn aws_netd_conf() -> &'static [u8] {
+    if crate::jumbo_requested() {
+        SWITCH_NETD_CONF_JUMBO
+    } else {
+        SWITCH_NETD_CONF
+    }
+}
+
 /// `netd.conf` of the images of the switch: with `STAFETO_SWITCH_TSO=1` in the environment of
 /// the build, the one with `tso 1` (the measurement of the offload on VZ builds both).
 pub fn switch_netd_conf() -> &'static [u8] {
@@ -226,7 +242,7 @@ fn with_tls(base: &str) -> String {
         let text = crate::nginx_probe::replaced(
             base,
             "worker_shutdown_timeout 5s;\n",
-            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\n",
+            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\n",
         );
         crate::nginx_probe::replaced(
             &text,
@@ -1040,6 +1056,12 @@ fn scenario(
     booted(run)?;
     run.send("export STAFETO_FAST_WAKES=1")?;
     run.expect("# ", DIALOG_STEP)?;
+    // The deliberate break of the poke before sleep: `STAFETO_FAST_BREAK_NO_POKE=1` in the
+    // environment of the host makes the worker drop the call, and step 5 must fail on it.
+    if std::env::var_os("STAFETO_FAST_BREAK_NO_POKE").is_some() {
+        run.send("export STAFETO_FAST_BREAK_NO_POKE=1")?;
+        run.expect("# ", DIALOG_STEP)?;
+    }
     // 1.
     let up = started(run, CONF)?;
     let (master, workers) = master_and_workers(run, "start", true)?;
@@ -1380,6 +1402,9 @@ pub struct Wakes {
     pub deadline: u64,
     pub other: u64,
     pub deadline_found: u64,
+    /// The sleeps that went through the poke before sleep (`ff_stafeto_notify(2)`): one for each
+    /// sleep of the layer, whatever the switch does with it.
+    pub poked: u64,
 }
 
 impl Wakes {
@@ -1391,11 +1416,12 @@ impl Wakes {
             deadline: self.deadline.saturating_sub(before.deadline),
             other: self.other.saturating_sub(before.other),
             deadline_found: self.deadline_found.saturating_sub(before.deadline_found),
+            poked: self.poked.saturating_sub(before.poked),
         }
     }
 }
 
-/// `fast: wakes sleeps=N bell=N deadline=N other=N deadline_found=N`.
+/// `fast: wakes sleeps=N bell=N deadline=N other=N deadline_found=N poked=N`.
 pub fn parse_wakes(line: &str) -> Option<Wakes> {
     let rest = line.split("fast: wakes ").nth(1)?;
     let field = |name: &str| -> Option<u64> {
@@ -1410,6 +1436,7 @@ pub fn parse_wakes(line: &str) -> Option<Wakes> {
         deadline: field("deadline")?,
         other: field("other")?,
         deadline_found: field("deadline_found")?,
+        poked: field("poked")?,
     })
 }
 
@@ -1426,11 +1453,22 @@ pub fn parse_wakes(line: &str) -> Option<Wakes> {
 /// `WAKES_MIN`.
 const WAKES_MIN: u64 = 30;
 const WAKES_ALLOWED: u64 = 2;
+/// The sleeps the layer counts before its poke does (the line is read between the two).
+const POKED_SLACK: u64 = 1;
 pub fn check_wakes(w: &Wakes) -> Result<(), String> {
     if w.sleeps < WAKES_MIN {
         return Err(format!(
             "the worker slept {} times, wanted {WAKES_MIN}",
             w.sleeps
+        ));
+    }
+    // A switch that polls by a timer (the ENA device) has to be poked once before every sleep, or
+    // the answers in TX wait for its timer; the epoll path calls the poke point on each sleep, and
+    // the QEMU device has no polling switch, so the count of the point is the check here.
+    if w.poked + POKED_SLACK < w.sleeps {
+        return Err(format!(
+            "{} sleeps of the worker and {} passes through the poke before sleep: the epoll path sleeps without the poke",
+            w.sleeps, w.poked
         ));
     }
     let with_frames = w.bell + w.deadline_found;
@@ -1647,6 +1685,7 @@ mod tests {
             deadline: 0,
             other: 0,
             deadline_found: 60,
+            poked: 100,
         };
         let e = check_wakes(&lost).unwrap_err();
         assert!(!e.contains(crate::ci::TIMING_MARK));
@@ -1655,7 +1694,8 @@ mod tests {
 
     #[test]
     fn the_wakes_bound_is_a_quarter_of_the_wakes_with_a_frame() {
-        let line = "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10";
+        let line =
+            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=1000";
         let w = parse_wakes(line).unwrap();
         assert_eq!(
             w,
@@ -1664,7 +1704,8 @@ mod tests {
                 bell: 980,
                 deadline: 15,
                 other: 5,
-                deadline_found: 10
+                deadline_found: 10,
+                poked: 1000
             }
         );
         assert!(check_wakes(&w).is_ok());
@@ -1683,6 +1724,7 @@ mod tests {
             deadline: 0,
             other: 0,
             deadline_found: found,
+            poked: 100,
         };
         assert!(check_wakes(&few(2)).is_ok());
         assert!(check_wakes(&few(3)).is_err());
@@ -1697,11 +1739,26 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_that_sleeps_without_the_poke_fails_the_wakes_check() {
+        let w = parse_wakes(
+            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=0",
+        )
+        .unwrap();
+        let e = check_wakes(&w).unwrap_err();
+        assert!(e.contains("without the poke"), "{e}");
+        assert!(check_wakes(&Wakes { poked: 999, ..w }).is_ok());
+    }
+
+    #[test]
     fn the_change_between_two_lines_is_what_the_bound_judges() {
-        let a = parse_wakes("fast: wakes sleeps=500 bell=480 deadline=15 other=5 deadline_found=9")
-            .unwrap();
-        let b = parse_wakes("fast: wakes sleeps=560 bell=538 deadline=17 other=5 deadline_found=9")
-            .unwrap();
+        let a = parse_wakes(
+            "fast: wakes sleeps=500 bell=480 deadline=15 other=5 deadline_found=9 poked=500",
+        )
+        .unwrap();
+        let b = parse_wakes(
+            "fast: wakes sleeps=560 bell=538 deadline=17 other=5 deadline_found=9 poked=560",
+        )
+        .unwrap();
         let d = b.since(&a);
         assert_eq!(
             (d.sleeps, d.bell, d.deadline, d.deadline_found),

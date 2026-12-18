@@ -591,7 +591,13 @@ pub fn check_tx_loop(t: &mut Tables, c: u8, frame: &[u8]) -> Verdict {
 }
 
 fn verdict(t: &mut Tables, c: u8, frame: &[u8], looped: bool) -> Verdict {
-    if !(ETHERNET_HEADER..=FRAME_MAX).contains(&frame.len()) {
+    // The interface of the consumer sets the longest frame (large frames); a packet of the
+    // loopback network is never longer than the ordinary frame.
+    let max = match t.consumers[usize::from(c)].as_ref() {
+        Some(x) if !looped => x.ring.max_frame(),
+        _ => FRAME_MAX,
+    };
+    if !(ETHERNET_HEADER..=max).contains(&frame.len()) {
         return refuse(Reason::Length);
     }
     if frame[6..12] != t.own.mac {

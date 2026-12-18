@@ -1303,6 +1303,13 @@ pub(crate) fn cost_requested() -> bool {
     std::env::var("STAFETO_COST").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 asks for large frames (`jumbo 1` in its `netd.conf`):
+/// `aws image --cost` and `--profile` set `STAFETO_JUMBO=1`, the images of the measurement of
+/// the plan of parity (step 4); the others keep the MTU of 1 500.
+pub(crate) fn jumbo_requested() -> bool {
+    std::env::var("STAFETO_JUMBO").as_deref() == Ok("1")
+}
+
 /// Whether the image of EC2 is the one of the profile of the program counter (`cargo xtask aws
 /// image --profile`): the kernel with the sampler, the capture program replacing the power
 /// button's service, and the report of the CPU time (`cost_requested`) with the serial of each
@@ -3843,7 +3850,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 36] = [
+const ENA_BREAKS: [(&str, &str); 37] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -3876,6 +3883,7 @@ const ENA_BREAKS: [(&str, &str); 36] = [
     ("ena", "break-msix-data"),
     ("ena", "break-head-zero"),
     ("ena", "break-msix-order"),
+    ("ena", "break-rx-continuation"),
     ("netd", "break-would-block"),
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),

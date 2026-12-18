@@ -134,21 +134,87 @@ impl Buffers {
     }
 }
 
-/// A received frame: the buffer, the bytes of the frame in it (after
+/// One completion of receiving: the buffer, the bytes of the frame in it (after
 /// `HDR_LEN`), whether the device checked the sum of the segment and found it
-/// good, and whether the frame took more than one descriptor.
+/// good (the device says it on the last descriptor of a frame), whether the
+/// frame took more than one descriptor (`whole` is false), and which of its
+/// descriptors this is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rx {
     pub n: u16,
     pub len: u16,
     pub sum_ok: bool,
     pub whole: bool,
+    pub first: bool,
+    pub last: bool,
+}
+
+/// The longest frame the driver carries: the MTU of a jumbo wire and the
+/// Ethernet header.
+pub const JUMBO_FRAME: usize = JUMBO_MTU as usize + 14;
+/// The MTU of the jumbo wire of a VPC.
+pub const JUMBO_MTU: u32 = 9001;
+/// The bytes of a frame one buffer of receiving holds.
+pub const PIECE_LEN: usize = BUFFER_LEN - HDR_LEN;
+/// The buffers a frame of `JUMBO_FRAME` bytes takes at most (a frame of the device is cut
+/// into pieces of `PIECE_LEN`, and a piece of a longer one is dropped).
+pub const PIECES_MAX: usize = JUMBO_FRAME.div_ceil(PIECE_LEN);
+const _: () = assert!(PIECES_MAX == 5);
+
+/// The buffers of one frame in the order of the wire: each with the bytes the device put in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pieces {
+    pub n: [u16; PIECES_CAP],
+    pub len: [u16; PIECES_CAP],
+    pub count: usize,
+}
+
+/// A list of pieces has room for one more than a frame takes, so that the piece that shows the
+/// frame is too long is in the list that goes back.
+const PIECES_CAP: usize = PIECES_MAX + 1;
+
+impl Pieces {
+    /// The bytes of the frame.
+    pub fn total(&self) -> usize {
+        self.len[..self.count].iter().map(|&l| usize::from(l)).sum()
+    }
+
+    /// The buffers, in order.
+    pub fn buffers(&self) -> &[u16] {
+        &self.n[..self.count]
+    }
+
+    fn push(&mut self, n: u16, len: u16) {
+        self.n[self.count] = n;
+        self.len[self.count] = len;
+        self.count += 1;
+    }
+
+    fn one(n: u16, len: u16) -> Pieces {
+        let mut p = Pieces::default();
+        p.push(n, len);
+        p
+    }
+}
+
+/// What `Io::rx_frame` took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// No whole frame is in the queue yet (the pieces of one that waits for its last stay with the pair).
+    Empty,
+    /// A frame, whole, in these buffers; `sum_ok` is the device's word on its last descriptor.
+    Frame { pieces: Pieces, sum_ok: bool },
+    /// Buffers of a frame the pair does not carry (more pieces than `PIECES_MAX`): the owner
+    /// gives them back.
+    Dropped(Pieces),
 }
 
 /// How a queue of the pair and the device disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bad {
-    /// A completion names a request the pair does not hold.
+    /// A completion names a request the pair does not hold, or the pieces of a frame come in
+    /// an order the device never gives (a continuation with no first piece, a first piece
+    /// inside a frame, a piece longer than its buffer).
     Unknown,
 }
 
@@ -176,7 +242,17 @@ pub struct Io<P: Platform> {
     /// The descriptors of each queue the device has not completed.
     tx_out: u16,
     rx_out: u16,
+    /// The descriptors each frame of sending took, by the number of its first buffer: 0 for a
+    /// buffer that is not in the queue.
+    tx_descs: [u8; MAX_BUFFERS],
+    /// The pieces of the frame of receiving whose last descriptor has not come, and whether the
+    /// pieces that follow belong to a frame being dropped.
+    rx_run: Pieces,
+    rx_discard: bool,
 }
+
+/// The most buffers a pair has (the object `net` holds 512).
+pub const MAX_BUFFERS: usize = 512;
 
 /// The heads of the completion queues are told to the device after this many
 /// completions (half a queue), so that it knows the room it has.
@@ -193,6 +269,7 @@ impl<P: Platform> Io<P> {
     /// at `mem.pa` and the buffers at `bufs.pa`, and nothing else touches the
     /// queues.
     pub unsafe fn new(p: P, mem: Region, bufs: Buffers, info: Info) -> Io<P> {
+        assert!(usize::from(bufs.count) <= MAX_BUFFERS);
         Io {
             p,
             mem,
@@ -212,6 +289,9 @@ impl<P: Platform> Io<P> {
             rx_unreported: 0,
             tx_out: 0,
             rx_out: 0,
+            tx_descs: [0; MAX_BUFFERS],
+            rx_run: Pieces::default(),
+            rx_discard: false,
         }
     }
 
@@ -316,38 +396,62 @@ impl<P: Platform> Io<P> {
     /// queue of sending. False for a full queue, a length the descriptor does
     /// not hold, or a buffer that is none.
     pub fn tx_submit(&mut self, n: u16, len: u16) -> bool {
-        if self.tx_out >= DEPTH
-            || n >= self.bufs.count
-            || len == 0
-            || usize::from(len) + HDR_LEN > BUFFER_LEN
+        self.tx_submit_chain(&[(n, len)])
+    }
+
+    /// Puts a frame that lies in several buffers in the queue of sending, one descriptor for
+    /// each: `pieces` are the buffers and the bytes of the frame in each (after `HDR_LEN`), in
+    /// the order of the wire. The first descriptor carries the first-piece flag and the
+    /// request of the completion (the number of the first buffer), the last the last-piece
+    /// flag; the device completes the frame once, and the completion frees every descriptor.
+    /// False for a queue that has no room for all of them, no piece or more than `PIECES_MAX`,
+    /// an empty or too long piece, a buffer that is none or one that is in the queue already.
+    pub fn tx_submit_chain(&mut self, pieces: &[(u16, u16)]) -> bool {
+        let k = pieces.len();
+        if k == 0
+            || k > PIECES_MAX
+            || usize::from(self.tx_out) + k > usize::from(DEPTH)
+            || pieces
+                .iter()
+                .any(|&(n, len)| n >= self.bufs.count || len == 0 || usize::from(len) > PIECE_LEN)
+            || self.tx_descs[usize::from(pieces[0].0)] != 0
         {
             return false;
         }
-        let slot = usize::from(self.tx_tail % DEPTH);
-        let at = TX_SQ_AT + slot * TX_DESC;
-        let pa = self.bufs.frame_pa(n);
-        let req = u32::from(n);
-        let phase = if cfg!(feature = "break-tx-phase") {
-            0
-        } else {
-            u32::from(self.tx_phase)
-        };
-        let len_ctrl = u32::from(len) & TX_LEN_MASK
-            | (req >> 10) << TX_REQ_ID_HI_SHIFT & TX_REQ_ID_HI_MASK
-            | phase << TX_PHASE_SHIFT
-            | TX_FIRST
-            | TX_LAST
-            | TX_COMP_REQ;
-        self.put32(at + 4, (req << TX_REQ_ID_LO_SHIFT) & TX_REQ_ID_LO_MASK);
-        self.put32(at + 8, pa as u32);
-        self.put32(at + 12, (pa >> 32) as u32 & TX_ADDR_HI_MASK);
-        // The word with the phase last.
-        self.put32(at, len_ctrl);
-        self.tx_tail = self.tx_tail.wrapping_add(1);
-        if self.tx_tail.is_multiple_of(DEPTH) {
-            self.tx_phase ^= 1;
+        let req = u32::from(pieces[0].0);
+        for (i, &(n, len)) in pieces.iter().enumerate() {
+            let slot = usize::from(self.tx_tail % DEPTH);
+            let at = TX_SQ_AT + slot * TX_DESC;
+            let pa = self.bufs.frame_pa(n);
+            let phase = if cfg!(feature = "break-tx-phase") {
+                0
+            } else {
+                u32::from(self.tx_phase)
+            };
+            let mut len_ctrl = u32::from(len) & TX_LEN_MASK | phase << TX_PHASE_SHIFT;
+            let mut meta = 0;
+            if i == 0 {
+                // The first descriptor names the request of the whole frame, and only it asks
+                // for the completion.
+                len_ctrl |=
+                    (req >> 10) << TX_REQ_ID_HI_SHIFT & TX_REQ_ID_HI_MASK | TX_FIRST | TX_COMP_REQ;
+                meta = (req << TX_REQ_ID_LO_SHIFT) & TX_REQ_ID_LO_MASK;
+            }
+            if i + 1 == k {
+                len_ctrl |= TX_LAST;
+            }
+            self.put32(at + 4, meta);
+            self.put32(at + 8, pa as u32);
+            self.put32(at + 12, (pa >> 32) as u32 & TX_ADDR_HI_MASK);
+            // The word with the phase last.
+            self.put32(at, len_ctrl);
+            self.tx_tail = self.tx_tail.wrapping_add(1);
+            if self.tx_tail.is_multiple_of(DEPTH) {
+                self.tx_phase ^= 1;
+            }
         }
-        self.tx_out += 1;
+        self.tx_descs[usize::from(pieces[0].0)] = k as u8;
+        self.tx_out += k as u16;
         true
     }
 
@@ -404,7 +508,9 @@ impl<P: Platform> Io<P> {
                     .write32(self.info.rx_cq_head_db, u32::from(self.rx_head));
             }
         }
-        let whole = status & RX_STATUS_FIRST != 0 && status & RX_STATUS_LAST != 0;
+        let first = status & RX_STATUS_FIRST != 0;
+        let last = status & RX_STATUS_LAST != 0;
+        let whole = first && last;
         let sum_ok = status & RX_STATUS_L4_CSUM_CHECKED != 0
             && status & (RX_STATUS_L3_CSUM_ERR | RX_STATUS_L4_CSUM_ERR) == 0;
         Ok(Some(Rx {
@@ -412,7 +518,51 @@ impl<P: Platform> Io<P> {
             len,
             sum_ok,
             whole,
+            first,
+            last,
         }))
+    }
+
+    /// The next whole frame of receiving: the completions are taken one by one and the buffers
+    /// of a frame that took several descriptors are gathered (in the order of the wire) until
+    /// its last descriptor comes, so the owner gets the frame in one piece of bookkeeping. A
+    /// frame whose last descriptor has not come yet stays with the pair and `Empty` is
+    /// returned. `Err` when the device breaks the order of the pieces.
+    pub fn rx_frame(&mut self) -> Result<Taken, Bad> {
+        loop {
+            let Some(p) = self.rx_pop()? else {
+                return Ok(Taken::Empty);
+            };
+            if usize::from(p.len) > PIECE_LEN {
+                return Err(Bad::Unknown);
+            }
+            if self.rx_discard {
+                self.rx_discard = !p.last;
+                return Ok(Taken::Dropped(Pieces::one(p.n, p.len)));
+            }
+            if p.first != (self.rx_run.count == 0) {
+                return Err(Bad::Unknown);
+            }
+            if cfg!(feature = "break-rx-continuation") && !p.first {
+                // The pieces after the first are thrown away: a frame of several buffers never
+                // comes out whole.
+                return Ok(Taken::Dropped(Pieces::one(p.n, p.len)));
+            }
+            self.rx_run.push(p.n, p.len);
+            if self.rx_run.count > PIECES_MAX {
+                // More pieces than the longest frame takes: they go back, and so do the pieces
+                // that follow, up to the last.
+                self.rx_discard = !p.last;
+                return Ok(Taken::Dropped(core::mem::take(&mut self.rx_run)));
+            }
+            if p.last {
+                let pieces = core::mem::take(&mut self.rx_run);
+                return Ok(Taken::Frame {
+                    pieces,
+                    sum_ok: p.sum_ok,
+                });
+            }
+        }
     }
 
     /// Takes up to `limit` completions of sending, each handed to `done` with
@@ -428,14 +578,15 @@ impl<P: Platform> Io<P> {
             }
             self.p.rmb();
             let n = self.get16(at + TX_CDESC_REQ_ID);
-            if n >= self.bufs.count || self.tx_out == 0 {
+            if n >= self.bufs.count || self.tx_out == 0 || self.tx_descs[usize::from(n)] == 0 {
                 return Err(Bad::Unknown);
             }
             self.tx_head = self.tx_head.wrapping_add(1);
             if self.tx_head.is_multiple_of(DEPTH) {
                 self.tx_head_phase ^= 1;
             }
-            self.tx_out -= 1;
+            self.tx_out -= u16::from(self.tx_descs[usize::from(n)]);
+            self.tx_descs[usize::from(n)] = 0;
             self.tx_unreported += 1;
             done(n);
             taken += 1;

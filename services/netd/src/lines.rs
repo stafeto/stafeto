@@ -89,6 +89,42 @@ pub fn is_dhcp_server_frame(frame: &[u8]) -> bool {
     }
 }
 
+/// The interface MTU of a server's DHCP acknowledgement (option 26, RFC 2132 5.1): `frame` is an
+/// Ethernet frame of a message from port 67 to 68 whose message type (option 53) is 5, ACK. None
+/// for any other frame, an acknowledgement without the option or one whose option is no two
+/// bytes. The value is as the server wrote it: the caller bounds it (RFC 2132: 68 or more).
+pub fn dhcp_interface_mtu(frame: &[u8]) -> Option<u16> {
+    if !is_dhcp_server_frame(frame) {
+        return None;
+    }
+    let ip = &frame[ETHERNET_HEADER..];
+    let header = usize::from(ip[0] & 0x0f) * 4;
+    // The UDP header is 8 bytes, the message 236 (BOOTP) and the cookie 4.
+    let options = ip.get(header + 8 + 240..)?;
+    let (mut kind, mut mtu) = (None, None);
+    let mut at = 0;
+    while let Some(&code) = options.get(at) {
+        match code {
+            0 => at += 1,
+            255 => break,
+            _ => {
+                let len = usize::from(*options.get(at + 1)?);
+                let data = options.get(at + 2..at + 2 + len)?;
+                match (code, data) {
+                    (53, [t]) => kind = Some(*t),
+                    (26, [a, b]) => mtu = Some(u16::from_be_bytes([*a, *b])),
+                    _ => {}
+                }
+                at += 2 + len;
+            }
+        }
+    }
+    // The cookie of the options (RFC 2131, 3).
+    (ip[header + 8 + 236..header + 8 + 240] == [99, 130, 83, 99] && kind == Some(5))
+        .then_some(mtu)
+        .flatten()
+}
+
 const ETHERTYPE_ARP: [u8; 2] = [0x08, 0x06];
 
 /// Whether the second network device's stack takes `frame`: ARP (the server
@@ -142,6 +178,51 @@ mod tests {
             Mac([0x52, 0x54, 0, 0x12, 0x34, 0x56]).to_string(),
             "52:54:00:12:34:56"
         );
+    }
+
+    /// A server's message from 67 to 68 with the options `opts` after the cookie.
+    fn dhcp_message(opts: &[u8]) -> Vec<u8> {
+        let mut f = udp_frame(5, UDP, 0, 68);
+        f[ETHERNET_HEADER + 20..ETHERNET_HEADER + 22].copy_from_slice(&67u16.to_be_bytes());
+        f.extend(vec![0u8; 236]);
+        f.extend([99, 130, 83, 99]);
+        f.extend(opts);
+        f
+    }
+
+    #[test]
+    fn the_interface_mtu_of_an_acknowledgement_is_found_and_nothing_else_gives_one() {
+        let ack = |extra: &[u8]| dhcp_message(&[&[53, 1, 5][..], extra, &[255]].concat());
+        assert_eq!(dhcp_interface_mtu(&ack(&[26, 2, 0x23, 0x29])), Some(9001));
+        // After other options, with padding, and last before the end.
+        assert_eq!(
+            dhcp_interface_mtu(&ack(&[0, 1, 4, 10, 0, 0, 2, 0, 26, 2, 5, 220])),
+            Some(1500)
+        );
+        assert_eq!(dhcp_interface_mtu(&ack(&[])), None, "no option");
+        assert_eq!(
+            dhcp_interface_mtu(&ack(&[26, 3, 1, 2, 3])),
+            None,
+            "not two bytes"
+        );
+        assert_eq!(
+            dhcp_interface_mtu(&dhcp_message(&[53, 1, 5, 26, 2, 0x23])),
+            None,
+            "cut short"
+        );
+        // An offer (type 2) is no lease yet, a frame to port 67 is a client's.
+        let offer = dhcp_message(&[53, 1, 2, 26, 2, 0x23, 0x29, 255]);
+        assert_eq!(dhcp_interface_mtu(&offer), None);
+        let mut client = ack(&[26, 2, 0x23, 0x29]);
+        let at = ETHERNET_HEADER + 20;
+        client[at..at + 4].copy_from_slice(&[0, 68, 0, 67]);
+        assert_eq!(dhcp_interface_mtu(&client), None);
+        // A wrong cookie, and a frame that is no DHCP at all.
+        let mut bad = ack(&[26, 2, 0x23, 0x29]);
+        bad[ETHERNET_HEADER + 20 + 8 + 236] = 0;
+        assert_eq!(dhcp_interface_mtu(&bad), None);
+        assert_eq!(dhcp_interface_mtu(&udp_frame(5, UDP, 0, 53)), None);
+        assert_eq!(dhcp_interface_mtu(&[]), None);
     }
 
     #[test]

@@ -234,6 +234,11 @@ impl EnaSwitch {
         let rx = self.wire.counts().rx;
         profile::store(Counter::EnaRx, rx);
         profile::store(Counter::EnaTx, self.wire.counts().tx);
+        let c = self.wire.counts();
+        profile::store(Counter::EnaRxDropped, c.rx_dropped);
+        profile::store(Counter::EnaTxDropped, c.tx_dropped);
+        profile::store(Counter::EnaRxBig, c.rx_big);
+        profile::store(Counter::EnaTxBig, c.tx_big);
         let got = rx - self.rx_seen;
         self.rx_seen = rx;
         if got > 0 {

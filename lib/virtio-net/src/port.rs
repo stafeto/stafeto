@@ -119,42 +119,77 @@ impl Port {
         self.word(DONE_HEAD).load(Ordering::Acquire) != self.done_tail
     }
 
-    /// Up to `out.len()` frames from DONE; their cells are the caller's
-    /// until `rx_return`. `Err` when the indices or an entry break the
-    /// rules: the caller stops.
+    /// Up to `out.len()` entries from DONE; their cells are the caller's until `rx_return`. A
+    /// frame that did not fit a cell is a chain of entries, every one but the last flagged
+    /// `DONE_MORE` (`proto_net::switch`): a burst never ends inside a chain, so the caller finds
+    /// the whole chain in `out`, one entry after the other, and joins the bytes. `Err` when the
+    /// indices or an entry break the rules (a chain longer than the largest frame takes, or
+    /// one that runs past the entries published, or past `out`): the caller stops.
     pub fn rx_burst(&mut self, out: &mut [Rx]) -> Result<usize, Broken> {
         let head = self.word(DONE_HEAD).load(Ordering::Acquire);
         let queued = head.wrapping_sub(self.done_tail);
         if queued > self.layout.rx_slots {
             return Err(Broken);
         }
-        let n = (queued as usize).min(out.len());
-        for slot in out.iter_mut().take(n) {
-            let at = self.layout.done_entry(self.done_tail);
-            let mut raw = [0u8; 8];
-            for (i, chunk) in raw.chunks_mut(4).enumerate() {
-                let w = self.word(at + 4 * i).load(Ordering::Relaxed);
-                chunk.copy_from_slice(&w.to_le_bytes());
+        let mut n = 0;
+        while n < out.len() && (n as u32) < queued {
+            let more = self.chain_len(queued - n as u32)?;
+            if n + more > out.len() {
+                if n == 0 {
+                    return Err(Broken);
+                }
+                break;
             }
-            let d = Done::from_bytes(raw);
-            if u32::from(d.cell) >= self.layout.rx_slots || usize::from(d.len) > CELL {
-                return Err(Broken);
+            for _ in 0..more {
+                out[n] = self.take_done()?;
+                n += 1;
             }
-            // SAFETY: the cell is inside the object (checked above).
-            let frame = unsafe { self.base.add(self.layout.rx_cell(u32::from(d.cell))) };
-            *slot = Rx {
-                cell: u32::from(d.cell),
-                len: u32::from(d.len),
-                flags: u32::from(d.flags),
-                frame,
-            };
-            self.done_tail = self.done_tail.wrapping_add(1);
         }
         if n > 0 {
             self.word(DONE_TAIL)
                 .store(self.done_tail, Ordering::Release);
         }
         Ok(n)
+    }
+
+    /// The entries of the frame whose first entry is at `done_tail`, `left` entries being
+    /// published from it on.
+    fn chain_len(&self, left: u32) -> Result<usize, Broken> {
+        let mut k = 0u32;
+        loop {
+            if k >= left || k >= sw::BIG_CELLS_MAX {
+                return Err(Broken);
+            }
+            let at = self.layout.done_entry(self.done_tail.wrapping_add(k));
+            // The flags are the third 16 bits of the entry, in its second word.
+            let flags = self.word(at + 4).load(Ordering::Relaxed) as u16;
+            k += 1;
+            if flags & sw::DONE_MORE == 0 {
+                return Ok(k as usize);
+            }
+        }
+    }
+
+    fn take_done(&mut self) -> Result<Rx, Broken> {
+        let at = self.layout.done_entry(self.done_tail);
+        let mut raw = [0u8; 8];
+        for (i, chunk) in raw.chunks_mut(4).enumerate() {
+            let w = self.word(at + 4 * i).load(Ordering::Relaxed);
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        let d = Done::from_bytes(raw);
+        if u32::from(d.cell) >= self.layout.rx_slots || usize::from(d.len) > CELL {
+            return Err(Broken);
+        }
+        // SAFETY: the cell is inside the object (checked above).
+        let frame = unsafe { self.base.add(self.layout.rx_cell(u32::from(d.cell))) };
+        self.done_tail = self.done_tail.wrapping_add(1);
+        Ok(Rx {
+            cell: u32::from(d.cell),
+            len: u32::from(d.len),
+            flags: u32::from(d.flags),
+            frame,
+        })
     }
 
     /// The entries of TX the consumer may write: reads `tx_tail`.
@@ -180,7 +215,11 @@ impl Port {
     /// would cross it. The first cell, or None when TX has no room for the pad and the run (after
     /// one look at `tx_tail`) or `len` is past `TSO_FRAME_MAX`.
     pub fn tx_span(&mut self, len: usize) -> Option<*mut u8> {
-        if len == 0 || len > sw::TSO_FRAME_MAX {
+        self.tx_span_to(len, sw::TSO_FRAME_MAX)
+    }
+
+    fn tx_span_to(&mut self, len: usize, most: usize) -> Option<*mut u8> {
+        if len == 0 || len > most {
             return None;
         }
         let k = sw::cells(len);
@@ -206,6 +245,26 @@ impl Port {
     /// `TX_SUM | TX_TSO` with the MSS in its spare, the `cells(len) - 1` after it are zero.
     pub fn tx_submit_tso(&mut self, len: usize, mss: u16) {
         self.tx_entry(sw::TX_SUM | sw::TX_TSO, len as u16, u32::from(mss));
+        self.tx_next = self.tx_next.wrapping_add(1);
+        for _ in 1..sw::cells(len) {
+            self.tx_entry(0, 0, 0);
+            self.tx_next = self.tx_next.wrapping_add(1);
+        }
+    }
+
+    /// The cells for a large frame (more than a cell, up to `BIG_FRAME_MAX`, on an interface whose
+    /// ATTACH said an MTU above 1 500): `tx_span` with the longer limit.
+    pub fn tx_span_big(&mut self, len: usize) -> Option<*mut u8> {
+        if len > sw::BIG_FRAME_MAX {
+            return None;
+        }
+        self.tx_span_to(len, sw::BIG_FRAME_MAX)
+    }
+
+    /// The frame of `len` bytes in the cells `tx_span_big` gave becomes entries: the first has the
+    /// length and no flag, the `cells(len) - 1` after it are zero.
+    pub fn tx_submit_big(&mut self, len: usize) {
+        self.tx_entry(sw::TX_FLAGS, len as u16, 0);
         self.tx_next = self.tx_next.wrapping_add(1);
         for _ in 1..sw::cells(len) {
             self.tx_entry(0, 0, 0);
@@ -442,6 +501,22 @@ mod c {
         }
     }
 
+    /// The first of `cells(len)` cells in a row for a large frame (an interface MTU above 1 500).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vnet_port_tx_span_big(len: u32) -> *mut u8 {
+        port()
+            .and_then(|p| p.tx_span_big(len as usize))
+            .unwrap_or(core::ptr::null_mut())
+    }
+
+    /// The entries for the large frame in the cells `vnet_port_tx_span_big` gave.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vnet_port_tx_submit_big(len: u32) {
+        if let Some(p) = port() {
+            p.tx_submit_big(len as usize);
+        }
+    }
+
     /// The entry for the packet in the cell is one of the loopback network.
     #[unsafe(no_mangle)]
     pub extern "C" fn vnet_port_tx_submit_loop(len: u32) {
@@ -588,6 +663,158 @@ mod tests {
             m.word(l.fill_entry(1024)).load(Ordering::Relaxed),
             7,
             "the entry wraps"
+        );
+    }
+
+    /// The switch writes a chain of entries and then moves DONE_HEAD once.
+    fn chain(m: &mut Mem, l: Layout, head: u32, cells: &[u16], last_len: u16) {
+        for (i, &cell) in cells.iter().enumerate() {
+            let last = i + 1 == cells.len();
+            let e = Done {
+                cell,
+                len: if last { last_len } else { 2048 },
+                flags: if last { 0 } else { sw::DONE_MORE },
+            };
+            let at = l.done_entry(head.wrapping_add(i as u32));
+            for (k, c) in e.to_bytes().chunks(4).enumerate() {
+                let w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                m.word(at + 4 * k).store(w, Ordering::Relaxed);
+            }
+        }
+        m.word(DONE_HEAD)
+            .store(head.wrapping_add(cells.len() as u32), Ordering::Release);
+    }
+
+    #[test]
+    fn a_chain_of_entries_comes_in_one_burst_and_a_burst_never_ends_inside_one() {
+        let (mut m, l, mut p) = rig();
+        // A frame of one cell, then a chain of three and one of five (the longest).
+        m.deliver(l, 0, 4, 60, 0);
+        chain(&mut m, l, 1, &[8, 2, 30], 100);
+        chain(&mut m, l, 4, &[1, 11, 12, 13, 14], 823);
+        let mut out = [Rx {
+            cell: 0,
+            len: 0,
+            flags: 0,
+            frame: core::ptr::null_mut(),
+        }; 6];
+        // Six places: the frame and the chain of three fit, the chain of five does not.
+        assert_eq!(p.rx_burst(&mut out), Ok(4));
+        assert_eq!(
+            out[..4].iter().map(|r| r.cell).collect::<Vec<_>>(),
+            [4, 8, 2, 30]
+        );
+        assert_eq!(out[1].flags, u32::from(sw::DONE_MORE));
+        assert_eq!(out[3].flags, 0, "the last entry has no more");
+        assert_eq!(m.word(DONE_TAIL).load(Ordering::Relaxed), 4);
+        assert_eq!(p.rx_burst(&mut out), Ok(5));
+        assert_eq!(out[4].len, 823);
+        assert_eq!(p.rx_burst(&mut out), Ok(0));
+        // A burst whose room is smaller than the chain at its head is a broken ring.
+        chain(&mut m, l, 9, &[1, 2, 3, 4], 5);
+        assert_eq!(p.rx_burst(&mut empty()[..3]), Err(Broken));
+    }
+
+    #[test]
+    fn a_chain_that_runs_past_the_published_entries_or_past_five_breaks() {
+        let (mut m, l, mut p) = rig();
+        chain(&mut m, l, 0, &[1, 2], 5);
+        // The last entry of the chain says more: DONE_HEAD is one short of the frame's end.
+        m.word(DONE_HEAD).store(1, Ordering::Release);
+        assert_eq!(
+            p.rx_burst(
+                &mut [Rx {
+                    cell: 0,
+                    len: 0,
+                    flags: 0,
+                    frame: core::ptr::null_mut()
+                }; 8]
+            ),
+            Err(Broken)
+        );
+        let (mut m, l, mut p) = rig();
+        let six = [1u16, 2, 3, 4, 5, 6];
+        for i in 0..6 {
+            let e = Done {
+                cell: six[i],
+                len: 2048,
+                flags: sw::DONE_MORE,
+            };
+            let at = l.done_entry(i as u32);
+            for (k, c) in e.to_bytes().chunks(4).enumerate() {
+                m.word(at + 4 * k).store(
+                    u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    Ordering::Relaxed,
+                );
+            }
+        }
+        m.word(DONE_HEAD).store(6, Ordering::Release);
+        assert_eq!(
+            p.rx_burst(
+                &mut [Rx {
+                    cell: 0,
+                    len: 0,
+                    flags: 0,
+                    frame: core::ptr::null_mut()
+                }; 8]
+            ),
+            Err(Broken)
+        );
+    }
+
+    #[test]
+    fn a_large_frame_takes_a_row_of_cells_and_entries_the_first_with_the_length() {
+        let (mut m, l, mut p) = rig();
+        for len in [2049usize, 4614, sw::BIG_FRAME_MAX] {
+            let first = p.tx_span_big(len).unwrap();
+            let at = first as usize - m.base() as usize;
+            assert_eq!(at, l.tx_cell(p.tx_next));
+            let k = sw::cells(len);
+            p.tx_submit_big(len);
+            assert_eq!(p.tx_pending(), k);
+            let e = l.tx_entry(p.tx_next - k);
+            assert_eq!(
+                m.word(e).load(Ordering::Relaxed),
+                len as u32,
+                "{len}: length, flags 0"
+            );
+            for i in 1..k {
+                let e = l.tx_entry(p.tx_next - k + i);
+                assert_eq!(m.word(e).load(Ordering::Relaxed), 0);
+                assert_eq!(m.word(e + 4).load(Ordering::Relaxed), 0);
+            }
+            p.tx_flush();
+            m.word(TX_TAIL).store(p.tx_next, Ordering::Release);
+        }
+        assert!(p.tx_span_big(sw::BIG_FRAME_MAX + 1).is_none());
+        assert!(p.tx_span_big(0).is_none());
+    }
+
+    #[test]
+    fn a_large_frame_that_would_cross_the_end_of_the_array_writes_a_pad_first() {
+        let (mut m, l, mut p) = rig();
+        let n = l.tx_slots - 2;
+        for _ in 0..n {
+            p.tx_cell().unwrap();
+            p.tx_submit(60);
+        }
+        p.tx_flush();
+        m.word(TX_TAIL).store(n, Ordering::Release);
+        let first = p.tx_span_big(9015).unwrap();
+        assert_eq!(
+            first as usize - m.base() as usize,
+            l.tx_cell(l.tx_slots),
+            "the run starts at cell 0"
+        );
+        let pad = l.tx_entry(n);
+        assert_eq!(
+            m.word(pad + 4).load(Ordering::Relaxed),
+            2,
+            "the pad skips the two cells left"
+        );
+        assert_eq!(
+            m.word(pad).load(Ordering::Relaxed) >> 16,
+            u32::from(sw::TX_PAD)
         );
     }
 

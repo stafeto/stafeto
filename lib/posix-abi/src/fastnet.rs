@@ -404,6 +404,13 @@ pub fn notify(on: bool) {
     let _ = locked(|t| unsafe { (t.notify)(c_int::from(on)) });
 }
 
+/// The caller goes to sleep (the interrupts are on and the last look found nothing): a switch
+/// that polls by a timer is poked once, so that it sends the frames in TX at once.
+pub fn poke_before_sleep() {
+    // SAFETY: the table's function; 2 is the poke before sleep.
+    let _ = locked(|t| unsafe { (t.notify)(2) });
+}
+
 /// The bits of the service's notifications, to the program's stack.
 pub fn absorb(bits: u32) {
     if bits != 0 {
