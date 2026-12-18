@@ -446,6 +446,14 @@ const _: () = assert!(
 /// The least time between two steps of the sweep of the flow table, in nanoseconds, and the
 /// period of its timer when the line is quiet.
 pub const SWEEP_EVERY_NS: u64 = 1_000_000;
+/// The period of the passes of the ENA switch while it polls (the interrupt of the pair closed
+/// while a consumer runs): the passes come from the timer, from a consumer that is about to sleep,
+/// and from the stack, and a frame waits for the next at most this long. The response time of
+/// every consumer and of the stack at the vector's mask is this period and a step (`docs/levels.md`).
+pub const BATCH_PERIOD_NS: u64 = 250_000;
+/// Passes in a row that move no frame before the switch stops polling and opens the interrupt
+/// again (a consumer that runs and has nothing to do, or waits for something else).
+pub const BATCH_QUIET: u8 = 2;
 pub const SWEEP_IDLE_NS: u64 = 100_000_000;
 /// A step of the sweep of the flow table (128 places, up to 32 removals) costs up to 7 200 ticks
 /// under -icount. The switch makes it at the end of a step that is inside the soft share

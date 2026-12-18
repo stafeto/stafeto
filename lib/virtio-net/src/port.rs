@@ -24,7 +24,7 @@
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 use proto_net::switch::{
     self as sw, CELL, CONSUMER_IDLE, COUNTERS, DONE_HEAD, DONE_TAIL, Done, FILL_HEAD, FILL_TAIL,
-    Layout, SWITCH_IDLE, TX_HEAD, TX_TAIL, TxEntry,
+    Layout, SWITCH_ASLEEP, SWITCH_IDLE, SWITCH_POLLING, TX_HEAD, TX_TAIL, TxEntry,
 };
 
 /// Cells of FILL below which the layer copies a frame and returns its
@@ -260,7 +260,15 @@ impl Port {
         self.tx_head = self.tx_next;
         self.word(TX_HEAD).store(self.tx_head, Ordering::Release);
         fence(Ordering::SeqCst);
-        self.word(SWITCH_IDLE).load(Ordering::Relaxed) != 0
+        self.word(SWITCH_IDLE).load(Ordering::Relaxed) == SWITCH_ASLEEP
+    }
+
+    /// Whether the switch keeps the interrupt of the device closed and looks at the rings by a
+    /// timer (`SWITCH_POLLING`): the caller that is about to sleep pokes it, once, after
+    /// `sleep_begin` (its full barrier is the one this read needs), so that the switch opens the
+    /// interrupt again.
+    pub fn switch_polls(&self) -> bool {
+        self.word(SWITCH_IDLE).load(Ordering::Relaxed) == SWITCH_POLLING
     }
 
     /// The consumer is about to wait: flag, full barrier, one more look at
@@ -449,6 +457,12 @@ mod c {
         port().map_or(0, |p| c_int::from(p.tx_flush()))
     }
 
+    /// 1 when the switch polls by a timer and the caller, about to sleep, pokes it.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vnet_port_switch_polls() -> c_int {
+        port().map_or(0, |p| c_int::from(p.switch_polls()))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn vnet_port_work() -> c_int {
         port().map_or(0, |p| c_int::from(p.work()))
@@ -617,7 +631,15 @@ mod tests {
         let len = m.word(e).load(Ordering::Relaxed);
         assert_eq!(len, 60, "length 60, flags 0");
         assert_eq!(m.word(e + 4).load(Ordering::Relaxed), 0);
+        m.word(SWITCH_IDLE).store(SWITCH_POLLING, Ordering::Relaxed);
+        p.tx_submit(60);
+        assert!(!p.tx_flush(), "a polling switch is not poked by a flush");
+        assert!(
+            p.switch_polls(),
+            "and the caller about to sleep sees it polls"
+        );
         m.word(SWITCH_IDLE).store(1, Ordering::Relaxed);
+        assert!(!p.switch_polls());
         p.tx_submit(61);
         assert!(p.tx_flush(), "a sleeping switch is poked");
         assert!(!p.tx_flush(), "nothing pending");

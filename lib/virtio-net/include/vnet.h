@@ -151,6 +151,12 @@ int vnet_port_work(void);
 int vnet_port_sleep_begin(void);
 void vnet_port_sleep_end(void);
 
+/* 1 when the switch keeps the interrupt of the device closed and looks at the rings by a timer
+ * while this consumer runs (the word of its idle flag is 2): a flush does not poke it then, and
+ * the consumer that is about to sleep pokes it once after vnet_port_sleep_begin so that it opens
+ * the interrupt again. */
+int vnet_port_switch_polls(void);
+
 /* 1 when DONE holds an entry now (a look, nothing taken). */
 int vnet_port_rx_pending(void);
 

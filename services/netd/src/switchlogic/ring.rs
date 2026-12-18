@@ -357,7 +357,13 @@ impl ConsumerRing {
     /// The switch's own flag; the full barrier follows the write, and the caller looks at
     /// its inputs again after it.
     pub fn set_switch_idle(&self, idle: bool) {
-        self.mem.store(sw::SWITCH_IDLE, u32::from(idle));
+        self.set_switch_state(u32::from(idle));
+    }
+
+    /// The switch's flag as one of the values of `proto_net::switch` (`SWITCH_ASLEEP`,
+    /// `SWITCH_POLLING`, or 0 for awake), with the same barrier.
+    pub fn set_switch_state(&self, state: u32) {
+        self.mem.store(sw::SWITCH_IDLE, state);
         fence(Ordering::SeqCst);
     }
 }

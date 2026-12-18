@@ -261,8 +261,9 @@ pub(super) fn msi_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Er
 /// the binding's channel closed, and the line stays masked. For an event of
 /// an MSI device WOULD_BLOCK while the ITS has not run the commands of its
 /// mapping (irq_bind returned x4 = 0): the driver asks again before it
-/// unmasks its vector (spec 9). The check reads a register of the ITS and
-/// goes after the section. The binding of the log arms the log's wake when
+/// unmasks its vector (spec 9). The check goes after the section and
+/// reads a register of the ITS only while the mapping has not been seen run
+/// (once it has, one load). The binding of the log arms the log's wake when
 /// it opens, and a ring that holds a record the driver has not passed posts
 /// at once, with this call's way out of the kernel (`log::recheck`, after the
 /// section); an open binding does nothing.

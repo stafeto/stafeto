@@ -9551,6 +9551,57 @@ pub fn waits_for_the_its_are_one_segment_and_portions_do_not_wait(
     })
 }
 
+/// irq_ack of an event whose mapping the kernel has seen run reads no
+/// register of the ITS (kernel decision irq-ack, 2026-12-18): the count of
+/// commands run it saw goes past the mapping's, and the check is one load.
+/// With `its-slow` the first calls say WOULD_BLOCK until the ITS seems to
+/// have run the commands; after the first success the same holds.
+pub fn irq_ack_of_a_mapped_event_reads_no_register(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    cleanup::drain();
+    with_caller(|c| {
+        let (r, h, copy) = resource_and_channel(c)?;
+        let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+        let x = c.call(Call::IrqBind.number(), &[m.0, 0, copy.0, 20, 0, 0]);
+        check(x[0] == 0, "irq_bind of an event failed")?;
+        #[cfg(not(feature = "its-slow"))]
+        check(x[4] == 1, "irq_bind said the mapping was not in force")?;
+        // The first success: with `its-slow` after the reads the ITS seems
+        // slow for.
+        let mut tries = 0;
+        loop {
+            let acked = c.call(Call::IrqAck.number(), &[x[1]]);
+            if acked[0] == 0 {
+                break;
+            }
+            tries += 1;
+            check(
+                cfg!(feature = "its-slow") && tries < 8 * arch::its::SEGMENT_READS,
+                "irq_ack of a mapped event did not succeed",
+            )?;
+        }
+        let before = arch::its::creadr_reads();
+        for _ in 0..1_000 {
+            let acked = c.call(Call::IrqAck.number(), &[x[1]]);
+            check(acked[0] == 0, "irq_ack of a mapped event failed")?;
+        }
+        check(
+            arch::its::creadr_reads() == before,
+            "irq_ack of a mapped event read GITS_CREADR",
+        )?;
+        c.close(Handle(x[1]))?;
+        cleanup::drain();
+        c.close(m)?;
+        for handle in [copy, h, r] {
+            c.close(handle)?;
+        }
+        cleanup::drain();
+        Ok(())
+    })
+}
+
 /// irq_bind of a shared line takes the CPU in x5 (spec 9): a CPU that is
 /// not up, or past the CPUs the kernel starts, is INVALID_ARGS; CPU 0 routes
 /// the line to the boot CPU (its GICD_IROUTER or GICD_ITARGETSR), as a call
