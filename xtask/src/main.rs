@@ -2919,6 +2919,7 @@ commands:
             and HTTPS from the stack in its process: 200 requests, the wake, a
             reload under load, a worker killed, the quit under a download, the
             worker under nobody
+  nginx-probe burst [break]     check 64 guest connections to two nginx workers
   nginx-probe [steps] [MACHINE] run nginx in the guest from ash (boot-nginx-probe.img):
             a master and four workers under nobody with SO_REUSEPORT, 200 requests
             over 16 connections that stay open, 256 KiB answers by digest through

@@ -60,6 +60,8 @@ break-consumer-share-over-budget = []
 break-switch-timer-cancel = []
 # The dump of the send queues and of the records of the interest sets (HOLD 4), for the probe of nginx; no shipped image has it.
 probe-dump = []
+probe-backlog = []
+break-backlog = ["probe-backlog"]
 batch-16 = []
 batch-8 = []
 batch-4 = []

@@ -12,6 +12,54 @@
 /// (16 500 is the margin at which the probes warn); a rebuild is the costly part, so later SYNs reap the rest.
 pub const REBUILD_MAX: u8 = 4;
 
+/// Two fully built reuseport queues cover the 64 connections of #957.
+pub const BACKLOG_MAX: usize = 32;
+
+pub fn wanted(backlog: u32) -> usize {
+    let limit = if cfg!(feature = "break-backlog") {
+        16
+    } else {
+        BACKLOG_MAX
+    };
+    (backlog as usize).clamp(1, limit)
+}
+
+#[cfg(any(test, feature = "probe-backlog"))]
+#[derive(Default)]
+pub struct Occupancy {
+    pub listen: u8,
+    pub syn: u8,
+    pub established: u8,
+    pub closing: u8,
+    pub closed: u8,
+}
+
+#[cfg(any(test, feature = "probe-backlog"))]
+impl core::fmt::Display for Occupancy {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "listen {} syn {} est {} close_wait {} closed {}",
+            self.listen, self.syn, self.established, self.closing, self.closed
+        )
+    }
+}
+
+#[test]
+fn drop_counts_identify_each_state() {
+    let counts = Occupancy {
+        listen: 1,
+        syn: 2,
+        established: 3,
+        closing: 4,
+        closed: 5,
+    };
+    assert_eq!(
+        counts.to_string(),
+        "listen 1 syn 2 est 3 close_wait 4 closed 5"
+    );
+}
+
 /// How long a connection that has not finished its handshake (SYN-RECEIVED)
 /// may stay in a queue, in seconds.
 pub const EMBRYO_S: u64 = 30;
@@ -268,14 +316,14 @@ mod tests {
         assert_eq!(first_build(3), 3);
         assert_eq!(first_build(4), 4);
         assert_eq!(first_build(5), usize::from(REBUILD_MAX));
-        assert_eq!(first_build(16), usize::from(REBUILD_MAX));
+        assert_eq!(first_build(BACKLOG_MAX), usize::from(REBUILD_MAX));
     }
 
     #[test]
     fn the_rest_of_a_backlog_takes_whole_steps_of_builds() {
-        // A queue of 16 is complete after four calls of 4, each within the
+        // A queue of 32 is complete after eight calls of 4, each within the
         // bound of a step, and `missing` counts it down exactly.
-        let wanted = 16u8;
+        let wanted = BACKLOG_MAX as u8;
         let mut have = first_build(usize::from(wanted)) as u8;
         let mut steps = 1;
         while missing(wanted, have) > 0 {
@@ -287,7 +335,7 @@ mod tests {
             assert!(b.tried() <= REBUILD_MAX);
             steps += 1;
         }
-        assert_eq!((have, steps), (16, 4));
+        assert_eq!((have, steps), (32, 8));
     }
 
     #[test]
