@@ -365,9 +365,18 @@ fn place_in(
             At::Bar { id, index, bar } => {
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
-                let b = pci::bar(config, f.at, bar as usize)
-                    .filter(|b| b.base != 0)
-                    .ok_or(refuse(w.name, Cause::NoBar { id, bar }))?;
+                let found_bar = pci::bar(config, f.at, bar as usize).filter(|b| b.base != 0);
+                // A write-combined window exists where the function has its BAR and the
+                // BAR is prefetchable (reads of it may run ahead of the program with no
+                // effect); elsewhere the record has no such window and the service runs
+                // without it (kernel decision llq, 2026-12-18).
+                if w.write_combine {
+                    match found_bar {
+                        Some(b) if b.prefetchable || cfg!(feature = "break-table-wc-any-bar") => {}
+                        _ => continue,
+                    }
+                }
+                let b = found_bar.ok_or(refuse(w.name, Cause::NoBar { id, bar }))?;
                 // Each BAR is measured once.
                 let size = match measured.get(f.at, bar) {
                     Some(size) if !cfg!(feature = "break-measure-twice") => size,
@@ -380,6 +389,11 @@ fn place_in(
                 };
                 enable(config, f.at);
                 enabled.note(f.at);
+                // The window over the whole BAR the walk measured, whatever it is, when the
+                // record wants a part of it at least.
+                if w.write_combine && size < w.base + w.len {
+                    continue;
+                }
                 if size < w.base + w.len && !cfg!(feature = "break-bar-size") {
                     return Err(refuse(
                         w.name,
@@ -403,6 +417,11 @@ fn place_in(
                         } else {
                             w.base
                         },
+                    len: if w.write_combine {
+                        size - w.base
+                    } else {
+                        w.len
+                    },
                     at: At::Fixed,
                     ..*w
                 }
@@ -568,8 +587,62 @@ mod tests {
             base,
             len,
             duplicate: false,
+            write_combine: false,
             at,
         }
+    }
+
+    /// A write-combined window of the first function with `id` over BAR `bar`.
+    fn combined(name: &'static str, id: u32, bar: u8, len: u64) -> Window {
+        Window {
+            write_combine: true,
+            ..window(name, 0, len, At::Bar { id, index: 0, bar })
+        }
+    }
+
+    const ENA_ID: u32 = 0x1d0f_ec20;
+
+    /// A write-combined window is made over a prefetchable BAR, whole as the walk measured
+    /// it, and the other windows of the record keep their places; where the function has
+    /// no such BAR, or the BAR is not prefetchable, the record has no such window.
+    /// Fails under `break-table-wc-any-bar` (the second case).
+    #[test]
+    fn a_write_combined_window_is_made_over_a_prefetchable_bar_only() {
+        let w: &'static [Window] = Box::leak(Box::new([
+            window(
+                "bar",
+                0,
+                0x4000,
+                At::Bar {
+                    id: ENA_ID,
+                    index: 0,
+                    bar: 0,
+                },
+            ),
+            combined("llq", ENA_ID, 2, 0x1000),
+        ]));
+        let t = [record("net", w, &[])];
+        let found = resolve_one(&t, &mut pci::fake::c6g()).unwrap();
+        let made = found.table[0].windows;
+        assert_eq!(made.len(), 2);
+        assert_eq!(
+            (
+                made[1].name,
+                made[1].base,
+                made[1].len,
+                made[1].write_combine
+            ),
+            ("llq", 0x8000_0000, 0x10_0000, true)
+        );
+        // No BAR 2 (a t4g.small).
+        let found = resolve_one(&t, &mut t4g()).unwrap();
+        assert_eq!(found.table[0].windows.len(), 1);
+        assert_eq!(found.table[0].windows[0].name, "bar");
+        // A BAR 2 that is not prefetchable.
+        let mut config = t4g();
+        config.mem32(ENA, 2, 0x8000_0000, 0x10_0000);
+        let found = resolve_one(&t, &mut config).unwrap();
+        assert_eq!(found.table[0].windows.len(), 1);
     }
 
     fn record(

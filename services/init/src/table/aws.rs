@@ -164,6 +164,7 @@ pub const NET: Record = Record {
             base: 0,
             len: ENA_BAR_LEN,
             duplicate: false,
+            write_combine: false,
             at: At::Bar {
                 id: ENA_ID,
                 index: 0,
@@ -175,9 +176,28 @@ pub const NET: Record = Record {
             base: 0,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: At::Config {
                 id: ENA_ID,
                 index: 0,
+            },
+        },
+        // The window of the low latency queues: BAR 2 of the function, the whole of it as the
+        // walk measures it (the length here is the part the record wants at least), write-combined,
+        // and only where the BAR is prefetchable (c6g.medium: 1 MiB; the t4g.small has no BAR 2,
+        // and the service then runs without the queues). Init gives it in the start data with the
+        // device of MSI of the function (`msi`), under which the service pins memory of its
+        // clients for the device (kernel decision llq, 2026-12-18).
+        Window {
+            name: "llq",
+            base: 0,
+            len: PAGE,
+            duplicate: false,
+            write_combine: true,
+            at: At::Bar {
+                id: ENA_ID,
+                index: 0,
+                bar: 2,
             },
         },
     ],
@@ -237,6 +257,7 @@ pub const CONSOLE: Record = Record {
         base: SPCR_PORT,
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     bindings: &[],
@@ -390,6 +411,7 @@ const DATADISK_WINDOWS: &[Window] = &[
         base: 0,
         len: 4 * PAGE,
         duplicate: false,
+        write_combine: false,
         at: At::Bar {
             id: EBS_NVME_ID,
             index: DATA_INDEX,
@@ -401,6 +423,7 @@ const DATADISK_WINDOWS: &[Window] = &[
         base: 0,
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: At::Config {
             id: EBS_NVME_ID,
             index: DATA_INDEX,
@@ -464,6 +487,7 @@ pub const POWER: Record = Record {
         base: GPIO_BASE,
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: At::Fixed,
     }],
     bindings: &[Binding {
@@ -661,6 +685,31 @@ const T4G_SMALL_PAGES: u64 = (2u64 << 30) / PAGE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record of the network service has the window `llq` over BAR 2, write-combined,
+    /// that goes in the start data with the copy `msi` of the device, and the reply to
+    /// REGISTER keeps its four names (kernel decision llq, 2026-12-18).
+    #[test]
+    fn the_network_record_has_the_llq_window_and_the_msi_device() {
+        let llq = NET.windows.iter().find(|w| w.name == "llq").unwrap();
+        assert!(llq.write_combine && !llq.duplicate);
+        assert!(matches!(llq.at, At::Bar { bar: 2, .. }));
+        assert!(crate::table::gives_msi(&NET));
+        let register = NET
+            .windows
+            .iter()
+            .filter(|w| !crate::table::is_start_window(w))
+            .count()
+            + NET.bindings.len();
+        assert_eq!(register, 4);
+        assert!(crate::table::start_data_names(&NET) <= crate::table::START_DATA_MAX);
+        assert!(
+            NET.windows
+                .iter()
+                .filter(|w| w.name == "bar")
+                .all(|w| !w.write_combine)
+        );
+    }
 
     #[test]
     fn the_console_window_is_the_address_of_the_spcr_of_a_t4g() {

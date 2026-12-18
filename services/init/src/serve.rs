@@ -68,7 +68,7 @@ use proto_init::{
 use proto_wire::{Name, Status};
 #[cfg(feature = "dma-watch")]
 use rt::handle::Memory;
-use rt::handle::{Any, Channel, Outgoing, Process, Resource, Thread, Timer};
+use rt::handle::{Any, Channel, MsiDevice, Outgoing, Process, Resource, Thread, Timer};
 use rt::loader::Spawned;
 use rt::service::{Answer, Notice, Pending, Request, Service, Session};
 use rt::startup::Giver;
@@ -108,6 +108,10 @@ pub struct Instance {
     /// Init's own handles to its DMA objects, which go with it, after its
     /// device stopped (worker.rs).
     dma: Kept,
+    /// Init's own handle to the MSI device of a record with a write-combined window
+    /// (`worker::write_combined`): the device holds the pins of the memory its service gave the
+    /// device, and init holds it until the device stopped.
+    msi: Option<Handle<MsiDevice>>,
     channel: Option<Handle<Channel>>,
     started: u64,
     /// Set by the worker right before it lets go of the instance (`release`).
@@ -117,13 +121,14 @@ pub struct Instance {
 impl Instance {
     /// The instance the worker loaded, with init's handles to its DMA
     /// objects.
-    fn loaded(spawned: Spawned, dma: Kept) -> Instance {
+    fn loaded(spawned: Spawned, dma: Kept, msi: Option<Handle<MsiDevice>>) -> Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
             label: spawned.label,
             giver: spawned.giver,
             dma,
+            msi,
             channel: None,
             started: 0,
             released: false,
@@ -149,10 +154,22 @@ impl Instance {
         self.dma.first().and_then(Option::as_ref)
     }
 
+    /// Gives back every pin of the instance's MSI device, once its device stopped (worker.rs).
+    pub fn unpin_all(&mut self) {
+        if let Some(device) = &self.msi {
+            let _ = sys::dma_unpin(device, abi::DMA_UNPIN_ALL);
+        }
+    }
+
     /// Init keeps the instance's DMA objects for good: their handles are
     /// forgotten, so their frames never go back while a device that did
     /// not stop may write them (worker.rs).
     pub fn keep_dma(&mut self) {
+        // The device that did not stop may read the memory pinned to it: init keeps its device
+        // for good as well, with the pins (kernel decision llq, 2026-12-18).
+        if let Some(device) = self.msi.take() {
+            core::mem::forget(device);
+        }
         for d in &mut self.dma {
             if let Some(handle) = d.take() {
                 core::mem::forget(handle);
@@ -1246,8 +1263,8 @@ impl Init {
     /// entry (`run`).
     fn loaded(&mut self, place: usize, result: Loaded) {
         match result {
-            Ok((spawned, dma)) => {
-                self.entries[place].held = Held::Running(Instance::loaded(spawned, dma));
+            Ok((spawned, dma, msi)) => {
+                self.entries[place].held = Held::Running(Instance::loaded(spawned, dma, msi));
                 if self.stopping.is_some() {
                     // It loaded while the system stops: it never runs.
                     self.kill_stopping(place, format_args!("loaded as the system stops, killed"));
@@ -1545,6 +1562,7 @@ impl Init {
             label: ticket,
             giver,
             dma: [const { None }; table::MAX_DMA],
+            msi: None,
             channel: None,
             started: 0,
             released: false,
@@ -2155,7 +2173,18 @@ impl Init {
             names: [None; START_NAMES],
         };
         let mut handles = Outgoing::new();
-        if let Err(e) = self.objects(record, &channel, bound.as_ref(), &mut reply, &mut handles) {
+        let held = self.entries[place]
+            .held
+            .running()
+            .and_then(|i| i.msi.as_ref());
+        if let Err(e) = self.objects(
+            record,
+            &channel,
+            bound.as_ref(),
+            held,
+            &mut reply,
+            &mut handles,
+        ) {
             return refuse(e);
         }
         if let Err(status) = reply.write(r.reply()) {
@@ -2218,16 +2247,19 @@ impl Init {
         record: &Record,
         channel: &Handle<Channel>,
         bound: Option<&Handle<Channel>>,
+        held: Option<&Handle<MsiDevice>>,
         reply: &mut RegisterReply,
         handles: &mut Outgoing,
     ) -> Result<(), Error> {
-        let windows = record.windows.iter().map(|w| w.name);
+        // The windows of the start data (`Window::write_combine`) are not in the reply.
+        let own = || record.windows.iter().filter(|w| !table::is_start_window(w));
+        let windows = own().map(|w| w.name);
         let names = windows.chain(record.bindings.iter().map(|b| b.name));
         for (slot, name) in reply.names.iter_mut().zip(names) {
             *slot = Name::new(name.as_bytes()).ok();
         }
         // The checks of the table keep them within one reply.
-        for w in record.windows {
+        for w in own() {
             let window = sys::device_window_create(&self.resource, w.base, w.len, 0)?;
             let mut rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
             if w.duplicate {
@@ -2247,6 +2279,8 @@ impl Init {
         // The MSI device of the record's function, made at its first event;
         // each binding of an event keeps it, so init's handle goes after the
         // loop.
+        // The MSI device an instance with a write-combined window has since its start (`held`),
+        // which init keeps, serves its events as well.
         let mut msi = None;
         for (i, b) in record.bindings.iter().enumerate() {
             let (through, priority, session) =
@@ -2271,7 +2305,7 @@ impl Init {
             let bound = match b.event() {
                 // The event's LPI goes to the first CPU of the record.
                 Some((rid, event)) => {
-                    let device = match msi.as_ref() {
+                    let device = match held.or(msi.as_ref()) {
                         Some(device) => device,
                         None => msi.insert(sys::msi_create(
                             &self.resource,

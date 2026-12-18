@@ -108,6 +108,7 @@ pub const GPU: Record = Record {
         base: TRANSPORT & !(PAGE - 1),
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     bindings: &[Binding {

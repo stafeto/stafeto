@@ -35,7 +35,7 @@ use init::table::{
 use init::work::{WORKER_IDLE, WORKER_MAX};
 use proto_init::{OWN_ARGS_MAX, ServiceArgs};
 use proto_wire::Writer;
-use rt::handle::{Budget, Channel, Memory, Process, Resource, Thread};
+use rt::handle::{Budget, Channel, Memory, MsiDevice, Process, Resource, Thread};
 use rt::loader::{self, SpawnParams, Spawned};
 use rt::startup::Giver;
 use rt::{Handle, Stack, mmio, sys};
@@ -78,7 +78,7 @@ enum Order {
 /// started yet, whose start data hold its process, its thread, the console
 /// when its record has one, its DMA objects and its arguments, with init's
 /// own handles to the DMA objects; or why not.
-pub type Loaded = Result<(Spawned, Kept), Error>;
+pub type Loaded = Result<(Spawned, Kept, Option<Handle<MsiDevice>>), Error>;
 
 // The check of the table counts the names of the start data against the
 // room of the giver.
@@ -403,7 +403,7 @@ fn load(
     // SAFETY: only the worker maps and uses LOADER_WINDOW.
     let mut spawned = unsafe { loader::spawn(&view(OWN), program, LOADER_WINDOW, params) }?;
     match start_data(record, cpus, instance, &mut spawned) {
-        Ok(kept) => Ok((spawned, kept)),
+        Ok((kept, msi)) => Ok((spawned, kept, msi)),
         Err(e) => {
             let _ = sys::process_kill(&spawned.process);
             Err(e)
@@ -426,7 +426,7 @@ fn start_data(
     cpus: u8,
     instance: u32,
     spawned: &mut Spawned,
-) -> Result<Kept, Error> {
+) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
     budgets(record, cpus, &mut spawned.giver, &resource)?;
@@ -462,6 +462,7 @@ fn start_data(
         own[8 * i..8 * i + 8].copy_from_slice(&pa.to_le_bytes());
         kept[i] = Some(object);
     }
+    let msi = write_combined(record, &mut spawned.giver, &resource)?;
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
     // The process service has the line of the roots its table registers (`table::roots_mask`).
     let mut roots = [0; proto_init::ROOTS_LINE_MAX];
@@ -474,8 +475,52 @@ fn start_data(
         _ => &own[..8 * record.dma.len()],
     };
     set_args(record, instance, &mut spawned.giver, first)?;
-    Ok(kept)
+    Ok((kept, msi))
 }
+
+/// The windows of `record` that map write-combined (`Window::write_combine`) in the start data,
+/// each under its name with MAP_READ, MAP_WRITE and TRANSFER, and the MSI device of the function
+/// of its first event binding, which init makes here and keeps for the instance (`Instance::msi`):
+/// a copy with MANAGE and TRANSFER goes under the name `msi` (kernel decision llq, 2026-12-18).
+/// The service pins the memory its device reads under it, and init gives the pins back once the
+/// device stopped (`stop`). Returns init's device, None for a record without such a window. The
+/// check of the table keeps the names within the room of the giver.
+fn write_combined(
+    record: &Record,
+    giver: &mut Giver,
+    resource: &Handle<Resource>,
+) -> Result<Option<Handle<MsiDevice>>, Error> {
+    if !table::gives_msi(record) {
+        return Ok(None);
+    }
+    for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
+        let window = sys::device_window_create(resource, w.base, w.len, abi::WINDOW_WRITE_COMBINE)?;
+        let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
+        let only = sys::handle_duplicate(&window, rights)?;
+        drop(window);
+        let _ = giver.give(w.name, only.erase());
+    }
+    let Some((rid, _)) = record.bindings.iter().find_map(|b| b.event()) else {
+        return Ok(None);
+    };
+    // The device of an instance that just went is gone once its cleanup ran: a try or two.
+    let mut made = sys::msi_create(resource, rid, table::msi_events(record, rid));
+    for _ in 0..MSI_TRIES {
+        if made != Err(Error::BadState) {
+            break;
+        }
+        let _ = sys::yield_now();
+        made = sys::msi_create(resource, rid, table::msi_events(record, rid));
+    }
+    let device = made?;
+    let copy = sys::handle_duplicate(&device, Rights::MANAGE | Rights::TRANSFER)?;
+    let _ = giver.give(table::MSI, copy.erase());
+    Ok(Some(device))
+}
+
+/// The tries `write_combined` makes at the MSI device while the one of the instance before it
+/// has not gone yet.
+const MSI_TRIES: u32 = 1_000;
 
 /// The time budgets of `record` for an instance on the CPUs `cpus`, made with
 /// `resource` (the right BUDGET is init's alone) and given under their names:
@@ -710,6 +755,9 @@ fn stop(place: usize, mut gone: Instance) {
     if stopped {
         #[cfg(feature = "dma-watch")]
         watch(record, &gone);
+        // The memory of clients the dead service pinned goes back to the clients' owners only
+        // now, with the device stopped (kernel decision llq, 2026-12-18).
+        gone.unpin_all();
     } else {
         gone.keep_dma();
         STUCK.fetch_or(1 << place, Ordering::AcqRel);
