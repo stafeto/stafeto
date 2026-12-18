@@ -1439,3 +1439,476 @@ mod data {
         assert_eq!(model::MSIX_TABLE, 0x2000);
     }
 }
+
+// The queue of sending in the device (LLQ): the driver against the model of the device, which
+// reads the lines from a window of BAR 2 (QEMU has no LLQ: the model is the whole device side).
+
+mod llq {
+    use super::*;
+    use crate::io::{self, BUFFER_LEN, Buffers, HDR_LEN, Io, Push, TxSum};
+    use crate::llq as q;
+    use crate::model::{self, MSIX_TABLE};
+
+    const BUF_PA: u64 = 0x4_3200_0000;
+    /// A second region the bodies of frames lie in, as the cells of a consumer would.
+    const CELL_PA: u64 = 0x4_3400_0000;
+    const MSI: [Option<(u64, u32)>; 2] = [Some((0x0801_0040, 5)), Some((0x0801_0040, 6))];
+
+    struct Rig {
+        model: Model,
+        ena: Ena<Model>,
+        bufs: Buffers,
+        mem: Region,
+        cells: Region,
+    }
+
+    fn scenario() -> Scenario {
+        Scenario {
+            llq: true,
+            llq_window: true,
+            ..Scenario::default()
+        }
+    }
+
+    fn rig_with(scenario: Scenario) -> Rig {
+        let mem = region(io::IO_END, 0x4_3000_0000);
+        let model = Model::new(mem, 0, scenario);
+        let buffers = region(512 * BUFFER_LEN, BUF_PA);
+        let cells = region(16 * 4096, CELL_PA);
+        model.add_region(buffers);
+        model.add_region(cells);
+        model.set_vectors(MSI);
+        let bufs = Buffers {
+            va: buffers.va,
+            pa: buffers.pa,
+            count: 512,
+        };
+        // SAFETY: the region is the model's heap block, which lives on.
+        let mut ena = unsafe { Ena::open(model.platform(), mem, 0) }.unwrap();
+        ena.set_data_path(bufs, Some(MSIX_TABLE)).unwrap();
+        Rig {
+            model,
+            ena,
+            bufs,
+            mem,
+            cells,
+        }
+    }
+
+    fn rig() -> Rig {
+        rig_with(scenario())
+    }
+
+    impl Rig {
+        fn up(&mut self) -> Io<Model> {
+            run(&self.model, &mut self.ena, 2 * S);
+            assert!(self.ena.is_up(), "{:?}", self.model.log_lines());
+            let info = self.ena.io_info().expect("the pair is made");
+            // SAFETY: the model's blocks live on, and the test alone uses the pair.
+            unsafe { Io::new(self.model.platform(), self.mem, self.bufs, info) }
+        }
+
+        fn fill_frame(&self, n: u16, bytes: &[u8]) {
+            let at = self.bufs.va + usize::from(n) * BUFFER_LEN + HDR_LEN;
+            // SAFETY: inside the buffers' block.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+        }
+
+        fn fill_cell(&self, at: usize, bytes: &[u8]) -> u64 {
+            // SAFETY: inside the cells' block.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    (self.cells.va + at) as *mut u8,
+                    bytes.len(),
+                );
+            }
+            self.cells.pa + at as u64
+        }
+    }
+
+    fn frame(seed: u8, len: usize) -> Vec<u8> {
+        (0..len).map(|i| seed.wrapping_add(i as u8)).collect()
+    }
+
+    #[test]
+    fn the_queue_of_sending_is_made_in_the_device_with_what_the_device_listed() {
+        let mut r = rig();
+        let io = r.up();
+        let l = io.llq().expect("the queue is in the device");
+        // The model lists 128 and 256 byte entries, a burst of 512 bytes and both accel flags.
+        assert_eq!(
+            (l.config.entry, l.config.burst, l.config.meta_every_frame),
+            (128, 4, true)
+        );
+        assert_eq!(l.offset, model::LLQ_OFFSET);
+        assert!(has_line(&r.model, "llq on, entry 128, burst 4"));
+        assert!(has_line(&r.model, "llq lists queues 4 depth 1024"));
+        let commands = r.model.commands();
+        let set = commands.iter().filter(|&&c| c == adm::SET_FEATURE).count();
+        assert_eq!(
+            set, 4,
+            "the host info, the groups, the MTU and the LLQ: {commands:?}"
+        );
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_device_with_no_window_given_keeps_the_queue_in_the_host() {
+        let mut r = rig_with(Scenario {
+            llq: true,
+            llq_window: false,
+            ..Scenario::default()
+        });
+        let io = r.up();
+        assert!(io.llq().is_none());
+        assert!(has_line(&r.model, "llq off (no window)"));
+        let set = r
+            .model
+            .commands()
+            .iter()
+            .filter(|&&c| c == adm::SET_FEATURE)
+            .count();
+        assert_eq!(set, 3);
+    }
+
+    #[test]
+    fn a_device_that_lacks_a_setting_keeps_the_queue_in_the_host() {
+        let mut r = rig_with(Scenario {
+            llq_entries: adm::LLQ_ENTRY_192,
+            ..scenario()
+        });
+        let io = r.up();
+        assert!(io.llq().is_none());
+        assert!(has_line(&r.model, "llq off (the device lacks a setting)"));
+    }
+
+    /// A frame of a buffer goes as one line: the meta descriptor, the first descriptor, then the
+    /// header of 96 bytes; the rest of the frame is read by address. Frames of every length go
+    /// out whole, through two wraps of the queue.
+    #[test]
+    fn frames_go_out_whole_as_lines_through_two_wraps_of_the_queue() {
+        let mut r = rig();
+        let mut io = r.up();
+        for sent in 0..600u32 {
+            let n = 256 + (sent % 200) as u16;
+            let f = frame(sent as u8, 20 + (sent as usize % 1480));
+            r.fill_frame(n, &f);
+            assert!(io.tx_submit(n, f.len() as u16), "frame {sent}");
+            assert!(io.tx_bell());
+            let mut back = Vec::new();
+            assert_eq!(io.tx_reclaim(8, |b| back.push(b)).unwrap(), 1);
+            assert_eq!(back, [n]);
+            assert_eq!(r.model.sent_frames().last().unwrap(), &f, "frame {sent}");
+        }
+        assert_eq!(r.model.sent_frames().len(), 600);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The first descriptor says how long the header is, the frame under 96 bytes has no body
+    /// and the header is the whole of it, and a longer one has its header of 96 bytes the same as
+    /// the bytes of the frame (the copy the checks run on).
+    #[test]
+    fn the_header_is_the_first_bytes_of_the_frame_and_a_short_frame_has_no_body() {
+        let mut r = rig();
+        let mut io = r.up();
+        for (n, len) in [(256u16, 60usize), (257, 96), (258, 97), (259, 1514)] {
+            let f = frame(n as u8, len);
+            r.fill_frame(n, &f);
+            assert!(io.tx_submit(n, len as u16));
+            io.tx_bell();
+            assert_eq!(io.tx_reclaim(8, |_| {}).unwrap(), 1);
+            let headers = r.model.0.borrow().llq_headers.clone();
+            let descs = r.model.0.borrow().llq_descs.clone();
+            let h = headers.last().unwrap();
+            assert_eq!(h[..], f[..len.min(96)], "{len}");
+            let d = descs.last().unwrap();
+            // The meta descriptor, then the first, which is also the last of a frame in one piece.
+            assert_eq!(d.len(), 2);
+            let first = d[1];
+            assert_eq!(first[0] & io::TX_LEN_MASK, (len.saturating_sub(96)) as u32);
+            assert_eq!(first[3] >> io::TX_HEADER_LENGTH_SHIFT, len.min(96) as u32);
+            assert_ne!(first[0] & io::TX_LAST, 0);
+        }
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A frame built of a header and pieces of body by address (the cells of a consumer): the
+    /// device reads the pieces in order, and the lines after the first hold the descriptors
+    /// that did not fit in it.
+    #[test]
+    fn a_body_in_pieces_by_address_goes_out_after_its_header() {
+        let mut r = rig();
+        let mut io = r.up();
+        let header = frame(1, 54);
+        let mut want = header.clone();
+        let mut body = Vec::new();
+        // Six pieces make seven descriptors with the meta: two lines of 128 bytes besides the
+        // first, which holds two.
+        for k in 0..6usize {
+            let bytes = frame(10 + k as u8, 100 + 37 * k);
+            let pa = r.fill_cell(k * 2048, &bytes);
+            body.push((pa, bytes.len() as u16));
+            want.extend_from_slice(&bytes);
+        }
+        assert!(io.tx_push(&Push {
+            header: &header,
+            body: &body,
+            req: 300,
+            sum: TxSum::default(),
+        }));
+        io.tx_bell();
+        assert_eq!(r.model.sent_frames().last().unwrap(), &want);
+        let mut back = Vec::new();
+        assert_eq!(io.tx_reclaim(8, |b| back.push(b)).unwrap(), 1);
+        assert_eq!(back, [300]);
+        // 7 descriptors: 2 in the first line, 5 in the next (8 fit): two lines, one ring.
+        assert_eq!(io.tx_held(), 0);
+        assert_eq!(r.model.0.borrow().llq_rings, [2]);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The device lists a burst of 4 lines: the driver rings before the line that would pass it,
+    /// so no doorbell announces more than 4. Fails under `break-llq-burst`.
+    #[test]
+    fn no_doorbell_announces_more_lines_than_a_burst() {
+        let mut r = rig();
+        let mut io = r.up();
+        for k in 0..10u16 {
+            let n = 256 + k;
+            r.fill_frame(n, &frame(k as u8, 200));
+            assert!(io.tx_submit(n, 200), "frame {k}");
+        }
+        io.tx_bell();
+        let rings = r.model.0.borrow().llq_rings.clone();
+        assert!(rings.iter().all(|&l| l <= 4), "{rings:?}");
+        assert_eq!(rings.iter().map(|&l| u32::from(l)).sum::<u32>(), 10);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+        assert_eq!(r.model.sent_frames().len(), 10);
+    }
+
+    /// The doorbell comes after a barrier that follows the stores to the window. Fails under
+    /// `break-llq-no-wmb`.
+    #[test]
+    fn the_doorbell_comes_after_a_barrier() {
+        let mut r = rig();
+        let mut io = r.up();
+        r.fill_frame(256, &frame(3, 300));
+        assert!(io.tx_submit(256, 300));
+        assert!(io.tx_bell());
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A device that caches the meta descriptor gets one when the offsets change and not for a
+    /// frame like the one before it.
+    #[test]
+    fn a_device_that_caches_the_meta_descriptor_gets_it_when_it_changes() {
+        let mut r = rig_with(Scenario {
+            llq_accel: 1 << adm::LLQ_LIMIT_TX_BURST,
+            ..scenario()
+        });
+        let mut io = r.up();
+        assert!(!io.llq().unwrap().config.meta_every_frame);
+        let sum = TxSum {
+            l3_off: 14,
+            l3_len: 20,
+            l4_words: 5,
+            l3_sum: true,
+            l4: Some(io::L4::Tcp),
+            df: true,
+        };
+        let header = frame(1, 54);
+        for (k, sum) in [sum, sum, TxSum::default()].into_iter().enumerate() {
+            assert!(io.tx_push(&Push {
+                header: &header,
+                body: &[],
+                req: 400 + k as u16,
+                sum,
+            }));
+            io.tx_bell();
+            io.tx_reclaim(8, |_| {}).unwrap();
+        }
+        let descs = r.model.0.borrow().llq_descs.clone();
+        // With a meta descriptor, the first of the frame is the meta; without, the data's.
+        assert_eq!(
+            descs.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 1, 2],
+            "meta, none, meta again"
+        );
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The offload words: the lengths of the headers in the meta descriptor, and the flags of
+    /// the sums, the protocols and DF in the first descriptor.
+    #[test]
+    fn the_sums_asked_of_the_device_are_in_the_meta_descriptor_and_the_first() {
+        let mut r = rig();
+        let mut io = r.up();
+        let sum = TxSum {
+            l3_off: 14,
+            l3_len: 20,
+            l4_words: 5,
+            l3_sum: true,
+            l4: Some(io::L4::Tcp),
+            df: true,
+        };
+        let header = frame(1, 54);
+        assert!(io.tx_push(&Push {
+            header: &header,
+            body: &[],
+            req: 7,
+            sum,
+        }));
+        io.tx_bell();
+        let descs = r.model.0.borrow().llq_descs.clone();
+        let (meta, first) = (descs[0][0], descs[0][1]);
+        assert_eq!(meta[2], 20 | 14 << 8 | 5 << 16);
+        assert_ne!(meta[0] & io::TX_META_DESC, 0);
+        // l3 = IPv4 (8), DF, l4 = TCP (12), the sums of the header and of the segment.
+        assert_eq!(first[1] & 0xF, 8);
+        assert_ne!(first[1] & 1 << 4, 0);
+        assert_eq!(first[1] >> 8 & 0x1F, 12);
+        assert_ne!(first[1] & 1 << 13, 0);
+        assert_ne!(first[1] & 1 << 14, 0);
+        assert_eq!(first[1] & 1 << 17, 0, "the device sums the whole segment");
+        assert_eq!(first[1] >> io::TX_REQ_ID_LO_SHIFT, 7);
+    }
+
+    #[test]
+    fn a_push_the_queue_cannot_take_is_refused_and_changes_nothing() {
+        let mut r = rig();
+        let mut io = r.up();
+        let long = frame(1, 97);
+        let ok = frame(1, 54);
+        let piece = (r.cells.pa, 100u16);
+        for (header, body) in [
+            (&long[..], &[][..]),
+            (&ok[..], &[(r.cells.pa, 0u16)][..]),
+            (&[][..], &[][..]),
+            (&ok[..], &[piece; io::BODY_MAX + 1][..]),
+        ] {
+            assert!(!io.tx_push(&Push {
+                header,
+                body,
+                req: 5,
+                sum: TxSum::default(),
+            }));
+        }
+        assert!(!io.tx_bell_due());
+        // The same request twice before its completion is refused.
+        assert!(io.tx_push(&Push {
+            header: &ok,
+            body: &[piece],
+            req: 5,
+            sum: TxSum::default(),
+        }));
+        assert!(!io.tx_push(&Push {
+            header: &ok,
+            body: &[piece],
+            req: 5,
+            sum: TxSum::default(),
+        }));
+    }
+
+    /// The queue holds 256 lines: a frame is refused for want of room, not accepted over the head.
+    #[test]
+    fn a_full_queue_refuses_the_frame() {
+        let mut r = rig();
+        let mut io = r.up();
+        let ok = frame(1, 54);
+        let mut taken = 0;
+        for k in 0..400u16 {
+            if io.tx_push(&Push {
+                header: &ok,
+                body: &[],
+                req: k,
+                sum: TxSum::default(),
+            }) {
+                taken += 1;
+            } else {
+                break;
+            }
+            // The device completes nothing: the doorbell is not rung past the burst only.
+            if k % 4 == 3 {
+                io.tx_bell();
+            }
+        }
+        assert_eq!(taken, 256, "one line each");
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_window_takes_words_in_range_and_refuses_the_rest() {
+        let mut words = vec![0u64; 8];
+        // SAFETY: the vector lives through the test.
+        let w = unsafe { q::Window::new(words.as_mut_ptr() as usize, 64) };
+        assert!(w.write_words(0, &[1, 2, 3]));
+        assert!(w.write_words(40, &[9, 9, 9]));
+        assert!(!w.write_words(48, &[1, 2, 3]), "past the end");
+        assert!(!w.write_words(4, &[1]), "off a word");
+        assert!(!w.write_words(usize::MAX - 3, &[1]), "the offset wraps");
+        assert_eq!(words[..3], [1, 2, 3]);
+        assert_eq!(words[5..], [9, 9, 9]);
+    }
+
+    #[test]
+    fn what_the_device_lists_decides_the_choice() {
+        let caps = q::Caps {
+            max_queues: 4,
+            max_depth: 1024,
+            header_location: adm::LLQ_INLINE_HEADER,
+            entry_sizes: adm::LLQ_ENTRY_128 | adm::LLQ_ENTRY_256,
+            descs_before: adm::LLQ_BEFORE_2,
+            stride: adm::LLQ_MULTIPLE_DESCS,
+            accel_flags: 3,
+            burst_bytes: 1024,
+        };
+        let c = caps.choose().unwrap();
+        assert_eq!(
+            (c.entry, c.burst, c.header_max(), c.per_line()),
+            (128, 8, 96, 8)
+        );
+        let only_256 = q::Caps {
+            entry_sizes: adm::LLQ_ENTRY_256,
+            ..caps
+        };
+        assert_eq!(only_256.choose().unwrap().entry, 256);
+        assert_eq!(only_256.choose().unwrap().header_max(), 224);
+        for bad in [
+            q::Caps {
+                max_queues: 0,
+                ..caps
+            },
+            q::Caps {
+                max_depth: 128,
+                ..caps
+            },
+            q::Caps {
+                header_location: 2,
+                ..caps
+            },
+            q::Caps {
+                descs_before: 4,
+                ..caps
+            },
+            q::Caps { stride: 1, ..caps },
+            q::Caps {
+                entry_sizes: adm::LLQ_ENTRY_192,
+                ..caps
+            },
+        ] {
+            assert!(bad.choose().is_none(), "{bad:?}");
+        }
+        let unlimited = q::Caps {
+            accel_flags: 1,
+            ..caps
+        };
+        assert_eq!(unlimited.choose().unwrap().burst, 0);
+        // The lines a frame of so many descriptors takes.
+        let c = caps.choose().unwrap();
+        assert_eq!(
+            [1, 2, 3, 10, 11, 18].map(|d| c.lines_for(d)),
+            [1, 1, 2, 2, 3, 3]
+        );
+    }
+}

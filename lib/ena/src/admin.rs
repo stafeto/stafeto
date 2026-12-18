@@ -177,6 +177,31 @@ pub const AENQ_ENABLED: usize = 4;
 pub const LLQ_MAX_NUM: usize = 0;
 pub const LLQ_MAX_DEPTH: usize = 4;
 pub const LLQ_HEADER_LOCATION: usize = 8;
+/// The rest of `ena_admin_feature_llq_desc` (16 bits each unless said): `header_location_ctrl_enabled`
+/// 10, `entry_size_ctrl_supported` 12, `entry_size_ctrl_enabled` 14, `desc_num_before_header_supported`
+/// 16, `desc_num_before_header_enabled` 18, `descriptors_stride_ctrl_supported` 20,
+/// `descriptors_stride_ctrl_enabled` 22, the accel mode at 28: `supported_flags` 28 and
+/// `max_tx_burst_size` (bytes) 30 in an answer, `enabled_flags` 28 in a set.
+pub const LLQ_HEADER_ENABLED: usize = 10;
+pub const LLQ_ENTRY_SUPPORTED: usize = 12;
+pub const LLQ_ENTRY_ENABLED: usize = 14;
+pub const LLQ_BEFORE_SUPPORTED: usize = 16;
+pub const LLQ_BEFORE_ENABLED: usize = 18;
+pub const LLQ_STRIDE_SUPPORTED: usize = 20;
+pub const LLQ_STRIDE_ENABLED: usize = 22;
+pub const LLQ_ACCEL_FLAGS: usize = 28;
+pub const LLQ_ACCEL_BURST: usize = 30;
+/// The values of the bitfields: the header inline (`ena_admin_llq_header_location`), the sizes of
+/// an entry, 2 descriptors before the header, several descriptors to an entry
+/// (`ena_admin_llq_stride_ctrl`), and the bits of the accel mode (`ena_admin_accel_mode_feat`).
+pub const LLQ_INLINE_HEADER: u16 = 1;
+pub const LLQ_ENTRY_128: u16 = 1;
+pub const LLQ_ENTRY_192: u16 = 2;
+pub const LLQ_ENTRY_256: u16 = 4;
+pub const LLQ_BEFORE_2: u16 = 2;
+pub const LLQ_MULTIPLE_DESCS: u16 = 2;
+pub const LLQ_DISABLE_META_CACHING: u16 = 0;
+pub const LLQ_LIMIT_TX_BURST: u16 = 1;
 
 /// `ena_admin_get_feature_link_desc`, from `ACQ_DATA`: `speed` (Mb/s) 0,
 /// `supported` 4, `flags` 8.
@@ -290,6 +315,8 @@ pub const SQ_DIRECTION_RX: u8 = 2;
 /// enum ena_admin_placement_policy_type, and enum
 /// ena_admin_completion_policy_type with the shift of its field.
 pub const PLACEMENT_HOST: u8 = 1;
+/// `ENA_ADMIN_PLACEMENT_POLICY_DEV`: the queue lies in the device (LLQ).
+pub const PLACEMENT_DEVICE: u8 = 3;
 pub const COMPLETION_POLICY_DESC: u8 = 0;
 pub const COMPLETION_POLICY_SHIFT: u8 = 4;
 pub const SQ_PHYSICALLY_CONTIGUOUS: u8 = 1;
@@ -304,6 +331,10 @@ pub const CQ_RESP_UNMASK: usize = 12;
 /// `sq_doorbell_offset` 4.
 pub const SQ_RESP_IDX: usize = 0;
 pub const SQ_RESP_DB: usize = 4;
+/// The rest of the answer for a queue in the device: `llq_descriptors_offset` 8 and
+/// `llq_headers_offset` 12, offsets in BAR 2.
+pub const SQ_RESP_LLQ_DESCS: usize = 8;
+pub const SQ_RESP_LLQ_HEADERS: usize = 12;
 
 /// An entry of an MSI-X table is 16 bytes (PCI Local Bus 3.0, 6.8.2).
 pub const MSIX_ENTRY: usize = 16;

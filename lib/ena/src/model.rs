@@ -26,6 +26,7 @@ use core::fmt;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::string::{String, ToString};
+use std::vec;
 use std::vec::Vec;
 
 const MS: u64 = 1_000_000;
@@ -69,6 +70,15 @@ pub struct Scenario {
     pub link_event: bool,
     /// The device says it needs no hint-less commands: LLQ is listed.
     pub llq: bool,
+    /// The platform gives the driver a window of BAR 2 (`Platform::llq_window`), so that the
+    /// driver puts the queue of sending in the device. QEMU has no LLQ: this model is the whole
+    /// of the device side of it (docs/ena.md).
+    pub llq_window: bool,
+    /// The bytes of a burst the device lists (0 for no limit), and the sizes of an entry (the
+    /// bits of `ena_admin_llq_ring_entry_size`) and the accel flags it lists.
+    pub llq_burst_bytes: u16,
+    pub llq_entries: u16,
+    pub llq_accel: u16,
     /// The device's `missing_tx_completion_timeout` hint in ms (0 not given, 0xFFFF no check).
     pub hint_missing_tx_ms: u16,
     /// The device's `missed_tx_completion_count_threshold_to_reset` hint, 0 for none.
@@ -98,6 +108,10 @@ impl Default for Scenario {
             readless_drop: 0,
             link_event: true,
             llq: false,
+            llq_window: false,
+            llq_burst_bytes: 512,
+            llq_entries: adm::LLQ_ENTRY_128 | adm::LLQ_ENTRY_256,
+            llq_accel: 1 << adm::LLQ_DISABLE_META_CACHING | 1 << adm::LLQ_LIMIT_TX_BURST,
             hint_missing_tx_ms: 5_000,
             hint_missing_tx_count: 0,
             lose_tx_completions: false,
@@ -134,6 +148,8 @@ struct Sq {
     /// The descriptors the device has taken, and the tail the driver last rang.
     head: u16,
     tail: u16,
+    /// The queue lies in the device (LLQ): its lines are in the window of BAR 2.
+    device: bool,
 }
 
 struct Answer {
@@ -219,7 +235,27 @@ pub struct Inner {
     /// The completions of sending the device holds back (`Scenario::lose_tx_completions`): the
     /// completion queue and the entry.
     held: Vec<(usize, Vec<u8>)>,
+    /// BAR 2: the window the lines of a queue in the device are written to, as words (the
+    /// driver writes it in 64-bit stores and never reads it), and what the driver set for
+    /// LLQ: the entry size in bytes and the accel flags enabled, None until it did.
+    llq_mem: Vec<u64>,
+    llq_set: Option<(u16, u16)>,
+    /// Barriers the driver made since the last doorbell of sending.
+    wmbs: u32,
+    /// The lines the doorbells of sending announced, one entry for each ring, and the lines of
+    /// each announced frame (the model reads whole frames from the lines).
+    pub llq_rings: Vec<u16>,
+    /// The meta descriptors and the first descriptors of the frames the device read from the
+    /// lines, as words (the meta first, when the frame has one): what the driver asked for.
+    pub llq_descs: Vec<Vec<[u32; 4]>>,
+    /// The headers the device read from the lines.
+    pub llq_headers: Vec<Vec<u8>>,
 }
+
+/// The offset of the lines in the window the model gives (`llq_descriptors_offset`), and its
+/// size in bytes.
+pub const LLQ_OFFSET: u32 = 0x4000;
+pub const LLQ_BYTES: usize = 0x4000 + 256 * 256;
 
 /// The model, shared by the test and the platform the driver holds.
 #[derive(Clone)]
@@ -284,6 +320,12 @@ impl Model {
             quiet: true,
             sum_checked: false,
             held: Vec::new(),
+            llq_mem: vec![0; LLQ_BYTES / 8],
+            llq_set: None,
+            wmbs: 0,
+            llq_rings: Vec::new(),
+            llq_descs: Vec::new(),
+            llq_headers: Vec::new(),
         })))
     }
 
@@ -465,6 +507,20 @@ impl Platform for Model {
 
     fn io_state(&self, up: Option<&io::Info>) {
         self.0.borrow_mut().io_states.push(up.is_some());
+    }
+
+    fn wmb(&self) {
+        self.0.borrow_mut().wmbs += 1;
+    }
+
+    fn llq_window(&self) -> Option<crate::llq::Window> {
+        let mut m = self.0.borrow_mut();
+        if !m.scenario.llq_window {
+            return None;
+        }
+        // SAFETY: the memory is the model's vector, which does not move or shrink while the
+        // model lives; the driver writes it and the model reads it, in one thread.
+        Some(unsafe { crate::llq::Window::new(m.llq_mem.as_mut_ptr() as usize, LLQ_BYTES) })
     }
 
     fn io_quiet(&self) -> bool {
@@ -812,6 +868,12 @@ impl Inner {
         let depth = u16::from_le_bytes([cmd[adm::SQ_DEPTH], cmd[adm::SQ_DEPTH + 1]]);
         let base = Self::addr_at(cmd, adm::SQ_BA);
         let rx = direction == adm::SQ_DIRECTION_RX;
+        let placement = cmd[adm::SQ_CAPS_2] & 0xF;
+        let device = placement == adm::PLACEMENT_DEVICE;
+        if device && (rx || self.llq_set.is_none()) {
+            self.violations_push("a queue in the device without LLQ set, or for receiving");
+            return adm::ILLEGAL_PARAMETER;
+        }
         let cq_ok = self
             .cqs
             .get(usize::from(cq))
@@ -819,25 +881,31 @@ impl Inner {
         if depth != io::DEPTH
             || !(direction == adm::SQ_DIRECTION_TX || rx)
             || !cq_ok
-            || cmd[adm::SQ_CAPS_2] & 0xF != adm::PLACEMENT_HOST
+            || !(placement == adm::PLACEMENT_HOST || device)
             || cmd[adm::SQ_CAPS_3] & 1 != 1
             || self.sqs.len() >= 2
         {
             self.violations_push("a submission queue asked for with a wrong field");
             return adm::ILLEGAL_PARAMETER;
         }
-        self.check_pa(base, "a submission queue");
+        if !device {
+            self.check_pa(base, "a submission queue");
+        }
         let idx = self.sqs.len() as u16;
         self.sqs.push(Sq {
             base,
             cq,
             rx,
+            device,
             ..Sq::default()
         });
         let body = &mut out[adm::ACQ_DATA..];
         body[adm::SQ_RESP_IDX..][..2].copy_from_slice(&idx.to_le_bytes());
         let db = if rx { DB_RX } else { DB_TX };
         body[adm::SQ_RESP_DB..][..4].copy_from_slice(&db.to_le_bytes());
+        if device {
+            body[adm::SQ_RESP_LLQ_DESCS..][..4].copy_from_slice(&LLQ_OFFSET.to_le_bytes());
+        }
         adm::SUCCESS
     }
 
@@ -901,6 +969,10 @@ impl Inner {
         if rx {
             return;
         }
+        if self.sqs[i].device {
+            self.llq_bell(i);
+            return;
+        }
         while self.sqs[i].head != self.sqs[i].tail {
             let q = self.sqs[i];
             // The descriptors of one frame: the first with the first flag and the request of the
@@ -948,6 +1020,138 @@ impl Inner {
                 self.violations_push("a frame of sending longer than the MTU");
             }
             self.sent.push(frame);
+            self.sqs[i].head = at;
+            let mut c = vec_of(io::TX_CDESC);
+            c[io::TX_CDESC_REQ_ID..][..2].copy_from_slice(&(req as u16).to_le_bytes());
+            if self.scenario.lose_tx_completions {
+                self.held.push((usize::from(q.cq), c));
+                continue;
+            }
+            self.post(usize::from(q.cq), c, |e, p| {
+                e[io::TX_CDESC_FLAGS] = u8::from(p);
+            });
+        }
+    }
+
+    /// The doorbell of a queue in the device: the lines from the head to the tail are read from
+    /// the window, frame by frame, as the device does. Checks what the reference driver does and
+    /// the specification asks: the barrier before the doorbell, at most one burst of lines
+    /// between two doorbells, the phase of every descriptor, the first, last and completion
+    /// flags in their places, the header no longer than the first line holds.
+    fn llq_bell(&mut self, i: usize) {
+        let q = self.sqs[i];
+        let (entry, flags) = self.llq_set.expect("a queue in the device");
+        let entry = usize::from(entry);
+        let new = q.tail.wrapping_sub(q.head);
+        if self.wmbs == 0 && new != 0 {
+            self.violations_push("a doorbell for new lines of sending with no barrier before it");
+        }
+        self.wmbs = 0;
+        self.llq_rings.push(new);
+        let burst = self.scenario.llq_burst_bytes / entry as u16;
+        if flags & 1 << adm::LLQ_LIMIT_TX_BURST != 0 && burst > 0 && new > burst {
+            self.violations_push("a doorbell for more lines than a burst the device allows");
+        }
+        let mut at = q.head;
+        let line_words = entry / 8;
+        let word = |m: &Inner, line: u16, k: usize| -> u64 {
+            let slot = usize::from(line % io::DEPTH);
+            m.llq_mem[(LLQ_OFFSET as usize + slot * entry) / 8 + k]
+        };
+        let desc = |m: &Inner, line: u16, slot: usize| -> [u32; 4] {
+            let (a, b) = (word(m, line, 2 * slot), word(m, line, 2 * slot + 1));
+            [a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32]
+        };
+        let phase_of = |line: u16| u32::from((line / io::DEPTH).is_multiple_of(2));
+        while at != q.tail {
+            let first_line = at;
+            let mut descs: Vec<[u32; 4]> = Vec::new();
+            let mut header = Vec::new();
+            let mut frame_descs = 0usize;
+            let mut meta = false;
+            let mut hdr_len = 0usize;
+            let mut req = 0usize;
+            let mut body: Vec<(u64, usize)> = Vec::new();
+            let mut closed = false;
+            let mut line = at;
+            let mut slot = 0;
+            while !closed {
+                if line == q.tail {
+                    self.violations_push("a frame in the lines without its last descriptor");
+                    return;
+                }
+                let room = if line == first_line {
+                    crate::llq::BEFORE
+                } else {
+                    entry / crate::llq::DESC
+                };
+                while slot < room {
+                    let d = desc(self, line, slot);
+                    slot += 1;
+                    if d[0] >> io::TX_PHASE_SHIFT & 1 != phase_of(line) {
+                        self.violations_push("a descriptor in the lines with the wrong phase");
+                        return;
+                    }
+                    descs.push(d);
+                    let n = descs.len() - 1;
+                    if d[0] & io::TX_META_DESC != 0 {
+                        if n != 0 {
+                            self.violations_push("a meta descriptor that is not the first");
+                            return;
+                        }
+                        meta = true;
+                        continue;
+                    }
+                    frame_descs += 1;
+                    let first = frame_descs == 1;
+                    if (d[0] & io::TX_COMP_REQ != 0) != first {
+                        self.violations_push("the completion request in the wrong descriptor");
+                    }
+                    if first {
+                        hdr_len = (d[3] >> io::TX_HEADER_LENGTH_SHIFT) as usize;
+                        req = ((d[1] & io::TX_REQ_ID_LO_MASK) >> io::TX_REQ_ID_LO_SHIFT
+                            | (d[0] & io::TX_REQ_ID_HI_MASK) >> io::TX_REQ_ID_HI_SHIFT << 10)
+                            as usize;
+                        if (d[0] & io::TX_FIRST != 0) == meta {
+                            self.violations_push("the first flag in the wrong descriptor");
+                        }
+                    }
+                    let len = (d[0] & io::TX_LEN_MASK) as usize;
+                    if len > 0 {
+                        let pa = u64::from(d[2]) | u64::from(d[3] & io::TX_ADDR_HI_MASK) << 32;
+                        body.push((pa, len));
+                    }
+                    if d[0] & io::TX_LAST != 0 {
+                        closed = true;
+                        break;
+                    }
+                }
+                if line == first_line {
+                    // The header sits after the descriptors of the first line.
+                    if hdr_len > entry - crate::llq::BEFORE * crate::llq::DESC {
+                        self.violations_push("a header longer than the first line holds");
+                        return;
+                    }
+                    for k in crate::llq::BEFORE * 2..line_words {
+                        header.extend_from_slice(&word(self, line, k).to_le_bytes());
+                    }
+                    header.truncate(hdr_len);
+                }
+                line = line.wrapping_add(1);
+                slot = 0;
+            }
+            let mut frame = header.clone();
+            for &(pa, len) in &body {
+                self.check_pa(pa, "a body of sending");
+                frame.extend_from_slice(&self.mem_get(self.va(pa), len));
+            }
+            if self.mtu != 0 && frame.len() > self.mtu as usize + 14 {
+                self.violations_push("a frame of sending longer than the MTU");
+            }
+            self.llq_descs.push(descs);
+            self.llq_headers.push(header);
+            self.sent.push(frame);
+            at = line;
             self.sqs[i].head = at;
             let mut c = vec_of(io::TX_CDESC);
             c[io::TX_CDESC_REQ_ID..][..2].copy_from_slice(&(req as u16).to_le_bytes());
@@ -1105,7 +1309,19 @@ impl Inner {
                 body[adm::HINT_MISSING_TX_COUNT..][..2]
                     .copy_from_slice(&self.scenario.hint_missing_tx_count.to_le_bytes());
             }
-            adm::LLQ => put32(body, adm::LLQ_MAX_NUM, 4),
+            adm::LLQ => {
+                put32(body, adm::LLQ_MAX_NUM, 4);
+                put32(body, adm::LLQ_MAX_DEPTH, 1024);
+                let put16 = |b: &mut [u8], at: usize, v: u16| {
+                    b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+                };
+                put16(body, adm::LLQ_HEADER_LOCATION, adm::LLQ_INLINE_HEADER);
+                put16(body, adm::LLQ_ENTRY_SUPPORTED, self.scenario.llq_entries);
+                put16(body, adm::LLQ_BEFORE_SUPPORTED, adm::LLQ_BEFORE_2 | 4);
+                put16(body, adm::LLQ_STRIDE_SUPPORTED, adm::LLQ_MULTIPLE_DESCS | 1);
+                put16(body, adm::LLQ_ACCEL_FLAGS, self.scenario.llq_accel);
+                put16(body, adm::LLQ_ACCEL_BURST, self.scenario.llq_burst_bytes);
+            }
             adm::LINK_CONFIG => put32(body, adm::LINK_SPEED, 25_000),
             _ => return adm::UNSUPPORTED_OPCODE,
         }
@@ -1124,6 +1340,27 @@ impl Inner {
                 self.next_keep_ns = self.now + 1_000 * MS;
             }
             adm::MTU => self.mtu = word(adm::FEAT_DATA + adm::MTU_VALUE),
+            adm::LLQ => {
+                let half = |at: usize| {
+                    u16::from_le_bytes([cmd[adm::FEAT_DATA + at], cmd[adm::FEAT_DATA + at + 1]])
+                };
+                let entry = match half(adm::LLQ_ENTRY_ENABLED) {
+                    x if x == adm::LLQ_ENTRY_128 => 128,
+                    x if x == adm::LLQ_ENTRY_256 => 256,
+                    _ => 0,
+                };
+                if half(adm::LLQ_HEADER_ENABLED) != adm::LLQ_INLINE_HEADER
+                    || entry == 0
+                    || half(adm::LLQ_ENTRY_ENABLED) & self.scenario.llq_entries == 0
+                    || half(adm::LLQ_BEFORE_ENABLED) != adm::LLQ_BEFORE_2
+                    || half(adm::LLQ_STRIDE_ENABLED) != adm::LLQ_MULTIPLE_DESCS
+                    || half(adm::LLQ_ACCEL_FLAGS) & !self.scenario.llq_accel != 0
+                {
+                    self.violations_push("LLQ set with a setting the device does not list");
+                    return adm::ILLEGAL_PARAMETER;
+                }
+                self.llq_set = Some((entry, half(adm::LLQ_ACCEL_FLAGS)));
+            }
             adm::HOST_ATTR_CONFIG => {
                 // As the device: OS type 0 is refused.
                 let pa = u64::from(word(adm::FEAT_DATA + adm::HOST_OS_INFO_BA))
