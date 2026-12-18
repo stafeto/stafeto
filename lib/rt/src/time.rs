@@ -48,6 +48,20 @@ pub fn now() -> u64 {
     ticks
 }
 
+/// The counter without the ISB of `now`. The ISB drains the pipeline (16.5 ns against 0.5 ns for
+/// the bare read in a loop on Apple silicon), and what it buys is the order against the
+/// instructions before the read. The read may then be taken a little early, by the instructions
+/// in flight (tens of nanoseconds), never late, and two such reads may come out of order: a caller
+/// subtracts with `saturating_sub`. For budgets and soft shares of time, where that much does not
+/// matter; a deadline taken from the read (`reached`) and a span a probe reports use `now`.
+#[inline(always)]
+pub fn now_relaxed() -> u64 {
+    let ticks: u64;
+    // SAFETY: reading the counter has no side effects.
+    unsafe { asm!("mrs {}, cntvct_el0", out(reg) ticks, options(nostack, preserves_flags)) };
+    ticks
+}
+
 /// The counter's frequency in Hz, CNTFRQ_EL0.
 pub fn frequency() -> u64 {
     let hz: u64;

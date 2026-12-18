@@ -108,6 +108,9 @@ impl Routed {
         self.period = Period::with_share(share);
     }
 
+    /// `ticks` and `nanos` are the clock of the step (the target gives the reads without the
+    /// ISB, `rt::time::now_relaxed`: two reads may come out of order, so spans are taken with
+    /// `saturating_sub`).
     pub fn new(tables: Tables<'static>, ticks: fn() -> u64, nanos: fn() -> u64) -> Routed {
         Routed {
             tables,
@@ -214,7 +217,10 @@ impl Routed {
             // A frame turned into the tables costs a copy and a route as a frame of a consumer
             // does: past the first few the step goes on only while it is short.
             taken += usize::from(turned);
-            if turned && !books::may_take(taken, SWITCH_BASE, self.over_soft()) {
+            // The clock is read only past the base: below it the answer is "not over".
+            if turned
+                && !books::may_take(taken, SWITCH_BASE, taken >= SWITCH_BASE && self.over_soft())
+            {
                 sub_budget = 0;
             }
         }
@@ -407,7 +413,10 @@ impl Routed {
         stats: &Stats,
     ) -> bool {
         let cap = self.consumer_cap();
-        self.period.refresh((self.nanos)());
+        // One clock read per entry: the end of an entry is the start of the next (the loop
+        // between them is a few instructions, charged to the consumer that follows).
+        let mut clock = (self.nanos)();
+        self.period.refresh(clock);
         let mut budget = SWITCH_CTX;
         let mut taken = 0;
         let mut progressed = true;
@@ -420,7 +429,7 @@ impl Routed {
                     break;
                 }
                 // Frames past the first few go on only while the step is short.
-                if !books::may_take(taken, SWITCH_BASE, self.over_soft()) {
+                if !books::may_take(taken, SWITCH_BASE, taken >= SWITCH_BASE && self.over_soft()) {
                     budget = 0;
                     break;
                 }
@@ -440,7 +449,7 @@ impl Routed {
                 let Some(x) = self.tables.consumers[c].as_mut() else {
                     continue;
                 };
-                let began = (self.nanos)();
+                let began = clock;
                 match x.ring.take_tx(&mut self.scratch) {
                     Tx::Empty => {}
                     Tx::Refused => {
@@ -480,7 +489,8 @@ impl Routed {
                         }
                     }
                 }
-                self.period.spend((self.nanos)().wrapping_sub(began));
+                clock = (self.nanos)();
+                self.period.spend(clock.saturating_sub(began));
             }
         }
         self.budget_hit = spent;
