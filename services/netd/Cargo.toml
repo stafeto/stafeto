@@ -34,6 +34,7 @@ break-zc-header-from-cell = []
 break-zc-cell-unchecked = []
 break-zc-free-before-completion = []
 break-zc-unpin-in-flight = []
+break-zc-copies-body = []
 # The ENA service exits once, 40 s into the uptime, so that init stops the device and starts it again (`cargo xtask aws image --ena-break-exit`).
 ena-break-exit = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): an acknowledgement that

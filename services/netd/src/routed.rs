@@ -103,6 +103,10 @@ pub struct Routed {
     nanos: fn() -> u64,
     step_began: u64,
     passed: bool,
+    /// The bytes of frames of consumers the switch copied out of their cells (the headers of a
+    /// frame the device reads where it lies, the whole of any other): the bound of a step is
+    /// stated for them in `docs/levels.md`.
+    pub tx_copied: u64,
 }
 
 /// The consumers of `t` that are attached now.
@@ -141,6 +145,7 @@ impl Routed {
             nanos,
             step_began: 0,
             passed: false,
+            tx_copied: 0,
         }
     }
 
@@ -502,6 +507,11 @@ impl Routed {
                 } else {
                     x.ring.take_tx(&mut self.scratch)
                 };
+                self.tx_copied += match taken_tx {
+                    Tx::Frame(n) | Tx::Sum(n) | Tx::Loop(n) => n as u64,
+                    Tx::Cells(f) => f.head as u64,
+                    _ => 0,
+                };
                 match taken_tx {
                     Tx::Empty => {}
                     Tx::Refused => {
@@ -533,12 +543,11 @@ impl Routed {
                         }
                     }
                     Tx::Cells(f) => {
+                        // A frame the device reads where it lies costs the switch its headers
+                        // alone, a frame's weight whatever its length (decision llq, 4.3).
                         progressed = true;
                         budget -= 1;
                         taken += 1;
-                        if f.len > PIECE_LEN {
-                            charge(&mut budget, &mut taken, BIG_WEIGHT - 1);
-                        }
                         self.consumer_zc(wire, lane, stats, c as u8, f);
                     }
                     Tx::Loop(len) => {
@@ -681,6 +690,12 @@ impl Routed {
                         }
                     }
                 }
+                if cfg!(feature = "break-zc-copies-body") {
+                    // The body is copied out of the cell as the old path did.
+                    let len = f.len.min(self.scratch.len());
+                    x.ring.zc_read(&f, f.head, &mut self.scratch[f.head..len]);
+                    self.tx_copied += (len - f.head) as u64;
+                }
                 let mut body = [(0u64, 0u16); ena::io::BODY_MAX];
                 let n = x.ring.zc_body(&f, &mut body);
                 let queued = (n > 0 || f.len == f.head)
@@ -700,6 +715,7 @@ impl Routed {
         // The frame goes by the copy: a frame for the tables or one the device did not take.
         let len = f.len.min(self.scratch.len());
         x.ring.zc_read(&f, 0, &mut self.scratch[..len]);
+        self.tx_copied += (len - f.head) as u64;
         x.ring.zc_finish_last();
         if f.sum {
             self.consumer_frame_sum(wire, lane, stats, c, len);
@@ -1942,6 +1958,40 @@ mod tests {
         r.step();
         assert_eq!(tx_tail(&r, 2), 1, "the completion freed the entry");
         assert_eq!(r.routed.inflight[2], 0);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A step with large frames of consumers on the zero-copy path copies their headers and
+    /// nothing else: at most 94 bytes a frame, against the 2 x 9 015 of the copy path (the bound
+    /// of `docs/levels.md`). Fails under `break-zc-copies-body`.
+    #[test]
+    fn a_step_of_large_frames_on_the_zero_copy_path_copies_only_their_headers() {
+        let mut r = rig_llq(9001);
+        let f = seg(2, 9015 - 54);
+        assert_eq!(f.len(), 9015);
+        for _ in 0..8 {
+            r.rings[2].send_big(&f);
+        }
+        let (before, copied) = (r.wire.counts().tx_big, r.routed.tx_copied);
+        r.step();
+        let frames = r.model.sent_frames().len();
+        assert!(frames >= 3, "the step takes large frames");
+        let bytes = r.routed.tx_copied - copied;
+        assert!(
+            bytes <= frames as u64 * crate::switchlogic::ring::ZC_HEAD_MAX as u64,
+            "{frames} frames of 9 015 bytes: {bytes} bytes copied in one step"
+        );
+        assert_eq!(
+            r.wire.counts().tx_big,
+            before,
+            "no frame of several buffers"
+        );
+        for _ in 0..12 {
+            r.step();
+            r.model.advance(MS);
+        }
+        assert_eq!(r.model.sent_frames().len(), 8);
+        assert!(r.model.sent_frames().iter().all(|s| s == &f));
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
