@@ -192,6 +192,11 @@ pub struct Hw {
     pba: Option<u32>,
 }
 
+/// The clock of the switch's budgets: the counter without the ISB, in nanoseconds.
+fn relaxed_ns() -> u64 {
+    time::ticks_to_ns(time::now_relaxed())
+}
+
 impl Platform for Hw {
     fn read32(&self, offset: u32) -> u32 {
         self.bar.read32(offset)
@@ -849,7 +854,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // port bytes are the stack's to read (`turn_wanted`).
     let routed = switch_tables.map(|tables| {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
-        let mut routed = netd::routed::Routed::new(tables, rt::time::now, crate::now_ns);
+        let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
         routed.set_share(budgets.consumer_share_ns());
         routed
     });
