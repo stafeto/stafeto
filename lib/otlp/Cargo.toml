@@ -11,4 +11,6 @@ description = "Bounded OTLP trace request encoder"
 bench = false
 
 [dependencies]
+abi = { path = "../abi" }
 pbw = { path = "../pbw" }
+trace = { path = "../trace" }

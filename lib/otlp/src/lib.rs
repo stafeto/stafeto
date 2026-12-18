@@ -10,6 +10,8 @@ extern crate alloc;
 use pbw::{Sink, bytes, fixed64, number, varint};
 
 pub mod records;
+pub mod sender;
+pub mod spans;
 
 pub const MAX_BATCH: usize = 64 * 1024;
 pub const MAX_SPANS: usize = 128;

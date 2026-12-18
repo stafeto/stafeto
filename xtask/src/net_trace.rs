@@ -11,12 +11,13 @@
 
 use otlp::records::{Ev, Item, Kev};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod perfetto;
 
-const USAGE: &str = "usage: cargo xtask net-trace run [net-bench run options] | show [--worst N] [--from-us T --to-us T] FILE|DIR... | perfetto FILE|DIR... -o OUT.pftrace";
+const USAGE: &str = "usage: cargo xtask net-trace run [net-bench run options] | show [--worst N] [--from-us T --to-us T] FILE|DIR... | perfetto FILE|DIR... -o OUT.pftrace | otlp FILE|DIR... -o OUT.bin";
 /// The counter of the archived logs that do not give its frequency in the point-0 line: the generic
 /// counter of VZ, 24 MHz, in ticks per microsecond.
 const DEFAULT_TICKS_PER_US: f64 = 24.0;
@@ -1100,6 +1101,69 @@ fn show(args: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
+fn export_otlp(args: &[String]) -> Result<(), String> {
+    let [inputs @ .., flag, output] = args else {
+        return Err(USAGE.into());
+    };
+    if inputs.is_empty() || flag != "-o" || inputs.iter().any(|s| s == "-o") {
+        return Err(USAGE.into());
+    }
+    // Console dumps have no wall-clock anchor. Replay each window ending
+    // at export time and mark the synthetic clock on every resource.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let mut data = vec![0; otlp::MAX_BATCH];
+    let mut used = 0;
+    for (i, path) in inputs
+        .iter()
+        .flat_map(|s| logs_of(Path::new(s)))
+        .enumerate()
+    {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let hz = perfetto::frequency(&text)?;
+        let (mut user, _) = parse(&text);
+        user.retain(|e| e.id != 0);
+        let kernel = parse_kernel(&text);
+        let items = merge(&user, &kernel, 0, u64::MAX);
+        let Some(first) = items.first() else { continue };
+        let duration = u128::from(items.last().unwrap().time() - first.time()) * 1_000_000_000
+            / u128::from(hz);
+        let start = now
+            .checked_sub(duration)
+            .and_then(|t| u64::try_from(t).ok())
+            .ok_or("invalid capture duration")?;
+        let hash = pkgfmt::sha::sha256(text.as_bytes());
+        let capture = u64::from_be_bytes(hash[..8].try_into().unwrap()) ^ i as u64;
+        let limits = otlp::spans::Limits {
+            records: 1_000_000,
+            spans: 4096,
+            open: 256,
+        };
+        let spans = otlp::spans::build(&items, hz, start, capture, limits, |_| None)
+            .map_err(|e| format!("{}: {e:?}", path.display()))?;
+        // Concatenating requests appends repeated resource_spans fields.
+        for chunk in spans.chunks(otlp::MAX_SPANS) {
+            used += otlp::encode(
+                &mut data[used..],
+                "stafeto",
+                &[("clock", otlp::Value::Text("replay"))],
+                "net-trace",
+                chunk,
+            )
+            .map_err(|e| format!("{}: {e:?}; export a smaller window", path.display()))?;
+        }
+    }
+    if used == 0 {
+        return Err("no service or program slices".into());
+    }
+    std::fs::File::create_new(output)
+        .and_then(|mut f| f.write_all(&data[..used]))
+        .map_err(|e| format!("{output}: {e}"))
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("run") => {
@@ -1121,6 +1185,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             result
         }
         Some("perfetto") => perfetto::command(&args[1..]),
+        Some("otlp") => export_otlp(&args[1..]),
         Some("show") => {
             print!("{}", show(&args[1..])?);
             Ok(())

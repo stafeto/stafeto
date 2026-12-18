@@ -244,7 +244,7 @@ impl Trace {
     }
 }
 
-fn frequency(text: &str) -> Result<u64, String> {
+pub(super) fn frequency(text: &str) -> Result<u64, String> {
     let mut hz = None;
     for line in text.lines() {
         let mut words = line.split_whitespace();
