@@ -823,81 +823,81 @@ why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 byte
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x1bc"
+at = "0x210"
 bound = 16
 why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x294"
+at = "0x2e8"
 bound = 16
 why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x488"
+at = "0x5bc"
 bound = 16
 why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x58c"
+at = "0x668"
 bound = 16
 why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x68c"
+at = "0x71c"
 bound = 16
 why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x720"
+at = "0x744"
 bound = 4
 why = "the levels of the page tables a page of the portion walks, a table taken for each level that lacks one: 4 levels"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x7d8"
+at = "0x790"
 bound = 256
 why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x800"
+at = "0x8f8"
 bound = 8
 why = "zeroes a table by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x84c"
+at = "0xa34"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x954"
+at = "0xb0c"
 bound = 8
 why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
 
 [[loop]]
-function = "kernel::process::maps::fill_frames"
-at = "0xa0"
+function = "kernel::memory::frames"
+at = "0x8c"
 bound = 16
-why = "the frames of one portion of a change of a mapping, read from the leaves of a list: PORTION = 16 (kcore::pagelist::PageList::frames)"
+why = "the frames of one portion of a change of a mapping, read from the leaves of a list: PORTION = 16 and the 16 pages of DMA_PAGES (kcore::pagelist::PageList::frames)"
 
 [[loop]]
-function = "kernel::process::maps::fill_frames"
+function = "kernel::memory::frames"
+at = "0xf4"
+bound = 16
+why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (an object over the boot image or a device window)"
+
+[[loop]]
+function = "kernel::memory::frames"
 at = "0x12c"
 bound = 16
-why = "the frames of one portion of a change of a mapping: PORTION = 16 (an object over the boot image or a device window)"
-
-[[loop]]
-function = "kernel::process::maps::fill_frames"
-at = "0x164"
-bound = 16
-why = "the frames of one portion of a change of a mapping: PORTION = 16 (a contiguous object)"
+why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (a contiguous object)"
 
 [[loop]]
 function = "karch::cache::sync_icache_frames"
@@ -979,103 +979,103 @@ why = "the loops of a turn of the way out that frees retired objects: the epochs
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4b0"
+at = "0x4b4"
 bound = 9
 why = "the waiters of one portion of the stage Close of a channel: CLOSE_PORTION = 8 units, one for each head at least, and the look that ends the loop (channel::clean)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x6e8"
+at = "0x6ec"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x8e4"
+at = "0x8e8"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x8f4"
+at = "0x8f8"
 bound = 7
 why = "the frames one step of a page list gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (kcore::pagelist::PageList::release_collect)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xb5c"
+at = "0xb60"
 bound = 7
 why = "the pages one step of a page log gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xf00"
+at = "0xf04"
 bound = 64
 why = "the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1958"
+at = "0x195c"
 bound = 8
 why = "the epochs of the CPUs a retired object waits for: at most MAX_CPUS = 8 (qsbr::GRACE)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1980"
+at = "0x1984"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1f94"
+at = "0x1f98"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a2c"
+at = "0x1a30"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a90"
+at = "0x1a94"
 bound = 8
 why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thread is two units at least)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b2c"
+at = "0x1b30"
 bound = 8
 why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b98"
+at = "0x1b9c"
 bound = 128
 why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c0c"
+at = "0x1c10"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2040"
+at = "0x2044"
 bound = 13
 why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2108"
+at = "0x210c"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1de8"
+at = "0x1dec"
 bound = 128
 why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
 
@@ -1087,7 +1087,7 @@ why = "the function a retired object was given at qsbr::retire: the binding of a
 
 [[loop]]
 function = "kernel::msi::clean"
-at = "0x28"
+at = "0x30"
 bound = 65
 why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEVICES = 64 and the look that ends the loop"
 
@@ -1129,13 +1129,13 @@ why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 an
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x19a0"
+at = "0x19a4"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1980): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1fb4"
+at = "0x1fb8"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
@@ -1176,3 +1176,15 @@ function = "<kcore::budget::Server>::split"
 at = "0x174"
 bound = 5
 why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENTS = 4 places and the look that ends the loop (Server::add)"
+
+[[loop]]
+function = "kernel::msi::clean"
+at = "0x68"
+bound = 17
+why = "the pins of a device that goes, a reference to a memory object each, given back in its last portion (msi::release_pins): abi::DMA_PINS_MAX = 16 and the look that ends the loop; each release is constant (kernel decision llq, 2026-12-18)"
+
+[[loop]]
+function = "kernel::syscall::devices::dma_unpin"
+at = "0x164"
+bound = 17
+why = "dma_unpin with DMA_UNPIN_ALL gives back the pins of the device, at most abi::DMA_PINS_MAX = 16, each one release of a reference, and the look that ends the loop (msi::release_pins)"
