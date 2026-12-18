@@ -42,7 +42,12 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 /// loop's own code and the entries.
 const HOT: &str = "pc_probe_hot";
 const COLD: &str = "pc_probe_cold";
-const HOT_MIN_PERCENT: u64 = 75;
+/// The hot loop's share of all samples; the probe's own `__rt_main` loop takes some (17 % in a
+/// run under host load), so the split of hot against cold is the sharper test.
+const HOT_MIN_PERCENT: u64 = 60;
+/// The hot loop's share of the samples of the hot and the cold loop together: the probe spends
+/// nine tenths of the spin in the hot one.
+const HOT_OF_PAIR_MIN_PERCENT: u64 = 80;
 const COLD_MIN_PERCENT: u64 = 1;
 const UNRESOLVED_MAX_PERCENT: u64 = 5;
 const SAMPLES_MIN: u64 = 300;
@@ -558,6 +563,12 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
             percent(cold, f.total)
         ));
     }
+    if hot * 100 < (hot + cold) * HOT_OF_PAIR_MIN_PERCENT {
+        return Err(format!(
+            "{HOT} has {} of the samples of the two loops, under {HOT_OF_PAIR_MIN_PERCENT}%",
+            percent(hot, hot + cold)
+        ));
+    }
     if f.unresolved * 100 > f.total * UNRESOLVED_MAX_PERCENT {
         return Err(format!(
             "{} of the samples are unresolved, over {UNRESOLVED_MAX_PERCENT}%",
@@ -807,6 +818,12 @@ pub fn capture_verdict(cap: &Capture, f: &Flat, reported: u64) -> Result<String,
         return Err(format!(
             "{COLD} has {} of the samples, under {COLD_MIN_PERCENT}%",
             percent(cold, f.total)
+        ));
+    }
+    if hot * 100 < (hot + cold) * HOT_OF_PAIR_MIN_PERCENT {
+        return Err(format!(
+            "{HOT} has {} of the samples of the two loops, under {HOT_OF_PAIR_MIN_PERCENT}%",
+            percent(hot, hot + cold)
         ));
     }
     if f.unresolved * 100 > f.total * UNRESOLVED_MAX_PERCENT {
