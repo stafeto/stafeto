@@ -3146,7 +3146,7 @@ fn main() {
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
-        Some("kani") => run_cmd(cargo().args(["kani", "-p", "kcore", "--output-format", "terse"])),
+        Some("kani") => kani(),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
         Some("kernel-test") => {
             let variant = if args.get(2).is_some_and(|a| a == "icount") {
@@ -3693,6 +3693,13 @@ fn once<K: PartialEq, T: Clone>(
     let t = make()?;
     made.push((key, t.clone()));
     Ok(t)
+}
+
+fn kani() -> Result<(), String> {
+    run_cmd(cargo().args(["kani", "--version"])).map_err(|e| {
+        format!("Kani unavailable: run `cargo install --locked kani-verifier --version 0.68.0` and `cargo kani setup` (docs/kani.md): {e}")
+    })?;
+    run_cmd(cargo().args(["kani", "-p", "kcore", "--output-format", "terse"]))
 }
 
 fn cargo() -> Command {
