@@ -38,6 +38,11 @@ mod lock_fields_tests;
 #[path = "../../lib/posix-abi/src/relibc/lifetime.rs"]
 mod owner_lifetime;
 #[cfg(test)]
+#[path = "../../lib/posix-sync/src/raising.rs"]
+mod raising;
+#[cfg(test)]
+mod raising_tests;
+#[cfg(test)]
 #[path = "../../lib/rt/src/service/sample.rs"]
 mod service_sample;
 #[cfg(test)]
@@ -5817,7 +5822,7 @@ fn stock_thread_probe(vz: bool) -> Result<(), String> {
         qemu::expect_marker(&output, "posix-sender: nobody may not set the clock")?;
         qemu::expect_marker(
             &output,
-            "priority-probe: heap and files at the ceiling above main, no helper thread",
+            "priority-probe: alone at main's level, at the ceiling above main from the second thread, no helper thread",
         )?;
         qemu::expect_marker(&output, "posix-process: adoption refusals ok")?;
         native_scopes::check_ended_routers(&output.lines, 1)
