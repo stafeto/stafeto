@@ -2042,6 +2042,12 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests with the breaks of the write-combined window
+    /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
+    /// of memory to a device (kernel decision llq, 2026-12-18): each fails
+    /// its own test (`cargo xtask llq-kernel`).
+    TestWindowWcIgnored,
+    TestWindowWcConsole,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2180,7 +2186,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 98] = [
+    const ALL: [Variant; 100] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2234,6 +2240,8 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestWindowWcIgnored,
+        Variant::TestWindowWcConsole,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2340,6 +2348,8 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
+            Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2466,6 +2476,8 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
+            Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -3046,6 +3058,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3149,6 +3162,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("llq-kernel") => llq_kernel(),
         Some("efi-time") => efi::time(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
@@ -4126,6 +4140,30 @@ fn its_slow() -> Result<(), String> {
         )),
         Ok(_) => Err("the wait that ignores a pending interrupt passed the kernel tests".into()),
     }
+}
+
+/// `cargo xtask llq-kernel`: each break of the kernel decision llq,
+/// 2026-12-18 fails the test that names it.
+fn llq_kernel() -> Result<(), String> {
+    for (variant, test) in [
+        (
+            Variant::TestWindowWcIgnored,
+            "a_write_combined_window_maps_normal_nc_and_never_runs",
+        ),
+        (
+            Variant::TestWindowWcConsole,
+            "a_write_combined_window_over_the_console_is_refused",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT_ITS, variant) {
+            Err(why) if why.contains(test) => {
+                println!("llq-kernel: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
 }
 
 /// `cargo xtask its-mapped`: the check of the mapping of an event that reads
@@ -12547,6 +12585,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("llq kernel", llq_kernel),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -14727,7 +14766,9 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         | Variant::TestIcountItsLoop
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
-        | Variant::TestItsMappedTrustsSent => {}
+        | Variant::TestItsMappedTrustsSent
+        | Variant::TestWindowWcIgnored
+        | Variant::TestWindowWcConsole => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())

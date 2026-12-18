@@ -220,6 +220,13 @@ pub fn is_kernels() -> bool {
     port().size > 0 && WINDOWS.load(Relaxed) == 0
 }
 
+/// Whether a device window over the `pages` pages from `base` would cover a
+/// page of the port (device_window_create refuses one that is write-combined
+/// there, spec 9). O(1).
+pub fn covers_port(base: u64, pages: u64) -> bool {
+    covers(port(), base, pages)
+}
+
 /// A device window over the `pages` pages from `base` was made
 /// (memory::create_window): one that covers a page of the port takes the
 /// port from the kernel (spec 3.2, 9). O(1).

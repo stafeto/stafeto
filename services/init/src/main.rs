@@ -208,7 +208,7 @@ fn resolved(init: &rt::InitHandles) -> bool {
         return false;
     };
     let len = platform.window_len();
-    let Ok(window) = sys::device_window_create(&init.resource, platform.ecam.base, len) else {
+    let Ok(window) = sys::device_window_create(&init.resource, platform.ecam.base, len, 0) else {
         println!("init: table refused: no window over the ECAM");
         return false;
     };

@@ -49,7 +49,7 @@ use kcore::args::Desc;
 use kcore::handles::CHUNK;
 use kcore::layout::{GIB, LINEAR_BASE};
 use kcore::paging::{
-    Attrs, MAIR_DEVICE, MAIR_NORMAL, MAIR_UNCACHED, PXN, UXN, attr_index, page_descriptor,
+    Attrs, MAIR_DEVICE, MAIR_NORMAL, MAIR_UNCACHED, NG, PXN, UXN, attr_index, page_descriptor,
 };
 use kcore::sched::State;
 use kcore::sync::Lock;
@@ -6782,10 +6782,20 @@ const RTC: u64 = 0x0901_0000;
 /// A window of the caller over `pages` pages from `addr`, through a copy of
 /// the system resource with DEVICE that goes afterwards.
 fn window_of(c: &Caller, addr: u64, pages: u64) -> Result<(Handle, NonNull<Memory>), &'static str> {
+    window_with(c, addr, pages, 0)
+}
+
+/// `window_of` with the flags of device_window_create.
+fn window_with(
+    c: &Caller,
+    addr: u64,
+    pages: u64,
+    flags: u64,
+) -> Result<(Handle, NonNull<Memory>), &'static str> {
     let r = c.insert(Object::Resource, Rights::DEVICE)?;
     let made = c.created(
         Call::DeviceWindowCreate.number(),
-        &[r.0, addr, pages * PAGE_SIZE],
+        &[r.0, addr, pages * PAGE_SIZE, flags],
     );
     c.close(r)?;
     let h = made?;
@@ -6819,6 +6829,111 @@ pub fn window_maps_as_device_memory(_: &Boot) -> Result<(), &'static str> {
         c.close(th)?;
         c.close(h)?;
         release_target(t);
+        result
+    })
+}
+
+/// A write-combined window (abi::WINDOW_WRITE_COMBINE, kernel decision llq,
+/// 2026-12-18) maps Normal Non-cacheable (AttrIndx 2) and never runs, R and
+/// RW with UXN, PXN and nG; the same range without the flag keeps AttrIndx
+/// 1; mem_map RX is ACCESS_DENIED; MEMORY says which kind it is in x5.
+pub fn a_write_combined_window_maps_normal_nc_and_never_runs(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h, _) = window_with(c, RTC, 1, abi::WINDOW_WRITE_COMBINE)?;
+        let (plain, _) = window_of(c, RTC, 1)?;
+        let (t, th) = target_of(c)?;
+        let result = (|| {
+            for access in [Access::Read, Access::ReadWrite] {
+                map_whole(c, th, h, 1, USER_VA, access)?;
+                let seen = process::translate(t, USER_VA);
+                unmap_whole(c, th, 1, USER_VA)?;
+                let (pa, desc) = seen.ok_or("the window's page does not translate")?;
+                check(
+                    pa == RTC
+                        && attr_index(desc) == MAIR_UNCACHED
+                        && desc & (UXN | PXN) == UXN | PXN
+                        && desc & NG != 0,
+                    "the write-combined window's page is not Normal Non-cacheable that never runs",
+                )?;
+                map_whole(c, th, plain, 1, USER_VA, access)?;
+                let seen = process::translate(t, USER_VA);
+                unmap_whole(c, th, 1, USER_VA)?;
+                check(
+                    seen.is_some_and(|(_, d)| attr_index(d) == MAIR_DEVICE),
+                    "the window without the flag stopped being Device-nGnRE",
+                )?;
+            }
+            c.fails(
+                Call::MemMap.number(),
+                &[
+                    th.0,
+                    h.0,
+                    0,
+                    PAGE_SIZE,
+                    USER_VA as u64,
+                    Access::ReadExec.raw(),
+                ],
+                Error::AccessDenied,
+            )?;
+            let kind =
+                |w: Handle| c.call(Call::ObjectInfo.number(), &[w.0, abi::INFO_MEMORY, 0])[5];
+            check(
+                kind(h) == abi::MEMORY_WRITE_COMBINE && kind(plain) == 0,
+                "MEMORY does not tell the kind of the window",
+            )
+        })();
+        c.close(th)?;
+        c.close(h)?;
+        c.close(plain)?;
+        release_target(t);
+        result
+    })
+}
+
+/// A write-combined window over a page of the console's port is refused
+/// with INVALID_ARGS and the port stays the kernel's; the same window
+/// without the flag is made, as before (spec 3.2, 9).
+pub fn a_write_combined_window_over_the_console_is_refused(
+    boot: &Boot,
+) -> Result<(), &'static str> {
+    let port = boot.info.uart_pl011.ok_or("no PL011 on this machine")?.base;
+    with_caller(|c| {
+        let r = c.insert(Object::Resource, Rights::DEVICE)?;
+        let was = crate::console::is_kernels();
+        let refused = c.fails(
+            Call::DeviceWindowCreate.number(),
+            &[r.0, port, PAGE_SIZE, abi::WINDOW_WRITE_COMBINE],
+            Error::InvalidArgs,
+        );
+        let kept = crate::console::is_kernels();
+        c.close(r)?;
+        refused?;
+        check(
+            was && kept,
+            "the port went from the kernel with the refusal",
+        )
+    })
+}
+
+/// A bit of x3 of device_window_create other than WINDOW_WRITE_COMBINE is
+/// INVALID_ARGS, and it is the first check: a length of 0 and a bad handle
+/// do not come before it.
+pub fn an_unknown_window_flag_is_refused(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let r = c.insert(Object::Resource, Rights::DEVICE)?;
+        let result = [2, 1 << 63, 3].into_iter().try_for_each(|flags| {
+            c.fails(
+                Call::DeviceWindowCreate.number(),
+                &[r.0, RTC, PAGE_SIZE, flags],
+                Error::InvalidArgs,
+            )?;
+            c.fails(
+                Call::DeviceWindowCreate.number(),
+                &[0, RTC, 0, flags],
+                Error::InvalidArgs,
+            )
+        });
+        c.close(r)?;
         result
     })
 }
@@ -8074,7 +8189,7 @@ pub fn device_windows_are_measured(_: &Boot) -> Result<(), &'static str> {
         let start = timer::now();
         let got = c.call(
             Call::DeviceWindowCreate.number(),
-            &[r.0, WIDE, 64 * PAGE_SIZE],
+            &[r.0, WIDE, 64 * PAGE_SIZE, 0],
         );
         let create = timer::now() - start;
         c.close(r)?;

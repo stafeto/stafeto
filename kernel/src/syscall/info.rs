@@ -32,7 +32,7 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// KERNEL_STATS takes the system resource with KSTATS and returns
 /// abi::KernelStats in x1-x9 (spec 16). MEMORY takes a memory object's
 /// handle, a device window's too, with any rights and returns
-/// abi::MemoryInfo in x1-x4. THREAD_STATE takes a thread's handle and
+/// abi::MemoryInfo in x1-x4 and abi::MEMORY_WRITE_COMBINE or 0 in x5. THREAD_STATE takes a thread's handle and
 /// returns abi::ThreadInfo in x1-x4, the ticks the thread has run in x5 (from
 /// each return to EL0, the entries for interrupts and the switches left out),
 /// those of them it spent in the kernel in x6 and the times the kernel took
@@ -158,7 +158,13 @@ fn kernel_stats_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error>
 fn memory_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[2])?;
     let m = lookup(thread, a[0], Rights::NONE, Object::memory)?;
-    Ok(Values::new(&memory::info(m).to_words()))
+    let w = memory::info(m).to_words();
+    let kind = if memory::is_write_combined(m) {
+        abi::MEMORY_WRITE_COMBINE
+    } else {
+        0
+    };
+    Ok(Values::new(&[w[0], w[1], w[2], w[3], kind]))
 }
 
 /// SELF_THREAD: the one kind that acts. It inserts a new owned handle of the

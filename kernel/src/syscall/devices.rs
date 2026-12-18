@@ -17,15 +17,18 @@ use core::ptr::NonNull;
 use kcore::args::{cpu_arg, event_flags_arg, line_arg, priority_arg, trigger_arg, under_ceilings};
 
 /// device_window_create(x0 system resource with DEVICE, x1 address, x2
-/// length): a device window, a memory object over the physical range
+/// length, x3 flags): a device window, a memory object over the physical range
 /// rounded out to whole pages (spec 9); x1 returns a handle to it with
 /// abi::WINDOW_RIGHTS, which mem_map shows as Device-nGnRE, never
-/// executable (spec 7.4). The checks in the order of spec 11: a length of
-/// 0, a range that wraps around, ends past 2^48 or holds more than
+/// executable (spec 7.4). With abi::WINDOW_WRITE_COMBINE in x3 its pages are
+/// Normal Non-cacheable instead, also never executable. The checks in the
+/// order of spec 11: a bit of x3 other than WINDOW_WRITE_COMBINE
+/// (INVALID_ARGS, first), a length of 0, a range that wraps around, ends past 2^48 or holds more than
 /// abi::MAX_MEMORY (INVALID_ARGS, kcore::window::round_out); x0
 /// (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without DEVICE); a page of the
 /// range shared with RAM or a device of the kernel (INVALID_ARGS,
-/// memory::check_window); then the resources in the order the call takes
+/// memory::check_window); a write-combined window over a page of the
+/// console's port (INVALID_ARGS); then the resources in the order the call takes
 /// them: room in the caller's table (LIMIT_REACHED), a page of the caller's
 /// pool of memory objects and a block of its table (NO_MEMORY). A window
 /// whose handle did not go in goes again. A window over a page of the
@@ -33,11 +36,21 @@ use kcore::args::{cpu_arg, event_flags_arg, line_arg, priority_arg, trigger_arg,
 /// 3.2, memory::create_window).
 #[inline(never)]
 pub(super) fn device_window_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    if a[3] & !abi::WINDOW_WRITE_COMBINE != 0 {
+        return Err(Error::InvalidArgs);
+    }
+    let write_combine = a[3] & abi::WINDOW_WRITE_COMBINE != 0;
     let (base, pages) = kcore::window::round_out(a[1], a[2])?;
     lookup(thread, a[0], Rights::DEVICE, Object::resource)?;
     memory::check_window(base, pages)?;
+    if write_combine
+        && !cfg!(feature = "break-window-wc-console")
+        && crate::console::covers_port(base, pages)
+    {
+        return Err(Error::InvalidArgs);
+    }
     process::handle_room(caller(thread))?;
-    let m = memory::create_window(caller(thread), base, pages as usize)?;
+    let m = memory::create_window(caller(thread), base, pages as usize, write_combine)?;
     let h = process::insert_handle(caller(thread), Object::Memory(m), WINDOW_RIGHTS);
     // SAFETY: the reference `create_window` handed out goes; the handle, if
     // it went in, holds the window, and without it the window goes.

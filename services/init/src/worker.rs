@@ -736,7 +736,7 @@ impl init::device::Regs for Hw {
             return false;
         };
         let page = q.offset & !(PAGE - 1);
-        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE) else {
+        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE, 0) else {
             return false;
         };
         if sys::mem_map(&own, &window, 0, PAGE, QUIESCE_WINDOW, Access::ReadWrite).is_err() {
@@ -769,7 +769,7 @@ impl init::device::Regs for Hw {
         let page = c.offset & !(PAGE - 1);
         let resource = view::<Resource>(RESOURCE);
         let own = view::<Process>(OWN);
-        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE) else {
+        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE, 0) else {
             return false;
         };
         if sys::mem_map(&own, &window, 0, PAGE, QUIESCE_WINDOW, Access::Read).is_err() {
@@ -803,7 +803,7 @@ impl init::device::Regs for Hw {
         let page = g.offset & !(PAGE - 1);
         let resource = view::<Resource>(RESOURCE);
         let own = view::<Process>(OWN);
-        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE) else {
+        let Ok(window) = sys::device_window_create(&resource, w.base + page, PAGE, 0) else {
             return true;
         };
         if sys::mem_map(&own, &window, 0, PAGE, QUIESCE_WINDOW, Access::Read).is_err() {

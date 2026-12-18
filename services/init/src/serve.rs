@@ -2228,7 +2228,7 @@ impl Init {
         }
         // The checks of the table keep them within one reply.
         for w in record.windows {
-            let window = sys::device_window_create(&self.resource, w.base, w.len)?;
+            let window = sys::device_window_create(&self.resource, w.base, w.len, 0)?;
             let mut rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
             if w.duplicate {
                 rights = rights | Rights::DUPLICATE;

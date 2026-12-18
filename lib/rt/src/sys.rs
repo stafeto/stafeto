@@ -1103,13 +1103,16 @@ pub fn irq_bind_event(
 /// to whole pages, a memory object that touches no RAM and no device of
 /// the kernel (spec 9). `mem_map` shows it R or RW as Device-nGnRE; the
 /// handle carries abi::WINDOW_RIGHTS, without MAP_EXEC. Registers are read
-/// and written with volatile accesses of their width.
+/// and written with volatile accesses of their width. `flags` is 0 or
+/// abi::WINDOW_WRITE_COMBINE, which maps the pages Normal Non-cacheable (a
+/// prefetchable range only, never read by the program, spec 7.4, 9).
 pub fn device_window_create(
     resource: &Handle<Resource>,
     addr: u64,
     len: u64,
+    flags: u64,
 ) -> Result<Handle<Memory>, Error> {
-    let x = call::<{ Call::DeviceWindowCreate.number() }>(&[resource.raw().0, addr, len])?;
+    let x = call::<{ Call::DeviceWindowCreate.number() }>(&[resource.raw().0, addr, len, flags])?;
     Ok(returned(&x))
 }
 

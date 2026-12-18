@@ -225,6 +225,19 @@ pub const MEM_CONTIGUOUS: u64 = 1 << 0;
 /// device and the program see the same bytes without cache maintenance.
 pub const MEM_UNCACHED: u64 = 1 << 1;
 
+/// Bit 0 of the flags of `device_window_create` (x3, spec 9, 7.4): the
+/// window's pages are mapped Normal Non-cacheable, so the writes of a
+/// program may merge before they reach the device (write-combined), and
+/// never run. Only a prefetchable range is fit for it: the processor may
+/// read such memory ahead of a program's load, and a read of registers
+/// can have effects. A window over a page of the console's port is refused
+/// (INVALID_ARGS). Kernel decision llq, 2026-12-18.
+pub const WINDOW_WRITE_COMBINE: u64 = 1 << 0;
+
+/// The bit of x5 of `object_info` MEMORY that tells a device window
+/// made with `WINDOW_WRITE_COMBINE` (spec 11).
+pub const MEMORY_WRITE_COMBINE: u64 = 1 << 0;
+
 /// Pages of the largest MEM_CONTIGUOUS object: 1 024, 4 MiB, the largest
 /// block of the frame allocator.
 pub const MAX_CONTIGUOUS_PAGES: u64 = 1 << 10;
@@ -901,7 +914,8 @@ pub const INFO_PROCESS_HANDLES: u64 = 3;
 pub const INFO_KERNEL_STATS: u64 = 4;
 /// MEMORY takes a memory object's handle, a device window's too, with no
 /// right needed, and returns `MemoryInfo::to_words` in x1-x4 (x4 is the object's reference
-/// count).
+/// count) and in x5 `MEMORY_WRITE_COMBINE` for a write-combined device window, 0 for
+/// the rest.
 pub const INFO_MEMORY: u64 = 5;
 /// THREAD_STATE takes a thread handle, with no right needed, and returns
 /// `ThreadInfo::to_words` in x1-x4 and in x5 the counter ticks the thread
@@ -2247,6 +2261,11 @@ mod tests {
             Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER
         );
         assert_eq!(DMA_MEMORY_RIGHTS, WINDOW_RIGHTS);
+    }
+
+    #[test]
+    fn window_flags_are_bit_0() {
+        assert_eq!((WINDOW_WRITE_COMBINE, MEMORY_WRITE_COMBINE), (1, 1));
     }
 
     #[test]

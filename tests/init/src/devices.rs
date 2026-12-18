@@ -316,7 +316,7 @@ const EXTERNAL: u64 = 0b01_0000;
 /// A device window over `len` bytes from `addr` through the system
 /// resource.
 fn device_window(addr: u64, len: u64) -> Result<Handle<Memory>, &'static str> {
-    sys::device_window_create(&resource(), addr, len).map_err(|_| "device_window_create failed")
+    sys::device_window_create(&resource(), addr, len, 0).map_err(|_| "device_window_create failed")
 }
 
 /// device_window_create(x0 system resource with DEVICE, x1 address, x2
@@ -396,7 +396,7 @@ fn device_window_create_checks_its_arguments() -> Outcome {
 /// of RAM touch its first page and fail with INVALID_ARGS; the same bytes
 /// across the end of the PL031's page make a window of two pages.
 fn window_is_checked_by_whole_pages() -> Outcome {
-    let over = sys::device_window_create(&resource(), 0x3FFF_FFF0, 0x20).err();
+    let over = sys::device_window_create(&resource(), 0x3FFF_FFF0, 0x20, 0).err();
     let w = device_window(RTC + 0xFF0, 0x20)?;
     let size = sys::memory_info(&w).map(|i| i.size);
     close(w)?;
