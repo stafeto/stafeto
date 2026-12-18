@@ -382,6 +382,42 @@ pub use off::*;
 #[cfg(feature = "profile")]
 pub use on::*;
 
+/// The packed record of the split of one pass of the switch (the sampled pairs of wall and
+/// charged time, issue 969): wall ticks in bits 63:36, charged CPU ticks in bits 35:8, flags in
+/// bits 7:0. The wall time is the most significant field, so the largest packed value belongs to
+/// the longest pass and a single `fetch_max` keeps the pair together. Flags: bits 7:3 the times a
+/// higher level took the thread off the CPU (capped at 31), bit 2 the budget ran out during the
+/// pass, bit 1 the thread worked at the low level on entry, bit 0 on exit.
+#[cfg(any(test, feature = "profile"))]
+pub mod split_pack {
+    /// The widest value of a time field; longer times saturate.
+    pub const FIELD: u64 = (1 << 28) - 1;
+
+    /// The times a higher level took the thread off the CPU between two reads of a counter that
+    /// wraps at 2^16, capped at 31 (five bits).
+    pub fn preempts(before: u64, after: u64) -> u64 {
+        (after.wrapping_sub(before) & 0xffff).min(31)
+    }
+
+    /// The flags byte.
+    pub fn flags(preempts: u64, overrun: bool, low_entry: bool, low_exit: bool) -> u64 {
+        (preempts.min(31) << 3)
+            | (u64::from(overrun) << 2)
+            | (u64::from(low_entry) << 1)
+            | u64::from(low_exit)
+    }
+
+    /// The packed record.
+    pub fn pack(wall: u64, cpu: u64, flags: u64) -> u64 {
+        (wall.min(FIELD) << 36) | (cpu.min(FIELD) << 8) | (flags & 0xff)
+    }
+
+    /// The wall time, the CPU time and the flags of a packed record.
+    pub fn unpack(v: u64) -> (u64, u64, u64) {
+        (v >> 36, (v >> 8) & FIELD, v & 0xff)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +528,35 @@ mod tests {
         add(Counter::SumBytes, 1500);
         call(5, 0);
         assert_eq!(snapshot(), Snapshot::ZERO);
+    }
+
+    #[test]
+    fn split_record_keeps_the_pair_and_the_flags() {
+        use split_pack::*;
+        let f = flags(1, true, false, false);
+        assert_eq!(f, 12);
+        assert_eq!(unpack(pack(53573, 1000, f)), (53573, 1000, 12));
+        assert_eq!(
+            unpack(pack(53573, 1000, flags(1, false, false, false))).2,
+            8
+        );
+        assert_eq!(unpack(pack(53573, 53000, 0)), (53573, 53000, 0));
+        assert_eq!(flags(0, false, true, true), 3);
+        // The longest wall time wins whatever the rest holds.
+        assert!(pack(200, 0, 0) > pack(199, FIELD, 255));
+        // Longer times saturate and do not spill into the next field.
+        assert_eq!(unpack(pack(u64::MAX, u64::MAX, 0)), (FIELD, FIELD, 0));
+        assert_eq!(unpack(pack(0, u64::MAX, 0xff)), (0, FIELD, 0xff));
+    }
+
+    #[test]
+    fn split_preempt_count_wraps_at_16_bits_and_caps_at_31() {
+        use split_pack::*;
+        assert_eq!(preempts(5, 5), 0);
+        assert_eq!(preempts(5, 7), 2);
+        assert_eq!(preempts(0xffff, 0), 1);
+        assert_eq!(preempts(0xfffe, 1), 3);
+        assert_eq!(preempts(0, 1000), 31);
+        assert_eq!(flags(99, false, false, false), 31 << 3);
     }
 }
