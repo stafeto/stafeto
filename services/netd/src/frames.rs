@@ -69,6 +69,28 @@ pub fn classify(buffer: &[u8], used: usize) -> RxFrame {
     }
 }
 
+/// `classify` for a device that puts no header before the frame (the ENA's buffers hold it
+/// zeroed) and carries frames up to `max` bytes: what the `used` bytes of the buffer, header
+/// included, hold.
+pub fn classify_ena(buffer: &[u8], used: usize, max: usize) -> RxFrame {
+    match buffer.get(HDR_LEN..used) {
+        Some(frame) => classify_frame(frame, max),
+        None => RxFrame::Invalid,
+    }
+}
+
+/// What `frame` (a whole Ethernet frame, gathered or in one buffer) is, for a wire that carries
+/// frames up to `max` bytes.
+pub fn classify_frame(frame: &[u8], max: usize) -> RxFrame {
+    if frame.len() < ETHERNET_HEADER || frame.len() > max {
+        RxFrame::Invalid
+    } else if martian(frame) {
+        RxFrame::Martian
+    } else {
+        RxFrame::Frame(frame.len())
+    }
+}
+
 /// Whether an ARP frame names one of `own` as its sender: from the wire it is
 /// a forgery, which would send the stack's frames to itself out on the wire.
 pub fn arp_claims(frame: &[u8], own: &[[u8; 4]]) -> bool {

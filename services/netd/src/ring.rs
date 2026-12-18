@@ -418,6 +418,20 @@ const _: () = assert!(
     SWITCH_BASE.div_ceil(SUM_WEIGHT) * (1_800 + SUM_TICKS) <= SWITCH_BASE * 1_800
         && SWITCH_BASE.div_ceil(SUM_WEIGHT) * (1_500 + SUM_TICKS) <= SWITCH_BASE * 1_500
 );
+/// A large frame (one that does not fit a buffer of sending, `ena::io::PIECE_LEN`; only on an
+/// interface whose MTU is above 1 500) is copied twice by the switch, out of the consumer's cells
+/// into its scratch and from there into the buffers of the device, or from the buffers of the
+/// device into the scratch and from there into the cells of its consumer: up to 9 015 bytes each
+/// time, about 0.6 ticks a byte under -icount (the figure of `COPY_TICKS`: 900 for 1 514 bytes),
+/// 10 800 ticks for the two, and 1 800 for the header work: `BIG_TICKS`. It weighs the whole
+/// base share like a heavy frame (`SUM_WEIGHT`), so the frames a step always takes hold at most
+/// one of them, and the step that takes it ends after it (its time is past the soft share, which
+/// is 5 600 ticks under -icount). The estimate is for the images that count steps, which have
+/// no large frames (QEMU's Virtio device has an MTU of 1 500); a real clock runs the same copies
+/// in about two microseconds (`docs/levels.md`).
+pub const BIG_TICKS: usize = 12_600;
+pub const BIG_WEIGHT: usize = SWITCH_BASE;
+const _: () = assert!(BIG_WEIGHT == SWITCH_BASE && BIG_TICKS == 2 * 5_400 + 1_800);
 /// A chunk of a frame of the segmentation offload is a copy of `CHUNK` (4 096) bytes out of the
 /// consumer's cells into the device's buffers, about 2 460 ticks under -icount, and the
 /// bookkeeping of the chunk: `TSO_TICKS`. The taking of the chain (nine allocations and the

@@ -58,6 +58,9 @@ pub struct Stats {
     pub tso: AtomicU32,
     pub tso_chunks: AtomicU32,
     pub tso_waits: AtomicU32,
+    /// Frames longer than 1 514 bytes that were for the stack of the service (its MTU is 1 500),
+    /// dropped (large frames).
+    pub lane_oversize: AtomicU32,
 }
 
 impl Stats {
@@ -93,6 +96,7 @@ impl Stats {
             tso: AtomicU32::new(0),
             tso_chunks: AtomicU32::new(0),
             tso_waits: AtomicU32::new(0),
+            lane_oversize: AtomicU32::new(0),
         }
     }
 }

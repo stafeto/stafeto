@@ -200,6 +200,9 @@ impl Driver<'_> {
                 return Answer::Status(Status::Kernel(error));
             }
         };
+        // The interface of the consumer takes the MTU of the device (1 500 unless the service
+        // runs with large frames, and the lease says one).
+        let mtu = switch::INNER.consumer_mtu();
         let attach = Command::Attach {
             consumer: c,
             generation,
@@ -207,6 +210,7 @@ impl Driver<'_> {
             rx_slots: layout.rx_slots as u16,
             tx_slots: layout.tx_slots as u16,
             block,
+            frame_max: (mtu + 14) as u16,
             wake: notify.raw().0,
         };
         let reply = Attached {
@@ -223,6 +227,7 @@ impl Driver<'_> {
             block_count: u32::from(BLOCK_PORTS),
             offload: switch::INNER.offload(),
             tso: switch::INNER.tso(),
+            mtu,
         };
         if reply.write(r.reply()).is_err() {
             self.inst.net.buffers.mappings().release(chunks);

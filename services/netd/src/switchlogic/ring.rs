@@ -108,8 +108,13 @@ pub struct ConsumerRing {
     told: bool,
     /// The entries of the frame of the segmentation offload the switch holds (0: none).
     held: u32,
+    /// The longest frame the consumer's interface takes and sends (the Ethernet header and its
+    /// MTU); `FRAME_MAX` until ATTACH says more (`set_max_frame`).
+    max_frame: usize,
     pub rx_full: u32,
     pub refused: u32,
+    /// Frames of the wire longer than `max_frame`, dropped here.
+    pub rx_long: u32,
 }
 
 impl ConsumerRing {
@@ -136,9 +141,21 @@ impl ConsumerRing {
             broken: None,
             told: false,
             held: 0,
+            max_frame: sw::FRAME_MAX,
             rx_full: 0,
             refused: 0,
+            rx_long: 0,
         })
+    }
+
+    /// The consumer's interface carries frames up to `bytes` (`sw::FRAME_MAX` to `sw::BIG_FRAME_MAX`):
+    /// the longest frame of its TX the switch takes and the longest it delivers.
+    pub fn set_max_frame(&mut self, bytes: usize) {
+        self.max_frame = bytes.clamp(sw::FRAME_MAX, sw::BIG_FRAME_MAX);
+    }
+
+    pub fn max_frame(&self) -> usize {
+        self.max_frame
     }
 
     /// The switch's own DONE index: frames delivered so far.
@@ -204,28 +221,42 @@ impl ConsumerRing {
     }
 
     /// Copies `frame` into a free cell and tells DONE; false (and `rx_full`
-    /// grows) when FILL has no cell or DONE no room.
+    /// grows) when FILL has no cell or DONE no room. A frame longer than a cell
+    /// takes `cells(len)` of them: one entry for each, in the order of the bytes, every
+    /// entry but the last flagged `DONE_MORE`, all of them there before DONE moves; all or
+    /// nothing. A frame longer than the consumer's interface takes is dropped (`rx_long`).
     pub fn deliver(&mut self, frame: &[u8], flags: u16) -> bool {
-        let room = self.done_head.wrapping_sub(self.done_tail) < self.layout.rx_slots;
-        let cell = if room && !self.is_broken() {
-            self.take_fill()
-        } else {
-            None
-        };
-        debug_assert!(frame.len() <= CELL);
-        let Some(cell) = cell else {
+        if frame.len() > self.max_frame {
+            self.rx_long = self.rx_long.wrapping_add(1);
+            return false;
+        }
+        let k = sw::cells(frame.len());
+        let used = self.done_head.wrapping_sub(self.done_tail);
+        let room = used <= self.layout.rx_slots && self.layout.rx_slots - used >= k;
+        if !room || self.is_broken() || self.fill_avail() < k {
             self.rx_full = self.rx_full.wrapping_add(1);
             return false;
-        };
-        self.mem.write(self.layout.rx_cell(u32::from(cell)), frame);
-        let entry = sw::Done {
-            cell,
-            len: frame.len() as u16,
-            flags,
-        };
-        self.mem
-            .write(self.layout.done_entry(self.done_head), &entry.to_bytes());
-        self.done_head = self.done_head.wrapping_add(1);
+        }
+        for (i, piece) in frame.chunks(CELL).enumerate() {
+            let Some(cell) = self.take_fill() else {
+                // A cell out of range broke the ring above: the entries written stay unpublished.
+                self.rx_full = self.rx_full.wrapping_add(1);
+                return false;
+            };
+            self.mem.write(self.layout.rx_cell(u32::from(cell)), piece);
+            let more = if (i as u32) + 1 < k { sw::DONE_MORE } else { 0 };
+            let entry = sw::Done {
+                cell,
+                len: piece.len() as u16,
+                flags: flags | more,
+            };
+            self.mem.write(
+                self.layout
+                    .done_entry(self.done_head.wrapping_add(i as u32)),
+                &entry.to_bytes(),
+            );
+        }
+        self.done_head = self.done_head.wrapping_add(k);
         self.mem.store(sw::DONE_HEAD, self.done_head);
         true
     }
@@ -233,7 +264,7 @@ impl ConsumerRing {
     /// Takes the next frame of TX into `out`. A frame of the segmentation offload comes as
     /// `Tso` with its headers in `out` and holds its entries until `tso_done`; nothing else is
     /// taken meanwhile.
-    pub fn take_tx(&mut self, out: &mut [u8; CELL]) -> Tx {
+    pub fn take_tx(&mut self, out: &mut [u8]) -> Tx {
         while !self.is_broken() && self.held == 0 && self.tx_head != self.tx_tail {
             // Two atomic reads, so that the length checked is the length used.
             let at = self.layout.tx_entry(self.tx_tail);
@@ -258,12 +289,18 @@ impl ConsumerRing {
             if e.flags == sw::TX_SUM | sw::TX_TSO {
                 return self.take_tso(e, queued, out);
             }
+            if e.flags == sw::TX_FLAGS && usize::from(e.len) > CELL && self.max_frame > CELL {
+                return self.take_big(e, queued, out);
+            }
             let cell = self.layout.tx_cell(self.tx_tail);
             self.tx_tail = self.tx_tail.wrapping_add(1);
             if !matches!(e.flags, sw::TX_FLAGS | sw::TX_SUM | sw::TX_LOOP)
                 || e.spare != 0
                 || usize::from(e.len) > CELL
             {
+                return Tx::Refused;
+            }
+            if usize::from(e.len) > out.len() {
                 return Tx::Refused;
             }
             self.mem.read(cell, &mut out[..usize::from(e.len)]);
@@ -276,12 +313,43 @@ impl ConsumerRing {
         Tx::Empty
     }
 
+    /// The entry of a frame longer than a cell at `tx_tail` (`TX_FLAGS`, `queued` entries
+    /// published): it takes `cells(len)` entries in a row, as a frame of the offload does. The
+    /// shape of the run breaks the ring (a length past `BIG_FRAME_MAX`, a spare, fewer entries than
+    /// the length needs, a run over the end of the array, a continuation that is not zero). A
+    /// frame the consumer's interface does not carry (`max_frame`) is refused and its entries are
+    /// freed; any other is copied whole into `out`.
+    fn take_big(&mut self, e: sw::TxEntry, queued: u32, out: &mut [u8]) -> Tx {
+        let len = usize::from(e.len);
+        let k = sw::cells(len);
+        let fits = len <= sw::BIG_FRAME_MAX
+            && e.spare == 0
+            && queued >= k
+            && self.layout.tx_run_fits(self.tx_tail, k);
+        let zero = fits
+            && (1..k).all(|i| {
+                let at = self.layout.tx_entry(self.tx_tail.wrapping_add(i));
+                self.mem.load(at) == 0 && self.mem.load(at + 4) == 0
+            });
+        if !zero {
+            self.break_with(Violation::Tx);
+            return Tx::Empty;
+        }
+        let cell = self.layout.tx_cell(self.tx_tail);
+        self.tx_tail = self.tx_tail.wrapping_add(k);
+        if len > self.max_frame || len > out.len() {
+            return Tx::Refused;
+        }
+        self.mem.read(cell, &mut out[..len]);
+        Tx::Frame(len)
+    }
+
     /// The entry of a frame of the segmentation offload at `tx_tail`, `queued` entries
     /// published. The shape of the run breaks the ring (a length past `TSO_FRAME_MAX`, fewer
     /// entries than the length needs, a run over the end of the array, a continuation that is
     /// not zero); the MSS and the length of the headers refuse the frame, and its entries are
     /// freed.
-    fn take_tso(&mut self, e: sw::TxEntry, queued: u32, out: &mut [u8; CELL]) -> Tx {
+    fn take_tso(&mut self, e: sw::TxEntry, queued: u32, out: &mut [u8]) -> Tx {
         let len = usize::from(e.len);
         let k = sw::cells(len);
         let fits =
@@ -414,6 +482,25 @@ pub(crate) mod tests {
             };
             m.write(self.layout.tx_entry(head), &e.to_bytes());
             m.store(sw::TX_HEAD, head.wrapping_add(1));
+        }
+        /// A frame longer than a cell as the consumer of a large-frame interface writes it: the
+        /// first entry with the length, then `cells(len) - 1` entries of zeros, the bytes in the
+        /// cells in a row, one `tx_head` store.
+        pub fn send_big(&self, frame: &[u8]) {
+            let m = self.mem();
+            let head = m.load(sw::TX_HEAD);
+            let k = sw::cells(frame.len());
+            let first = TxEntry {
+                len: frame.len() as u16,
+                flags: sw::TX_FLAGS,
+                spare: 0,
+            };
+            m.write(self.layout.tx_entry(head), &first.to_bytes());
+            for i in 1..k {
+                m.write(self.layout.tx_entry(head.wrapping_add(i)), &[0; 8]);
+            }
+            m.write(self.layout.tx_cell(head), frame);
+            m.store(sw::TX_HEAD, head.wrapping_add(k));
         }
         pub fn done(&self, i: u32) -> (sw::Done, Vec<u8>) {
             let mut raw = [0; 8];
@@ -596,6 +683,183 @@ pub(crate) mod tests {
         }
         assert_eq!(ring.poll(), Poll::Live);
         assert_eq!(ring.take_tx(&mut out), Tx::Empty);
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|j| (j * 7 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn a_large_frame_of_the_consumer_comes_out_whole_at_the_limit_and_not_one_byte_over() {
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        ring.set_max_frame(sw::BIG_FRAME_MAX);
+        let mut out = [0u8; sw::BIG_FRAME_MAX];
+        for len in [2049, 4096, 4097, 8192, sw::BIG_FRAME_MAX] {
+            let f = pattern(len);
+            rig.send_big(&f);
+            ring.poll();
+            assert_eq!(ring.take_tx(&mut out), Tx::Frame(len), "{len}");
+            assert_eq!(&out[..len], &f[..], "{len}");
+            ring.publish();
+            assert_eq!(
+                rig.mem().load(sw::TX_TAIL),
+                rig.mem().load(sw::TX_HEAD),
+                "the entries of the run are free"
+            );
+        }
+        // One byte over the longest frame of the wire is no frame: the run is a lie.
+        let over = pattern(sw::BIG_FRAME_MAX + 1);
+        rig.send_big(&over[..sw::BIG_FRAME_MAX]);
+        let m = rig.mem();
+        let at = rig.layout.tx_entry(m.load(sw::TX_HEAD) - sw::BIG_CELLS_MAX);
+        m.write(
+            at,
+            &TxEntry {
+                len: (sw::BIG_FRAME_MAX + 1) as u16,
+                flags: 0,
+                spare: 0,
+            }
+            .to_bytes(),
+        );
+        ring.poll();
+        assert_eq!(ring.take_tx(&mut out), Tx::Empty);
+        assert_eq!(ring.poll(), Poll::Broke(Violation::Tx));
+    }
+
+    #[test]
+    fn a_large_frame_over_the_interfaces_own_limit_is_refused_and_its_entries_are_free() {
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        ring.set_max_frame(4000 + 14);
+        let mut out = [0u8; sw::BIG_FRAME_MAX];
+        rig.send_big(&pattern(4014));
+        rig.send_big(&pattern(4015));
+        rig.send(b"after", 0);
+        ring.poll();
+        assert_eq!(ring.take_tx(&mut out), Tx::Frame(4014));
+        assert_eq!(ring.take_tx(&mut out), Tx::Refused);
+        assert_eq!(
+            ring.take_tx(&mut out),
+            Tx::Frame(5),
+            "the entry after the refused run is the next frame"
+        );
+        assert_eq!(ring.poll(), Poll::Live);
+        // The ring of an interface that has no large frames refuses the length as it always did.
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        rig.send(&pattern(2049), 0);
+        ring.poll();
+        assert_eq!(ring.take_tx(&mut out), Tx::Refused);
+        assert_eq!(ring.poll(), Poll::Live);
+    }
+
+    #[test]
+    fn a_run_of_a_large_frame_that_is_not_a_run_breaks_the_ring() {
+        let l = Layout::new(256, 64).unwrap();
+        let mut out = [0u8; sw::BIG_FRAME_MAX];
+        // Fewer entries than the length needs, a continuation that is not zero, a spare, a run
+        // over the end of the array.
+        for case in 0..4 {
+            let rig = Rig::new(l);
+            let mut ring = rig.ring();
+            ring.set_max_frame(sw::BIG_FRAME_MAX);
+            let m = rig.mem();
+            let mut head = 0;
+            if case == 3 {
+                // 62 single entries go first, so that the run starts at entry 62 of 64.
+                for _ in 0..62 {
+                    rig.send(b"x", 0);
+                }
+                ring.poll();
+                for _ in 0..62 {
+                    assert_eq!(ring.take_tx(&mut out), Tx::Frame(1));
+                }
+                head = 62;
+            }
+            let first = TxEntry {
+                len: 9000,
+                flags: 0,
+                spare: u32::from(case == 2),
+            };
+            m.write(l.tx_entry(head), &first.to_bytes());
+            let k = if case == 0 { 3 } else { 5 };
+            for i in 1..k {
+                let rest = if case == 1 && i == 2 {
+                    [1, 0, 0, 0, 0, 0, 0, 0]
+                } else {
+                    [0; 8]
+                };
+                m.write(l.tx_entry(head + i), &rest);
+            }
+            m.store(sw::TX_HEAD, head + k);
+            ring.poll();
+            assert_eq!(ring.take_tx(&mut out), Tx::Empty, "case {case}");
+            assert_eq!(ring.poll(), Poll::Broke(Violation::Tx), "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_large_frame_for_the_consumer_goes_into_a_chain_of_cells_and_comes_whole_or_not_at_all() {
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        ring.set_max_frame(sw::BIG_FRAME_MAX);
+        // Cells in no order; four are too few for a frame of five.
+        rig.fill(&[9, 3, 200, 17]);
+        ring.poll();
+        let f = pattern(sw::BIG_FRAME_MAX);
+        assert!(!ring.deliver(&f, sw::DONE_SUM_OK));
+        assert_eq!(ring.rx_full, 1);
+        assert_eq!(rig.mem().load(sw::DONE_HEAD), 0, "nothing was published");
+        assert_eq!(ring.fill_avail(), 4, "no cell was taken");
+        rig.fill(&[5, 6]);
+        ring.poll();
+        assert!(ring.deliver(&f, sw::DONE_SUM_OK));
+        assert_eq!(rig.mem().load(sw::DONE_HEAD), 5, "one move for the chain");
+        let mut got = Vec::new();
+        let cells = [9, 3, 200, 17, 5];
+        for k in 0..5u32 {
+            let (d, bytes) = rig.done(k);
+            assert_eq!(u32::from(d.cell), cells[k as usize]);
+            let more = if k < 4 { sw::DONE_MORE } else { 0 };
+            assert_eq!(d.flags, sw::DONE_SUM_OK | more, "entry {k}");
+            assert_eq!(usize::from(d.len), if k < 4 { CELL } else { 823 });
+            got.extend(bytes);
+        }
+        assert_eq!(got, f);
+        // A frame of two cells, then one of a cell and a byte, with the one cell left.
+        rig.mem().store(sw::DONE_TAIL, 5);
+        rig.fill(&[11, 12, 13]);
+        ring.poll();
+        assert!(ring.deliver(&pattern(2049), 0));
+        let (a, _) = rig.done(5);
+        let (b, _) = rig.done(6);
+        assert_eq!((a.len, a.flags), (2048, sw::DONE_MORE));
+        assert_eq!((b.len, b.flags), (1, 0));
+        assert!(
+            !ring.deliver(&pattern(4097), 0),
+            "two cells are left for three"
+        );
+        assert_eq!(ring.fill_avail(), 2);
+    }
+
+    #[test]
+    fn a_frame_longer_than_the_interface_is_dropped_by_the_ring_and_one_at_the_limit_is_not() {
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        rig.fill(&(0..32).collect::<Vec<_>>());
+        ring.poll();
+        // An interface of 1 500: a frame of 1 515 does not go in, one of 1 514 does.
+        assert!(!ring.deliver(&pattern(1515), 0));
+        assert_eq!(ring.rx_long, 1);
+        assert!(ring.deliver(&pattern(1514), 0));
+        ring.set_max_frame(sw::BIG_FRAME_MAX);
+        assert!(ring.deliver(&pattern(sw::BIG_FRAME_MAX), 0));
+        assert!(!ring.deliver(&pattern(sw::BIG_FRAME_MAX + 1), 0));
+        assert_eq!(ring.rx_long, 2);
+        // The limit is held to the wire's: no interface takes more than the jumbo frame.
+        ring.set_max_frame(60_000);
+        assert_eq!(ring.max_frame(), sw::BIG_FRAME_MAX);
     }
 
     /// A frame of the segmentation offload as the consumer writes it: the first entry with the

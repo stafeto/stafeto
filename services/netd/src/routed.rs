@@ -25,8 +25,8 @@ use crate::books::{self, Woken};
 use crate::enawire::{Rings, Rx, Wire};
 use crate::frames::HDR_LEN;
 use crate::ring::{
-    BATCH_QUIET, PARK_GIVE, Period, RX_AHEAD, STACK_SHARE, SWEEP_IDLE_NS, SWEEP_PIECE, SWITCH_BASE,
-    SWITCH_CTX, SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX, TX_BUFFERS,
+    BATCH_QUIET, BIG_WEIGHT, PARK_GIVE, Period, RX_AHEAD, STACK_SHARE, SWEEP_IDLE_NS, SWEEP_PIECE,
+    SWITCH_BASE, SWITCH_CTX, SWITCH_ROUTED, SWITCH_SOFT, SWITCH_TX, TX_BUFFERS, charge,
 };
 use crate::spsc::{pack_frame, unpack_frame};
 use crate::stats::Stats;
@@ -37,7 +37,9 @@ use crate::switchlogic::sums;
 use crate::switchlogic::tables::{MAX_CONSUMERS, Tables};
 use core::sync::atomic::Ordering::Relaxed;
 use ena::Platform;
-use proto_net::switch::{CELL, SWITCH_ASLEEP, SWITCH_POLLING};
+use ena::io::PIECE_LEN;
+use proto_net::switch::{BIG_FRAME_MAX, SWITCH_ASLEEP, SWITCH_POLLING};
+use virtio_net::frames::MAX_FRAME;
 
 /// The account of the stack's own frames in the queue of sending.
 const STACK: usize = MAX_CONSUMERS;
@@ -67,7 +69,7 @@ pub struct Out {
 pub struct Routed {
     pub tables: Tables<'static>,
     /// The frame of a consumer, copied out of its ring and checked here.
-    scratch: [u8; CELL],
+    scratch: [u8; BIG_FRAME_MAX],
     /// The buffers of the queue of sending on each account.
     inflight: [u16; MAX_CONSUMERS + 1],
     /// The epoch of the wire the accounts were last made for: a new one returned every buffer
@@ -114,7 +116,7 @@ impl Routed {
     pub fn new(tables: Tables<'static>, ticks: fn() -> u64, nanos: fn() -> u64) -> Routed {
         Routed {
             tables,
-            scratch: [0; CELL],
+            scratch: [0; BIG_FRAME_MAX],
             inflight: [0; MAX_CONSUMERS + 1],
             epoch: 0,
             period: Period::new(),
@@ -462,6 +464,10 @@ impl Routed {
                         progressed = true;
                         budget -= 1;
                         taken += 1;
+                        if len > PIECE_LEN {
+                            // A large frame is a heavy one (`BIG_WEIGHT`).
+                            charge(&mut budget, &mut taken, BIG_WEIGHT - 1);
+                        }
                         self.consumer_frame(wire, lane, stats, c as u8, len);
                     }
                     Tx::Sum(len) => {
@@ -528,6 +534,14 @@ impl Routed {
             // `check_tx` never answers the last two (the entries flagged `TX_LOOP` go through
             // `check_tx_loop`).
             Verdict::Refuse(_) | Verdict::Loop | Verdict::Broke => {}
+            Verdict::Send if len > PIECE_LEN => {
+                // A frame of several buffers (large frames): one account unit for each.
+                let took = wire.submit_big(frame, c);
+                if took > 0 {
+                    stats.tx_consumer.fetch_add(1, Relaxed);
+                    self.inflight[usize::from(c)] += took as u16;
+                }
+            }
             Verdict::Send => {
                 let Some(n) = wire.tx_alloc() else {
                     return;
@@ -548,8 +562,11 @@ impl Routed {
                     Decision::Stack | Decision::Instance(_) | Decision::ArpAll => {
                         route::deliver(t, d, frame);
                         // The stack gets a buffer of sending to read the frame in; it comes
-                        // back through `rx_back`. The frame never reaches the device.
-                        if let Some(n) = wire.tx_alloc() {
+                        // back through `rx_back`. The frame never reaches the device. The stack
+                        // of the service runs at the MTU of 1 500: a longer frame goes nowhere.
+                        if len > MAX_FRAME {
+                            stats.lane_oversize.fetch_add(1, Relaxed);
+                        } else if let Some(n) = wire.tx_alloc() {
                             wire.bytes(n)[HDR_LEN..HDR_LEN + len].copy_from_slice(frame);
                             if books::offer(lane.rx_ready, pack_frame(n, len as u16, false)) {
                                 self.passed = true;
@@ -629,6 +646,12 @@ impl Routed {
                     budget -= 1;
                     continue;
                 }
+                Rx::Big { len, sum_ok } => {
+                    budget -= 1;
+                    charge(&mut budget, &mut taken, BIG_WEIGHT - 1);
+                    self.receive_big(wire, stats, len, sum_ok);
+                    continue;
+                }
                 Rx::Frame { n, len, sum_ok } => (n, len, sum_ok),
             };
             budget -= 1;
@@ -652,6 +675,10 @@ impl Routed {
                     }
                     if !route::deliver(&mut self.tables, sums::mark(d, vouched), frame) {
                         wire.consumed(n);
+                    } else if len > MAX_FRAME {
+                        // The stack of the service runs at the MTU of 1 500.
+                        stats.lane_oversize.fetch_add(1, Relaxed);
+                        wire.dropped(n);
                     } else if *room == 0 {
                         stats.lane_full.fetch_add(1, Relaxed);
                         wire.dropped(n);
@@ -669,6 +696,46 @@ impl Routed {
             }
         }
         false
+    }
+
+    /// A frame of the wire that came in several buffers (`len` bytes in `Wire::big`): routed as
+    /// any other and copied into the cells of its consumer. The stack of the service takes none
+    /// (its MTU is 1 500): a frame for it, or for every consumer and the stack (ARP), goes to the
+    /// consumers alone and is counted as dropped.
+    fn receive_big<P: Platform + Clone>(
+        &mut self,
+        wire: &mut Wire<P>,
+        stats: &Stats,
+        len: usize,
+        sum_ok: bool,
+    ) {
+        let frame = wire.big(len);
+        let passed = match route::route(&mut self.tables, frame, Source::Wire) {
+            Decision::Drop(why) => {
+                stats.drops[why as usize].fetch_add(1, Relaxed);
+                false
+            }
+            d => {
+                if let Decision::Consumer { consumer, .. } = d {
+                    stats.rx_consumer.fetch_add(1, Relaxed);
+                    stats.rx_by[usize::from(consumer) % 8].fetch_add(1, Relaxed);
+                }
+                let vouched = sums::wire_sum_ok(sum_ok, frame);
+                if vouched && matches!(d, Decision::Consumer { .. }) {
+                    stats.sum_rx.fetch_add(1, Relaxed);
+                }
+                let for_stack = route::deliver(&mut self.tables, sums::mark(d, vouched), frame);
+                if for_stack {
+                    stats.lane_oversize.fetch_add(1, Relaxed);
+                }
+                !for_stack
+            }
+        };
+        if passed {
+            wire.big_passed();
+        } else {
+            wire.big_dropped();
+        }
     }
 
     /// The end of a step: consumers with new frames are woken when they sleep, the counters and
@@ -829,6 +896,11 @@ mod tests {
     }
 
     fn rig() -> Rig {
+        rig_with(1500)
+    }
+
+    /// A rig whose device and consumers carry frames up to `mtu`.
+    fn rig_with(mtu: u32) -> Rig {
         let mem = region(IO_END, 0x4_3000_0000);
         let model = Model::new(mem, 0, Scenario::default());
         let buffers = region(512 * BUFFER_LEN, 0x4_3200_0000);
@@ -843,7 +915,9 @@ mod tests {
         let mut ena = unsafe { ena::Ena::open(model.platform(), mem, 0) }.unwrap();
         ena.set_data_path(bufs, Some(ena::model::MSIX_TABLE))
             .unwrap();
+        ena.set_mtu(mtu);
         let mut wire = Wire::new(model.platform(), mem, bufs);
+        wire.set_frame_max(mtu as usize + 14);
         for _ in 0..2_000 {
             for _ in 0..200 {
                 if matches!(ena.poll(), Event::Idle) {
@@ -860,8 +934,10 @@ mod tests {
         for c in 0..3u8 {
             let rig: &'static RingRig =
                 Box::leak(Box::new(RingRig::new(Layout::new(256, 64).unwrap())));
-            rig.fill(&(0..64).collect::<Vec<_>>());
-            assert!(t.attach(c, 1, rig.ring(), BLOCK0 + 512 * u16::from(c)));
+            rig.fill(&(0..256).collect::<Vec<_>>());
+            let mut ring = rig.ring();
+            ring.set_max_frame(mtu as usize + 14);
+            assert!(t.attach(c, 1, ring, BLOCK0 + 512 * u16::from(c)));
             rings.push(rig);
         }
         assert!(t.hold(1, Proto::Tcp, 8080, 1));
@@ -1016,6 +1092,220 @@ mod tests {
         r.step();
         assert_eq!(r.routed.inflight[2], 0, "the completion closed the account");
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A TCP segment of `len` bytes in all (the Ethernet header included) from the peer to the
+    /// port the members hold, with a pattern for the data.
+    fn data_frame(len: usize, flags: u8) -> Vec<u8> {
+        let mut part = tcp_part(40000, 8080, flags);
+        part.extend((0..len - 14 - 20 - part.len()).map(|j| (j * 13 % 251) as u8));
+        ip_frame(PEER, ME, 6, &part)
+    }
+
+    /// The frame that begins at entry `at` of a consumer's DONE (the entries of a chain joined),
+    /// and the number of entries it took.
+    fn chain(ring: &RingRig, at: u32) -> (Vec<u8>, u32) {
+        let mut bytes = Vec::new();
+        let mut k = 0;
+        loop {
+            let (d, b) = ring.done(at + k);
+            bytes.extend(b);
+            k += 1;
+            if d.flags & sw::DONE_MORE == 0 {
+                return (bytes, k);
+            }
+        }
+    }
+
+    /// The member of `r` that got a frame, and its entry count.
+    fn member(r: &Rig) -> (usize, Vec<u8>, u32) {
+        (0..2)
+            .find_map(|c| {
+                (r.rings[c].done(0).0.len > 0).then(|| {
+                    let (f, k) = chain(r.rings[c], 0);
+                    (c, f, k)
+                })
+            })
+            .expect("a member got it")
+    }
+
+    #[test]
+    fn a_frame_of_several_buffers_reaches_its_consumer_in_a_chain_of_cells_at_the_limit() {
+        for len in [2037, 2049, 4200, 8192, 9015] {
+            let mut r = rig_with(9001);
+            let syn = ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2));
+            assert!(r.model.inject(&syn));
+            r.step();
+            let (who, _, _) = member(&r);
+            let f = data_frame(len, 0x10);
+            assert_eq!(f.len(), len);
+            assert!(r.model.inject(&f), "{len}");
+            let out = r.step();
+            assert!(!out.passed && !out.broken, "{len}");
+            let (got, k) = chain(r.rings[who], 1);
+            assert_eq!(got, f, "{len}");
+            assert_eq!(k as usize, len.div_ceil(2048), "{len}");
+            assert_eq!(r.wire.counts().rx_big, u64::from(len > 2036), "{len}");
+            assert_eq!(r.wire.counts().rx_dropped, 0, "{len}");
+            assert!(r.lane.rx_ready.is_empty());
+            assert_eq!(r.model.violations(), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn large_frames_go_through_two_wraps_of_the_queue_and_every_buffer_comes_back() {
+        let mut r = rig_with(9001);
+        assert!(
+            r.model
+                .inject(&ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2)))
+        );
+        r.step();
+        let (who, _, _) = member(&r);
+        let ring = r.rings[who];
+        let mut at = 1;
+        for i in 0..300usize {
+            let len = [3000, 9015, 2100, 5000][i % 4];
+            assert!(r.model.inject(&data_frame(len, 0x10)), "frame {i}");
+            r.step();
+            let (got, k) = chain(ring, at);
+            assert_eq!(got.len(), len, "frame {i}");
+            at += k;
+            // The consumer gives its cells back and takes the entries.
+            ring.mem().store(sw::DONE_TAIL, at);
+            ring.fill(&(0..k).map(|j| 100 + j).collect::<Vec<_>>());
+            r.routed.tables.poll_rings(|_, _| panic!("a ring broke"));
+        }
+        assert_eq!(r.wire.counts().doubles, 0);
+        assert_eq!(r.wire.counts().rx_dropped, 0);
+        assert_eq!(r.model.rx_dropped(), 0);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_frame_longer_than_the_consumers_interface_is_dropped_and_one_longer_than_the_device_never_comes()
+     {
+        // The device takes 9 001, the consumers 1 500.
+        let mut r = rig_with(1500);
+        r.model.0.borrow_mut().mtu = 9001;
+        r.wire.set_frame_max(sw::BIG_FRAME_MAX);
+        assert!(
+            r.model
+                .inject(&ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2)))
+        );
+        r.step();
+        let (who, _, _) = member(&r);
+        assert!(r.model.inject(&data_frame(1515, 0x10)));
+        r.step();
+        assert_eq!(r.rings[who].done(1).0.len, 0, "nothing was delivered");
+        assert_eq!(
+            r.routed.tables.consumers[who]
+                .as_ref()
+                .unwrap()
+                .ring
+                .rx_long,
+            1
+        );
+        assert!(r.model.inject(&data_frame(1514, 0x10)));
+        r.step();
+        assert_eq!(chain(r.rings[who], 1).0.len(), 1514);
+        // Over the MTU of the device: the device drops it, nobody sees it.
+        let mut r = rig_with(9001);
+        assert!(!r.model.inject(&data_frame(9016, 0x10)));
+        r.step();
+        assert_eq!(r.model.rx_dropped(), 1);
+        assert_eq!(r.wire.counts().rx_big, 0);
+    }
+
+    #[test]
+    fn a_frame_for_the_stack_longer_than_its_mtu_is_dropped_and_counted() {
+        let mut r = rig_with(9001);
+        for len in [1515, 2036, 2037, 9015] {
+            let mut udp = vec![0, 5, 0, 6, 0, 0, 0, 0];
+            udp.extend(vec![7; len - 14 - 20 - 8]);
+            let f = ip_frame(PEER, ME, 17, &udp);
+            assert_eq!(f.len(), len);
+            assert!(r.model.inject(&f), "{len}");
+            let out = r.step();
+            assert!(!out.passed, "{len}");
+            assert!(r.lane.rx_ready.is_empty(), "{len}");
+        }
+        assert_eq!(r.stats.lane_oversize.load(Relaxed), 4);
+        assert_eq!(r.wire.counts().doubles, 0);
+        // A frame of 1 514 is the stack's as before.
+        let mut udp = vec![0, 5, 0, 6, 0, 0, 0, 0];
+        udp.extend(vec![7; 1514 - 14 - 20 - 8]);
+        assert!(r.model.inject(&ip_frame(PEER, ME, 17, &udp)));
+        assert!(r.step().passed);
+    }
+
+    #[test]
+    fn a_large_frame_of_a_consumer_goes_out_as_one_frame_on_its_account_and_every_buffer_returns() {
+        let mut r = rig_with(9001);
+        let free = r.wire.tx_free();
+        for len in [2037, 4614, 9015] {
+            let mut part = tcp_part(BLOCK0 + 512 * 2 + 9, 80, 0x10);
+            part.extend((0..len - 14 - 20 - part.len()).map(|j| (j * 3 % 251) as u8));
+            let f = ip_frame(ME, PEER, 6, &part);
+            assert_eq!(f.len(), len);
+            let sent = r.model.sent_frames().len();
+            // The flow of the consumer: its SYN first.
+            r.send(
+                2,
+                &ip_frame(ME, PEER, 6, &tcp_part(BLOCK0 + 512 * 2 + 9, 80, 2)),
+                sw::TX_FLAGS,
+            );
+            r.step();
+            r.step();
+            assert_eq!(r.routed.inflight[2], 0);
+            r.rings[2].send_big(&f);
+            r.step();
+            let all = r.model.sent_frames();
+            assert_eq!(all.len(), sent + 2, "{len}");
+            assert_eq!(all.last().unwrap(), &f, "{len}");
+            assert_eq!(
+                r.routed.inflight[2] as usize,
+                len.div_ceil(2036),
+                "one for each buffer: {len}"
+            );
+            r.model.advance(MS);
+            r.step();
+            assert_eq!(
+                r.routed.inflight[2], 0,
+                "{len}: the completion closed the account"
+            );
+            assert_eq!(
+                r.wire.tx_free(),
+                free,
+                "{len}: every buffer is back in the pool"
+            );
+        }
+        assert_eq!(r.wire.counts().tx_big, 3);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_large_frame_waits_for_buffers_it_cannot_have_and_is_dropped_whole_when_the_pair_is_down() {
+        let mut r = rig_with(9001);
+        // The pool has too few buffers: the frame goes nowhere and nothing leaks.
+        let mut held = Vec::new();
+        while r.wire.tx_free() >= 5 {
+            held.push(r.wire.tx_alloc().unwrap());
+        }
+        let free = r.wire.tx_free();
+        let f = ip_frame(ME, PEER, 6, &tcp_part(BLOCK0 + 512 * 2 + 9, 80, 2));
+        let mut big = f.clone();
+        big.resize(9015, 0);
+        assert_eq!(r.wire.submit_big(&big, 2), 0);
+        assert_eq!(r.wire.tx_free(), free);
+        assert_eq!(r.wire.counts().tx_dropped, 1);
+        for n in held {
+            r.wire.tx_release(n);
+        }
+        // A pair that is down takes none either.
+        r.wire.sync(3, ena::io::Info::default());
+        let free = r.wire.tx_free();
+        assert_eq!(r.wire.submit_big(&big, 2), 0);
+        assert_eq!(r.wire.tx_free(), free);
     }
 
     #[test]

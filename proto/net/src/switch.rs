@@ -23,11 +23,19 @@
 //! consumer first writes a `TX_PAD` entry that skips the rest of the array (its spare is the
 //! number of entries it skips, itself included). The switch takes the frame in pieces and frees
 //! the entries (`TX_TAIL` moves by `k`) after the last.
+//!
+//! Large frames (ATTACH says an `mtu` above 1 500). A frame of TX longer than one cell and up to
+//! `mtu + 14` bytes (`TX_FLAGS`, no other flag) takes the same shape: `cells(len)` entries in a
+//! row, the first with the length and the rest zero, never over the end of the array (`TX_PAD`
+//! first). The frame of DONE that does not fit a cell comes as a chain: one entry for each cell
+//! it takes (cells of FILL in no order), each with the bytes it holds, every entry but the last
+//! flagged `DONE_MORE`. The switch writes the whole chain before it moves `DONE_HEAD`, so the
+//! consumer never sees a chain in part. The frame is the bytes of the cells one after the other.
 
 use crate::{Config, Method};
 use proto_wire::{Reader, Status, Writer};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// How long a consumer asks ATTACH again while the service answers SWEEPING: every consumer
 /// number that is free waits for the sweep of the flow table, which ends the old flows of the
@@ -91,7 +99,11 @@ pub const DONE_LOOP: u16 = 4;
 /// service's memory. The consumer's stack does not check the segment's sum then; without the
 /// flag it does.
 pub const DONE_SUM_OK: u16 = 0x100;
-pub const DONE_FLAGS: u16 = DONE_ARP_COPY | DONE_ICMP_ERROR | DONE_LOOP | DONE_SUM_OK;
+/// The frame goes on in the next entry (a frame that did not fit a cell): the entries of a frame
+/// follow each other in DONE, and the last has no `DONE_MORE`. The other flags are the first
+/// entry's.
+pub const DONE_MORE: u16 = 0x200;
+pub const DONE_FLAGS: u16 = DONE_ARP_COPY | DONE_ICMP_ERROR | DONE_LOOP | DONE_SUM_OK | DONE_MORE;
 /// The TX flags of an ordinary frame.
 pub const TX_FLAGS: u16 = 0;
 /// A frame of TCP in IPv4 whose sum the stack did not compute: the switch writes the sum of
@@ -123,6 +135,15 @@ pub const TSO_HEAD_MIN: usize = 54;
 /// The most cells a frame of the segmentation offload takes.
 pub const TSO_CELLS_MAX: u32 = TSO_FRAME_MAX.div_ceil(CELL) as u32;
 const _: () = assert!(TSO_CELLS_MAX == 9);
+
+/// The MTU of the wire that carries large frames (a VPC of the cloud), the longest frame it
+/// brings (the Ethernet header and the MTU), and the cells that frame takes.
+pub const JUMBO_MTU: u32 = 9001;
+pub const BIG_FRAME_MAX: usize = JUMBO_MTU as usize + 14;
+pub const BIG_CELLS_MAX: u32 = BIG_FRAME_MAX.div_ceil(CELL) as u32;
+const _: () = assert!(BIG_CELLS_MAX == 5);
+/// The MTU of a wire that has no large frames, and the frame it carries.
+pub const MTU_DEFAULT: u32 = 1500;
 
 /// The cells (and the entries of TX) a frame of `len` bytes takes.
 pub const fn cells(len: usize) -> u32 {
@@ -389,6 +410,10 @@ pub struct Attached {
     /// The device cuts frames of TCP into segments (`HOST_TSO4`): only then may an entry say
     /// `TX_SUM | TX_TSO` (else it is refused). Implies `offload`.
     pub tso: bool,
+    /// The MTU of the consumer's interface: the frames it sends and receives are at most this
+    /// and 14 bytes of Ethernet header. 1 500 unless the service runs with large frames (`jumbo`
+    /// of `netd.conf` and an interface MTU in the lease); at most `JUMBO_MTU`.
+    pub mtu: u32,
 }
 
 impl Attached {
@@ -400,7 +425,8 @@ impl Attached {
         w.u32(self.block_first)?;
         w.u32(self.block_count)?;
         w.u32(u32::from(self.offload))?;
-        w.u32(u32::from(self.tso))
+        w.u32(u32::from(self.tso))?;
+        w.u32(self.mtu)
     }
 
     /// A refusal is its status alone and comes back as the error.
@@ -419,7 +445,11 @@ impl Attached {
         let (block_first, block_count) = (r.u32()?, r.u32()?);
         let offload = r.u32()? != 0;
         let tso = r.u32()? != 0;
+        let mtu = r.u32()?;
         r.finish()?;
+        if !(MTU_DEFAULT..=JUMBO_MTU).contains(&mtu) {
+            return Err(invalid());
+        }
         Ok(Attached {
             consumer,
             generation,
@@ -428,6 +458,7 @@ impl Attached {
             block_count,
             offload,
             tso,
+            mtu,
         })
     }
 }
@@ -595,8 +626,9 @@ mod tests {
         assert_eq!(TxEntry::from_bytes(t.to_bytes()), t);
         assert_eq!(
             DONE_FLAGS,
-            DONE_ARP_COPY | DONE_ICMP_ERROR | DONE_LOOP | DONE_SUM_OK
+            DONE_ARP_COPY | DONE_ICMP_ERROR | DONE_LOOP | DONE_SUM_OK | DONE_MORE
         );
+        assert_eq!(DONE_MORE, 1 << 9);
         assert_eq!(DONE_SUM_OK, 1 << 8);
         assert_eq!(TX_SUM, 1);
         assert_eq!(
@@ -615,6 +647,7 @@ mod tests {
         assert_eq!(cells(10_300), 6);
         assert_eq!(cells(TSO_BODY_MAX + TSO_HEAD_MAX), 9);
         assert_eq!(cells(TSO_FRAME_MAX), TSO_CELLS_MAX);
+        assert_eq!(cells(BIG_FRAME_MAX), BIG_CELLS_MAX);
         let l = Layout::new(256, 64).unwrap();
         assert!(l.tx_run_fits(0, 9) && l.tx_run_fits(55, 9) && !l.tx_run_fits(56, 9));
         assert!(l.tx_run_fits(63, 1) && !l.tx_run_fits(63, 2));
@@ -664,6 +697,7 @@ mod tests {
             block_count: 512,
             offload: true,
             tso: true,
+            mtu: 1500,
         };
         let mut w = Writer::new();
         a.write(&mut w).unwrap();
@@ -672,6 +706,7 @@ mod tests {
         let off = Attached {
             offload: false,
             tso: false,
+            mtu: JUMBO_MTU,
             ..a
         };
         let mut w = Writer::new();
@@ -683,6 +718,12 @@ mod tests {
         );
         let down = proto_wire::reply(crate::code(crate::NET_DOWN));
         assert_eq!(Attached::read(&down), Err(crate::code(crate::NET_DOWN)));
+        // An MTU below 1 500 or above the jumbo wire's is no interface.
+        for bad in [0, 1499, JUMBO_MTU + 1] {
+            let mut w = Writer::new();
+            Attached { mtu: bad, ..a }.write(&mut w).unwrap();
+            assert_eq!(Attached::read(w.as_bytes()), Err(invalid()), "{bad}");
+        }
     }
 
     #[test]
