@@ -301,6 +301,17 @@ impl<'a> Stack<'a> {
         }
     }
 
+    /// Asks the DHCP server for the interface MTU as well (option 26: the subnet mask, the router,
+    /// the name servers and the MTU), for the large frames of `jumbo 1`. Before the first
+    /// message of the client goes out.
+    pub fn request_mtu(&mut self) {
+        if let Some(handle) = self.dhcp {
+            self.service
+                .get_mut::<dhcpv4::Socket>(handle)
+                .set_parameter_request_list(&[1, 3, 6, 26]);
+        }
+    }
+
     /// Gives the interface the address of the file `netd.conf`.
     pub fn set_static(&mut self, address: Cidr, gateway: Option<[u8; 4]>, dns: Option<[u8; 4]>) {
         let lease = Lease {

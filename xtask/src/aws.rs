@@ -2431,7 +2431,11 @@ fn image(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--cost") {
         // Read once, where the program list of the image is made.
         // SAFETY: xtask is single-threaded here, before the image is built.
-        unsafe { std::env::set_var("STAFETO_COST", "1") };
+        unsafe {
+            std::env::set_var("STAFETO_COST", "1");
+            // The image of the measurement carries the large frames of the VPC.
+            std::env::set_var("STAFETO_JUMBO", "1");
+        }
     }
     // The image of the profile of the program counter: the kernel with the sampler (`stamps-pc`),
     // the capture program and the serials of the processes in init's report (`profile_requested`),
@@ -2443,6 +2447,7 @@ fn image(args: &[String]) -> Result<(), String> {
         unsafe {
             std::env::set_var("STAFETO_PROFILE", "1");
             std::env::set_var("STAFETO_COST", "1");
+            std::env::set_var("STAFETO_JUMBO", "1");
         }
     }
     let its_align = args.iter().any(|a| a == "--its-align-4k");

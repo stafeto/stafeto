@@ -425,7 +425,7 @@ impl Inner {
 
     /// The MTU a new consumer is told: the device's.
     pub fn consumer_mtu(&self) -> u32 {
-        self.device_mtu()
+        netd::published::consumer_mtu(self.device_mtu(), netd::published::lease_mtu())
     }
 
     pub fn set_device_mtu(&self, mtu: u32) {

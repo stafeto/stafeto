@@ -186,6 +186,22 @@ pub const SWITCH_NETD_CONF: &[u8] = b"switch 8\nflows 16384\n";
 /// The same with the segmentation offload asked for (`tso 1`).
 pub const SWITCH_NETD_CONF_TSO: &[u8] = b"switch 8\nflows 16384\ntso 1\n";
 
+/// The same for the images of the measurement on AWS (`aws image --cost`, `--profile`), with the
+/// large frames of the VPC asked for (`jumbo 1`: the device takes an MTU of 9 001 and the
+/// consumers the one the lease names).
+pub const SWITCH_NETD_CONF_JUMBO: &[u8] = b"switch 8\nflows 16384\njumbo 1\n";
+
+/// `/etc/netd.conf` of the image of EC2: the switch of the images, and the large frames when the
+/// build is the image of a measurement (`STAFETO_JUMBO=1`, set by `aws image --cost` and
+/// `--profile`). Every other image keeps 1 500.
+pub fn aws_netd_conf() -> &'static [u8] {
+    if crate::jumbo_requested() {
+        SWITCH_NETD_CONF_JUMBO
+    } else {
+        SWITCH_NETD_CONF
+    }
+}
+
 /// `netd.conf` of the images of the switch: with `STAFETO_SWITCH_TSO=1` in the environment of
 /// the build, the one with `tso 1` (the measurement of the offload on VZ builds both).
 pub fn switch_netd_conf() -> &'static [u8] {

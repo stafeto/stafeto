@@ -1764,7 +1764,7 @@ pub fn try_files() -> Vec<RootFile> {
             "/etc/netd.conf",
             0o644,
             ROOT,
-            Source::Bytes("netd-aws-switch.conf", crate::fast_nginx::SWITCH_NETD_CONF),
+            Source::Bytes("netd-aws-switch.conf", crate::fast_nginx::aws_netd_conf()),
         ),
     ]
 }

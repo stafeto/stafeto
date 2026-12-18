@@ -735,6 +735,11 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         rt::println!("ena: the object of the queues is too small");
         return NO_DEVICE;
     }
+    // Large frames (`jumbo 1` with a switch): the device is asked for the MTU of the VPC at the
+    // bring-up, and the consumers get the MTU the lease names, up to it.
+    if settings.jumbo() {
+        ena.set_mtu(ena::io::JUMBO_MTU);
+    }
     // The host info names the CPUs of the service; the function's bus, device and function
     // number are not known here (init finds the function), so 0.
     ena.set_host(0, 2);
@@ -751,6 +756,11 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         rt::println!("ena: break: the event head is held");
     }
     let mac = ena.info().mac;
+    let device_mtu = ena.mtu();
+    if settings.jumbo() {
+        crate::switch::INNER.set_device_mtu(device_mtu);
+        rt::println!("net: ena large frames, the device takes an MTU of {device_mtu}");
+    }
     if msix_at.is_some() {
         say_msix(&hw, &irq);
     }
@@ -840,6 +850,10 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         now,
         settings.address.is_none(),
     );
+    if settings.jumbo() {
+        stack.request_mtu();
+        device.watch_mtu = true;
+    }
     announce_static(&mut stack, &settings);
     net0.external = stack.lease.map(|lease| lease.address);
     let (own_addresses, own_count) = stack.addresses();
@@ -849,7 +863,10 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
 
     // The switch thread: the wire over the pair, whose first epoch is odd (down) until the
     // admin side's `Up` of this bring-up has been seen (it was: the epoch is even already).
-    let wire = Wire::new(hw, region, bufs);
+    let mut wire = Wire::new(hw, region, bufs);
+    if settings.jumbo() {
+        wire.set_frame_max(device_mtu as usize + 14);
+    }
     // The consumers' side is the routed layer over the wire (`netd::routed`); the tables'
     // port bytes are the stack's to read (`turn_wanted`).
     let routed = switch_tables.map(|tables| {
