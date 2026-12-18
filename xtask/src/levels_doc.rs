@@ -357,6 +357,7 @@ mod tests {
         "thread_start",
         "thread_create",
         "thread_ran",
+        "thread_ran_preempts",
         "process_exit",
         "self_thread",
         "handle_label",
