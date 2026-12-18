@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Conditional response times for the foreground work of sporadic servers.
+//! Conditional response times for preemptible foreground servers.
 
 use crate::packages::{Value, parse_table};
 use init::table::{self, Record};
@@ -19,7 +19,8 @@ struct Task {
     level: u8,
     cost: u64,
     period: u64,
-    deadline: u64,
+    deadline: Option<u64>,
+    release: u64,
     jitter: u64,
 }
 
@@ -40,22 +41,21 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     } else {
         number(cost)?
     };
-    let deadline = if deadline == "period" {
-        b.t_ns
+    let deadline = if deadline == "none" {
+        None
     } else {
-        number(deadline)?
+        Some(number(deadline)?)
     };
     let jitter = number(jitter)?;
     if b.c_ns > b.t_ns
         || cost == 0
         || cost > b.c_ns
-        || deadline == 0
-        || deadline > b.t_ns
+        || deadline == Some(0)
         || jitter >= b.t_ns
         || source.trim().is_empty()
     {
         return Err(format!(
-            "{name}: require 0 < cost <= budget <= period, 0 < deadline <= period, jitter < period and a source"
+            "{name}: require 0 < cost <= budget <= period, positive deadline or none, jitter < period and a source"
         ));
     }
     let level = if row.how == How::WithBudget {
@@ -70,6 +70,7 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         cost,
         period: b.t_ns,
         deadline,
+        release: jitter,
         jitter,
     })
 }
@@ -92,12 +93,15 @@ fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
     Ok(tasks)
 }
 
-// Include ties as if every peer could run ahead of the target. Return the
-// fixed point even for a missed deadline so the report can show its deficit.
+// Tindell, Burns and Wellings: finish successive jobs until the next
+// release falls outside the busy period. Charge blocking once per period.
 fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
-    let base = i.cost.checked_add(blocking).ok_or_else(overflow)?;
+    let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
+    let mut offset = 0u64;
+    let mut worst = 0;
     let mut w = base;
+    // A shared iteration limit bounds both the number of jobs and their solves.
     for _ in 0..10_000 {
         let mut next = base;
         for j in tasks {
@@ -111,12 +115,53 @@ fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
             let work = jobs.checked_mul(j.cost).ok_or_else(overflow)?;
             next = next.checked_add(work).ok_or_else(overflow)?;
         }
-        if next == w {
-            return w.checked_add(i.jitter).ok_or_else(overflow);
+        if next != w {
+            w = next;
+            continue;
         }
-        w = next;
+        let completion = w.checked_add(i.release).ok_or_else(overflow)?;
+        let delay = completion.checked_sub(offset).ok_or_else(overflow)?;
+        worst = worst.max(delay);
+        if delay <= i.period {
+            return Ok(worst);
+        }
+        offset = offset.checked_add(i.period).ok_or_else(overflow)?;
+        base = base.checked_add(i.cost).ok_or_else(overflow)?;
+        w = base;
     }
     Err(format!("{}: no fixed point in 10000 iterations", i.name))
+}
+
+// R includes the external release delay. Only interference uses R - C;
+// feeding that delay into the same job again would count its own wait twice.
+fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
+    for _ in 0..10_000 {
+        let times = tasks
+            .iter()
+            .map(|&i| response(i, tasks, blocking))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut stable = true;
+        for (i, &r) in tasks.iter_mut().zip(&times) {
+            let jitter = r - i.cost;
+            stable &= jitter == i.jitter;
+            i.jitter = jitter;
+        }
+        if stable {
+            return Ok(times);
+        }
+    }
+    Err("server jitter did not converge".into())
+}
+
+fn verdict(deadline: Option<u64>, r: u64) -> (String, String, &'static str) {
+    match deadline {
+        Some(d) => (
+            d.to_string(),
+            (i128::from(d) - i128::from(r)).to_string(),
+            if r > d { "miss" } else { "meets" },
+        ),
+        None => ("-".into(), "-".into(), "no deadline"),
+    }
 }
 
 // Service records name budgets locally. In particular, layerd's "work"
@@ -192,17 +237,34 @@ fn report(text: &str) -> Result<String, String> {
         }
         let mut tasks: Vec<_> = names.iter().map(|n| contracts[n]).collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
-        out.push_str("CPU level role C T J R D slack verdict\n");
-        for &i in &tasks {
-            let r = response(i, &tasks, BLOCK_NS)?;
-            let maximum = worst.entry(i.name).or_default();
-            *maximum = (*maximum).max(r);
-            let slack = i128::from(i.deadline) - i128::from(r);
-            let verdict = if slack < 0 { "miss" } else { "meets" };
+        let times = solve(&mut tasks, BLOCK_NS)?;
+        if let Some(stack) = tasks.iter().find(|t| t.name == levels::NETD_STACK0.name) {
+            let utilization: f64 = tasks
+                .iter()
+                .filter(|t| t.cpu == stack.cpu && t.level >= stack.level)
+                .map(|t| t.cost as f64 / t.period as f64)
+                .sum();
             writeln!(
                 out,
-                "{} {} {} {} {} {} {r} {} {slack} {verdict}",
-                i.cpu, i.level, i.name, i.cost, i.period, i.jitter, i.deadline
+                "CPU {} level {} and above: utilization {utilization:.3}",
+                stack.cpu, stack.level
+            )
+            .unwrap();
+        }
+        out.push_str("CPU level role C T J R D slack verdict (ns)\n");
+        for (i, r) in tasks.iter().zip(times) {
+            let maximum = worst.entry(i.name).or_default();
+            *maximum = (*maximum).max(r);
+            let (d, slack, result) = verdict(i.deadline, r);
+            let status = if i.deadline.is_none() {
+                format!("no deadline: worst response {r}")
+            } else {
+                result.to_owned()
+            };
+            writeln!(
+                out,
+                "{} {} {} {} {} {} {r} {d} {slack} {status}",
+                i.cpu, i.level, i.name, i.cost, i.period, i.jitter
             )
             .unwrap();
         }
@@ -212,7 +274,21 @@ fn report(text: &str) -> Result<String, String> {
         .iter()
         .filter(|r| r.budget.is_none() && r.level != 0)
     {
-        writeln!(out, "{} level {}", row.name, row.level).unwrap();
+        let owner = row.name.split('-').next().unwrap();
+        let mask = table::ALL_TABLES
+            .iter()
+            .flat_map(|records| records.iter())
+            .filter(|r| r.name == owner || r.program == owner)
+            .fold(0, |mask, r| mask | table::on_cpus(r.cpus, 0b11).0);
+        let cpu = match (row.name, mask) {
+            ("init" | "init-worker", _) => "0 (boot assumption)",
+            ("posix-program", _) => "0 or 1 (placement)",
+            (_, 1) => "0",
+            (_, 2) => "1",
+            (_, 3) => "0 or 1 (record masks)",
+            _ => "0 or 1 (unpartitioned)",
+        };
+        writeln!(out, "{} level {} CPU {cpu}", row.name, row.level).unwrap();
     }
     out.push_str("\n<!-- rta:start -->\n");
     writeln!(
@@ -227,12 +303,11 @@ fn report(text: &str) -> Result<String, String> {
         let r = worst
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;
-        let slack = i128::from(task.deadline) - i128::from(*r);
-        let verdict = if slack < 0 { "miss" } else { "meets" };
+        let (d, slack, result) = verdict(task.deadline, *r);
         writeln!(
             out,
-            "| `{name}` | {} | {r} | {} | {slack} | {verdict} |",
-            task.cpu, task.deadline
+            "| `{name}` | {} | {r} | {d} | {slack} | {result} |",
+            task.cpu
         )
         .unwrap();
     }
@@ -258,7 +333,8 @@ mod tests {
             cost,
             period,
             cpu: 0,
-            deadline: period,
+            deadline: None,
+            release: 0,
             jitter: 0,
         }
     }
@@ -285,7 +361,7 @@ mod tests {
     fn jitter_crosses_a_release_boundary_and_other_cpus_stay_out() {
         let mut hp = task("first", 2, 1, 5);
         let mut target = task("second", 2, 3, 10);
-        target.jitter = 2;
+        target.release = 2;
         let other = Task {
             cpu: 1,
             ..task("remote", 3, 9, 10)
@@ -297,11 +373,38 @@ mod tests {
     }
 
     #[test]
+    fn server_wait_becomes_jitter_for_the_next_priority() {
+        // B=1. The first server finishes at 2, so J=1. The second
+        // starts at w=4 and visits 5, 6, 6: ceil((5+1)/5) is two.
+        let mut tasks = [task("high", 2, 1, 5), task("low", 1, 3, 10)];
+        assert_eq!(solve(&mut tasks, 1).unwrap(), [2, 6]);
+        assert_eq!(tasks.map(|i| i.jitter), [1, 3]);
+    }
+
+    #[test]
+    fn later_job_sets_the_worst_response_for_a_long_deadline() {
+        // Completion times 6, 12, 15 at offsets 0, 5, 10. Job two
+        // crosses the higher-priority release at 8.
+        let mut jobs = [task("high", 2, 3, 8), task("low", 1, 3, 5)];
+        jobs[1].deadline = Some(7);
+        let times = solve(&mut jobs, 0).unwrap();
+        assert_eq!(times, [3, 7]);
+        assert_eq!(verdict(jobs[1].deadline, times[1]).2, "meets");
+        assert_eq!(verdict(Some(6), times[1]).2, "miss");
+        assert_eq!(verdict(None, times[1]).2, "no deadline");
+        let long = ["budget", "2000000", "0", "test"].map(String::from);
+        assert_eq!(
+            contract(&levels::NETD_STACK0, &long).unwrap().deadline,
+            Some(2_000_000)
+        );
+    }
+
+    #[test]
     fn invalid_server_or_contract_is_rejected() {
         let mut row = levels::NETD_SWITCH;
         let b = row.budget.as_mut().unwrap();
         b.c_ns = b.t_ns + 1;
-        let fields = ["budget", "period", "0", "test"].map(String::from);
+        let fields = ["budget", "none", "0", "test"].map(String::from);
         assert!(contract(&row, &fields).is_err());
         let text = include_str!("../../docs/contracts.toml");
         assert!(contracts(&text.replace("\"400000\"", "\"1000001\"")).is_err());
@@ -310,6 +413,12 @@ mod tests {
     #[test]
     fn every_image_converges_and_the_page_tracks_the_maxima() {
         let out = report(include_str!("../../docs/contracts.toml")).unwrap();
+        assert!(out.contains("CPU 0 level 48 and above: utilization 0.695"));
+        assert!(
+            out.lines()
+                .filter(|l| l.starts_with("0 48 netd-stack0 "))
+                .all(|l| l.contains("no deadline: worst response"))
+        );
         let page = include_str!("../../docs/levels.md");
         fn section(s: &str) -> &str {
             s.split_once("<!-- rta:start -->")

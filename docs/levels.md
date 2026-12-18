@@ -1,6 +1,6 @@
 # Levels of the services, workers and drivers
 
-A level is the fixed priority of a thread in the kernel's scheduler: a number from 1 to 63, and the thread with the higher number runs first on its CPU (level 0 holds no thread: the kernel idles when none is ready). A budget is a time allowance of a thread: it may run C of each period T at its own level, and once the C is spent it works at the level `low` until the next period begins, so a thread that spins cannot hold back the levels below it for longer than C of each T. The period T of a budget and the level together give the thread's place in the schedule of its CPU; this page lists them for every service, worker and driver of the system as the code writes them today.
+A level is the fixed priority of a thread in the kernel's scheduler: a number from 1 to 63, and the thread with the higher number runs first on its CPU (level 0 holds no thread: the kernel idles when none is ready). A budget is a time allowance of a thread: it may run C of each period T at its own level, and once the C is spent it works at the level `low` until the next period begins, giving a long-run foreground share C/T; interference can concentrate work in a shorter interval. The period T of a budget and the level together give the thread's place in the schedule of its CPU; this page lists them for every service, worker and driver of the system as the code writes them today.
 
 The table is the table of the crate `lib/levels`. The records of `services/init` (the priority, the ceiling, the budgets), the service loops, the workers and the helper threads take their numbers from that crate, and a host test (`cargo test -p xtask levels_doc`) fails when a row of this page differs from the crate. A second test in the crate holds the order of the levels the tree relies on today (a worker above the programs, the hasher below the worker it calls, a driver above the service it serves).
 
@@ -64,13 +64,17 @@ The levels of the programs are 1 to 31 (the shell stands at 30). The `free` leve
 
 ## Conditional response times
 
-Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The report uses the two-CPU assignments of `lib/levels`, one CPU per partition. It takes every enabled budget from the image records and checks its CPU, allowance, period and low level against the corresponding role. Optional devices are present. The diagnostic spinners of the service-budget probe run in separate phases and are excluded.
+Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The scenario uses the two CPU partitions in `lib/levels`. Each record's CPU, allowance, period and low level must match its role. It includes optional devices listed in the table, even when discovery could skip them, for example the NVMe data disk. Diagnostic spinners run separately and are excluded. The calculation follows the table placement, including `uart` on CPU 0. At startup `init::table::budget_cpu` can move the console to CPU 1. Uncontracted roles show possible CPUs from record masks or explicit assumptions. Their arrival rates remain unknown.
 
-[contracts.toml](contracts.toml) gives execution demand C, deadline D, release jitter J and source for one activation per period T. Times are integer nanoseconds. The initial design scenario spends the entire allowance once a period, with zero jitter and a deadline at the end of the period. The switch contract comes from the overload analysis below. The other period deadlines are analysis targets. Measured steps are observations; the table supplies no proof of worst-case execution. In particular the observed overruns of `pipe` and `datafs` fall outside the contract.
+[contracts.toml](contracts.toml) gives demand C, deadline D or `none`, external release delay E and source for one activation per period T. All times are integer nanoseconds. Only the switch has a deadline, 1 ms in both variants. The scenario spends the full allowance with E = 0. Observed overruns of `pipe` and `datafs` fall outside that demand assumption.
 
-Following Joseph and Pandya (1986) [3] and Audsley, Burns, Richardson, Tindell and Wellings (1993) [4], start at `w = C_i + B` and iterate `w' = C_i + B + sum_j ceil((w + J_j) / T_j) C_j` to equality. `R_i = w + J_i`, slack is `D_i - R_i`. Charge all other same-CPU servers at or above the target's level, including all equal-level peers as potential predecessors. The budgeted data worker uses its bound level. The analysis treats each foreground server as sporadic [18]: consumed capacity returns after a period. This assumes one bounded activation, timely dispatch and replenishment, and no carry-in beyond the stated jitter. Once a bound exceeds D the table records a failed sufficient test. Its deficit describes that single activation; backlog can increase it.
+The simple periodic interference formula for a Sprunt sporadic server requires a replenishment rule that the kernel cannot guarantee under preemption. The [budget example](kani.md#limits) fits 27 foreground ticks in T = 27 with C = 14. Start with `J_j = E_j` and update every server's interference jitter to `R_j - C_j` after each pass until all agree. This admits work delayed by preemption beside a later release and permits waits longer than a period. Charge all same-CPU peers at or above the target level, including ties. `rt::lend` work is charged at base priority; the data worker uses the level with its budget bound.
 
-Under `-icount` each tick costs 16 ns. [Kernel paths](non-preemptible-paths.md) reserves `TERM_B` ticks for blocking and allows one additional `OBJ_HOLD_MAX` per other CPU. The tool uses both constants from xtask. Uncontracted roles such as `init` have no arrival bound and appear separately. The calculation assumes they are quiet. It omits background work after exhaustion, loans, dynamic boosts, remote commands, message copying outside B, interrupts, context switches and cache-related preemption delay. The results give conditional estimates for the stated partitions. They cannot establish hardware deadlines. The switch timings measured below include a different workload.
+Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q starting at zero in the level-i busy period. Start each solve at `B + (q+1) C_i` and iterate `w' = B + (q+1) C_i + sum_j ceil((w + J_j) / T_j) C_j` to equality for the other servers. Record `R(q) = w + E_i - q T_i`. Stop at the first `R(q) <= T_i`; the next job begins outside this busy period. Use `R_i = max_q R(q)` even with no deadline or `D_i > T_i`. Slack is `D_i - R_i` only where D is specified. Overflow or failure to converge gives an error.
+
+For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, interrupts, context switches and cache refill.
+
+CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
 
 `cargo test -p xtask rta::tests` checks the generated block and the blocking allowance. Refresh the block from the end of the command output after reviewing changes.
 
@@ -79,27 +83,27 @@ Maximum conditional response across image sets, B = 390560 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result |
 |---|---:|---:|---:|---:|---|
-| `datafs` | 0 | 2940560 | 10000000 | 7059440 | meets |
-| `datafs-worker` | 1 | 6840560 | 10000000 | 3159440 | meets |
-| `layerd` | 0 | 2990560 | 10000000 | 7009440 | meets |
-| `layerd-changes` | 1 | 6840560 | 10000000 | 3159440 | meets |
-| `layerd-data` | 1 | 6840560 | 10000000 | 3159440 | meets |
-| `layerd-hasher` | 1 | 6840560 | 10000000 | 3159440 | meets |
-| `layerd-worker` | 1 | 6840560 | 10000000 | 3159440 | meets |
-| `netd-stack0` | 0 | 1940560 | 1000000 | -940560 | miss |
-| `netd-stack0-frame` | 0 | 1315560 | 1000000 | -315560 | miss |
-| `netd-stack1` | 1 | 590560 | 1000000 | 409440 | meets |
-| `netd-stack1-frame` | 1 | 465560 | 1000000 | 534440 | meets |
+| `datafs` | 0 | 7365560 | - | - | no deadline |
+| `datafs-worker` | 1 | 12940560 | - | - | no deadline |
+| `layerd` | 0 | 7915560 | - | - | no deadline |
+| `layerd-changes` | 1 | 29065560 | - | - | no deadline |
+| `layerd-data` | 1 | 29065560 | - | - | no deadline |
+| `layerd-hasher` | 1 | 17240560 | - | - | no deadline |
+| `layerd-worker` | 1 | 24190560 | - | - | no deadline |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline |
+| `netd-stack1` | 1 | 590560 | - | - | no deadline |
+| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline |
 | `netd-switch` | 0 | 940560 | 1000000 | 59440 | meets |
 | `netd-switch-frame` | 0 | 690560 | 1000000 | 309440 | meets |
-| `nvme` | 0 | 2840560 | 10000000 | 7159440 | meets |
-| `pipe` | 0 | 2740560 | 5000000 | 2259440 | meets |
-| `ramfs` | 0 | 2740560 | 5000000 | 2259440 | meets |
-| `tty` | 0 | 1415560 | 5000000 | 3584440 | meets |
-| `uart` | 0 | 540560 | 10000000 | 9459440 | meets |
+| `nvme` | 0 | 6965560 | - | - | no deadline |
+| `pipe` | 0 | 6115560 | - | - | no deadline |
+| `ramfs` | 0 | 5365560 | - | - | no deadline |
+| `tty` | 0 | 1415560 | - | - | no deadline |
+| `uart` | 0 | 540560 | - | - | no deadline |
 <!-- rta:end -->
 
-Sources: [3] Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); [4] Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); [18] Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Task Set D](https://studylib.net/doc/5630543/real-time-systems-and-programming-languages) and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
+Sources: Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); Tindell, Burns and Wellings, [An Extendible Approach for Analyzing Fixed Priority Hard Real-Time Tasks](https://doi.org/10.1007/BF01088593) (1994); Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Real-Time Systems and Programming Languages](https://www.cs.york.ac.uk/rts/books/RTSBookFourthEdition.html), fourth edition, section 11.5, Task Set D table on chapter slide 39, and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
 
 ## The first change of the map (#752)
 
@@ -140,7 +144,7 @@ The gate for this table is the rank rule of `cargo xtask switch-response aligned
 
 ## The bound of an overload
 
-The switch is a periodic task of the budget C = 400 us in each period T = 1 ms, as long as its demand in a period stays within C. Then its response is bounded by the work of the thread and what stands above it. When its demand is higher (a consumer that writes into the switch's ring faster than the budget lets it take), no bound of the response holds, and the budget lets a user count on one thing: the switch runs for C in each window of 1 ms at its own level (the rules of the budget promise at most C in a window and the rate C / T over a long time; a single window of 1 ms may hold less, down to about 150 of 400 us for a thread that blocks between its steps), and beyond that only the time at the level 1 that nothing above wants. What follows for the network under a load beyond the budget: the frames are taken at the rate that share of the CPU gives and the rest waits in the ring of receiving and is dropped when it fills; the thread does not go back to `receive` while it has work, so its timer (the sweep, the next period of the consumers' share) is served after the end of the run. With a consumer that wrote four times the demand of the budget the first step of a run waited from 10 ms in a rest phase to 550 ms under load before it ended, with no step of the run itself longer than 0.2 ms of its own time. The share of the consumers inside the service was 800 us in each 1 ms, counted by the wall clock, twice the kernel budget of the switch; it follows the budget now (#877, below).
+The switch is a periodic task of the budget C = 400 us in each period T = 1 ms, as long as its demand in a period stays within C. Then its response is bounded by the work of the thread and what stands above it. When its demand is higher (a consumer that writes into the switch's ring faster than the budget lets it take), no bound of the response holds, and the budget lets a user count on one thing: the switch receives a long-run foreground share C / T under continuous demand and adequate CPU supply (one window can hold more after preemption or as little as about 150 of 400 us for a thread that blocks between its steps), and beyond that only the time at the level 1 that nothing above wants. What follows for the network under a load beyond the budget: the frames are taken at the rate that share of the CPU gives and the rest waits in the ring of receiving and is dropped when it fills; the thread does not go back to `receive` while it has work, so its timer (the sweep, the next period of the consumers' share) is served after the end of the run. With a consumer that wrote four times the demand of the budget the first step of a run waited from 10 ms in a rest phase to 550 ms under load before it ended, with no step of the run itself longer than 0.2 ms of its own time. The share of the consumers inside the service was 800 us in each 1 ms, counted by the wall clock, twice the kernel budget of the switch; it follows the budget now (#877, below).
 
 The switch gives the entries of the consumers' rings at most a share S of each millisecond, set below the kernel budget of the thread: S is `levels::consumer_share_ns`, the budget less 150 us for the wire (`levels::SWITCH_WIRE_RESERVE_NS`) and at least a quarter of the budget (250 us of 400 us; 37.5 us in the image of the frame probe); a service with no budget keeps 800 us. The service counts it by the wall time around each entry, which is never less than the thread's own time now that only `init`, the console driver and the interrupts stand above the switch.
 
@@ -173,7 +177,7 @@ Left out of the numbers, as in the rest of this page: the cost of the context sw
 
 Under web load, `datafs` (100 us per 10 ms) and `pipe` (75 us per 5 ms) repeatedly exhaust their `serve` budgets: in one run `init` reported cumulative kernel counts of 4,025 and 1,486 overruns respectively.
 
-In any window of l ticks the levels below all the budgets of a CPU get at least l less the sum over the budgets of ceil(l / T) times C, and less the loans. A loan is the work a server does for a client above `low`: once the server has spent its own budget it works for the client at the client's level until its reply, and the debt goes to the client's budget afterwards (`take_loan`, `owe`). A client with a budget that sends a request in the window adds up to one request of its server's work, S_srv, to what the levels above `low` take in l. The loan stops at a server with no budget: it runs at its own level, `settle_loan` of the kernel returns at once for it, and no budget pays its work. The requests of a client are limited by the client's own budget, so the work such a server does in one period is at most (C / C_send) times S_srv, with C_send the cost of one send. The response-time analysis counts that work as ordinary work above the level that has no budget (rule 6.6).
+For a window of l ticks the conditional analysis charges each interfering server ceil((l + J) / T) times C. Loans require separate accounting. A loan is the work a server does for a client above `low`: once the server has spent its own budget it works for the client at the client's level until its reply, and the debt goes to the client's budget afterwards (`take_loan`, `owe`). A client with a budget that sends a request in the window adds up to one request of its server's work, S_srv, to what the levels above `low` take in l. The loan stops at a server with no budget: it runs at its own level, `settle_loan` of the kernel returns at once for it, and no budget pays its work. The requests of a client are limited by the client's own budget, so the work such a server does in one period is at most (C / C_send) times S_srv, with C_send the cost of one send. The response-time analysis counts that work as ordinary work above the level that has no budget (rule 6.6).
 
 ## What is wrong with today's map
 
