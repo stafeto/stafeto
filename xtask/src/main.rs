@@ -16606,6 +16606,8 @@ fn ci_lints() -> Result<(), String> {
     failed.lint(cargo().args([
         "clippy",
         "--package",
+        "pbw",
+        "--package",
         "abi",
         "--package",
         "bootimg",

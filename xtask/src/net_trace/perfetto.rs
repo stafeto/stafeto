@@ -4,27 +4,9 @@
 //! Host conversion of the console rings to Perfetto TrackEvents (#953).
 
 use super::*;
+use pbw::{bytes, number};
 use std::collections::BTreeMap;
 use std::io::Write;
-
-fn varint(out: &mut Vec<u8>, mut n: u64) {
-    while n >= 128 {
-        out.push(n as u8 | 128);
-        n >>= 7;
-    }
-    out.push(n as u8);
-}
-
-fn number(out: &mut Vec<u8>, field: u64, n: u64) {
-    varint(out, field << 3);
-    varint(out, n);
-}
-
-fn bytes(out: &mut Vec<u8>, field: u64, data: &[u8]) {
-    varint(out, field << 3 | 2);
-    varint(out, data.len() as u64);
-    out.extend_from_slice(data);
-}
 
 // protos/perfetto/trace/trace.proto: Trace.packet = 1.
 // trace_packet.proto: trusted_packet_sequence_id = 10, track_descriptor = 60.

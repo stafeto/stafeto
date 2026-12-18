@@ -879,6 +879,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbw"
+version = "0.1.0"
+
+[[package]]
 name = "pc-capture"
 version = "0.1.0"
 dependencies = [
@@ -2287,6 +2291,7 @@ dependencies = [
  "layerd",
  "levels",
  "netd",
+ "pbw",
  "pcfold",
  "pkgd",
  "pkgfmt",
