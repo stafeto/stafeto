@@ -320,7 +320,7 @@ fn device_window(addr: u64, len: u64) -> Result<Handle<Memory>, &'static str> {
 }
 
 /// device_window_create(x0 system resource with DEVICE, x1 address, x2
-/// length) checks the values first, then the handle, then the range
+/// length, x3 flags) checks the values first, then the handle, then the range
 /// against RAM and the kernel's devices (spec 9, 11), and changes x0 alone
 /// on an error: a length of 0, more than abi::MAX_MEMORY, a range that
 /// wraps around or ends past 2^48 fail with INVALID_ARGS through a closed
@@ -346,22 +346,44 @@ fn device_window_create_checks_its_arguments() -> Outcome {
         (LOWER_END - page, 2 * page),
     ]
     .iter()
-    .all(|&(addr, len)| x0_alone::<N>(&[gone, addr, len], Error::InvalidArgs.code()));
+    .all(|&(addr, len)| x0_alone::<N>(&[gone, addr, len, 0], Error::InvalidArgs.code()));
     let refused = [
         (gone, Error::BadHandle),
         (c.raw().0, Error::WrongType),
         (no_device.raw().0, Error::AccessDenied),
     ]
     .iter()
-    .all(|&(h, e)| x0_alone::<N>(&[h, 0x4000_0000, page], e.code()));
+    .all(|&(h, e)| x0_alone::<N>(&[h, 0x4000_0000, page, 0], e.code()));
     let kernel = [0x4000_0000, 0x0800_0000]
         .iter()
-        .all(|&addr| x0_alone::<N>(&[resource, addr, page], Error::InvalidArgs.code()));
+        .all(|&addr| x0_alone::<N>(&[resource, addr, page, 0], Error::InvalidArgs.code()));
     let mut x = marked();
-    x[..3].copy_from_slice(&[resource, RTC, page]);
+    x[..4].copy_from_slice(&[resource, RTC, page, 0]);
     // SAFETY: device_window_create only reads its registers.
     let after = unsafe { sys::raw::<N>(x) };
     let made = after[0] == 0 && after[1] != 0 && after[2..] == x[2..];
+    // A flag the kernel does not know is the first check (kernel decision llq,
+    // 2026-12-18), and WINDOW_WRITE_COMBINE makes a window that MEMORY names.
+    let flags = [2, 3, 1 << 63].iter().all(|&f| {
+        x0_alone::<N>(&[gone, RTC, 0, f], Error::InvalidArgs.code())
+            && x0_alone::<N>(&[resource, RTC, page, f], Error::InvalidArgs.code())
+    });
+    let combined = sys::device_window_create(
+        &crate::harness::resource(),
+        RTC,
+        page,
+        abi::WINDOW_WRITE_COMBINE,
+    );
+    let kind = combined.as_ref().ok().map(|w| {
+        let mut x = marked();
+        x[..3].copy_from_slice(&[w.raw().0, abi::INFO_MEMORY, 0]);
+        // SAFETY: object_info only reads its registers.
+        let got = unsafe { sys::raw::<{ Call::ObjectInfo.number() }>(x) };
+        got[5]
+    });
+    if let Ok(w) = combined {
+        close(w)?;
+    }
     let w: Handle<Memory> = Handle::from_raw(abi::Handle(after[1]));
     let all = sys::handle_duplicate(&w, WINDOW_RIGHTS).map(close);
     let more = sys::handle_duplicate(&w, WINDOW_RIGHTS | Rights::MAP_EXEC).map(close);
@@ -385,6 +407,14 @@ fn device_window_create_checks_its_arguments() -> Outcome {
     check(
         made,
         "a good device_window_create failed or changed registers past x1",
+    )?;
+    check(
+        flags,
+        "a flag the kernel does not know did not fail with INVALID_ARGS first",
+    )?;
+    check(
+        kind == Some(abi::MEMORY_WRITE_COMBINE),
+        "a write-combined window was not made or MEMORY does not name it",
     )?;
     check(
         all == Ok(Ok(())) && more == Err(Error::AccessDenied),

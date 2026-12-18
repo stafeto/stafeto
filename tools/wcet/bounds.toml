@@ -133,6 +133,15 @@ name = "MsiCreate"
 handlers = ["kernel::syscall::devices::msi_create"]
 
 [[call]]
+name = "DmaPin"
+handlers = ["kernel::syscall::devices::dma_pin"]
+
+[[call]]
+name = "DmaUnpin"
+portions = ["device window ticks: unpin_all"]
+handlers = ["kernel::syscall::devices::dma_unpin"]
+
+[[call]]
 name = "BudgetCreate"
 handlers = ["kernel::syscall::budget::budget_create"]
 

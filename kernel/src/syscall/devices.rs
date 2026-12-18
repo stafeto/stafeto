@@ -269,6 +269,39 @@ pub(super) fn msi_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Er
     result
 }
 
+/// dma_pin(x0 MSI device with MANAGE, x1 memory object with MAP_READ): the
+/// device holds a reference to the object (spec 9); x1 returns the number of
+/// the pin. The checks in the order of spec 11: x0 (BAD_HANDLE, WRONG_TYPE,
+/// ACCESS_DENIED without MANAGE), x1 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED
+/// without MAP_READ); a device window (WRONG_TYPE), the boot image
+/// (INVALID_ARGS), an object the device holds (BAD_STATE), no free number
+/// (LIMIT_REACHED). One section of constant length (kernel decision llq,
+/// 2026-12-18).
+#[inline(never)]
+pub(super) fn dma_pin(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let device = lookup(thread, a[0], Rights::MANAGE, Object::msi)?;
+    let object = lookup(thread, a[1], Rights::MAP_READ, Object::memory)?;
+    if memory::is_window(object) && !cfg!(feature = "break-dma-pin-window") {
+        return Err(Error::WrongType);
+    }
+    if memory::is_boot(object) && !cfg!(feature = "break-dma-pin-window") {
+        return Err(Error::InvalidArgs);
+    }
+    let number = msi::pin(device, object)?;
+    Ok(Values::new(&[u64::from(number)]))
+}
+
+/// dma_unpin(x0 MSI device with MANAGE, x1 the number of a pin or
+/// abi::DMA_UNPIN_ALL): the device gives back the reference of the pin, or
+/// of every pin (spec 9). INVALID_ARGS for a number with no pin. At most
+/// abi::DMA_PINS_MAX releases of a reference, each constant.
+#[inline(never)]
+pub(super) fn dma_unpin(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let device = lookup(thread, a[0], Rights::MANAGE, Object::msi)?;
+    msi::unpin(device, a[1], cause(thread))?;
+    Ok(Values::new(&[]))
+}
+
 /// irq_ack(x0 binding with MANAGE): the line an interrupt masked opens
 /// again (spec 9); an open line stays open, 0 all the same. PEER_CLOSED once
 /// the binding's channel closed, and the line stays masked. For an event of

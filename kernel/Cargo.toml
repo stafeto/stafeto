@@ -196,6 +196,14 @@ break-reply-receive-copy = []
 # (a_write_combined_window_over_the_console_is_refused).
 break-window-wc-ignored = []
 break-window-wc-console = []
+# A pin takes no reference to the object (xtask llq-kernel): the test
+# a_pinned_object_outlives_its_last_handle_and_mapping must fail.
+break-dma-pin-no-ref = []
+# The pin of a device window or of the boot image is taken (xtask llq-kernel): the test
+# dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table must fail.
+break-dma-pin-window = []
+# A second pin of one object is taken (the same test).
+break-dma-pin-twice = []
 break-idle-bell = ["idle-probe", "window-probe"]
 break-idle-drain = ["idle-probe", "window-probe"]
 break-idle-irq = ["idle-probe", "window-probe"]

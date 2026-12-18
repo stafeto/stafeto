@@ -8171,6 +8171,65 @@ fn dma_ticks(c: &Caller) -> Result<(u64, u64), &'static str> {
     Ok((first.max(rest), release))
 }
 
+/// The calls of the pins of an MSI device in their worst cases, in ticks
+/// (kernel decision llq, 2026-12-18): `dma_pin` of the sixteenth object,
+/// `DMA_PAGES` of 16 pages of an object of 64, `dma_unpin` of every one of
+/// the 16 pins, whose last references queue 16 objects, and the longest
+/// portion of cleanup of a device that holds 16 pins. Zeros where there is
+/// no ITS to make a device.
+#[cfg(feature = "icount")]
+fn pins_are_measured(c: &Caller) -> Result<[u64; 4], &'static str> {
+    if !arch::its::present() {
+        return Ok([0; 4]);
+    }
+    thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+    let r = c.insert(Object::Resource, Rights::DEVICE)?;
+    let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+    c.close(r)?;
+    let (wide, _) = make_memory(c, 64)?;
+    let mut pin = 0;
+    c.call(Call::DmaPin.number(), &[m.0, wide.0]);
+    for _ in 1..abi::DMA_PINS_MAX {
+        let (h, _) = make_memory(c, 1)?;
+        let start = timer::now();
+        let got = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        pin = pin.max(timer::now() - start);
+        c.close(h)?;
+        check(got[0] == 0, "dma_pin failed")?;
+    }
+    let start = timer::now();
+    let got = c.call(
+        Call::ObjectInfo.number(),
+        &[m.0, abi::INFO_DMA_PAGES, 0, 48, 16],
+    );
+    let pages = timer::now() - start;
+    check(got[0] == 0, "DMA_PAGES failed")?;
+    c.close(wide)?;
+    let start = timer::now();
+    let got = c.call(Call::DmaUnpin.number(), &[m.0, abi::DMA_UNPIN_ALL]);
+    let unpin_all = timer::now() - start;
+    check(got[0] == 0, "dma_unpin failed")?;
+    cleanup::drain();
+    // A device with 16 pins goes: its portions, the longest of them.
+    for _ in 0..abi::DMA_PINS_MAX {
+        let (h, _) = make_memory(c, 1)?;
+        c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        c.close(h)?;
+    }
+    c.close(m)?;
+    let mut msi_clean = 0;
+    for _ in 0..10_000 {
+        let start = timer::now();
+        cleanup::portion();
+        msi_clean = msi_clean.max(timer::now() - start);
+        if crate::cleanup::top().is_none() {
+            break;
+        }
+    }
+    cleanup::drain();
+    Ok([pin, pages, unpin_all, msi_clean])
+}
+
 /// Device windows in their worst cases, under -icount (spec 15.3): the
 /// first entry of device_window_create, whose pool of memory objects takes
 /// a page; the longest entry of mem_map of 64 pages of a window, a portion
@@ -8214,10 +8273,14 @@ pub fn device_windows_are_measured(_: &Boot) -> Result<(), &'static str> {
         cleanup::portion();
         let release = timer::now() - start;
         cleanup::drain();
-        Ok([create, map?, release])
+        let [pin, pages, unpin_all, msi_clean] = pins_are_measured(c)?;
+        Ok([create, map?, release, pin, pages, unpin_all, msi_clean])
     })?;
-    let [create, map, release] = ticks;
-    kprintln!("device window ticks: create={create} map={map} release={release}");
+    let [create, map, release, pin, pages, unpin_all, msi_clean] = ticks;
+    kprintln!(
+        "device window ticks: create={create} map={map} release={release} pin={pin} \
+         pages={pages} unpin_all={unpin_all} msi_clean={msi_clean}"
+    );
     check(
         memory::in_use() == objects,
         "a window of the measurements stayed",
@@ -9494,6 +9557,202 @@ pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
         }
         cleanup::drain();
         Ok(())
+    })
+}
+
+/// The pins of an MSI device (spec 9, kernel decision llq, 2026-12-18): an
+/// object pinned lives past its last handle and its last mapping, its
+/// frames stay out of the allocator, and DMA_PAGES gives the addresses
+/// `memory::frame` gives; dma_unpin lets the object go. Nothing to test
+/// without an ITS.
+pub fn a_pinned_object_outlives_its_last_handle_and_mapping(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    with_caller(|c| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+        let r = c.insert(Object::Resource, Rights::DEVICE)?;
+        let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+        c.close(r)?;
+        let (own, objects) = (phys::free_frames(), memory::in_use());
+        let (h, obj) = make_memory(c, 8)?;
+        let (t, th) = target_of(c)?;
+        map_whole(c, th, h, 8, USER_VA, Access::ReadWrite)?;
+        let pin = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        check(
+            pin[0] == 0 && pin[2..] == with_marks(&[m.0, h.0])[2..],
+            "dma_pin failed",
+        )?;
+        let number = pin[1];
+        unmap_whole(c, th, 8, USER_VA)?;
+        c.close(th)?;
+        release_target(t);
+        c.close(h)?;
+        cleanup::drain();
+        let held = phys::free_frames();
+        check(
+            memory::in_use() == objects + 1 && held + 8 <= own,
+            "the pinned object went with its last handle and mapping",
+        )?;
+        let want: [u64; 8] = core::array::from_fn(|i| memory::frame(obj, i));
+        let got = c.call(
+            Call::ObjectInfo.number(),
+            &[m.0, abi::INFO_DMA_PAGES, number, 0, 8],
+        );
+        check(got[0] == 0 && got[1] == 8, "DMA_PAGES failed")?;
+        check(
+            (0..8).all(|i| thread::buffer_word(c.thread, 8 * i) == want[i]),
+            "DMA_PAGES does not give the frames of the object",
+        )?;
+        c.succeeds(Call::DmaUnpin.number(), &[m.0, number], &[])?;
+        cleanup::drain();
+        let freed = memory::in_use() == objects && phys::free_frames() >= held + 8;
+        c.close(m)?;
+        cleanup::drain();
+        check(freed, "the object stayed after dma_unpin")
+    })
+}
+
+/// Closing the device lets its pins go, and DMA_UNPIN_ALL lets every pin go
+/// at once; the objects go with the last reference.
+pub fn closing_the_device_lets_its_pins_go(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    with_caller(|c| {
+        let objects = memory::in_use();
+        let devices = crate::msi::in_use();
+        for all in [false, true] {
+            let r = c.insert(Object::Resource, Rights::DEVICE)?;
+            let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+            c.close(r)?;
+            for _ in 0..3 {
+                let (h, _) = make_memory(c, 2)?;
+                c.call(Call::DmaPin.number(), &[m.0, h.0]);
+                c.close(h)?;
+            }
+            cleanup::drain();
+            check(memory::in_use() == objects + 3, "a pinned object went")?;
+            if all {
+                c.succeeds(Call::DmaUnpin.number(), &[m.0, abi::DMA_UNPIN_ALL], &[])?;
+                cleanup::drain();
+                check(memory::in_use() == objects, "DMA_UNPIN_ALL left an object")?;
+            }
+            c.close(m)?;
+            cleanup::drain();
+            check(
+                memory::in_use() == objects && crate::msi::in_use() == devices,
+                "the pins outlived the device",
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// dma_pin refuses a device window (WRONG_TYPE), the boot image
+/// (INVALID_ARGS; no test holds a handle to it), an object the device holds (BAD_STATE) and the
+/// seventeenth object (LIMIT_REACHED), and checks its handles in order;
+/// dma_unpin and DMA_PAGES refuse a number with no pin, and DMA_PAGES a range
+/// past the object and more than 16 pages.
+pub fn dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    with_caller(|c| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+        let pin = Call::DmaPin.number();
+        let r = c.insert(Object::Resource, Rights::DEVICE)?;
+        let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+        c.close(r)?;
+        let weak = c.created(
+            Call::HandleDuplicate.number(),
+            &[m.0, Rights::TRANSFER.0.into(), 0, 0],
+        )?;
+        let (h, _) = make_memory(c, 32)?;
+        let (window, _) = window_of(c, RTC, 1)?;
+        c.fails(pin, &[weak.0, h.0], Error::AccessDenied)?;
+        c.fails(pin, &[999, h.0], Error::BadHandle)?;
+        c.fails(pin, &[h.0, h.0], Error::WrongType)?;
+        c.fails(pin, &[m.0, 999], Error::BadHandle)?;
+        c.fails(pin, &[m.0, m.0], Error::WrongType)?;
+        c.fails(pin, &[m.0, window.0], Error::WrongType)?;
+        let first = c.call(pin, &[m.0, h.0]);
+        check(
+            first[0] == 0 && first[1] == 0,
+            "the first pin is not number 0",
+        )?;
+        c.fails(pin, &[m.0, h.0], Error::BadState)?;
+        for _ in 0..15 {
+            let (x, _) = make_memory(c, 1)?;
+            c.call(pin, &[m.0, x.0]);
+            c.close(x)?;
+        }
+        let (last, _) = make_memory(c, 1)?;
+        c.fails(pin, &[m.0, last.0], Error::LimitReached)?;
+        let (info, unpin) = (Call::ObjectInfo.number(), Call::DmaUnpin.number());
+        let pages = |n: u64, first: u64, count: u64| {
+            c.call(info, &[m.0, abi::INFO_DMA_PAGES, n, first, count])[0]
+        };
+        check(pages(0, 0, 16) == 0, "16 pages of 32 are refused")?;
+        check(pages(0, 16, 16) == 0, "the last 16 pages are refused")?;
+        for (n, first, count) in [
+            (0, 17, 16),
+            (0, 0, 17),
+            (0, 0, 0),
+            (0, u64::MAX, 2),
+            (16, 0, 1),
+            (1, 0, 2),
+        ] {
+            check(
+                pages(n, first, count) == Error::InvalidArgs.code(),
+                "DMA_PAGES took a range it must refuse",
+            )?;
+        }
+        c.fails(unpin, &[m.0, 16], Error::InvalidArgs)?;
+        c.fails(unpin, &[weak.0, 0], Error::AccessDenied)?;
+        c.succeeds(unpin, &[m.0, 3], &[])?;
+        c.fails(unpin, &[m.0, 3], Error::InvalidArgs)?;
+        let freed = c.call(pin, &[m.0, last.0]);
+        check(
+            freed[0] == 0 && freed[1] == 3,
+            "the number 3 was not free again",
+        )?;
+        c.succeeds(unpin, &[m.0, abi::DMA_UNPIN_ALL], &[])?;
+        for handle in [weak, h, window, last, m] {
+            c.close(handle)?;
+        }
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// For an object of `mem_create` with MEM_CONTIGUOUS the pages DMA_PAGES
+/// gives follow the block's address by 4 KiB.
+pub fn dma_pages_of_a_contiguous_object_follow_its_block(_: &Boot) -> Result<(), &'static str> {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    with_caller(|c| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+        let r = c.insert(Object::Resource, Rights::DEVICE)?;
+        let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 1])?;
+        c.close(r)?;
+        let (h, _, block) = make_contiguous(c, 4, true)?;
+        let pinned = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        check(pinned[0] == 0, "dma_pin of a contiguous object failed")?;
+        let got = c.call(
+            Call::ObjectInfo.number(),
+            &[m.0, abi::INFO_DMA_PAGES, 0, 0, 4],
+        );
+        check(got[0] == 0 && got[1] == 4, "DMA_PAGES failed")?;
+        let ok = (0..4).all(|i| thread::buffer_word(c.thread, 8 * i) == block + 4096 * i as u64);
+        c.succeeds(Call::DmaUnpin.number(), &[m.0, 0], &[])?;
+        c.close(h)?;
+        c.close(m)?;
+        cleanup::drain();
+        check(ok, "the pages are not the block's")
     })
 }
 

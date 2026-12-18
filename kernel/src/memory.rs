@@ -453,6 +453,13 @@ pub fn is_window(m: NonNull<Memory>) -> bool {
     matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Device { .. })
 }
 
+/// Whether `m`, which the caller holds, is over the boot image.
+pub fn is_boot(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Boot { .. })
+}
+
 /// Whether `m`, which the caller holds, is a write-combined device window
 /// (abi::WINDOW_WRITE_COMBINE).
 pub fn is_write_combined(m: NonNull<Memory>) -> bool {

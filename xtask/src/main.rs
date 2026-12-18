@@ -1667,7 +1667,15 @@ const TIMER_PORTION_ROWS: [&str; 4] = ["interrupt", "fire", "set", "timers_8192"
 const INTERRUPT_PATH_ROWS: [&str; 4] = ["driver", "bind", "ack", "portion"];
 /// The rows of the line of `device_windows_are_measured`, in its order
 /// (spec 15.3).
-const WINDOW_ROWS: [&str; 3] = ["create", "map", "release"];
+const WINDOW_ROWS: [&str; 7] = [
+    "create",
+    "map",
+    "release",
+    "pin",
+    "pages",
+    "unpin_all",
+    "msi_clean",
+];
 /// The rows of the line of `upcall_calls_are_measured`, in its order
 /// (spec 15.3).
 const UPCALL_ROWS: [&str; 5] = ["interrupt", "bind", "control", "request", "return"];
@@ -2048,6 +2056,9 @@ enum Variant {
     /// its own test (`cargo xtask llq-kernel`).
     TestWindowWcIgnored,
     TestWindowWcConsole,
+    TestDmaPinNoRef,
+    TestDmaPinWindow,
+    TestDmaPinTwice,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2186,7 +2197,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 100] = [
+    const ALL: [Variant; 103] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2242,6 +2253,9 @@ impl Variant {
         Variant::TestItsMappedTrustsSent,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
+        Variant::TestDmaPinNoRef,
+        Variant::TestDmaPinWindow,
+        Variant::TestDmaPinTwice,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2350,6 +2364,9 @@ impl Variant {
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
+            Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
+            Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
+            Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2478,6 +2495,9 @@ impl Variant {
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
+            Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
+            Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
+            Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -4153,6 +4173,18 @@ fn llq_kernel() -> Result<(), String> {
         (
             Variant::TestWindowWcConsole,
             "a_write_combined_window_over_the_console_is_refused",
+        ),
+        (
+            Variant::TestDmaPinNoRef,
+            "a_pinned_object_outlives_its_last_handle_and_mapping",
+        ),
+        (
+            Variant::TestDmaPinWindow,
+            "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
+        ),
+        (
+            Variant::TestDmaPinTwice,
+            "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
         ),
     ] {
         match kernel_tests(&qemu::VIRT_ITS, variant) {
@@ -14768,7 +14800,10 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         | Variant::TestItsMappedReads
         | Variant::TestItsMappedTrustsSent
         | Variant::TestWindowWcIgnored
-        | Variant::TestWindowWcConsole => {}
+        | Variant::TestWindowWcConsole
+        | Variant::TestDmaPinNoRef
+        | Variant::TestDmaPinWindow
+        | Variant::TestDmaPinTwice => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -14791,7 +14826,7 @@ const PORTION_LINES: [&str; 7] = [
 /// (kernel/src/obj.rs): a call by its number below 40, then the entries
 /// and the cleanup of each kind of object.
 fn obj_kind_name(kind: usize) -> String {
-    const ENTRIES: [&str; 18] = [
+    const ENTRIES: [&str; 20] = [
         "interrupt",
         "cleanup",
         "fault",
@@ -14810,6 +14845,8 @@ fn obj_kind_name(kind: usize) -> String {
         "drain",
         "clean msi",
         "clean budget",
+        "dma_pin",
+        "dma_unpin",
     ];
     match kind {
         0..40 => abi::Call::from_number(kind as u16)
@@ -19732,7 +19769,7 @@ mod tests {
             line("memory portions", &MEMORY_PORTION_ROWS, &memory),
             line("timer portions", &TIMER_PORTION_ROWS, &timers),
             line("interrupt path", &INTERRUPT_PATH_ROWS, &[1, 2, 3, 4]),
-            line("device window", &WINDOW_ROWS, &[1, 2, 3]),
+            line("device window", &WINDOW_ROWS, &[1, 2, 3, 0, 0, 0, 0]),
             line("upcall", &UPCALL_ROWS, &[1, 2, 3, 4, 5]),
             line("teardown portions", &TEARDOWN_ROWS, &teardown),
         ];
