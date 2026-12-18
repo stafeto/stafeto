@@ -38,6 +38,7 @@ mod deep;
 mod lease;
 mod mount;
 mod names;
+mod owed;
 mod tail;
 
 pub use deep::Prewalk;
@@ -412,6 +413,10 @@ pub struct Server {
     lapse: lease::Lapse,
     /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     tail_after: usize,
+    /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
+    tail_hint: bool,
+    /// A lease was taken since the last scan that found none held (`owed.rs`).
+    lease_hint: bool,
     #[cfg(test)]
     pub(crate) tail_steps: u32,
     #[cfg(test)]
@@ -723,6 +728,8 @@ impl Server {
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
             tail_after: 0,
+            tail_hint: false,
+            lease_hint: false,
             #[cfg(test)]
             tail_steps: 0,
             #[cfg(test)]

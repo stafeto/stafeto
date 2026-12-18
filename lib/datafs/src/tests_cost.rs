@@ -90,6 +90,9 @@ fn run(size: usize, count: usize) {
         rig.server.tails_start(&mut rig.fs, &cand);
         black_box(rig.server.pick(&cand));
     });
+    let short = mean_ns(|| {
+        black_box(rig.server.selection_trivial());
+    });
     let sweep = mean_ns(|| {
         rig.server.leases_sweep(&mut rig.fs, &cand);
     });
@@ -160,7 +163,7 @@ fn run(size: usize, count: usize) {
         black_box(&out);
     });
     println!(
-        "  encode request {encode:7.0} ns | part_of {parse:7.0} | pre-job (sweep+tails+pick) {pre:7.0} (sweep {sweep:.0}, tails {tails:.0}, pick {pick:.0})"
+        "  encode request {encode:7.0} ns | part_of {parse:7.0} | pre-job (sweep+tails+pick) {pre:7.0} (sweep {sweep:.0}, tails {tails:.0}, pick {pick:.0}) | short path {short:.0}"
     );
     println!(
         "  handle_with total {whole:7.0} | same, read of 0 bytes {none:7.0} | decode reply {decode:7.0}"

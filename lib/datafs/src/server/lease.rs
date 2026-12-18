@@ -261,6 +261,7 @@ impl Server {
             g => g + 1,
         };
         let d = self.descriptions[di];
+        self.lease_hint = true;
         self.leases[slot] = Lease {
             used: true,
             generation,

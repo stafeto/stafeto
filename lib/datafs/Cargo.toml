@@ -42,6 +42,9 @@ break-datafs-layers-visible = []
 # `break-datafs-lease-reader` a new read lease does not wait behind a writer that waits;
 # `break-datafs-lease-renew` a part does not renew its lease; `break-datafs-lease-deref` a lease that
 # ends does not give back its reference of the description.
+# `break-datafs-short-pick`: the worker takes the oldest queued job at once even when a lease is held, a tail may
+# be left or a walk owns the chains (`Server::selection_trivial` says true always).
+break-datafs-short-pick = []
 break-datafs-lease-hold = []
 break-datafs-lease-place = []
 break-datafs-lease-reader = []

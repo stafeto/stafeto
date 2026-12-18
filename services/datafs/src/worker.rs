@@ -2011,6 +2011,24 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     server.set_mono(now_ns());
     if STOPPING.load(Acquire) {
         server.leases_end_all(fs);
+    } else if server.selection_trivial() {
+        // No lease, tail or walk of chains can hold a job back, so none is parked and the choice
+        // is the oldest by its ticket: the tables of the queue are not built.
+        let lone = oldest_unparking();
+        let Some(i) = lone else {
+            #[cfg(feature = "read-cost")]
+            readcost::add(readcost::NJ_GATHER, cost_g);
+            return None;
+        };
+        #[cfg(feature = "probe-lapse")]
+        {
+            // SAFETY: the job is QUEUED: the main thread does not touch it until it is DONE.
+            let queued = unsafe { (*job(i)).queued_at.load(Acquire) };
+            server.lapse_waiter_ran(queued, now_ns());
+        }
+        #[cfg(feature = "read-cost")]
+        readcost::add(readcost::NJ_GATHER, cost_g);
+        return Some(i);
     }
     let mut seen = [datafs::server::Candidate {
         id: 0,
@@ -2084,6 +2102,26 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     #[cfg(feature = "read-cost")]
     readcost::add(readcost::NJ_MARK, cost_m);
     choice.run
+}
+
+/// The waiting job with the least ticket, None for an empty queue; a parked job is queued again
+/// (nothing holds it back any more).
+fn oldest_unparking() -> Option<usize> {
+    let mut best: Option<(u64, usize)> = None;
+    for i in 0..JOBS {
+        if waiting_job(i) {
+            let at = state(i);
+            if at.load(Acquire) == PARKED {
+                at.store(QUEUED, Release);
+            }
+            // SAFETY: a QUEUED job's ticket is set before the state is released.
+            let ticket = unsafe { (*job(i)).ticket.load(Acquire) };
+            if best.is_none_or(|(t, _)| ticket < t) {
+                best = Some((ticket, i));
+            }
+        }
+    }
+    best.map(|(_, i)| i)
 }
 
 /// The oldest QUEUED job.

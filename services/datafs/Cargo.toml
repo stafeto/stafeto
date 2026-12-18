@@ -54,6 +54,7 @@ break-datafs-stop = []
 # data-posix atomic`): the features of lib/datafs that the probes of the layer must catch, and
 # `break-datafs-cell-kept`: a cell stays mapped in the service after its job.
 break-datafs-lease-hold = ["datafs/break-datafs-lease-hold"]
+break-datafs-short-pick = ["datafs/break-datafs-short-pick"]
 break-datafs-lease-reader = ["datafs/break-datafs-lease-reader"]
 break-datafs-append-end = ["datafs/break-datafs-append-end"]
 break-datafs-layers-visible = ["datafs/break-datafs-layers-visible"]
