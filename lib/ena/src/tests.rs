@@ -1327,6 +1327,64 @@ mod data {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    /// The driver for `ms` milliseconds of the model's time, a millisecond a round.
+    fn run_ms(r: &mut Rig, ms: u64) -> Vec<Event> {
+        let mut events = Vec::new();
+        for _ in 0..ms {
+            for _ in 0..200 {
+                match r.ena.poll() {
+                    Event::Idle => break,
+                    e => events.push(e),
+                }
+            }
+            r.model.advance(MS);
+        }
+        events
+    }
+
+    #[test]
+    fn a_reset_waits_until_the_owner_of_the_pair_is_quiet() {
+        let mut r = rig();
+        let _io = r.up();
+        let resets = r.model.resets();
+        r.model.set_quiet(false);
+        r.ena.request_reset(regs::RESET_DRIVER_INVALID_STATE);
+        run_ms(&mut r, 50);
+        assert_eq!(r.model.io_states(), [true, false]);
+        assert_eq!(r.model.resets(), resets, "the device is not touched");
+        assert!(!r.ena.is_up());
+        assert_eq!(r.ena.failure(), None);
+        r.model.set_quiet(true);
+        run_ms(&mut r, 3_000);
+        assert!(r.ena.is_up());
+        assert_eq!(r.model.io_states(), [true, false, true]);
+        assert_eq!(r.model.resets().len(), resets.len() + 1);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_owner_that_never_confirms_ends_the_service() {
+        let mut r = rig();
+        let _io = r.up();
+        let resets = r.model.resets();
+        r.model.set_quiet(false);
+        r.ena.request_reset(regs::RESET_DRIVER_INVALID_STATE);
+        let events = run_ms(&mut r, 99);
+        assert!(
+            events.iter().all(|e| !matches!(e, Event::Failed(_))),
+            "{events:?}"
+        );
+        assert_eq!(r.ena.failure(), None);
+        assert_eq!(r.model.resets(), resets, "the device is not touched");
+        let events = run_ms(&mut r, 3);
+        assert!(
+            events.contains(&Event::Failed(Failure::NotQuiet)),
+            "{events:?}"
+        );
+        assert_eq!(r.ena.failure(), Some(Failure::NotQuiet));
+        assert_eq!(r.model.resets(), resets);
+    }
+
     #[test]
     fn buffers_above_the_dma_width_are_refused() {
         let mem = region(io::IO_END, 0x3000_0000);

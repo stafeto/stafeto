@@ -36,6 +36,8 @@ break-budget-unbound = []
 break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
 break-no-txwd = []
+# Deliberate break of the host tests (`cargo xtask ena-breaks`): the admin side takes the switch thread for quiet without its confirmation of the epoch.
+break-epoch-unconfirmed = []
 probe = []
 # `switch-response`: the response of the switch thread's period, from its release to the moment it blocks in `receive`, in a histogram
 # that CONFIG makes the service say (response.rs), for the measurement of the levels (`cargo xtask switch-response`). Off in every release image.

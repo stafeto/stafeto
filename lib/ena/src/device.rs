@@ -12,7 +12,7 @@
 //! gives: the read mode, `DEV_STS.READY`, the reset with its two waits,
 //! the version and capabilities, the queues, the features, the event
 //! groups, the MTU. A reset in place runs the same path again on the
-//! same memory, from `Stage::Begin` with the cause the watchdog found.
+//! same memory, from `Stage::Quiet` (the owner of the pair leaves the rings first) with the cause the watchdog found.
 
 use crate::admin::{self as adm};
 use crate::io::{self, Buffers};
@@ -45,6 +45,10 @@ pub trait Platform {
     /// pair may use them), `None` the moment the driver starts a reset or fails
     /// (before it touches the rings). Called from the admin side's thread.
     fn io_state(&self, _up: Option<&io::Info>) {}
+    /// True once the owner of the pair has seen the last `io_state(None)` and no longer
+    /// touches the rings; the driver waits for it before it resets the device (`Stage::Quiet`).
+    /// Required, so that no platform forgets the wait.
+    fn io_quiet(&self) -> bool;
 }
 
 /// A piece of memory the device reads and writes: `len` bytes at `va` in
@@ -78,6 +82,8 @@ const READLESS_NS: u64 = 20 * NS_PER_MS;
 const READ_RETRIES: u8 = 3;
 /// The step of the watchdog, and of the read of `DEV_STS` inside it.
 const WATCH_NS: u64 = 100 * NS_PER_MS;
+/// How long a reset waits for the owner of the pair to leave the rings.
+const QUIET_LIMIT_NS: u64 = 100 * NS_PER_MS;
 const STATUS_NS: u64 = 1_000 * NS_PER_MS;
 /// The event entries one step reads, and the register accesses it makes at most.
 pub const EVENTS_PER_STEP: u32 = 4;
@@ -137,6 +143,8 @@ pub enum Failure {
     Admin { opcode: u8, status: u8 },
     /// Three failures in a row inside a minute.
     TooManyResets,
+    /// The owner of the pair did not confirm that it left the rings within `QUIET_LIMIT_NS`.
+    NotQuiet,
 }
 
 /// What one step of `poll` did.
@@ -232,6 +240,11 @@ struct Rd {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
+    /// A reset began: waiting for the owner of the pair to confirm that it left the rings
+    /// (`Platform::io_quiet`) before the device or the memory of the queues is touched.
+    Quiet {
+        since: u64,
+    },
     /// Mode, answer address, the first read; `reason` is the cause of a
     /// reset, 0 for the first start.
     Begin,
@@ -715,6 +728,7 @@ impl<P: Platform> Ena<P> {
             return self.start_reset(reason, now);
         }
         match self.stage {
+            Stage::Quiet { since } => self.quiet(now, since),
             Stage::Begin => self.begin(now),
             Stage::Probe => self.probe(now),
             Stage::Ready { since } => self.ready(now, since),
@@ -784,11 +798,24 @@ impl<P: Platform> Ena<P> {
         }
         self.reason = reason;
         self.reset_began_ns = now;
-        self.stage = Stage::Begin;
+        self.stage = Stage::Quiet { since: now };
         self.command = None;
         self.rd = None;
         self.gathered = 0;
         Event::Resetting(reason)
+    }
+
+    /// The owner of the pair may be inside a step of the old pair: nothing here touches the
+    /// device or the rings until it confirms the epoch (a few ms at most; 100 ms means it is gone).
+    fn quiet(&mut self, now: u64, since: u64) -> Event {
+        if self.p.io_quiet() {
+            self.stage = Stage::Begin;
+            return Event::Progress;
+        }
+        if now.saturating_sub(since) > QUIET_LIMIT_NS {
+            return self.fail(Failure::NotQuiet);
+        }
+        Event::Idle
     }
 
     fn begin(&mut self, now: u64) -> Event {
