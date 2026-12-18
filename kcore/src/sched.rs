@@ -1860,6 +1860,63 @@ pub const fn unpack_exit(word: u16) -> (u8, bool) {
     ((word & 0xff) as u8, word & 0x100 != 0)
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[repr(transparent)]
+    struct Item(Link<Item>);
+
+    // SAFETY: the only field has the item's address and lifetime.
+    unsafe impl Linked for Item {
+        fn link(this: NonNull<Self>) -> NonNull<Link<Self>> {
+            this.cast()
+        }
+    }
+
+    fn level() -> u8 {
+        let l = kani::any();
+        kani::assume((1..PRIORITY_LEVELS).contains(&l));
+        l
+    }
+
+    fn check(q: &ReadyQueue<Item>, probe: u8, a: u8, b: u8) {
+        // Zero denotes an absent item.
+        let bit = |l: u8| if l == 0 { 0 } else { 1u64 << l };
+        assert!(q.mask() == (bit(a) | bit(b)));
+        assert!(q.first(probe).is_some() == (q.mask() & (1 << probe) != 0));
+        let highest = a.max(b);
+        assert!(q.top() == (highest != 0).then_some(highest));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn ready_bitmap() {
+        let probe: u8 = kani::any();
+        kani::assume(probe < PRIORITY_LEVELS);
+        let (a, b, c) = (level(), level(), level());
+        let mut x = Item(Link::new(a));
+        let mut y = Item(Link::new(b));
+        let x = NonNull::from(&mut x);
+        let y = NonNull::from(&mut y);
+        let mut q = ReadyQueue::new();
+        check(&q, probe, 0, 0);
+        // SAFETY: both locals stay at fixed addresses until removed, each queued once.
+        unsafe {
+            q.push_tail(x);
+            check(&q, probe, a, 0);
+            q.push_head(y);
+            check(&q, probe, a, b);
+            q.move_to(x, c);
+            check(&q, probe, c, b);
+            q.remove(y);
+            check(&q, probe, c, 0);
+            q.remove(x);
+            check(&q, probe, 0, 0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

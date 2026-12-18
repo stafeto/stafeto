@@ -185,6 +185,106 @@ impl Share {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // One transition from any state satisfying the accounting invariant.
+    // Use wider arithmetic for the expected result, including rejected charges.
+    macro_rules! check_step {
+        ($kind:ident, $wide:ty) => {{
+            let mut q = $kind {
+                limit: kani::any(),
+                used: kani::any(),
+                returned: kani::any(),
+                closed: kani::any(),
+            };
+            let limit = <$wide>::from(q.limit());
+            let used = <$wide>::from(q.used());
+            let returned = <$wide>::from(q.returned());
+            kani::assume(used + returned <= limit);
+            let amount = kani::any();
+            let n = <$wide>::from(amount);
+            let closed = q.closed;
+            let operation = kani::any::<u8>() & 3;
+            let expected = match operation {
+                0 => {
+                    let fits = !q.closed && used + n + returned <= limit;
+                    assert!(q.charge(amount).is_ok() == fits);
+                    (if fits { used + n } else { used }, returned)
+                }
+                1 => {
+                    kani::assume(n <= used);
+                    q.refund(amount);
+                    (used - n, returned)
+                }
+                2 => {
+                    let free = if q.closed { 0 } else { limit - returned - used };
+                    assert!(<$wide>::from(q.return_free()) == free);
+                    (used, returned + free)
+                }
+                _ => {
+                    kani::assume(used == 0);
+                    assert!(<$wide>::from(q.return_rest()) == limit - returned);
+                    (0, limit)
+                }
+            };
+            assert!(q.closed == (closed || operation >= 2));
+            assert!(<$wide>::from(q.limit()) == limit);
+            assert!(<$wide>::from(q.used()) == expected.0);
+            assert!(<$wide>::from(q.returned()) == expected.1);
+            assert!(expected.0 + expected.1 <= limit);
+        }};
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn account_arithmetic() {
+        check_step!(Account, u128);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn share_arithmetic() {
+        check_step!(Share, u64);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn quota_closure() {
+        let limit = kani::any();
+        let mut parent = Account::new(limit);
+        parent.charge(limit).unwrap();
+        let mut child = Account::new(limit);
+        for _ in 0..2 {
+            let _ = child.charge(kani::any());
+            let refund = kani::any();
+            kani::assume(refund <= child.used());
+            child.refund(refund);
+        }
+
+        let free = child.return_free();
+        parent.refund(free);
+        assert!(parent.used() == child.used());
+        assert!(child.returned() == free);
+        assert!(child.charge(kani::any()).is_err());
+
+        // Refunds after closure stay with the shell until the final return.
+        let refund = kani::any();
+        kani::assume(refund <= child.used());
+        child.refund(refund);
+        assert!(parent.used() == child.used() + refund);
+        ::core::assert!(child.return_free() == 0);
+        child.refund(child.used());
+        let rest = child.return_rest();
+        ::core::assert!(u128::from(free) + u128::from(rest) == u128::from(limit));
+        parent.refund(rest);
+        ::core::assert!(child.return_rest() == 0);
+        assert!(parent.used() == 0 && child.returned() == limit);
+        assert!(child.return_free() == 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

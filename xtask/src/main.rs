@@ -2446,6 +2446,7 @@ commands:
             --hvf under HVF on a Mac with Apple silicon; with --store a
             disk of 512 MiB, target/store-<image>.img, is attached, and
             --fresh-store makes it new
+  kani      check the kcore proofs on the host (see docs/kani.md)
   test [--jobs N] host tests, then boot checks, the console dialog, init
             tests and kernel tests in QEMU; N boots at a time (half the
             cores by default; 1 runs them one after the other)
@@ -3069,6 +3070,7 @@ fn main() {
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
+        Some("kani") => run_cmd(cargo().args(["kani", "-p", "kcore", "--output-format", "terse"])),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
         Some("kernel-test") => {
             let variant = if args.get(2).is_some_and(|a| a == "icount") {
