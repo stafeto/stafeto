@@ -436,7 +436,7 @@ VNET_NAMES = ["vnet_open", "vnet_rx_burst", "vnet_rx_return", "vnet_buf_take", "
               "vnet_port_open", "vnet_port_rx_burst", "vnet_port_rx_return", "vnet_port_fill_free",
               "vnet_port_tx_cell", "vnet_port_tx_span", "vnet_port_tx_submit", "vnet_port_tx_submit_loop", "vnet_port_tx_submit_sum",
               "vnet_port_tx_submit_tso", "vnet_port_tx_flush", "vnet_port_work",
-              "vnet_port_sleep_begin", "vnet_port_sleep_end", "vnet_port_rx_pending", "vnet_port_counters"]
+              "vnet_port_sleep_begin", "vnet_port_sleep_end", "vnet_port_switch_polls", "vnet_port_rx_pending", "vnet_port_counters"]
 
 
 def archive_names(archive: Path, *flags) -> set:

@@ -1994,6 +1994,10 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
+    /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
+    /// of kernel decision irq-ack, 2026-12-18.
+    AckReads,
     TestIcountItsSlowEl0,
     TestIcountItsLoopEl0,
     /// The self-test of the ITS (kernel feature `its-int`, `cargo xtask
@@ -2128,7 +2132,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 88] = [
+    const ALL: [Variant; 89] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2173,6 +2177,7 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
         Variant::ItsInt,
@@ -2269,6 +2274,7 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
             Variant::ItsInt => Some("its-int"),
@@ -2383,6 +2389,7 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
             Variant::ItsInt => "stafeto-its-int",
