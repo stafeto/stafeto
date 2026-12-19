@@ -169,6 +169,7 @@ counters! {
     EndRxBell = "end_rx_bell",
     EndTxBell = "end_tx_bell",
     ConsumerWake = "consumer_wake",
+    BothBells = "both_bells",
     // The maxima: the counters from here on are not differences.
     RingMax = "ring_max",
     IsrMax = "isr_max",

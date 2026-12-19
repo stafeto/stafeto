@@ -242,6 +242,7 @@ pub struct Inner {
     llq_set: Option<(u16, u16)>,
     /// Barriers the driver made since the last doorbell of sending.
     wmbs: u32,
+    pub barriers: u64,
     /// The lines the doorbells of sending announced, one entry for each ring, and the lines of
     /// each announced frame (the model reads whole frames from the lines).
     pub llq_rings: Vec<u16>,
@@ -331,6 +332,7 @@ impl Model {
             llq_mem: vec![0; LLQ_BYTES / 8],
             llq_set: None,
             wmbs: 0,
+            barriers: 0,
             llq_rings: Vec::new(),
             llq_descs: Vec::new(),
             llq_headers: Vec::new(),
@@ -530,7 +532,9 @@ impl Platform for Model {
     }
 
     fn wmb(&self) {
-        self.0.borrow_mut().wmbs += 1;
+        let mut inner = self.0.borrow_mut();
+        inner.wmbs += 1;
+        inner.barriers += 1;
     }
 
     fn llq_window(&self) -> Option<crate::llq::Window> {

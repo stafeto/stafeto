@@ -568,12 +568,29 @@ impl<P: Platform> Io<P> {
         if !(self.llq.is_some() && cfg!(feature = "break-llq-no-wmb")) {
             self.p.wmb();
         }
+        self.publish_tx();
+        true
+    }
+
+    /// Both descriptor streams are complete before rx_bell's write barrier.
+    /// Only the RX register write intervenes. Neither queue depends on the
+    /// other's tail. A lone TX and mid-burst LLQ flushes keep their barrier.
+    pub fn paired_bells(&mut self) -> (bool, bool) {
+        let rx = self.rx_bell();
+        if rx && self.llq.is_some() && self.tx_bell_due() {
+            self.publish_tx();
+            (true, true)
+        } else {
+            (rx, self.tx_bell())
+        }
+    }
+
+    fn publish_tx(&mut self) {
         self.p.write32(self.info.tx_db, u32::from(self.tx_tail));
         self.tx_rung = self.tx_tail;
         if let Some(l) = self.llq.as_mut() {
             l.burst_left = l.info.config.burst;
         }
-        true
     }
 
     /// Puts a frame in the queue of sending that lies in the device (`llq`): the lines go to the

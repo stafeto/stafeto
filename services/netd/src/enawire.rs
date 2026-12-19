@@ -765,14 +765,22 @@ impl<P: Platform + Clone> Wire<P> {
 
     /// Both doorbells. True when another step is due at once: completions the lane has room
     /// for, or work the stack left in its rings.
-    pub fn bells(&mut self, lane: &Rings<'_>) -> bool {
+    pub fn bells(&mut self, lane: &Rings<'_>, pair: bool) -> bool {
         match self.io.as_mut() {
             Some(io) => {
-                if io.rx_bell() {
+                let (rx, tx) = if pair {
+                    io.paired_bells()
+                } else {
+                    (io.rx_bell(), io.tx_bell())
+                };
+                if rx {
                     crate::profile::count(crate::profile::Counter::EndRxBell);
                 }
-                if io.tx_bell() {
+                if tx {
                     crate::profile::count(crate::profile::Counter::EndTxBell);
+                }
+                if rx && tx && io.llq().is_some() {
+                    crate::profile::count(crate::profile::Counter::BothBells);
                 }
                 RX_AHEAD > lane.rx_ready.len() && io.rx_ready()
                     || !lane.tx_sub.is_empty()
@@ -830,7 +838,7 @@ impl<P: Platform + Clone> Wire<P> {
                 }
             }
         }
-        out.more = self.bells(lane);
+        out.more = self.bells(lane, false);
         out
     }
 
@@ -1129,7 +1137,7 @@ mod tests {
             r.wire.tx_release(b as u16);
         }
         assert_eq!(r.wire.submit_big(&big, 3), 1);
-        r.wire.bells(&r.lane.rings());
+        r.wire.bells(&r.lane.rings(), false);
         assert_eq!(r.model.sent_frames().last().unwrap(), &big);
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
