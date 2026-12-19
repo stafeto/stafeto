@@ -387,6 +387,68 @@ Open `target/trace.pftrace` in Perfetto. To replay the console record, run `carg
 
 `cargo xtask net-trace otlp FILE_OR_DIR... -o capture.bin` writes a binary OTLP `ExportTraceServiceRequest` to a new file. Each console log replays its intervals up to the host export time with `clock=replay`. The console carries no Unix clock anchor or label-to-thread mapping. IDs are stable for the same inputs in the same order. Incomplete slices have zero duration and `unmatched=1`. Use a smaller capture when the combined file would exceed 64 KiB.
 
+## Live OpenTelemetry export
+
+`traced` (services/traced, #952) posts spans of the kernel's IPC calls to a collector that the operator names, as OTLP/HTTP protobuf. It is off by default and acts like a debug probe on demand: an image has the program only when it was built for it (the kernel feature `stamps`, init's table `table-net-traced` and the service feature `trace` of init and of the process service, as `cargo xtask otel-live` builds them), and the program sends nothing until `/etc/otel.conf` names a collector. No image of a release has it.
+
+### Point a system at a collector
+
+Write the file in the running system; the program looks for it every two seconds and starts without a reboot:
+
+```
+collector 192.168.1.20:4318
+service stafeto-lab
+sample 100
+```
+
+`collector` takes an IPv4 address and a port, with no name lookup. `service` is the `service.name` of the resource (default `stafeto`; letters, digits, `.`, `_`, `-`, at most 64). `sample N` keeps one call in N (default 100, 1 keeps all); the choice depends on the number of the request and a seed of the boot, so the same load gives the same selection from a given seed. A line the parser does not know rejects the whole file, so a mistyped directive gives no export. Each state is told once on the console: `traced: no /etc/otel.conf, nothing is sent`, `traced: no collector in /etc/otel.conf, nothing is sent`, `traced: /etc/otel.conf line N is wrong, nothing is sent`, and, when it starts, `traced: sending to HOST:PORT as NAME, one call in N`. The file is read once when the program starts sending; to change it, restart the image.
+
+On QEMU's user network the host is 10.0.2.2. Any OTLP/HTTP receiver on port 4318 takes the posts. With the OpenTelemetry Collector (`otelcol-contrib`):
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug:
+    verbosity: detailed
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+```
+
+With Jaeger, run the all-in-one image with port 4318 published (current versions take OTLP on it by default) and open the UI on 16686. The traces appear under the name in `service`.
+
+### Trusted network only
+
+The connection is plain TCP and plain HTTP: no TLS in this step, no authentication of the collector and nothing that hides the spans on the wire. Point it at a collector on a trusted network, or at a relay on the same host or the same segment that adds TLS and holds the credentials of the real backend (an OpenTelemetry Collector with an `otlphttp` exporter does that). Keep the guest's route to the collector inside that network. The file names where the spans go, so only the superuser may write it: in the image `/etc` is `dr-xr-xr-x` and owned by uid 0, and the file the shell writes is `-rw-r--r--` owned by uid 0 (`cargo xtask otel-live` checks both and the uid of the shell). Keep it so on any image that has the program.
+
+### What is sent
+
+Each IPC call that the kernel's rings show from request to reply becomes two spans in one trace: `ipc.call` (client) and its child `ipc.serve` (server), whose parent is the call. The attributes are the numbers of the two threads (`caller.thread`, `callee.thread`, `thread`) and the times. The resource has `service.name` and nothing else; the scope is `stafeto.kernel.stamps`. No name, address, program counter, handle, payload, path, block number, key or user label is in a span, and the program has no way to read one: it sees the kernel's records, which carry thread numbers, causes and the counter. The kernel's rings tell the thread of the client from the thread that ran last on the CPU of the request, so a request that found no waiting receiver is not a call the rings show, and the thread numbers have no names in them. The rings of the programs on the packet path (`lib/trace`) live in the memory of their processes and are written to the console when a process ends; the live program does not read them, and the spans of the network service and the layer are those of the kernel's view.
+
+Each span carries `process.executable.name`, the program that runs the thread: on `ipc.call` the caller's, with the callee's as `callee.process.executable.name`, and on `ipc.serve` the callee's. The rings hold thread numbers only. Each pass the program asks the kernel which process holds a number (`object_info(STAMPS)` with `STAMPS_THREAD_PROCESS`) and takes the name of that process's serial from the tables of init (the records of its table, with the name of the record) and of the process service (the programs of POSIX, with the name of the program), which it asks again, at most every 100 ms, for a serial it does not know. The program asks the kernel for the process of a thread as it reads the record and keeps the serial in the record, so a number that passes to another process while the reader lags (a lag of seconds under a burst) still names the process that held it when the record was read. A call end (one for each span) whose thread was already free at the read has no attribute and counts in `unnamed_free` (programs of short life, such as the children of `httpd` and shell commands, end before a lagging reader comes); one whose process neither service knows counts in `unnamed_unknown`. `cargo xtask otel-live` bounds the share of both and has a break that asks at the export. The tables are served to a record with the resource `trace` (init) and to the superuser and to the record of `traced` (the process service, which refuses any other with PERMISSION, since serials come in the order the processes were made) and exist only in images built with the feature `trace`.
+
+The program maps the counter to Unix time with the realtime clock, read between two counter reads each second. A clock before 2020 is unset and nothing is sent. A step of more than 100 ms starts a fresh map and withholds the calls that cross it.
+
+### Cost and bounds
+
+The program runs at level 2 on CPU 0 under a budget of 100 us of each 10 ms, then at level 1 for the rest of the period (`traced` in docs/levels.md and docs/contracts.toml, so `cargo xtask rta` counts it): 1% of one CPU, which no service above it can feel. Each pass reads at most four batches of 60 records of each CPU's ring. At about 2 million records a second the budget leaves a few cycles for a record, so a busy machine loses records; the program counts them and says so. Its memory is bounded: 4 096 records waiting for each CPU, 256 calls open (a call with no reply for a second is forgotten), 512 finished calls waiting for a batch, and eight requests of at most 64 KiB in the sender, one of them in flight. A batch goes out at 64 calls (128 spans) or after 250 ms. A full queue drops the new batch, a full list drops the oldest call, and each loss is counted. The program makes the collector wait for nothing else: the connect, the whole write and the whole read each have a deadline of one second (a collector that takes a byte a second does not hold the link), three failures in a row stop the attempts for five seconds, and a batch that fails is tried again after a jittered wait (honouring `Retry-After`) up to three times within 30 s, with the same bytes. A collector that is slow or absent costs spans of the program's own; the other services never wait for it.
+
+The TCP work of the export is the network service's. Every send is a connection that `netd` serves at its own level (48), on its own budget: a SYN, the segments of one request, the answer and the close. The bound is one request of at most 64 KiB for each 250 ms of calls (the batch is 64 calls, and a smaller one goes out when it has waited 250 ms), so about 256 KiB a second at the most, and the same bytes again for each retry (three attempts within 30 s), which a collector that answers 503 repeats until the batch expires. The program never sends faster than that, and a full queue drops the batch before it costs the network service anything, but the work it does cost is the network service's budget and not `traced`'s 1%: on a machine that serves the packet path near its budget, enable the export for a short look and switch it off (remove the file and restart the image).
+
+The console shows the counters while they change, every five seconds: `produced` (the records the kernel wrote to the rings since the program began), `read`, `lost` (written over before the reader came), `merge_lost`, `unsampled`, `open_lost`, `spans`, `requests`, `unmapped` (calls the clock could not place), `dropped_waiting`, `dropped_queue`, `accepted`, `permanent`, `retries`, `exhausted`, `failures`, `timeouts`, `circuits`, `unsynced`, `steps`, `unnamed_free`, `unnamed_unknown` and `refreshes`. `produced` equals `read` plus `lost` up to what the last pass had not yet read, which `cargo xtask otel-live` checks (and its break that drops every second record fails it).
+
+Under a burst the loss is counted and large: the budget of 100 us of each 10 ms leaves the reader a few cycles for a record at the kernel's peak rate, and in the runs of `cargo xtask otel-live` on QEMU, whose `httpd` traffic comes in bursts, 13% to 17% of the records the kernel wrote were written over before the reader came (`lost`; one run: written 41 489, read 34 359, lost 7 130), while a run with a quiet part lost none. The spans that arrive are whole calls (a call whose records were lost does not become a span, and `open_lost` counts the ones that began and never finished), so a burst gives fewer spans and no wrong ones. The books close as `produced = read + lost`, with `read` the records the program took and `lost` those it counted missing; a run in which they do not close is a bug of the reader and the probe fails it.
+
+### The checks
+
+`cargo test -p traced` runs the whole path on the host against rings and a collector in memory: the configuration, the merge of rings in the order of the counter, the pairing of requests and replies, the clock map, the spans decoded by the independent reader `otlp::decode`, a collector that answers 503 and 429, one that is down and one that stalls. `cargo xtask otel-live` boots the image on QEMU with tools/otlp_receiver.py on the host: no file and a file with a wrong line send nothing, then a file with the collector gives the spans of the guest's `httpd` traffic after the collector answered 503 twice, with the retry carrying the first request's bytes again. `cargo xtask otel-live breaks` runs three images with a deliberate fault (`break-drop-every-second`: the reader drops every second record; `break-no-retry`: the sender gives a batch up at its first failure; `break-ignore-config`: the program sends to 10.0.2.2:4318 whatever the file says), and each must fail the check that names it.
+
 ## Profile of the program counter
 
 The kernel feature `stamps-pc` (it includes `stamps`) is the "profile" build: no

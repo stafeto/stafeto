@@ -152,6 +152,7 @@ mod notices;
 mod obj_sites;
 mod openposix;
 mod ostest;
+mod otel_live;
 mod packages;
 mod pc_profile;
 mod pci_walk;
@@ -2833,7 +2834,7 @@ commands:
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
-  pc-identity [BASE] the kernel built without stamps-pc has the executable bytes of BASE (default origin/main)
+  pc-identity [BASE] the kernel built without stamps-pc, and init and the process service without trace, have the executable bytes of BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
@@ -2944,6 +2945,11 @@ commands:
             once through a forwarded port, UDP goes both ways, `net-sock` runs
             its checks in the guest, a new `httpd` takes the same port; with
             `steps` the service counts its steps with real traffic (TCG only)
+  otel-live [breaks] run the live OpenTelemetry export (`traced`, #952) on QEMU:
+            the collector on the host gets nothing without /etc/otel.conf or
+            with a wrong line, then the spans of the IPC calls of the guest
+            with their serves as children, after a 503 twice; `breaks` runs
+            three images with a deliberate fault of `traced`, each must fail
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
@@ -3606,6 +3612,7 @@ fn main() {
         Some("net") => net::run(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
+        Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
@@ -13285,6 +13292,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // guest, UDP both ways and the checks of `net-sock`, through the
         // ports QEMU forwards. Also in the group `net`.
         job("net-curl", || net_curl::probe(&qemu::VIRT, false)),
+        // The live OpenTelemetry export: a collector of the host gets nothing without the file
+        // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
+        // through a 503 twice; its breaks (a reader that drops records, a sender that does not
+        // retry, a program that ignores the file) must each fail. Also in the group `net`.
+        job("net-otel-live", otel_live::probe),
+        job("net-otel-live breaks", otel_live::breaks),
         // The SSH server (Dropbear) of the image with the network service:
         // logins with a key from the host's `ssh`, the refusals of another
         // key and of long passwords, the command line of the server and the
@@ -13473,6 +13486,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_pages.py",
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
+        "tools/test_otlp_receiver.py",
     ] {
         run_cmd(Command::new("python3").arg(root().join(script)))?;
     }
@@ -13480,6 +13494,8 @@ fn host_tests() -> Result<(), String> {
         "test",
         "--package",
         "otlp",
+        "--package",
+        "traced",
         "--package",
         "abi",
         "--package",
@@ -16946,6 +16962,8 @@ fn ci_lints() -> Result<(), String> {
         "pkg",
         "--package",
         "layer",
+        "--package",
+        "traced",
         "--package",
         "shell",
         "--package",

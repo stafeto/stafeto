@@ -142,6 +142,17 @@ struct TtyWalking {
 /// The walks of the service that wait for an earlier walk of their sender
 /// at most; past them kill is EAGAIN.
 const LATER: usize = 64;
+/// The methods of the build with `trace`: those of the protocol and SERIALS.
+#[cfg(feature = "trace")]
+const TRACE_METHODS: [u16; proto_process::METHODS.len() + 1] = {
+    let mut methods = [proto_process::SERIALS; proto_process::METHODS.len() + 1];
+    let mut i = 0;
+    while i < proto_process::METHODS.len() {
+        methods[i] = proto_process::METHODS[i];
+        i += 1;
+    }
+    methods
+};
 #[cfg(any(
     feature = "tty-probe",
     feature = "image-probe",
@@ -944,6 +955,10 @@ impl Processes {
             Join::Inherit,
         );
         if let Some(record) = self.records.get_mut(index) {
+            #[cfg(feature = "trace")]
+            {
+                record.serial = sys::process_serial(&record.process).unwrap_or(0);
+            }
             record.quota = create.quota;
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
@@ -3786,6 +3801,10 @@ impl Processes {
         );
         self.rejoin.born(child);
         if let Some(record) = self.records.get_mut(child) {
+            #[cfg(feature = "trace")]
+            {
+                record.serial = sys::process_serial(&record.process).unwrap_or(0);
+            }
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4167,6 +4186,54 @@ impl Processes {
         Answer::Reply(Outgoing::new())
     }
 
+    /// SERIALS (feature `trace`, #952): the serials the kernel gave to the processes of the
+    /// records, with their PIDs and names, from the record index of the body, in pages of
+    /// `serials::PAGE` entries; `serials::END` ends the table. Only the superuser and the record of `traced` may ask (PERMISSION).
+    #[cfg(feature = "trace")]
+    fn serials(&self, index: usize, r: &mut Request<'_>) -> Answer {
+        use proto_wire::serials::{self, Entry};
+        // The deliberate break: the method is off, as in a service that never had it.
+        if cfg!(feature = "break-serials-off") {
+            return Answer::Status(Status::UnknownMethod);
+        }
+        let allowed = self.records.get(index).is_some_and(|caller| {
+            records::may_ask_serials(
+                &caller.credentials,
+                caller.label.pid(),
+                caller.root.pid,
+                &caller.name,
+            )
+        });
+        if !allowed {
+            return refuse(proto_process::PERMISSION);
+        }
+        let Ok(first) = serials::read_request(r.body()) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let mut entries = [Entry::new(0, 0, b""); serials::PAGE];
+        let (mut at, mut count) = (first as usize, 0);
+        while at < RECORDS && count < serials::PAGE {
+            if let Some(record) = self.records.get(at)
+                && record.serial != 0
+            {
+                let name = record.name;
+                let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+                entries[count] = Entry::new(record.serial, record.label.pid(), &name[..len]);
+                count += 1;
+            }
+            at += 1;
+        }
+        let next = if at >= RECORDS {
+            serials::END
+        } else {
+            at as u32
+        };
+        match serials::write_reply(r.reply(), next, &entries[..count], true) {
+            Ok(()) => Answer::Reply(Outgoing::new()),
+            Err(status) => Answer::Status(status),
+        }
+    }
+
     /// ExecStart of the record in `index` (5c, spec 2, 3.2 step 2): a new
     /// process for the record, image one past its own, with the record's
     /// quota, room for handles and ceiling, its page as it is, the loader
@@ -4325,6 +4392,10 @@ impl Processes {
         );
         let record = self.records.get_mut(index).expect("the caller");
         let old = core::mem::replace(&mut record.process, incoming);
+        #[cfg(feature = "trace")]
+        {
+            record.serial = sys::process_serial(&record.process).unwrap_or(0);
+        }
         // The time of the images before this one goes on counting.
         let (ran, kernel) = sys::process_times(&old).unwrap_or((0, 0));
         record.carried_ticks = record
@@ -4987,10 +5058,22 @@ impl Service<0> for Processes {
         {
             &PROBE_METHODS
         }
+        #[cfg(all(
+            feature = "trace",
+            not(any(
+                feature = "tty-probe",
+                feature = "image-probe",
+                feature = "lifetime-probe"
+            ))
+        ))]
+        {
+            &TRACE_METHODS
+        }
         #[cfg(not(any(
             feature = "tty-probe",
             feature = "image-probe",
-            feature = "lifetime-probe"
+            feature = "lifetime-probe",
+            feature = "trace"
         )))]
         {
             proto_process::METHODS
@@ -5097,6 +5180,10 @@ impl Service<0> for Processes {
         .contains(&method)
         {
             return self.image_probe_request(index, r);
+        }
+        #[cfg(feature = "trace")]
+        if method == proto_process::SERIALS {
+            return self.serials(index, r);
         }
         if method == Method::WaitTake as u16 {
             return self.wait_take(index, s, r);

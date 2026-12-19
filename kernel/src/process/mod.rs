@@ -248,9 +248,10 @@ pub struct Process {
     /// Its place in the cleanup queue: on its stages, and as a shell once
     /// its last reference goes.
     cleanup: Item,
-    /// The serial of the process, for the samples of the program counter.
-    #[cfg(feature = "stamps-pc")]
-    serial: u16,
+    /// The serial of the process, from 1 (the build with `stamps`): the low 16 bits go in the
+    /// samples of the program counter.
+    #[cfg(feature = "stamps")]
+    serial: u32,
 }
 
 // Three shells to a page of a pool (spec 7.8).
@@ -305,14 +306,14 @@ static ROOTS: Guarded<Pool<Process>> = Guarded::new(Pool::new());
 /// Processes whose shells have not gone.
 static LIVE: Live = Live::new();
 
-/// The serials of the processes (the build with `stamps-pc`): the next one.
-#[cfg(feature = "stamps-pc")]
+/// The serials of the processes (the build with `stamps`): the next one.
+#[cfg(feature = "stamps")]
 static SERIALS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
-/// The serial of `p` (the `process` of a sample of the program counter, 16
-/// bits, which wrap), in the build with `stamps-pc`.
-#[cfg(feature = "stamps-pc")]
-pub fn serial(p: NonNull<Process>) -> u16 {
+/// The serial of `p` (32 bits; the `process` of a sample of the program counter is its low 16
+/// bits), in the build with `stamps`.
+#[cfg(feature = "stamps")]
+pub fn serial(p: NonNull<Process>) -> u32 {
     // SAFETY: the caller holds the process; only the field is read.
     unsafe { (*p.as_ptr()).serial }
 }
@@ -469,8 +470,8 @@ fn create(
         accepted: ReadyQueue::new(),
         stage: Stage::Whole,
         cleanup: Item::new(),
-        #[cfg(feature = "stamps-pc")]
-        serial: SERIALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) as u16,
+        #[cfg(feature = "stamps")]
+        serial: SERIALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
     };
     let allocated = match payer {
         // SAFETY: the caller holds a reference to the payer; the new

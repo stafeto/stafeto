@@ -848,6 +848,29 @@ pub fn pc_process(resource: &Handle<Resource>, handle: u64) -> Result<u16, Error
     Ok(x[1] as u16)
 }
 
+/// The serial of the process that holds the thread number `number` of the system table now
+/// (abi::STAMPS_THREAD_PROCESS, the kernel feature `stamps`), 0 for a free number. The system
+/// resource needs KSTATS. INVALID_ARGS for a number of 1024 or more, and from a kernel without
+/// the feature.
+pub fn thread_process(resource: &Handle<Resource>, number: u16) -> Result<u32, Error> {
+    let args = [
+        resource.raw().0,
+        abi::INFO_STAMPS,
+        abi::STAMPS_THREAD_PROCESS,
+        u64::from(number),
+    ];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[1] as u32)
+}
+
+/// The serial of `process` (abi::INFO_PROCESS_SERIAL, the kernel feature `stamps`), which the
+/// handle must hold with MANAGE: the one a record of the rings names the process by.
+pub fn process_serial(process: &Handle<Process>) -> Result<u32, Error> {
+    let args = [process.raw().0, abi::INFO_PROCESS_SERIAL, 0];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[1] as u32)
+}
+
 /// Reads the log at `next` (sequence plus one) without advancing the
 /// console reader. The returned cursor is the next sequence plus one.
 pub fn log_peek(

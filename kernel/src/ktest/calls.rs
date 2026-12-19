@@ -688,6 +688,7 @@ pub fn object_info_stamps_exists_only_in_the_stamps_build(_: &Boot) -> Result<()
                 // The caller has no message buffer: the records have no place to go.
                 c.fails(n, &[stats.0, abi::INFO_STAMPS, 0], Error::InvalidArgs)?;
                 stamps_cases(cpus as usize)?;
+                stamps_serial_calls(c, stats, plain)?;
                 stamps_pc_calls(c, stats, plain, cpus)
             } else {
                 for args in [[stats.0, abi::INFO_STAMPS, 0], [0, abi::INFO_STAMPS, past]] {
@@ -732,6 +733,93 @@ fn stamps_cases(cpus: usize) -> Result<(), &'static str> {
         b.count == 0 && b.next == b.head,
         "a cursor at the head gave records",
     )
+}
+
+/// The serial of a process (`stamps`): INFO_PROCESS_SERIAL by the handle of a process with
+/// MANAGE, and STAMPS_THREAD_PROCESS by the number of a thread, agree; a free number gives 0,
+/// a number past the table INVALID_ARGS; the rights and the type of the handle are checked.
+#[cfg(feature = "stamps")]
+fn stamps_serial_calls(c: &Caller, stats: Handle, plain: Handle) -> Result<(), &'static str> {
+    let n = Call::ObjectInfo.number();
+    let by_number = abi::STAMPS_THREAD_PROCESS;
+    let own = c.insert(Object::Process(c.process), Rights::MANAGE)?;
+    let weak = c.insert(Object::Process(c.process), Rights::NONE)?;
+    let thread = c.insert(Object::Thread(c.thread), Rights::MANAGE)?;
+    let result = (|| {
+        let number = crate::thread::try_index(c.thread).ok_or("the test's thread has no number")?;
+        let serial = c.call(n, &[own.0, abi::INFO_PROCESS_SERIAL, 0]);
+        check(serial[0] == 0 && serial[1] != 0, "no serial for a process")?;
+        let mine = c.call(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, u64::from(number)],
+        );
+        check(
+            mine[0] == 0 && mine[1] == serial[1],
+            "the serial of the thread's number is not the serial of its process",
+        )?;
+        let other = Caller::new()?;
+        let h = other.insert(Object::Process(other.process), Rights::MANAGE)?;
+        let second = other.call(n, &[h.0, abi::INFO_PROCESS_SERIAL, 0]);
+        let theirs = crate::thread::try_index(other.thread).ok_or("no number");
+        let at = theirs.map(|t| c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, u64::from(t)]));
+        other.release();
+        check(
+            second[0] == 0 && second[1] != serial[1] && second[1] > serial[1],
+            "two processes have one serial, or the serials do not rise",
+        )?;
+        check(
+            at?[1] == second[1],
+            "the number of another thread names another process' serial",
+        )?;
+        // A number nobody holds: the table has 1024 places, and the last is free in a test.
+        let free = (0..crate::thread::THREADS as u64)
+            .find(|&i| c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, i])[1] == 0)
+            .ok_or("every number is taken")?;
+        check(
+            c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, free])[0] == 0,
+            "a free number is refused",
+        )?;
+        let past = crate::thread::THREADS as u64;
+        c.fails(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, past],
+            Error::InvalidArgs,
+        )?;
+        c.fails(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, u64::MAX],
+            Error::InvalidArgs,
+        )?;
+        c.fails(
+            n,
+            &[plain.0, abi::INFO_STAMPS, by_number, 0],
+            Error::AccessDenied,
+        )?;
+        c.fails(
+            n,
+            &[weak.0, abi::INFO_PROCESS_SERIAL, 0],
+            Error::AccessDenied,
+        )?;
+        c.fails(
+            n,
+            &[thread.0, abi::INFO_PROCESS_SERIAL, 0],
+            Error::WrongType,
+        )?;
+        c.fails(n, &[own.0, abi::INFO_PROCESS_SERIAL, 1], Error::InvalidArgs)?;
+        Ok(())
+    })();
+    c.close(own)?;
+    c.close(weak)?;
+    c.close(thread)?;
+    result
+}
+
+#[cfg(not(feature = "stamps"))]
+fn stamps_serial_calls(_: &Caller, _: Handle, _: Handle) -> Result<(), &'static str> {
+    // A kernel without `stamps` has no arm for the kind of the serial of a process: the match
+    // of `object_info` answers INVALID_ARGS for it as for any unknown kind, and the build adds
+    // no test code, so that the bytes of the test kernel stay those of the base.
+    Ok(())
 }
 
 #[cfg(not(feature = "stamps"))]

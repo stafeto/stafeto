@@ -1087,6 +1087,12 @@ pub const INFO_THREAD_PLACE: u64 = 20;
 /// number with no pin, a range past the object's end, a count outside 1 to 16 and a caller
 /// without a message buffer (kernel decision llq, 2026-12-18).
 pub const INFO_DMA_PAGES: u64 = 21;
+/// object_info kind (the kernel feature `stamps`): x0 is a handle of a process with MANAGE, x2
+/// is reserved and 0, and the reply is in x1 the serial of the process (32 bits, from 1, the
+/// number the sampler of the program counter keeps the low 16 bits of). ACCESS_DENIED without
+/// MANAGE, WRONG_TYPE for a handle of a thread. A kernel without `stamps` does not know the
+/// kind (INVALID_ARGS).
+pub const INFO_PROCESS_SERIAL: u64 = 22;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
 pub const PLACE_IDLE: u64 = 1;
 /// THREAD_PLACE x5: the CPU is in the window of its poll.
@@ -1113,8 +1119,13 @@ pub const STAMPS_PC_STATS: u64 = 1 << 45;
 /// process, and the reply is the serial of its process in x1 (the `process`
 /// of the samples it made).
 pub const STAMPS_PC_PROCESS: u64 = 1 << 44;
+/// object_info STAMPS x2 (the kernel feature `stamps`): x3 is a thread number of the system
+/// table (below 1024, the number the records of the rings carry), and the reply is in x1 the
+/// serial of the process that holds the number now, or 0 for a free number (serials start at
+/// 1). INVALID_ARGS for a number of 1024 or more. No record goes to the buffer.
+pub const STAMPS_THREAD_PROCESS: u64 = 1 << 43;
 /// The first record wanted lies below this bit.
-pub const STAMPS_FIRST_LIMIT: u64 = 1 << 44;
+pub const STAMPS_FIRST_LIMIT: u64 = 1 << 43;
 /// The bits of the ticks a sample of the program counter keeps.
 pub const PC_TICKS_BITS: u32 = 48;
 /// The bits of the address a sample keeps: user addresses lie below 2^48.
