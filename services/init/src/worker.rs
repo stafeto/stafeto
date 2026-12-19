@@ -430,11 +430,12 @@ fn start_data(
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
     #[cfg(feature = "timeline")]
-    if table::timeline_objects(record) {
+    if let Some(role) = record.timeline {
         // The worker is the sole creator. Init pins both objects across
-        // restarts; only the controller can move the counter deadline.
+        // restarts. The reader writes the program gate. Any KSTATS
+        // holder can move the independent kernel deadline.
         static OBJECTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-        let reader = record.log;
+        let reader = role == table::TimelineRole::Reader;
         for (i, (name, size)) in [("tl-ring", trace::timeline::BYTES), ("tl-gate", 4096)]
             .into_iter()
             .enumerate()

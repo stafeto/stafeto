@@ -674,6 +674,8 @@ pub struct Record {
     pub log: bool,
     /// Gives the shell a KSTATS resource for non-destructive tracing.
     pub trace: bool,
+    #[cfg(feature = "timeline")]
+    pub timeline: Option<TimelineRole>,
     pub windows: &'static [Window],
     pub bindings: &'static [Binding],
     /// The services it may connect to, by name.
@@ -828,6 +830,8 @@ impl Record {
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &[],
@@ -1442,11 +1446,22 @@ pub fn start_data_names(r: &Record) -> usize {
         + 2 * usize::from(timeline_objects(r))
 }
 
-/// The ENA service and the two clients of the deadline probe.
-pub fn timeline_objects(r: &Record) -> bool {
-    cfg!(feature = "timeline")
-        && (matches!(r.name, "pc-capture" | "pc-probe" | "tl-load")
-            || (r.name == NET_SERVICE && r.dma.iter().any(|d| d.name == "ena")))
+/// Keep timeline rights separate from the log and scheduling policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineRole {
+    Reader,
+    Writer,
+}
+
+fn timeline_objects(_r: &Record) -> bool {
+    #[cfg(feature = "timeline")]
+    {
+        _r.timeline.is_some()
+    }
+    #[cfg(not(feature = "timeline"))]
+    {
+        false
+    }
 }
 
 /// The label init binds line `i` of `r` through (serve.rs, `objects`):
@@ -2641,6 +2656,8 @@ mod tests {
             console: false,
             log: false,
             trace: false,
+            #[cfg(feature = "timeline")]
+            timeline: None,
             windows: &[],
             bindings: &[],
             connects: &[],

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rt::{abi::Access, handle::Memory, startup::Startup, sys};
 use trace::timeline::{AT, BYTES, GATE, Streams};
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 pub fn install(start: &mut Startup) -> bool {
     for (name, at, size, access) in [
@@ -21,10 +23,23 @@ pub fn install(start: &mut Startup) -> bool {
     unsafe { &*(AT as *const Streams) }
         .epoch
         .fetch_add(1, Ordering::Release);
+    INSTALLED.store(true, Ordering::Release);
     true
 }
 
+pub fn mark(tick: u64) {
+    if INSTALLED.load(Ordering::Acquire) {
+        // SAFETY: install published the mapping for the process lifetime.
+        unsafe { &*(AT as *const Streams) }
+            .burst
+            .store(tick, Ordering::Release);
+    }
+}
+
 pub fn point(index: usize, tick: u64, id: u8, key: u32) {
+    if !INSTALLED.load(Ordering::Acquire) {
+        return;
+    }
     // SAFETY: ENA maps both objects before it starts its threads.
     let (rings, gate) = unsafe { (&*(AT as *const Streams), &*(GATE as *const AtomicU64)) };
     if let Some(ring) = rings.rings.get(index) {

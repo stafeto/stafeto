@@ -60,6 +60,8 @@ pub const INPUT: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[Window {
         name: "mmio",
         base: TRANSPORT & !(PAGE - 1),
@@ -123,6 +125,8 @@ const PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["input", "gpu"],

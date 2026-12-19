@@ -892,6 +892,7 @@ pub fn capture() -> Result<(), String> {
 
 /// The writer and reader run in separate address spaces at level two.
 pub fn timeline() -> Result<(), String> {
+    crate::net_probe::timeline_virtio()?;
     const fn programs(broken: bool) -> [ImageProgram; 4] {
         let features: &'static [&str] = if broken {
             &["timeline", "check", "break-timeline-tail"]

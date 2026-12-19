@@ -74,6 +74,8 @@ pub const COMPOSITOR: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["display"],
@@ -132,6 +134,8 @@ pub const PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["gpu"],

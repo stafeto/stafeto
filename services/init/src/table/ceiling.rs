@@ -24,6 +24,8 @@ pub const TABLE: &[Record] = &[
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &[],
@@ -55,6 +57,8 @@ pub const TABLE: &[Record] = &[
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &["low"],

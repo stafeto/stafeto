@@ -28,6 +28,7 @@ pub const TABLE: &[Record] = &[
     super::normal::TABLE[0],
     Record {
         name: "tl-load",
+        timeline: Some(super::TimelineRole::Writer),
         program: "tl-load",
         log: false,
         priority: 2,
@@ -35,6 +36,7 @@ pub const TABLE: &[Record] = &[
         ..PROBE
     },
     Record {
+        timeline: Some(super::TimelineRole::Reader),
         priority: 2,
         ceiling: 2,
         ..PROBE
