@@ -555,9 +555,6 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         let (produced, read, lost) =
             counters(run.lines()).ok_or("part 4: the program told no counters")?;
         conserved(produced, read, lost).map_err(|e| format!("part 4: {e}"))?;
-        let (free, unknown, spans) =
-            unnamed(run.lines()).ok_or("part 4: the counters have no unnamed ends")?;
-        unnamed_share(free, unknown, spans).map_err(|e| format!("part 4: {e}"))?;
         let posts: Vec<(u16, Vec<u8>)> = collector
             .posts()
             .into_iter()
@@ -569,6 +566,9 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
             ));
         }
+        let (free, unknown, spans) =
+            unnamed(run.lines()).ok_or("part 4: the counters have no unnamed ends")?;
+        unnamed_share(free, unknown, spans).map_err(|e| format!("part 4: {e}"))?;
         Ok::<String, String>(format!(
             "{} requests, {calls} calls with their serves, kernel wrote {produced}, read {read}, lost {lost}",
             posts.len()
