@@ -2831,7 +2831,7 @@ pub fn a_level_finishes_its_firing_first(_: &Boot) -> Result<(), &'static str> {
             let (second, kept) = (posted_of(&made), channel::in_use() == alive);
             cleanup::drain();
             check(
-                first == kcore::timer::FIRE_PORTION && second == first,
+                first == timers::FIRE_PORTION && second == first,
                 "the first portion of the firing did not post its portion",
             )?;
             check(kept, "a channel queued later came before the firing")
@@ -8383,7 +8383,7 @@ const FIRE_LEVEL: u8 = 10;
 #[cfg(feature = "icount")]
 const FIRE_PAYERS: usize = (abi::MAX_SYSTEM_TIMERS as usize).div_ceil(abi::MAX_TIMERS as usize);
 #[cfg(feature = "icount")]
-const WOKEN: usize = kcore::timer::FIRE_PORTION;
+const WOKEN: usize = timers::FIRE_PORTION;
 
 /// The timers of programs in their worst cases under -icount (spec 10,
 /// 15.3), in ticks:
@@ -8517,11 +8517,17 @@ fn heap_ticks(
     receivers: &mut [Option<NonNull<Thread>>; WOKEN],
     payers: &mut [Option<NonNull<Process>>; FIRE_PAYERS],
 ) -> Result<[u64; 4], &'static str> {
-    let mut channels = [None; WOKEN];
+    // The full heap still needs eight channels of MAX_SLOTS each even
+    // when a stamped firing wakes only seven receivers.
+    let mut channels = [None; kcore::timer::FIRE_PORTION];
     for (ch, r) in channels.iter_mut().zip(receivers.iter_mut()) {
         let made = owned_channel(owner)?;
         *ch = Some(made);
         *r = Some(waiting(owner, made)?);
+    }
+    #[cfg(feature = "stamps")]
+    for ch in &mut channels[WOKEN..] {
+        *ch = Some(owned_channel(owner)?);
     }
     let channels = channels.map(|ch| ch.expect("a channel"));
     // The later timers of the heap by the order they go in, so that a
@@ -8551,7 +8557,7 @@ fn heap_ticks(
                 break 'fill;
             }
             let n = i * abi::MAX_TIMERS as usize + j;
-            let t = held_timer(p, channels[n % WOKEN], FIRE_LEVEL, far + n as u64)?;
+            let t = held_timer(p, channels[n % channels.len()], FIRE_LEVEL, far + n as u64)?;
             match n {
                 n if n < WOKEN => early[n] = Some(t),
                 n if n == WOKEN => top = Some(t),
@@ -10567,7 +10573,7 @@ fn free_level_cases(c: &Caller, low: NonNull<Process>) -> Result<(), &'static st
 /// that ran out (the thread is ready at `low`, the event is in the heap of
 /// its level), come back to their level in the portion of that level's firing,
 /// which holds OBJ once. The test prints the portion's ticks in the line
-/// `budget firing ticks: eight=N`; the hold of OBJ is the kind 51 of the
+/// `budget firing ticks: eight=N` (`seven` with stamps); OBJ is kind 51 of the
 /// run's report.
 #[cfg(feature = "icount")]
 pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
@@ -10622,6 +10628,9 @@ pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
+        #[cfg(feature = "stamps")]
+        kprintln!("budget firing ticks: seven={took}");
+        #[cfg(not(feature = "stamps"))]
         kprintln!("budget firing ticks: eight={took}");
         for t in threads.iter().flatten() {
             // SAFETY: as above.
@@ -12700,10 +12709,10 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
     })
 }
 
-/// The firing of eight budgets that overran, each with a place for its
+/// The firing of WOKEN budgets that overran, each with a place for its
 /// notification and a receiver of its own waiting, in one portion (spec 10,
 /// 15.3), under -icount: the posts of the places come with the replenishments.
-/// The line `budget notice firing ticks: eight=N` is the portion's ticks; the
+/// `budget notice firing ticks: eight=N` (`seven` with stamps) gives the ticks; the
 /// hold of OBJ is the kind 51 of the run's report.
 #[cfg(feature = "icount")]
 pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
@@ -12747,6 +12756,9 @@ pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
+        #[cfg(feature = "stamps")]
+        kprintln!("budget notice firing ticks: seven={took}");
+        #[cfg(not(feature = "stamps"))]
         kprintln!("budget notice firing ticks: eight={took}");
         for ch in channels.iter().flatten() {
             check(
