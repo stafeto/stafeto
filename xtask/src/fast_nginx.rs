@@ -199,8 +199,20 @@ pub const SWITCH_NETD_CONF_JUMBO_LLQ: &[u8] = b"switch 8\nflows 16384\njumbo 1\n
 /// build is the image of a measurement (`STAFETO_JUMBO=1`, set by `aws image --cost` and
 /// `--profile`). Every other image keeps 1 500.
 pub fn aws_netd_conf() -> &'static [u8] {
-    if crate::jumbo_requested() && std::env::var("STAFETO_LLQ").as_deref() == Ok("1") {
-        SWITCH_NETD_CONF_JUMBO_LLQ
+    let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+    if crate::jumbo_requested() && on("STAFETO_LLQ") {
+        // The rows `llq`, `zc` and `txsum` of the private images of the measurement (#759): each
+        // is asked for by its flag of `aws image --cost`.
+        static TEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        return TEXT.get_or_init(|| {
+            let mut text = SWITCH_NETD_CONF_JUMBO_LLQ.to_vec();
+            for (name, row) in [("STAFETO_ZC", "zc 1\n"), ("STAFETO_TXSUM", "txsum 1\n")] {
+                if on(name) {
+                    text.extend_from_slice(row.as_bytes());
+                }
+            }
+            text
+        });
     } else if crate::jumbo_requested() {
         SWITCH_NETD_CONF_JUMBO
     } else {

@@ -106,6 +106,9 @@ static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 /// The queue of sending in the device (`ena::llq::Info`): the entry in bytes (0 for a queue in the
 /// host's memory), the burst, whether every frame carries its meta descriptor, the offset of the
 /// lines in BAR 2.
+/// What the service does with the queue in the device: bit 0 the queue is in the device, bit 1
+/// the bodies are read from the cells (the rings are pinned), bit 2 the device sums (`net: cost m`).
+pub static MODE: AtomicU32 = AtomicU32::new(0);
 static LLQ_INFO: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
 /// the reason plus one, 0 for none.
@@ -823,13 +826,24 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     }
     // The queue of sending in the device: the device completes the sums of TCP, and the rings of
     // the consumers are pinned so that it reads their cells (told to the consumers at ATTACH).
-    if ena.io_info().is_some_and(|i| i.llq.is_some()) {
-        crate::switch::INNER.set_llq(msi_raw);
-        rt::println!(
-            "net: ena llq, the sums of sending by the device, rings pinned: {}",
-            if msi_raw != 0 { "yes" } else { "no" }
-        );
+    let llq_on = ena.io_info().is_some_and(|i| i.llq.is_some());
+    let zc = llq_on && settings.zc() && msi_raw != 0;
+    let txsum = llq_on && settings.txsum();
+    if llq_on {
+        crate::switch::INNER.set_llq(if zc { msi_raw } else { 0 }, txsum);
     }
+    // One short line, whole in the capture of the console, and again in `net: cost m`.
+    MODE.store(
+        u32::from(llq_on) | u32::from(zc) << 1 | u32::from(txsum) << 2,
+        Ordering::Relaxed,
+    );
+    rt::println!(
+        "net: ena llq {} zc {} txsum {} pinned {}",
+        if llq_on { "on" } else { "off" },
+        u8::from(settings.zc()),
+        u8::from(settings.txsum()),
+        if zc { "yes" } else { "no" }
+    );
     let mac = ena.info().mac;
     let device_mtu = ena.mtu();
     if settings.jumbo() {
@@ -948,6 +962,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
         let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
         routed.set_share(budgets.consumer_share_ns());
+        routed.set_offload(txsum);
         if settings.jumbo() {
             routed.set_jumbo();
         }
@@ -1065,6 +1080,15 @@ fn say_cost() {
         at(Counter::StepSwitch),
         at(Counter::SwitchTicks),
         at(Counter::SwitchMax)
+    );
+    // `m`: the mode of the queue of sending: in the device, bodies from the cells, sums by the
+    // device (1 or 0 each; the console of the measurement keeps this line whole every 10 s).
+    let mode = MODE.load(Ordering::Relaxed);
+    rt::println!(
+        "net: cost m {} {} {}",
+        mode & 1,
+        mode >> 1 & 1,
+        mode >> 2 & 1
     );
     // `o`: the overruns of the budget of the switch thread since it started.
     rt::println!("net: cost o {}", crate::ena_switch::overruns().unwrap_or(0));

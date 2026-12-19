@@ -107,6 +107,9 @@ pub struct Routed {
     /// frame the device reads where it lies, the whole of any other): the bound of a step is
     /// stated for them in `docs/levels.md`.
     pub tx_copied: u64,
+    /// The device sums the segments of TCP of the consumers (`txsum 1`): an entry with `TX_SUM`
+    /// is taken. ATTACH says `offload` to the consumers by the same word.
+    offload: bool,
 }
 
 /// The consumers of `t` that are attached now.
@@ -115,6 +118,12 @@ fn attached(t: &Tables<'_>) -> usize {
 }
 
 impl Routed {
+    /// The device sums the segments of the consumers (the queue is in the device and ATTACH says
+    /// `offload`).
+    pub fn set_offload(&mut self, on: bool) {
+        self.offload = on;
+    }
+
     /// The consumers' share of each period (`levels::consumer_share_ns`).
     pub fn set_share(&mut self, share: u64) {
         self.period = Period::with_share(share);
@@ -146,6 +155,7 @@ impl Routed {
             step_began: 0,
             passed: false,
             tx_copied: 0,
+            offload: false,
         }
     }
 
@@ -560,7 +570,7 @@ impl Routed {
                         progressed = true;
                         budget -= 1;
                         taken += 1;
-                        if wire.llq_on() {
+                        if wire.llq_on() && self.offload {
                             // The device sums the segment (the queue in the device).
                             self.consumer_frame_sum(wire, lane, stats, c as u8, len, None);
                         } else {
@@ -711,6 +721,14 @@ impl Routed {
         c: u8,
         f: ZcFrame,
     ) {
+        // ATTACH said the device does not sum: an entry with `TX_SUM` is refused here too.
+        if f.sum && !self.offload {
+            route::refuse_tx(&mut self.tables, c, Reason::Sum);
+            if let Some(x) = self.tables.consumers[usize::from(c)].as_mut() {
+                x.ring.zc_finish_last();
+            }
+            return;
+        }
         let verdict = route::check_tx_head(&mut self.tables, c, &self.scratch, f.head, f.len);
         let Some(x) = self.tables.consumers[usize::from(c)].as_mut() else {
             return;
@@ -1128,19 +1146,20 @@ mod tests {
 
     /// A rig whose device and consumers carry frames up to `mtu`.
     fn rig_with(mtu: u32) -> Rig {
-        rig_build(mtu, false)
+        rig_mode(mtu, false, false, false)
     }
 
     /// A rig with the queue of sending in the device and the cells of the consumers pinned: the
     /// model reads the bodies of frames from the rings' memory by the addresses of the table.
     fn rig_llq(mtu: u32) -> Rig {
-        rig_build(mtu, true)
+        rig_mode(mtu, true, true, true)
     }
 
     /// Where the memory of the ring of consumer `c` is for the device in the tests.
     const RING_PA: u64 = 0x4_5000_0000;
 
-    fn rig_build(mtu: u32, llq: bool) -> Rig {
+    /// A rig in a mode of the rows `llq`, `zc` and `txsum` of `netd.conf`.
+    fn rig_mode(mtu: u32, llq: bool, zc: bool, txsum: bool) -> Rig {
         let mem = region(IO_END, 0x4_3000_0000);
         let model = Model::new(
             mem,
@@ -1185,7 +1204,7 @@ mod tests {
             rig.fill(&(0..256).collect::<Vec<_>>());
             let mut ring = rig.ring();
             ring.set_max_frame(mtu as usize + 14);
-            if llq {
+            if llq && zc {
                 // The device addresses the ring at `RING_PA` and the page after page: the table
                 // holds the address of each page of the array of cells.
                 let pa = RING_PA + u64::from(c) * 0x100_0000;
@@ -1222,6 +1241,7 @@ mod tests {
             lane,
             routed: {
                 let mut routed = Routed::new(t, ticks, nanos);
+                routed.set_offload(llq && txsum);
                 if mtu > 1500 {
                     routed.set_jumbo();
                 }
@@ -1990,6 +2010,70 @@ mod tests {
     /// The `TX_TAIL` the switch showed the consumer.
     fn tx_tail(r: &Rig, c: usize) -> u32 {
         r.rings[c].mem().load(sw::TX_TAIL)
+    }
+
+    /// Every combination of the rows `llq`, `zc` and `txsum` carries the same frames to the
+    /// device whole: a segment with a body, one with `TX_SUM` (taken only with `txsum`, refused
+    /// otherwise), and what each mode copies (the body only when `zc` is off).
+    #[test]
+    fn every_mode_of_the_rows_sends_the_frames_whole() {
+        for (llq, zc, txsum) in [
+            (false, false, false),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let mut r = rig_mode(1500, llq, zc, txsum);
+            let f = seg(2, 1200);
+            r.send(2, &f, sw::TX_FLAGS);
+            r.step();
+            r.step();
+            assert_eq!(
+                r.model.sent_frames().last().unwrap(),
+                &f,
+                "{llq} {zc} {txsum}"
+            );
+            let copied = r.routed.tx_copied;
+            if llq && zc {
+                assert_eq!(copied, 54, "only the headers: {llq} {zc} {txsum}");
+            } else {
+                assert_eq!(copied, f.len() as u64, "{llq} {zc} {txsum}");
+            }
+            assert_eq!(
+                r.model.0.borrow().llq_headers.len(),
+                usize::from(llq),
+                "the queue in the device: {llq} {zc} {txsum}"
+            );
+            // An entry with a sum to complete.
+            let g = seg(2, 300);
+            let before = r.model.sent_frames().len();
+            r.send(2, &g, sw::TX_SUM);
+            r.step();
+            r.step();
+            if llq && txsum {
+                assert_eq!(
+                    r.model.sent_frames().len(),
+                    before + 1,
+                    "{llq} {zc} {txsum}"
+                );
+                let descs = r.model.0.borrow().llq_descs.clone();
+                let first = descs.last().unwrap().last().copied().unwrap();
+                assert_ne!(first[1] & 1 << 14, 0, "the device sums: {llq} {zc} {txsum}");
+            } else {
+                assert_eq!(
+                    r.model.sent_frames().len(),
+                    before,
+                    "refused: {llq} {zc} {txsum}"
+                );
+                assert_eq!(r.routed.tables.refused[Reason::Sum as usize], 1);
+            }
+            assert_eq!(
+                r.model.violations(),
+                Vec::<String>::new(),
+                "{llq} {zc} {txsum}"
+            );
+        }
     }
 
     #[test]

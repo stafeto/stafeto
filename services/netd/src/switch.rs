@@ -426,8 +426,8 @@ impl Inner {
     /// reads the bodies of the frames of the consumers where their cells lie, for which the
     /// rings are pinned to `msi`, the raw handle of the device of MSI (0: not pinned). Set
     /// before the stack runs.
-    pub fn set_llq(&self, msi: u64) {
-        self.offload.store(true, Ordering::Release);
+    pub fn set_llq(&self, msi: u64, offload: bool) {
+        self.offload.store(offload, Ordering::Release);
         self.msi.store(msi, Ordering::Release);
     }
 
