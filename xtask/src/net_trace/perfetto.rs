@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
-use trace::timeline::{BEGIN, END, EVENT, LIMIT, STREAMS};
+use trace::timeline::{BEGIN, BUDGET, END, EVENT, LIMIT, STREAMS};
+
+pub(crate) mod tail;
 
 // protos/perfetto/trace/trace.proto: Trace.packet = 1.
 // trace_packet.proto: trusted_packet_sequence_id = 10, track_descriptor = 60.
@@ -179,7 +181,7 @@ impl Trace {
             C_SEND | C_RET => Some(("socket", C_SEND)),
             C_EPOLL | C_EPOLL_RET => Some(("epoll", C_EPOLL)),
             0xff => return self.count(ns, format!("{label} silence ticks"), e.key.into()),
-            0xfe | N_WAKE..=N_IRQ1 | W_WAKE..=W_FOUND => None,
+            0xfe | BUDGET | N_WAKE..=N_IRQ1 | W_WAKE..=W_FOUND => None,
             _ => return Err(format!("unknown program point {:x} on {}", e.id, e.label)),
         };
         let name = if e.id == BEGIN {
@@ -194,6 +196,8 @@ impl Trace {
             let track = self.track(label.clone(), false);
             self.push(ns, track, Kind::Instant, counts.clone());
             counts
+        } else if e.id == BUDGET {
+            format!("sampled switch budget flags {}", e.key)
         } else if e.id == 0xfe {
             format!("silence ended: {}", point_name((e.key >> 16) as u8))
         } else {
@@ -362,6 +366,7 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
                 packed >> 40 == 0
                     && if i == cpus {
                         matches!(id, BEGIN | END)
+                            || (ceiling.is_none() && matches!(id, N_RX | N_TX_SUBMIT | BUDGET))
                     } else {
                         matches!(id, N_STK_BEGIN | N_STK_END)
                     }

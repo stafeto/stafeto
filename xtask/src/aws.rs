@@ -140,7 +140,8 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace | --trace-half] [--diag] [--session S]
+       --trace-half on image and bench captures the fixed-rate phase on port 8080
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
@@ -2402,7 +2403,11 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
 }
 
 fn image(args: &[String]) -> Result<(), String> {
-    let timeline = args.iter().any(|a| a == "--trace");
+    let half = args.iter().any(|a| a == "--trace-half");
+    let timeline = half || args.iter().any(|a| a == "--trace");
+    if half && args.iter().any(|a| a == "--trace") {
+        return Err("choose one trace phase".into());
+    }
     if crate::profile_requested() || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1") {
         return Err("select a private capture explicitly with --profile or --trace".into());
     }
@@ -2438,6 +2443,9 @@ fn image(args: &[String]) -> Result<(), String> {
         // SAFETY: image selection runs before any builder threads start.
         unsafe {
             std::env::set_var("STAFETO_TIMELINE", "1");
+            if half {
+                std::env::set_var("STAFETO_TIMELINE_TAIL", "1");
+            }
             std::env::set_var("STAFETO_COST", "1");
             std::env::set_var("STAFETO_JUMBO", "1");
         }

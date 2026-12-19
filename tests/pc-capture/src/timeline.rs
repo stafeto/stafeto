@@ -124,6 +124,47 @@ fn capture(
 fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
     streams.epoch.store(1, Release);
     let ring = &streams.rings[0];
+    if cfg!(feature = "tail-probe") {
+        // Use the same producer clock, burst threshold and deadline as ENA.
+        let burst = time::now();
+        let hz = time::frequency();
+        let mut prelude = Prelude::default();
+        if !prelude.observe(burst, hz, 256) {
+            return None;
+        }
+        streams.burst.store(burst, Release);
+        s.sleep(2_000_000_000);
+        let cut = gate.load(Acquire);
+        if cut != deadline(burst, burst, hz)? {
+            return None;
+        }
+        let mut next = time::now();
+        let mut key = 0;
+        let mut slow = false;
+        while time::now() < cut {
+            let now = time::now();
+            if now < next {
+                s.sleep(time::ticks_to_ns(next - now));
+                continue;
+            }
+            next += hz / u64::from(PROBE_RATE);
+            key += 1;
+            let inject = !slow && now + hz / 10 >= cut;
+            let request = if inject { u32::MAX } else { key };
+            ring.point(gate, now, BEGIN, 0);
+            ring.point(gate, time::now(), trace::P_N_RX, request);
+            if inject {
+                slow = true;
+                let until = now + hz / 500;
+                while time::now() < until {
+                    core::hint::spin_loop();
+                }
+            }
+            ring.point(gate, time::now(), trace::P_N_TX_SUBMIT, request);
+            ring.point(gate, time::now(), END, 1 | (1 << 15));
+        }
+        return slow.then_some(());
+    }
     loop {
         s.sleep(2_000_000);
         // The workload uses the planned end even when the control
@@ -170,13 +211,14 @@ pub(super) fn run() -> Option<()> {
     };
     gate.store(u64::MAX, Release);
     while streams.epoch.load(Acquire) == 0
-        || (!cfg!(feature = "check") && streams.burst.load(Acquire) == 0)
+        || ((!cfg!(feature = "check") || cfg!(feature = "tail-probe"))
+            && streams.burst.load(Acquire) == 0)
     {
         sleeper.sleep(100_000_000);
     }
     let epoch = streams.epoch.load(Acquire);
     let arm = time::now();
-    let cut = if cfg!(feature = "check") {
+    let cut = if cfg!(feature = "check") && !cfg!(feature = "tail-probe") {
         arm.checked_add(time::ns_to_ticks(250_000_000))?
     } else {
         let Some(cut) = deadline(streams.burst.load(Acquire), arm, time::frequency()) else {

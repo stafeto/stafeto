@@ -93,6 +93,15 @@ mod probe {
             return;
         };
         let flags = split_pack::flags(split_pack::preempts(pre, after), total != drops, low, gone);
+        #[cfg(feature = "timeline-tail")]
+        if total != drops || low || gone {
+            crate::timeline::point(
+                0,
+                rt::time::now(),
+                ::trace::timeline::BUDGET,
+                u32::from(total != drops) | u32::from(low) << 1 | u32::from(gone) << 2,
+            );
+        }
         PEAK.fetch_max(split_pack::pack(wall, cpu, flags), Relaxed);
         VALID.fetch_add(1, Relaxed);
     }

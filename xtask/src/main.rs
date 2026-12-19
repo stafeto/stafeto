@@ -1425,7 +1425,11 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             Err(_) => &[],
         };
         let net_features: &'static [&'static str] = if timeline {
-            &["timeline"]
+            if std::env::var("STAFETO_TIMELINE_TAIL").as_deref() == Ok("1") {
+                &["timeline", "timeline-tail"]
+            } else {
+                &["timeline"]
+            }
         } else if cost_requested() || profile_requested() {
             &["profile"]
         } else {
@@ -1462,7 +1466,10 @@ fn aws_layered_check() -> Result<(), String> {
 
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
-        *pkg == "pc-capture" || features.contains(&"timeline") || features.contains(&"pc-capture")
+        *pkg == "pc-capture"
+            || features.contains(&"timeline")
+            || features.contains(&"timeline-tail")
+            || features.contains(&"pc-capture")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -2831,6 +2838,7 @@ commands:
   tty-vz    the same checks over the Virtio console on Apple VZ
   profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
   trace-timeline  QEMU deadline capture, Perfetto conversion and early-cut control
+  trace-tail      QEMU paced request capture with a forced long switch pass
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
@@ -3009,6 +3017,7 @@ commands:
             `--resume DIR` repeats nothing done; see docs/net-bench.md
   net-trace run [net-bench run options] | show [--worst N] FILE|DIR...
             perfetto FILE|DIR... -o OUT.pftrace writes a host timeline
+            tail FILE.tl [-o OUT.pftrace] [--worker ID] [--datafs ID] ranks server-side requests
             otlp FILE|DIR... -o OUT.bin writes a local replay of service and program spans
             where the time of a request goes: `run` is `net-bench run --trace` (needs
             STAFETO_TRACE=1 for the build of the images with the time stamps along the packet
@@ -3545,6 +3554,7 @@ fn main() {
         Some("pc-profile") => pc_profile::probe(),
         Some("pc-capture") => pc_profile::capture(),
         Some("trace-timeline") => pc_profile::timeline(),
+        Some("trace-tail") => pc_profile::tail(),
         Some("pc-breaks") => pc_profile::breaks(),
         Some("pc-identity") => pc_profile::identity(&args[1..]),
         Some("pc-identity-break") => pc_profile::identity_break(),

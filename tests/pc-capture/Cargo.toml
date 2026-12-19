@@ -15,6 +15,7 @@ bench = false
 [features]
 timeline = ["dep:trace", "dep:sha2"]
 break-timeline-tail = ["timeline"]
+tail-probe = ["timeline", "check"]
 # The check on QEMU (`cargo xtask pc-capture`): the program spins in two functions for 1.5 s and
 # captures at once, with no load to wait for.
 check = []
