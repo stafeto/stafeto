@@ -45,7 +45,7 @@ const BREAK_PORT: u16 = 4318;
 const MIN_CALLS: usize = 20;
 /// The programs whose names the spans must carry: the network service (init's table) and the
 /// program that makes the requests (the process service's).
-const WANTED_NAMES: &[&str] = &["netd", "httpd"];
+const WANTED_NAMES: &[&str] = &["net", "httpd"];
 /// The time the collector may take to hold the spans of the run after its traffic.
 const SPANS_WITHIN: Duration = Duration::from_secs(60);
 /// The least of the records the reader may leave unread when the line of counters is told.
@@ -583,7 +583,7 @@ pub fn breaks() -> Result<(), String> {
         (Fault::IgnoreConfig, "part 1: the collector got"),
         (
             Fault::InitShift,
-            "part 3: no span names the program \"netd\"",
+            "part 3: no span names the program \"net\"",
         ),
         (
             Fault::ProcessOff,
@@ -651,7 +651,7 @@ mod tests {
     }
 
     fn body(service: &str, pairs: usize, attrs: bool) -> Vec<u8> {
-        body_named(service, pairs, attrs, "httpd", "netd")
+        body_named(service, pairs, attrs, "httpd", "net")
     }
 
     fn body_named(service: &str, pairs: usize, attrs: bool, caller: &str, callee: &str) -> Vec<u8> {
@@ -716,13 +716,13 @@ mod tests {
 
     #[test]
     fn spans_that_do_not_name_the_programs_of_the_run_fail() {
-        assert_eq!(judge(&posts_named("httpd", "netd"), NOW), Ok(3));
+        assert_eq!(judge(&posts_named("httpd", "net"), NOW), Ok(3));
         // A shifted table names another program for the network service.
         let shifted = judge(&posts_named("httpd", "datafs"), NOW).unwrap_err();
         assert!(shifted.contains("no span names"), "{shifted}");
         // A table that is off leaves the caller with no name.
-        assert!(judge(&posts_named("", "netd"), NOW).is_err());
-        let other = judge(&posts_named("busybox", "netd"), NOW).unwrap_err();
+        assert!(judge(&posts_named("", "net"), NOW).is_err());
+        let other = judge(&posts_named("busybox", "net"), NOW).unwrap_err();
         assert!(other.contains("httpd"), "{other}");
     }
 
