@@ -3151,6 +3151,7 @@ fn main() {
         Some("ena-breaks") => ena_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
         Some("datafs-breaks") => datafs_breaks(&args[1..]),
+        Some("cache-generation-breaks") => cache_generation_breaks(),
         Some("data-image") => data_image::run(&args[1..]),
         Some("nvme-persist") => store_probe::nvme_persist(&args[1..]),
         Some("uart-breaks") => uart_breaks(),
@@ -4069,6 +4070,81 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
             return Err(format!("{feature} passed the host tests of datafs"));
         }
         println!("datafs-breaks: {feature} is caught by the host tests of datafs");
+    }
+    Ok(())
+}
+
+const GENERATION_BREAKS: &[(&str, &str, &str)] = &[
+    ("proto-data", "break-cache-before-copy", "stale before copy"),
+    ("proto-data", "break-cache-after-copy", "during copy"),
+    ("datafs", "break-generation-write", "failed: write"),
+    ("datafs", "break-generation-truncate", "failed: truncate"),
+    ("datafs", "break-generation-open", "failed: open truncate"),
+    ("datafs", "break-generation-move", "failed: rename over"),
+    ("datafs", "break-generation-close", "failed: reuse"),
+    (
+        "datafs",
+        "break-generation-tail",
+        "failed: failed tail read",
+    ),
+    (
+        "datafs",
+        "break-generation-write-error",
+        "failed: partial device write",
+    ),
+    (
+        "datafs",
+        "break-generation-truncate-error",
+        "failed: late truncate opening=false",
+    ),
+    (
+        "datafs",
+        "break-generation-open-error",
+        "failed: late truncate opening=true",
+    ),
+    ("posix-map", "break-cache-fill-stamp", "changed fill"),
+    ("posix-map", "break-cache-fill-short", "short fill"),
+    (
+        "posix-map",
+        "break-cache-fill-caller",
+        "failed: caller changed the copy",
+    ),
+    ("posix-map", "break-cache-hit-stamp", "failed: write"),
+    (
+        "posix-map",
+        "break-cache-snapshot-session",
+        "snapshot session",
+    ),
+];
+
+fn cache_generation_breaks() -> Result<(), String> {
+    for package in ["datafs", "posix-map", "proto-data"] {
+        let tests = |feature: Option<&str>| {
+            let mut cmd = cargo();
+            cmd.args(["test", "-p", package, "--lib"]);
+            if let Some(name) = feature {
+                cmd.args(["--features", name]);
+            }
+            cmd.args([
+                "--",
+                "generation_",
+                "a_step_that_runs_out_of_room",
+                "stale_or_dead_sessions",
+            ]);
+            cmd
+        };
+        run_cmd(&mut tests(None))?;
+        for &(_, feature, marker) in GENERATION_BREAKS.iter().filter(|b| b.0 == package) {
+            let output = tests(Some(feature)).output().map_err(|e| e.to_string())?;
+            let log = String::from_utf8_lossy(&output.stdout);
+            if output.status.success() || !log.contains("panicked at") || !log.contains(marker) {
+                return Err(format!(
+                    "{feature} missed {marker}: {log} {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            println!("{feature} caught: {marker}");
+        }
     }
     Ok(())
 }
@@ -12824,6 +12900,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             entropy::random_net_two(true)
         }),
         job("posix-display", || posix_display::probe(&qemu::VIRT)),
+        job("data-posix cache-breaks", || {
+            data_posix::cache_breaks(&qemu::VIRT)
+        }),
         job("data-posix", || {
             data_posix::probe(data_posix::Mode::Read, &qemu::VIRT)
         }),
@@ -17120,6 +17199,38 @@ fn ci_lints() -> Result<(), String> {
         "posix-ipc",
         "--package",
         "gencat",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    for package in ["datafs", "posix-map", "proto-data"] {
+        let features = GENERATION_BREAKS
+            .iter()
+            .filter(|b| b.0 == package)
+            .map(|b| b.1)
+            .collect::<Vec<_>>()
+            .join(",");
+        failed.lint(cargo().args([
+            "clippy",
+            "-p",
+            package,
+            "--tests",
+            "--features",
+            &features,
+            "--",
+            "-D",
+            "warnings",
+        ]));
+    }
+    let cache_features = data_posix::CACHE_BREAKS.map(|b| b.0).join(",");
+    failed.lint(cargo().args([
+        "clippy",
+        "-p",
+        "posix-data-probe",
+        "--features",
+        &cache_features,
         "--target",
         PROGRAM_TARGET,
         "--",

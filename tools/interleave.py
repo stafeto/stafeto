@@ -29,6 +29,17 @@ def replace(text, old, new):
 
 def model():
     cmd = (ROOT / "kernel/src/cmd.rs").read_text()
+    post = between(cmd, "let before = thread_cmds(t).fetch_or(", "    debug_assert!")
+    post = replace(post, "thread_cmds(t)", "pending")
+    post = replace(post, "return;", "return false;")
+    post = replace(post, "Ordering::Release", 'if cfg!(feature="break-model-post") '
+                   '{ Ordering::Relaxed } else { Ordering::Release }')
+    take = between(cmd, "let flags = thread_cmds(t).swap(", "\n")
+    take = replace(take, "thread_cmds(t)", "pending")
+    take = replace(take, "Ordering::Acquire", 'if cfg!(feature="break-model-take") '
+                   '{ Ordering::Relaxed } else { Ordering::Acquire }')
+    flags = ("fn post(pending: &AtomicU8, flag: u8) -> bool {\n" + post + "true\n}\n"
+             "fn take(pending: &AtomicU8) -> u8 {\n" + take + "\nflags\n}\n")
     idle = (ROOT / "kernel/src/idle.rs").read_text()
     qsbr = (ROOT / "kcore/src/qsbr.rs").read_text()
     ring = between(cmd, "struct Line(AtomicU32)", "/// `RINGS[to][from]`")
@@ -66,7 +77,7 @@ def model():
     grace = replace(grace, "self.epoch.load(Ordering::SeqCst), Ordering::SeqCst",
                     "self.epoch.load(Ordering::SeqCst), if cfg!(feature=\"break-model-mark\") "
                     "{ Ordering::Relaxed } else { Ordering::SeqCst }")
-    return ring + bell + "pub mod qsbr { use super::*;\n" + grace + "}\nuse qsbr::Grace;\n"
+    return flags + ring + bell + "pub mod qsbr { use super::*;\n" + grace + "}\nuse qsbr::Grace;\n"
 
 
 def main():
@@ -80,6 +91,7 @@ def main():
         subprocess.run(cmd, cwd=ROOT, env=env, check=True)
         for feature, test in [("ring", "command_fifo"), ("head", "slot_reuse"),
                               ("bell", "idle_wake"), ("publish", "bell_publishes_command"),
+                              ("post", "racing_flags"), ("take", "racing_flags"),
                               ("grace", "grace_period"), ("mark", "grace_period")]:
             result = subprocess.run(cmd + ["--features", "break-model-" + feature, "--",
                                            "--exact", test], cwd=ROOT, env=env,

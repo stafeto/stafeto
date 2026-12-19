@@ -384,6 +384,13 @@ pub unsafe fn after_fork(
     };
     #[cfg(not(feature = "data"))]
     let data_window: Option<(usize, usize)> = None;
+    let mut generations = [(0usize, 0usize); posix_map::cache::MOUNTS];
+    for (slot, piece) in generations
+        .iter_mut()
+        .zip(state.map.kind_pieces(posix_map::Kind::DataGenerations))
+    {
+        *slot = piece;
+    }
     // The arena of the file cache: up to eight pieces (filecache::PIECES_MAX).
     let mut cache = [(0usize, 0usize); 8];
     for (slot, piece) in cache
@@ -414,6 +421,7 @@ pub unsafe fn after_fork(
         .into_iter()
         .flatten()
         .chain(cache.into_iter().filter(|piece| piece.1 != 0))
+        .chain(generations.into_iter().filter(|piece| piece.1 != 0))
         .chain(windows.into_iter().filter(|piece| piece.1 != 0))
         .chain(sources.into_iter().filter(|piece| piece.1 != 0))
     {
@@ -729,7 +737,12 @@ impl State {
             ..Source::anonymous()
         };
         self.making_cache = kind == posix_map::Kind::FileCache;
-        let made = self.make_own(None, pages, Access::ReadWrite, false, source, 0);
+        let access = if kind == posix_map::Kind::DataGenerations {
+            Access::Read
+        } else {
+            Access::ReadWrite
+        };
+        let made = self.make_own(None, pages, access, false, source, 0);
         self.making_cache = false;
         let (index, address) = made?;
         self.map.object_mut(index).kind = kind;
@@ -815,6 +828,13 @@ impl State {
     /// closes; Ok when there is none.
     pub(crate) fn unmap_display(&mut self) -> Result<(), i32> {
         self.unmap_special(posix_map::Kind::Display)
+    }
+
+    #[cfg(all(feature = "data", feature = "trace"))]
+    pub(crate) fn has_generation_page(&self) -> bool {
+        self.map
+            .kind_piece(posix_map::Kind::DataGenerations)
+            .is_some()
     }
 
     /// The piece of `kind` leaves the process (`mem_unmap`) and its object

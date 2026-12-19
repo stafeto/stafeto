@@ -155,6 +155,7 @@ fn main(_: u64) -> u64 {
         STORAGE.get().cast::<u8>(),
         core::mem::size_of::<datafs::Storage>(),
     );
+    let generations = generation_page(&s.process);
     if worker::begin(&thread).is_err() {
         return NOT_REGISTERED;
     }
@@ -165,6 +166,7 @@ fn main(_: u64) -> u64 {
         rt::service::table_steps_from(16);
     }
     let mut service = Datafs {
+        generations,
         parent: Handle::borrowed(s.parent.raw()),
         channel: Handle::borrowed(channel.raw()),
         level,
@@ -277,7 +279,21 @@ const OWN: u64 = 1 << 63;
 /// The finished jobs the main thread answers in one step; the rest follow in later steps.
 const SETTLE_AT_ONCE: usize = 4;
 
+fn generation_page(process: &Handle<Process>) -> Option<Handle<Memory>> {
+    // The page after the credential generations, separate from client windows.
+    const AT: usize = 0x58_3000_2000;
+    let memory = sys::mem_create(4096).ok()?;
+    sys::mem_map(process, &memory, 0, 4096, AT, abi::Access::ReadWrite).ok()?;
+    // SAFETY: a fresh zeroed aligned page mapped for the service lifetime.
+    // Only this thread accesses SERVER before worker::begin.
+    unsafe {
+        (*SERVER.get()).publish_generations(&*(AT as *const proto_data::generations::Page));
+    }
+    Some(memory)
+}
+
 struct Datafs {
+    generations: Option<Handle<Memory>>,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
     /// The service's own channel, for the labelled copies it gives away.
     channel: core::mem::ManuallyDrop<Handle<Channel>>,
@@ -792,6 +808,16 @@ impl Service<0> for Datafs {
         };
         // The calls that bring or make a handle are the request thread's: a kernel call each, no disk.
         let (aux, handle) = match method {
+            Some(Method::Generation) => {
+                let Some(page) = &self.generations else {
+                    return Answer::Status(Status::UnknownMethod);
+                };
+                let copy = match sys::handle_duplicate(page, Rights::MAP_READ | Rights::TRANSFER) {
+                    Ok(copy) => copy,
+                    Err(e) => return Answer::Status(Status::Kernel(e)),
+                };
+                (0, (Some((Held::Made, copy.erase())), None))
+            }
             Some(Method::Clone) => match self.make(Rights::SEND | Rights::TRANSFER, false) {
                 Ok(made) => (made.0, (Some((Held::Made, made.1)), None)),
                 Err(e) => return Answer::Status(e),

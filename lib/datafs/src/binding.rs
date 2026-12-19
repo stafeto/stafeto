@@ -183,6 +183,7 @@ pub const fn needs_binding(method: Method) -> bool {
             | Method::CloneMore
             | Method::Read
             | Method::Pread
+            | Method::Generation
             | Method::Seek
             | Method::Fstat
             | Method::Readdir
@@ -281,6 +282,7 @@ mod tests {
                     | Method::CloneMore
                     | Method::Read
                     | Method::Pread
+                    | Method::Generation
                     | Method::Seek
                     | Method::Fstat
                     | Method::Readdir

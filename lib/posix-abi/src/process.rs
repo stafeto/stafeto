@@ -2313,6 +2313,8 @@ fn move_files(c: &Handle<Channel>) -> bool {
     // The mappings go with the old image: the memfds that only they hold close here, before the
     // session moves on to the new image.
     crate::memfd::release_held_for_exec();
+    #[cfg(feature = "data")]
+    crate::filecache::volume::release_for_exec();
     // A stopped thread never ends the request it holds a description
     // for: a description whose last descriptor went meanwhile closes
     // here, or the new image would keep it in the service with no

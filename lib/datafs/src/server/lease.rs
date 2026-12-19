@@ -578,6 +578,7 @@ impl Server {
             // a call that writes is changing: it waits for any lease on the file but its holder's.
             Method::Read
             | Method::Pread
+            | Method::Generation
             | Method::Write
             | Method::Pwrite
             | Method::Truncate

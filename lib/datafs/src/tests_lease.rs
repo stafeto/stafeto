@@ -209,6 +209,10 @@ fn a_write_lease_holds_back_every_other_call_on_the_file_and_nothing_else() {
     for (name, job) in [
         ("read", read_job(fx.hb)),
         ("pread", pread_job(fx.hb)),
+        (
+            "generation",
+            req(|w| p::handle_call(Method::Generation, fx.hb, w)),
+        ),
         ("write", write_job(fx.hb)),
         ("pwrite", pwrite_job(fx.hb)),
         ("truncate", truncate_job(fx.hb)),

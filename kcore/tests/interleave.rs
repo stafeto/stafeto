@@ -140,15 +140,15 @@ fn bell_publishes_command() {
         let task = thread::spawn(move || {
             if poll(0).bell {
                 assert_eq!(reader.pop(), Some(11), "control: bell_publishes_command");
-                assert_eq!(flags.swap(0, Ordering::Acquire), 3);
+                assert_eq!(take(&flags), 3);
                 true
             } else {
                 false
             }
         });
         // cmd::post coalesces two flags for one thread before cmd::flush.
-        assert_eq!(pending.fetch_or(1, Ordering::Release), 0);
-        assert_eq!(pending.fetch_or(2, Ordering::Release), 1);
+        assert!(post(&pending, 1));
+        assert!(!post(&pending, 2));
         if cfg!(feature = "break-model-publish") {
             ring(0);
         }
@@ -159,8 +159,46 @@ fn bell_publishes_command() {
         if !task.join().unwrap() {
             assert!(SENT.load(Ordering::Relaxed));
             assert_eq!(queue.pop(), Some(11));
-            assert_eq!(pending.swap(0, Ordering::Acquire), 3);
+            assert_eq!(take(&pending), 3);
         }
+        assert!(queue.is_empty());
+    });
+}
+
+#[test]
+fn racing_flags() {
+    loom::model(|| {
+        let queue = Arc::new(Ring::new());
+        let pending = Arc::new(AtomicU8::new(0));
+        let argument = Arc::new(AtomicUsize::new(0));
+        assert!(post(&pending, 1));
+        queue.push(11);
+        let reader = queue.clone();
+        let flags = pending.clone();
+        let value = argument.clone();
+        let drain = thread::spawn(move || {
+            assert_eq!(reader.pop(), Some(11));
+            let batch = take(&flags);
+            if batch == 3 {
+                // The first push predates this argument. Only the flags publish it.
+                assert_eq!(value.load(Ordering::Relaxed), 42, "control: racing_flags");
+            }
+            batch
+        });
+        argument.store(42, Ordering::Relaxed);
+        if post(&pending, 2) {
+            queue.push(11);
+        }
+        match drain.join().unwrap() {
+            1 => {
+                // A post after the swap owns a fresh queue entry.
+                assert_eq!(queue.pop(), Some(11));
+                assert_eq!(take(&pending), 2);
+            }
+            3 => {}
+            other => panic!("invalid first batch {other}"),
+        }
+        assert_eq!(take(&pending), 0);
         assert!(queue.is_empty());
     });
 }
