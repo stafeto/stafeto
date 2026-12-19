@@ -160,6 +160,7 @@ mod off {
     pub fn now() -> u64 {
         0
     }
+    #[cfg(feature = "steps")]
     #[inline(always)]
     pub fn second_group(_: bool) {}
     #[inline(always)]

@@ -163,6 +163,12 @@ counters! {
     MoreRings = "more_rings",
     MoreIdle = "more_idle",
     MoreBells = "more_bells",
+    EmptyPass = "empty_pass",
+    EmptyIdle = "empty_idle",
+    QueuedPad = "queued_pad",
+    EndRxBell = "end_rx_bell",
+    EndTxBell = "end_tx_bell",
+    ConsumerWake = "consumer_wake",
     // The maxima: the counters from here on are not differences.
     RingMax = "ring_max",
     IsrMax = "isr_max",

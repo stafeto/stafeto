@@ -961,6 +961,16 @@
      return (rc);
  
  kern_fail:
+@@ -1345,3 +1352,9 @@
+     return (-1);
+ }
++#ifdef FF_STAFETO
++#include "ff_stafeto_file.h"
++#ifdef STAFETO_FILE_TEST
++#include "ff_stafeto_file_test.h"
++#endif
++#endif
+ #endif /* FSTACK_ZC_SEND */
 --- a/lib/ff_veth.c
 +++ b/lib/ff_veth.c
 @@ -994,7 +994,15 @@

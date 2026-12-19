@@ -135,7 +135,7 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc] [--txsum]]] [--profile | --trace] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
@@ -2442,6 +2442,16 @@ fn image(args: &[String]) -> Result<(), String> {
             std::env::set_var("STAFETO_JUMBO", "1");
         }
     }
+    if args.iter().any(|a| a == "--zc-pad")
+        && (["--cost", "--llq", "--zc"]
+            .iter()
+            .any(|flag| !args.iter().any(|a| a == flag))
+            || args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--no-jumbo" | "--disk")))
+    {
+        return Err("--zc-pad requires a fresh jumbo --cost --llq --zc image".into());
+    }
     crate::local_relibc::refuse()?;
     let dump = args.iter().any(|a| a == "--dump");
     let marks = args.iter().any(|a| a == "--marks");
@@ -2481,6 +2491,9 @@ fn image(args: &[String]) -> Result<(), String> {
             // The queue of sending in the device (#759): a private image only.
             if args.iter().any(|a| a == "--llq") {
                 std::env::set_var("STAFETO_LLQ", "1");
+            }
+            if args.iter().any(|a| a == "--zc-pad") {
+                std::env::set_var("STAFETO_ZC_PAD", "1");
             }
             if args.iter().any(|a| a == "--zc") {
                 std::env::set_var("STAFETO_ZC", "1");

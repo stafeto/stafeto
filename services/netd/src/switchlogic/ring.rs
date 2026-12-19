@@ -512,6 +512,38 @@ impl ConsumerRing {
         self.fly_len
     }
 
+    /// A pad behind outstanding frames holds no DMA data. Charge it to
+    /// the newest outstanding slot so TX_TAIL still advances in order.
+    /// Only one entry is examined; take_tx_zc checks the following frame.
+    pub fn queue_pad(&mut self) -> bool {
+        if self.fly_len == 0 || self.held != 0 || self.is_broken() {
+            return false;
+        }
+        let at = self.tx_tail.wrapping_add(self.zc_ahead);
+        let rest = self.layout.tx_to_end(at);
+        if rest >= sw::TSO_CELLS_MAX || self.tx_head.wrapping_sub(at) < rest {
+            return false;
+        }
+        let entry = self.layout.tx_entry(at);
+        if self.mem.load(entry) != u32::from(sw::TX_PAD) << 16
+            || self.mem.load(entry + 4) != rest
+            || cfg!(feature = "break-zc-pad-wait")
+        {
+            return false;
+        }
+        let last = if cfg!(feature = "break-zc-pad-oldest") {
+            self.fly_head
+        } else {
+            (self.fly_head + self.fly_len - 1) % ZC_FLY
+        };
+        let Ok(k) = u8::try_from(u32::from(self.fly[last]) + rest) else {
+            return false;
+        };
+        self.fly[last] = k;
+        self.zc_ahead += rest;
+        true
+    }
+
     /// `take_tx` for a ring whose cells the device reads (`zc_ready`): a frame of one cell or of a
     /// run of cells whose headers are those of IPv4 with TCP or UDP is not copied: its first
     /// bytes (the headers) are in `out`, and its entries stay in TX until the device completes
@@ -1348,6 +1380,38 @@ pub(crate) mod tests {
         ring.poll();
         assert_eq!(ring.take_tx(&mut out), Tx::Empty);
         assert_eq!(ring.poll(), Poll::Broke(Violation::Tx));
+    }
+
+    #[test]
+    fn a_queued_pad_requires_the_exact_published_run_and_releases_in_order() {
+        let rig = Rig::new(Layout::new(256, 64).unwrap());
+        let mut ring = rig.ring();
+        let m = rig.mem();
+        ring.tx_tail = u32::MAX - 4;
+        ring.fly_len = 1;
+        ring.fly[0] = 3;
+        ring.zc_ahead = 3;
+        let pad = rig.layout.tx_entry(u32::MAX - 1);
+        let flag = u32::from(sw::TX_PAD) << 16;
+        for (word, spare, head) in [
+            (flag + 1, 2, 0),
+            (flag, 1, 0),
+            (flag, 2, u32::MAX),
+            (0, 2, 0),
+        ] {
+            m.store(pad, word);
+            m.store(pad + 4, spare);
+            m.store(sw::TX_HEAD, head);
+            assert_eq!(ring.poll(), Poll::Live);
+            assert!(!ring.queue_pad());
+            assert_eq!(ring.zc_ahead, 3);
+        }
+        m.store(pad, flag);
+        assert!(ring.queue_pad());
+        assert!(!ring.tx_pending());
+        assert_eq!(ring.tx_tail, u32::MAX - 4);
+        ring.zc_finish_last();
+        assert_eq!((ring.tx_tail, ring.zc_ahead), (0, 0));
     }
 
     #[test]

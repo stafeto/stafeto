@@ -252,6 +252,39 @@ pub fn pread(
     if out.is_empty() || !active() || target.kind() != Ok(posix_fs::FileKind::Regular) {
         return None;
     }
+    let pin = match immutable(transport, target, create)? {
+        Ok(pin) => pin,
+        Err(error) => return Some(Err(error)),
+    };
+    let n = pin.len.saturating_sub(offset as usize).min(out.len());
+    if n > 0 {
+        // SAFETY: pin owns the reader until the copy finishes.
+        let from =
+            unsafe { core::slice::from_raw_parts((pin.at + offset as usize) as *const u8, n) };
+        out[..n].copy_from_slice(from);
+    }
+    Some(Ok(n))
+}
+
+struct Pin {
+    at: usize,
+    len: usize,
+    entry: u16,
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        if self.entry != NONE {
+            SHARED.readers[usize::from(self.entry)].fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+fn immutable(
+    transport: &Transport,
+    target: RamTarget,
+    create: bool,
+) -> Option<Result<Pin, FsError>> {
     let (slot, generation) = (target.description_slot(), target.generation());
     let (mut asked, mut pieces) = (false, 0);
     let (at, len, entry) = loop {
@@ -346,21 +379,62 @@ pub fn pread(
         }
     };
     HITS.fetch_add(1, Ordering::Relaxed);
-    let n = if offset >= len as u64 {
-        0
-    } else {
-        (len - offset as usize).min(out.len())
-    };
-    if n > 0 {
-        // SAFETY: the entry is pinned by a reader count, so its pages stay filled and mapped;
-        // the copy lies inside the file's `len` bytes of them.
-        let from = unsafe { core::slice::from_raw_parts((at + offset as usize) as *const u8, n) };
-        out[..n].copy_from_slice(from);
+    Some(Ok(Pin { at, len, entry }))
+}
+
+/// The HTTP request owns one reader until pool cleanup. A fast worker
+/// has already attached and cannot fork or replace its address space.
+#[cfg(feature = "fast-sendfile")]
+pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
+    if len == 0 || len > FILE_MAX || !crate::fast::claimed() || !active() {
+        return None;
     }
-    if entry != NONE {
-        SHARED.readers[usize::from(entry)].fetch_sub(1, Ordering::AcqRel);
+    let pin = crate::shared::held(fd, |files, target| {
+        Ok(match target {
+            posix_fs::Target::Ram(t) if t.kind() == Ok(posix_fs::FileKind::Regular) => {
+                immutable(&files, t, true).and_then(Result::ok)
+            }
+            #[cfg(feature = "data")]
+            posix_fs::Target::Data(d) if !d.directory => volume::pin(d.handle, len),
+            _ => None,
+        })
+    })
+    .ok()??;
+    if pin.len != len || pin.entry == NONE {
+        return None;
     }
-    Some(Ok(n))
+    let token = (pin.at, pin.entry);
+    core::mem::forget(pin);
+    Some(token)
+}
+
+/// Recognize a file vector while holding the cache lock. A partial
+/// write can leave a suffix starting inside the pinned entry.
+#[cfg(feature = "fast-sendfile")]
+pub fn sendfile_retain(at: usize, len: usize) -> Option<u16> {
+    if len == 0 {
+        return None;
+    }
+    let end = at.checked_add(len)?;
+    let mut cache = Guard::try_new()?;
+    cache.reconcile(&SHARED);
+    for (i, e) in cache.entries.iter().enumerate() {
+        if e.phase != Phase::Ready {
+            continue;
+        }
+        let start = cache.pieces[usize::from(e.piece)].base + usize::from(e.first) * PAGE;
+        if at >= start && end <= start + e.len as usize && SHARED.retain_external(i as u16) {
+            return Some(i as u16);
+        }
+    }
+    None
+}
+
+/// # Safety
+/// `entry` represents one live reference transferred to the caller.
+#[cfg(feature = "fast-sendfile")]
+pub unsafe fn sendfile_release(entry: u16) {
+    SHARED.release_external(entry);
 }
 
 /// The verdict of a fill whose filler found the lock taken: the next holder applies it.
