@@ -62,6 +62,8 @@ pub enum Fault {
     InitShift,
     /// The process service has its method SERIALS off.
     ProcessOff,
+    /// The process of a thread is asked at the export, after the merge, not as the record is read.
+    ResolveLate,
 }
 
 impl Fault {
@@ -69,6 +71,7 @@ impl Fault {
     fn feature(self) -> Option<&'static str> {
         match self {
             Fault::None | Fault::InitShift | Fault::ProcessOff => None,
+            Fault::ResolveLate => Some("break-resolve-late"),
             Fault::DropEverySecond => Some("break-drop-every-second"),
             Fault::NoRetry => Some("break-no-retry"),
             Fault::IgnoreConfig => Some("break-ignore-config"),
@@ -83,18 +86,20 @@ impl Fault {
             Fault::IgnoreConfig => "boot-otel-live-ignore.img",
             Fault::InitShift => "boot-otel-live-init-shift.img",
             Fault::ProcessOff => "boot-otel-live-process-off.img",
+            Fault::ResolveLate => "boot-otel-live-resolve-late.img",
         }
     }
 }
 
 /// Every image of the probe.
-const FAULTS: [Fault; 6] = [
+const FAULTS: [Fault; 7] = [
     Fault::None,
     Fault::DropEverySecond,
     Fault::NoRetry,
     Fault::IgnoreConfig,
     Fault::InitShift,
     Fault::ProcessOff,
+    Fault::ResolveLate,
 ];
 
 /// Whether `name` is one of the images of the probe: the files of the image of the shell with the
@@ -352,7 +357,9 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
             return Err(format!("the listing of {name} is odd: {line:?}"));
         }
         if *owner != "0" {
-            return Err(format!("{name} is owned by uid {owner} and must be owned by uid 0"));
+            return Err(format!(
+                "{name} is owned by uid {owner} and must be owned by uid 0"
+            ));
         }
         if perms.as_bytes()[5] == b'w' || perms.as_bytes()[8] == b'w' {
             return Err(format!("{name} ({perms}) is writable by group or others"));
@@ -360,6 +367,41 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
     }
     if uid.trim() != "0" {
         return Err(format!("the shell that wrote the file runs as uid {uid}"));
+    }
+    Ok(())
+}
+
+/// The most call ends (two spans of a call, one end each) that may have no name, in percent: the
+/// ends of a thread whose process was gone when the record was read, and of a process neither
+/// service knows. A reader that asks the kernel after the merge instead of as it reads gets far
+/// more of the first kind.
+pub const UNNAMED_MAX_PERCENT: u64 = 100;
+
+/// The counters `unnamed_free`, `unnamed_unknown` and `spans` of the last line of counters.
+pub fn unnamed(lines: &[String]) -> Option<(u64, u64, u64)> {
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("traced: produced "))?;
+    let words: Vec<&str> = line.split("traced: ").nth(1)?.split_whitespace().collect();
+    let number = |key: &str| -> Option<u64> {
+        let at = words.iter().position(|w| *w == key)?;
+        words.get(at + 1)?.parse().ok()
+    };
+    Some((
+        number("unnamed_free")?,
+        number("unnamed_unknown")?,
+        number("spans")?,
+    ))
+}
+
+/// The ends with no name are at most `UNNAMED_MAX_PERCENT` of the ends (one for each span).
+pub fn unnamed_share(free: u64, unknown: u64, spans: u64) -> Result<(), String> {
+    if spans == 0 || (free + unknown) * 100 > spans * UNNAMED_MAX_PERCENT {
+        return Err(format!(
+            "the share of call ends with no name is {} of {spans} (free {free}, unknown {unknown}), over {UNNAMED_MAX_PERCENT}%",
+            free + unknown
+        ));
     }
     Ok(())
 }
@@ -518,6 +560,9 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         let (produced, read, lost) =
             counters(run.lines()).ok_or("part 4: the program told no counters")?;
         conserved(produced, read, lost).map_err(|e| format!("part 4: {e}"))?;
+        let (free, unknown, spans) =
+            unnamed(run.lines()).ok_or("part 4: the counters have no unnamed ends")?;
+        unnamed_share(free, unknown, spans).map_err(|e| format!("part 4: {e}"))?;
         let posts: Vec<(u16, Vec<u8>)> = collector
             .posts()
             .into_iter()
@@ -584,6 +629,10 @@ pub fn breaks() -> Result<(), String> {
         (
             Fault::InitShift,
             "part 3: no span names the program \"net\"",
+        ),
+        (
+            Fault::ResolveLate,
+            "part 4: the share of call ends with no name",
         ),
         (
             Fault::ProcessOff,
@@ -775,6 +824,16 @@ mod tests {
     #[test]
     fn a_time_far_from_the_hosts_fails() {
         assert!(judge(&good(), NOW + 3 * 86_400_000_000_000).is_err());
+    }
+
+    #[test]
+    fn the_share_of_ends_with_no_name_is_bounded() {
+        let line = "traced: produced 9 read 9 lost 0 spans 1110 unnamed_free 397 unnamed_unknown 3 refreshes 1".to_owned();
+        assert_eq!(unnamed(&["x".to_owned(), line]), Some((397, 3, 1110)));
+        assert!(unnamed_share(10, 0, 1000).is_ok());
+        let over = (UNNAMED_MAX_PERCENT * 10) + 10;
+        assert!(unnamed_share(over, 0, 1000).is_err());
+        assert!(unnamed_share(0, 0, 0).is_err());
     }
 
     #[test]

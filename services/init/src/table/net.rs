@@ -767,7 +767,7 @@ pub const TRACED: Record = Record {
     free: 1,
     cpus: 0b0001,
     // One POSIX process of a table is the superuser's (the launcher); this one reads a world-readable file.
-    root: false,
+    root: true,
     ..NET_LAUNCHER
 };
 

@@ -63,7 +63,13 @@ impl Reader {
     }
 
     /// One pass: at most `batches` reads of each ring.
-    pub fn pass(&mut self, rings: &mut impl Rings, merger: &mut Merger, batches: usize) {
+    pub fn pass(
+        &mut self,
+        rings: &mut impl Rings,
+        merger: &mut Merger,
+        batches: usize,
+        serial_of: &mut dyn FnMut(u16) -> u32,
+    ) {
         let mut words = [[0u64; 2]; BATCH];
         for cpu in 0..rings.cpus().min(self.cursor.len()) {
             for _ in 0..batches {
@@ -91,7 +97,13 @@ impl Reader {
                         }
                     }
                     self.read += 1;
-                    merger.push(Stamp::from_words(*w));
+                    let mut stamp = Stamp::from_words(*w);
+                    // The process of a thread is asked for as the record is read, and kept in
+                    // it: the number may belong to another process by the time of the export.
+                    if matches!(stamp.point, abi::STAMP_RUN | abi::STAMP_READY) {
+                        stamp.serial = serial_of((stamp.key & 0xffff) as u16);
+                    }
+                    merger.push(stamp);
                 }
                 self.cursor[cpu] = Some(b.next);
                 if count == 0 || b.next >= b.head {
@@ -158,12 +170,12 @@ mod tests {
             rings: vec![(0, (0..10).map(|i| word(i, 0, 3, 1)).collect())],
         };
         let (mut r, mut m) = (Reader::new(1), Merger::new(1));
-        r.pass(&mut f, &mut m, 2);
+        r.pass(&mut f, &mut m, 2, &mut |_| 0);
         assert_eq!((r.read, m.held()), (0, 0));
         f.rings[0].1.extend((10..130).map(|i| word(i, 0, 3, 1)));
-        r.pass(&mut f, &mut m, 1);
+        r.pass(&mut f, &mut m, 1, &mut |_| 0);
         assert_eq!(r.read, 60);
-        r.pass(&mut f, &mut m, 4);
+        r.pass(&mut f, &mut m, 4, &mut |_| 0);
         assert_eq!((r.read, r.lost), (120, 0));
     }
 
@@ -173,10 +185,10 @@ mod tests {
             rings: vec![(0, (0..5).map(|i| word(i, 0, 3, 1)).collect())],
         };
         let (mut r, mut m) = (Reader::new(1), Merger::new(1));
-        r.pass(&mut f, &mut m, 1);
+        r.pass(&mut f, &mut m, 1, &mut |_| 0);
         // The ring now holds records 105..205 only: 100 were written over unread.
         f.rings[0] = (105, (105..205).map(|i| word(i, 0, 3, 1)).collect());
-        r.pass(&mut f, &mut m, 4);
+        r.pass(&mut f, &mut m, 4, &mut |_| 0);
         assert_eq!(r.lost, 100);
         assert_eq!(r.read, 100);
     }
@@ -187,16 +199,16 @@ mod tests {
             rings: vec![(0, vec![word(1, 0, 3, 1)]), (0, vec![word(1, 1, 3, 1)])],
         };
         let (mut r, mut m) = (Reader::new(2), Merger::new(2));
-        r.pass(&mut f, &mut m, 1);
+        r.pass(&mut f, &mut m, 1, &mut |_| 0);
         for round in 0..5u64 {
             for cpu in 0..2u8 {
                 f.rings[usize::from(cpu)]
                     .1
                     .extend((0..(30 + round * 40)).map(|i| word(i, cpu, 3, 1)));
             }
-            r.pass(&mut f, &mut m, 1);
+            r.pass(&mut f, &mut m, 1, &mut |_| 0);
         }
-        r.pass(&mut f, &mut m, 8);
+        r.pass(&mut f, &mut m, 8, &mut |_| 0);
         assert_eq!(r.read + r.lost, r.produced());
         assert!(r.produced() > 500);
     }
@@ -213,7 +225,7 @@ mod tests {
             }
         }
         let (mut r, mut m) = (Reader::new(2), Merger::new(2));
-        r.pass(&mut NoRings, &mut m, 4);
+        r.pass(&mut NoRings, &mut m, 4, &mut |_| 0);
         assert_eq!(r.read, 0);
     }
 }

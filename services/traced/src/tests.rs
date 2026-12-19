@@ -398,7 +398,7 @@ fn each_span_carries_the_name_of_the_program_of_its_thread() {
         assert_eq!(text(call, "callee.process.executable.name"), Some("netd"));
         assert_eq!(text(serve, "process.executable.name"), Some("netd"));
     }
-    assert_eq!(live.names.unnamed, 0, "{}", live.line());
+    assert_eq!(live.names.unnamed(), 0, "{}", live.line());
 }
 
 #[test]
@@ -416,9 +416,17 @@ fn a_thread_nobody_names_leaves_the_attribute_off_and_is_counted() {
     for s in &requests[0].spans {
         assert!(text(s, "process.executable.name").is_none());
     }
-    // Both endpoints of the 10 calls, and the line says so.
-    assert_eq!(live.names.unnamed, 20);
-    assert!(live.line().contains("unnamed 20"), "{}", live.line());
+    // The caller's thread is free (10 ends), the callee's process is unknown (10 ends); the line
+    // counts the two apart.
+    assert_eq!(
+        (live.names.unnamed_free, live.names.unnamed_unknown),
+        (10, 10)
+    );
+    assert!(
+        live.line().contains("unnamed_free 10 unnamed_unknown 10"),
+        "{}",
+        live.line()
+    );
 }
 
 #[test]
@@ -455,4 +463,36 @@ fn a_number_that_passed_to_another_process_gets_the_name_of_its_new_process() {
         4,
         "{names:?}"
     );
+}
+
+#[test]
+fn a_lagging_reader_keeps_the_process_a_thread_held_when_its_record_was_read() {
+    let (mut live, mut fake, mut wire) = start(4);
+    let mut dir = Dir::standard();
+    // The records are read now but are too new to leave the merge (the slack is 1 ms).
+    live.pass(1_500, 5, 4, &mut fake, &mut dir, &mut wire);
+    // Before the export thread 9 passes to the process of nginx, and thread 5 is free.
+    dir.threads = vec![(9, 3)];
+    dir.process.push((3, "nginx"));
+    for step in 1..60u64 {
+        live.pass(
+            step * 10_000 + 5_000_000,
+            step * 10,
+            4,
+            &mut fake,
+            &mut dir,
+            &mut wire,
+        );
+    }
+    let names: Vec<_> = decoded(&wire)
+        .iter()
+        .flat_map(|r| r.spans.iter())
+        .filter_map(|s| text(s, "process.executable.name").map(str::to_owned))
+        .collect();
+    assert_eq!(names.len(), 8, "{names:?}");
+    assert!(
+        names.iter().all(|n| n == "httpd" || n == "netd"),
+        "{names:?}"
+    );
+    assert_eq!(live.names.unnamed(), 0, "{}", live.line());
 }

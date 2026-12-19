@@ -81,16 +81,28 @@ impl Live {
         self.passes += 1;
         let hz = self.clock.hz();
         let watermark = now.saturating_sub(hz * SLACK_MS / 1000);
-        self.reader.pass(rings, &mut self.merger, batches);
+        // The serial of the process of each thread is asked as its record is read.
+        self.names.begin_pass();
+        let names = &mut self.names;
+        self.reader
+            .pass(rings, &mut self.merger, batches, &mut |thread| {
+                names.serial(thread, directory)
+            });
         self.scratch.clear();
         let (builder, scratch) = (&mut self.builder, &mut self.scratch);
         self.merger.release(watermark, |s| builder.feed(s, scratch));
         self.builder.expire(watermark, hz);
-        self.names.begin_pass();
         self.named.clear();
         for call in &self.scratch {
-            let caller = self.names.name(call.caller, now_ms, directory);
-            let callee = self.names.name(call.callee, now_ms, directory);
+            let (mut caller_serial, mut callee_serial) = (call.caller_serial, call.callee_serial);
+            // The deliberate break: the thread is asked again at the export, after the merge.
+            if cfg!(feature = "break-resolve-late") {
+                self.names.begin_pass();
+                caller_serial = self.names.serial(call.caller, directory);
+                callee_serial = self.names.serial(call.callee, directory);
+            }
+            let caller = self.names.name(caller_serial, now_ms, directory);
+            let callee = self.names.name(callee_serial, now_ms, directory);
             self.named.push(Named {
                 call: *call,
                 caller,
@@ -111,7 +123,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed {} refreshes {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -132,7 +144,8 @@ impl Live {
             l.circuit_opens,
             self.clock_unsynced,
             self.clock.steps,
-            self.names.unnamed,
+            self.names.unnamed_free,
+            self.names.unnamed_unknown,
             self.names.refreshes,
         )
     }

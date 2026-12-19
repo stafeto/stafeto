@@ -37,8 +37,11 @@ pub struct Names {
     /// The serial each number had at its first ask of this pass.
     pass: BTreeMap<u16, u32>,
     last_refresh_ms: Option<u64>,
-    /// Endpoints of calls that no name could be found for.
-    pub unnamed: u64,
+    /// Call ends whose thread held no process when its record was read (a program of short life
+    /// that was gone by then).
+    pub unnamed_free: u64,
+    /// Call ends whose process neither service knows.
+    pub unnamed_unknown: u64,
     /// The asks of the services for their tables.
     pub refreshes: u64,
 }
@@ -73,24 +76,29 @@ impl Names {
         }
     }
 
-    /// The name of the program that runs thread `thread` now, at `now_ms`. A serial that has no
-    /// name yet makes one ask of the services, and no more than one in `REFRESH_MS`.
+    /// The serial of the process that holds thread number `thread` now, asked of the kernel once
+    /// in a pass: 0 for a free number or when the kernel cannot say. The reader asks this as it
+    /// reads a record and keeps the answer in the record, so that the reuse of a number after the
+    /// read cannot give the record another process.
+    pub fn serial(&mut self, thread: u16, directory: &mut impl Directory) -> u32 {
+        *self
+            .pass
+            .entry(thread)
+            .or_insert_with(|| directory.serial_of(thread).unwrap_or(0))
+    }
+
+    /// The name of the program of process `serial`, at `now_ms`. Serial 0 (the thread was free
+    /// when its record was read) counts in `unnamed_free`. A serial that has no name yet makes one
+    /// ask of the services, no more than one in `REFRESH_MS`; one that still has none counts in
+    /// `unnamed_unknown`.
     pub fn name(
         &mut self,
-        thread: u16,
+        serial: u32,
         now_ms: u64,
         directory: &mut impl Directory,
     ) -> Option<Rc<str>> {
-        let serial = match self.pass.get(&thread) {
-            Some(&serial) => serial,
-            None => {
-                let serial = directory.serial_of(thread).unwrap_or(0);
-                self.pass.insert(thread, serial);
-                serial
-            }
-        };
         if serial == 0 {
-            self.unnamed += 1;
+            self.unnamed_free += 1;
             return None;
         }
         if !self.by_serial.contains_key(&serial)
@@ -112,9 +120,14 @@ impl Names {
         }
         let name = self.by_serial.get(&serial).cloned();
         if name.is_none() {
-            self.unnamed += 1;
+            self.unnamed_unknown += 1;
         }
         name
+    }
+
+    /// The call ends with no name, of either kind.
+    pub fn unnamed(&self) -> u64 {
+        self.unnamed_free + self.unnamed_unknown
     }
 }
 
@@ -157,63 +170,65 @@ mod tests {
         }
     }
 
+    fn name_of(n: &mut Names, f: &mut Fake, thread: u16, ms: u64) -> Option<Rc<str>> {
+        let serial = n.serial(thread, f);
+        n.name(serial, ms, f)
+    }
+
     #[test]
     fn a_thread_gets_the_name_of_its_process_from_either_service() {
         let (mut n, mut f) = (Names::new(), fake());
-        assert_eq!(n.name(9, 0, &mut f).as_deref(), Some("netd"));
-        assert_eq!(n.name(12, 1, &mut f).as_deref(), Some("nginx"));
-        assert_eq!(n.name(5, 1, &mut f).as_deref(), Some("init"));
-        assert_eq!(n.unnamed, 0);
+        assert_eq!(name_of(&mut n, &mut f, 9, 0).as_deref(), Some("netd"));
+        assert_eq!(name_of(&mut n, &mut f, 12, 1).as_deref(), Some("nginx"));
+        assert_eq!(name_of(&mut n, &mut f, 5, 1).as_deref(), Some("init"));
+        assert_eq!(n.unnamed(), 0);
         // The services were asked once: the first answer held every name.
         assert_eq!(f.refreshes, 1);
     }
 
     #[test]
-    fn a_free_number_and_an_unknown_serial_have_no_name_and_are_counted() {
+    fn a_free_number_and_an_unknown_serial_are_counted_apart() {
         let (mut n, mut f) = (Names::new(), fake());
         f.threads.push((77, 999));
-        assert_eq!(n.name(3, 0, &mut f), None);
-        assert_eq!(n.name(77, 0, &mut f), None);
-        assert_eq!(n.unnamed, 2);
+        assert_eq!(name_of(&mut n, &mut f, 3, 0), None);
+        assert_eq!(name_of(&mut n, &mut f, 77, 0), None);
+        assert_eq!((n.unnamed_free, n.unnamed_unknown), (1, 1));
     }
 
     #[test]
-    fn a_number_that_changed_process_between_passes_gets_the_new_name() {
+    fn a_serial_kept_from_the_read_names_its_process_after_the_number_moved_on() {
         let (mut n, mut f) = (Names::new(), fake());
-        assert_eq!(n.name(9, 0, &mut f).as_deref(), Some("netd"));
+        // Read while thread 9 was in process 2 (netd).
+        let kept = n.serial(9, &mut f);
+        // Then the number went to process 40 (nginx), and a later pass asks again.
         f.threads[1].1 = 40;
-        // Within a pass the first answer stands; the next pass asks again.
-        assert_eq!(n.name(9, 1, &mut f).as_deref(), Some("netd"));
         n.begin_pass();
-        assert_eq!(n.name(9, 2, &mut f).as_deref(), Some("nginx"));
-        // A number that went free has no name.
+        assert_eq!(n.serial(9, &mut f), 40);
+        assert_eq!(n.name(kept, 5, &mut f).as_deref(), Some("netd"));
+        // Within a pass the first answer stands; a number that went free reads as 0.
         f.threads[1].1 = 0;
+        assert_eq!(n.serial(9, &mut f), 40);
         n.begin_pass();
-        assert_eq!(n.name(9, 3, &mut f), None);
+        assert_eq!(n.serial(9, &mut f), 0);
     }
 
     #[test]
     fn the_services_are_asked_at_most_once_in_a_while_for_a_serial_they_do_not_know() {
         let (mut n, mut f) = (Names::new(), fake());
-        f.threads.push((77, 999));
         for ms in 0..50 {
-            n.begin_pass();
-            assert_eq!(n.name(77, ms, &mut f), None);
+            assert_eq!(n.name(999, ms, &mut f), None);
         }
         assert_eq!(f.refreshes, 1);
-        n.begin_pass();
-        n.name(77, 100, &mut f);
+        n.name(999, 100, &mut f);
         assert_eq!(f.refreshes, 2);
     }
 
     #[test]
     fn a_name_that_comes_later_is_found_at_the_next_ask() {
         let (mut n, mut f) = (Names::new(), fake());
-        f.threads.push((77, 50));
-        assert_eq!(n.name(77, 0, &mut f), None);
+        assert_eq!(n.name(50, 0, &mut f), None);
         f.process.push((50, "late"));
-        n.begin_pass();
-        assert_eq!(n.name(77, 150, &mut f).as_deref(), Some("late"));
+        assert_eq!(n.name(50, 150, &mut f).as_deref(), Some("late"));
     }
 
     #[test]

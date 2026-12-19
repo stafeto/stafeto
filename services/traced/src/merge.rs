@@ -73,6 +73,7 @@ mod tests {
             cpu,
             point: 3,
             key: 0,
+            serial: 0,
         }
     }
 

@@ -4188,13 +4188,20 @@ impl Processes {
 
     /// SERIALS (feature `trace`, #952): the serials the kernel gave to the processes of the
     /// records, with their PIDs and names, from the record index of the body, in pages of
-    /// `serials::PAGE` entries; `serials::END` ends the table. Any process may ask, as for List.
+    /// `serials::PAGE` entries; `serials::END` ends the table. Only the superuser may ask (PERMISSION).
     #[cfg(feature = "trace")]
-    fn serials(&self, r: &mut Request<'_>) -> Answer {
+    fn serials(&self, index: usize, r: &mut Request<'_>) -> Answer {
         use proto_wire::serials::{self, Entry};
         // The deliberate break: the method is off, as in a service that never had it.
         if cfg!(feature = "break-serials-off") {
             return Answer::Status(Status::UnknownMethod);
+        }
+        let allowed = self
+            .records
+            .get(index)
+            .is_some_and(|caller| records::may_ask_serials(&caller.credentials));
+        if !allowed {
+            return refuse(proto_process::PERMISSION);
         }
         let Ok(first) = serials::read_request(r.body()) else {
             return Answer::Status(Status::BadSize);
@@ -5172,7 +5179,7 @@ impl Service<0> for Processes {
         }
         #[cfg(feature = "trace")]
         if method == proto_process::SERIALS {
-            return self.serials(r);
+            return self.serials(index, r);
         }
         if method == Method::WaitTake as u16 {
             return self.wait_take(index, s, r);

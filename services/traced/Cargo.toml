@@ -27,6 +27,9 @@ break-drop-every-second = []
 break-no-retry = []
 break-ignore-config = []
 break-run-unbudgeted = []
+# `break-resolve-late`: the process of a thread is asked at the export, after the merge, as the
+# first version did, so that the names of the records of a lagging reader are those of later threads.
+break-resolve-late = []
 
 [dependencies]
 otlp = { path = "../../lib/otlp" }

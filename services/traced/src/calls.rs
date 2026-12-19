@@ -28,6 +28,9 @@ pub struct Stamp {
     pub cpu: u8,
     pub point: u8,
     pub key: u32,
+    /// The serial of the process that held the thread of the key when the reader read the record
+    /// (0: the thread was free by then, or the point has no thread to ask for).
+    pub serial: u32,
 }
 
 impl Stamp {
@@ -38,6 +41,7 @@ impl Stamp {
             cpu: (w[1] >> 40) as u8,
             point: (w[1] >> 32) as u8,
             key: w[1] as u32,
+            serial: 0,
         }
     }
 }
@@ -50,6 +54,9 @@ pub struct Call {
     pub serve_id: [u8; 8],
     pub caller: u16,
     pub callee: u16,
+    /// The serials of the processes of the two threads, taken when their records were read.
+    pub caller_serial: u32,
+    pub callee_serial: u32,
     pub start: u64,
     pub serve_start: u64,
     pub end: u64,
@@ -68,6 +75,8 @@ pub struct Counts {
 struct Open {
     callee: u16,
     caller: u16,
+    callee_serial: u32,
+    caller_serial: u32,
     start: u64,
     serve_start: Option<u64>,
     seq: u64,
@@ -75,6 +84,7 @@ struct Open {
 
 pub struct Builder {
     current: [u32; CPUS],
+    current_serial: [u32; CPUS],
     open: Vec<Open>,
     seed: u64,
     sample: u32,
@@ -95,6 +105,7 @@ impl Builder {
     pub fn new(seed: u64, sample: u32) -> Builder {
         Builder {
             current: [NONE; CPUS],
+            current_serial: [0; CPUS],
             open: Vec::with_capacity(OPEN),
             seed,
             sample: sample.max(1),
@@ -122,6 +133,7 @@ impl Builder {
         match s.point {
             abi::STAMP_RUN => {
                 self.current[cpu] = s.key & 0xffff;
+                self.current_serial[cpu] = s.serial;
                 if let Some(o) = self
                     .open
                     .iter_mut()
@@ -158,6 +170,8 @@ impl Builder {
         self.open.push(Open {
             callee: callee as u16,
             caller: caller as u16,
+            callee_serial: s.serial,
+            caller_serial: self.current_serial[usize::from(s.cpu)],
             start: s.t,
             serve_start: None,
             seq: self.seq,
@@ -183,6 +197,8 @@ impl Builder {
             serve_id: self.id(o.seq * 2 + 1),
             caller: o.caller,
             callee: o.callee,
+            caller_serial: o.caller_serial,
+            callee_serial: o.callee_serial,
             start: o.start,
             serve_start: o.serve_start.unwrap_or(o.start).min(s.t),
             end: s.t,
@@ -208,6 +224,7 @@ mod tests {
             cpu,
             point: abi::STAMP_READY,
             key: thread | u32::from(cause) << 16,
+            serial: 0,
         }
     }
 
@@ -217,6 +234,7 @@ mod tests {
             cpu,
             point: abi::STAMP_RUN,
             key: thread,
+            serial: 0,
         }
     }
 

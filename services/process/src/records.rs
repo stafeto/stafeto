@@ -32,6 +32,13 @@ use proto_process::{
     Selector, WCONTINUED, WEXITED, WSTOPPED, WaitResult,
 };
 
+/// Whether a process with `credentials` may ask for the serials of the processes (SERIALS, feature
+/// `trace` of the service): the superuser alone. The serials come in the order the processes were
+/// made, which tells the asker how many processes the system made before its own.
+pub fn may_ask_serials(credentials: &Credentials) -> bool {
+    credentials.words()[1] == 0
+}
+
 /// The children of one record at most, its zombies among them, until
 /// RLIMIT_NPROC (5b design, question 3): Spawn past them is EAGAIN. The
 /// probe of POSIX processes reaches it with children from files (5c).
@@ -2284,5 +2291,19 @@ mod tests {
                 .iter()
                 .all(|l| l.soft <= l.hard && l.hard != u64::MAX)
         );
+    }
+}
+
+#[cfg(test)]
+mod serials_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_superuser_may_ask_for_serials() {
+        assert!(may_ask_serials(&Credentials::ROOT));
+        assert!(!may_ask_serials(&Credentials::NOBODY));
+        let mut user = Credentials::ROOT;
+        user.euid = 1000;
+        assert!(!may_ask_serials(&user));
     }
 }
