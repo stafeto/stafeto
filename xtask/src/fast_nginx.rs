@@ -204,7 +204,7 @@ pub fn aws_netd_conf() -> &'static [u8] {
         // The rows `llq`, `zc` and `txsum` of the private images of the measurement (#759): each
         // is asked for by its flag of `aws image --cost`.
         static TEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        return TEXT.get_or_init(|| {
+        TEXT.get_or_init(|| {
             let mut text = SWITCH_NETD_CONF_JUMBO_LLQ.to_vec();
             for (name, row) in [("STAFETO_ZC", "zc 1\n"), ("STAFETO_TXSUM", "txsum 1\n")] {
                 if on(name) {
@@ -212,7 +212,7 @@ pub fn aws_netd_conf() -> &'static [u8] {
                 }
             }
             text
-        });
+        })
     } else if crate::jumbo_requested() {
         SWITCH_NETD_CONF_JUMBO
     } else {

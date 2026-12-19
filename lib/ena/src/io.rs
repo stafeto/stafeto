@@ -637,7 +637,7 @@ impl<P: Platform> Io<P> {
         let mut list = [[0u32; 4]; 2 + BODY_MAX];
         let mut count = 0;
         let phase_of = |line: usize| -> u32 {
-            u32::from((usize::from(self.tx_tail) + line) / usize::from(DEPTH) % 2 == 0)
+            u32::from(((usize::from(self.tx_tail) + line) / usize::from(DEPTH)).is_multiple_of(2))
         };
         if meta_needed {
             // The meta descriptor: first of the frame, its words as ena_com_create_meta makes them.

@@ -465,8 +465,9 @@ pub fn is_boot(m: NonNull<Memory>) -> bool {
 pub fn is_write_combined(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds a reference to the object; only the field is
     // read.
+    let backing = unsafe { &(*m.as_ptr()).backing };
     matches!(
-        unsafe { &(*m.as_ptr()).backing },
+        backing,
         Backing::Device {
             write_combine: true,
             ..
