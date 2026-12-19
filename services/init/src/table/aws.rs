@@ -518,6 +518,10 @@ pub const LAUNCHER_LAYERED: Record = Record {
 pub const PC_CAPTURE: Record = Record {
     name: "pc-capture",
     program: "pc-capture",
+    #[cfg(feature = "timeline")]
+    priority: 2,
+    #[cfg(feature = "timeline")]
+    ceiling: 2,
     quota: 64 * PAGE,
     args: b"",
     log: true,
@@ -560,6 +564,7 @@ pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
 pub const TABLE: &[Record] = TABLE_PROFILE;
 
 /// The table of the shell on EC2 without the layer service.
+#[cfg(any(not(feature = "pc-capture"), test))]
 const TABLE_PLAIN: &[Record] = &[
     CONSOLE,
     named(DIALOG, "ramfs"),

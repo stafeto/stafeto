@@ -1411,6 +1411,14 @@ pub fn start_data_names(r: &Record) -> usize {
         + r.dma.len()
         + r.budgets.len()
         + posix
+        + 2 * usize::from(timeline_objects(r))
+}
+
+/// The ENA service and the two clients of the deadline probe.
+pub fn timeline_objects(r: &Record) -> bool {
+    cfg!(feature = "timeline")
+        && (matches!(r.name, "pc-capture" | "pc-probe" | "tl-load")
+            || (r.name == NET_SERVICE && r.dma.iter().any(|d| d.name == "ena")))
 }
 
 /// The label init binds line `i` of `r` through (serve.rs, `objects`):

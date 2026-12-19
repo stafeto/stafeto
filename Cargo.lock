@@ -600,6 +600,7 @@ dependencies = [
  "proto-process",
  "proto-wire",
  "rt",
+ "trace",
  "uart",
  "virtio-pci",
 ]
@@ -969,6 +970,8 @@ dependencies = [
  "pcfold",
  "proto-init",
  "rt",
+ "sha2",
+ "trace",
 ]
 
 [[package]]
@@ -2516,6 +2519,8 @@ dependencies = [
  "proto-wire",
  "rawframe",
  "rtc",
+ "sha2",
+ "trace",
  "uart",
  "virtio-pci",
  "wfc-ref",

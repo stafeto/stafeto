@@ -380,9 +380,21 @@ impl Stepper for EnaSwitch {
         // `switch_max` keeps the longest. Without the feature the calls are empty.
         #[cfg(feature = "profile")]
         let sample = probe::selected().then(probe::read).flatten();
+        #[cfg(feature = "timeline")]
+        let (rx, tx) = (self.wire.counts().rx, self.wire.counts().tx);
         let began = profile::now();
+        #[cfg(feature = "timeline")]
+        crate::timeline::point(0, began, ::trace::timeline::BEGIN, u32::from(interrupt));
         let more = EnaSwitch::step(self, interrupt);
         let spent = profile::now().saturating_sub(began);
+        #[cfg(feature = "timeline")]
+        {
+            let counts = self.wire.counts();
+            let key = counts.rx.saturating_sub(rx).min(32767) as u32
+                | (counts.tx.saturating_sub(tx).min(32767) as u32) << 15
+                | u32::from(more) << 30;
+            crate::timeline::point(0, began + spent, ::trace::timeline::END, key);
+        }
         #[cfg(feature = "profile")]
         if let Some(start) = sample {
             probe::finish(spent, start);

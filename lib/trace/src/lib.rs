@@ -17,6 +17,8 @@
 
 #![no_std]
 
+pub mod timeline;
+
 /// Records in a ring (a power of two).
 pub const RECORDS: usize = 1 << 15;
 
