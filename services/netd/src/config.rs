@@ -48,6 +48,7 @@
 //!   It needs the window `llq` that init's table gives where BAR 2 is prefetchable (a c6g.medium
 //!   has one, a t4g.small none) and a device that lists what the driver needs; otherwise the
 //!   line changes nothing and `ena: llq off (...)` says why. QEMU has no LLQ.
+//! * `zcpad 1`: queue validated TX padding behind pending zero-copy frames. Off by default.
 //! * `zc 0` or `zc 1` (with `llq 1`): whether the body of a frame of a consumer is read by the device
 //!   from the cell of the consumer's ring, pinned to the MSI device at ATTACH (no copy of the body);
 //!   0 or no line copies the frame into a buffer of the service that the queue in the device
@@ -99,6 +100,7 @@ pub struct Settings {
     pub jumbo_line: Option<bool>,
     pub llq_line: Option<bool>,
     pub zc_line: Option<bool>,
+    pub zcpad: Option<bool>,
     pub txsum_line: Option<bool>,
 }
 
@@ -166,6 +168,7 @@ pub enum Reason {
     BadJumbo,
     BadLlq,
     BadZc,
+    BadZcPad,
     BadTxsum,
     BadBuffers,
     BadSwitch,
@@ -195,6 +198,7 @@ impl Reason {
             Reason::BadJumbo => "jumbo is 0 or 1",
             Reason::BadLlq => "llq is 0 or 1",
             Reason::BadZc => "zc is 0 or 1",
+            Reason::BadZcPad => "zcpad is 0 or 1",
             Reason::BadTxsum => "txsum is 0 or 1",
             Reason::BadBuffers => "buffers is a number from 0 to 64",
             Reason::BadSwitch => "switch is a number from 0 to 8",
@@ -329,6 +333,7 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             | b"jumbo"
             | b"llq"
             | b"zc"
+            | b"zcpad"
             | b"txsum"
     );
     if !known {
@@ -384,6 +389,11 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             b"0" => set(&mut settings.jumbo_line, false),
             b"1" => set(&mut settings.jumbo_line, true),
             _ => Err(Reason::BadJumbo),
+        },
+        b"zcpad" => match value {
+            b"0" => set(&mut settings.zcpad, false),
+            b"1" => set(&mut settings.zcpad, true),
+            _ => Err(Reason::BadZcPad),
         },
         b"zc" => match value {
             b"0" => set(&mut settings.zc_line, false),
@@ -612,6 +622,10 @@ mod tests {
 
     #[test]
     fn zc_and_txsum_are_zero_or_one_and_off_without_the_line() {
+        assert_eq!(parse(b"").unwrap().zcpad, None);
+        assert_eq!(parse(b"zcpad 1").unwrap().zcpad, Some(true));
+        assert_eq!(fault(b"zcpad 2"), (1, Reason::BadZcPad));
+        assert_eq!(fault(b"zcpad 0\nzcpad 1"), (2, Reason::KeyTwice));
         let s = parse(b"").unwrap();
         assert!(!s.zc() && !s.txsum());
         let s = parse(b"llq 1\nzc 1\ntxsum 1").unwrap();

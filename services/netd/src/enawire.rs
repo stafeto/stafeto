@@ -768,8 +768,12 @@ impl<P: Platform + Clone> Wire<P> {
     pub fn bells(&mut self, lane: &Rings<'_>) -> bool {
         match self.io.as_mut() {
             Some(io) => {
-                io.rx_bell();
-                io.tx_bell();
+                if io.rx_bell() {
+                    crate::profile::count(crate::profile::Counter::EndRxBell);
+                }
+                if io.tx_bell() {
+                    crate::profile::count(crate::profile::Counter::EndTxBell);
+                }
                 RX_AHEAD > lane.rx_ready.len() && io.rx_ready()
                     || !lane.tx_sub.is_empty()
                     || !lane.rx_back.is_empty()

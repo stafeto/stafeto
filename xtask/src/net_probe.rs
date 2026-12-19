@@ -996,6 +996,11 @@ fn run(
     };
     let outcome = run.stop();
     let took = result.map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
+    if programs.iter().any(|p| p.3.contains(&"probe-zc-pad"))
+        && !outcome.lines.iter().any(|l| l.trim() == "pad: ok")
+    {
+        return Err("missing TX padding check".into());
+    }
     silent.map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
     verdict(&outcome.lines, mode, roles)
         .map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
@@ -1979,6 +1984,21 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
 /// `cargo xtask net-probe [MACHINE]`: the machine is `tcg` (the default),
 /// `hvf` or the name of one of qemu::MACHINES; `steps` is the measurement.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["zc-pad"] {
+        const IMAGE: [ImageProgram; 6] = {
+            let mut p = PROGRAMS;
+            p[4].3 = &["probe-zc-pad"];
+            p
+        };
+        return run(
+            &qemu::VIRT,
+            "boot-net-probe.img",
+            &IMAGE,
+            Mode::Dhcp,
+            Roles::LIMIT,
+            false,
+        );
+    }
     // `steps RECEIVE GROUPS SEND`: the acceptance runs at that choice, read
     // without judging them (for the note of the expert).
     if let [first, receive, groups, send] = args

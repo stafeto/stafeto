@@ -110,6 +110,7 @@ pub struct Routed {
     scratch: [u8; BIG_FRAME_MAX],
     /// The entries the rings themselves refused (`Tx::Refused`), apart from `tables.refused`.
     ring_refused: u64,
+    pub queue_padding: bool,
     /// The buffers of the queue of sending on each account.
     inflight: [u16; MAX_CONSUMERS + 1],
     /// The epoch of the wire the accounts were last made for: a new one returned every buffer
@@ -174,6 +175,7 @@ impl Routed {
             tables,
             scratch: [0; BIG_FRAME_MAX],
             ring_refused: 0,
+            queue_padding: false,
             inflight: [0; MAX_CONSUMERS + 1],
             epoch: 0,
             period: Period::new(),
@@ -598,6 +600,9 @@ impl Routed {
                 // wire is now (the pair may be down): the copy take would read them again.
                 let taken_tx = if (wire.llq_on() || x.ring.zc_in_flight() > 0) && x.ring.zc_ready()
                 {
+                    if self.queue_padding && x.ring.queue_pad() {
+                        crate::profile::count(crate::profile::Counter::QueuedPad);
+                    }
                     x.ring.take_tx_zc(&mut self.scratch)
                 } else {
                     x.ring.take_tx(&mut self.scratch)
@@ -2340,6 +2345,64 @@ mod tests {
         assert_eq!(tx_tail(&r, 2), 1, "the completion freed the entry");
         assert_eq!(r.routed.inflight[2], 0);
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// Hold completions through a pad and the first frame after it.
+    /// `break-zc-pad-wait` restores the immediate retries.
+    #[test]
+    fn delayed_completions_at_a_jumbo_wrap_leave_no_empty_idle_passes() {
+        for enabled in [false, true] {
+            let mut r = rig_llq(9001);
+            r.routed.queue_padding = enabled;
+            let f = seg(2, 5400);
+            let ring = r.rings[2];
+            for _ in 0..20 {
+                ring.send_big(&f);
+                r.step();
+                r.step();
+            }
+            assert_eq!(tx_tail(&r, 2), 60);
+            r.model.set(|s| s.lose_tx_completions = true);
+            ring.send_big(&f);
+            let m = ring.mem();
+            let pad = ring.layout.tx_entry(63);
+            m.store(pad, u32::from(sw::TX_PAD) << 16);
+            m.store(pad + 4, 1);
+            m.store(sw::TX_HEAD, 64);
+            ring.send_big(&f);
+            let mut empty = 0;
+            let wakes = r.woken.len();
+            let before = r.model.0.borrow().reg_writes;
+            for _ in 0..16 {
+                let tx = r.wire.counts().tx;
+                let out = r.step();
+                empty += usize::from(out.why.idle && r.wire.counts().tx == tx);
+                if !out.more {
+                    break;
+                }
+            }
+            assert_eq!(tx_tail(&r, 2), 60, "no premature reuse");
+            assert_eq!(
+                empty,
+                if enabled { 0 } else { 15 },
+                "empty idle passes at wrap"
+            );
+            assert_eq!(r.model.held(), if enabled { 2 } else { 1 });
+            assert_eq!(r.model.0.borrow().reg_writes - before, 1, "one TX doorbell");
+            assert_eq!(r.woken.len(), wakes);
+            r.model.set(|s| s.lose_tx_completions = false);
+            r.model.release_held();
+            for _ in 0..4 {
+                r.step();
+            }
+            assert_eq!(tx_tail(&r, 2), 67);
+            assert_eq!(
+                r.model.0.borrow().reg_writes - before,
+                if enabled { 1 } else { 2 }
+            );
+            assert_eq!(r.model.sent_frames(), vec![f; 22]);
+            assert!(r.model.violations().is_empty());
+        }
     }
 
     /// A step with large frames of consumers on the zero-copy path copies their headers and

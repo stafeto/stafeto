@@ -311,6 +311,9 @@ fn demux_secret(ports_key: &[u8; 16], tail: &[u8]) -> [u8; 16] {
     out
 }
 
+#[cfg(feature = "probe-zc-pad")]
+mod pad_probe;
+
 fn main(_: u64) -> u64 {
     #[cfg(feature = "trace")]
     ::trace::set_frequency(rt::time::frequency());
@@ -320,6 +323,8 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = s.take::<Resource>("console") {
         rt::console::set(console);
     }
+    #[cfg(feature = "probe-zc-pad")]
+    pad_probe::run();
     // A record with an ENA device holds the object `ena` and runs the driver
     // of the second kind of device (ena_service.rs).
     if let Ok(object) = s.take::<Memory>("ena") {

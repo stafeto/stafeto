@@ -206,7 +206,11 @@ pub fn aws_netd_conf() -> &'static [u8] {
         static TEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
         TEXT.get_or_init(|| {
             let mut text = SWITCH_NETD_CONF_JUMBO_LLQ.to_vec();
-            for (name, row) in [("STAFETO_ZC", "zc 1\n"), ("STAFETO_TXSUM", "txsum 1\n")] {
+            for (name, row) in [
+                ("STAFETO_ZC", "zc 1\n"),
+                ("STAFETO_TXSUM", "txsum 1\n"),
+                ("STAFETO_ZC_PAD", "zcpad 1\n"),
+            ] {
                 if on(name) {
                     text.extend_from_slice(row.as_bytes());
                 }

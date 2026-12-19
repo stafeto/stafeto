@@ -963,6 +963,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
         routed.set_share(budgets.consumer_share_ns());
         routed.set_offload(txsum);
+        routed.queue_padding = zc && settings.zcpad == Some(true);
         if settings.jumbo() {
             routed.set_jumbo();
         }
@@ -1115,6 +1116,18 @@ fn say_cost() {
         "net: cost q {} {}",
         at(Counter::MoreIdle),
         at(Counter::MoreBells)
+    );
+    rt::println!(
+        "net: cost e {} {} {}",
+        at(Counter::EmptyPass),
+        at(Counter::EmptyIdle),
+        at(Counter::QueuedPad)
+    );
+    rt::println!(
+        "net: cost b {} {} {}",
+        at(Counter::EndRxBell),
+        at(Counter::EndTxBell),
+        at(Counter::ConsumerWake)
     );
     // The time of the switch thread is read now: the stack thread's snapshot of it is old.
     // The values the stack thread leaves in its snapshots are as old as its last one, and under
