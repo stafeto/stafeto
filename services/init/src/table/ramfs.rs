@@ -330,6 +330,7 @@ const RTC: Window = Window {
     base: 0x0901_0000,
     len: PAGE,
     duplicate: false,
+    write_combine: false,
     at: crate::table::At::Fixed,
 };
 

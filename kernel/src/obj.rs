@@ -70,7 +70,7 @@ static BY_KIND: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 /// The kinds: calls by number (below 40), then the entries other than a
 /// call, as `serving` names them.
 #[cfg(feature = "measure")]
-pub const KINDS: usize = 58;
+pub const KINDS: usize = 60;
 pub const ENTRY_INTERRUPT: u64 = 40;
 pub const ENTRY_CLEANUP: u64 = 41;
 pub const ENTRY_FAULT: u64 = 42;
@@ -94,6 +94,21 @@ pub const ENTRY_DRAIN: u64 = 55;
 pub const CLEAN_MSI: u64 = 56;
 /// The cleanup of a time budget (cleanup.rs).
 pub const CLEAN_BUDGET: u64 = 57;
+/// The calls dma_pin and dma_unpin, whose numbers (41 and 42) the entries
+/// above took for their kinds.
+pub const CALL_DMA_PIN: u64 = 58;
+pub const CALL_DMA_UNPIN: u64 = 59;
+
+/// The kind of the section of the call `number`: the number below 40, and
+/// for the calls whose numbers the entries took, the kind of their own.
+#[inline(always)]
+pub const fn call_kind(number: u16) -> u64 {
+    match number {
+        41 => CALL_DMA_PIN,
+        42 => CALL_DMA_UNPIN,
+        n => n as u64,
+    }
+}
 
 /// Names what the section being entered serves, for the longest hold's
 /// report: only the images that measure keep it. Called before the section

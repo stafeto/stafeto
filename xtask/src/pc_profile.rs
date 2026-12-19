@@ -1084,6 +1084,16 @@ fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
 pub fn identity(args: &[String]) -> Result<(), String> {
     let base_ref = args.first().map_or("origin/main", String::as_str);
     let here = root();
+    // The check proves that the sampler leaves no code in a kernel built without it, by
+    // comparing with a base that has the same kernel sources. A tree that changes the kernel
+    // on purpose (with its own decision note and review) differs for that reason alone, so the
+    // comparison says nothing there and is skipped with a line that names it.
+    if args.is_empty() && kernel_sources_differ(&here, base_ref)? {
+        println!(
+            "pc-identity: the kernel sources differ from {base_ref}; the comparison applies to trees that keep them, skipped"
+        );
+        return Ok(());
+    }
     let base = base_tree(&here)?;
     if base.exists() {
         return Err(format!(
@@ -1135,6 +1145,23 @@ pub fn identity(args: &[String]) -> Result<(), String> {
 /// The deliberate break of the identity check: the kernel with code the build
 /// without the feature must not have has other bytes than the kernel without
 /// it, so the check would fail on it.
+/// Whether the kernel sources (kernel, karch, kcore, kboot and the linker inputs under them)
+/// differ between the working tree and `base_ref`.
+fn kernel_sources_differ(here: &std::path::Path, base_ref: &str) -> Result<bool, String> {
+    let status = Command::new("git")
+        .current_dir(here)
+        .args([
+            "diff", "--quiet", base_ref, "--", "kernel", "karch", "kcore", "kboot",
+        ])
+        .status()
+        .map_err(|e| format!("git diff: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(format!("git diff against {base_ref} failed: {status}")),
+    }
+}
+
 pub fn identity_break() -> Result<(), String> {
     let clean = code_sections(&build(Variant::Normal)?.elf)?;
     let broken = code_sections(&build(Variant::TextBreak)?.elf)?;

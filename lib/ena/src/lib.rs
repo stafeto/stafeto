@@ -17,6 +17,7 @@
 pub mod admin;
 pub mod device;
 pub mod io;
+pub mod llq;
 pub mod mmio;
 pub mod regs;
 pub mod txwd;

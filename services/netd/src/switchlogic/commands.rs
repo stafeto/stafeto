@@ -228,6 +228,7 @@ fn apply(t: &mut Tables, cmd: Command, back: &Queue<Back, RING>) {
             });
             let ring = ring.map(|mut r| {
                 r.set_max_frame(usize::from(frame_max));
+                r.set_zc(&super::zc::TABLES[usize::from(consumer) % MAX_CONSUMERS]);
                 r
             });
             if !ring.is_some_and(|r| t.attach(consumer, generation, r, block)) {
@@ -244,6 +245,15 @@ fn apply(t: &mut Tables, cmd: Command, back: &Queue<Back, RING>) {
             }
         }
         Command::Detach { consumer } => {
+            // The device reads cells of the consumer: the answer waits for its last frame.
+            if let Some(Some(x)) = t.consumers.get_mut(usize::from(consumer))
+                && x.ring.zc_in_flight() > 0
+                && !cfg!(feature = "break-zc-unpin-in-flight")
+            {
+                x.ring.closing = true;
+                t.zc_leaving |= 1 << consumer;
+                return;
+            }
             if let Some(generation) = t.detach(consumer) {
                 let round = t.flows.rounds();
                 send(
@@ -286,6 +296,33 @@ pub fn poll(t: &mut Tables, q: &Commands) {
             && q.to_stack.push(b)
         {
             *slot = None;
+        }
+    }
+    // A consumer that left with frames at the device goes once the device holds none.
+    for c in 0..MAX_CONSUMERS as u8 {
+        if t.zc_leaving & 1 << c == 0 {
+            continue;
+        }
+        let busy = t
+            .consumers
+            .get(usize::from(c))
+            .and_then(Option::as_ref)
+            .is_some_and(|x| x.ring.zc_in_flight() > 0);
+        if busy {
+            continue;
+        }
+        t.zc_leaving &= !(1 << c);
+        if let Some(generation) = t.detach(c) {
+            let round = t.flows.rounds();
+            send(
+                t,
+                &q.to_stack,
+                Back::Detached {
+                    consumer: c,
+                    generation,
+                    round,
+                },
+            );
         }
     }
     let mut broke = [None; MAX_CONSUMERS];

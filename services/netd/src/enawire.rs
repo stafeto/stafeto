@@ -160,6 +160,8 @@ pub struct Wire<P: Platform + Clone> {
     book: TxBook,
     /// Who each buffer of sending in the queue was submitted for (`submit`).
     owner: [u8; RX_BUFFERS],
+    /// The buffers of sending that stand for a frame the device reads from the cells of a consumer.
+    zc_tok: [bool; RX_BUFFERS],
     counts: Counts,
     /// When each buffer of sending went to the device, for the watchdog of the missing
     /// completions.
@@ -239,6 +241,7 @@ impl<P: Platform + Clone> Wire<P> {
             tx_out: [0; RX_BUFFERS / 64],
             book: TxBook::new(),
             owner: [0; RX_BUFFERS],
+            zc_tok: [false; RX_BUFFERS],
             counts: Counts::default(),
             watch: TxWatch::new(),
             clock: 0,
@@ -338,6 +341,7 @@ impl<P: Platform + Clone> Wire<P> {
         self.epoch = epoch;
         self.watch.clear();
         self.chain_len = [0; RX_BUFFERS];
+        self.zc_tok = [false; RX_BUFFERS];
         // The buffers of sending the old pair held went without a confirmation.
         if had {
             for i in 0..RX_BUFFERS {
@@ -432,6 +436,71 @@ impl<P: Platform + Clone> Wire<P> {
         taken
     }
 
+    /// `submit` for a frame whose sums the device completes (the queue in the device).
+    pub fn submit_sum(&mut self, n: u16, len: u16, owner: u8, sum: ena::io::TxSum) -> bool {
+        let taken = usize::from(n) >= RX_BUFFERS
+            && usize::from(n) < BUFFERS
+            && self
+                .io
+                .as_mut()
+                .is_some_and(|io| io.tx_submit_with(n, len, sum));
+        if taken {
+            let i = usize::from(n) - RX_BUFFERS;
+            set(&mut self.tx_out, i, true);
+            self.chain_len[i] = 0;
+            self.owner[i] = owner;
+            self.watch.sent(i, self.clock);
+            self.counts.tx += 1;
+        } else {
+            self.book.release(n);
+            self.counts.tx_dropped += 1;
+        }
+        taken
+    }
+
+    /// A frame for the queue of sending in the device whose body the device reads where it lies
+    /// (the cells of a consumer, kernel decision llq, 2026-12-18): `header` goes in the line,
+    /// `body` is the pieces the device reads (its addresses and bytes), `sum` what is asked of it.
+    /// A buffer of the pool stands for the frame in the books (its number is the request of the
+    /// completion), on `owner`'s account. False, with nothing taken, when the pool has none, the
+    /// pair is down, the queue is not in the device or it takes no more.
+    pub fn submit_push(
+        &mut self,
+        header: &[u8],
+        body: &[(u64, u16)],
+        sum: ena::io::TxSum,
+        owner: u8,
+    ) -> bool {
+        if self.io.is_none() {
+            self.counts.tx_dropped += 1;
+            return false;
+        }
+        let Some(n) = self.book.alloc() else {
+            return false;
+        };
+        let queued = self.io.as_mut().is_some_and(|io| {
+            io.tx_push_zc(&ena::io::Push {
+                header,
+                body,
+                req: n,
+                sum,
+            })
+        });
+        if !queued {
+            self.book.release(n);
+            self.counts.tx_dropped += 1;
+            return false;
+        }
+        let i = usize::from(n) - RX_BUFFERS;
+        set(&mut self.tx_out, i, true);
+        self.chain_len[i] = 0;
+        self.zc_tok[i] = true;
+        self.owner[i] = owner;
+        self.watch.sent(i, self.clock);
+        self.counts.tx += 1;
+        true
+    }
+
     /// The frame (`frame.len()` bytes from the Ethernet header, more than a buffer of sending
     /// holds, `PIECE_LEN`) goes in the queue of sending in as many buffers of the pool as it
     /// needs, one descriptor for each, on `owner`'s account. The number of buffers it took (the
@@ -439,6 +508,11 @@ impl<P: Platform + Clone> Wire<P> {
     /// or the queue is full: the frame is dropped and counted, and every buffer is back in the
     /// pool.
     pub fn submit_big(&mut self, frame: &[u8], owner: u8) -> usize {
+        self.submit_big_with(frame, owner, ena::io::TxSum::default())
+    }
+
+    /// `submit_big` for a frame whose sums the device completes (`sum`; the queue in the device).
+    pub fn submit_big_with(&mut self, frame: &[u8], owner: u8, sum: ena::io::TxSum) -> usize {
         let k = frame.len().div_ceil(PIECE_LEN);
         if k == 0 || k > PIECES_MAX || self.book.free() < k || self.io.is_none() {
             self.counts.tx_dropped += 1;
@@ -454,7 +528,7 @@ impl<P: Platform + Clone> Wire<P> {
         let queued = self
             .io
             .as_mut()
-            .is_some_and(|io| io.tx_submit_chain(&pieces[..k]));
+            .is_some_and(|io| io.tx_submit_chain_with(&pieces[..k], sum));
         if !queued {
             for &(n, _) in &pieces[..k] {
                 self.book.release(n);
@@ -481,6 +555,13 @@ impl<P: Platform + Clone> Wire<P> {
     /// was submitted for. True when a completion is one the pair does not know (the queue is
     /// out of step).
     pub fn reclaim(&mut self, mut each: impl FnMut(u8)) -> bool {
+        self.reclaim_zc(|owner, _| each(owner))
+    }
+
+    /// `reclaim` that also says, for each completion, whether the frame was one whose body the
+    /// device read from the cells of a consumer (`submit_push`): only those free entries of a
+    /// ring, a copied frame of the same consumer frees none.
+    pub fn reclaim_zc(&mut self, mut each: impl FnMut(u8, bool)) -> bool {
         let mut broken = false;
         let mut done = [0u16; RECLAIM_STEP];
         let mut taken = 0;
@@ -504,14 +585,14 @@ impl<P: Platform + Clone> Wire<P> {
                     self.counts.tx_late += 1;
                 }
                 self.book.release(n);
-                each(self.owner[i]);
+                each(self.owner[i], core::mem::take(&mut self.zc_tok[i]));
                 // The buffers after the first of a frame of several go back with it, each on the
                 // account of the owner.
                 for k in 0..usize::from(self.chain_len[i]) {
                     let m = self.chain[i][k];
                     set(&mut self.tx_out, usize::from(m) - RX_BUFFERS, false);
                     self.book.release(m);
-                    each(self.owner[i]);
+                    each(self.owner[i], false);
                 }
                 self.chain_len[i] = 0;
             } else {
@@ -550,6 +631,11 @@ impl<P: Platform + Clone> Wire<P> {
     }
 
     /// The buffers of sending in the pool.
+    /// Whether the queue of sending lies in the device (LLQ).
+    pub fn llq_on(&self) -> bool {
+        self.io.as_ref().is_some_and(|io| io.llq().is_some())
+    }
+
     pub fn tx_free(&self) -> usize {
         self.book.free()
     }
@@ -1004,6 +1090,44 @@ mod tests {
             // SAFETY: inside the buffers' block, nobody else touches it in the test.
             unsafe { virtio_net::rings::buffer_at(self.bufs.va, n) }
         }
+    }
+
+    fn llq_rig() -> Rig {
+        rig_with(|s| {
+            s.llq = true;
+            s.llq_window = true;
+        })
+    }
+
+    /// With the queue in the device the frames of the stack and a large frame go out as lines
+    /// and arrive whole, their buffers come back, and the model finds nothing wrong (QEMU has no
+    /// LLQ: the model of `lib/ena` is the device).
+    #[test]
+    fn frames_of_the_stack_and_a_large_frame_go_as_lines_when_the_queue_is_in_the_device() {
+        let mut r = llq_rig();
+        assert!(r.wire.llq_on());
+        r.send(5);
+        assert_eq!(r.model.sent_frames().len(), 5);
+        assert!(r.model.sent_frames().iter().all(|f| f == &arp(1)));
+        let mut done = 0;
+        r.run(2);
+        for _ in 0..4 {
+            r.wire.reclaim(|_| done += 1);
+            r.step();
+        }
+        // Four completions came in the step that rang the burst, one after it.
+        assert!(done >= 1);
+        assert_eq!(r.model.0.borrow().llq_rings, [4, 1]);
+        // A frame of 1514 bytes: the first 96 are the header and the rest the body by address.
+        let big: Vec<u8> = (0..1514).map(|i| (i % 251) as u8).collect();
+        // The buffers lent to the stack come back to the pool for the frame.
+        while let Some(b) = r.lane.tx_supply.pop() {
+            r.wire.tx_release(b as u16);
+        }
+        assert_eq!(r.wire.submit_big(&big, 3), 1);
+        r.wire.bells(&r.lane.rings());
+        assert_eq!(r.model.sent_frames().last().unwrap(), &big);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
     type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;

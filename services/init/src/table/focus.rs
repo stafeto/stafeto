@@ -38,6 +38,7 @@ macro_rules! pointer_on {
                 base: $transport & !(PAGE - 1),
                 len: PAGE,
                 duplicate: false,
+                write_combine: false,
                 at: super::At::Fixed,
             }],
             bindings: &[Binding {

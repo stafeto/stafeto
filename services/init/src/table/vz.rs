@@ -61,6 +61,7 @@ pub const CONSOLE: Record = Record {
             base: FUNCTION,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         Window {
@@ -68,6 +69,7 @@ pub const CONSOLE: Record = Record {
             base: BAR,
             len: 16 * PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],
@@ -144,6 +146,7 @@ pub const PCI_WALK: Record = Record {
         base: 0x4000_0000,
         len: 0x10_0000,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     bindings: &[],
