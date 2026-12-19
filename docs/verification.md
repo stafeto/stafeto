@@ -14,7 +14,7 @@ Cargo locks Loom as a `cfg(loom)` development dependency. With the pinned Rust 1
 
 Run `cargo xtask interleave` from the repository root with Python 3 and the pinned host Rust toolchain. The ordinary host stage runs it. `nightly-stress` repeats it alongside `cargo xtask kani`. The runner passes `--cfg loom` and a generated source path to Cargo; use the shortcut for local runs.
 
-`python3 tools/interleave.py` compiles the current ring methods from `kernel/src/cmd.rs`, `ring` and `poll` from `kernel/src/idle.rs` and `Grace` from `kcore/src/qsbr.rs` into a temporary test module. Atomic names resolve through the harness imports. The runner rejects qualified `core::sync` and `std::sync` paths, adapts constant initializers, adds a read witness and selects controls. Source delimiters and replacements must match. All five cases use Loom's default exploration without a preemption cutoff. Times include one warm test process per row.
+`python3 tools/interleave.py` compiles the current ring methods and pending flag operations from `kernel/src/cmd.rs`, `ring` and `poll` from `kernel/src/idle.rs` and `Grace` from `kcore/src/qsbr.rs` into a temporary test module. Atomic names resolve through the harness imports. The runner rejects qualified `core::sync` and `std::sync` paths, adapts constant initializers, adds a read witness and selects controls. Source delimiters and replacements must match. All six cases use Loom's default exploration without a preemption cutoff. The recorded times include one warm test process per row.
 
 | Property | Bound | Seconds | Detected control (`break-model-` prefix) |
 | --- | --- | ---: | --- |
@@ -22,9 +22,12 @@ Run `cargo xtask interleave` from the repository root with Python 3 and the pinn
 | `slot_reuse`: observe the previous read before overwriting slot zero | Two slots, three pushes, three pops | 0.005 | `head`: relaxed head publication |
 | `idle_wake`: the target observes the bell or the writer requests an SGI | One sender, one poll at the expiry boundary | 0.006 | `bell`: separate load and bit set |
 | `bell_publishes_command`: observing a bell permits an immediate pop with both flags | One thread identity, two posts, one push, ring and poll | 0.004 | `publish`: ring before push |
+| `racing_flags`: a second flag publishes its argument or queues a fresh batch | Two posts, one racing drain and one final drain | - | `post` and `take`: separately relax the flag OR and swap |
 | `grace_period`: a passing grace period observes the reader's completion | Two active CPUs, one retirement, one mark each, final idle | 0.008 | `grace`: omit the second CPU; `mark`: relaxed quiescence store |
 
 In `slot_reuse` the relaxed witness follows the slot read and precedes the head store. The writer checks it after the acquire and before the third store. Its preliminary relaxed head probe avoids pushing into a full queue. If the slot is still busy the writer completes after join. The combined #503 case models `cmd::post` and `take_batch` with one `AtomicU8`. The bell path checks the queue before join; only the pending SGI path defers draining.
+
+For #972 the extractor turns the early return in `post` into a decision to skip the push and copies the swap from `take_batch`. In `racing_flags` the second argument is written after the first push. A drainer seeing both bits must see that argument before join, through the release OR and acquire swap. A post after the swap sees zero and owes a second queue entry. The final drain checks that entry and its flag exactly once.
 
 The ring assumes a single writer and a single reader; the drain after join takes over the reader role. The idle hook records the SGI decision and holds the timer fixed. The model excludes timer policy, interrupt delivery, repeated wraps, lock implementation, idle re-entry into a read section, pointer reclamation and allocator reuse. Each control must fail at its named assertion; a compilation failure fails the suite.
 
