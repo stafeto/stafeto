@@ -122,8 +122,18 @@ pub struct ZcFrame {
 /// The most bytes of headers a frame of the zero-copy path has: Ethernet, IPv4 without options and
 /// TCP with the longest options.
 pub const ZC_HEAD_MAX: usize = 14 + 20 + 60;
-/// The frames of one consumer the device may hold at a time.
-pub const ZC_FLY: usize = 32;
+/// The frames of one consumer the device may hold at a time: as many as the buffers of sending a
+/// consumer may hold (`routed::consumer_cap`, at most `TX_BUFFERS - JUMBO_STACK_SHARE`, one
+/// buffer for each frame), so that the share of buffers is the limit and this is none. A smaller
+/// number would stop the frames of a ring while the switch still counts them as work (its last
+/// look finds them, and it runs the pass again at once, over and over, until the device
+/// completes a frame): the passes of the switch came twice as many with the bodies from the cells
+/// (`break-zc-fly-small`).
+pub const ZC_FLY: usize = if cfg!(feature = "break-zc-fly-small") {
+    32
+} else {
+    192
+};
 
 /// The bytes of the headers of the frame in `head` (its first bytes) the zero-copy path gives
 /// the device in the line: Ethernet, IPv4 without options and TCP or UDP. None for any other

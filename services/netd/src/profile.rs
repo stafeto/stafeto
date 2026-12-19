@@ -154,6 +154,15 @@ counters! {
     WakeTimer = "wake_timer",
     WakeIrq = "wake_irq",
     PollBegun = "poll_begun",
+    // The passes of the ENA switch that said another follows at once, by the terms of the reason
+    // (`routed::More`; a pass may count in several): frames of the wire wait, frames of consumers
+    // are left, a ring of the stack or a command is not empty, a consumer's last look found a
+    // frame, and the doorbells showed work with no other term.
+    MoreRx = "more_rx",
+    MoreConsumers = "more_consumers",
+    MoreRings = "more_rings",
+    MoreIdle = "more_idle",
+    MoreBells = "more_bells",
     // The maxima: the counters from here on are not differences.
     RingMax = "ring_max",
     IsrMax = "isr_max",

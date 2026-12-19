@@ -1100,6 +1100,22 @@ fn say_cost() {
         at(Counter::WakeIrq),
         at(Counter::PollBegun)
     );
+    // `p`: the passes of the switch and, of them, the ones that said another follows at once
+    // because frames of the wire wait, frames of consumers are left, or a ring of the stack or a
+    // command is not empty; `q`: because a consumer's last look found a frame, and because only
+    // the doorbells showed work (`routed::More`).
+    rt::println!(
+        "net: cost p {} {} {} {}",
+        at(Counter::StepSwitch),
+        at(Counter::MoreRx),
+        at(Counter::MoreConsumers),
+        at(Counter::MoreRings)
+    );
+    rt::println!(
+        "net: cost q {} {}",
+        at(Counter::MoreIdle),
+        at(Counter::MoreBells)
+    );
     // The time of the switch thread is read now: the stack thread's snapshot of it is old.
     if let Some((ran, system)) = ena_switch::times() {
         profile::store(Counter::SwitchRan, ran);

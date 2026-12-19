@@ -265,6 +265,21 @@ impl EnaSwitch {
                 if out.back {
                     lane.tell_back();
                 }
+                if out.why.rx {
+                    profile::count(Counter::MoreRx);
+                }
+                if out.why.consumers {
+                    profile::count(Counter::MoreConsumers);
+                }
+                if out.why.rings {
+                    profile::count(Counter::MoreRings);
+                }
+                if out.why.idle {
+                    profile::count(Counter::MoreIdle);
+                }
+                if out.why.bells {
+                    profile::count(Counter::MoreBells);
+                }
                 // The request stays with the alarm until this pass ends: the end of a polling
                 // that cancels the timer of its period sets it again.
                 self.alarm.begin();

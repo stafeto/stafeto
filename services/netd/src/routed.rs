@@ -47,6 +47,39 @@ use virtio_net::frames::MAX_FRAME;
 /// The account of the stack's own frames in the queue of sending.
 const STACK: usize = MAX_CONSUMERS;
 
+// The flight of a ring at the device is no limit of its own: the share of buffers (`consumer_cap`)
+// is, and the switch knows it (`books::blocked`).
+const _: () = assert!(
+    crate::switchlogic::ring::ZC_FLY >= crate::ring::TX_BUFFERS - crate::ring::JUMBO_STACK_SHARE
+        || cfg!(feature = "break-zc-fly-small")
+);
+
+/// The terms of the reason a pass says another follows at once (`Out::more`), each true when it
+/// holds, whatever the others say: the image of the measurement counts them to find what keeps a
+/// run of passes going (`Counter::MoreRx` and the ones after it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct More {
+    /// Frames of the wire wait and the lane has room for them.
+    pub rx: bool,
+    /// Frames of the consumers are left in their rings that the pass could not take (its budget
+    /// went, and they may still be taken).
+    pub consumers: bool,
+    /// SYNs that waited for a member went on (a full share) or the rings of the stack are not
+    /// empty (frames to send, buffers back) or a command waits.
+    pub rings: bool,
+    /// A consumer has a frame its last look found (`go_idle`).
+    pub idle: bool,
+    /// The doorbells of the wire show work and none of the terms above does.
+    pub bells: bool,
+}
+
+impl More {
+    /// Another pass follows.
+    pub const fn any(&self) -> bool {
+        self.rx || self.consumers || self.rings || self.idle || self.bells
+    }
+}
+
 /// What the caller of `Routed::step` does after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Out {
@@ -56,6 +89,8 @@ pub struct Out {
     pub lent: bool,
     /// Another step follows at once.
     pub more: bool,
+    /// The terms that made it so (`more` is their OR).
+    pub why: More,
     /// The queue is out of step: the admin side must reset the device.
     pub broken: bool,
     /// The switch put answers in `Commands::to_stack` that the stack has not looked at.
@@ -333,13 +368,13 @@ impl Routed {
         out.back = !queue.to_stack.is_empty();
         out.passed = self.passed;
         let more_rx = room > 0 && wire.rx_ready();
-        let mut more = more_rx
-            || more_c
-            || more_park
+        let more_rings = more_park
             || !lane.tx_sub.is_empty()
             || !lane.rx_back.is_empty()
             || !lane.tx_back.is_empty()
             || !queue.to_switch.is_empty();
+        let mut more = more_rx || more_c || more_rings;
+        let mut idle = false;
         if !more {
             // Whether the next pass comes from a timer with the interrupt closed (a consumer
             // runs), decided before the flags go up (they say it to the consumers).
@@ -357,10 +392,19 @@ impl Routed {
                 BATCH_QUIET,
             );
             // The consumers' flags go up before the last look at their rings.
-            more = self.go_idle(wire, queue);
+            idle = self.go_idle(wire, queue);
+            more = idle;
         }
         out.poll = self.polling && !more;
-        out.more = wire.bells(lane) || more;
+        let bells = wire.bells(lane);
+        out.why = More {
+            rx: more_rx,
+            consumers: more_c,
+            rings: more_rings,
+            idle,
+            bells: bells && !more,
+        };
+        out.more = bells || more;
         out
     }
 
@@ -2705,5 +2749,47 @@ mod tests {
             r.wire.submit(n, 60, STACK as u8),
             "the stack's frame finds room"
         );
+    }
+
+    /// A consumer that sends more frames than the old limit of 32 at the device, while the
+    /// device completes none of them: the switch takes them all, and no pass follows another
+    /// with nothing to take (each would find the frames still in the ring and run again). Fails
+    /// under `break-zc-fly-small`.
+    #[test]
+    fn frames_of_a_consumer_at_the_device_do_not_make_the_switch_run_again_and_again() {
+        let mut r = rig_llq(1500);
+        // The only consumer: its share of the buffers is the whole pool.
+        for c in [0u8, 1] {
+            assert!(
+                r.commands
+                    .to_switch
+                    .push(commands::Command::Detach { consumer: c })
+            );
+            r.step();
+            r.step();
+        }
+        r.model.set(|s| s.lose_tx_completions = true);
+        for _ in 0..40 {
+            r.send(2, &seg(2, 1000), sw::TX_FLAGS);
+        }
+        let mut idle_again = 0;
+        for _ in 0..12 {
+            // The clock moves, so that the period of the consumer has its time.
+            for _ in 0..40 {
+                nanos();
+            }
+            let sent = r.model.sent_frames().len();
+            let out = r.step();
+            assert_eq!(out.more, out.why.any(), "the terms are the reason");
+            if out.more && r.model.sent_frames().len() == sent {
+                idle_again += 1;
+            }
+        }
+        assert_eq!(
+            r.model.sent_frames().len(),
+            40,
+            "all the frames went to the device"
+        );
+        assert_eq!(idle_again, 0, "passes that run again and take nothing");
     }
 }
