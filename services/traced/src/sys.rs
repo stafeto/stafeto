@@ -12,6 +12,7 @@ use rt::handle::Resource;
 use rt::{Handle, sys};
 use traced::config::Collector;
 use traced::link::{Wire, WireError};
+use traced::names::Directory;
 use traced::reader::{BATCH, Batch, Rings};
 
 unsafe extern "C" {
@@ -154,6 +155,77 @@ impl Rings for KernelRings {
             head: b.head,
             torn: b.torn,
         })
+    }
+}
+
+impl KernelRings {
+    /// The directory of names, which asks the kernel through the same resource.
+    pub fn directory(&self) -> KernelDirectory {
+        KernelDirectory {
+            resource: Handle::borrowed(self.resource.raw()),
+        }
+    }
+}
+
+/// The kernel and the two services that name the processes.
+pub struct KernelDirectory {
+    resource: core::mem::ManuallyDrop<Handle<Resource>>,
+}
+
+impl Directory for KernelDirectory {
+    fn serial_of(&mut self, thread: u16) -> Option<u32> {
+        sys::thread_process(&self.resource, thread).ok()
+    }
+
+    /// The tables of init (pairs, through the start channel of the program) and of the process
+    /// service (triples, through the session of the program). A service that does not answer
+    /// leaves the names it would have given unknown.
+    fn refresh(&mut self, add: &mut dyn FnMut(u32, &[u8])) {
+        ask(
+            &posix_crt::parent(),
+            proto_init::SERIALS,
+            proto_init::VERSION,
+            false,
+            add,
+        );
+        if let Some(client) = posix_abi::process::try_client() {
+            ask(
+                client.session(),
+                proto_process::SERIALS,
+                proto_process::VERSION,
+                true,
+                add,
+            );
+        }
+    }
+}
+
+/// The pages of a table of serials, from the first, until the service says it has no more.
+fn ask(
+    channel: &Handle<rt::handle::Channel>,
+    method: u16,
+    version: u16,
+    triples: bool,
+    add: &mut dyn FnMut(u32, &[u8]),
+) {
+    use proto_wire::serials;
+    let mut first = 0;
+    // A table has far fewer pages than this; a service that never ends is left after them.
+    for _ in 0..32 {
+        let Ok(reply) = sys::send(channel, &serials::request(method, version, first)) else {
+            return;
+        };
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        let Ok((next, entries)) = serials::read_reply(reply.bytes(&mut buffer), triples) else {
+            return;
+        };
+        for entry in entries.iter().flatten() {
+            add(entry.serial, entry.name());
+        }
+        if next == serials::END {
+            return;
+        }
+        first = next;
     }
 }
 

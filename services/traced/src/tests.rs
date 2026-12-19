@@ -9,6 +9,7 @@ use crate::clock::Anchored;
 use crate::config;
 use crate::link::{Wire, WireError};
 use crate::live::Live;
+use crate::names::Directory;
 use crate::reader::fake::Fake;
 use std::collections::VecDeque;
 
@@ -160,10 +161,50 @@ fn live(sample: u32) -> Live {
     live
 }
 
+/// The kernel's table of thread numbers and the tables of the two services, in memory.
+struct Dir {
+    threads: Vec<(u16, u32)>,
+    init: Vec<(u32, &'static str)>,
+    process: Vec<(u32, &'static str)>,
+}
+
+impl Dir {
+    /// Thread 5 is in process 1, a program the process service made, thread 9 in process 2, init's
+    /// netd.
+    fn standard() -> Dir {
+        Dir {
+            threads: vec![(5, 1), (9, 2)],
+            init: vec![(2, "netd")],
+            process: vec![(1, "httpd")],
+        }
+    }
+}
+
+impl Directory for Dir {
+    fn serial_of(&mut self, thread: u16) -> Option<u32> {
+        Some(
+            self.threads
+                .iter()
+                .find(|t| t.0 == thread)
+                .map_or(0, |t| t.1),
+        )
+    }
+
+    fn refresh(&mut self, add: &mut dyn FnMut(u32, &[u8])) {
+        for (serial, name) in self.init.iter().chain(&self.process) {
+            add(*serial, name.as_bytes());
+        }
+    }
+}
+
 fn run(live: &mut Live, fake: &mut Fake, wire: &mut Collector, ms: u64) {
+    run_with(live, fake, wire, &mut Dir::standard(), ms);
+}
+
+fn run_with(live: &mut Live, fake: &mut Fake, wire: &mut Collector, dir: &mut Dir, ms: u64) {
     for step in 0..ms / 10 {
         let now_ms = step * 10;
-        live.pass(now_ms * 1000 + 5_000_000, now_ms, 4, fake, wire);
+        live.pass(now_ms * 1000 + 5_000_000, now_ms, 4, fake, dir, wire);
     }
 }
 
@@ -174,7 +215,7 @@ fn start(calls: u64) -> (Live, Fake, Collector) {
     };
     let mut wire = Collector::new(200);
     // The first pass reads the heads: the history before it is dropped.
-    live.pass(10, 0, 4, &mut fake, &mut wire);
+    live.pass(10, 0, 4, &mut fake, &mut Dir::standard(), &mut wire);
     add(&mut fake, &rings(calls, 1_000));
     (live, fake, wire)
 }
@@ -212,8 +253,15 @@ fn calls_in_the_rings_arrive_as_spans_with_parents() {
         assert_eq!(serve.start_unix_ns - call.start_unix_ns, 10_000);
         assert_eq!(serve.end_unix_ns, call.end_unix_ns);
     }
-    // A span is a call of thread 5 on thread 9, and only the numbers of threads, no more.
-    let allowed = ["caller.thread", "callee.thread", "thread"];
+    // A span is a call of thread 5 on thread 9: the numbers of the threads and the names of
+    // their programs, no more.
+    let allowed = [
+        "caller.thread",
+        "callee.thread",
+        "thread",
+        "process.executable.name",
+        "callee.process.executable.name",
+    ];
     for s in &r.spans {
         assert!(
             s.attributes
@@ -265,7 +313,14 @@ fn a_collector_that_is_down_costs_records_and_nothing_else() {
         add(&mut fake, &rings(50, 1_000_000 * (round + 1)));
         for step in 0..100u64 {
             let ms = round * 1000 + step * 10;
-            live.pass(ms * 1000 + 50_000_000_000, ms, 4, &mut fake, &mut wire);
+            live.pass(
+                ms * 1000 + 50_000_000_000,
+                ms,
+                4,
+                &mut fake,
+                &mut Dir::standard(),
+                &mut wire,
+            );
         }
     }
     assert_eq!(live.accepted(), 0);
@@ -314,9 +369,90 @@ fn sampling_keeps_a_share_of_the_calls() {
         rings: vec![(0, vec![word(1, 0, abi::STAMP_WFI, 0)]), (0, vec![])],
     };
     let mut wire = Collector::new(200);
-    live.pass(10, 0, 4, &mut fake, &mut wire);
+    live.pass(10, 0, 4, &mut fake, &mut Dir::standard(), &mut wire);
     add(&mut fake, &rings(200, 1_000));
     run(&mut live, &mut fake, &mut wire, 2000);
     let spans: usize = decoded(&wire).iter().map(|r| r.spans.len()).sum();
     assert!((60..150).contains(&spans), "{spans}");
+}
+
+fn text<'a>(span: &'a otlp::decode::Span, key: &str) -> Option<&'a str> {
+    span.attributes
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            otlp::decode::Any::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+}
+
+#[test]
+fn each_span_carries_the_name_of_the_program_of_its_thread() {
+    let (mut live, mut fake, mut wire) = start(10);
+    run(&mut live, &mut fake, &mut wire, 600);
+    let requests = decoded(&wire);
+    for pair in requests[0].spans.chunks(2) {
+        let (call, serve) = (&pair[0], &pair[1]);
+        // The caller is thread 5 (httpd, from the process service), the callee thread 9 (netd).
+        assert_eq!(text(call, "process.executable.name"), Some("httpd"));
+        assert_eq!(text(call, "callee.process.executable.name"), Some("netd"));
+        assert_eq!(text(serve, "process.executable.name"), Some("netd"));
+    }
+    assert_eq!(live.names.unnamed, 0, "{}", live.line());
+}
+
+#[test]
+fn a_thread_nobody_names_leaves_the_attribute_off_and_is_counted() {
+    let (mut live, mut fake, mut wire) = start(10);
+    // Thread 5 is free and thread 9 is in a process neither service knows.
+    let mut dir = Dir {
+        threads: vec![(9, 77)],
+        init: vec![],
+        process: vec![],
+    };
+    run_with(&mut live, &mut fake, &mut wire, &mut dir, 600);
+    let requests = decoded(&wire);
+    assert_eq!(requests[0].spans.len(), 20);
+    for s in &requests[0].spans {
+        assert!(text(s, "process.executable.name").is_none());
+    }
+    // Both endpoints of the 10 calls, and the line says so.
+    assert_eq!(live.names.unnamed, 20);
+    assert!(live.line().contains("unnamed 20"), "{}", live.line());
+}
+
+#[test]
+fn a_number_that_passed_to_another_process_gets_the_name_of_its_new_process() {
+    let (mut live, mut fake, mut wire) = start(4);
+    let mut dir = Dir::standard();
+    run_with(&mut live, &mut fake, &mut wire, &mut dir, 600);
+    // Thread 9 now runs the program of process 3.
+    dir.threads[1].1 = 3;
+    dir.process.push((3, "nginx"));
+    add(&mut fake, &rings(4, 2_000_000));
+    for step in 60..120u64 {
+        live.pass(
+            step * 10_000 + 5_000_000,
+            step * 10,
+            4,
+            &mut fake,
+            &mut dir,
+            &mut wire,
+        );
+    }
+    let names: Vec<_> = decoded(&wire)
+        .iter()
+        .flat_map(|r| r.spans.iter().filter(|s| s.name == "ipc.serve"))
+        .filter_map(|s| text(s, "process.executable.name").map(str::to_owned))
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| *n == "netd").count(),
+        4,
+        "{names:?}"
+    );
+    assert_eq!(
+        names.iter().filter(|n| *n == "nginx").count(),
+        4,
+        "{names:?}"
+    );
 }

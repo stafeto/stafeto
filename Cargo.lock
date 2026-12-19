@@ -2117,7 +2117,11 @@ dependencies = [
  "levels",
  "libc-ffi",
  "otlp",
+ "posix-abi",
  "posix-crt",
+ "proto-init",
+ "proto-process",
+ "proto-wire",
  "rt",
 ]
 

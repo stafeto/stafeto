@@ -148,6 +148,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         rt::println!("traced: the kernel has no time stamps, nothing is sent");
         idle()
     };
+    let mut directory = rings.directory();
     let hz = rt::time::frequency();
     let start = rt::time::now();
     let seed = start ^ sys::realtime_ns().unwrap_or(0).rotate_left(21);
@@ -170,7 +171,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
             anchored_ms = now_ms;
             anchor(&mut live);
         }
-        live.pass(now, now_ms, BATCHES, &mut rings, &mut wire);
+        live.pass(now, now_ms, BATCHES, &mut rings, &mut directory, &mut wire);
         if now_ms - reported_ms >= REPORT_MS {
             reported_ms = now_ms;
             let total = live.spans() + live.read() + live.dropped();

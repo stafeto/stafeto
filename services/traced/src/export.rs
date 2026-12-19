@@ -3,13 +3,17 @@
 
 //! From finished calls to queued OTLP requests. Each call becomes two spans: `ipc.call` (client)
 //! and its child `ipc.serve` (server), in one trace. The attributes are the numbers of the two
-//! threads, which the kernel's rings carry (no name is known to the reader). Calls wait in a
+//! threads, which the kernel's rings carry, and `process.executable.name` of the program that
+//! runs each thread, when the services that made the processes name it (`names`): on the call the
+//! caller's name, with the callee's as `callee.process.executable.name`, and on the serve the
+//! callee's. A thread with no name leaves the attribute off. Calls wait in a
 //! bounded list and go out as one request when 64 calls (128 spans) are ready or the oldest has
 //! waited 250 ms. A request that finds the queue of the sender full is dropped and counted.
 
 use crate::calls::Call;
 use crate::clock::Clock;
 use alloc::collections::VecDeque;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use otlp::sender::{Error as QueueError, Sender};
@@ -19,6 +23,9 @@ pub const BATCH_CALLS: usize = otlp::MAX_SPANS / 2;
 pub const FLUSH_MS: u64 = 250;
 pub const PENDING_CALLS: usize = 512;
 pub const SCOPE: &str = "stafeto.kernel.stamps";
+/// The attribute of the program that runs a thread, and that of the callee on the call.
+pub const NAME: &str = "process.executable.name";
+pub const CALLEE_NAME: &str = "callee.process.executable.name";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -33,8 +40,18 @@ pub struct Counts {
     pub encode_errors: u64,
 }
 
+/// A call with the names of the programs of its two threads, when they are known.
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub call: Call,
+    pub caller: Option<Rc<str>>,
+    pub callee: Option<Rc<str>>,
+}
+
 struct Timed {
     call: Call,
+    caller: Option<Rc<str>>,
+    callee: Option<Rc<str>>,
     start: u64,
     serve: u64,
     end: u64,
@@ -65,8 +82,9 @@ impl Exporter {
         self.waiting.len()
     }
 
-    pub fn submit(&mut self, calls: &[Call], clock: &Clock, now_ms: u64) {
-        for &call in calls {
+    pub fn submit(&mut self, calls: &[Named], clock: &Clock, now_ms: u64) {
+        for named in calls {
+            let call = named.call;
             let (Some(start), Some(serve), Some(end)) = (
                 clock.unix(call.start),
                 clock.unix(call.serve_start),
@@ -84,6 +102,8 @@ impl Exporter {
             }
             self.waiting.push_back(Timed {
                 call,
+                caller: named.caller.clone(),
+                callee: named.callee.clone(),
                 start,
                 serve,
                 end,
@@ -100,18 +120,31 @@ impl Exporter {
             let n = self.waiting.len().min(BATCH_CALLS);
             let batch: Vec<Timed> = self.waiting.drain(..n).collect();
             self.oldest_ms = now_ms;
-            let call_attributes: Vec<[(&str, Value<'_>); 2]> = batch
+            let call_attributes: Vec<Vec<(&str, Value<'_>)>> = batch
                 .iter()
                 .map(|t| {
-                    [
+                    let mut a = alloc::vec![
                         ("caller.thread", Value::Int(i64::from(t.call.caller))),
                         ("callee.thread", Value::Int(i64::from(t.call.callee))),
-                    ]
+                    ];
+                    if let Some(name) = &t.caller {
+                        a.push((NAME, Value::Text(name)));
+                    }
+                    if let Some(name) = &t.callee {
+                        a.push((CALLEE_NAME, Value::Text(name)));
+                    }
+                    a
                 })
                 .collect();
-            let serve_attributes: Vec<[(&str, Value<'_>); 1]> = batch
+            let serve_attributes: Vec<Vec<(&str, Value<'_>)>> = batch
                 .iter()
-                .map(|t| [("thread", Value::Int(i64::from(t.call.callee)))])
+                .map(|t| {
+                    let mut a = alloc::vec![("thread", Value::Int(i64::from(t.call.callee)))];
+                    if let Some(name) = &t.callee {
+                        a.push((NAME, Value::Text(name)));
+                    }
+                    a
+                })
                 .collect();
             let mut spans = Vec::with_capacity(2 * n);
             for (i, t) in batch.iter().enumerate() {

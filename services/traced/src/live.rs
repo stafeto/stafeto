@@ -8,9 +8,10 @@
 use crate::calls::{Builder, Call};
 use crate::clock::{Anchored, Clock};
 use crate::config::Config;
-use crate::export::Exporter;
+use crate::export::{Exporter, Named};
 use crate::link::{Link, Wire};
 use crate::merge::Merger;
+use crate::names::{Directory, Names};
 use crate::reader::{Reader, Rings};
 use alloc::format;
 use alloc::string::String;
@@ -31,6 +32,8 @@ pub struct Live {
     sender: Sender,
     link: Link,
     scratch: Vec<Call>,
+    named: Vec<Named>,
+    pub names: Names,
     pub passes: u64,
     pub clock_unsynced: u64,
 }
@@ -48,6 +51,8 @@ impl Live {
             sender: Sender::new(QUEUE),
             link: Link::new(seed as u32 ^ (seed >> 32) as u32),
             scratch: Vec::new(),
+            named: Vec::new(),
+            names: Names::new(),
             passes: 0,
             clock_unsynced: 0,
         })
@@ -70,6 +75,7 @@ impl Live {
         now_ms: u64,
         batches: usize,
         rings: &mut impl Rings,
+        directory: &mut impl Directory,
         wire: &mut impl Wire,
     ) {
         self.passes += 1;
@@ -80,7 +86,18 @@ impl Live {
         let (builder, scratch) = (&mut self.builder, &mut self.scratch);
         self.merger.release(watermark, |s| builder.feed(s, scratch));
         self.builder.expire(watermark, hz);
-        self.exporter.submit(&self.scratch, &self.clock, now_ms);
+        self.names.begin_pass();
+        self.named.clear();
+        for call in &self.scratch {
+            let caller = self.names.name(call.caller, now_ms, directory);
+            let callee = self.names.name(call.callee, now_ms, directory);
+            self.named.push(Named {
+                call: *call,
+                caller,
+                callee,
+            });
+        }
+        self.exporter.submit(&self.named, &self.clock, now_ms);
         self.exporter.flush(&mut self.sender, now_ms);
         let unix_ms = self.clock.unix(now).map(|ns| ns / 1_000_000);
         self.link.step(now_ms, unix_ms, wire, &mut self.sender);
@@ -94,7 +111,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed {} refreshes {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -115,6 +132,8 @@ impl Live {
             l.circuit_opens,
             self.clock_unsynced,
             self.clock.steps,
+            self.names.unnamed,
+            self.names.refreshes,
         )
     }
 

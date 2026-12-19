@@ -43,6 +43,9 @@ const SERVICE: &str = "otel-qemu";
 const BREAK_PORT: u16 = 4318;
 /// The calls the run must show at least, a request of the guest's `httpd` makes many.
 const MIN_CALLS: usize = 20;
+/// The programs whose names the spans must carry: the network service (init's table) and the
+/// program that makes the requests (the process service's).
+const WANTED_NAMES: &[&str] = &["netd", "httpd"];
 /// The time the collector may take to hold the spans of the run after its traffic.
 const SPANS_WITHIN: Duration = Duration::from_secs(60);
 /// The least of the records the reader may leave unread when the line of counters is told.
@@ -55,12 +58,17 @@ pub enum Fault {
     DropEverySecond,
     NoRetry,
     IgnoreConfig,
+    /// Init gives the pairs of serial and name shifted by one record.
+    InitShift,
+    /// The process service has its method SERIALS off.
+    ProcessOff,
 }
 
 impl Fault {
+    /// The feature of `traced` the fault is built with.
     fn feature(self) -> Option<&'static str> {
         match self {
-            Fault::None => None,
+            Fault::None | Fault::InitShift | Fault::ProcessOff => None,
             Fault::DropEverySecond => Some("break-drop-every-second"),
             Fault::NoRetry => Some("break-no-retry"),
             Fault::IgnoreConfig => Some("break-ignore-config"),
@@ -73,28 +81,45 @@ impl Fault {
             Fault::DropEverySecond => "boot-otel-live-drop.img",
             Fault::NoRetry => "boot-otel-live-no-retry.img",
             Fault::IgnoreConfig => "boot-otel-live-ignore.img",
+            Fault::InitShift => "boot-otel-live-init-shift.img",
+            Fault::ProcessOff => "boot-otel-live-process-off.img",
         }
     }
 }
 
+/// Every image of the probe.
+const FAULTS: [Fault; 6] = [
+    Fault::None,
+    Fault::DropEverySecond,
+    Fault::NoRetry,
+    Fault::IgnoreConfig,
+    Fault::InitShift,
+    Fault::ProcessOff,
+];
+
 /// Whether `name` is one of the images of the probe: the files of the image of the shell with the
 /// network (`rootfs::twin`).
 pub fn is_image(name: &str) -> bool {
-    [
-        Fault::None,
-        Fault::DropEverySecond,
-        Fault::NoRetry,
-        Fault::IgnoreConfig,
-    ]
-    .iter()
-    .any(|f| f.image() == name)
+    FAULTS.iter().any(|f| f.image() == name)
 }
 
 /// The programs of the image: those of the shell with the network, init with the table that has
 /// `traced`, and `traced` itself.
 pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     let mut programs = net::programs().to_vec();
-    programs[0].3 = &["table-net-traced"];
+    // Init and the process service serve the serials of their processes (SERIALS).
+    programs[0].3 = match fault {
+        Fault::InitShift => &["table-net-traced", "trace", "break-serials-shift"],
+        _ => &["table-net-traced", "trace"],
+    };
+    for program in &mut programs {
+        if program.1 == "posix-process-service" {
+            program.3 = match fault {
+                Fault::ProcessOff => &["trace", "break-serials-off"],
+                _ => &["trace"],
+            };
+        }
+    }
     let features: &'static [&'static str] = match fault.feature() {
         Some(f) => Box::leak(vec![f].into_boxed_slice()),
         None => &[],
@@ -179,8 +204,15 @@ pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
     if posts[0].1 != posts[2].1 {
         return Err("the third request is not the first again, byte for byte".to_owned());
     }
-    let allowed = ["caller.thread", "callee.thread", "thread"];
+    let allowed = [
+        "caller.thread",
+        "callee.thread",
+        "thread",
+        "process.executable.name",
+        "callee.process.executable.name",
+    ];
     let mut calls = 0;
+    let mut named = std::collections::BTreeSet::new();
     for (n, (status, body)) in posts.iter().enumerate() {
         if body.len() > otlp::MAX_BATCH {
             return Err(format!("request {} is {} bytes", n + 1, body.len()));
@@ -219,6 +251,21 @@ pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
                     n + 1,
                     a.0
                 ));
+            }
+            for (key, value) in &s.attributes {
+                if key.ends_with("process.executable.name") {
+                    match value {
+                        otlp::decode::Any::Text(name) if !name.is_empty() => {
+                            named.insert(name.clone());
+                        }
+                        _ => {
+                            return Err(format!(
+                                "request {}: the name of a program is no text",
+                                n + 1
+                            ));
+                        }
+                    }
+                }
             }
             // The guest's clock is the host's, read at its start.
             let day = 86_400_000_000_000u64;
@@ -262,6 +309,17 @@ pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
                 return Err(format!("request {}: a call with no serve", n + 1));
             }
             calls += 1;
+        }
+    }
+    // The names come from the tables of init and of the process service: the programs the
+    // probe's traffic runs through must be among them.
+    if calls > 0 {
+        for want in WANTED_NAMES {
+            if !named.contains(*want) {
+                return Err(format!(
+                    "no span names the program {want:?} (the names seen: {named:?})"
+                ));
+            }
         }
     }
     Ok(calls)
@@ -523,6 +581,14 @@ pub fn breaks() -> Result<(), String> {
             "part 3: the third request is not the first again",
         ),
         (Fault::IgnoreConfig, "part 1: the collector got"),
+        (
+            Fault::InitShift,
+            "part 3: no span names the program \"netd\"",
+        ),
+        (
+            Fault::ProcessOff,
+            "part 3: no span names the program \"httpd\"",
+        ),
     ];
     for (fault, expect) in wanted {
         let (kernel, image) = build_all(fault)?;
@@ -549,12 +615,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [b] if b == "breaks" => breaks(),
         // The images alone, with no guest run: a check that they build.
         [b] if b == "build" => {
-            for fault in [
-                Fault::None,
-                Fault::DropEverySecond,
-                Fault::NoRetry,
-                Fault::IgnoreConfig,
-            ] {
+            for fault in FAULTS {
                 let (_, image) = build_all(fault)?;
                 println!("otel-live: built {}", image.display());
             }
@@ -590,7 +651,16 @@ mod tests {
     }
 
     fn body(service: &str, pairs: usize, attrs: bool) -> Vec<u8> {
-        let a = [("caller.thread", otlp::Value::Int(5))];
+        body_named(service, pairs, attrs, "httpd", "netd")
+    }
+
+    fn body_named(service: &str, pairs: usize, attrs: bool, caller: &str, callee: &str) -> Vec<u8> {
+        let a = [
+            ("caller.thread", otlp::Value::Int(5)),
+            ("process.executable.name", otlp::Value::Text(caller)),
+            ("callee.process.executable.name", otlp::Value::Text(callee)),
+        ];
+        let named = [("process.executable.name", otlp::Value::Text(callee))];
         let b = [("bad", otlp::Value::Int(1))];
         let mut spans = Vec::new();
         for i in 0..pairs {
@@ -616,7 +686,7 @@ mod tests {
                 kind: otlp::Kind::Server,
                 start_unix_ns: NOW + 10,
                 end_unix_ns: NOW + 100,
-                attributes: &[],
+                attributes: &named,
                 status: otlp::Status::Unset,
             });
         }
@@ -633,6 +703,27 @@ mod tests {
             (503, body(SERVICE, 1, false)),
             (200, first),
         ]
+    }
+
+    fn posts_named(caller: &str, callee: &str) -> Vec<(u16, Vec<u8>)> {
+        let first = body_named(SERVICE, 3, false, caller, callee);
+        vec![
+            (503, first.clone()),
+            (503, body_named(SERVICE, 1, false, caller, callee)),
+            (200, first),
+        ]
+    }
+
+    #[test]
+    fn spans_that_do_not_name_the_programs_of_the_run_fail() {
+        assert_eq!(judge(&posts_named("httpd", "netd"), NOW), Ok(3));
+        // A shifted table names another program for the network service.
+        let shifted = judge(&posts_named("httpd", "datafs"), NOW).unwrap_err();
+        assert!(shifted.contains("no span names"), "{shifted}");
+        // A table that is off leaves the caller with no name.
+        assert!(judge(&posts_named("", "netd"), NOW).is_err());
+        let other = judge(&posts_named("busybox", "netd"), NOW).unwrap_err();
+        assert!(other.contains("httpd"), "{other}");
     }
 
     #[test]

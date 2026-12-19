@@ -148,6 +148,9 @@ pub struct Record<P> {
     /// The name `ps` shows: the last component of the path of its program
     /// (SpawnStart, ExecCommit), its parent's until then.
     pub name: [u8; proto_process::NAME_LEN],
+    /// The serial the kernel gave to its process (feature `trace`, #952), 0 for none.
+    #[cfg(feature = "trace")]
+    pub serial: u32,
     /// The name of the exec that ExecStart began.
     pub next_name: [u8; proto_process::NAME_LEN],
     /// The nice value (setpriority), -20 to 19: its parent's at birth.
@@ -625,6 +628,8 @@ impl<P> Records<P> {
                 self.records[p].as_ref().unwrap().name
             }),
             next_name: [0; proto_process::NAME_LEN],
+            #[cfg(feature = "trace")]
+            serial: 0,
             memlock: parent.map_or(
                 proto_process::Limit {
                     soft: u64::MAX,

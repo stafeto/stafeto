@@ -35,6 +35,10 @@ levels = { path = "../../lib/levels" }
 
 # The program alone runs on stafeto.
 [target.'cfg(target_os = "none")'.dependencies]
+posix-abi = { path = "../../lib/posix-abi" }
+proto-init = { path = "../../proto/init" }
+proto-process = { path = "../../proto/process" }
+proto-wire = { path = "../../proto/wire" }
 libc-ffi = { path = "../../tests/libc-ffi" }
 posix-crt = { path = "../../lib/posix-crt" }
 rt = { path = "../../lib/rt" }

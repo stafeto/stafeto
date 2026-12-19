@@ -20,6 +20,7 @@ pub mod export;
 pub mod link;
 pub mod live;
 pub mod merge;
+pub mod names;
 pub mod reader;
 
 #[cfg(test)]

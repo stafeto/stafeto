@@ -219,6 +219,13 @@ net-rc = []
 table-net-probe = []
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
+# `trace`: init serves SERIALS, the serials the kernel gave to the processes of its records and the
+# names of the records, to a record with the resource `trace` (the names of the spans of `traced`,
+# #952). The normal build has none of it.
+trace = []
+# Deliberate breakage of SERIALS (xtask otel-live breaks): the pairs are shifted by one record, so
+# a serial goes with the name of the next record.
+break-serials-shift = ["trace"]
 # The image of the probe of the cache of file data blocks (xtask nginx-probe cache): the shell with the
 # network service, the Virtio disk and the data file service.
 table-nginx-cache = []
