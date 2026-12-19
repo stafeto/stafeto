@@ -174,6 +174,7 @@ mod repo;
 mod resign;
 mod ring;
 mod rootfs;
+mod rta;
 mod rtbench;
 mod rtbench2;
 mod rtbench_check;
@@ -2556,6 +2557,8 @@ commands:
             disk of 512 MiB, target/store-<image>.img, is attached, and
             --fresh-store makes it new
   kani      check the kcore proofs on the host (see docs/kani.md)
+  interleave  check two-CPU protocols and their controls with Loom (docs/verification.md)
+  rta       compute service response times by image and CPU (docs/levels.md)
   test [--jobs N] host tests, then boot checks, the console dialog, init
             tests and kernel tests in QEMU; N boots at a time (half the
             cores by default; 1 runs them one after the other)
@@ -2730,6 +2733,7 @@ commands:
             of the fingerprints instead; `--previous INDEX` carries the packages whose recipe did not
             change from a published index (docs/packages.md)
   repo      build the package files and a signed repository of them in target/repo
+            --repository NAME sets the signed index name (default stafeto)
             (`--check` checks one; `--no-sources` skips the source archives; `--dir D` puts it
             in another directory, which must be empty or new, or under target/; `--previous INDEX`
             carries; `--from DIR [--storage | --relative]` writes the index of the files of DIR without a
@@ -2951,6 +2955,7 @@ commands:
             and HTTPS from the stack in its process: 200 requests, the wake, a
             reload under load, a worker killed, the quit under a download, the
             worker under nobody
+  nginx-probe burst [break]     check 64 guest connections to two nginx workers
   nginx-probe [steps] [MACHINE] run nginx in the guest from ash (boot-nginx-probe.img):
             a master and four workers under nobody with SO_REUSEPORT, 200 requests
             over 16 connections that stay open, 256 KiB answers by digest through
@@ -2978,6 +2983,8 @@ commands:
             of the guest; one file per step in target/net-bench/<time>/,
             `--resume DIR` repeats nothing done; see docs/net-bench.md
   net-trace run [net-bench run options] | show [--worst N] FILE|DIR...
+            perfetto FILE|DIR... -o OUT.pftrace writes a host timeline
+            otlp FILE|DIR... -o OUT.bin writes a local replay of service and program spans
             where the time of a request goes: `run` is `net-bench run --trace` (needs
             STAFETO_TRACE=1 for the build of the images with the time stamps along the packet
             path, lib/trace) and the table of each path's segments (median, p90, p99, share
@@ -3188,6 +3195,8 @@ fn main() {
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("kani") => kani(),
+        Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
+        Some("rta") => rta::run(),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
         Some("kernel-test") => {
             let variant = if args.get(2).is_some_and(|a| a == "icount") {
@@ -13370,6 +13379,8 @@ fn host_tests() -> Result<(), String> {
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
+        "otlp",
+        "--package",
         "abi",
         "--package",
         "bootimg",
@@ -16708,6 +16719,10 @@ fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
         "clippy",
+        "--package",
+        "otlp",
+        "--package",
+        "pbw",
         "--package",
         "abi",
         "--package",

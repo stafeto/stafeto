@@ -42,9 +42,11 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 /// loop's own code and the entries.
 const HOT: &str = "pc_probe_hot";
 const COLD: &str = "pc_probe_cold";
-/// The hot loop's share of all samples; the probe's own `__rt_main` loop takes some (17 % in a
-/// run under host load), so the split of hot against cold is the sharper test.
-const HOT_MIN_PERCENT: u64 = 60;
+/// The hot loop's share of all samples. The probe's own `__rt_main` loop takes a share that
+/// varies with host load (17 % and 36 % in two full runs of ci), so the floor only rules out a
+/// sampler that misses the spin; the split of hot against cold and the hot loop on top are the
+/// tests of attribution.
+const HOT_MIN_PERCENT: u64 = 40;
 /// The hot loop's share of the samples of the hot and the cold loop together: the probe spends
 /// nine tenths of the spin in the hot one.
 const HOT_OF_PAIR_MIN_PERCENT: u64 = 80;

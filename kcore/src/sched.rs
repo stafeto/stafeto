@@ -684,6 +684,10 @@ impl<T: Linked> ReadyQueue<T> {
             l.next = Some(head);
             link(tail).next = Some(t);
             link(head).prev = Some(t);
+            #[cfg(all(kani, feature = "break-kani-fifo"))]
+            {
+                self.heads[level] = Some(t);
+            }
         }
     }
 
@@ -1887,6 +1891,32 @@ mod proofs {
         assert!(q.first(probe).is_some() == (q.mask() & (1 << probe) != 0));
         let highest = a.max(b);
         assert!(q.top() == (highest != 0).then_some(highest));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn equal_level_fifo() {
+        let priority = level();
+        let mut a = Item(Link::new(priority));
+        let mut b = Item(Link::new(priority));
+        let mut c = Item(Link::new(priority));
+        let items = [
+            NonNull::from(&mut a),
+            NonNull::from(&mut b),
+            NonNull::from(&mut c),
+        ];
+        let mut q = ReadyQueue::new();
+        // SAFETY: the three distinct locals stay fixed through removal.
+        unsafe {
+            for p in items {
+                q.push_tail(p);
+            }
+            for p in items {
+                ::core::assert!(q.first(priority) == Some(p));
+                q.remove(p);
+            }
+        }
+        ::core::assert!(q.mask() == 0);
     }
 
     #[kani::proof]

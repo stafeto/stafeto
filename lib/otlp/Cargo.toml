@@ -1,0 +1,16 @@
+[package]
+name = "otlp"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Bounded OTLP trace request encoder"
+
+[lib]
+bench = false
+
+[dependencies]
+abi = { path = "../abi" }
+pbw = { path = "../pbw" }
+trace = { path = "../trace" }

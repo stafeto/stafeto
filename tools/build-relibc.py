@@ -13,11 +13,14 @@ its own release profile (level 3): a program's size has no bound, its
 speed counts (rtbench). A stamp of the commit, the toolchain, the flags,
 clang and the cbindgen version makes a second run do nothing."""
 
+import argparse
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 
@@ -327,22 +330,26 @@ def local_head(env: dict) -> str:
     return output("git", "rev-parse", "HEAD", cwd=SOURCE, env=env)
 
 
-def toolchain(env: dict) -> None:
+def toolchain(env: dict, offline: bool = False) -> None:
     """The pinned nightly with rust-src, which -Z build-std compiles."""
     try:
         sysroot = output("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot", env=env)
     except subprocess.CalledProcessError:
         sysroot = ""
     if not sysroot or not (Path(sysroot) / "lib/rustlib/src/rust/library/Cargo.lock").exists():
+        if offline:
+            raise SystemExit(f"build-relibc: offline build needs {TOOLCHAIN} with rust-src")
         run("rustup", "toolchain", "install", TOOLCHAIN, "--profile", "minimal",
             "--component", "rust-src", env=env)
 
 
-def cbindgen(env: dict) -> Path:
+def cbindgen(env: dict, offline: bool = False) -> Path:
     """cbindgen of the pinned version under target/tools."""
     binary = TOOLS / "bin" / "cbindgen"
     if binary.exists() and output(binary, "--version", env=env) == f"cbindgen {CBINDGEN}":
         return binary
+    if offline:
+        raise SystemExit(f"build-relibc: offline build needs cbindgen {CBINDGEN} at {binary}")
     run("cargo", "install", "--locked", "--quiet", "--version", CBINDGEN, "--root", TOOLS,
         "--force", "cbindgen", cwd=ROOT, env=env)
     return binary
@@ -451,18 +458,47 @@ def headers(env: dict, generator: Path) -> None:
                        text=True)
 
 
-def main() -> None:
+def from_archive(archive: Path) -> None:
+    """Use the full commit in git archive's global PAX header before extracting."""
+    global WORK, SOURCE, BUILD, SYSROOT, STAMP
+    if LOCAL or any(os.environ.get(k) for k in ("CI", "GITHUB_ACTIONS", "STAFETO_RELEASE")):
+        raise SystemExit("build-relibc: --source-archive conflicts with a local clone, CI or release build")
+    prefix = f"relibc-pin-{COMMIT[:8]}"
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            with tarfile.open(archive, "r:") as tar:
+                pin = tar.pax_headers.get("comment")
+                if pin != COMMIT:
+                    raise SystemExit(f"build-relibc: archive commit {pin or 'missing'}, expected {COMMIT}")
+                tar.extractall(Path(scratch) / "source", filter="data")
+        except (OSError, tarfile.TarError) as error:
+            raise SystemExit(f"build-relibc: cannot unpack {archive}: {error}") from error
+        SOURCE = Path(scratch) / "source" / prefix
+        if not (SOURCE / "Cargo.toml").is_file():
+            raise SystemExit(f"build-relibc: missing {prefix}/Cargo.toml in {archive}")
+        WORK = ROOT / "target" / "relibc-offline"
+        BUILD = Path(scratch) / "build"
+        SYSROOT = WORK / "sysroot"
+        STAMP = WORK / "stamp"
+        main(offline=True)
+
+
+def main(offline: bool = False) -> None:
     library = SYSROOT / "lib" / "libc.a"
     env = clean_env()
-    toolchain(env)
+    if offline:
+        env["CARGO_NET_OFFLINE"] = "true"
+        env["RUSTUP_AUTO_INSTALL"] = "0"
+    toolchain(env, offline)
     wanted = config(env)
     if library.exists() and STAMP.exists() and STAMP.read_text() == wanted:
         print(f"relibc ready: {SYSROOT}")
         return
     WORK.mkdir(parents=True, exist_ok=True)
     STAMP.unlink(missing_ok=True)
-    fetch(env)
-    generator = cbindgen(env)
+    if not offline:
+        fetch(env)
+    generator = cbindgen(env, offline)
     headers(env, generator)
     build(env)
     STAMP.write_text(wanted)
@@ -470,7 +506,13 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-archive", type=Path, help="offline build from the release's relibc tar")
+    args = parser.parse_args()
     try:
-        main()
+        if args.source_archive:
+            from_archive(args.source_archive)
+        else:
+            main()
     except subprocess.CalledProcessError as error:
         sys.exit(f"build-relibc: {error}")

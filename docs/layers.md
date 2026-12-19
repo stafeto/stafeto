@@ -50,7 +50,13 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Sockets of the network service | 1,280 | `socket` is ENOBUFS |
 | Descriptors of one process | 1,024 | EMFILE |
 | Clones of one root in the network service | 255 | the clone is refused (LimitReached of the kernel) |
-| Backlog of `listen` | 16 | the queue of a stream socket holds 16 at most |
+| Backlog of `listen` | 32 | each listener holds up to 32 half-open and established connections together |
+
+Each `SO_REUSEPORT` listener gets its own queue. Two warmed nginx workers can hold 64 connections before either calls `accept` (#957). The service clamps the requested backlog to 1 through 32. Each queue entry uses a place from the existing 1,280-socket pool. The extra 16 indices per description cost `16 * 2 * 1280 = 40960` bytes per stack instance. Filling both workers' queues for one port uses 32 additional places, up to 1 MiB of existing buffer capacity at 16 KiB per direction. Other listeners and live sockets compete for the same places.
+
+One listener scan visits at most 32 entries, up from 16, including the search for a ready connection, room recount and replacement search. A group-wide reap or stale handshake search visits up to `16 * 32 = 512` entries per pass. Rebuilding still costs at most four attempts per SYN or build step. With room available a full queue takes eight build steps. The service time limit stays unchanged.
+
+`cargo xtask nginx-probe burst` holds two fresh workers off `accept` while the guest starts 64 nonblocking loopback connections. It checks for a first-drop report and counts connections taking over 500 ms as a retry indicator. `cargo xtask nginx-probe burst break` restores the old clamp and should fail with two full queues. The controlled pause tests capacity; live results depend on how quickly the workers drain their queues.
 
 A tree of processes is bounded by its share of clones (`ROOT_CLONES` of the service) and holds at most one verified reserved place. A tree at its share gets the refusal of the service, as before the reserve; the places kept for the root stay free for the SESSION through the root with which a loader gives a started program (a set-ID program among them) its session, so a client that fills the table cannot stop the next start.
 

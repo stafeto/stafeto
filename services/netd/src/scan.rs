@@ -10,6 +10,7 @@
 //! and a burst of UDP datagrams to closed ports does not keep a SYN from its
 //! SYN-ACK.
 
+use crate::reuse::{Groups, Members};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::phy::{ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp;
@@ -213,6 +214,10 @@ struct Rig<'a> {
 }
 
 fn rig() -> Rig<'static> {
+    listening(LISTEN_PORT)
+}
+
+fn listening(port: u16) -> Rig<'static> {
     let storage = Box::leak(Box::new([SocketStorage::EMPTY; 4]));
     let mut wire = Wire::default();
     let mut config = Config::new(HardwareAddress::Ethernet(SERVER_MAC));
@@ -228,7 +233,7 @@ fn rig() -> Rig<'static> {
         let tx = tcp::SocketBuffer::new(Box::leak(vec![0u8; 2048].into_boxed_slice()));
         let mut socket = tcp::Socket::new(rx, tx);
         socket
-            .listen(IpEndpoint::new(IpAddress::Ipv4(SERVER), LISTEN_PORT))
+            .listen(IpEndpoint::new(IpAddress::Ipv4(SERVER), port))
             .unwrap();
         *slot = sockets.add(socket);
     }
@@ -305,6 +310,49 @@ fn handshake(rig: &mut Rig<'_>, sport: u16, complete: bool) -> (Sent, u32) {
         assert!(out.is_empty(), "{out:?}");
     }
     (out[0], isn + 1)
+}
+
+#[test]
+fn two_workers_take_a_burst_before_any_accept() {
+    struct Pool([Vec<Rig<'static>>; 2]);
+    impl Pool {
+        fn free(&mut self, worker: usize) -> Option<&mut Rig<'static>> {
+            self.0[worker].iter_mut().find(|r| {
+                r.queue
+                    .iter()
+                    .any(|&h| r.sockets.get::<tcp::Socket>(h).state() == tcp::State::Listen)
+            })
+        }
+    }
+    impl Members for Pool {
+        fn usable(&mut self, worker: usize) -> bool {
+            self.free(worker).is_some()
+        }
+        fn confirm(&mut self, worker: usize) -> bool {
+            self.usable(worker)
+        }
+    }
+    let mut groups = Groups::new();
+    let group = groups.join([0; 4], 80, 1, 0).unwrap();
+    assert_eq!(groups.join([0; 4], 80, 1, 1).unwrap(), group);
+    let mut pool = Pool(std::array::from_fn(|_| {
+        (0..crate::queue::wanted(511) / 2)
+            .map(|_| listening(80))
+            .collect()
+    }));
+    let mut dropped = 0;
+    for sport in 10000..10064 {
+        let Some(worker) = groups.pick_member(group, &mut pool) else {
+            dropped += 1;
+            continue;
+        };
+        let rig = pool.free(worker).unwrap();
+        let replies = rig.feed(tcp_frame(sport, 80, TcpControl::Syn, 1000, None));
+        assert!(
+            matches!(replies.as_slice(), [Sent::Tcp(TcpControl::Syn, _, Some(1001), p)] if *p == sport)
+        );
+    }
+    assert_eq!(dropped, 0);
 }
 
 fn server_next(reply: Sent) -> u32 {

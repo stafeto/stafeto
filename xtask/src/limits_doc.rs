@@ -284,7 +284,10 @@ mod tests {
                     "Clones of one root in the network service",
                     source_const(netd, "ROOT_CLONES"),
                 ),
-                ("Backlog of `listen`", source_const(netd, "BACKLOG_MAX")),
+                (
+                    "Backlog of `listen`",
+                    source_const("services/netd/src/queue.rs", "BACKLOG_MAX"),
+                ),
             ],
         );
         // The descriptors of a process and of a session of the network service are one number.
