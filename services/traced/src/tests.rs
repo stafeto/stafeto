@@ -70,6 +70,8 @@ struct Collector {
     opened: u32,
     down: bool,
     stall: bool,
+    /// Takes one byte of each write.
+    trickle: bool,
 }
 
 impl Collector {
@@ -83,6 +85,7 @@ impl Collector {
             opened: 0,
             down: false,
             stall: false,
+            trickle: false,
         }
     }
 }
@@ -116,8 +119,9 @@ impl Wire for Collector {
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<usize, WireError> {
-        self.buffer.extend_from_slice(bytes);
-        Ok(bytes.len())
+        let n = if self.trickle { 1 } else { bytes.len() };
+        self.buffer.extend_from_slice(&bytes[..n]);
+        Ok(n)
     }
 
     fn read(&mut self, out: &mut [u8]) -> Result<usize, WireError> {
@@ -281,6 +285,24 @@ fn a_stalled_collector_times_out_and_does_not_hold_the_reader() {
     assert!(live.link_counts().timeouts >= 1, "{}", live.line());
     // The passes went on reading while the collector stalled.
     assert!(live.read() >= 80);
+}
+
+#[test]
+fn a_collector_that_takes_a_trickle_of_bytes_times_out_once() {
+    let (mut live, mut fake, mut wire) = start(40);
+    wire.trickle = true;
+    // The pass writes 8 bytes each 10 ms; the request is several KiB, so the write would last
+    // far past the second of the deadline, which holds for the whole write.
+    run(&mut live, &mut fake, &mut wire, 1500);
+    assert!(live.link_counts().timeouts >= 1, "{}", live.line());
+    assert_eq!(live.accepted(), 0);
+}
+
+#[test]
+fn no_budget_means_no_run() {
+    use crate::budget::{Run, decide};
+    assert_eq!(decide(true), Run::Go);
+    assert_eq!(decide(false), Run::Idle);
 }
 
 #[test]

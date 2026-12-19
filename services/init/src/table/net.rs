@@ -758,9 +758,9 @@ pub const TRACED: Record = Record {
     // most), the merge of the rings and the stack.
     quota: 1024 * PAGE,
     priority: levels::TRACED.level,
-    // One above the level the program works at: the layer's lock holders of the process sit
-    // above its main thread.
-    ceiling: levels::TRACED.ceiling + 1,
+    // One above the level the program works at (the row says so): the layer's lock holders of
+    // the process sit above its main thread.
+    ceiling: levels::TRACED.ceiling,
     console: true,
     trace: true,
     budgets: &[Budget::of("serve", levels::TRACED.budget())],

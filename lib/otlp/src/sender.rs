@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! OTLP/HTTP queue. The caller owns transport, deadlines and a nondecreasing
-//! clock in Unix milliseconds (also used for absolute Retry-After dates).
+//! OTLP/HTTP queue. The caller owns transport, deadlines and a nondecreasing clock in
+//! milliseconds (any epoch). An absolute Retry-After date is a Unix time, so `response_at` takes
+//! the Unix milliseconds of the same instant; `response` is the form for a caller whose clock is
+//! Unix milliseconds.
 
 use crate::MAX_BATCH;
 use alloc::{collections::VecDeque, format, vec::Vec};
@@ -97,22 +99,36 @@ impl Sender {
 
     /// Supply complete HTTP headers including the empty line. On malformed
     /// input the request remains pending until the transport reports failure.
+    /// The answer of the collector, for a caller whose clock `now_ms` is Unix milliseconds.
     pub fn response(
         &mut self,
         headers: &[u8],
         now_ms: u64,
         random: impl FnOnce() -> u32,
     ) -> Result<Outcome, Error> {
+        self.response_at(headers, now_ms, Some(now_ms), random)
+    }
+
+    /// The answer of the collector at `now_ms` of the caller's clock, which is `unix_ms`
+    /// Unix milliseconds (None when the realtime clock is not set: a Retry-After date is then
+    /// ignored and the backoff alone decides).
+    pub fn response_at(
+        &mut self,
+        headers: &[u8],
+        now_ms: u64,
+        unix_ms: Option<u64>,
+        random: impl FnOnce() -> u32,
+    ) -> Result<Outcome, Error> {
         if !self.pending {
             return Err(Error::NoRequest);
         }
-        let (code, wait) = parse(headers, now_ms)?;
+        let (code, wait) = parse(headers, unix_ms)?;
         if matches!(code, 429 | 502 | 503 | 504) {
             return self.retry(now_ms, wait, random);
         }
         self.pending = false;
         self.queue.pop_front();
-        Ok(if code == 200 {
+        Ok(if (200..300).contains(&code) {
             Outcome::Accepted
         } else {
             Outcome::Permanent(code)
@@ -194,7 +210,7 @@ fn date_ms(value: &str) -> Option<u64> {
     Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000)
 }
 
-fn parse(headers: &[u8], now_ms: u64) -> Result<(u16, u64), Error> {
+fn parse(headers: &[u8], unix_ms: Option<u64>) -> Result<(u16, u64), Error> {
     if headers.len() > MAX_HEADERS {
         return Err(Error::TooLarge);
     }
@@ -225,7 +241,7 @@ fn parse(headers: &[u8], now_ms: u64) -> Result<(u16, u64), Error> {
                 .parse::<u64>()
                 .ok()
                 .map(|s| s.saturating_mul(1000))
-                .or_else(|| date_ms(value).map(|t| t.saturating_sub(now_ms)))
+                .or_else(|| date_ms(value).map(|t| unix_ms.map_or(0, |now| t.saturating_sub(now))))
                 .unwrap_or(u64::MAX);
             wait = wait.max(delay);
         }
@@ -292,6 +308,53 @@ mod tests {
                 || 0
             ),
             Ok(Outcome::Exhausted)
+        );
+    }
+
+    #[test]
+    fn a_date_is_read_against_the_unix_clock_whatever_the_senders() {
+        // The sender's clock counts from the start of the program: 500 ms is 4 000 000 ms
+        // (1970-01-01 01:06:40) in Unix time, and the collector says 01:06:44.
+        let mut s = Sender::new(1);
+        s.enqueue("x", b"x", 0).unwrap();
+        s.poll(0).unwrap();
+        assert_eq!(
+            s.response_at(
+                b"HTTP/1.1 429 Busy\r\nRetry-After: Thu, 01 Jan 1970 01:06:44 GMT\r\n\r\n",
+                500,
+                Some(4_000_000),
+                || 0
+            ),
+            Ok(Outcome::RetryAt(4500))
+        );
+        // No realtime clock: the date is ignored and the backoff of a second decides.
+        s.poll(4500).unwrap();
+        assert_eq!(
+            s.response_at(
+                b"HTTP/1.1 429 Busy\r\nRetry-After: Thu, 01 Jan 1970 01:06:44 GMT\r\n\r\n",
+                4500,
+                None,
+                || 0
+            ),
+            Ok(Outcome::RetryAt(6500))
+        );
+    }
+
+    #[test]
+    fn any_2xx_is_accepted() {
+        for code in ["200 OK", "202 Accepted", "204 No Content"] {
+            let mut s = Sender::new(1);
+            s.enqueue("x", b"x", 0).unwrap();
+            s.poll(0).unwrap();
+            let head = format!("HTTP/1.1 {code}\r\n\r\n");
+            assert_eq!(s.response(head.as_bytes(), 1, || 0), Ok(Outcome::Accepted));
+        }
+        let mut s = Sender::new(1);
+        s.enqueue("x", b"x", 0).unwrap();
+        s.poll(0).unwrap();
+        assert_eq!(
+            s.response(b"HTTP/1.1 301 Moved\r\n\r\n", 1, || 0),
+            Ok(Outcome::Permanent(301))
         );
     }
 

@@ -99,8 +99,32 @@ fn anchor(live: &mut Live) -> Anchored {
     }
 }
 
+/// Puts the program under its budget before it does anything else: the wait for the file, the
+/// opening of the rings and every pass run under it. Without the budget (none given, or the bind
+/// refused) the program would run unbudgeted at level 2, which the contract of the level forbids,
+/// so it says so once and goes idle.
+fn bind_budget() {
+    let result = match (
+        posix_crt::take_serve_budget(),
+        rt::sys::self_thread_shared(),
+    ) {
+        (Some(budget), Ok(thread)) => rt::sys::thread_bind_budget(&thread, &budget)
+            .map_err(|e| alloc::format!("the budget is refused: {e:?}")),
+        _ => Err(alloc::string::String::from("has no budget")),
+    };
+    match traced::budget::decide(result.is_ok()) {
+        traced::budget::Run::Go => rt::println!("traced: runs under its budget"),
+        traced::budget::Run::Idle => {
+            let why = result.err().unwrap_or_default();
+            rt::println!("traced: {why}, nothing is read and nothing is sent");
+            idle()
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int {
+    bind_budget();
     let config = if cfg!(feature = "break-ignore-config") {
         // The deliberate break: the program sends to 10.0.2.2:4318, file or none.
         Config {
@@ -124,16 +148,6 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         rt::println!("traced: the kernel has no time stamps, nothing is sent");
         idle()
     };
-    match (
-        posix_crt::take_serve_budget(),
-        rt::sys::self_thread_shared(),
-    ) {
-        (Some(budget), Ok(thread)) => match rt::sys::thread_bind_budget(&thread, &budget) {
-            Ok(()) => rt::println!("traced: runs under its budget"),
-            Err(e) => rt::println!("traced: the budget is refused: {e:?}"),
-        },
-        _ => rt::println!("traced: has no budget"),
-    }
     let hz = rt::time::frequency();
     let start = rt::time::now();
     let seed = start ^ sys::realtime_ns().unwrap_or(0).rotate_left(21);

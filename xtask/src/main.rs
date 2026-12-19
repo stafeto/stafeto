@@ -13187,8 +13187,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
         // through a 503 twice; its breaks (a reader that drops records, a sender that does not
         // retry, a program that ignores the file) must each fail. Also in the group `net`.
-        job("net-otel-live", || otel_live::probe()),
-        job("net-otel-live breaks", || otel_live::breaks()),
+        job("net-otel-live", otel_live::probe),
+        job("net-otel-live breaks", otel_live::breaks),
         // The SSH server (Dropbear) of the image with the network service:
         // logins with a key from the host's `ssh`, the refusals of another
         // key and of long passwords, the command line of the server and the

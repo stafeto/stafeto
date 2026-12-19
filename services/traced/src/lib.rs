@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod budget;
 pub mod calls;
 pub mod clock;
 pub mod config;

@@ -3,7 +3,7 @@
 
 //! One HTTP exchange at a time over a plain TCP connection, as a state machine that never waits:
 //! each `step` makes the calls that would not block and returns. The connection serves one
-//! request and closes. Connect, write and read each have a deadline of a second. A failure goes
+//! request and closes. Connect, the whole write and the whole read each have a deadline of a second. A failure goes
 //! to the sender (`failed`), which retries with jitter within its lifetime; three failures in a
 //! row open a circuit for five seconds, so a collector that is down costs one connect an
 //! attempt window and no more. There is no TLS in this step.
@@ -118,7 +118,13 @@ impl Link {
     }
 
     /// Makes the progress that does not block.
-    pub fn step(&mut self, now: u64, wire: &mut impl Wire, sender: &mut Sender) {
+    pub fn step(
+        &mut self,
+        now: u64,
+        unix_ms: Option<u64>,
+        wire: &mut impl Wire,
+        sender: &mut Sender,
+    ) {
         for _ in 0..8 {
             match self.state {
                 State::Idle => {
@@ -159,10 +165,16 @@ impl Link {
                 State::Writing(sent, since) => match wire.write(&self.out[sent..]) {
                     Ok(n) if n > 0 => {
                         let sent = sent + n;
+                        // One deadline for the whole write: a collector that takes a byte a
+                        // second does not hold the link.
                         self.state = if sent == self.out.len() {
                             State::Reading(now)
+                        } else if now.saturating_sub(since) > IO_MS {
+                            self.counts.timeouts += 1;
+                            self.fail(now, wire, sender);
+                            return;
                         } else {
-                            State::Writing(sent, now)
+                            State::Writing(sent, since)
                         };
                     }
                     Ok(_) | Err(WireError::WouldBlock) => {
@@ -197,7 +209,7 @@ impl Link {
                             wire.close();
                             self.state = State::Idle;
                             let r = self.random();
-                            match sender.response(&self.headers[..end + 4], now, || r) {
+                            match sender.response_at(&self.headers[..end + 4], now, unix_ms, || r) {
                                 Ok(Outcome::Accepted) => {
                                     self.counts.accepted += 1;
                                     self.failures = 0;

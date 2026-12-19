@@ -281,6 +281,31 @@ pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
     Some((number("produced")?, number("read")?, number("lost")?))
 }
 
+/// `file` and `dir` are lines of `ls -ldn` for /etc/otel.conf and /etc, `uid` is what `id -u`
+/// says in the shell that wrote the file: both belong to the superuser, and no one else may write
+/// either.
+pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
+    for (name, line) in [("/etc/otel.conf", file), ("/etc", dir)] {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (Some(perms), Some(owner)) = (words.first(), words.get(2)) else {
+            return Err(format!("the listing of {name} is odd: {line:?}"));
+        };
+        if perms.len() < 10 {
+            return Err(format!("the listing of {name} is odd: {line:?}"));
+        }
+        if *owner != "0" {
+            return Err(format!("{name} is owned by uid {owner}, not 0"));
+        }
+        if perms.as_bytes()[5] == b'w' || perms.as_bytes()[8] == b'w' {
+            return Err(format!("{name} ({perms}) is writable by group or others"));
+        }
+    }
+    if uid.trim() != "0" {
+        return Err(format!("the shell that wrote the file runs as uid {uid}"));
+    }
+    Ok(())
+}
+
 /// The reader must have read or counted lost all it was given, less the last pass's backlog.
 pub fn conserved(produced: u64, read: u64, lost: u64) -> Result<(), String> {
     let slack = BACKLOG_FLOOR.max(produced / 20);
@@ -397,6 +422,32 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             Duration::from_secs(20),
         )
         .map_err(|e| format!("part 3: {e}"))?;
+        // The file names the place the spans go to: only the superuser may write it.
+        let mut listing = Vec::new();
+        for command in ["ls -ldn /etc/otel.conf", "ls -ldn /etc"] {
+            run.send(command)?;
+            let wanted = if command.ends_with("conf") {
+                "-rw"
+            } else {
+                "d"
+            };
+            let line = run
+                .expect_line(
+                    "the owner of the file",
+                    |l| l.starts_with(wanted),
+                    DIALOG_STEP,
+                )
+                .map_err(|e| format!("part 3: {e}"))?;
+            listing.push(line);
+            run.expect("# ", DIALOG_STEP)?;
+        }
+        run.send("echo UID $(id -u)")?;
+        let me = run
+            .expect_line("the uid", |l| l.starts_with("UID "), DIALOG_STEP)
+            .map_err(|e| format!("part 3: {e}"))?;
+        run.expect("# ", DIALOG_STEP)?;
+        file_is_private(&listing[0], &listing[1], me.trim_start_matches("UID "))
+            .map_err(|e| format!("part 3: {e}"))?;
         net_curl::requests(local(tcp), Instant::now())?;
         wait_for("the spans at the collector", SPANS_WITHIN, || {
             collector.posts().iter().filter(|p| p.status == 200).count() >= 1
@@ -518,6 +569,25 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_800_000_000_000_000_000;
+
+    #[test]
+    fn the_file_is_the_superusers_alone() {
+        let file = "-rw-r--r--    1 0        0               60 Dec 19 10:00 /etc/otel.conf";
+        let dir = "drwxr-xr-x    2 0        0                0 Dec 19 10:00 /etc";
+        assert_eq!(file_is_private(file, dir, "0"), Ok(()));
+        assert!(file_is_private(&file.replace("rw-r--r--", "rw-rw-rw-"), dir, "0").is_err());
+        assert!(file_is_private(file, &dir.replace("rwxr-xr-x", "rwxrwxrwx"), "0").is_err());
+        assert!(
+            file_is_private(
+                file,
+                &dir.replace("rwxr-xr-x    2 0 ", "rwxr-xr-x    2 1000"),
+                "0"
+            )
+            .is_err()
+        );
+        assert!(file_is_private(file, dir, "1000").is_err());
+        assert!(file_is_private("", dir, "0").is_err());
+    }
 
     fn body(service: &str, pairs: usize, attrs: bool) -> Vec<u8> {
         let a = [("caller.thread", otlp::Value::Int(5))];

@@ -82,7 +82,8 @@ impl Live {
         self.builder.expire(watermark, hz);
         self.exporter.submit(&self.scratch, &self.clock, now_ms);
         self.exporter.flush(&mut self.sender, now_ms);
-        self.link.step(now_ms, wire, &mut self.sender);
+        let unix_ms = self.clock.unix(now).map(|ns| ns / 1_000_000);
+        self.link.step(now_ms, unix_ms, wire, &mut self.sender);
     }
 
     /// One line of the counters for the console.
