@@ -94,7 +94,7 @@ fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
 }
 
 // Tindell, Burns and Wellings: finish successive jobs until the next
-// release falls outside the busy period. Charge blocking once per period.
+// release falls outside the busy period. Charge blocking once per busy period.
 fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
