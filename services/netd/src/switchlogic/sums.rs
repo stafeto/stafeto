@@ -43,6 +43,84 @@ pub fn prepare_tx(frame: &mut [u8]) -> Option<Csum> {
     fill_pseudo(frame)
 }
 
+/// The headers of a frame of the zero-copy path with `TX_SUM`, `head` the checked copy and `len`
+/// the frame's length: the segment gets the sum of the pseudo-header the checked addresses and
+/// the length make, and the device completes the rest (`ena::io::TxSum`: the lengths of the
+/// headers, TCP, the IPv4 header's own sum the consumer's). None for a frame that is no TCP of
+/// IPv4 (the entry is refused).
+pub fn seed_head(head: &mut [u8], len: usize) -> Option<ena::io::TxSum> {
+    let l4 = ETHERNET_HEADER + 20;
+    if head.len() < l4 + 18 || head[ETHERNET_HEADER] != 0x45 || head[ETHERNET_HEADER + 9] != 6 {
+        return None;
+    }
+    let off = usize::from(head[l4 + 12] >> 4) * 4;
+    // The segment ends where the IP packet does: the bytes the consumer left after it (the padding
+    // of a short frame) are no part of it, and no part of the sum of the pseudo-header.
+    let total = usize::from(u16::from_be_bytes([
+        head[ETHERNET_HEADER + 2],
+        head[ETHERNET_HEADER + 3],
+    ]));
+    let ip_end = ETHERNET_HEADER + total;
+    if ip_end > len || total < 20 {
+        return None;
+    }
+    let tcp_len = if cfg!(feature = "break-sum-uses-frame-len") {
+        len.checked_sub(l4)?
+    } else {
+        ip_end.checked_sub(l4)?
+    };
+    if !(20..=60).contains(&off) || tcp_len < off {
+        return None;
+    }
+    let word = |at: usize| u32::from(head[at]) << 8 | u32::from(head[at + 1]);
+    let mut sum = word(ETHERNET_HEADER + 12)
+        + word(ETHERNET_HEADER + 14)
+        + word(ETHERNET_HEADER + 16)
+        + word(ETHERNET_HEADER + 18)
+        + 6
+        + tcp_len as u32;
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    head[l4 + 16..l4 + 18].copy_from_slice(&(sum as u16).to_be_bytes());
+    Some(ena::io::TxSum {
+        l3_off: ETHERNET_HEADER as u8,
+        l3_len: 20,
+        l4_words: (off / 4) as u8,
+        l3_sum: false,
+        l4: Some(ena::io::L4::Tcp),
+        df: head[ETHERNET_HEADER + 6] & 0x40 != 0,
+        l4_partial: true,
+    })
+}
+
+/// What the device is asked of a frame of the stack whose segment sum is partial (the stack left
+/// the sum of the pseudo-header in the field, `partial` in the word of its ring): the lengths of
+/// the headers and the protocol, from the frame itself. None for a frame that is no TCP or UDP of
+/// IPv4 without options.
+pub fn tx_sum_of(frame: &[u8]) -> Option<ena::io::TxSum> {
+    let l4 = ETHERNET_HEADER + 20;
+    if frame.len() < l4 + 8 || frame[ETHERNET_HEADER] != 0x45 {
+        return None;
+    }
+    let (proto, words) = match frame[ETHERNET_HEADER + 9] {
+        6 if frame.len() >= l4 + 20 => (ena::io::L4::Tcp, frame[l4 + 12] >> 4),
+        17 => (ena::io::L4::Udp, 2),
+        _ => return None,
+    };
+    if !(2..=15).contains(&words) {
+        return None;
+    }
+    Some(ena::io::TxSum {
+        l3_off: ETHERNET_HEADER as u8,
+        l3_len: 20,
+        l4_words: words,
+        l3_sum: false,
+        l4: Some(proto),
+        df: frame[ETHERNET_HEADER + 6] & 0x40 != 0,
+        l4_partial: true,
+    })
+}
+
 /// Whether an entry of a consumer may say `TX_SUM`: only on a device with the offload, which
 /// ATTACH told the consumer. Without it the consumer sums its own segments, and the switch's
 /// step does not pay for the pass over the segment.

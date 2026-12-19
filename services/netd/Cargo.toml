@@ -26,6 +26,23 @@ bench = false
 [features]
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []
+# Deliberate breaks of the host tests (`cargo xtask ena-breaks`) of the frames the device reads
+# from the cells of a consumer (kernel decision llq, 2026-12-18): the headers in the line are read
+# from the cell after the check; a run of cells over the end of the array is taken; the entries
+# are free when the frame is queued; a consumer leaves while the device holds its frames.
+break-zc-header-from-cell = []
+break-zc-cell-unchecked = []
+break-zc-free-before-completion = []
+break-zc-unpin-in-flight = []
+break-zc-copies-body = []
+break-sum-uses-frame-len = []
+break-sum-big-refused = []
+break-stack-sum-ignored = []
+break-zc-complete-any = []
+break-zc-reset-early = []
+break-zc-checks-twice = []
+# The ring of a consumer holds 32 frames at the device (the switch runs its pass again and again while frames wait for a completion).
+break-zc-fly-small = []
 # The ENA service exits once, 40 s into the uptime, so that init stops the device and starts it again (`cargo xtask aws image --ena-break-exit`).
 ena-break-exit = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): an acknowledgement that

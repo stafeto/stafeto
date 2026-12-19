@@ -40,6 +40,14 @@ impl Fake {
         self.masks.insert((at, BAR0 + 4 * index), !(size - 1));
     }
 
+    /// A 32-bit prefetchable memory BAR of `size` at `base`.
+    pub fn mem32_prefetchable(&mut self, at: Address, index: usize, base: u32, size: u32) {
+        self.words
+            .insert((at, BAR0 + 4 * index), (base & !0xF) | 0b1000);
+        self.masks
+            .insert((at, BAR0 + 4 * index), !(size - 1) & !0xF);
+    }
+
     /// A 64-bit prefetchable memory BAR of `size` at `base`.
     pub fn mem64(&mut self, at: Address, index: usize, base: u64, size: u64) {
         let low = (base as u32 & !0xF) | 0b1100;
@@ -86,6 +94,14 @@ impl Config for Fake {
 }
 
 pub const ENA: Address = Address::new(0, 5, 0);
+
+/// The functions of a c6g.medium (the neighbour of 2026-12-18): those of the t4g with a
+/// prefetchable BAR 2 of 1 MiB on the ENA, the window of its low latency queues.
+pub fn c6g() -> Fake {
+    let mut f = t4g();
+    f.mem32_prefetchable(ENA, 2, 0x8000_0000, 0x10_0000);
+    f
+}
 
 /// The functions of a t4g.small (`fixtures/graviton-t4g/pci.txt`).
 pub fn t4g() -> Fake {

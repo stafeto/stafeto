@@ -32,7 +32,7 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// KERNEL_STATS takes the system resource with KSTATS and returns
 /// abi::KernelStats in x1-x9 (spec 16). MEMORY takes a memory object's
 /// handle, a device window's too, with any rights and returns
-/// abi::MemoryInfo in x1-x4. THREAD_STATE takes a thread's handle and
+/// abi::MemoryInfo in x1-x4 and abi::MEMORY_WRITE_COMBINE or 0 in x5. THREAD_STATE takes a thread's handle and
 /// returns abi::ThreadInfo in x1-x4, the ticks the thread has run in x5 (from
 /// each return to EL0, the entries for interrupts and the switches left out),
 /// those of them it spent in the kernel in x6 and the times the kernel took
@@ -90,6 +90,7 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_LOG => log_info(thread, a),
         abi::INFO_CPU => cpu_info(thread, a),
         abi::INFO_PROCESS_SHARES => process_shares(thread, a),
+        abi::INFO_DMA_PAGES => dma_pages(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
         _ => Err(Error::InvalidArgs),
@@ -158,7 +159,13 @@ fn kernel_stats_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error>
 fn memory_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[2])?;
     let m = lookup(thread, a[0], Rights::NONE, Object::memory)?;
-    Ok(Values::new(&memory::info(m).to_words()))
+    let w = memory::info(m).to_words();
+    let kind = if memory::is_write_combined(m) {
+        abi::MEMORY_WRITE_COMBINE
+    } else {
+        0
+    };
+    Ok(Values::new(&[w[0], w[1], w[2], w[3], kind]))
 }
 
 /// SELF_THREAD: the one kind that acts. It inserts a new owned handle of the
@@ -231,6 +238,31 @@ fn msi_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[2])?;
     let m = lookup(thread, a[0], Rights::NONE, Object::msi)?;
     Ok(Values::new(&crate::msi::info(m).to_words()))
+}
+
+/// DMA_PAGES: x0 an MSI device with MANAGE, x2 the number of a pin, x3 the
+/// first page and x4 the count, 1 to abi::DMA_PAGES_MAX: the addresses of
+/// the pages a device reads them at, one word each, go to the start of the
+/// caller's message buffer, and x1 returns the count. INVALID_ARGS for a
+/// number with no pin, a range past the end of the object, a count outside
+/// the bounds and a caller with no message buffer (kernel decision llq,
+/// 2026-12-18). No page descriptor is written and no barrier made; the lists
+/// are read once for the run.
+fn dma_pages(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let device = lookup(thread, a[0], Rights::MANAGE, Object::msi)?;
+    if !(1..=abi::DMA_PAGES_MAX).contains(&a[4]) || thread::buffer_page(thread).is_none() {
+        return Err(Error::InvalidArgs);
+    }
+    let object = crate::msi::pinned(device, a[2]).ok_or(Error::InvalidArgs)?;
+    let end = a[3].checked_add(a[4]).ok_or(Error::InvalidArgs)?;
+    if end > memory::pages(object) as u64 {
+        return Err(Error::InvalidArgs);
+    }
+    let mut frames = [0u64; abi::DMA_PAGES_MAX as usize];
+    let count = a[4] as usize;
+    memory::frames(object, a[3] as usize, &mut frames[..count]);
+    thread::write_words(thread, 0, &frames[..count]);
+    Ok(Values::new(&[a[4]]))
 }
 
 /// LABEL: x2 is a handle of the channel of the labelled copy in x0, with

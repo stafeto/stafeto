@@ -928,6 +928,34 @@ const TESTS: &[(&str, TestFn)] = &[
     ),
     ("window_frames_never_go", calls::window_frames_never_go),
     (
+        "a_write_combined_window_maps_normal_nc_and_never_runs",
+        calls::a_write_combined_window_maps_normal_nc_and_never_runs,
+    ),
+    (
+        "a_write_combined_window_over_the_console_is_refused",
+        calls::a_write_combined_window_over_the_console_is_refused,
+    ),
+    (
+        "an_unknown_window_flag_is_refused",
+        calls::an_unknown_window_flag_is_refused,
+    ),
+    (
+        "a_pinned_object_outlives_its_last_handle_and_mapping",
+        calls::a_pinned_object_outlives_its_last_handle_and_mapping,
+    ),
+    (
+        "closing_the_device_lets_its_pins_go",
+        calls::closing_the_device_lets_its_pins_go,
+    ),
+    (
+        "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
+        calls::dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table,
+    ),
+    (
+        "dma_pages_of_a_contiguous_object_follow_its_block",
+        calls::dma_pages_of_a_contiguous_object_follow_its_block,
+    ),
+    (
         "windows_of_the_running_process_are_counted",
         calls::windows_of_the_running_process_are_counted,
     ),

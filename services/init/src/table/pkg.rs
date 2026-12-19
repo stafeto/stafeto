@@ -35,6 +35,7 @@ pub const PCI_WALK_QEMU: Record = Record {
         base: virtio_pci::qemu::ECAM,
         len: 0x10_0000,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     ..super::vz::PCI_WALK
@@ -95,6 +96,7 @@ pub const BLK: Record = Record {
             base: qemu::DISK_FUNCTION,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         Window {
@@ -102,6 +104,7 @@ pub const BLK: Record = Record {
             base: qemu::DISK.bar,
             len: qemu::DISK.len,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],
@@ -294,6 +297,7 @@ const NVME_QEMU_WINDOWS: &[Window] = &[
         base: 0,
         len: NVME_BAR_LEN,
         duplicate: false,
+        write_combine: false,
         at: At::Bar {
             id: QEMU_NVME_ID,
             index: 1,
@@ -305,6 +309,7 @@ const NVME_QEMU_WINDOWS: &[Window] = &[
         base: 0,
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: At::Config {
             id: QEMU_NVME_ID,
             index: 1,

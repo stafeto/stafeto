@@ -137,6 +137,20 @@ impl Attrs {
         }
     }
 
+    /// The attributes of the pages of a write-combined device window with
+    /// `access` (spec 7.4, kernel decision llq, 2026-12-18): Normal
+    /// Non-cacheable (AttrIndx 2), EL0 access, read-only for R, and never
+    /// executable at either level, whatever `access` says.
+    pub const fn user_device_wc(access: Access) -> Attrs {
+        Attrs {
+            memory: Memory::Uncached,
+            write: matches!(access, Access::ReadWrite),
+            kernel_exec: false,
+            user: !matches!(access, Access::None),
+            user_exec: false,
+        }
+    }
+
     /// Whether these are a program's pages with no access (`USER_NONE`,
     /// of any memory type): not for EL0, read-only, never executable.
     pub fn is_user_none(&self) -> bool {
@@ -710,6 +724,23 @@ mod tests {
             assert_eq!(d & SH_INNER, 0);
             let read_only = d & AP_READ_ONLY != 0;
             assert_eq!(read_only, access != Access::ReadWrite);
+        }
+    }
+
+    #[test]
+    fn user_device_wc_attrs_are_normal_nc_and_never_execute() {
+        for access in [
+            Access::None,
+            Access::Read,
+            Access::ReadWrite,
+            Access::ReadExec,
+        ] {
+            let attrs = Attrs::user_device_wc(access);
+            assert!(attrs.is_valid());
+            assert!(!attrs.user_exec && !attrs.kernel_exec);
+            let d = page_descriptor(0x8000_0000, attrs);
+            assert_eq!(attr_index(d), MAIR_UNCACHED);
+            assert_eq!(d & (PXN | UXN), PXN | UXN);
         }
     }
 

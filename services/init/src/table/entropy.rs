@@ -81,6 +81,7 @@ pub const RNG: Record = Record {
         base: TRANSPORT & !(PAGE - 1),
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     bindings: &[Binding {
@@ -124,6 +125,7 @@ pub const RNG_VZ: Record = Record {
             base: FUNCTION,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         Window {
@@ -131,6 +133,7 @@ pub const RNG_VZ: Record = Record {
             base: BAR,
             len: 8 * PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],

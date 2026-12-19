@@ -1676,7 +1676,15 @@ const TIMER_PORTION_ROWS: [&str; 4] = ["interrupt", "fire", "set", "timers_8192"
 const INTERRUPT_PATH_ROWS: [&str; 4] = ["driver", "bind", "ack", "portion"];
 /// The rows of the line of `device_windows_are_measured`, in its order
 /// (spec 15.3).
-const WINDOW_ROWS: [&str; 3] = ["create", "map", "release"];
+const WINDOW_ROWS: [&str; 7] = [
+    "create",
+    "map",
+    "release",
+    "pin",
+    "pages",
+    "unpin_all",
+    "msi_clean",
+];
 /// The rows of the line of `upcall_calls_are_measured`, in its order
 /// (spec 15.3).
 const UPCALL_ROWS: [&str; 5] = ["interrupt", "bind", "control", "request", "return"];
@@ -2051,6 +2059,15 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests with the breaks of the write-combined window
+    /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
+    /// of memory to a device (kernel decision llq, 2026-12-18): each fails
+    /// its own test (`cargo xtask llq-kernel`).
+    TestWindowWcIgnored,
+    TestWindowWcConsole,
+    TestDmaPinNoRef,
+    TestDmaPinWindow,
+    TestDmaPinTwice,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2189,7 +2206,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 98] = [
+    const ALL: [Variant; 103] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2243,6 +2260,11 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestWindowWcIgnored,
+        Variant::TestWindowWcConsole,
+        Variant::TestDmaPinNoRef,
+        Variant::TestDmaPinWindow,
+        Variant::TestDmaPinTwice,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2349,6 +2371,11 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
+            Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
+            Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
+            Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
+            Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2475,6 +2502,11 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
+            Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
+            Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
+            Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
+            Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -3062,6 +3094,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3166,6 +3199,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("llq-kernel") => llq_kernel(),
         Some("efi-time") => efi::time(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
@@ -3870,13 +3904,31 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 38] = [
+const ENA_BREAKS: [(&str, &str); 56] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
     ("pci", "break-cap-limit"),
     ("init", "break-bar-size"),
     ("init", "break-bar-offset"),
+    ("init", "break-table-wc-any-bar"),
+    ("ena", "break-llq-no-wmb"),
+    ("netd", "break-zc-header-from-cell"),
+    ("netd", "break-zc-cell-unchecked"),
+    ("netd", "break-zc-free-before-completion"),
+    ("netd", "break-zc-unpin-in-flight"),
+    ("netd", "break-zc-copies-body"),
+    ("netd", "break-sum-uses-frame-len"),
+    ("netd", "break-sum-big-refused"),
+    ("virtio-net", "break-port-sum-one-entry"),
+    ("netd", "break-stack-sum-ignored"),
+    ("netd", "break-zc-complete-any"),
+    ("netd", "break-zc-reset-early"),
+    ("netd", "break-zc-checks-twice"),
+    ("netd", "break-zc-fly-small"),
+    ("ena", "break-llq-no-reserve"),
+    ("ena", "break-llq-no-partial"),
+    ("ena", "break-llq-burst"),
     ("ena", "break-acq-phase"),
     ("ena", "break-aenq-head"),
     ("ena", "break-reset-wait"),
@@ -3912,7 +3964,7 @@ const ENA_BREAKS: [(&str, &str); 38] = [
 ];
 
 fn ena_breaks() -> Result<(), String> {
-    for package in ["pci", "ena", "init", "netd", "firmware-tree"] {
+    for package in ["pci", "ena", "init", "netd", "virtio-net", "firmware-tree"] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
@@ -4221,6 +4273,42 @@ fn its_slow() -> Result<(), String> {
         )),
         Ok(_) => Err("the wait that ignores a pending interrupt passed the kernel tests".into()),
     }
+}
+
+/// `cargo xtask llq-kernel`: each break of the kernel decision llq,
+/// 2026-12-18 fails the test that names it.
+fn llq_kernel() -> Result<(), String> {
+    for (variant, test) in [
+        (
+            Variant::TestWindowWcIgnored,
+            "a_write_combined_window_maps_normal_nc_and_never_runs",
+        ),
+        (
+            Variant::TestWindowWcConsole,
+            "a_write_combined_window_over_the_console_is_refused",
+        ),
+        (
+            Variant::TestDmaPinNoRef,
+            "a_pinned_object_outlives_its_last_handle_and_mapping",
+        ),
+        (
+            Variant::TestDmaPinWindow,
+            "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
+        ),
+        (
+            Variant::TestDmaPinTwice,
+            "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT_ITS, variant) {
+            Err(why) if why.contains(test) => {
+                println!("llq-kernel: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
 }
 
 /// `cargo xtask its-mapped`: the check of the mapping of an event that reads
@@ -12642,6 +12730,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("llq kernel", llq_kernel),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -14827,7 +14916,12 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         | Variant::TestIcountItsLoop
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
-        | Variant::TestItsMappedTrustsSent => {}
+        | Variant::TestItsMappedTrustsSent
+        | Variant::TestWindowWcIgnored
+        | Variant::TestWindowWcConsole
+        | Variant::TestDmaPinNoRef
+        | Variant::TestDmaPinWindow
+        | Variant::TestDmaPinTwice => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -14850,7 +14944,7 @@ const PORTION_LINES: [&str; 7] = [
 /// (kernel/src/obj.rs): a call by its number below 40, then the entries
 /// and the cleanup of each kind of object.
 fn obj_kind_name(kind: usize) -> String {
-    const ENTRIES: [&str; 18] = [
+    const ENTRIES: [&str; 20] = [
         "interrupt",
         "cleanup",
         "fault",
@@ -14869,6 +14963,8 @@ fn obj_kind_name(kind: usize) -> String {
         "drain",
         "clean msi",
         "clean budget",
+        "dma_pin",
+        "dma_unpin",
     ];
     match kind {
         0..40 => abi::Call::from_number(kind as u16)
@@ -19827,7 +19923,7 @@ mod tests {
             line("memory portions", &MEMORY_PORTION_ROWS, &memory),
             line("timer portions", &TIMER_PORTION_ROWS, &timers),
             line("interrupt path", &INTERRUPT_PATH_ROWS, &[1, 2, 3, 4]),
-            line("device window", &WINDOW_ROWS, &[1, 2, 3]),
+            line("device window", &WINDOW_ROWS, &[1, 2, 3, 0, 0, 0, 0]),
             line("upcall", &UPCALL_ROWS, &[1, 2, 3, 4, 5]),
             line("teardown portions", &TEARDOWN_ROWS, &teardown),
         ];

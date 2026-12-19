@@ -43,6 +43,8 @@ break-record-free = []
 break-overrun-ignore = []
 break-overrun-log-each = []
 break-bar-offset = []
+# A write-combined window is made over any BAR, prefetchable or not (`cargo xtask ena-breaks`).
+break-table-wc-any-bar = []
 # The planted fault of the probe `late-connect` (xtask late-connect): the watchdog of a service
 # counts the wait for a CONNECT init holds back as silence.
 break-watch-through-connect = []

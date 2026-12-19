@@ -19,9 +19,16 @@
 //!
 //! A device lives while references to it are left: its handles and the
 //! binding of each of its events.
+//!
+//! A device also holds up to `abi::DMA_PINS_MAX` pins, references to memory
+//! objects a driver hands to its device (`dma_pin`, kernel decision llq,
+//! 2026-12-18): the frames of a pinned object stay out of the allocator while
+//! the device lives, whatever becomes of the handles and mappings of the
+//! object, and the pins go in the last portion of the device's cleanup.
 
 use crate::arch::its::{self, Position};
 use crate::cleanup::{self, Item};
+use crate::memory::{self, Memory};
 use crate::obj::Guarded;
 use crate::object::{Live, Object, Refs};
 use crate::process::{self, Process};
@@ -49,13 +56,20 @@ pub struct Msi {
     bound: u64,
     /// The process whose pool holds it, and whose shell it holds.
     payer: NonNull<Process>,
+    /// The memory objects pinned to it, a reference each, under `OBJ`.
+    pins: [Option<NonNull<Memory>>; PINS],
     /// The wait of its portion for the MAPD with V = 0 to run.
     wait: Wait,
     /// Its place in the cleanup queue once nothing refers to it.
     cleanup: Item,
 }
 
+/// The pins of a device.
+const PINS: usize = abi::DMA_PINS_MAX as usize;
+
 const _: () = ::core::assert!(core::mem::align_of::<Msi>() == ITT_ALIGN);
+// Three devices go in a page of the pool of the creator's process.
+const _: () = ::core::assert!(3 * core::mem::size_of::<Msi>() <= 4096);
 // The poison of a device that went (Live::gone) reaches its count.
 const _: () = ::core::assert!(core::mem::offset_of!(Msi, refs) >= 8);
 
@@ -118,6 +132,7 @@ pub fn create(
         events,
         bound: 0,
         payer,
+        pins: [None; PINS],
         wait: Wait::new(),
         cleanup: Item::new(),
     };
@@ -213,6 +228,77 @@ pub fn give(m: NonNull<Msi>, event: u32) {
     unsafe { (*m.as_ptr()).bound &= !(1 << event) };
 }
 
+/// Pins `memory` to `m`, which the caller holds, in a section: the device
+/// takes a reference to the object, and the number of the pin returns.
+/// BAD_STATE for an object the device holds already, LIMIT_REACHED when
+/// every number is taken.
+pub fn pin(m: NonNull<Msi>, memory: NonNull<Memory>) -> Result<u32, Error> {
+    // SAFETY: the caller holds the device; only the field is touched, in a
+    // section.
+    let pins = unsafe { &mut (*m.as_ptr()).pins };
+    if pins.contains(&Some(memory)) && !cfg!(feature = "break-dma-pin-twice") {
+        return Err(Error::BadState);
+    }
+    let free = pins
+        .iter()
+        .position(Option::is_none)
+        .ok_or(Error::LimitReached)?;
+    if !cfg!(feature = "break-dma-pin-no-ref") {
+        memory::retain(memory);
+    }
+    pins[free] = Some(memory);
+    Ok(free as u32)
+}
+
+/// The object pinned under `number`, which `m` holds while it lives.
+pub fn pinned(m: NonNull<Msi>, number: u64) -> Option<NonNull<Memory>> {
+    // SAFETY: the caller holds the device; only the field is read.
+    let pins = unsafe { &(*m.as_ptr()).pins };
+    usize::try_from(number)
+        .ok()
+        .and_then(|n| pins.get(n))
+        .copied()
+        .flatten()
+}
+
+/// Gives back the pin `number` of `m`, or every pin for
+/// abi::DMA_UNPIN_ALL, in a section: the references go as a closed handle's
+/// does, at most `PINS` of them. INVALID_ARGS for a number with no pin.
+pub fn unpin(m: NonNull<Msi>, number: u64, cause: u8) -> Result<(), Error> {
+    if number == abi::DMA_UNPIN_ALL {
+        // SAFETY: as in `pin`.
+        unsafe { release_pins(m, cause) };
+        return Ok(());
+    }
+    pinned(m, number).ok_or(Error::InvalidArgs)?;
+    // SAFETY: as in `pin`; the number names a pin, and the reference leaves
+    // the table before it goes.
+    unsafe {
+        if let Some(object) = (*m.as_ptr()).pins[number as usize].take() {
+            memory::release(object, cause);
+        }
+    }
+    Ok(())
+}
+
+/// Drops the reference of every pin of `m`, in a section.
+///
+/// # Safety
+/// The caller holds the device, or the device is in its last portion.
+unsafe fn release_pins(m: NonNull<Msi>, cause: u8) {
+    for k in 0..PINS {
+        // SAFETY: the caller's promise; the reference leaves the table
+        // before it goes.
+        unsafe {
+            if let Some(object) = (*m.as_ptr()).pins[k].take()
+                && !cfg!(feature = "break-dma-pin-no-ref")
+            {
+                memory::release(object, cause);
+            }
+        }
+    }
+}
+
 /// object_info MSI_DEVICE of `m`, which the caller holds (spec 11).
 pub fn info(m: NonNull<Msi>) -> MsiInfo {
     // SAFETY: as for `device_id`.
@@ -278,9 +364,10 @@ pub unsafe fn clean(m: NonNull<Msi>, level: u8) {
         *entry = (0, 0);
     }
     drop(devices);
-    // SAFETY: the caller's promise; the payer's pool is there, since the
-    // device holds its shell, whose reference goes last.
+    // SAFETY: the caller's promise; the pins go first, the payer's pool is
+    // there, since the device holds its shell, whose reference goes last.
     unsafe {
+        release_pins(m, level);
         let payer = (*m.as_ptr()).payer;
         process::paid_free(payer, m);
         LIVE.gone(m);

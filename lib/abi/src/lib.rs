@@ -225,6 +225,28 @@ pub const MEM_CONTIGUOUS: u64 = 1 << 0;
 /// device and the program see the same bytes without cache maintenance.
 pub const MEM_UNCACHED: u64 = 1 << 1;
 
+/// Pins of memory objects an MSI device holds at most (`dma_pin`).
+pub const DMA_PINS_MAX: u64 = 16;
+
+/// x1 of `dma_unpin` that gives back every pin of the device.
+pub const DMA_UNPIN_ALL: u64 = u64::MAX;
+
+/// Pages of one pin `object_info` DMA_PAGES names at most.
+pub const DMA_PAGES_MAX: u64 = 16;
+
+/// Bit 0 of the flags of `device_window_create` (x3, spec 9, 7.4): the
+/// window's pages are mapped Normal Non-cacheable, so the writes of a
+/// program may merge before they reach the device (write-combined), and
+/// never run. Only a prefetchable range is fit for it: the processor may
+/// read such memory ahead of a program's load, and a read of registers
+/// can have effects. A window over a page of the console's port is refused
+/// (INVALID_ARGS). Kernel decision llq, 2026-12-18.
+pub const WINDOW_WRITE_COMBINE: u64 = 1 << 0;
+
+/// The bit of x5 of `object_info` MEMORY that tells a device window
+/// made with `WINDOW_WRITE_COMBINE` (spec 11).
+pub const MEMORY_WRITE_COMBINE: u64 = 1 << 0;
+
 /// Pages of the largest MEM_CONTIGUOUS object: 1 024, 4 MiB, the largest
 /// block of the frame allocator.
 pub const MAX_CONTIGUOUS_PAGES: u64 = 1 << 10;
@@ -416,11 +438,28 @@ pub enum Call {
     /// error is the receive half's (no other register is written). Once the reply half is done, the call ends as `Receive` does
     /// (x0-x11), always waiting.
     ReplyReceive = 40,
+    /// x0 MSI device with MANAGE, x1 memory object with MAP_READ: the device
+    /// takes a reference to the object and keeps it until `dma_unpin` or
+    /// until the device itself goes, so its frames stay out of the frame
+    /// allocator while a device that reads them may still run (spec 9).
+    /// x1 returns the number of the pin, below `DMA_PINS_MAX`. The checks in
+    /// the order of spec 11: x0 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED
+    /// without MANAGE), x1 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without
+    /// MAP_READ); a device window (WRONG_TYPE); the boot image
+    /// (INVALID_ARGS); an object the device holds already (BAD_STATE); no
+    /// free number (LIMIT_REACHED). Kernel decision llq, 2026-12-18.
+    DmaPin = 41,
+    /// x0 MSI device with MANAGE, x1 the number of a pin or
+    /// `DMA_UNPIN_ALL`: the device gives the reference or every reference
+    /// back; the last reference to an object sets it going to cleanup as a
+    /// closed handle does. A number with no pin (or past `DMA_PINS_MAX`) is
+    /// INVALID_ARGS.
+    DmaUnpin = 42,
 }
 
 impl Call {
     /// Every call, in the order of its number.
-    pub const ALL: [Call; 38] = [
+    pub const ALL: [Call; 40] = [
         Call::HandleClose,
         Call::HandleDuplicate,
         Call::CreateChannel,
@@ -459,6 +498,8 @@ impl Call {
         Call::BudgetCreate,
         Call::ThreadBindBudget,
         Call::ReplyReceive,
+        Call::DmaPin,
+        Call::DmaUnpin,
     ];
 
     pub const fn number(self) -> u16 {
@@ -471,17 +512,17 @@ impl Call {
         match number {
             1..=28 => Some(Self::ALL[number as usize - 1]),
             30..=34 => Some(Self::ALL[number as usize - 2]),
-            36..=40 => Some(Self::ALL[number as usize - 3]),
+            36..=42 => Some(Self::ALL[number as usize - 3]),
             _ => None,
         }
     }
 
     /// The highest number of a call.
-    pub const HIGHEST: u16 = Call::ReplyReceive.number();
+    pub const HIGHEST: u16 = Call::DmaUnpin.number();
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. The next new call takes 41.
+/// console_poll, and 35, request_identity. The next new call takes 43.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -901,7 +942,8 @@ pub const INFO_PROCESS_HANDLES: u64 = 3;
 pub const INFO_KERNEL_STATS: u64 = 4;
 /// MEMORY takes a memory object's handle, a device window's too, with no
 /// right needed, and returns `MemoryInfo::to_words` in x1-x4 (x4 is the object's reference
-/// count).
+/// count) and in x5 `MEMORY_WRITE_COMBINE` for a write-combined device window, 0 for
+/// the rest.
 pub const INFO_MEMORY: u64 = 5;
 /// THREAD_STATE takes a thread handle, with no right needed, and returns
 /// `ThreadInfo::to_words` in x1-x4 and in x5 the counter ticks the thread
@@ -1037,6 +1079,13 @@ pub const INFO_BUDGET: u64 = 19;
 /// the thread never entered a queue, the command was lost on the sender's side; x2 = 5 for long
 /// on an awake CPU: the service of the commands waits for a copy of a message or for the lock.
 pub const INFO_THREAD_PLACE: u64 = 20;
+/// DMA_PAGES takes an MSI device with MANAGE, in x2 the number of a pin (`dma_pin`), in x3
+/// the first page and in x4 the count of pages, 1 to `DMA_PAGES_MAX`: the addresses a device
+/// reads the pages at, one word each, go to the start of the caller's message buffer, and x1
+/// returns the count. Without an SMMU the address is the physical one. INVALID_ARGS for a
+/// number with no pin, a range past the object's end, a count outside 1 to 16 and a caller
+/// without a message buffer (kernel decision llq, 2026-12-18).
+pub const INFO_DMA_PAGES: u64 = 21;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
 pub const PLACE_IDLE: u64 = 1;
 /// THREAD_PLACE x5: the CPU is in the window of its poll.
@@ -2072,7 +2121,7 @@ mod tests {
         assert_eq!((INFO_PROCESS_TIME, POLICY_TAIL), (14, 256));
         assert_eq!(INFO_LABEL, 11);
         assert_eq!(Call::ObjectInfo.number(), 27);
-        assert_eq!(Call::ALL.len(), 38);
+        assert_eq!(Call::ALL.len(), 40);
     }
 
     #[test]
@@ -2137,7 +2186,7 @@ mod tests {
 
     #[test]
     fn call_numbers_are_dense_from_one_but_the_retired() {
-        assert_eq!(Call::ALL.len(), 38);
+        assert_eq!(Call::ALL.len(), 40);
         let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n));
         for (call, n) in Call::ALL.iter().zip(numbers) {
             assert_eq!(call.number(), n);
@@ -2148,14 +2197,14 @@ mod tests {
             0,
             29,
             35,
-            41,
+            43,
             0xFEFF,
             *TEST_CALLS.start(),
             *TEST_CALLS.end(),
         ] {
             assert_eq!(Call::from_number(n), None);
         }
-        assert_eq!(KERNEL_CALL_SLOTS, 41);
+        assert_eq!(KERNEL_CALL_SLOTS, 43);
     }
 
     #[test]
@@ -2175,6 +2224,7 @@ mod tests {
         assert_eq!(Call::BudgetCreate.number(), 38);
         assert_eq!(Call::ThreadBindBudget.number(), 39);
         assert_eq!(Call::ReplyReceive.number(), 40);
+        assert_eq!((Call::DmaPin.number(), Call::DmaUnpin.number()), (41, 42));
         assert_eq!(Call::ThreadUpcallReturn.number(), 34);
         assert_eq!(RESULT_VALUES, 9);
         assert_eq!(UPCALL_CONTEXT_OFFSET, 1120);
@@ -2250,6 +2300,11 @@ mod tests {
             Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER
         );
         assert_eq!(DMA_MEMORY_RIGHTS, WINDOW_RIGHTS);
+    }
+
+    #[test]
+    fn window_flags_are_bit_0() {
+        assert_eq!((WINDOW_WRITE_COMBINE, MEMORY_WRITE_COMBINE), (1, 1));
     }
 
     #[test]

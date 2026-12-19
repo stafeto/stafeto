@@ -39,6 +39,12 @@ pub trait Platform {
     fn msi(&self, _vector: u16) -> Option<(u64, u32)> {
         None
     }
+    /// The window of BAR 2 the queue of sending in the device (LLQ) is written to: the owner maps
+    /// it write-combined, and gives it only when it wants the queue in the device. None keeps the
+    /// queue in the host's memory.
+    fn llq_window(&self) -> Option<crate::llq::Window> {
+        None
+    }
     /// Sets the Enable and Function Mask bits of the function's MSI-X capability.
     fn msix_control(&self, _enable: bool, _function_mask: bool) {}
     /// The data path's state: `Some` once the queues are made (the owner of the
@@ -183,6 +189,10 @@ pub struct Info {
     pub tx_depth: u32,
     pub rx_depth: u32,
     pub llq: bool,
+    /// What the device lists for LLQ, and what the driver chose out of it (None when the device
+    /// lacks a setting the driver needs, or `llq` is false).
+    pub llq_caps: crate::llq::Caps,
+    pub llq_config: Option<crate::llq::Config>,
     pub offload_tx: u32,
     pub offload_rx: u32,
     pub hint_watchdog_ms: u32,
@@ -392,6 +402,9 @@ pub struct Ena<P: Platform> {
     toggling: bool,
     /// The MTU the bring-up sets (`set_mtu`), and the one the device took.
     mtu: u32,
+    /// The settings of the queue of sending in the device the device accepted at this bring-up
+    /// (`llq`), None for a queue in the host's memory.
+    llq_on: Option<crate::llq::Config>,
 }
 
 impl<P: Platform> Ena<P> {
@@ -470,6 +483,7 @@ impl<P: Platform> Ena<P> {
             toggle_asked: false,
             toggling: false,
             mtu: MTU,
+            llq_on: None,
         })
     }
 
@@ -1307,6 +1321,18 @@ impl<P: Platform> Ena<P> {
             }
             adm::LLQ => {
                 self.info.llq = u32_at(self, adm::LLQ_MAX_NUM) != 0;
+                let caps = crate::llq::Caps {
+                    max_queues: u32_at(self, adm::LLQ_MAX_NUM),
+                    max_depth: u32_at(self, adm::LLQ_MAX_DEPTH),
+                    header_location: self.read_u16(body + adm::LLQ_HEADER_LOCATION),
+                    entry_sizes: self.read_u16(body + adm::LLQ_ENTRY_SUPPORTED),
+                    descs_before: self.read_u16(body + adm::LLQ_BEFORE_SUPPORTED),
+                    stride: self.read_u16(body + adm::LLQ_STRIDE_SUPPORTED),
+                    accel_flags: self.read_u16(body + adm::LLQ_ACCEL_FLAGS),
+                    burst_bytes: self.read_u16(body + adm::LLQ_ACCEL_BURST),
+                };
+                self.info.llq_caps = caps;
+                self.info.llq_config = caps.choose();
             }
             adm::LINK_CONFIG => {
                 self.info.speed_mbps = u32_at(self, adm::LINK_SPEED);
@@ -1315,8 +1341,23 @@ impl<P: Platform> Ena<P> {
         }
     }
 
+    /// Whether the queue of sending goes in the device: the owner gave a window and the device
+    /// lists what the driver needs.
+    fn llq_wanted(&self) -> bool {
+        self.info.llq_config.is_some() && self.p.llq_window().is_some() && self.bufs.is_some()
+    }
+
     fn report_attributes(&mut self) {
         let i = self.info;
+        if i.llq {
+            let c = i.llq_caps;
+            self.p.log(format_args!(
+                "ena: llq lists queues {} depth {} header {:#x} entry {:#x} before {:#x} stride {:#x} accel {:#x} burst {} bytes; window {}",
+                c.max_queues, c.max_depth, c.header_location, c.entry_sizes, c.descs_before,
+                c.stride, c.accel_flags, c.burst_bytes,
+                if self.p.llq_window().is_some() { "yes" } else { "no" },
+            ));
+        }
         self.p.log(format_args!(
             "ena: aq ok; mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} max_mtu {} features {:#x} queues sq {}/{} cq {}/{} depth {}/{} llq {}; offload tx {:#x} rx {:#x}; hints watchdog {} missing_tx {} (raw {:#x}, threshold {:#x}) mmio {}; link {} Mb/s",
             i.mac[0], i.mac[1], i.mac[2], i.mac[3], i.mac[4], i.mac[5],
@@ -1350,11 +1391,35 @@ impl<P: Platform> Ena<P> {
                             .copy_from_slice(&groups.to_le_bytes());
                     },
                 );
-            } else {
+            } else if at == 1 {
                 let mtu = self.mtu_to_set();
                 self.submit(adm::SET_FEATURE, Pending::Set { id: adm::MTU }, now, |e| {
                     e[adm::FEAT_ID] = adm::MTU;
                     e[adm::FEAT_DATA + adm::MTU_VALUE..][..4].copy_from_slice(&mtu.to_le_bytes());
+                });
+            } else {
+                // The queue of sending in the device: what the driver chose out of the lists of
+                // the device, the same values the reference driver sends (the header inline,
+                // the entry, two descriptors before the header, several to an entry), and the
+                // flags of the accel mode the device listed.
+                let caps = self.info.llq_caps;
+                let cfg = self.info.llq_config.expect("asked for");
+                let entry = if cfg.entry == 128 {
+                    adm::LLQ_ENTRY_128
+                } else {
+                    adm::LLQ_ENTRY_256
+                };
+                let flags = caps.enabled_flags();
+                self.submit(adm::SET_FEATURE, Pending::Set { id: adm::LLQ }, now, |e| {
+                    e[adm::FEAT_ID] = adm::LLQ;
+                    let put = |e: &mut [u8; 64], at: usize, v: u16| {
+                        e[adm::FEAT_DATA + at..][..2].copy_from_slice(&v.to_le_bytes());
+                    };
+                    put(e, adm::LLQ_HEADER_ENABLED, adm::LLQ_INLINE_HEADER);
+                    put(e, adm::LLQ_ENTRY_ENABLED, entry);
+                    put(e, adm::LLQ_BEFORE_ENABLED, adm::LLQ_BEFORE_2);
+                    put(e, adm::LLQ_STRIDE_ENABLED, adm::LLQ_MULTIPLE_DESCS);
+                    put(e, adm::LLQ_ACCEL_FLAGS, flags);
                 });
             }
             return Event::Progress;
@@ -1381,10 +1446,19 @@ impl<P: Platform> Ena<P> {
                     now,
                 );
             }
-            self.p.log(format_args!(
-                "ena: mtu {} refused, status {status}",
-                self.mtu_to_set()
-            ));
+            if at == 1 {
+                self.p.log(format_args!(
+                    "ena: mtu {} refused, status {status}",
+                    self.mtu_to_set()
+                ));
+            } else {
+                // The queue stays in the host's memory.
+                self.llq_on = None;
+                self.p
+                    .log(format_args!("ena: llq off (refused, status {status})"));
+            }
+        } else if at == 2 {
+            self.llq_on = self.info.llq_config;
         }
         if at == 0 {
             self.p.log(format_args!(
@@ -1394,6 +1468,20 @@ impl<P: Platform> Ena<P> {
             self.keep_watch = self.info.aenq_enabled & (1 << adm::AENQ_KEEP_ALIVE) != 0;
             self.stage = Stage::Configure { at: 1 };
             return Event::Progress;
+        }
+        if at == 1 && self.llq_wanted() {
+            self.stage = Stage::Configure { at: 2 };
+            return Event::Progress;
+        }
+        if at == 1 && self.info.llq {
+            let why = if self.p.llq_window().is_none() {
+                "no window"
+            } else if self.info.llq_config.is_none() {
+                "the device lacks a setting"
+            } else {
+                "no buffers"
+            };
+            self.p.log(format_args!("ena: llq off ({why})"));
         }
         self.stage = if self.bufs.is_some() {
             Stage::ZeroIo { at: 0 }
@@ -1454,14 +1542,24 @@ impl<P: Platform> Ena<P> {
                         adm::SQ_DIRECTION_TX
                     };
                     let base = pa(base);
+                    // The queue of sending in the device has no address of its own: the lines
+                    // are written to BAR 2 (`llq`).
+                    let in_device = !rx && self.llq_on.is_some();
                     self.submit(adm::CREATE_SQ, Pending::CreateSq { rx }, now, |e| {
                         e[adm::SQ_IDENTITY] = direction << adm::SQ_DIRECTION_SHIFT;
-                        e[adm::SQ_CAPS_2] = adm::PLACEMENT_HOST
-                            | adm::COMPLETION_POLICY_DESC << adm::COMPLETION_POLICY_SHIFT;
+                        let placement = if in_device {
+                            adm::PLACEMENT_DEVICE
+                        } else {
+                            adm::PLACEMENT_HOST
+                        };
+                        e[adm::SQ_CAPS_2] =
+                            placement | adm::COMPLETION_POLICY_DESC << adm::COMPLETION_POLICY_SHIFT;
                         e[adm::SQ_CAPS_3] = adm::SQ_PHYSICALLY_CONTIGUOUS;
                         e[adm::SQ_CQ_IDX..][..2].copy_from_slice(&cq.to_le_bytes());
                         e[adm::SQ_DEPTH..][..2].copy_from_slice(&io::DEPTH.to_le_bytes());
-                        put_addr(e, adm::SQ_BA, base);
+                        if !in_device {
+                            put_addr(e, adm::SQ_BA, base);
+                        }
                     });
                 }
             }
@@ -1508,6 +1606,23 @@ impl<P: Platform> Ena<P> {
                     self.io_info.rx_db = db;
                 } else {
                     self.io_info.tx_db = db;
+                    self.io_info.llq = self.llq_on.map(|config| crate::llq::Info {
+                        config,
+                        offset: self.read_u32(body + adm::SQ_RESP_LLQ_DESCS),
+                    });
+                    if let Some(l) = self.io_info.llq {
+                        self.p.log(format_args!(
+                            "ena: llq on, entry {}, burst {}, meta {}, lines at {:#x}",
+                            l.config.entry,
+                            l.config.burst,
+                            if l.config.meta_every_frame {
+                                "every frame"
+                            } else {
+                                "cached"
+                            },
+                            l.offset
+                        ));
+                    }
                 }
             }
             _ => {}

@@ -98,6 +98,24 @@ mod probe {
     }
 }
 
+/// The handle of the switch thread (0 before it starts), for the admin thread that reads its time
+/// from the kernel when it writes the cost lines.
+#[cfg(feature = "profile")]
+pub fn thread_raw() -> u64 {
+    probe::THREAD.load(Ordering::Relaxed)
+}
+
+/// The overruns of the budget of the switch thread since it started (`BudgetInfo::overruns`),
+/// when the thread has its budget: the count the bench report marks a run `switch` by (#969).
+#[cfg(feature = "profile")]
+pub fn overruns() -> Option<u64> {
+    let raw = probe::BUDGET.load(Ordering::Relaxed);
+    (raw != 0)
+        .then(|| sys::budget_info(&Handle::<Budget>::borrowed(abi::Handle(raw))).ok())
+        .flatten()
+        .map(|i| i.overruns)
+}
+
 #[cfg(feature = "profile")]
 pub fn say_peak() {
     let v = probe::PEAK.swap(0, Ordering::Relaxed);
@@ -242,6 +260,21 @@ impl EnaSwitch {
                 if out.back {
                     lane.tell_back();
                 }
+                if out.why.rx {
+                    profile::count(Counter::MoreRx);
+                }
+                if out.why.consumers {
+                    profile::count(Counter::MoreConsumers);
+                }
+                if out.why.rings {
+                    profile::count(Counter::MoreRings);
+                }
+                if out.why.idle {
+                    profile::count(Counter::MoreIdle);
+                }
+                if out.why.bells {
+                    profile::count(Counter::MoreBells);
+                }
                 // The request stays with the alarm until this pass ends: the end of a polling
                 // that cancels the timer of its period sets it again.
                 self.alarm.begin();
@@ -283,6 +316,9 @@ impl EnaSwitch {
         profile::store(Counter::EnaTxDropped, c.tx_dropped);
         profile::store(Counter::EnaRxBig, c.rx_big);
         profile::store(Counter::EnaTxBig, c.tx_big);
+        if let Some(routed) = self.routed.as_ref() {
+            profile::store(Counter::EnaRefused, routed.refused());
+        }
         let got = rx - self.rx_seen;
         self.rx_seen = rx;
         if got > 0 {
