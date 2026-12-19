@@ -2299,8 +2299,23 @@ static int moved_in_window;
 static unsigned churn_exec_completed;
 static int churn_exec_error;
 static void tick(void) { __atomic_fetch_add(&ticks, 1, __ATOMIC_SEQ_CST); }
-static void lock_churn(void) { pthread_mutex_lock(&churn_mutex); }
-static void unlock_churn(void) { pthread_mutex_unlock(&churn_mutex); }
+/* #979: the failed-exec worker can report a stalled pair without adding
+ * a seventh worker. Advance the sequence even for repeated phases so a
+ * later fork cannot look like one continuous wait. */
+static unsigned pair_phase;
+static void pair_mark(unsigned phase) {
+    unsigned seq = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED) / 8;
+    __atomic_store_n(&pair_phase, (seq + 1) * 8 + phase, __ATOMIC_RELAXED);
+}
+static void lock_churn(void) {
+    pair_mark(2);
+    pthread_mutex_lock(&churn_mutex);
+    pair_mark(3);
+}
+static void unlock_churn(void) {
+    pthread_mutex_unlock(&churn_mutex);
+    pair_mark(4);
+}
 
 static void *churn_heap(void *arg) {
     (void)arg;
@@ -2351,6 +2366,7 @@ static void *churn_exec(void *arg) {
     (void)arg;
     char *argv[] = {"data", NULL};
     char *env[] = {NULL};
+    unsigned last = 0, unchanged = 0;
     while (!churn_stop) {
         int returned = execve("/bin/data", argv, env);
         int error = errno;
@@ -2358,6 +2374,14 @@ static void *churn_exec(void *arg) {
             if (!churn_exec_error) churn_exec_error = error ? error : EINVAL;
         } else {
             churn_exec_completed++;
+            unsigned current = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED);
+            if (last != current) {
+                unchanged = 0;
+                last = current;
+            } else if (current % 8 && ++unchanged == 128) {
+                fork_trace("exec-progress-phase", churn_exec_completed, current % 8);
+                fork_trace("exec-progress-step", churn_exec_completed, stafeto_probe_fork_refusal());
+            }
         }
         tick();
         sched_yield();
@@ -2493,6 +2517,7 @@ static int fork_threads(void) {
         fork_trace("single-fork-before", forks, 0);
         pid_t pid = fork();
         if (pid == 0) _exit(threads_child(kept));
+        pair_mark(0);
         fork_trace("single-fork-return", forks, pid);
         if (pid < 0) {
             printf("posix-procs: fork %d of a multithreaded parent gave %d\n", forks, errno);
@@ -2516,12 +2541,16 @@ static int fork_threads(void) {
     for (int i = 0; i < 20 && failures == 0; i++) {
         fflush(stdout);
         fork_trace("pair-a-fork-before", i, 0);
+        pair_mark(1);
         pid_t a = fork();
         if (a == 0) _exit(0);
+        pair_mark(0);
         fork_trace("pair-a-fork-return", i, a);
         fork_trace("pair-b-fork-before", i, 0);
+        pair_mark(1);
         pid_t b = fork();
         if (b == 0) _exit(0);
+        pair_mark(0);
         {
             int err = errno;
             fork_trace("pair-b-fork-return", i, b);
