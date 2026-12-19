@@ -62,8 +62,6 @@ pub enum Fault {
     InitShift,
     /// The process service has its method SERIALS off.
     ProcessOff,
-    /// The process of a thread is asked at the export, after the merge, not as the record is read.
-    ResolveLate,
 }
 
 impl Fault {
@@ -71,7 +69,6 @@ impl Fault {
     fn feature(self) -> Option<&'static str> {
         match self {
             Fault::None | Fault::InitShift | Fault::ProcessOff => None,
-            Fault::ResolveLate => Some("break-resolve-late"),
             Fault::DropEverySecond => Some("break-drop-every-second"),
             Fault::NoRetry => Some("break-no-retry"),
             Fault::IgnoreConfig => Some("break-ignore-config"),
@@ -86,20 +83,18 @@ impl Fault {
             Fault::IgnoreConfig => "boot-otel-live-ignore.img",
             Fault::InitShift => "boot-otel-live-init-shift.img",
             Fault::ProcessOff => "boot-otel-live-process-off.img",
-            Fault::ResolveLate => "boot-otel-live-resolve-late.img",
         }
     }
 }
 
 /// Every image of the probe.
-const FAULTS: [Fault; 7] = [
+const FAULTS: [Fault; 6] = [
     Fault::None,
     Fault::DropEverySecond,
     Fault::NoRetry,
     Fault::IgnoreConfig,
     Fault::InitShift,
     Fault::ProcessOff,
-    Fault::ResolveLate,
 ];
 
 /// Whether `name` is one of the images of the probe: the files of the image of the shell with the
@@ -375,7 +370,7 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
 /// ends of a thread whose process was gone when the record was read, and of a process neither
 /// service knows. A reader that asks the kernel after the merge instead of as it reads gets far
 /// more of the first kind.
-pub const UNNAMED_MAX_PERCENT: u64 = 100;
+pub const UNNAMED_MAX_PERCENT: u64 = 55;
 
 /// The counters `unnamed_free`, `unnamed_unknown` and `spans` of the last line of counters.
 pub fn unnamed(lines: &[String]) -> Option<(u64, u64, u64)> {
@@ -614,8 +609,38 @@ pub fn probe() -> Result<(), String> {
     Ok(())
 }
 
+/// The break that asks the kernel for the process of a thread at the export, after the merge: the
+/// run on QEMU shows the same share of unnamed ends for it (the threads that end the calls of
+/// `httpd` are gone before either), so the host test of a lagging reader must fail with it.
+fn resolve_late() -> Result<(), String> {
+    let out = crate::cargo()
+        .current_dir(crate::root())
+        .args([
+            "test",
+            "-p",
+            "traced",
+            "--lib",
+            "--features",
+            "break-resolve-late",
+        ])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if out.status.success()
+        || !text
+            .contains("a_lagging_reader_keeps_the_process_a_thread_held_when_its_record_was_read")
+    {
+        return Err(
+            "the break that asks at the export passed the test of a lagging reader".to_owned(),
+        );
+    }
+    println!("otel-live break resolve-late: caught (the test of a lagging reader fails)");
+    Ok(())
+}
+
 /// Each deliberate fault must fail the part that names it.
 pub fn breaks() -> Result<(), String> {
+    resolve_late()?;
     let wanted = [
         (
             Fault::DropEverySecond,
@@ -629,10 +654,6 @@ pub fn breaks() -> Result<(), String> {
         (
             Fault::InitShift,
             "part 3: no span names the program \"net\"",
-        ),
-        (
-            Fault::ResolveLate,
-            "part 4: the share of call ends with no name",
         ),
         (
             Fault::ProcessOff,
