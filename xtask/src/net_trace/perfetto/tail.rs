@@ -160,10 +160,12 @@ fn shares(
 
 fn rate_check(rx: usize, ticks: u64, hz: u64, rate: u32) -> Result<f64, String> {
     let observed = rx as f64 * hz as f64 / ticks as f64;
-    let expected = f64::from(rate);
-    if rx < 32 || !(expected * 0.7..=expected * 1.3).contains(&observed) {
+    let expected = f64::from(rate) * ticks as f64 / hz as f64;
+    // Allow a cohort of 64 connections at either boundary and 5% drift.
+    let allowance = (128.0 + 0.05 * expected).min(0.30 * expected);
+    if rx < 32 || !observed.is_finite() || (rx as f64 - expected).abs() > allowance {
         return Err(format!(
-            "tail: {rx} HTTP RX at {observed:.1}/s outside fixed-rate window {rate}/s +/-30% or fewer than 32 arrivals"
+            "tail: {rx} HTTP RX at {observed:.1}/s, expected {expected:.1} +/-{allowance:.1} arrivals at {rate}/s, minimum 32"
         ));
     }
     Ok(observed)
@@ -193,11 +195,29 @@ pub(crate) fn analyse(
     user.retain(|e| e.label == "netd-switch");
     let start = user.first().ok_or("missing switch stream")?.t;
     let rx = user.iter().filter(|e| e.id == N_RX).count();
-    let observed = rate_check(rx, cut - start, hz, rate)?;
     let spans = requests(&user, cut);
     let complete = spans.iter().filter(|r| !r.open).count();
-    if complete < 20 {
-        return Err("tail: fewer than 20 complete server requests".into());
+    let count = |id| user.iter().filter(|e| e.id == id).count();
+    let seconds = (cut - start) as f64 / hz as f64;
+    let coverage = format!(
+        "switch {:.3} ms: RX {rx}, TX {}, BEGIN {}, END {}, BUDGET {}, complete {complete}, open {}, kernel {}",
+        seconds * 1000.0,
+        count(N_TX_SUBMIT),
+        count(BEGIN),
+        count(END),
+        count(BUDGET),
+        spans.len() - complete,
+        kernel.len()
+    );
+    let observed = rate_check(rx, cut - start, hz, rate).map_err(|e| format!("{coverage}; {e}"))?;
+    let minimum = match rate {
+        HALF_RATE | trace::timeline::PROBE_RATE => 800,
+        _ => 20,
+    };
+    if complete < minimum || seconds * f64::from(rate) < minimum as f64 {
+        return Err(format!(
+            "{coverage}; need {minimum} complete requests and at least {minimum} scheduled intervals"
+        ));
     }
     let passes = passes(&user);
     let n = spans.len().div_ceil(100);
@@ -215,7 +235,7 @@ pub(crate) fn analyse(
         }
     }
     let mut report = format!(
-        "Server RX to first TX submission; HTTP RX {observed:.1}/s; {complete} complete, {} open (lower bounds at cut), {} unmatched or ambiguous; slowest {n} (ceil 1%)\n",
+        "{coverage}\nServer RX to first TX submission; HTTP RX {observed:.1}/s; {complete} complete, {} open (lower bounds at cut), {} unmatched or ambiguous; slowest {n} (ceil 1%)\n",
         spans.len() - complete,
         rx - spans.len()
     );

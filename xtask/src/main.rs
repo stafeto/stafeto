@@ -1405,7 +1405,13 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.
         if timeline {
-            programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &["timeline"]));
+            let capture: &'static [&str] =
+                if std::env::var("STAFETO_TIMELINE_TAIL").as_deref() == Ok("1") {
+                    &["tail-record"]
+                } else {
+                    &["timeline"]
+                };
+            programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, capture));
         } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
         } else {
@@ -1442,6 +1448,10 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
 
 /// The boot image of the shell on EC2.
 pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
+    relibc()?;
+    for package in packages::buildable(packages::of_image("boot-aws.img")?, |_| true) {
+        package_script(&package)?;
+    }
     let path = build_boot_image("boot-aws.img", aws_programs(), BOOT_PROFILE)?;
     image_has_ena_notice(&path)?;
     image_layering(&path, !plain_requested())?;

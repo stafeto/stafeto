@@ -40,6 +40,10 @@ pub const BYTES: u64 = core::mem::size_of::<Streams>().next_multiple_of(4096) as
 pub const AT: usize = 0x14_0000_0000;
 pub const GATE: usize = AT + BYTES as usize;
 pub const LIMIT: usize = 28 * 1024;
+pub const TAIL_LIMIT: usize = 36 * 1024;
+pub const TAIL_KERNEL: usize = 512;
+pub const DELTA_ESCAPE: u64 = (1 << 21) - 1;
+pub const TAIL_POINTS: [u8; 5] = [BEGIN, END, crate::P_N_RX, crate::P_N_TX_SUBMIT, BUDGET];
 pub const EVENT: usize = 12;
 /// TL2 appends a thread number, process serial and 16-byte record name.
 pub const THREAD_ROW: usize = 24;
