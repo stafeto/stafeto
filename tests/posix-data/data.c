@@ -1628,6 +1628,37 @@ static int verify_run(void) {
 static int restart_checks_done;
 extern void stafeto_probe_file_cache(unsigned long long *out);
 
+static int cache_child(int fd, unsigned char saved) {
+    unsigned long long state[6];
+    unsigned char buf[100];
+    stafeto_probe_file_cache(state);
+    DATA_CHECK(state[4] == 0 && state[5] == 0);
+    pid_t writer = fork();
+    DATA_CHECK(writer >= 0);
+    if (writer == 0) {
+        unsigned char changed = saved ^ 255;
+        _exit(pwrite(fd, &changed, 1, 0) == 1 ? 0 : 21);
+    }
+    DATA_CHECK(wait_ok(writer) == 0);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] == (saved ^ 255));
+    stafeto_probe_file_cache(state);
+    DATA_CHECK(state[5] > 0);
+    char text[16];
+    snprintf(text, sizeof text, "%d", fd);
+    char *argv[] = {"posix-data", "cache-exec", text, NULL};
+    execv("/bin/posix-data", argv);
+    return 22;
+}
+
+static int cache_exec(int fd) {
+    unsigned long long state[6];
+    unsigned char buf[100];
+    stafeto_probe_file_cache(state);
+    DATA_CHECK(state[4] == 0 && state[5] == 0);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] == (pattern_at(13, 0) ^ 255));
+    return 0;
+}
+
 static int restart_stale_descriptor(void) {
     unsigned char buf[100];
     DATA_CHECK(mkdir("/data/rd", 0755) == 0);
@@ -1644,13 +1675,10 @@ static int restart_stale_descriptor(void) {
     stafeto_probe_file_cache(after);
     DATA_CHECK(after[0] == before[0] + 1);
     unsigned char saved = buf[0];
-    pid_t writer = fork();
-    DATA_CHECK(writer >= 0);
-    if (writer == 0) {
-        unsigned char changed = saved ^ 255;
-        _exit(pwrite(fd, &changed, 1, 0) == 1 ? 0 : 21);
-    }
-    DATA_CHECK(wait_ok(writer) == 0);
+    pid_t reader = fork();
+    DATA_CHECK(reader >= 0);
+    if (reader == 0) _exit(cache_child(fd, saved));
+    DATA_CHECK(wait_ok(reader) == 0);
     DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] != saved);
     DATA_CHECK(pwrite(fd, &saved, 1, 0) == 1 && fsync(fd) == 0);
     DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] == saved);
@@ -3459,6 +3487,7 @@ static int launcher(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 2 && strcmp(argv[1], "cache-exec") == 0) return cache_exec(atoi(argv[2]));
     if (argc > 2 && strcmp(argv[1], "append-child") == 0) return append_lines("/data/w-append", argv[2][0]);
     if (argc > 2 && strcmp(argv[1], "child-write") == 0) return child_write(argv);
     if (argc > 1 && strcmp(argv[1], "write-run") == 0) return write_run();

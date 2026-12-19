@@ -21,6 +21,7 @@ stream step: init tests with layered-root
 stream step: counter read sites
 stream step: layer C names
 stream step: interleave
+stream step: cache generation breaks
 stream step: tools tests
 stream step: no Cyrillic
 stream step: fmt
@@ -252,6 +253,7 @@ lane 0: posix-random-net-steps
 lane 0: posix-random-net-two
 lane 0: posix-random-net-two-steps
 lane 0: posix-display
+lane 0: data-posix cache-breaks
 lane 0: data-posix
 lane 0: data-posix write
 lane 2: data-fast
