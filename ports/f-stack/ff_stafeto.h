@@ -79,6 +79,9 @@ struct ff_stafeto_device_stats {
     uint64_t tx_sum, rx_sum_ok;
     /* Frames of TCP handed to the device whole, to be cut into segments (TX_TSO). */
     uint64_t tx_tso;
+    /* Rounds of the stack that ended with frames in TX; the ones that passed the point of the
+     * poke of the switch; the pokes sent (the switch polled by its timer). */
+    uint64_t tx_rounds, round_points, round_pokes;
 };
 void ff_stafeto_device_stats(struct ff_stafeto_device_stats *out);
 

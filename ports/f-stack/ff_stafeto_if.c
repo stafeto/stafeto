@@ -46,7 +46,8 @@
  *   belong to the service. The switch is poked only while it sleeps, and
  *   the thread sleeps with consumer_idle set (full barrier on both sides).
  *   While the switch polls by a timer (its word is 2, the interrupt of the
- *   device closed) a flush pokes nothing, and the thread pokes it once as it
+ *   device closed) a flush pokes nothing; the thread pokes it once at the end
+ *   of each round that put frames into TX (round_poke), and once more as it
  *   goes to sleep.
  *   A frame to the shared address goes into the ring like any other: the
  *   switch turns it round (stafeto.patch keeps it off lo0).
@@ -171,6 +172,8 @@ static uint32_t notified;
  * every pass asks the device whether it is still the program's. */
 static int service_gone;
 static int tx_batch;
+/* Frames went into TX since the last end of a round (the round poke below). */
+static int tx_dirty;
 static int tx_stalled;
 /* The device cuts frames of TCP (the claim says so, and the interface offers TSO). */
 static int tso_on;
@@ -513,6 +516,7 @@ static void
 tx_flush(void)
 {
     if (tx_batch > 0) {
+        tx_dirty = 1;
         if (port_on) {
             /* The entries are published; the switch is poked only while it
              * sleeps (it checks the ring itself when it runs). */
@@ -1127,6 +1131,34 @@ from_service(void)
     }
 }
 
+/* The end of a round: a switch that polls by a timer (its interrupt is closed while this
+ * thread runs) is poked once when frames went into TX in the round, so that the answers leave
+ * at once and not at its next timer (STAFETO_FAST_BREAK_NO_ROUND_POKE is the deliberate break of
+ * the probe: the call is dropped and not counted as passed). A sleeping switch was poked by the
+ * flush; the poke before sleep stays as it was. */
+static void
+round_poke(void)
+{
+    static int broken = -1;
+
+    if (!tx_dirty)
+        return;
+    tx_dirty = 0;
+    if (!port_on)
+        return;
+    stats.tx_rounds++;
+    if (broken < 0)
+        broken = getenv("STAFETO_FAST_BREAK_NO_ROUND_POKE") != NULL;
+    if (broken)
+        return;
+    stats.round_points++;
+    if (vnet_port_switch_polls()) {
+        (void)stafeto_fast_poke();
+        stats.round_pokes++;
+        TRACE_POINT(TP_KICK, 4);
+    }
+}
+
 /*
  * One step of the stack: the clock ticks that are due, the device's frames
  * (the sent buffers back to the pool, the service's frames to the wire,
@@ -1169,8 +1201,10 @@ ff_stafeto_pass(void)
         }
     }
     ff_swi_net_excute();
-    if (dev_on && !dev_lost)
+    if (dev_on && !dev_lost) {
         tx_flush();
+        round_poke();
+    }
     return (int)(ff_stafeto_netisr_runs - runs) + received;
 }
 
