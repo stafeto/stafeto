@@ -168,7 +168,7 @@ pub fn pc_entered(thread: NonNull<Thread>, now: u64) {
             // SAFETY: the running thread is alive and holds its process.
             let (elr, process) = unsafe {
                 let t = thread.as_ref();
-                (t.regs.elr, crate::process::serial(t.process()))
+                (t.regs.elr, crate::process::serial(t.process()) as u16)
             };
             let elr = if cfg!(feature = "break-pc-address") {
                 elr.wrapping_add(0x10_0000)
