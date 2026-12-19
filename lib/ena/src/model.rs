@@ -240,7 +240,9 @@ pub struct Inner {
     /// LLQ: the entry size in bytes and the accel flags enabled, None until it did.
     llq_mem: Vec<u64>,
     llq_set: Option<(u16, u16)>,
-    /// Barriers the driver made since the last doorbell of sending.
+    /// A paired TX may use the RX barrier only for lines already written.
+    llq_visible: Vec<u64>,
+    rx_barrier: bool,
     wmbs: u32,
     pub barriers: u64,
     /// The lines the doorbells of sending announced, one entry for each ring, and the lines of
@@ -332,6 +334,8 @@ impl Model {
             llq_mem: vec![0; LLQ_BYTES / 8],
             llq_set: None,
             wmbs: 0,
+            llq_visible: vec![0; LLQ_BYTES / 8],
+            rx_barrier: false,
             barriers: 0,
             llq_rings: Vec::new(),
             llq_descs: Vec::new(),
@@ -535,6 +539,14 @@ impl Platform for Model {
         let mut inner = self.0.borrow_mut();
         inner.wmbs += 1;
         inner.barriers += 1;
+        if inner.llq_set.is_some() {
+            let Inner {
+                llq_visible,
+                llq_mem,
+                ..
+            } = &mut *inner;
+            llq_visible.copy_from_slice(llq_mem);
+        }
     }
 
     fn llq_window(&self) -> Option<crate::llq::Window> {
@@ -994,6 +1006,8 @@ impl Inner {
         };
         self.sqs[i].tail = tail;
         if rx {
+            self.rx_barrier = self.wmbs != 0;
+            self.wmbs = 0;
             return;
         }
         if self.sqs[i].device {
@@ -1070,9 +1084,13 @@ impl Inner {
         let (entry, flags) = self.llq_set.expect("a queue in the device");
         let entry = usize::from(entry);
         let new = q.tail.wrapping_sub(q.head);
-        if self.wmbs == 0 && new != 0 {
+        if self.wmbs == 0 && !self.rx_barrier && new != 0 {
             self.violations_push("a doorbell for new lines of sending with no barrier before it");
         }
+        if new != 0 && self.llq_visible != self.llq_mem {
+            self.violations_push("LLQ store after the last write barrier");
+        }
+        self.rx_barrier = false;
         self.wmbs = 0;
         self.llq_rings.push(new);
         let burst = self.scenario.llq_burst_bytes / entry as u16;

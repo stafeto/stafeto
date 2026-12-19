@@ -593,6 +593,11 @@ impl<P: Platform> Io<P> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn publish_without_barrier_for_test(&mut self) {
+        self.publish_tx();
+    }
+
     /// Puts a frame in the queue of sending that lies in the device (`llq`): the lines go to the
     /// window, in the order of the queue, and no doorbell rings (`tx_bell`) except the one the
     /// device's limit of a burst asks for before the lines that would pass it. The first line

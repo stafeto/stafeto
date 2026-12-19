@@ -1714,6 +1714,21 @@ mod llq {
     }
 
     #[test]
+    fn late_llq_store_cannot_use_an_earlier_rx_barrier() {
+        let mut r = rig();
+        let mut io = r.up();
+        assert!(io.rx_give(0));
+        assert!(io.rx_bell());
+        r.fill_frame(256, &frame(3, 300));
+        assert!(io.tx_submit(256, 300));
+        io.publish_without_barrier_for_test();
+        assert_eq!(
+            r.model.violations(),
+            ["LLQ store after the last write barrier"]
+        );
+    }
+
+    #[test]
     fn paired_bells_publish_both_tails_with_one_barrier() {
         let mut r = rig();
         let mut io = r.up();
