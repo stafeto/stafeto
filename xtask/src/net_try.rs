@@ -694,7 +694,7 @@ pub(crate) fn file_probe() -> bool {
 }
 
 fn file_bytes(first: &[u8], next: &[u8]) -> Result<(), String> {
-    let mut expected = vec![0; 65536];
+    let mut expected = vec![b'0'; 65536];
     if first != expected {
         return Err("mixed file generations".into());
     }
@@ -707,7 +707,7 @@ fn file_bytes(first: &[u8], next: &[u8]) -> Result<(), String> {
 
 #[test]
 fn sendfile_rejects_a_changed_tail_and_a_stale_second_response() {
-    let old = vec![0; 65536];
+    let old = vec![b'0'; 65536];
     let mut new = old.clone();
     new[65535] = b'X';
     assert!(file_bytes(&old, &new).is_ok());
@@ -753,7 +753,7 @@ fn sendfile_case(
     let address = ([127, 0, 0, 1], host).into();
     let guest = |cmd| guest_ok(client, key, cmd, SSH_WITHIN);
     guest(
-        "mkdir -p /data/www && dd if=/dev/zero of=/data/www/pin.bin bs=4096 count=16 && chmod 644 /data/www/pin.bin",
+        "mkdir -p /data/www && printf '%065536d' 0 >/data/www/pin.bin && chmod 644 /data/www/pin.bin && test \"$(wc -c </data/www/pin.bin)\" -eq 65536",
     )?;
     let mut c = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
     let socket = c.stream();
@@ -785,7 +785,7 @@ with socket.socket() as s:
     s.connect(('127.0.0.1', int(sys.argv[1])))
     s.sendall(b'GET /pin.bin HTTP/1.1\r\nHost: localhost\r\n\r\n')
     data = s.recv(1024, socket.MSG_WAITALL)
-    if len(data)!=1024 or not data.startswith(b'HTTP/1.1 200 ') or b'\0' not in data:
+    if len(data)!=1024 or not data.startswith(b'HTTP/1.1 200 ') or not data.endswith(b'0'*128):
         sys.exit('reset before file bytes')
 "#,
             &host.to_string(),
