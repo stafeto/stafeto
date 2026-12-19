@@ -2807,6 +2807,8 @@ impl Driver<'_> {
             return Answer::Status(code(proto_net::NOT_ALLOWED));
         }
         trace::point(P_N_REQ_BEGIN, u32::from(method));
+        #[cfg(feature = "live-ring")]
+        let started = rt::time::now();
         self.inst.net.claim(s, r.label());
         self.inst.net.counters.calls += 1;
         let answer = match Method::from_number(r.method()) {
@@ -2848,6 +2850,14 @@ impl Driver<'_> {
         };
         self.after_request();
         trace::point(P_N_REQ_END, u32::from(method));
+        #[cfg(feature = "live-ring")]
+        {
+            // SAFETY: the live image maps the page before starting netd.
+            let page = unsafe { &*(::trace::live::AT as *const ::trace::live::Page) };
+            if let Some(lane) = page.0.get(self.index) {
+                lane.publish(started, rt::time::now());
+            }
+        }
         profile::call(method, began);
         answer
     }

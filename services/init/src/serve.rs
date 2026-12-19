@@ -1544,6 +1544,10 @@ impl Init {
     ) -> Result<Instance, Error> {
         let record = &table::table()[place];
         let watched = sys::handle_duplicate(&process, Rights::NONE)?;
+        #[cfg(feature = "live-ring")]
+        if (record.name, record.program) == ("traced", "traced") {
+            crate::worker::live_reader(&process)?;
+        }
         let mut giver = Giver::new();
         // An empty giver has room for the three and the resources
         // (rt::startup::NAMES_MAX); the checks of the table keep the names

@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use otlp::sender::{Error as QueueError, Sender};
 use otlp::{Kind, Span, Status, Value};
 
-pub const BATCH_CALLS: usize = otlp::MAX_SPANS / 2;
+pub const BATCH_CALLS: usize = otlp::MAX_SPANS / if cfg!(feature = "live-ring") { 3 } else { 2 };
 pub const FLUSH_MS: u64 = 250;
 pub const PENDING_CALLS: usize = 512;
 pub const SCOPE: &str = "stafeto.kernel.stamps";
@@ -47,12 +47,14 @@ pub struct Counts {
 /// A call with the names of the programs of its two threads, when they are known.
 #[derive(Clone, Debug)]
 pub struct Named {
+    pub request: Option<(u64, u64)>,
     pub call: Call,
     pub caller: Option<Rc<str>>,
     pub callee: Option<Rc<str>>,
 }
 
 struct Timed {
+    request: Option<(u64, u64)>,
     call: Call,
     caller: Option<Rc<str>>,
     callee: Option<Rc<str>>,
@@ -105,6 +107,9 @@ impl Exporter {
                 self.counts.dropped_waiting += 1;
             }
             self.waiting.push_back(Timed {
+                request: named
+                    .request
+                    .and_then(|(a, b)| Some((clock.unix(a)?, clock.unix(b)?))),
                 call,
                 caller: named.caller.clone(),
                 callee: named.callee.clone(),
@@ -159,7 +164,7 @@ impl Exporter {
                     a
                 })
                 .collect();
-            let mut spans = Vec::with_capacity(2 * n);
+            let mut spans = Vec::with_capacity(3 * n);
             for (i, t) in batch.iter().enumerate() {
                 spans.push(Span {
                     trace_id: t.call.trace_id,
@@ -183,6 +188,23 @@ impl Exporter {
                     attributes: &serve_attributes[i],
                     status: Status::Unset,
                 });
+                if let Some((a, b)) = t.request {
+                    let mut id = t.call.serve_id;
+                    id[0] ^= 128;
+                    if id != [0; 8] && id != t.call.call_id {
+                        spans.push(Span {
+                            trace_id: t.call.trace_id,
+                            span_id: id,
+                            parent: Some(t.call.serve_id),
+                            name: "netd.request",
+                            kind: Kind::Internal,
+                            start_unix_ns: a,
+                            end_unix_ns: b,
+                            attributes: &serve_attributes[i],
+                            status: Status::Unset,
+                        });
+                    }
+                }
             }
             let size = match otlp::encode(&mut self.buffer, &self.service, &[], SCOPE, &spans) {
                 Ok(size) => size,

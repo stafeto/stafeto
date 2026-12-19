@@ -43,6 +43,31 @@ use rt::{Handle, Stack, mmio, sys};
 /// Where the worker maps the objects of a program it loads, in init's
 /// space: a window only the loader uses (rt::loader::load).
 const LOADER_WINDOW: usize = 0x60_0000_0000;
+#[cfg(feature = "live-ring")]
+static LIVE_PAGE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "live-ring")]
+pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
+    use trace::live::{AT, SIZE};
+    let raw = LIVE_PAGE.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(Error::BadState);
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let access = if cfg!(feature = "break-live-write") {
+        Access::ReadWrite
+    } else {
+        Access::Read
+    };
+    loader::map_narrowed(process, &page, 0, SIZE, AT, access)?;
+    // SAFETY: this requests additional access before handing over startup data.
+    if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: live ring write protection failed");
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
 /// Where the worker maps the page of a device it writes to stop the
 /// device (`quiesce`).
 const QUIESCE_WINDOW: usize = 0x61_0000_0000;
@@ -429,6 +454,15 @@ fn start_data(
 ) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
+    #[cfg(feature = "live-ring")]
+    if (record.name, record.program) == ("net", "netd") {
+        use trace::live::{AT, SIZE};
+        if LIVE_PAGE.load(Ordering::Relaxed) == 0 {
+            LIVE_PAGE.store(sys::mem_create(SIZE)?.into_raw().0, Ordering::Release);
+        }
+        let page = Handle::<Memory>::borrowed(abi::Handle(LIVE_PAGE.load(Ordering::Relaxed)));
+        loader::map_narrowed(&spawned.process, &page, 0, SIZE, AT, Access::ReadWrite)?;
+    }
     #[cfg(feature = "timeline")]
     if let Some(role) = record.timeline {
         // The worker is the sole creator. Init pins both objects across

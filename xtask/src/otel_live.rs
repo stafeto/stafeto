@@ -123,10 +123,14 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     let mut programs = net::programs().to_vec();
     // Init and the process service serve the serials of their processes (SERIALS).
     programs[0].3 = match fault {
-        Fault::InitShift => &["table-net-traced", "trace", "break-serials-shift"],
-        _ => &["table-net-traced", "trace"],
+        Fault::InitShift => &["live-ring", "break-serials-shift"],
+        _ if cfg!(feature = "break-live-write") => &["break-live-write"],
+        _ => &["live-ring"],
     };
     for program in &mut programs {
+        if program.1 == "netd" {
+            program.3 = &["instances-2", "live-ring"];
+        }
         if program.1 == "posix-process-service" {
             program.3 = match fault {
                 Fault::ProcessOff => &["trace", "break-serials-off"],
@@ -135,8 +139,8 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
         }
     }
     let features: &'static [&'static str] = match fault.feature() {
-        Some(f) => Box::leak(vec![f].into_boxed_slice()),
-        None => &[],
+        Some(f) => Box::leak(vec![f, "live-ring"].into_boxed_slice()),
+        None => &["live-ring"],
     };
     programs.push(("traced", "traced", STACK_SIZE, features));
     Box::leak(programs.into_boxed_slice())
@@ -699,6 +703,32 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             .collect();
         match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
+        let mut observed = 0;
+        for (_, body) in posts.iter().filter(|p| p.0 == 200) {
+            let spans = otlp::decode::request(body)
+                .map_err(|_| "invalid live body")?
+                .spans;
+            for child in spans.iter().filter(|s| s.name == "netd.request") {
+                if !spans.iter().any(|p| {
+                    p.name == "ipc.serve"
+                        && Some(p.span_id) == child.parent
+                        && p.trace_id == child.trace_id
+                        && p.start_unix_ns <= child.start_unix_ns
+                        && child.end_unix_ns <= p.end_unix_ns
+                        && p.attributes.iter().any(|(k, v)| {
+                            k == "process.executable.name"
+                                && matches!(v, otlp::decode::Any::Text(n) if n == "net")
+                        })
+                }) {
+                    return Err("netd request outside its serve".into());
+                }
+                observed += 1;
+            }
+        }
+        if observed == 0 {
+            return Err("collector missed netd.request".into());
+        }
+        println!("otel-live: {observed} netd.request children");
         if calls < MIN_CALLS {
             return Err(format!(
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
@@ -747,10 +777,10 @@ fn build_all(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
 }
 
 fn build_images(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
+    relibc()?;
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    relibc()?;
     let kernel = build(Variant::Stamps)?;
     let image = build_boot_image(fault.image(), programs(fault), BOOT_PROFILE)?;
     Ok((kernel, image))

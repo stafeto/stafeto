@@ -23,6 +23,7 @@ bench = false
 # `break-ignore-config`: the program sends to 10.0.2.2:4318 whatever the file says.
 # `break-run-unbudgeted`: the program goes on when it has no budget.
 [features]
+live-ring = ["dep:trace"]
 break-drop-every-second = []
 break-no-retry = []
 break-ignore-config = []
@@ -32,6 +33,7 @@ break-run-unbudgeted = []
 break-resolve-late = []
 
 [dependencies]
+trace = { path = "../../lib/trace", optional = true }
 otlp = { path = "../../lib/otlp" }
 abi = { path = "../../lib/abi" }
 levels = { path = "../../lib/levels" }

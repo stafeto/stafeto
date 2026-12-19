@@ -14,6 +14,7 @@ bench = false
 # instruction at its call sites (the normal and ci images).
 [features]
 on = []
+break-live-torn = []
 # `bss`: the ring is in `.bss` (the network service); without it a process gives the ring its
 # memory with `install`.
 bss = ["on"]
