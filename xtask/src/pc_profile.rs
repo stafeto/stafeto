@@ -926,6 +926,12 @@ pub fn tail() -> Result<(), String> {
     {
         return Err("forced long switch pass did not lead the tail".into());
     }
+    if !file
+        .windows(b"tl-load thread ".len())
+        .any(|w| w == b"tl-load thread ")
+    {
+        return Err("missing paced producer thread descriptor".into());
+    }
     std::fs::write(target_dir().join("tail.pftrace"), file).map_err(|e| e.to_string())
 }
 

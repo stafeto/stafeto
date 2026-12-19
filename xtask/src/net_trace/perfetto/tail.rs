@@ -154,7 +154,8 @@ pub(crate) fn analyse(
     rate: u32,
     names: &[(u32, String)],
 ) -> Result<(String, Vec<u8>), String> {
-    let log = timeline_log(data, None)?;
+    let mut trace = Trace::default();
+    let log = trace.read_timeline("", data, None)?;
     let hz = frequency(&log)?;
     if kernel_given(&log).len() != 1 {
         return Err("tail requires one CPU".into());
@@ -197,7 +198,6 @@ pub(crate) fn analyse(
         spans.len(),
         rx - spans.len()
     );
-    let mut trace = Trace::default();
     trace.log("", &log)?;
     let us = |ticks: u64| ticks as f64 * 1e6 / hz as f64;
     let ns = |t: u64| (u128::from(t - first) * 1_000_000_000 / u128::from(hz)) as u64;

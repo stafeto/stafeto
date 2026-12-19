@@ -41,6 +41,9 @@ pub const AT: usize = 0x14_0000_0000;
 pub const GATE: usize = AT + BYTES as usize;
 pub const LIMIT: usize = 28 * 1024;
 pub const EVENT: usize = 12;
+/// TL2 appends a thread number, process serial and 16-byte record name.
+pub const THREAD_ROW: usize = 24;
+pub const THREAD_ROWS: usize = 64;
 
 /// Two little-endian 48-bit fields: ticks since arming, then CPU/point/key.
 pub fn pack([tick, data]: [u64; 2], arm: u64) -> Option<[u8; EVENT]> {

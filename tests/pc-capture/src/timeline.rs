@@ -9,6 +9,7 @@ use core::sync::atomic::{
     AtomicU64,
     Ordering::{Acquire, Release},
 };
+use proto_wire::serials;
 use rt::handle::Memory;
 use sha2::{Digest, Sha256};
 use trace::timeline::*;
@@ -44,8 +45,34 @@ impl Writer<'_> {
     }
 }
 
+fn directory(parent: &Handle<Channel>, rows: &mut [u8]) -> Option<()> {
+    let mut first = 0;
+    for _ in 0..32 {
+        let request = serials::request(proto_init::SERIALS, proto_init::VERSION, first);
+        let reply = sys::send(parent, &request).ok()?;
+        let mut buffer = [0; abi::MESSAGE_MAX];
+        let (next, entries) = serials::read_reply(reply.bytes(&mut buffer), false).ok()?;
+        for entry in entries.iter().flatten() {
+            for row in rows.chunks_exact_mut(THREAD_ROW) {
+                if entry.serial != 0 && row[4..8] == entry.serial.to_le_bytes() {
+                    row[8..].copy_from_slice(&entry.name);
+                }
+            }
+        }
+        if next == serials::END {
+            return Some(());
+        }
+        if next <= first {
+            return None;
+        }
+        first = next;
+    }
+    None
+}
+
 fn capture(
     log: &Handle<Resource>,
+    parent: &Handle<Channel>,
     rings: &Streams,
     arm: u64,
     cut: u64,
@@ -59,10 +86,11 @@ fn capture(
         return None;
     }
     let sources = cpus + STREAMS;
-    let keep = ((LIMIT - 48 - 32 - sources * 24) / (EVENT * sources)) as u64;
+    let keep = ((LIMIT - 80 - sources * 24 - THREAD_ROWS * THREAD_ROW) / (EVENT * sources)) as u64;
+    let mut seen = [0u64; 16];
     let mut w = Writer { out: buf, pos: 0 };
     for value in [
-        u64::from_le_bytes(*b"STAFETL1"),
+        u64::from_le_bytes(*b"STAFETL2"),
         time::frequency(),
         arm,
         cut,
@@ -91,6 +119,15 @@ fn capture(
                 }
                 for &pair in &batch[..b.count as usize] {
                     w.event(pair, arm, cut)?;
+                    if pair[0] >= arm
+                        && matches!(
+                            (pair[1] >> 32) as u8,
+                            abi::STAMP_RUN | abi::STAMP_READY | abi::STAMP_HOLDER
+                        )
+                    {
+                        let id = pair[1] as u16 as usize;
+                        *seen.get_mut(id / 64)? |= 1 << (id % 64);
+                    }
                 }
                 next = b.next;
             }
@@ -114,6 +151,23 @@ fn capture(
         w.word(((end - base - 24) / EVENT) as u64);
         w.pos = end;
     }
+    let start = w.pos;
+    for (index, bits) in seen.into_iter().enumerate() {
+        for bit in 0..64 {
+            if bits & (1 << bit) == 0 {
+                continue;
+            }
+            if w.pos - start >= THREAD_ROWS * THREAD_ROW {
+                return None;
+            }
+            let id = (index * 64 + bit) as u16;
+            let serial = sys::thread_process(log, id).ok()?;
+            w.word(u64::from(id) | (u64::from(serial) << 32));
+            w.word(0);
+            w.word(0);
+        }
+    }
+    directory(parent, &mut w.out[start..w.pos])?;
     let hash = Sha256::digest(&w.out[..w.pos]);
     w.out[w.pos..w.pos + 32].copy_from_slice(&hash);
     Some(w.pos + 32)
@@ -163,6 +217,7 @@ fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
             ring.point(gate, time::now(), trace::P_N_TX_SUBMIT, request);
             ring.point(gate, time::now(), END, 1 | (1 << 15));
         }
+        s.sleep(500_000_000);
         return slow.then_some(());
     }
     loop {
@@ -179,7 +234,8 @@ fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
         if time::now() + time::ns_to_ticks(25_000_000) >= cut {
             ring.point(gate, time::now(), END, 0x1234);
             ring.point(gate, time::now(), BEGIN, 0);
-            s.sleep(50_000_000);
+            // Keep the producer alive for the reader's post-cut lookup.
+            s.sleep(500_000_000);
             ring.point(gate, time::now(), END, 0);
             return Some(());
         }
@@ -241,7 +297,8 @@ pub(super) fn run() -> Option<()> {
     sleeper.sleep(time::ticks_to_ns(cut - arm) + 100_000_000);
     // SAFETY: only this thread writes either buffer.
     let work = unsafe { &mut *BUFFERS.0.get() };
-    let result = (time::now() >= cut).then(|| capture(&log, streams, arm, cut, &mut work.bytes));
+    let result = (time::now() >= cut)
+        .then(|| capture(&log, &start.parent, streams, arm, cut, &mut work.bytes));
     sys::stamps_deadline(&log, u64::MAX).ok()?;
     gate.store(u64::MAX, Release);
     let n = result??;

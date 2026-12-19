@@ -383,6 +383,10 @@ Open `target/trace.pftrace` in Perfetto. To replay the console record, run `carg
 
 `STAFETL1` contains little-endian 64-bit frequency, arm and stop ticks, CPU count and service epoch. Each CPU, then the switch and two stack slots, supplies three 64-bit counts (absolute head, uncertain boundary, retained events) and pairs of 48-bit fields (tick offset from arm, CPU/point/key). A SHA-256 digest covers the header and streams. The decoder checks the digest, lengths, point dictionary, source, order and time bounds. `excluded` includes older history and records outside the tail. `boundary` counts the newest reservation skipped in each nonempty program ring. A change of epoch during capture, unstable program head, torn kernel batch or event at the deadline fails the snapshot.
 
+`STAFETL2` appends a directory before the digest: for every distinct RUN, READY or HOLDER thread, in ascending order, a 32-bit kernel index, a 32-bit process serial and a zero-padded 16-byte name. The reader reserves 64 rows within the same 28 KiB limit and fails if they overflow. Both host commands accept the earlier format. Perfetto assigns synthetic IDs across input files; labels retain the kernel index and process serial.
+
+The reader looks up live owners after the cut. A free slot stays numeric, an unresolved serial appears as `unknown`, and reuse before lookup can identify a later owner. Init names its own services. POSIX children such as nginx workers require a separate process-service directory. A name identifies the process; a switch pass track alone cannot establish a particular thread's role. The QEMU deadline and tail fixtures use the `tl-load` process as the switch producer.
+
 ### Replay spans locally
 
 `cargo xtask net-trace otlp FILE_OR_DIR... -o capture.bin` writes a binary OTLP `ExportTraceServiceRequest` to a new file. Each console log replays its intervals up to the host export time with `clock=replay`. The console carries no Unix clock anchor or label-to-thread mapping. IDs are stable for the same inputs in the same order. Incomplete slices have zero duration and `unmatched=1`. Use a smaller capture when the combined file would exceed 64 KiB.
