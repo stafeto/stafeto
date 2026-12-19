@@ -22,6 +22,7 @@ check() {
 
 check ok "budget-breaks" "" 1 30
 check ok "kernel-test 512M" "" 3 60
+check ok "kernel-test 512M" "" 5 60
 check ok "net-probe" "NET_PROBE_RUNS=r" 3 1
 check ok "posix-net --path /a/b:c,d.e" "A=1 B_2=x/y" 2 30
 check ok "ci --group net" "" 1 30
@@ -50,7 +51,7 @@ check reject "budget-breaks" "LD_PRELOAD=/tmp/x.so" 1 30
 check reject "budget-breaks" "BASH_ENV=/tmp/x" 1 30
 check reject "budget-breaks" "GITHUB_ENV=/tmp/x" 1 30
 check reject "budget-breaks" "" 0 30
-check reject "budget-breaks" "" 4 30
+check reject "budget-breaks" "" 6 30
 check reject "budget-breaks" "" "1;id" 30
 check reject "budget-breaks" "" "" 30
 check reject "budget-breaks" "" 1 0

@@ -168,6 +168,11 @@ jobs:
 
       - uses: ./.github/actions/fetch-build
 
+      # `pc-identity` compares the kernel with `origin/main`, which a shallow
+      # checkout of a pull request does not have.
+      - name: Fetch the main branch
+        run: git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
+
       - name: cargo xtask ci --group ${{ matrix.group }}
         run: cargo xtask ci --group "${{ matrix.group }}" --jobs "$CI_JOBS"
 

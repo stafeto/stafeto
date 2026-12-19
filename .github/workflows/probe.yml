@@ -1,7 +1,8 @@
 name: probe
 
-# Runs one `cargo xtask` command on a branch, one or more times, on GitHub's
-# arm64 runners: `gh workflow run probe.yml --ref my-branch -f command=budget-breaks`
+# Runs one `cargo xtask` command on a branch, one to five times, on GitHub's
+# arm64 runners (at most 25 runs of this workflow start in 24 hours, the first
+# step of the job refuses the next one): `gh workflow run probe.yml --ref my-branch -f command=budget-breaks`
 # (docs/debugging.md, "Probes on GitHub runners"). Start only by hand.
 on:
   workflow_dispatch:
@@ -16,7 +17,7 @@ on:
         default: ""
         type: string
       repeat:
-        description: "How many times to run the command (1 to 3)"
+        description: "How many times to run the command (1 to 5)"
         required: false
         default: "1"
         type: string
@@ -33,6 +34,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The count of the runs of the last 24 hours.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: never
@@ -49,6 +52,23 @@ jobs:
     # The setup (a cold QEMU build takes the longest) comes on top of `timeout`.
     timeout-minutes: 150
     steps:
+      # The guard against volume: this run is counted with the others that
+      # started in the last 24 hours, and more than 25 of them end it here, before
+      # anything is built.
+      - name: Count the runs of the last 24 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DAILY_CAP: "25"
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          started=$(gh api "repos/$REPO/actions/workflows/probe.yml/runs?created=%3E%3D$since&per_page=1" --jq .total_count)
+          echo "runs of probe.yml started since $since: $started (this run included), the cap is $DAILY_CAP"
+          if [ "$started" -gt "$DAILY_CAP" ]; then
+            echo "::error title=probe: the daily cap::$started runs of probe.yml started in the last 24 hours, the cap is $DAILY_CAP; wait or run the probe on a Mac"
+            exit 1
+          fi
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The text of the inputs reaches the shell only through the environment

@@ -232,8 +232,8 @@ lane 3: nvme-persist steps
 lane 0: nvme-persist key
 lane 0: nvme-persist upgrade
 lane 0: nvme-persist shutdown
-lane 0: nvme-persist stop-handlers
-lane 0: nvme-persist stop-handlers breaks
+lane 2: nvme-persist stop-handlers
+lane 2: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
@@ -314,7 +314,7 @@ lane 0: data-posix absent-break
 lane 2: vi-dialog
 lane 0: posix-window
 lane 0: window-so
-lane 0: window-poll
+lane 2: window-poll
 lane 0: desk-probe --api
 lane 0: desk-probe
 lane 0: desk-probe many

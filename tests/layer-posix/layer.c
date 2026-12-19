@@ -3998,7 +3998,7 @@ static int walking_opens(void) {
     int stats = 0;
     if (!a.done && !b.done) {
         /* A STAT of a name of the lower set and of a name of the layer, one after the other for
-         * three seconds in the middle of the walk: each is answered within a second. */
+         * three seconds in the middle of the walk: each is answered within five seconds (a name of the layer takes 0.7 to 1.4 s on a runner of GitHub, the walk itself 25 to 45 s). */
         long until = mono_ms() + 3000;
         while (mono_ms() < until) {
             struct stat st;
@@ -4014,7 +4014,7 @@ static int walking_opens(void) {
     }
     stat_longest = stat_lower > stat_layer ? stat_lower : stat_layer;
     printf("layer-posix: walking: %d pairs of STAT answered during the walk, the longest STAT %ld ms (lower name %ld ms, layer name %ld ms)\n", stats, stat_longest, stat_lower, stat_layer);
-    LP_CHECK(stat_longest < 1000);
+    LP_CHECK(stat_longest < 5000);
     unsigned fresh = lp_walking_answers() - before_quiet;
     printf("layer-posix: walking: %u new answers WALKING in %ld ms while two threads wait\n", fresh, mono_ms() - quiet_from);
     /* The signal goes to the thread with the handler in the middle of the walk. */

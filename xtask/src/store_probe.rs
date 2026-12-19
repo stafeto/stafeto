@@ -2459,7 +2459,14 @@ fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
             "power: SHUTDOWN refused",
         ] {
             if let Some(line) = lines.iter().find(|l| l.contains(unwanted)) {
-                return Err(format!("{which}: unexpected line {line:?}"));
+                // A service that passed its deadline of the stop (500 ms of the guest's time) on
+                // a slow host: the verdict of the host's pace.
+                let mark = if line.contains("did not stop in ") {
+                    TIMING_MARK
+                } else {
+                    ""
+                };
+                return Err(format!("{mark}{which}: unexpected line {line:?}"));
             }
         }
         Ok(())

@@ -4,7 +4,7 @@
 #
 # The input check of .github/workflows/probe.yml. The workflow hands the free
 # text of its inputs over in the environment: PROBE_COMMAND (the words after
-# `cargo xtask`), PROBE_ENV (words NAME=value), PROBE_REPEAT (1 to 3) and
+# `cargo xtask`), PROBE_ENV (words NAME=value), PROBE_REPEAT (1 to 5) and
 # PROBE_TIMEOUT (minutes, 1 to 60). The script exits 0 when all four are fine
 # and 1, with one line on stderr, at the first that is not. The tests are in
 # tools/test_probe_validate.sh.
@@ -42,6 +42,6 @@ if [ -n "$env_line" ]; then
     done
 fi
 
-[[ $repeat =~ ^[0-9]+$ ]] && [ "$repeat" -ge 1 ] && [ "$repeat" -le 3 ] || fail "repeat must be 1 to 3"
+[[ $repeat =~ ^[0-9]+$ ]] && [ "$repeat" -ge 1 ] && [ "$repeat" -le 5 ] || fail "repeat must be 1 to 5"
 [[ $timeout_minutes =~ ^[0-9]+$ ]] && [ "$timeout_minutes" -ge 1 ] && [ "$timeout_minutes" -le 60 ] || fail "timeout must be 1 to 60 minutes"
 exit 0
