@@ -2403,6 +2403,19 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
 
 fn image(args: &[String]) -> Result<(), String> {
     let timeline = args.iter().any(|a| a == "--trace");
+    if crate::profile_requested() || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1") {
+        return Err("select a private capture explicitly with --profile or --trace".into());
+    }
+    if (timeline || args.iter().any(|a| a == "--profile"))
+        && args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--public" | "--publish" | "--disk" | "--layered"
+            )
+        })
+    {
+        return Err("capture images are private and bench-only".into());
+    }
     if timeline {
         if !crate::layered_root()
             || args.iter().any(|a| {

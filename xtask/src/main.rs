@@ -1445,6 +1445,7 @@ pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
 
 /// `cargo xtask aws-layered-check`: the check of `aws_boot_image`, which the release runs.
 fn aws_layered_check() -> Result<(), String> {
+    release_programs_check(aws_programs())?;
     let path = aws_boot_image()?;
     println!(
         "aws-layered-check: {} is {}",
@@ -1455,6 +1456,15 @@ fn aws_layered_check() -> Result<(), String> {
             "layered"
         }
     );
+    Ok(())
+}
+
+fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
+    if programs.iter().any(|(_, pkg, _, features)| {
+        *pkg == "pc-capture" || features.contains(&"timeline") || features.contains(&"pc-capture")
+    }) {
+        return Err("bench capture images are private; release refused".into());
+    }
     Ok(())
 }
 
@@ -17948,6 +17958,17 @@ mod tests {
             "{error}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn release_refuses_private_capture_programs() {
+        for features in [&[][..], &["timeline"][..]] {
+            assert!(
+                release_programs_check(&[("capture", "pc-capture", SVC_STACK_SIZE, features)])
+                    .is_err()
+            );
+        }
+        release_programs_check(aws_programs()).unwrap();
     }
 
     /// The command `logburst` is for the probes: no release image list has
