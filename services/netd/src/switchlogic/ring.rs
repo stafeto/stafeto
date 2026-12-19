@@ -531,7 +531,11 @@ impl ConsumerRing {
         {
             return false;
         }
-        let last = (self.fly_head + self.fly_len - 1) % ZC_FLY;
+        let last = if cfg!(feature = "break-zc-pad-oldest") {
+            self.fly_head
+        } else {
+            (self.fly_head + self.fly_len - 1) % ZC_FLY
+        };
         let Ok(k) = u8::try_from(u32::from(self.fly[last]) + rest) else {
             return false;
         };

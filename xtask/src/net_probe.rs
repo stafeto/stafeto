@@ -1981,19 +1981,25 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+fn pad_programs(mut programs: [ImageProgram; 6]) -> [ImageProgram; 6] {
+    programs
+        .iter_mut()
+        .find(|p| p.0 == "netd")
+        .expect("netd in net probe")
+        .3 = &["probe-zc-pad"];
+    programs
+}
+
 /// `cargo xtask net-probe [MACHINE]`: the machine is `tcg` (the default),
 /// `hvf` or the name of one of qemu::MACHINES; `steps` is the measurement.
 pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["zc-pad"] {
-        const IMAGE: [ImageProgram; 6] = {
-            let mut p = PROGRAMS;
-            p[4].3 = &["probe-zc-pad"];
-            p
-        };
+        static IMAGE: std::sync::LazyLock<[ImageProgram; 6]> =
+            std::sync::LazyLock::new(|| pad_programs(PROGRAMS));
         return run(
             &qemu::VIRT,
             "boot-net-probe.img",
-            &IMAGE,
+            &*IMAGE,
             Mode::Dhcp,
             Roles::LIMIT,
             false,
@@ -2750,6 +2756,9 @@ mod tests {
             list.iter().find(|p| p.0 == "netd").unwrap().3.to_vec()
         };
         assert_eq!(features(&PROGRAMS), ["probe", "profile"]);
+        let mut reordered = PROGRAMS;
+        reordered.reverse();
+        assert_eq!(features(&pad_programs(reordered)), ["probe-zc-pad"]);
         assert_eq!(features(&STEPS_PROGRAMS), ["probe", "steps"]);
         assert_eq!(PROGRAMS[0].3, &["table-net-probe"]);
     }

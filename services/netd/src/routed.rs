@@ -2347,6 +2347,37 @@ mod tests {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    #[test]
+    fn pad_waits_for_the_last_frame_before_wrap() {
+        let mut r = rig_llq(9001);
+        r.routed.queue_padding = true;
+        let f = seg(2, 5400);
+        let ring = r.rings[2];
+        for _ in 0..19 {
+            ring.send_big(&f);
+            r.step();
+            r.step();
+        }
+        r.model.set(|s| s.lose_tx_completions = true);
+        ring.send_big(&f);
+        ring.send_big(&f);
+        let m = ring.mem();
+        let pad = ring.layout.tx_entry(63);
+        m.store(pad, u32::from(sw::TX_PAD) << 16);
+        m.store(pad + 4, 1);
+        m.store(sw::TX_HEAD, 64);
+        ring.send_big(&f);
+        r.step();
+        assert_eq!(r.model.held(), 3);
+        assert_eq!(tx_tail(&r, 2), 57);
+        for tail in [60, 64, 67] {
+            r.model.release_oldest();
+            r.step();
+            assert_eq!(tx_tail(&r, 2), tail, "release only completed cells");
+        }
+        assert!(r.model.violations().is_empty());
+    }
+
     /// Hold completions through a pad and the first frame after it.
     /// `break-zc-pad-wait` restores the immediate retries.
     #[test]

@@ -135,6 +135,10 @@ impl Settings {
         self.zc_line.unwrap_or(false)
     }
 
+    pub fn pad_without_zc(&self) -> bool {
+        self.zcpad == Some(true) && !self.zc()
+    }
+
     /// Whether the device sums the segments of TCP (`txsum 1`).
     pub fn txsum(&self) -> bool {
         self.txsum_line.unwrap_or(false)
@@ -624,6 +628,9 @@ mod tests {
     fn zc_and_txsum_are_zero_or_one_and_off_without_the_line() {
         assert_eq!(parse(b"").unwrap().zcpad, None);
         assert_eq!(parse(b"zcpad 1").unwrap().zcpad, Some(true));
+        assert!(parse(b"zcpad 1").unwrap().pad_without_zc());
+        assert!(!parse(b"zc 1\nzcpad 1").unwrap().pad_without_zc());
+        assert!(!parse(b"zcpad 0").unwrap().pad_without_zc());
         assert_eq!(fault(b"zcpad 2"), (1, Reason::BadZcPad));
         assert_eq!(fault(b"zcpad 0\nzcpad 1"), (2, Reason::KeyTwice));
         let s = parse(b"").unwrap();

@@ -407,6 +407,15 @@ impl Model {
         }
     }
 
+    /// Post just the oldest completion to expose intermediate ring ownership.
+    pub fn release_oldest(&self) {
+        let mut m = self.0.borrow_mut();
+        let (cq, entry) = m.held.remove(0);
+        m.post(cq, entry, |e, p| {
+            e[io::TX_CDESC_FLAGS] = u8::from(p);
+        });
+    }
+
     /// The completions the device holds back.
     pub fn held(&self) -> usize {
         self.0.borrow().held.len()

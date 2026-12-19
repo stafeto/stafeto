@@ -455,6 +455,9 @@ fn main(_: u64) -> u64 {
         }
     };
 
+    if settings.pad_without_zc() {
+        rt::println!("net: zcpad ignored: zero-copy TX is off");
+    }
     let Ok(mut got) = rt::service::register_with(&s.parent, &channel, Some(&switch_channel)) else {
         return NOT_REGISTERED;
     };
