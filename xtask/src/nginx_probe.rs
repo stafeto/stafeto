@@ -1466,7 +1466,7 @@ for _ in range(rounds):
 /// Step 4f: connections to the TLS port that end before any handshake, then
 /// an ordinary request. Each connection that the peer resets while it waits
 /// for `accept` leaves its socket of the queue closed, and the queues of the
-/// four workers (16 each) are gone after 64 of them: the SYNs of the next
+/// four workers (32 each) are gone after 128 of them: the SYNs of the next
 /// client go unanswered (stafeto-design#763). The workers are stopped
 /// (SIGSTOP) while the connections come and go, so that every connection
 /// is still in the queue when it ends.
@@ -1474,8 +1474,8 @@ pub(crate) fn tls_abuse(run: &mut qemu::Run, tls: &Tls, workers: &[u32]) -> Resu
     let pids: Vec<String> = workers.iter().map(u32::to_string).collect();
     let pids = pids.join(" ");
     for (mode, stopped, rounds, per) in [
-        ("reset", true, 8, 12),
-        ("hello", true, 8, 12),
+        ("reset", true, 12, 12),
+        ("hello", true, 12, 12),
         ("idle", false, 2, 40),
     ] {
         let at = Instant::now();
@@ -1904,6 +1904,9 @@ fn h2load(port: u16) -> Result<(), String> {
 
 /// `cargo xtask nginx-probe [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["burst"] || args == ["burst", "break"] {
+        return run_probe(&qemu::VIRT, false, Some(args.len() == 2));
+    }
     if args.first().map(String::as_str) == Some("cache") {
         return crate::nginx_cache::command(&args[1..]);
     }
@@ -1935,6 +1938,50 @@ pub fn booted() -> bool {
 }
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
+    run_probe(machine, steps, None)
+}
+
+fn burst(run: &mut qemu::Run) -> Result<(), String> {
+    run.send(
+        "sed 's/worker_processes 4;/worker_processes 2;/' /etc/nginx/nginx.conf >/tmp/burst.conf",
+    )?;
+    marker(run, "settings", DIALOG_STEP)?;
+    run.send("nginx -c /tmp/burst.conf & M=$!")?;
+    lines_of(run, "start worker process ", 2, START_WITHIN)?;
+    run.send("sleep 1")?;
+    marker(run, "warm", DIALOG_STEP)?;
+    let workers: Vec<_> = nginx_processes(run, "burst")?
+        .into_iter()
+        .filter_map(|(pid, uid)| (uid == 65534).then_some(pid))
+        .collect();
+    let [first, second] = workers.as_slice() else {
+        return Err(format!("wanted two nginx workers, got {workers:?}"));
+    };
+    let lines = crate::net_tls::capture(
+        run,
+        &format!("posix-net nginx-burst {first} {second}"),
+        "connections",
+        START_WITHIN,
+    )?;
+    for line in &lines {
+        println!("{line}");
+    }
+    if !lines
+        .iter()
+        .any(|l| l.starts_with("posix-net: burst connected 64 delayed 0 launch_ms "))
+        || lines.iter().any(|l| l.contains("net: first drop"))
+    {
+        return Err("nginx burst: expected 64 timely connections and no listener drop".into());
+    }
+    quit(run, "burst-quit")
+}
+
+fn run_probe(
+    machine: &'static qemu::Machine,
+    steps: bool,
+    burst_break: Option<bool>,
+) -> Result<(), String> {
+    let burst_only = burst_break.is_some();
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -1944,7 +1991,22 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     crate::net_build()?;
     let ca = crate::probe_ca::ensure(false)?;
     let kernel = build(Variant::Normal)?;
-    let (name, programs) = if steps {
+    let (name, programs) = if let Some(broken) = burst_break {
+        let mut list = programs().to_vec();
+        for p in &mut list {
+            if p.0 == "netd" {
+                p.3 = if broken {
+                    &["instances-2", "break-backlog"]
+                } else {
+                    &["instances-2", "probe-backlog"]
+                };
+            }
+        }
+        (
+            IMAGE,
+            Box::leak(list.into_boxed_slice()) as &'static [ImageProgram],
+        )
+    } else if steps {
         (STEPS_IMAGE, steps_programs())
     } else {
         (IMAGE, programs())
@@ -1978,7 +2040,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     // The filters of step 4h (the steps image measures under -icount and
     // has no such step).
     let tap_paths = crate::scan_replay::paths(&tls.dir);
-    if !steps {
+    if !steps && !burst_only {
         cmd.args(crate::scan_replay::qemu_args(&tap_paths));
     }
     if steps {
@@ -1988,7 +2050,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     BOOTED.store(true, Ordering::SeqCst);
     // Connected at once and read all the run: QEMU reports each frame it
     // cannot send to a filter's chardev that has no client.
-    let tap = if steps {
+    let tap = if steps || burst_only {
         None
     } else {
         match crate::scan_replay::Tap::connect(&tap_paths) {
@@ -2007,6 +2069,9 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         run.expect("# ", DIALOG_STEP)?;
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
+        if burst_only {
+            return burst(&mut run);
+        }
         // 0.
         let date = crate::net_tls::capture(&mut run, "date +%s", "clock", DIALOG_STEP)?;
         let off = crate::probe_ca::clock_verdict(&date)?;

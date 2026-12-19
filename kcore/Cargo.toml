@@ -11,13 +11,33 @@ description = "Hardware-independent kernel logic of stafeto, tested on the host"
 bench = false
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(loom)"] }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "=0.7.3"
 
 [dependencies]
 abi = { path = "../lib/abi" }
 kboot = { path = "../kboot" }
 
 [features]
+# These switches affect only the generated host integration test and its
+# harness. They have no effect on the library or the image.
+break-model-ring = []
+break-model-head = []
+break-model-bell = []
+break-model-publish = []
+break-model-grace = []
+break-model-mark = []
+# Kani-only controls. The burst proof uses break-budget-short-period below.
+break-kani-fifo = []
+break-kani-transfer = []
+break-kani-refund = []
+break-kani-merge = []
+break-kani-reuse = []
+break-kani-retire = []
+break-kani-empty = []
+break-kani-adjacent = []
 atomic-locks = []
 # The judgment of a window of the poll for the probe kernels (feature idle-probe of the kernel).
 idle-probe = []

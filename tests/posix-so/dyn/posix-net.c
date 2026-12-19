@@ -3125,7 +3125,56 @@ static void epoll_zero_parked(void)
 	REQUIRE(close(lis) == 0);
 }
 
-/* The accept queue of a listener (16 sockets, the most the service keeps) fills
+/* Hold the two workers off accept for one burst. Measure from each connect
+ * until POLLOUT with SO_ERROR zero. A delayed completion is a retry proxy. */
+static int nginx_burst(int first, int second)
+{
+	enum { N = 64 };
+	struct pollfd pf[N];
+	long started[N];
+	struct sockaddr_in a = at(LOOPBACK, 80);
+	check = "nginx-burst";
+	REQUIRE(first > 1 && second > 1 && first != second);
+	for (int i = 0; i < N; i++) {
+		pf[i] = (struct pollfd){ socket(AF_INET, SOCK_STREAM, 0), POLLOUT, 0 };
+		REQUIRE(pf[i].fd >= 0);
+		nonblock(pf[i].fd);
+	}
+	REQUIRE(kill(first, SIGSTOP) == 0 && kill(second, SIGSTOP) == 0);
+	for (int i = 0; i < N; i++) {
+		started[i] = now_ms();
+		int r = connect(pf[i].fd, (struct sockaddr *)&a, sizeof a);
+		REQUIRE(r == 0 || (r < 0 && errno == EINPROGRESS));
+	}
+	long resume = now_ms() + 150;
+	int left = N, delayed = 0, resumed = 0;
+	while (left && now_ms() - started[0] < 5000) {
+		if (!resumed && now_ms() >= resume) {
+			REQUIRE(kill(first, SIGCONT) == 0 && kill(second, SIGCONT) == 0);
+			resumed = 1;
+		}
+		REQUIRE(poll(pf, N, 20) >= 0);
+		long end = now_ms();
+		for (int i = 0; i < N; i++) {
+			if (!pf[i].revents)
+				continue;
+			int error = -1;
+			socklen_t len = sizeof error;
+			REQUIRE(pf[i].revents & POLLOUT);
+			REQUIRE(getsockopt(pf[i].fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && error == 0);
+			delayed += end - started[i] > 500;
+			pf[i].fd = -1;
+			left--;
+		}
+	}
+	if (!resumed)
+		REQUIRE(kill(first, SIGCONT) == 0 && kill(second, SIGCONT) == 0);
+	printf("posix-net: burst connected %d delayed %d launch_ms %ld\n",
+	       N - left, delayed, started[N - 1] - started[0]);
+	return left || delayed;
+}
+
+/* The accept queue of a listener (16 sockets requested here) fills
  * with connections that wait for accept; one more SYN finds no room and is
  * dropped. Then each of the 16 is reset by its peer before accept: their
  * sockets in the queue are closed, and 16 more connections, none accepted
@@ -4060,6 +4109,8 @@ extern int stafeto_fast_probe_crash(void);
 
 int main(int argc, char **argv)
 {
+	if (argc == 4 && strcmp(argv[1], "nginx-burst") == 0)
+		return nginx_burst(atoi(argv[2]), atoi(argv[3]));
 	if (argc >= 2 && strcmp(argv[1], "exec-child") == 0)
 		return exec_child(argc, argv);
 	if (argc >= 3 && strcmp(argv[1], "spawn-child") == 0)

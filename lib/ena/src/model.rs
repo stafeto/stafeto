@@ -212,6 +212,8 @@ pub struct Inner {
     pub rx_dropped: u32,
     /// The states the driver reported to the owner of the pair.
     pub io_states: Vec<bool>,
+    /// What `io_quiet` answers.
+    pub quiet: bool,
     /// Whether received frames have their L4 sum checked and good.
     pub sum_checked: bool,
     /// The completions of sending the device holds back (`Scenario::lose_tx_completions`): the
@@ -279,6 +281,7 @@ impl Model {
             sent: Vec::new(),
             rx_dropped: 0,
             io_states: Vec::new(),
+            quiet: true,
             sum_checked: false,
             held: Vec::new(),
         })))
@@ -325,6 +328,11 @@ impl Model {
 
     pub fn msix_on(&self) -> bool {
         self.0.borrow().msix_on
+    }
+
+    /// Whether the owner of the pair has left the rings (`Platform::io_quiet`); true at the start.
+    pub fn set_quiet(&self, quiet: bool) {
+        self.0.borrow_mut().quiet = quiet;
     }
 
     pub fn io_states(&self) -> Vec<bool> {
@@ -457,6 +465,10 @@ impl Platform for Model {
 
     fn io_state(&self, up: Option<&io::Info>) {
         self.0.borrow_mut().io_states.push(up.is_some());
+    }
+
+    fn io_quiet(&self) -> bool {
+        self.0.borrow().quiet
     }
 }
 

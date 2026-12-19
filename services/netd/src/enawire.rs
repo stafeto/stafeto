@@ -31,7 +31,7 @@ use crate::ring::{
     RECLAIM_STEP, RX_AHEAD, RX_BUFFERS, SWITCH_BACK, SWITCH_RX, SWITCH_TX, TX_SHARE,
 };
 use crate::spsc::{Spsc, pack_frame, unpack_frame};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ena::io::{Buffers, Info, Io, PIECE_LEN, PIECES_MAX, Taken};
 use ena::txwd::{Hints, Policy, TxWatch};
 use ena::{Platform, Region};
@@ -47,6 +47,58 @@ pub struct Rings<'a> {
     /// The stack found no buffer of sending free (the switch wakes it when it
     /// lends some).
     pub starved: &'a AtomicBool,
+}
+
+/// The pair's epoch, shared by the admin side and the switch thread: `now` is the admin side's
+/// word (odd while the queues are not usable, even and new for each pair), `seen` the last epoch
+/// the switch thread moved to (`Wire::follow`). The admin side touches the device after a
+/// reset began only once `quiet` says the switch thread has left the old pair.
+pub struct Epoch {
+    now: AtomicU32,
+    seen: AtomicU32,
+}
+
+impl Epoch {
+    pub const fn new() -> Self {
+        Epoch {
+            now: AtomicU32::new(1),
+            seen: AtomicU32::new(1),
+        }
+    }
+
+    /// The admin side's epoch.
+    pub fn now(&self) -> u32 {
+        self.now.load(Ordering::Acquire)
+    }
+
+    /// The pair stops being usable: even to odd.
+    pub fn down(&self) {
+        let epoch = self.now.load(Ordering::Relaxed);
+        if epoch.is_multiple_of(2) {
+            self.now.store(epoch + 1, Ordering::Release);
+        }
+    }
+
+    /// A fresh pair is made: odd to even.
+    pub fn up(&self) {
+        let epoch = self.now.load(Ordering::Relaxed);
+        if epoch % 2 == 1 {
+            self.now.store(epoch + 1, Ordering::Release);
+        }
+    }
+
+    /// The switch thread has moved to the admin side's epoch, so it is not inside a step of
+    /// an older pair. Only the admin side writes `now`.
+    pub fn quiet(&self) -> bool {
+        cfg!(feature = "break-epoch-unconfirmed")
+            || self.seen.load(Ordering::Acquire) == self.now.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for Epoch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// What a step did, for the switch thread's decisions after it.
@@ -261,6 +313,19 @@ impl<P: Platform + Clone> Wire<P> {
 
     pub fn epoch(&self) -> u32 {
         self.epoch
+    }
+
+    /// The start of a step: moves to the epoch of `word`. A change is confirmed after the
+    /// stores to the old pair's rings (its doorbells included) are ordered, which lets the
+    /// admin side reset the device and zero the queues.
+    pub fn follow(&mut self, word: &Epoch, info: impl FnOnce() -> Info) {
+        let epoch = word.now();
+        if epoch == self.epoch {
+            return;
+        }
+        self.sync(epoch, info());
+        self.p.wmb();
+        word.seen.store(epoch, Ordering::Release);
     }
 
     /// The admin side's word: `epoch` and, when it is even, what the device
@@ -788,6 +853,8 @@ mod tests {
     use ena::device::Event;
     use ena::io::{BUFFER_LEN, IO_END};
     use ena::model::{Model, Scenario, region};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     const MS: u64 = 1_000_000;
     const MSI: [Option<(u64, u32)>; 2] = [Some((0x0801_0040, 5)), Some((0x0801_0040, 6))];
@@ -937,6 +1004,192 @@ mod tests {
             // SAFETY: inside the buffers' block, nobody else touches it in the test.
             unsafe { virtio_net::rings::buffer_at(self.bufs.va, n) }
         }
+    }
+
+    type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+    /// The platform of the test of the epoch: the model, the shared epoch word and a hook that
+    /// runs once, at the `wmb` before the next doorbell (the point of a step where the
+    /// descriptors are written and the doorbell is still ahead).
+    #[derive(Clone)]
+    struct Tap {
+        model: Model,
+        epoch: &'static Epoch,
+        hook: Hook,
+    }
+
+    impl Platform for Tap {
+        fn read32(&self, offset: u32) -> u32 {
+            self.model.read32(offset)
+        }
+
+        fn write32(&self, offset: u32, value: u32) {
+            self.model.write32(offset, value);
+        }
+
+        fn now_ns(&self) -> u64 {
+            self.model.now_ns()
+        }
+
+        fn wmb(&self) {
+            self.model.wmb();
+            let hook = self.hook.borrow_mut().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+
+        fn log(&self, line: core::fmt::Arguments<'_>) {
+            self.model.log(line);
+        }
+
+        fn msi(&self, vector: u16) -> Option<(u64, u32)> {
+            self.model.msi(vector)
+        }
+
+        fn msix_control(&self, enable: bool, function_mask: bool) {
+            self.model.msix_control(enable, function_mask);
+        }
+
+        fn io_state(&self, up: Option<&Info>) {
+            self.model.io_state(up);
+            match up {
+                Some(_) => self.epoch.up(),
+                None => self.epoch.down(),
+            }
+        }
+
+        fn io_quiet(&self) -> bool {
+            self.epoch.quiet()
+        }
+    }
+
+    /// The admin side runs for `ms` milliseconds of the model's time.
+    fn admin_runs(ena: &RefCell<ena::Ena<Tap>>, model: &Model, ms: u64) {
+        for _ in 0..ms {
+            for _ in 0..200 {
+                if matches!(ena.borrow_mut().poll(), Event::Idle) {
+                    break;
+                }
+            }
+            model.advance(MS);
+        }
+    }
+
+    #[test]
+    fn a_reset_waits_for_the_step_the_budget_cut() {
+        let mem = region(IO_END, 0x4_3000_0000);
+        let model = Model::new(mem, 0, Scenario::default());
+        let buffers = region(512 * BUFFER_LEN, 0x4_3200_0000);
+        model.add_region(buffers);
+        model.set_vectors(MSI);
+        let bufs = Buffers {
+            va: buffers.va,
+            pa: buffers.pa,
+            count: 512,
+        };
+        let epoch: &'static Epoch = Box::leak(Box::new(Epoch::new()));
+        let hook: Hook = Rc::new(RefCell::new(None));
+        let tap = Tap {
+            model: model.platform(),
+            epoch,
+            hook: hook.clone(),
+        };
+        // SAFETY: the region is the model's heap block, which lives on.
+        let mut open = unsafe { ena::Ena::open(tap.clone(), mem, 0) }.unwrap();
+        open.set_data_path(bufs, Some(ena::model::MSIX_TABLE))
+            .unwrap();
+        let ena = Rc::new(RefCell::new(open));
+        let mut wire = Wire::new(tap, mem, bufs);
+        let lane: &'static Lane = Box::leak(Box::new(Lane::new()));
+        admin_runs(&ena, &model, 2_000);
+        let up = epoch.now();
+        assert_eq!(up % 2, 0, "the pair is up");
+        let step = |wire: &mut Wire<Tap>| {
+            wire.follow(epoch, || ena.borrow().io_info().unwrap_or_default());
+            wire.tick(model.now());
+            wire.step(&lane.rings());
+        };
+        let send = |wire: &mut Wire<Tap>, n: usize, seed: u8| {
+            for _ in 0..n {
+                let b = lane.tx_supply.pop().unwrap();
+                // SAFETY: a buffer of sending the pool lent, which nothing else touches here.
+                let buffer = unsafe { virtio_net::rings::buffer_at(bufs.va, b as u16) };
+                buffer[HDR_LEN..HDR_LEN + 60].copy_from_slice(&arp(seed));
+                assert!(lane.tx_sub.push(pack_frame(b as u16, 60, false)));
+            }
+            let _ = wire;
+        };
+        // The first step lends the buffers of sending; one frame goes and comes back, so the
+        // tail of sending is not 0.
+        step(&mut wire);
+        assert!(wire.is_up());
+        send(&mut wire, 1, 1);
+        step(&mut wire);
+        admin_runs(&ena, &model, 2);
+        step(&mut wire);
+        assert_eq!(model.sent_frames().len(), 1);
+        // Three frames are queued; the budget of the switch thread ends inside the step, at the
+        // barrier before the doorbell, and the admin side runs for 20 ms (more than the
+        // window at the low level and more than a reset of the model).
+        send(&mut wire, 3, 2);
+        let seen_in_step = Rc::new(Cell::new(false));
+        let resets_before = model.resets();
+        {
+            let ena = ena.clone();
+            let model = model.clone();
+            let seen = seen_in_step.clone();
+            let before = resets_before.clone();
+            *hook.borrow_mut() = Some(Box::new(move || {
+                ena.borrow_mut()
+                    .request_reset(ena::regs::RESET_MISS_TX_CMPL);
+                admin_runs(&ena, &model, 20);
+                assert_eq!(
+                    model.resets(),
+                    before,
+                    "the admin side reset the device under a step of the old pair"
+                );
+                assert_eq!(model.io_states().last(), Some(&false));
+                assert!(!ena.borrow().is_up());
+                // SAFETY: the model's heap block, read by this thread only.
+                let sq = unsafe {
+                    core::slice::from_raw_parts((mem.va + ena::io::TX_SQ_AT) as *const u8, 256)
+                };
+                assert!(
+                    sq.iter().any(|&b| b != 0),
+                    "the descriptors of the step are still in the queue"
+                );
+                seen.set(true);
+            }));
+        }
+        step(&mut wire);
+        assert!(seen_in_step.get(), "the hook ran inside the step");
+        model.advance(MS);
+        assert!(model.violations().is_empty(), "{:?}", model.violations());
+        assert_eq!(model.resets(), resets_before);
+        assert_eq!(
+            model.sent_frames().len(),
+            4,
+            "the old pair sent the step's frames"
+        );
+        // The next step confirms the odd epoch; the admin side goes on and makes a new pair.
+        step(&mut wire);
+        assert!(!wire.is_up());
+        assert!(epoch.quiet());
+        admin_runs(&ena, &model, 8_000);
+        step(&mut wire);
+        assert!(wire.is_up());
+        assert_eq!(wire.epoch(), up + 2);
+        let mut resets = resets_before.clone();
+        resets.push(ena::regs::RESET_MISS_TX_CMPL);
+        assert_eq!(model.resets(), resets);
+        assert!(model.violations().is_empty(), "{:?}", model.violations());
+        let before = model.sent_frames().len();
+        send(&mut wire, 1, 9);
+        step(&mut wire);
+        admin_runs(&ena, &model, 2);
+        assert_eq!(model.sent_frames().len(), before + 1);
+        assert_eq!(model.sent_frames().last().unwrap()[..60], arp(9)[..]);
     }
 
     #[test]

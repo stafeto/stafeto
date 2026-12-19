@@ -35,6 +35,8 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
 use netd::books::Alarm;
 use netd::enawire::{Ack, Rings, Step, Vector, Wire};
+#[cfg(feature = "profile")]
+use netd::profile::split_pack;
 use netd::profile::{self, Counter};
 use netd::ring::{BATCH_PERIOD_NS, Stepper, drive};
 use netd::routed::Routed;
@@ -58,6 +60,50 @@ enum Wake {
     Interrupt,
     Timer,
     Other,
+}
+
+#[cfg(feature = "profile")]
+mod probe {
+    use super::*;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub static THREAD: AtomicU64 = AtomicU64::new(0);
+    pub static BUDGET: AtomicU64 = AtomicU64::new(0);
+    pub static PEAK: AtomicU64 = AtomicU64::new(0);
+    pub static VALID: AtomicU64 = AtomicU64::new(0);
+    static PASS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn selected() -> bool {
+        PASS.fetch_add(1, Relaxed).is_multiple_of(17)
+    }
+
+    pub fn read() -> Option<(u64, u64, u64, bool)> {
+        let t = Handle::<Thread>::borrowed(abi::Handle(THREAD.load(Relaxed)));
+        let b = Handle::<Budget>::borrowed(abi::Handle(BUDGET.load(Relaxed)));
+        let (ran, pre) = sys::thread_ran_preempts(&t).ok()?;
+        let info = sys::budget_info(&b).ok()?;
+        Some((ran, pre, info.overruns, info.state == abi::BUDGET_GONE))
+    }
+
+    pub fn finish(wall: u64, (ran, pre, drops, low): (u64, u64, u64, bool)) {
+        let Some((end, after, total, gone)) = read() else {
+            return;
+        };
+        let Some(cpu) = end.checked_sub(ran) else {
+            return;
+        };
+        let flags = split_pack::flags(split_pack::preempts(pre, after), total != drops, low, gone);
+        PEAK.fetch_max(split_pack::pack(wall, cpu, flags), Relaxed);
+        VALID.fetch_add(1, Relaxed);
+    }
+}
+
+#[cfg(feature = "profile")]
+pub fn say_peak() {
+    let v = probe::PEAK.swap(0, Ordering::Relaxed);
+    let n = probe::VALID.swap(0, Ordering::Relaxed);
+    let (wall, cpu, flags) = split_pack::unpack(v);
+    rt::println!("net: split {wall} {cpu} {flags} {n}");
 }
 
 pub struct EnaSwitch {
@@ -154,13 +200,11 @@ impl EnaSwitch {
         profile::count(Counter::StepSwitch);
         trace::point(P_N_STEP, 0);
         let _ = interrupt;
-        // The switch thread does not acknowledge an epoch change to the admin thread: the
-        // admin side may zero the rings of a pair this thread is about to leave only because
-        // both threads stand on CPU 0 and this one runs at the higher priority, so it is not
-        // inside a step while the admin side runs. A second CPU for either thread needs an
-        // acknowledgement (the epoch of step g).
-        let epoch = svc::IO_EPOCH.load(Ordering::Acquire);
-        self.wire.sync(epoch, svc::io_info());
+        // A change of the epoch is confirmed here, at the start of the step that follows the
+        // last step with the old pair. The admin side does not touch the device or the rings
+        // until then (`Stage::Quiet`), even when the budget of this thread ran out inside a
+        // step and the admin thread ran meanwhile; the priorities and the CPUs do not matter.
+        self.wire.follow(&svc::EPOCH, svc::io_info);
         // The admin vector: acknowledged here, handled by the admin thread.
         if self.vectors[0].owed() {
             self.acknowledge(0);
@@ -334,9 +378,15 @@ impl Stepper for EnaSwitch {
         // The ticks of the clock one pass of the switch takes (the image of the measurement, the
         // feature `profile`): `step_switch` counts the passes, `switch_ticks` sums their time and
         // `switch_max` keeps the longest. Without the feature the calls are empty.
+        #[cfg(feature = "profile")]
+        let sample = probe::selected().then(probe::read).flatten();
         let began = profile::now();
         let more = EnaSwitch::step(self, interrupt);
         let spent = profile::now().saturating_sub(began);
+        #[cfg(feature = "profile")]
+        if let Some(start) = sample {
+            probe::finish(spent, start);
+        }
         profile::add(Counter::SwitchTicks, spent);
         profile::max(Counter::SwitchMax, spent);
         more
@@ -388,6 +438,11 @@ pub fn start(
     }
     .map_err(|_| NotStarted)?;
     crate::budgets::bind("the switch", budget, &thread).map_err(|()| NotStarted)?;
+    #[cfg(feature = "profile")]
+    if let Some(b) = budget {
+        probe::BUDGET.store(b.raw().0, Ordering::Relaxed);
+        probe::THREAD.store(thread.raw().0, Ordering::Relaxed);
+    }
     sys::thread_start(&thread).map_err(|_| NotStarted)?;
     Ok(thread)
 }
