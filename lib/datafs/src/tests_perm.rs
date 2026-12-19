@@ -27,6 +27,98 @@ pub(crate) const ROOT: u64 = p::SERVICE | 1;
 
 pub(crate) const SECTORS: u64 = 4096;
 
+#[test]
+fn generation_of_a_shared_node() {
+    let mut rig = Rig::new();
+    let page = Box::leak(Box::new(p::generations::Page::zeroed()));
+    rig.server.publish_generations(page);
+    let a = rig
+        .open(ROOT, b"/a", p::CREATE | p::READ | p::WRITE, 0o666)
+        .unwrap();
+    let b = rig.open(OWNER, b"/a", p::WRITE, 0).unwrap();
+    let query =
+        |who, h, rig: &mut Rig| rig.call(who, |w| p::handle_call(p::Method::Generation, h, w));
+    assert!(query(OWNER, b, &mut rig).is_err());
+    assert!(query(OWNER, a, &mut rig).is_err());
+    let snapshot = |h, rig: &mut Rig| {
+        let reply = query(ROOT, h, rig).unwrap();
+        let mut r = Reader::new(&reply);
+        let node = r.u32().unwrap() as usize;
+        let stamp = r.u64().unwrap();
+        assert_eq!(page.stamp(node), Some(stamp));
+        (node, stamp, r.u64().unwrap())
+    };
+    let (node, first, _) = snapshot(a, &mut rig);
+    rig.write(OWNER, b, b"updated").unwrap();
+    assert_ne!(page.stamp(node), Some(first), "write");
+    let (_, written, size) = snapshot(a, &mut rig);
+    assert_eq!(size, 7);
+    assert_eq!(&rig.ok(ROOT, |w| p::pread(a, 7, 0, w))[4..], b"updated");
+    rig.ok(OWNER, |w| p::truncate(b, 3, w));
+    assert_ne!(page.stamp(node), Some(written), "truncate");
+    let (_, short, size) = snapshot(a, &mut rig);
+    assert_eq!(size, 3);
+    let c = rig.open(ROOT, b"/a", p::WRITE | p::TRUNCATE, 0).unwrap();
+    assert_ne!(page.stamp(node), Some(short), "open truncate");
+    rig.close(ROOT, c);
+    rig.close(OWNER, b);
+    let other = rig
+        .open(ROOT, b"/new", p::CREATE | p::READ | p::WRITE, 0o600)
+        .unwrap();
+    rig.write(ROOT, other, b"new").unwrap();
+    let (src, before_move, _) = snapshot(other, &mut rig);
+    let (_, displaced, _) = snapshot(a, &mut rig);
+    rig.ok(ROOT, |w| p::rename(b"/new", b"/a", w));
+    assert_ne!(page.stamp(node), Some(displaced), "rename over");
+    assert_ne!(page.stamp(src), Some(before_move), "rename source");
+    assert_eq!(snapshot(a, &mut rig).2, 0);
+    let (_, named, _) = snapshot(other, &mut rig);
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/a", w));
+    assert_ne!(page.stamp(src), Some(named), "unlink");
+    assert_eq!(&rig.ok(ROOT, |w| p::pread(other, 3, 0, w))[4..], b"new");
+    let (_, orphan, _) = snapshot(other, &mut rig);
+    rig.close(ROOT, other);
+    let reused = rig
+        .open(ROOT, b"/a", p::CREATE | p::READ | p::WRITE, 0o600)
+        .unwrap();
+    let (slot, next, _) = snapshot(reused, &mut rig);
+    assert_eq!(slot, src);
+    assert_ne!(next, orphan, "reuse");
+}
+
+#[test]
+fn generation_of_layer_files_across_selection_and_moves() {
+    let mut rig = Rig::new();
+    let page = Box::leak(Box::new(p::generations::Page::zeroed()));
+    rig.server.publish_generations(page);
+    rig.mkdir(ROOT, b"/.layers", 0o755).unwrap();
+    for dir in [b"/.layers/00", b"/.layers/01", b"/.layers/02"] {
+        rig.mkdir(ROOT, dir, 0o755).unwrap();
+    }
+    let base = b"/.layers/00/f";
+    let top = b"/.layers/01/f";
+    let merged = b"/.layers/02/f";
+    rig.put(ROOT, base, 0o644, b"old");
+    rig.put(ROOT, top, 0o644, b"new");
+    let open = |rig: &mut Rig, path: &[u8]| {
+        let h = rig.open(ROOT, path, p::READ, 0).unwrap();
+        let bytes = rig.ok(ROOT, |w| p::handle_call(p::Method::Generation, h, w));
+        let mut r = Reader::new(&bytes);
+        (h, r.u32().unwrap() as usize, r.u64().unwrap())
+    };
+    // Rollback changes the layer selected by the next open. Existing
+    // descriptions keep their bytes; a squash moves the selected files.
+    let (a, high, stamp) = open(&mut rig, top);
+    let (b, low, _) = open(&mut rig, base);
+    assert_ne!(high, low, "rollback selection");
+    assert_eq!(rig.read(ROOT, a, 3).unwrap(), b"new");
+    assert_eq!(rig.read(ROOT, b, 3).unwrap(), b"old");
+    rig.ok(ROOT, |w| p::rename(top, merged, w));
+    assert_ne!(page.stamp(high), Some(stamp), "squash move");
+    let (c, _, _) = open(&mut rig, merged);
+    assert_eq!(rig.read(ROOT, c, 3).unwrap(), b"new");
+}
+
 pub(crate) fn user(uid: u32, gid: u32, groups: &[u32]) -> Vouched {
     let mut g = [0u32; GROUPS_MAX];
     g[..groups.len()].copy_from_slice(groups);
