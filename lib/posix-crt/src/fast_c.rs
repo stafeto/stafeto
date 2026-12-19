@@ -10,6 +10,65 @@ use core::ffi::{c_int, c_uint};
 use posix_abi::fast::{self, FastClaim, FastConfig};
 use posix_abi::fastnet;
 
+#[cfg(feature = "fast-sendfile")]
+mod sendfile {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use posix_abi::filecache;
+
+    static PINS: AtomicU64 = AtomicU64::new(0);
+    static REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+    /// # Safety
+    /// The caller owns a writable token and releases it at request cleanup.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn stafeto_file_pin(fd: i32, len: usize, token: *mut u32) -> *const u8 {
+        if fd >= 0
+            && !token.is_null()
+            && let Some((at, entry)) = filecache::sendfile_pin(fd as u32, len)
+        {
+            // SAFETY: the request supplied the token storage.
+            unsafe { token.write(u32::from(entry)) };
+            PINS.fetch_add(1, Relaxed);
+            REQUESTS.fetch_add(1, Relaxed);
+            return at as *const u8;
+        }
+        core::ptr::null()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn stafeto_file_retain(at: *const u8, len: usize) -> i32 {
+        if !cfg!(feature = "break-sendfile-copy")
+            && PINS.load(Relaxed) != 0
+            && let Some(entry) = filecache::sendfile_retain(at as usize, len)
+        {
+            PINS.fetch_add(1, Relaxed);
+            return i32::from(entry);
+        }
+        -1
+    }
+
+    /// # Safety
+    /// Each request or external buffer returns its token exactly once.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn stafeto_file_release(token: u32) {
+        if cfg!(feature = "break-sendfile-pin") {
+            return;
+        }
+        // SAFETY: the last owner returns its reference.
+        unsafe { filecache::sendfile_release(token as u16) };
+        PINS.fetch_sub(1, Relaxed);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn stafeto_file_count(total: i32) -> u64 {
+        if total != 0 {
+            REQUESTS.load(Relaxed)
+        } else {
+            PINS.load(Relaxed)
+        }
+    }
+}
+
 unsafe extern "C" {
     fn __errno_location() -> *mut c_int;
 }

@@ -17,6 +17,10 @@ bench = false
 # console's driver, the service `uart`, otherwise
 # (rt::fs::Files::connect_with_uart); the RAM files beside them.
 [features]
+# Prototype: live TCP loss and retry ordering still need coverage.
+fast-sendfile = ["posix-abi/fast-sendfile"]
+break-sendfile-copy = ["fast-sendfile"]
+break-sendfile-pin = ["fast-sendfile"]
 break-posix-cache-skip-live = ["posix-abi/break-posix-cache-skip-live"]
 break-posix-cache-fork = ["posix-abi/break-posix-cache-fork"]
 break-posix-cache-exec = ["posix-abi/break-posix-cache-exec"]

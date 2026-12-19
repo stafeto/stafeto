@@ -186,6 +186,13 @@ pub fn probe(machine: &'static qemu::Machine, blocking: bool) -> Result<(), Stri
         }
         run.send("fstack-probe")?;
         let notes = checks(&mut run, CHECKS_WITHIN)?;
+        if std::env::var("STAFETO_FILE_TEST").as_deref() == Ok("1")
+            && !notes
+                .iter()
+                .any(|s| s == "external mbuf orders and faults passed")
+        {
+            return Err("missing external mbuf ownership checks".into());
+        }
         run.expect("# ", DIALOG_STEP)?;
         Ok(notes)
     })();

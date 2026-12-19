@@ -249,6 +249,8 @@ impl EnaSwitch {
         let s = match self.routed.as_mut() {
             None => self.wire.step(&rings),
             Some(routed) => {
+                #[cfg(feature = "profile")]
+                let before = self.wire.counts();
                 let out = routed.step(
                     &mut self.wire,
                     &rings,
@@ -257,10 +259,18 @@ impl EnaSwitch {
                     &INNER.stats,
                     may_poll,
                     &mut |handle| {
+                        profile::count(Counter::ConsumerWake);
                         let channel = Handle::<Channel>::borrowed(rt::abi::Handle(handle));
                         let _ = sys::notify(&channel, proto_net::switch::WAKE_RING);
                     },
                 );
+                #[cfg(feature = "profile")]
+                if before.rx == self.wire.counts().rx && before.tx == self.wire.counts().tx {
+                    profile::count(Counter::EmptyPass);
+                    if out.why.idle {
+                        profile::count(Counter::EmptyIdle);
+                    }
+                }
                 if out.back {
                     lane.tell_back();
                 }

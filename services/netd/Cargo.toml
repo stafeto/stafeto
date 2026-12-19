@@ -43,6 +43,9 @@ break-zc-reset-early = []
 break-zc-checks-twice = []
 # The ring of a consumer holds 32 frames at the device (the switch runs its pass again and again while frames wait for a completion).
 break-zc-fly-small = []
+break-zc-pad-wait = []
+break-zc-pad-oldest = []
+probe-zc-pad = ["probe", "profile"]
 # The ENA service exits once, 40 s into the uptime, so that init stops the device and starts it again (`cargo xtask aws image --ena-break-exit`).
 ena-break-exit = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): an acknowledgement that

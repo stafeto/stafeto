@@ -125,7 +125,7 @@ nearer of the end of the running thread's quantum and that deadline. Its
 interrupt takes no timer off: each level whose top expired puts its own
 item, one of 63 in memory the kernel takes at boot, at the tail of that
 level of the cleanup queue, and a chunk of that item takes up to 8
-(`FIRE_PORTION`) expired timers of the level off its heap; with more left the item goes to
+(`FIRE_PORTION`, 7 with stamps) expired timers of the level off its heap; with more left the item goes to
 the head of its level, otherwise the level's next top counts for the
 kernel's timer again. Firings thus run at the level of their timers'
 slots, as any chunk of cleanup at that level does, and delay a thread
@@ -1040,10 +1040,10 @@ two turns (spec 8.1). The sizes that follow from it:
 | the stage Threads, with the check of the gate | 12 units | `threads_ready` 2,907 |
 | the stage Handles | 8 entries | `session_handles` 2,962 |
 | the stage Buffers | 8 units (a thread with no handle 2) | `buffers` 782, `session_buffers` 2,741 |
-| the stage Replies | 32 clients, the level of the next stage in the same section | |
+| the stage Replies | 32 clients (24 with stamps), the level of the next stage in the same section | |
 | the stages Space, Quota, Notify and the move to Shell | one section each | |
 | the stage Close of a channel | 8 units | |
-| firing of timers | 8 | `fire` 6,729 |
+| firing of timers | 8 (7 with stamps) | `fire` 6,729 |
 | the continuation of a suspended process | 32 threads | |
 | freeing of retired objects (`qsbr::reclaim`) | 8 (`RECLAIM_BATCH`) | `obj hold kind ticks: 54` 289 |
 | the commands of other CPUs (`cmd::serve_batch`), a full batch of 8 threads each with a wake, a new level and an end | 8 (`DRAIN_BATCH`) | `drain batch` 2,838; the hold 2,673 |

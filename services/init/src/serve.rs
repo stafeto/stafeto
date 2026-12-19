@@ -2578,10 +2578,19 @@ impl Init {
                     self.entries[p].held.running().map(Instance::process),
                 ),
             };
+            let real = name;
             // The deliberate break: each serial goes with the name of the next record.
             #[cfg(feature = "break-serials-shift")]
             let name = table::table().get(at).map_or(name, |next| next.name);
             if let Some(serial) = process.and_then(|p| sys::process_serial(p).ok()) {
+                // The probe's ground truth: the record's own name for its serial, told on the
+                // console once for each record whatever the table says to the program.
+                if at < 64
+                    && TOLD.fetch_or(1 << at, core::sync::atomic::Ordering::Relaxed) & (1 << at)
+                        == 0
+                {
+                    println!("init: serial {serial} {real}");
+                }
                 entries[count] = Entry::new(serial, 0, name.as_bytes());
                 count += 1;
             }
@@ -2677,6 +2686,10 @@ fn session(
 fn refuse(e: Error) -> Answer {
     Answer::Status(Status::Kernel(e))
 }
+
+/// The records whose serial init told on the console (SERIALS, feature `trace`), a bit each.
+#[cfg(feature = "trace")]
+static TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 impl Service<1> for Init {
     const VERSION: u16 = VERSION;

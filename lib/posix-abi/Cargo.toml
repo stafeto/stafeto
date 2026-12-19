@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [features]
+fast-sendfile = ["posix-map/fast-sendfile"]
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []

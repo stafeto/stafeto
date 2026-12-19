@@ -1981,8 +1981,7 @@ enum Variant {
     TestIcountStampsPc,
     TestIcountStampsPcEl0,
     /// The kernel tests with the sampler in, off icount (`kernel-test 512M stamps-pc`): the calls
-    /// and the bounds of the ring run in ci, since the icount build of the points already passes
-    /// the limit of the hold of OBJ by a few hundred instructions with or without the sampler.
+    /// and the bounds of the ring run alongside the stamped OBJ check in ci.
     TestStampsPc,
     TestStampsPcEl0,
     FaultProbe,
@@ -2923,6 +2922,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
             by file, 300 pings of the gateway, the registry of ports, the table
@@ -3031,6 +3031,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
@@ -12859,6 +12860,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("kernel tests 512M icount", || {
             kernel_tests(&qemu::VIRT, Variant::TestIcount).map(drop)
+        }),
+        job("kernel tests 512M icount-stamps", || {
+            kernel_tests(&qemu::VIRT, Variant::TestIcountStamps).map(drop)
         }),
         job("kernel tests 2G icount", || {
             kernel_tests(&qemu::VIRT_2G, Variant::TestIcount).map(drop)
