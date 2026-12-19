@@ -1135,7 +1135,8 @@ from_service(void)
  * thread runs) is poked once when frames went into TX in the round, so that the answers leave
  * at once and not at its next timer (STAFETO_FAST_BREAK_NO_ROUND_POKE is the deliberate break of
  * the probe: the call is dropped and not counted as passed). A sleeping switch was poked by the
- * flush; the poke before sleep stays as it was. */
+ * flush; the poke before sleep stays as it was. The rounds are counted on every kind of claim
+ * (the probe of the plain image checks them); only a claim of the switch is poked. */
 static void
 round_poke(void)
 {
@@ -1144,15 +1145,13 @@ round_poke(void)
     if (!tx_dirty)
         return;
     tx_dirty = 0;
-    if (!port_on)
-        return;
     stats.tx_rounds++;
     if (broken < 0)
         broken = getenv("STAFETO_FAST_BREAK_NO_ROUND_POKE") != NULL;
     if (broken)
         return;
     stats.round_points++;
-    if (vnet_port_switch_polls()) {
+    if (port_on && vnet_port_switch_polls()) {
         (void)stafeto_fast_poke();
         stats.round_pokes++;
         TRACE_POINT(TP_KICK, 4);
