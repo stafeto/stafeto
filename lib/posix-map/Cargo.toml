@@ -13,6 +13,9 @@ break-cache-fill-short = []
 break-cache-fill-caller = []
 break-cache-hit-stamp = []
 break-cache-snapshot-session = []
+break-sendfile-early = []
+break-sendfile-leak = []
+break-sendfile-wrap = []
 
 [dependencies]
 abi = { path = "../abi" }

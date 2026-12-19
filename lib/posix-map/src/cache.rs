@@ -174,6 +174,37 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Acquire under the cache lock, or while holding a previous reference.
+    /// Long-lived socket references can exhaust the counter.
+    fn acquire(&self, i: usize, existing: bool) -> bool {
+        self.readers[i]
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if existing && n == 0 {
+                    return None;
+                }
+                if cfg!(feature = "break-sendfile-wrap") {
+                    Some(n.wrapping_add(1))
+                } else {
+                    n.checked_add(1)
+                }
+            })
+            .is_ok()
+    }
+
+    /// The caller holds the request reader through attachment.
+    pub fn retain_external(&self, entry: u16) -> bool {
+        let i = usize::from(entry);
+        i < ENTRIES && (cfg!(feature = "break-sendfile-early") || self.acquire(i, true))
+    }
+
+    /// Called once by the final external-storage destructor or on an
+    /// allocation failure before the stack takes ownership.
+    pub fn release_external(&self, entry: u16) {
+        if !cfg!(feature = "break-sendfile-leak") {
+            self.readers[usize::from(entry)].fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
@@ -385,7 +416,9 @@ impl Cache {
         };
         let e = &mut self.entries[usize::from(entry)];
         e.recent = true;
-        sh.readers[usize::from(entry)].fetch_add(1, Ordering::AcqRel);
+        if !sh.acquire(usize::from(entry), false) {
+            return Plan::Direct;
+        }
         let at = self.pieces[usize::from(e.piece)].base + usize::from(e.first) * PAGE;
         Plan::Hit {
             at,
@@ -432,7 +465,9 @@ impl Cache {
                 return Plan::Direct;
             }
             entry.recent = true;
-            sh.readers[i].fetch_add(1, Ordering::AcqRel);
+            if !sh.acquire(i, false) {
+                return Plan::Direct;
+            }
             return Plan::Hit {
                 at: self.pieces[entry.piece as usize].base + entry.first as usize * PAGE,
                 len: entry.len as usize,
@@ -805,6 +840,71 @@ mod tests {
             _ => {}
         }
         plan
+    }
+
+    #[test]
+    fn sendfile_keeps_the_old_generation_until_last_ack_or_reset() {
+        for reset in [false, true] {
+            let mut c = cache(1, 2);
+            let sh = shared();
+            let old = Data {
+                session: 7.try_into().unwrap(),
+                handle: 1,
+                node: 5,
+                stamp: 3,
+                page: 4096,
+            };
+            let Plan::Fill { entry, .. } = c.data_plan(7, 1, Some((old, 100)), |_| true, &sh)
+            else {
+                panic!("fill")
+            };
+            c.entries[entry as usize].phase = Phase::Ready;
+            let readers = &sh.readers[entry as usize];
+            assert!(sh.retain_external(entry));
+            assert!(sh.retain_external(entry));
+            if reset {
+                sh.release_external(entry);
+            }
+            readers.fetch_sub(1, Ordering::AcqRel);
+            assert!(
+                !c.evict_one(&sh),
+                "external storage still holds the old generation"
+            );
+            let new = Data { stamp: 4, ..old };
+            let Plan::Fill { entry: next, .. } =
+                c.data_plan(7, 1, Some((new, 100)), |d| d == new, &sh)
+            else {
+                panic!("new generation")
+            };
+            assert_ne!(
+                c.entries[next as usize].first,
+                c.entries[entry as usize].first
+            );
+            c.clear(&sh);
+            assert_eq!(c.entries[entry as usize].data, Some(old));
+            if !reset {
+                sh.release_external(entry);
+            }
+            assert!(!c.evict_one(&sh));
+            sh.release_external(entry);
+            assert_eq!(readers.load(Ordering::Acquire), 0, "last release");
+            assert!(c.evict_one(&sh));
+            assert!(!sh.retain_external(entry));
+        }
+    }
+
+    #[test]
+    fn sendfile_saturation_also_protects_an_ordinary_read() {
+        let mut c = cache(1, 1);
+        let sh = shared();
+        immutable(&mut c, 3, 100, 100);
+        let Plan::Fill { entry, .. } = read(&mut c, &sh, 3) else {
+            panic!("fill")
+        };
+        sh.readers[entry as usize].store(u16::MAX, Ordering::Release);
+        assert!(!sh.retain_external(entry));
+        assert_eq!(c.plan(3, 1, true, &sh), Plan::Direct);
+        assert!(!c.evict_one(&sh));
     }
 
     #[test]
