@@ -56,9 +56,10 @@ const MIN_CALLS: usize = 20;
 /// The programs whose names the spans must carry: the network service (init's table) and the
 /// program that makes the requests (the process service's).
 const WANTED_NAMES: &[&str] = &["net", "httpd"];
-/// The program that makes the requests, and the service most of its calls go to.
-const REQUESTER: &str = "httpd";
+/// The program whose serial init tells on the console, and that the spans must name by it.
 const NETWORK: &str = "net";
+/// The spans that carry the serial and the name of the network service at least.
+const MIN_CHECKED: usize = 3;
 /// The time the collector may take to hold the spans of the run after its traffic.
 const SPANS_WITHIN: Duration = Duration::from_secs(60);
 /// The least of the records the reader may leave unread when the line of counters is told.
@@ -230,11 +231,12 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
         "thread",
         "process.executable.name",
         "callee.process.executable.name",
+        "process.serial",
+        "caller.process.serial",
+        "callee.process.serial",
     ];
     let mut calls = 0;
     let mut named = std::collections::BTreeSet::new();
-    // The calls of the program that makes the requests, by the name of the callee.
-    let mut from_requester: std::collections::BTreeMap<String, u64> = Default::default();
     for (n, (status, body)) in posts.iter().enumerate() {
         if body.len() > otlp::MAX_BATCH {
             return Err(format!("request {} is {} bytes", n + 1, body.len()));
@@ -338,17 +340,6 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
                 return Err(format!("request {}: a call with no serve", n + 1));
             }
             calls += 1;
-            let text = |key: &str| {
-                c.attributes.iter().find_map(|(k, v)| match v {
-                    otlp::decode::Any::Text(t) if k == key => Some(t.clone()),
-                    _ => None,
-                })
-            };
-            if text("process.executable.name").as_deref() == Some(REQUESTER)
-                && let Some(callee) = text("callee.process.executable.name")
-            {
-                *from_requester.entry(callee).or_default() += 1;
-            }
         }
     }
     // The names come from the tables of init and of the process service: the programs the
@@ -362,17 +353,94 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
             }
         }
     }
-    // A table that pairs the serials with the names of other records (init's pairs shifted by one)
-    // names the programs still, but not the right threads: the requests of the program that makes
-    // them go to the network service, mostly, whatever the machine's speed.
-    let total: u64 = from_requester.values().sum();
-    let to_net = from_requester.get(NETWORK).copied().unwrap_or(0);
-    if total > 0 && to_net * 2 < total {
+    Ok(calls)
+}
+
+/// The ground truth of the probe: the pairs `init: serial N NAME` init tells on the console, once
+/// for each record, from the record's own name (a break that shifts the pairs it serves does not
+/// touch them).
+pub fn truth(lines: &[String]) -> std::collections::BTreeMap<u32, String> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let rest = l.split("init: serial ").nth(1)?;
+            let mut words = rest.split_whitespace();
+            let serial = words.next()?.parse().ok()?;
+            Some((serial, words.next()?.to_owned()))
+        })
+        .collect()
+}
+
+/// The names the spans give to the processes that init named itself must be init's: a span that
+/// carries a serial init told and names another program is wrong, and so is a run in which fewer
+/// than `MIN_CHECKED` spans show the network service's serial with its name. A name the process
+/// service gave (a serial init did not tell) is not judged here.
+pub fn match_truth(
+    posts: &[(u16, Vec<u8>)],
+    truth: &std::collections::BTreeMap<u32, String>,
+) -> Result<usize, String> {
+    if !truth.values().any(|n| n == NETWORK) {
         return Err(format!(
-            "the names do not match the traffic: {to_net} of {total} calls of {REQUESTER:?} name {NETWORK:?} as their callee, by callee {from_requester:?}"
+            "init told no serial for {NETWORK:?} on the console (told: {truth:?})"
         ));
     }
-    Ok(calls)
+    let (mut checked, mut network) = (0, 0);
+    for (status, body) in posts {
+        if *status != 200 {
+            continue;
+        }
+        let request = otlp::decode::request(body).map_err(|_| "a body does not decode")?;
+        for s in &request.spans {
+            let int = |key: &str| {
+                s.attributes.iter().find_map(|(k, v)| match v {
+                    otlp::decode::Any::Int(i) if k == key => u32::try_from(*i).ok(),
+                    _ => None,
+                })
+            };
+            let text = |key: &str| {
+                s.attributes.iter().find_map(|(k, v)| match v {
+                    otlp::decode::Any::Text(t) if k == key => Some(t.as_str()),
+                    _ => None,
+                })
+            };
+            let ends = [
+                ("process.serial", "process.executable.name"),
+                ("caller.process.serial", "process.executable.name"),
+                ("callee.process.serial", "callee.process.executable.name"),
+            ];
+            // The serve has its own serial and name; a call has two ends, the caller's name
+            // under the plain key and the callee's under its own.
+            for (serial_key, name_key) in ends {
+                if serial_key == "process.serial" && s.name != "ipc.serve" {
+                    continue;
+                }
+                if serial_key != "process.serial" && s.name != "ipc.call" {
+                    continue;
+                }
+                let (Some(serial), Some(name)) = (int(serial_key), text(name_key)) else {
+                    continue;
+                };
+                let Some(told) = truth.get(&serial) else {
+                    continue;
+                };
+                checked += 1;
+                if told != name {
+                    return Err(format!(
+                        "the names do not match what init told: a span names serial {serial} {name:?}, init's own record is {told:?}"
+                    ));
+                }
+                if told == NETWORK {
+                    network += 1;
+                }
+            }
+        }
+    }
+    if network < MIN_CHECKED {
+        return Err(format!(
+            "only {network} spans show the serial of {NETWORK:?} with its name ({checked} checked), at least {MIN_CHECKED} are needed"
+        ));
+    }
+    Ok(checked)
 }
 
 /// The counters of the last line `traced: produced N read R lost L ...`: produced, read, lost.
@@ -629,6 +697,7 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             .into_iter()
             .map(|p| (p.status, p.body))
             .collect();
+        match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
         if calls < MIN_CALLS {
             return Err(format!(
@@ -907,23 +976,30 @@ mod tests {
         ]
     }
 
-    /// Calls of "httpd", the callees named as `callees` says, in one request that goes out three
-    /// times as the probe expects.
-    fn posts_to(callees: &[&str]) -> Vec<(u16, Vec<u8>)> {
-        let mut spans = Vec::new();
-        let attrs: Vec<[otlp::Attribute<'_>; 2]> = callees
+    /// One request with a call and its serve for each pair `(serial, name)` of the callee: the
+    /// serial and the name go on the serve and on the call's callee end.
+    fn posts_to(callees: &[(i64, &str)]) -> Vec<(u16, Vec<u8>)> {
+        let attrs: Vec<[otlp::Attribute<'_>; 4]> = callees
             .iter()
-            .map(|c| {
+            .map(|(serial, name)| {
                 [
                     ("process.executable.name", otlp::Value::Text("httpd")),
-                    ("callee.process.executable.name", otlp::Value::Text(c)),
+                    ("callee.process.executable.name", otlp::Value::Text(name)),
+                    ("caller.process.serial", otlp::Value::Int(77)),
+                    ("callee.process.serial", otlp::Value::Int(*serial)),
                 ]
             })
             .collect();
-        let serve: Vec<[otlp::Attribute<'_>; 1]> = callees
+        let serve: Vec<[otlp::Attribute<'_>; 2]> = callees
             .iter()
-            .map(|c| [("process.executable.name", otlp::Value::Text(c))])
+            .map(|(serial, name)| {
+                [
+                    ("process.executable.name", otlp::Value::Text(name)),
+                    ("process.serial", otlp::Value::Int(*serial)),
+                ]
+            })
             .collect();
+        let mut spans = Vec::new();
         for i in 0..callees.len() {
             let id = (i as u64 + 1).to_be_bytes();
             spans.push(otlp::Span {
@@ -955,18 +1031,30 @@ mod tests {
         vec![(503, out.clone()), (503, out.clone()), (200, out)]
     }
 
+    fn told() -> std::collections::BTreeMap<u32, String> {
+        truth(&[
+            "noise".to_owned(),
+            "init: serial 10 net".to_owned(),
+            "init: serial 11 clock".to_owned(),
+        ])
+    }
+
     #[test]
     fn names_that_are_known_but_on_the_wrong_threads_fail() {
-        // The requester's calls go to the network service, with two for the clock service.
-        assert_eq!(judge(&posts_to(&["net", "net", "clock"]), NOW), Ok(3));
-        // Init's pairs shifted by one: every program is named, and the calls of httpd name the
-        // record next to the network service, while "net" names a thread nobody calls.
-        let shifted = posts_to(&["clock", "clock", "clock"]);
-        let why = judge(&shifted, NOW).unwrap_err();
-        assert!(
-            why.contains("no span names") || why.contains("do not match"),
-            "{why}"
-        );
+        // The calls go to the programs init named, in any mix: the share of the network service
+        // is of no consequence (httpd also calls entropy, pipe and tty).
+        let right = posts_to(&[(10, "net"), (11, "clock"), (10, "net"), (11, "clock")]);
+        assert_eq!(match_truth(&right, &told()), Ok(8));
+        let few = posts_to(&[(10, "net"), (11, "clock"), (11, "clock")]);
+        assert_eq!(match_truth(&few, &told()), Err(
+            "only 2 spans show the serial of \"net\" with its name (6 checked), at least 3 are needed".to_owned()));
+        // Init's pairs shifted by one: every program is named, and the serial of the network
+        // service goes with the name of the record next to it.
+        let shifted = posts_to(&[(10, "clock"), (11, "net"), (10, "clock"), (11, "net")]);
+        let why = match_truth(&shifted, &told()).unwrap_err();
+        assert!(why.contains("do not match what init told"), "{why}");
+        // No serial told for the network service is no ground truth.
+        assert!(match_truth(&right, &truth(&[])).is_err());
     }
 
     #[test]
