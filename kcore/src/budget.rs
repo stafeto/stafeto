@@ -1303,6 +1303,23 @@ mod tests {
     }
 
     #[test]
+    fn preemption_can_carry_capacity_past_two_periods() {
+        let mut s = Server::new(2, 5, 1, 0);
+        s.unblock(0);
+        s.run(0);
+        s.stop(1, false, false);
+        // A higher level runs until 11. No block or new activation.
+        assert_eq!(s.capacity(11), 1);
+        for (start, end) in [(11, 12), (12, 14), (14, 16)] {
+            s.run(start);
+            assert_eq!(s.exhaust_at(), end);
+            s.stop(end, false, false);
+        }
+        // The chunk due at 15 is already available.
+        assert_eq!(s.capacity(16), 2);
+    }
+
+    #[test]
     fn a_budget_comes_back_after_its_period() {
         let mut s = Server::new(30, 100, 1, 0);
         s.unblock(0);

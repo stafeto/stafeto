@@ -887,6 +887,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
     #[cfg(feature = "count")]
     let mut jobs = 0u64;
     #[cfg(feature = "count")]
+    let mut preads = 0u64;
+    #[cfg(feature = "count")]
     let own_thread = sys::self_thread().ok();
     // The timer that wakes the worker when a lease lapses: the jobs that wait for it go then.
     let lease_timer = sys::timer_create(&kicks, level()).ok();
@@ -943,6 +945,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "count")]
             {
                 jobs += 1;
+                if job.kind == REQUEST && request.len() >= 2 {
+                    let number = u16::from_le_bytes([request[0], request[1]]);
+                    if number == proto_data::Method::Pread.number()
+                        || number == proto_data::Method::PreadInto.number()
+                    {
+                        preads += 1;
+                    }
+                }
             }
             #[cfg(feature = "steps")]
             let began = rt::time::now();
@@ -1412,7 +1422,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         .and_then(|t| sys::thread_times(t).ok())
                         .map_or(0, |(ran, _)| rt::time::ticks_to_ns(ran));
                     rt::println!(
-                        "datafs: disk reads {} writes {} flushes {} cache meta {}/{} data {}/{} calls {} jobs {} cpu-ns {}",
+                        "datafs: disk reads {} writes {} flushes {} cache meta {}/{} data {}/{} calls {} jobs {} cpu-ns {} preads {}",
                         seen.0,
                         seen.1,
                         seen.2,
@@ -1422,7 +1432,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         cache.data_loads,
                         cache.calls,
                         jobs,
-                        cpu
+                        cpu,
+                        preads
                     );
                 } else if let Some(timer) = &timer {
                     let _ = sys::timer_set(timer, idle.last_job + REPORT_QUIET_NS);

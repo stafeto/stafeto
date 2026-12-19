@@ -27,6 +27,8 @@ break-model-ring = []
 break-model-head = []
 break-model-bell = []
 break-model-publish = []
+break-model-post = []
+break-model-take = []
 break-model-grace = []
 break-model-mark = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.

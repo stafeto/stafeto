@@ -13,6 +13,11 @@ name = "posix-data-probe"
 test = false
 bench = false
 
+[features]
+break-posix-cache-skip-live = ["posix-crt/break-posix-cache-skip-live"]
+break-posix-cache-fork = ["posix-crt/break-posix-cache-fork"]
+break-posix-cache-exec = ["posix-crt/break-posix-cache-exec"]
+
 [dependencies]
 # The layer with the data file service at /data (the features `data`, `layer` and `trace` of
 # tools/layer-features.txt: libc.so has them, and a static program has them when it asks; `trace`

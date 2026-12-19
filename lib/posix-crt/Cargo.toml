@@ -17,6 +17,9 @@ bench = false
 # console's driver, the service `uart`, otherwise
 # (rt::fs::Files::connect_with_uart); the RAM files beside them.
 [features]
+break-posix-cache-skip-live = ["posix-abi/break-posix-cache-skip-live"]
+break-posix-cache-fork = ["posix-abi/break-posix-cache-fork"]
+break-posix-cache-exec = ["posix-abi/break-posix-cache-exec"]
 uart-input = []
 # /proc in the layer, for the shell image of the utilities.
 procfs = ["posix-abi/procfs", "posix-platform/procfs"]

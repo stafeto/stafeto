@@ -18,8 +18,8 @@
 //!    worker; the same 2,200 requests go to port 8081.
 //!
 //! The verdict is by counts (docs/data.md: a probe judges counts, the times are printed): fewer than
-//! 0.01 reads of the disk for a request, that is at most 19 in 2,000, and the cache of data answers
-//! reads. A build of the service with `break-datafs-data-cache-off` (the cache of metadata alone,
+//! 0.01 reads of the disk for a request, that is at most 19 in 2,000, and no service preads.
+//! A build of the service with `break-datafs-data-cache-off` (the cache of metadata alone,
 //! `cargo xtask nginx-probe cache break`) must show 2 or more reads for a request, or the probe catches
 //! nothing. The rate with the cache, the rate of the reference and the CPU of the worker for a
 //! request are printed: under QEMU's TCG the rates depend on the machine, and the ratio the issue wants
@@ -109,6 +109,7 @@ pub struct Counts {
     pub data_loads: u64,
     pub calls: u64,
     pub jobs: u64,
+    pub preads: u64,
     pub cpu_ns: u64,
 }
 
@@ -135,6 +136,7 @@ pub fn counts_of(line: &str) -> Option<Counts> {
         data_loads,
         calls: number("calls")?,
         jobs: number("jobs")?,
+        preads: number("preads")?,
         cpu_ns: number("cpu-ns")?,
     })
 }
@@ -184,36 +186,38 @@ impl Batch {
 }
 
 /// `requests` GETs of the page over `CONNECTIONS` connections that stay open, each body the page.
-fn requests(address: SocketAddr, requests: usize) -> Result<Duration, String> {
+fn requests(connections: &mut [Connection], requests: usize) -> Result<Duration, String> {
     let started = Instant::now();
     let per = requests / CONNECTIONS;
-    let threads: Vec<_> = (0..CONNECTIONS)
-        .map(|_| {
-            std::thread::spawn(move || -> Result<(), String> {
-                let mut connection = Connection::open(address, Duration::from_secs(30))?;
-                for k in 0..per {
-                    let body = connection
-                        .get("/page.html")
-                        .map_err(|e| format!("request {} of the connection: {e}", k + 1))?;
-                    nginx_probe::same("the page", &body, page())?;
-                }
-                Ok(())
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = connections
+            .iter_mut()
+            .map(|connection| {
+                scope.spawn(move || -> Result<(), String> {
+                    for k in 0..per {
+                        let body = connection
+                            .get("/page.html")
+                            .map_err(|e| format!("request {} of the connection: {e}", k + 1))?;
+                        nginx_probe::same("the page", &body, page())?;
+                    }
+                    Ok(())
+                })
             })
-        })
-        .collect();
-    let mut failed = Vec::new();
-    for thread in threads {
-        match thread.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) => failed.push(why),
-            Err(_) => failed.push("a request thread panicked".to_owned()),
+            .collect();
+        let mut failed = Vec::new();
+        for thread in threads {
+            match thread.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => failed.push(why),
+                Err(_) => failed.push("a request thread panicked".to_owned()),
+            }
         }
-    }
-    if failed.is_empty() {
-        Ok(started.elapsed())
-    } else {
-        Err(failed.join("; "))
-    }
+        if failed.is_empty() {
+            Ok(started.elapsed())
+        } else {
+            Err(failed.join("; "))
+        }
+    })
 }
 
 /// The first request, which waits for nginx to listen.
@@ -236,10 +240,14 @@ fn first(address: SocketAddr) -> Result<(), String> {
 /// between the marks the shell prints.
 fn measure(run: &mut qemu::Run, address: SocketAddr, tag: &str) -> Result<Batch, String> {
     first(address)?;
-    requests(address, WARM)?;
+    // reuseport can route new connections to workers with cold file caches.
+    let mut connections = (0..CONNECTIONS)
+        .map(|_| Connection::open(address, Duration::from_secs(30)))
+        .collect::<Result<Vec<_>, _>>()?;
+    requests(&mut connections, WARM)?;
     std::thread::sleep(QUIET);
     nginx_probe::marker(run, &format!("{tag}-a"), Duration::from_secs(30))?;
-    let took = requests(address, COUNTED)?;
+    let took = requests(&mut connections, COUNTED)?;
     std::thread::sleep(QUIET);
     nginx_probe::marker(run, &format!("{tag}-b"), Duration::from_secs(30))?;
     let lines = run.lines().to_vec();
@@ -258,8 +266,7 @@ pub struct Measured {
     pub reference: Batch,
 }
 
-/// The verdict of the probe: fewer than `READS_MAX` reads of the disk for a request, and the cache of
-/// data answered reads.
+/// Once warm the process serves every pread.
 pub fn verdict(m: &Measured) -> Result<(), String> {
     let reads = m.data.reads_per_request();
     if reads >= READS_MAX {
@@ -269,8 +276,11 @@ pub fn verdict(m: &Measured) -> Result<(), String> {
             m.data.requests
         ));
     }
-    if m.data.data_hits() == 0 {
-        return Err("the cache of data answered no read".to_owned());
+    if m.data.after.preads != m.data.before.preads || m.data.before.preads == 0 {
+        return Err(format!(
+            "expected service preads during warmup only: {} -> {}",
+            m.data.before.preads, m.data.after.preads
+        ));
     }
     Ok(())
 }
@@ -329,6 +339,10 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
         guest.send("ls -l /data/www /tmp/www")?;
         nginx_probe::marker(&mut guest, "listed", Duration::from_secs(30))?;
         // 2. nginx.
+        if broken || std::env::var_os("STAFETO_CACHE_BASELINE").is_some() {
+            guest.send("export STAFETO_FILE_CACHE=0")?;
+            nginx_probe::marker(&mut guest, "direct", Duration::from_secs(30))?;
+        }
         nginx_probe::start(&mut guest, "/etc/nginx/nginx.conf")?;
         // 3. The requests.
         let data = measure(&mut guest, ([127, 0, 0, 1], port).into(), "data")?;
@@ -351,6 +365,14 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
 }
 
 fn print(label: &str, b: &Batch) {
+    let preads = b.after.preads - b.before.preads;
+    let other = b.after.jobs - b.before.jobs - preads;
+    println!(
+        "nginx-cache: {label}: {preads} service preads, {other} other jobs; {:.5} preads, {:.5} other jobs and {:.3} us worker CPU per request",
+        preads as f64 / b.requests as f64,
+        other as f64 / b.requests as f64,
+        b.cpu_us_per_request()
+    );
     println!(
         "nginx-cache: {label}: {} requests, {:.2} reads of the disk for a request, {:.1} jobs of the worker and {:.0} us of its CPU for a request, {} reads answered by the cache of data, {:.0} requests a second",
         b.requests,
@@ -397,7 +419,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    verdict(&m)?;
+    if std::env::var_os("STAFETO_CACHE_BASELINE").is_some() {
+        if m.data.after.preads - m.data.before.preads < COUNTED as u64 || m.data.data_hits() == 0 {
+            return Err("direct baseline missed the service data cache".to_owned());
+        }
+    } else {
+        verdict(&m)?;
+    }
     println!(
         "nginx-cache passed in {:.0} s on {}",
         started.elapsed().as_secs_f64(),
@@ -410,7 +438,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const LINE: &str = "datafs: disk reads 120 writes 40 flushes 12 cache meta 900/30 data 4000/2 calls 4930 jobs 2210 cpu-ns 880000000";
+    const LINE: &str = "datafs: disk reads 120 writes 40 flushes 12 cache meta 900/30 data 4000/2 calls 4930 jobs 2210 cpu-ns 880000000 preads 200";
 
     #[test]
     fn the_line_of_the_service_is_read_whole() {
@@ -424,6 +452,7 @@ mod tests {
                 data_loads: 2,
                 calls: 4930,
                 jobs: 2210,
+                preads: 200,
                 cpu_ns: 880_000_000,
             }
         );
@@ -474,7 +503,7 @@ mod tests {
         );
         let none = Batch {
             after: Counts {
-                data_hits: before.data_hits,
+                preads: before.preads + 1,
                 ..after
             },
             ..b

@@ -383,10 +383,11 @@ pub(crate) fn take(base: usize, live: &Live) -> Option<Cell> {
 /// A forked child: no window, no cell, no call under way; the calls of the parent's frames that
 /// it returns into find the generation changed.
 pub(crate) fn after_fork() {
+    // A cache fill can be interrupted even on a one-message read.
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     if !used() {
         return;
     }
-    GENERATION.fetch_add(1, Ordering::AcqRel);
     STATE.store(ABSENT, Ordering::Release);
     BOOK.reset(0);
     REGISTERED.store(0, Ordering::Release);
