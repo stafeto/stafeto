@@ -24,6 +24,8 @@ const fn service(name: &'static str, connects: &'static [&'static str]) -> Recor
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects,

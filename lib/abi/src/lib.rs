@@ -1039,6 +1039,10 @@ pub const INFO_MSI_DEVICE: u64 = 17;
 /// them). A first record older than the ring holds starts at the oldest one.
 /// INVALID_ARGS for a CPU that is not up or whose ring has no memory.
 pub const INFO_STAMPS: u64 = 18;
+/// Control only: x2 selects the deadline, x3 is the exclusive counter
+/// bound for every CPU. MAX re-arms timed capture. Any KSTATS holder
+/// can change this bound, just as any holder can request FREEZE.
+pub const STAMPS_DEADLINE: u64 = u64::MAX;
 /// BUDGET takes a budget's handle, with no right needed, and returns
 /// `BudgetInfo::to_words` in x1-x8.
 pub const INFO_BUDGET: u64 = 19;

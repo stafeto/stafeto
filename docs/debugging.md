@@ -375,6 +375,14 @@ images on the kernel with the stamps, to measure what the stamps cost.
 
 CPU slices show dispatch observations up to the next dispatch, interrupt entry or idle boundary. READY and RUN also identify threads. The kernel stamps give interrupt entries only; socket calls and epoll waits come from program stamps. Unpaired boundaries appear as instants. Counter tracks show ring totals and holder levels. Unknown point numbers stop the export. The separate `pcp` profile format uses `cargo xtask profile`.
 
+### Capture a deadline on QEMU
+
+`cargo xtask trace-timeline` boots two clients at level 2 with the `stamps` kernel. One produces switch passes separated by timer waits. The other sets an exclusive counter deadline 250 ms ahead through `object_info(STAMPS)` with KSTATS and a gate page, then sleeps past the deadline. The producer has read access to the gate. The reader has read access to the rings. A second image closes the gate 60 ms early. Both images must show CPU and switch slices. Only the first may contain the final pass with RX count 4660. The producer also attempts a write after the deadline.
+
+Open `target/trace.pftrace` in Perfetto. To replay the console record, run `cargo xtask net-trace perfetto target/timeline.tl -o replay.pftrace`. Times start at the earliest retained event. A CPU slice starts on dispatch or entry to WFI. A pass measures elapsed time including interruptions. The QEMU passes use the same record layout as the ENA switch; their counts are synthetic.
+
+`STAFETL1` contains little-endian 64-bit frequency, arm and stop ticks, CPU count and service epoch. Each CPU, then the switch and two stack slots, supplies three 64-bit counts (absolute head, uncertain boundary, retained events) and pairs of 48-bit fields (tick offset from arm, CPU/point/key). A SHA-256 digest covers the header and streams. The decoder checks the digest, lengths, point dictionary, source, order and time bounds. `excluded` includes older history and records outside the tail. `boundary` counts the newest reservation skipped in each nonempty program ring. A change of epoch during capture, unstable program head, torn kernel batch or event at the deadline fails the snapshot.
+
 ### Replay spans locally
 
 `cargo xtask net-trace otlp FILE_OR_DIR... -o capture.bin` writes a binary OTLP `ExportTraceServiceRequest` to a new file. Each console log replays its intervals up to the host export time with `clock=replay`. The console carries no Unix clock anchor or label-to-thread mapping. IDs are stable for the same inputs in the same order. Incomplete slices have zero duration and `unmatched=1`. Use a smaller capture when the combined file would exceed 64 KiB.

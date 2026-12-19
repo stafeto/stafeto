@@ -76,6 +76,8 @@ pub const RNG: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[Window {
         name: "mmio",
         base: TRANSPORT & !(PAGE - 1),
@@ -192,6 +194,8 @@ pub const ENTROPY: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["rng"],
@@ -227,6 +231,8 @@ const PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["rng", "entropy"],

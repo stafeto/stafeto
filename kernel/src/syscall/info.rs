@@ -318,6 +318,10 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 #[cfg(feature = "stamps")]
 fn stamps_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
+    if a[2] == abi::STAMPS_DEADLINE {
+        crate::stamps::deadline(a[3]);
+        return Ok(Values::none());
+    }
     // The counters and the serial of a process go in registers.
     let in_registers =
         a[2] & (abi::STAMPS_PC | abi::STAMPS_PC_STATS | abi::STAMPS_PC_PROCESS) > abi::STAMPS_PC;

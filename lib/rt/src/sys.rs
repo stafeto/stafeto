@@ -726,6 +726,17 @@ pub struct StampsBatch {
     pub torn: u64,
 }
 
+/// Set one exclusive counter deadline on every CPU, without a batch read.
+pub fn stamps_deadline(resource: &Handle<Resource>, ticks: u64) -> Result<(), Error> {
+    call::<{ Call::ObjectInfo.number() }>(&[
+        resource.raw().0,
+        abi::INFO_STAMPS,
+        abi::STAMPS_DEADLINE,
+        ticks,
+    ])
+    .map(drop)
+}
+
 /// object_info(STAMPS) through the system resource with KSTATS: up to
 /// abi::STAMPS_BATCH records of the ring of time stamps of `cpu` from number
 /// `first` on, as the words the kernel writes (the ticks, then the key in bits

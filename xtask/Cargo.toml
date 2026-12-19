@@ -20,6 +20,8 @@ abi = { path = "../lib/abi" }
 otlp = { path = "../lib/otlp" }
 pbw = { path = "../lib/pbw" }
 pcfold = { path = "../lib/pcfold", features = ["std"] }
+trace = { path = "../lib/trace" }
+sha2 = { version = "0.11", default-features = false }
 console-line = { path = "../lib/console-line" }
 datafs = { path = "../lib/datafs", features = ["model"] }
 rawframe = { path = "../lib/rawframe" }

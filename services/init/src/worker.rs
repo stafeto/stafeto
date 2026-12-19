@@ -429,6 +429,33 @@ fn start_data(
 ) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
+    #[cfg(feature = "timeline")]
+    if let Some(role) = record.timeline {
+        // The worker is the sole creator. Init pins both objects across
+        // restarts. The reader writes the program gate. Any KSTATS
+        // holder can move the independent kernel deadline.
+        static OBJECTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let reader = role == table::TimelineRole::Reader;
+        for (i, (name, size)) in [("tl-ring", trace::timeline::BYTES), ("tl-gate", 4096)]
+            .into_iter()
+            .enumerate()
+        {
+            let raw = &OBJECTS[i];
+            if raw.load(Ordering::Relaxed) == 0 {
+                raw.store(sys::mem_create(size)?.into_raw().0, Ordering::Relaxed);
+            }
+            let memory = Handle::<Memory>::borrowed(abi::Handle(raw.load(Ordering::Relaxed)));
+            let mut rights = Rights::MAP_READ | Rights::TRANSFER;
+            if reader == (i == 1) {
+                rights = rights | Rights::MAP_WRITE;
+            }
+            let copy = sys::handle_duplicate(&memory, rights)?;
+            spawned
+                .giver
+                .give(name, copy.erase())
+                .map_err(|_| Error::InvalidArgs)?;
+        }
+    }
     budgets(record, cpus, &mut spawned.giver, &resource)?;
     if record.name == PROCESS_SERVICE
         || record.name == RAM_SERVICE

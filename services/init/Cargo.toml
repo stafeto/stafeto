@@ -97,6 +97,7 @@ cost = []
 # and the report of the CPU time (`cost`) tells the serial of the process of each record, which the
 # kernel's samples carry.
 pc-capture = ["cost"]
+timeline = ["dep:trace"]
 table-aws-qemu = []
 table-rtbench-vz = []
 table-rtbench-posix = []
@@ -360,6 +361,7 @@ table-wfd-steps = []
 table-display = []
 
 [dependencies]
+trace = { path = "../../lib/trace", optional = true }
 levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 console-line = { path = "../../lib/console-line" }

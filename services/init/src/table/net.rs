@@ -145,6 +145,8 @@ pub const NETD: Record = Record {
     log: false,
     // The images of the time stamps give the service a resource with KSTATS (`bench-stamps`).
     trace: cfg!(feature = "bench-stamps"),
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[Window {
         name: "mmio",
         base: TRANSPORT & !(PAGE - 1),
@@ -637,6 +639,8 @@ pub const PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: if cfg!(feature = "net-passes") {

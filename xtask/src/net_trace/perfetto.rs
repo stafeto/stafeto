@@ -5,8 +5,11 @@
 
 use super::*;
 use pbw::{bytes, number};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Write;
+use trace::timeline::{BEGIN, END, EVENT, LIMIT, STREAMS};
 
 // protos/perfetto/trace/trace.proto: Trace.packet = 1.
 // trace_packet.proto: trusted_packet_sequence_id = 10, track_descriptor = 60.
@@ -170,6 +173,7 @@ impl Trace {
     fn user(&mut self, prefix: &str, ns: u64, e: &Ev) -> Result<(), String> {
         let label = format!("{prefix}{}", e.label);
         let pair = match e.id {
+            BEGIN | END => Some(("pass", BEGIN)),
             N_STK_BEGIN | N_STK_END => Some(("stack", N_STK_BEGIN)),
             N_REQ_BEGIN | N_REQ_END => Some(("request", N_REQ_BEGIN)),
             C_SEND | C_RET => Some(("socket", C_SEND)),
@@ -178,7 +182,19 @@ impl Trace {
             0xfe | N_WAKE..=N_IRQ1 | W_WAKE..=W_FOUND => None,
             _ => return Err(format!("unknown program point {:x} on {}", e.id, e.label)),
         };
-        let name = if e.id == 0xfe {
+        let name = if e.id == BEGIN {
+            format!("switch interrupt={}", e.key)
+        } else if e.id == END {
+            let counts = format!(
+                "rx={} tx={} more={}",
+                e.key & 32767,
+                e.key >> 15 & 32767,
+                e.key >> 30
+            );
+            let track = self.track(label.clone(), false);
+            self.push(ns, track, Kind::Instant, counts.clone());
+            counts
+        } else if e.id == 0xfe {
             format!("silence ended: {}", point_name((e.key >> 16) as u8))
         } else {
             format!("{} 0x{:x}", point_name(e.id), e.key)
@@ -280,6 +296,136 @@ pub(super) fn frequency(text: &str) -> Result<u64, String> {
     Ok(hz.unwrap_or(24_000_000))
 }
 
+fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
+    if data.len() < 80 || data.len() > LIMIT || !data.starts_with(b"STAFETL1") {
+        return Err("invalid timeline header".into());
+    }
+    let (body, hash) = data.split_at(data.len() - 32);
+    if Sha256::digest(body).as_slice() != hash {
+        return Err("timeline digest mismatch".into());
+    }
+    fn take(data: &mut &[u8], len: usize) -> Result<u64, String> {
+        let mut bytes = [0; 8];
+        bytes[..len].copy_from_slice(data.split_off(..len).ok_or("short timeline")?);
+        Ok(u64::from_le_bytes(bytes))
+    }
+    let mut rest = &body[8..];
+    let mut next = || take(&mut rest, 8);
+    let (hz, arm, cut, cpus, epoch) = (next()?, next()?, next()?, next()? as usize, next()?);
+    if !(1..=8).contains(&cpus) || hz == 0 || arm >= cut || epoch == 0 {
+        return Err("invalid timeline bounds".into());
+    }
+    let mut text = format!("tr timeline 0 0 0 {hz:x}\n");
+    let mut counts = [0; 2];
+    let mut first = None;
+    let mut rx = 0u64;
+    for i in 0..cpus + STREAMS {
+        let (made, boundary, n) = (
+            take(&mut rest, 8)?,
+            take(&mut rest, 8)?,
+            take(&mut rest, 8)?,
+        );
+        let kernel = i < cpus;
+        if boundary != if kernel { 0 } else { made.min(1) }
+            || n > made - boundary
+            || n > ((LIMIT - 80 - 24 * (cpus + STREAMS)) / (EVENT * (cpus + STREAMS))) as u64
+        {
+            return Err("invalid timeline counts".into());
+        }
+        let label = if kernel {
+            format!("k{i}")
+        } else {
+            ["netd-switch", "netd-stack0", "netd-stack1"][i - cpus].to_owned()
+        };
+        if kernel {
+            writeln!(text, "tr {label} 0 {made:x} {n:x}").unwrap();
+        } else {
+            writeln!(text, "tr {label} 0 0 {:x}", made.min(u32::MAX as u64)).unwrap();
+        }
+        writeln!(
+            text,
+            "tr {label}-excluded 0 0 {:x}",
+            (made - n - boundary).min(u32::MAX as u64)
+        )
+        .unwrap();
+        writeln!(text, "tr {label}-boundary 0 0 {boundary:x}").unwrap();
+        let mut previous = arm;
+        for _ in 0..n {
+            let tick = arm
+                .checked_add(take(&mut rest, 6)?)
+                .ok_or("timeline tick overflow")?;
+            let packed = take(&mut rest, 6)?;
+            let id = (packed >> 32) as u8;
+            let valid = if kernel {
+                packed >> 40 == i as u64 && (1..=7).contains(&id)
+            } else {
+                packed >> 40 == 0
+                    && if i == cpus {
+                        matches!(id, BEGIN | END)
+                    } else {
+                        matches!(id, N_STK_BEGIN | N_STK_END)
+                    }
+            };
+            if tick < previous || tick >= cut || !valid {
+                return Err(format!("invalid timeline event on {label}"));
+            }
+            previous = tick;
+            if i == cpus {
+                first.get_or_insert(tick);
+                if id == END {
+                    rx += packed & 32767;
+                }
+            }
+            counts[usize::from(kernel)] += 1;
+            writeln!(text, "tr {label} {id:x} {tick:x} {:x}", packed as u32).unwrap();
+        }
+    }
+    if !rest.is_empty() || counts.contains(&0) {
+        return Err("incomplete timeline".into());
+    }
+    if let Some(rate) = ceiling {
+        // Include silence through the cut, even if the last RX is old.
+        let duration = cut - first.ok_or("missing switch tail")?;
+        let observed = rx as f64 * hz as f64 / duration as f64;
+        if !rate.is_finite() || rate <= 0.0 || observed < rate / 4.0 {
+            return Err(format!(
+                "timeline: switch RX {observed:.1} frames/s; need at least 1/4 of the calibration ceiling ({rate:.1} requests/s); check the load window"
+            ));
+        }
+    }
+    Ok(text)
+}
+
+pub(crate) fn timeline(data: &[u8], ceiling: f64) -> Result<Vec<u8>, String> {
+    let mut trace = Trace::default();
+    trace.log("", &timeline_log(data, Some(ceiling))?)?;
+    Ok(trace.encode())
+}
+
+pub(crate) fn timeline_check(data: &[u8], broken: bool) -> Result<Vec<u8>, String> {
+    let mut trace = Trace::default();
+    trace.log("", &timeline_log(data, None)?)?;
+    for name in ["CPU 0", "netd-switch pass"] {
+        let track = trace
+            .tracks
+            .get(&(name.to_owned(), false))
+            .ok_or_else(|| format!("no track {name}"))?;
+        if !trace
+            .events
+            .iter()
+            .any(|e| e.track == *track && matches!(e.kind, Kind::Begin))
+        {
+            return Err(format!("no slice on {name}"));
+        }
+    }
+    let file = trace.encode();
+    let marker = b"rx=4660 tx=0 more=0";
+    if file.windows(marker.len()).any(|w| w == marker) == broken {
+        return Err(format!("wrong final switch pass (broken={broken})"));
+    }
+    Ok(file)
+}
+
 pub(super) fn command(args: &[String]) -> Result<(), String> {
     let [inputs @ .., flag, output] = args else {
         return Err(USAGE.into());
@@ -290,7 +436,12 @@ pub(super) fn command(args: &[String]) -> Result<(), String> {
     let files: Vec<_> = inputs.iter().flat_map(|s| logs_of(Path::new(s))).collect();
     let mut trace = Trace::default();
     for (i, path) in files.iter().enumerate() {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = if data.starts_with(b"STAFETL1") {
+            timeline_log(&data, None)?
+        } else {
+            String::from_utf8(data).map_err(|e| e.to_string())?
+        };
         let prefix = if files.len() == 1 {
             String::new()
         } else {
@@ -311,6 +462,41 @@ pub(super) fn command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_rejects_bad_hash_cut_source_and_length() {
+        let make = |cut, point: u64, count: u64| {
+            let mut record = b"STAFETL1".to_vec();
+            for word in [24_000_000u64, 10, cut, 1, 1, 2, 0, 2] {
+                record.extend(word.to_le_bytes());
+            }
+            record.extend(trace::timeline::pack([11, 3 << 32], 10).unwrap());
+            record.extend(trace::timeline::pack([13, 1 << 32], 10).unwrap());
+            for word in [3, 1, count] {
+                record.extend(word.to_le_bytes());
+            }
+            record.extend(trace::timeline::pack([11, point << 32], 10).unwrap());
+            record.extend(trace::timeline::pack([12, (20 << 32) | 0x1234], 10).unwrap());
+            record.extend([0; 48]);
+            record.extend(Sha256::digest(&record));
+            record
+        };
+        let mut valid = make(14, 19, 2);
+        assert!(timeline_check(&valid, false).is_ok());
+        assert!(timeline_check(&valid, true).is_err());
+        assert!(timeline(&make(24_000_011, 19, 2), 16000.0).is_ok());
+        assert!(
+            timeline(&make(48_000_011, 19, 2), 16000.0)
+                .unwrap_err()
+                .contains("switch RX")
+        );
+        assert!(timeline(&valid, f64::NAN).is_err());
+        valid[10] ^= 1;
+        assert!(timeline(&valid, 16000.0).unwrap_err().contains("digest"));
+        for bad in [make(13, 19, 2), make(14, 3, 2), make(14, 19, 3)] {
+            assert!(timeline(&bad, 16000.0).is_err());
+        }
+    }
 
     #[test]
     fn packets_match_the_wire_format() {

@@ -1931,6 +1931,23 @@ fn choice_features(receive: usize, groups: usize, send: usize) -> Vec<&'static s
     features
 }
 
+/// The Virtio driver shares the stack points and receives no ENA mappings.
+pub fn timeline_virtio() -> Result<(), String> {
+    const IMAGE: [ImageProgram; 6] = {
+        let mut programs = PROGRAMS;
+        programs[4].3 = &["probe", "timeline"];
+        programs
+    };
+    run(
+        &qemu::VIRT,
+        "boot-net-probe.img",
+        &IMAGE,
+        Mode::Dhcp,
+        Roles::LIMIT,
+        false,
+    )
+}
+
 /// `cargo xtask net-probe [MACHINE]` and the job of `ci`: the three runs.
 /// The steps run needs the emulation's own clock, so it runs on QEMU's
 /// TCG only.

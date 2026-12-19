@@ -41,6 +41,8 @@ pub(super) const fn echo(
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &[],
