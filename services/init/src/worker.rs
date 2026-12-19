@@ -518,6 +518,7 @@ fn budgets(
 
 /// The time budgets of a POSIX record in its start data (serve.rs, `posix_instance`), on the CPUs
 /// of its mask: a program that binds one to its own thread takes it from the start data.
+#[cfg(feature = "trace")]
 pub fn posix_budgets(
     record: &Record,
     giver: &mut Giver,

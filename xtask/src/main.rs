@@ -2783,7 +2783,7 @@ commands:
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
-  pc-identity [BASE] the kernel built without stamps-pc has the executable bytes of BASE (default origin/main)
+  pc-identity [BASE] the kernel built without stamps-pc, and init and the process service without trace, have the executable bytes of BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU

@@ -1039,7 +1039,7 @@ pub const INFO_THREAD_PLACE: u64 = 20;
 /// number the sampler of the program counter keeps the low 16 bits of). ACCESS_DENIED without
 /// MANAGE, WRONG_TYPE for a handle of a thread. A kernel without `stamps` does not know the
 /// kind (INVALID_ARGS).
-pub const INFO_PROCESS_SERIAL: u64 = 21;
+pub const INFO_PROCESS_SERIAL: u64 = 22;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
 pub const PLACE_IDLE: u64 = 1;
 /// THREAD_PLACE x5: the CPU is in the window of its poll.

@@ -1538,6 +1538,9 @@ impl Init {
             let _ = giver.give(table::IDENTITY_SESSION, identity.erase());
         }
         crate::worker::resources(record, &mut giver, &self.resource)?;
+        // Only the build with `trace` gives a POSIX program its budgets (`traced` runs under one):
+        // any other keeps the start data it had.
+        #[cfg(feature = "trace")]
         crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
         crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {

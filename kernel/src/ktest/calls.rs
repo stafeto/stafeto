@@ -815,6 +815,14 @@ fn stamps_serial_calls(c: &Caller, stats: Handle, plain: Handle) -> Result<(), &
 }
 
 #[cfg(not(feature = "stamps"))]
+fn stamps_serial_calls(_: &Caller, _: Handle, _: Handle) -> Result<(), &'static str> {
+    // A kernel without `stamps` has no arm for the kind of the serial of a process: the match
+    // of `object_info` answers INVALID_ARGS for it as for any unknown kind, and the build adds
+    // no test code, so that the bytes of the test kernel stay those of the base.
+    Ok(())
+}
+
+#[cfg(not(feature = "stamps"))]
 fn stamps_cases(_: usize) -> Result<(), &'static str> {
     Ok(())
 }
