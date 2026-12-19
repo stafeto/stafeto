@@ -2705,7 +2705,7 @@ mod tests {
         );
         assert_eq!(
             tx_tail(&r, 2),
-            10 + 6 - 0,
+            10 + 6,
             "entries of the copied and of six frames"
         );
         r.step();
