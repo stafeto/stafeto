@@ -211,7 +211,15 @@ fn run_poll(
 /// `cargo xtask window-poll`.
 pub fn poll(machine: &qemu::Machine) -> Result<(), String> {
     let lines = run_poll(machine, &POLL_PROGRAMS, 300)?;
-    poll_verdict(&lines).map_err(|e| format!("window-poll on {}: {e}", machine.name))?;
+    poll_verdict(&lines).map_err(|e| {
+        // The two gates of W11 are the delays of the host's clock steps: the pace of the runner.
+        let mark = if e.contains("by_poll[197]") || e.contains("sum_p / 200") {
+            crate::ci::TIMING_MARK
+        } else {
+            ""
+        };
+        format!("{mark}window-poll on {}: {e}", machine.name)
+    })?;
     for line in lines.iter().filter(|l| l.contains("W11")) {
         println!("{line}");
     }

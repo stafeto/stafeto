@@ -309,7 +309,7 @@ To run a nightly case by hand: on a Mac, `cargo xtask nvme-persist lba4096` (the
 
 ## Probes on GitHub runners
 
-The workflow `.github/workflows/probe.yml` runs one `cargo xtask` command on the arm64 runners of GitHub, so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `command` (the words after `cargo xtask`), `env` (optional `NAME=value` words), `repeat` (1 to 3, default 1; a probe is repeated at most 3 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
+The workflow `.github/workflows/probe.yml` runs one `cargo xtask` command on the arm64 runners of GitHub, so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `command` (the words after `cargo xtask`), `env` (optional `NAME=value` words), `repeat` (1 to 5, default 1; a probe is repeated at most 5 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
 
 ```sh
 gh workflow run probe.yml --ref my-branch -f command="budget-breaks" -f repeat=3
@@ -317,6 +317,8 @@ gh workflow run probe.yml --ref my-branch -f command="net-probe" -f env="NET_PRO
 gh run watch          # pick the run; follows it to the end
 gh run view --log     # the log; each run is a group, and the end has one line per run
 ```
+
+At most 25 runs of the workflow may start in 24 hours: the first step of the job counts them with the GitHub API (this run included) and fails the job when there are more, before anything is built (the organization was flagged as spam on 4 December 2026 after 3,530 runs in 50 days, so the cap is the guard against volume). To run a probe on GitHub instead of a Mac, where one guest lock serializes every emulator test, push the branch and start it with `gh workflow run probe.yml -R stafeto/stafeto --ref BRANCH -f command="layer-probe steps" -f repeat=5`, then follow it with `gh run watch -R stafeto/stafeto`. Start one probe at a time, with the repeats it needs and no more; a run that a second start cancels still counts.
 
 The job restores the caches of `ci`, runs `cargo xtask ci --group build` (which builds what a cache lacks) and then the command `repeat` times. The summary prints `run N: ok` or `run N: FAILED` for each, and the job fails when any run failed. A failed job uploads the logs of `target` as the artefact `probe-logs`. A second start of the same command on the same branch cancels the first.
 

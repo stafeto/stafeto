@@ -807,6 +807,11 @@ const TIMING: &[&str] = &[
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
+    // The deadline of 500 ms that init gives a service to stop, in the guest's time.
+    "nvme-persist stop-handlers",
+    "nvme-persist stop-handlers breaks",
+    // The 99th percentile of 200 delays against the one of the wait, on steps of 1 to 2 ms.
+    "window-poll",
     // The median and the share of slow answers after a pause (the limits of time); the wake
     // counters are checked first and fail the run at once (stafeto/stafeto#944).
     "fast-nginx",
@@ -828,7 +833,10 @@ pub fn kind(name: &str) -> Kind {
 /// it was added and the last day of the entry (`YYYY-MM-DD`). An entry lives 14 days from the
 /// day it was added at most. The probe runs, its result is printed, and a failure leaves the
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
-const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
+const QUARANTINE: &[(&str, u32, &str, &str)] = &[
+    // Hangs at the fork trace in about 3 of 10 runs on the runners of GitHub.
+    ("posix-procs smp 4", 979, "2026-12-19", "2026-12-31"),
+];
 
 /// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
 /// part in the quarantine as the boots of the groups do.
@@ -3387,6 +3395,9 @@ mod tests {
                 "frame-probe",
                 "frame-probe 1024x768",
                 "nvme-persist steps",
+                "nvme-persist stop-handlers",
+                "nvme-persist stop-handlers breaks",
+                "window-poll",
                 "fast-nginx",
                 "smp 4 window",
             ]

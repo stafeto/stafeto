@@ -1006,7 +1006,8 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     return fail("no frame".to_owned());
                 }
                 let Some((_, wtaken, wlate, wmissed)) = window else {
-                    return fail("no line of the window".to_owned());
+                    // The console lines that the kernel log loses on a slow host (stafeto/stafeto#455).
+                    return fail(format!("{TIMING_MARK}no line of the window"));
                 };
                 if let Row::F(bands) = row
                     && bands > FULL_BANDS_MAX
