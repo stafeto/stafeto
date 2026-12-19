@@ -570,6 +570,10 @@ impl Routed {
                         progressed = true;
                         budget -= 1;
                         taken += 1;
+                        if len > PIECE_LEN {
+                            // A large frame is a heavy one (`BIG_WEIGHT`).
+                            charge(&mut budget, &mut taken, BIG_WEIGHT - 1);
+                        }
                         if wire.llq_on() && self.offload {
                             // The device sums the segment (the queue in the device).
                             self.consumer_frame_sum(wire, lane, stats, c as u8, len, None);
@@ -831,6 +835,15 @@ impl Routed {
             route::refuse_tx(&mut self.tables, c, Reason::Proto);
             return;
         };
+        if len > PIECE_LEN {
+            // A large frame: one buffer for each piece, the device sums the whole segment.
+            let took = wire.submit_big_with(&self.scratch[..len], c, sum);
+            if took > 0 {
+                stats.tx_consumer.fetch_add(1, Relaxed);
+                self.inflight[usize::from(c)] += took as u16;
+            }
+            return;
+        }
         let Some(n) = wire.tx_alloc() else {
             return;
         };
@@ -1174,6 +1187,12 @@ mod tests {
 
     /// A rig in a mode of the rows `llq`, `zc` and `txsum` of `netd.conf`.
     fn rig_mode(mtu: u32, llq: bool, zc: bool, txsum: bool) -> Rig {
+        rig_mode_meta(mtu, llq, zc, txsum, false)
+    }
+
+    /// `rig_mode`, with a device that holds the meta descriptor between frames when `cached`
+    /// (the device of AWS: the driver says `meta cached`).
+    fn rig_mode_meta(mtu: u32, llq: bool, zc: bool, txsum: bool, cached: bool) -> Rig {
         let mem = region(IO_END, 0x4_3000_0000);
         let model = Model::new(
             mem,
@@ -1181,6 +1200,11 @@ mod tests {
             Scenario {
                 llq,
                 llq_window: llq,
+                llq_accel: if cached {
+                    1 << ena::admin::LLQ_LIMIT_TX_BURST
+                } else {
+                    Scenario::default().llq_accel
+                },
                 ..Scenario::default()
             },
         );
@@ -2009,6 +2033,139 @@ mod tests {
         r.step();
         r.step();
         assert_eq!(r.model.sent_frames().last().unwrap(), &g);
+    }
+
+    /// Whether the sum of the TCP segment of an IPv4 frame holds.
+    fn tcp_sum_holds(frame: &[u8]) -> bool {
+        let end = 14 + usize::from(u16::from_be_bytes([frame[16], frame[17]]));
+        let mut sum: u32 = 6 + (end - 34) as u32;
+        for i in (26..34).step_by(2) {
+            sum += u32::from(frame[i]) << 8 | u32::from(frame[i + 1]);
+        }
+        for i in (34..end).step_by(2) {
+            sum += u32::from(frame[i]) << 8 | u32::from(frame.get(i + 1).copied().unwrap_or(0));
+        }
+        while sum > 0xFFFF {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        sum == 0xFFFF
+    }
+
+    /// A segment of a consumer with `TX_SUM` whose TCP header is `words` words long.
+    fn seg_options(c: usize, data: usize, words: u8) -> Vec<u8> {
+        let mut part = tcp_part(BLOCK0 + 512 * c as u16 + 9, 80, 2);
+        part[12] = words << 4;
+        part.extend((20..usize::from(words) * 4).map(|i| i as u8));
+        part.extend((0..data).map(|i| (i * 7 % 251) as u8));
+        ip_frame(ME, PEER, 6, &part)
+    }
+
+    /// The device holds the meta descriptor between frames, and a consumer that leaves and a
+    /// new one on its number (another generation) send segments with `TX_SUM`: every frame
+    /// reaches the wire with the sum of its segment right, whichever meta descriptor the device
+    /// holds when the new consumer's first frame comes (the same lengths of headers as the old
+    /// one's last frame, or others).
+    #[test]
+    fn a_new_consumer_after_a_detach_gets_its_segments_summed_with_the_meta_the_device_holds() {
+        for zc in [false, true] {
+            for (first, second) in [(5u8, 5u8), (5, 8), (8, 8), (8, 5)] {
+                let mut r = rig_mode_meta(1500, true, zc, true, true);
+                // Frames without a sum between the two make no difference to the cache.
+                for words in [first, first, 5, first] {
+                    let f = seg_options(2, 100, words);
+                    r.send(2, &f, sw::TX_SUM);
+                    r.step();
+                    r.step();
+                    let sent = r.model.0.borrow().llq_wire.last().unwrap().clone();
+                    assert!(tcp_sum_holds(&sent), "gen 1: {zc} {first} {second} {words}");
+                    let plain = seg(2, 40);
+                    r.send(2, &plain, sw::TX_FLAGS);
+                    r.step();
+                    r.step();
+                }
+                r.routed.tables.detach(2).expect("attached");
+                r.model.advance(MS);
+                r.step();
+                let rig2: &'static RingRig =
+                    Box::leak(Box::new(RingRig::new(Layout::new(256, 64).unwrap())));
+                rig2.fill(&(0..64).collect::<Vec<_>>());
+                let mut ring = rig2.ring();
+                ring.set_max_frame(1514);
+                if zc {
+                    let pa = RING_PA + 0x800_0000;
+                    r.model.add_region(ena::Region {
+                        va: rig2.buf.as_ptr() as usize,
+                        pa,
+                        len: rig2.layout.total(),
+                    });
+                    let table: &'static zc::Table = Box::leak(Box::new(zc::Table::new()));
+                    let firstp = rig2.layout.tx_cells() / 4096;
+                    let pages: Vec<u64> = (0..rig2.layout.tx_slots as usize * 2048 / 4096)
+                        .map(|i| pa + ((firstp + i) * 4096) as u64)
+                        .collect();
+                    assert!(table.push(&pages));
+                    ring.set_zc(table);
+                }
+                assert!(r.routed.tables.attach(2, 2, ring, BLOCK0 + 512 * 2));
+                for words in [second, second, first] {
+                    let f = seg_options(2, 100, words);
+                    rig2.send(&f, sw::TX_SUM);
+                    r.step();
+                    r.step();
+                    let sent = r.model.0.borrow().llq_wire.last().unwrap().clone();
+                    assert!(tcp_sum_holds(&sent), "gen 2: {zc} {first} {second} {words}");
+                }
+                assert_eq!(
+                    r.model.0.borrow().llq_summed,
+                    4 + 3,
+                    "{zc} {first} {second}"
+                );
+                assert_eq!(
+                    r.model.violations(),
+                    Vec::<String>::new(),
+                    "{zc} {first} {second}"
+                );
+            }
+        }
+    }
+
+    /// A large frame of a consumer with `TX_SUM` (the stack of a consumer on the interface of
+    /// large frames sends its segments of 9 000 bytes so: the device sums them), on the copy path
+    /// and on the zero-copy path, whichever meta descriptor the device holds, and then a small
+    /// one: each reaches the wire whole with the sum of its segment right. Fails under
+    /// `break-sum-big-refused`.
+    #[test]
+    fn a_large_frame_with_tx_sum_reaches_the_wire_with_its_sum_right() {
+        for zc in [false, true] {
+            let mut r = rig_mode_meta(9001, true, zc, true, true);
+            let mut sizes = [5349usize, 8949, 100, 8949, 3000].into_iter();
+            for words in [5u8, 8, 8, 5, 8] {
+                let data = sizes.next().unwrap();
+                let f = seg_options(2, data, words);
+                assert!(f.len() > 2048 || data == 100);
+                let before = r.model.sent_frames().len();
+                if f.len() > 2048 {
+                    r.rings[2].send_big_flagged(&f, sw::TX_SUM);
+                } else {
+                    r.send(2, &f, sw::TX_SUM);
+                }
+                for _ in 0..3 {
+                    r.step();
+                    r.model.advance(MS);
+                }
+                assert_eq!(
+                    r.model.sent_frames().len(),
+                    before + 1,
+                    "zc {zc} data {data}: on the wire"
+                );
+                let got = r.model.0.borrow().llq_wire.last().unwrap().clone();
+                assert_eq!(got.len(), f.len(), "zc {zc} data {data}: whole");
+                assert_eq!(got[..50], f[..50], "zc {zc} data {data}: the headers");
+                assert_eq!(got[54..], f[54..], "zc {zc} data {data}: the data");
+                assert!(tcp_sum_holds(&got), "zc {zc} data {data} words {words}");
+            }
+            assert_eq!(r.model.violations(), Vec::<String>::new(), "zc {zc}");
+        }
     }
 
     // The frames the device reads from the cells of a consumer (kernel decision llq, 2026-12-18).

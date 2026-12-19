@@ -492,6 +492,12 @@ impl<P: Platform> Io<P> {
     /// False for a queue that has no room for all of them, no piece or more than `PIECES_MAX`,
     /// an empty or too long piece, a buffer that is none or one that is in the queue already.
     pub fn tx_submit_chain(&mut self, pieces: &[(u16, u16)]) -> bool {
+        self.tx_submit_chain_with(pieces, TxSum::default())
+    }
+
+    /// `tx_submit_chain` with the sums asked of the device: only the queue in the device takes
+    /// them (false for a queue in the host's memory when `sum` asks for any).
+    pub fn tx_submit_chain_with(&mut self, pieces: &[(u16, u16)], sum: TxSum) -> bool {
         let k = pieces.len();
         if k == 0
             || k > PIECES_MAX
@@ -504,7 +510,10 @@ impl<P: Platform> Io<P> {
             return false;
         }
         if self.llq.is_some() {
-            return self.tx_submit_llq_chain(pieces);
+            return self.tx_submit_llq_with(pieces, sum);
+        }
+        if sum != TxSum::default() {
+            return false;
         }
         let req = u32::from(pieces[0].0);
         for (i, &(n, len)) in pieces.iter().enumerate() {
@@ -742,13 +751,6 @@ impl<P: Platform> Io<P> {
         self.tx_descs[usize::from(push.req)] = lines as u8;
         self.tx_out += lines as u16;
         true
-    }
-
-    /// `tx_submit_chain` for the queue in the device: the frame is the bytes of the pieces in
-    /// buffers; its first `llq::Config::header_max` bytes go in the line as the header, the rest
-    /// stay in the buffers.
-    fn tx_submit_llq_chain(&mut self, pieces: &[(u16, u16)]) -> bool {
-        self.tx_submit_llq_with(pieces, TxSum::default())
     }
 
     /// `tx_submit` of one buffer for the queue in the device, with the sums asked of the device.

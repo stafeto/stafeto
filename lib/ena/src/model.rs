@@ -250,6 +250,14 @@ pub struct Inner {
     pub llq_descs: Vec<Vec<[u32; 4]>>,
     /// The headers the device read from the lines.
     pub llq_headers: Vec<Vec<u8>>,
+    /// The meta descriptor the device holds for the queue of sending (its `word2`), stored by a
+    /// meta descriptor with the store flag and gone when the queue is made again.
+    pub llq_meta: Option<u32>,
+    /// The frames of sending whose segment the device summed (`l4_csum_enable`).
+    pub llq_summed: usize,
+    /// The frames of the queue in the device as they go on the wire: those that asked for a sum
+    /// have it written by the device (`sent` keeps what the driver gave, the seed included).
+    pub llq_wire: Vec<Vec<u8>>,
 }
 
 /// The offset of the lines in the window the model gives (`llq_descriptors_offset`), and its
@@ -326,6 +334,9 @@ impl Model {
             llq_rings: Vec::new(),
             llq_descs: Vec::new(),
             llq_headers: Vec::new(),
+            llq_meta: None,
+            llq_summed: 0,
+            llq_wire: Vec::new(),
         })))
     }
 
@@ -874,6 +885,9 @@ impl Inner {
             self.violations_push("a queue in the device without LLQ set, or for receiving");
             return adm::ILLEGAL_PARAMETER;
         }
+        if device {
+            self.llq_meta = None;
+        }
         let cq_ok = self
             .cqs
             .get(usize::from(cq))
@@ -1145,6 +1159,8 @@ impl Inner {
                 self.check_pa(pa, "a body of sending");
                 frame.extend_from_slice(&self.mem_get(self.va(pa), len));
             }
+            let wire = self.device_sums(&descs, &frame);
+            self.llq_wire.push(wire);
             if self.mtu != 0 && frame.len() > self.mtu as usize + 14 {
                 self.violations_push("a frame of sending longer than the MTU");
             }
@@ -1163,6 +1179,70 @@ impl Inner {
                 e[io::TX_CDESC_FLAGS] = u8::from(p);
             });
         }
+    }
+
+    /// What the device does with the sums of a frame it read: a meta descriptor with the store
+    /// flag is kept for the frames that follow, and a frame that asks for the sum of its segment
+    /// (`l4_csum_enable`) is summed by the lengths of the meta descriptor in it or, with none,
+    /// the one the device holds. The sum goes in the frame as the device writes it: with the
+    /// partial flag the field holds the pseudo-header sum already and the segment is added to
+    /// it, without it the device makes the pseudo-header sum from the IP header.
+    fn device_sums(&mut self, descs: &[[u32; 4]], sent: &[u8]) -> Vec<u8> {
+        let mut frame = sent.to_vec();
+        let own = descs
+            .first()
+            .filter(|d| d[0] & io::TX_META_DESC != 0)
+            .copied();
+        if let Some(d) = own
+            && d[0] & 1 << 21 != 0
+        {
+            self.llq_meta = Some(d[2]);
+        }
+        let Some(first) = descs.iter().find(|d| d[0] & io::TX_META_DESC == 0) else {
+            return frame;
+        };
+        if first[1] & 1 << 14 == 0 {
+            return frame;
+        }
+        let Some(meta) = own.map(|d| d[2]).or(self.llq_meta) else {
+            self.violations_push("a sum asked for with no meta descriptor sent or held");
+            return frame;
+        };
+        let (l3_len, l3_off) = ((meta & 0xFF) as usize, (meta >> 8 & 0xFF) as usize);
+        let proto = first[1] >> 8 & 0x1F;
+        let l4 = l3_off + l3_len;
+        let at = l4 + if proto == 12 { 16 } else { 6 };
+        if l3_len < 20 || !(proto == 12 || proto == 13) || frame.len() < at + 2 {
+            self.violations_push("a sum asked for with a meta descriptor that does not fit");
+            return frame;
+        }
+        let end = (l3_off
+            + usize::from(u16::from_be_bytes([frame[l3_off + 2], frame[l3_off + 3]])))
+        .min(frame.len());
+        let word =
+            |b: &[u8], i: usize| u32::from(b[i]) << 8 | u32::from(*b.get(i + 1).unwrap_or(&0));
+        let seed = if first[1] & 1 << 17 != 0 {
+            word(&frame, at)
+        } else {
+            (12..20)
+                .step_by(2)
+                .map(|i| word(&frame, l3_off + i))
+                .sum::<u32>()
+                + (end - l4) as u32
+                + if proto == 12 { 6 } else { 17 }
+        };
+        frame[at] = 0;
+        frame[at + 1] = 0;
+        let mut sum = seed;
+        for i in (l4..end).step_by(2) {
+            sum += word(&frame, i);
+        }
+        while sum > 0xFFFF {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        frame[at..at + 2].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+        self.llq_summed += 1;
+        frame
     }
 
     /// A frame from the wire into the next descriptor of receiving, or into as many as it

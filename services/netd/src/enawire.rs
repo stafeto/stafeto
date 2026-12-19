@@ -508,6 +508,11 @@ impl<P: Platform + Clone> Wire<P> {
     /// or the queue is full: the frame is dropped and counted, and every buffer is back in the
     /// pool.
     pub fn submit_big(&mut self, frame: &[u8], owner: u8) -> usize {
+        self.submit_big_with(frame, owner, ena::io::TxSum::default())
+    }
+
+    /// `submit_big` for a frame whose sums the device completes (`sum`; the queue in the device).
+    pub fn submit_big_with(&mut self, frame: &[u8], owner: u8, sum: ena::io::TxSum) -> usize {
         let k = frame.len().div_ceil(PIECE_LEN);
         if k == 0 || k > PIECES_MAX || self.book.free() < k || self.io.is_none() {
             self.counts.tx_dropped += 1;
@@ -523,7 +528,7 @@ impl<P: Platform + Clone> Wire<P> {
         let queued = self
             .io
             .as_mut()
-            .is_some_and(|io| io.tx_submit_chain(&pieces[..k]));
+            .is_some_and(|io| io.tx_submit_chain_with(&pieces[..k], sum));
         if !queued {
             for &(n, _) in &pieces[..k] {
                 self.book.release(n);

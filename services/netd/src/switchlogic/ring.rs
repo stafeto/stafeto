@@ -55,6 +55,15 @@ impl Mem {
     }
 }
 
+/// Whether an entry with these flags may be a frame longer than a cell: the sum the device
+/// completes goes with a large frame as with a small one (the stack of a consumer on an interface
+/// of large frames flags its segments `TX_SUM` whatever their length). Refused under
+/// `break-sum-big-refused`, which was the rule once and left every large segment of such a
+/// consumer unsent.
+fn big_flags(flags: u16) -> bool {
+    flags == sw::TX_FLAGS || flags == sw::TX_SUM && !cfg!(feature = "break-sum-big-refused")
+}
+
 /// The rule a consumer broke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Violation {
@@ -365,7 +374,7 @@ impl ConsumerRing {
             if e.flags == sw::TX_SUM | sw::TX_TSO {
                 return self.take_tso(e, queued, out);
             }
-            if e.flags == sw::TX_FLAGS && usize::from(e.len) > CELL && self.max_frame > CELL {
+            if big_flags(e.flags) && usize::from(e.len) > CELL && self.max_frame > CELL {
                 return self.take_big(e, queued, out);
             }
             let cell = self.layout.tx_cell(self.tx_tail);
@@ -389,8 +398,8 @@ impl ConsumerRing {
         Tx::Empty
     }
 
-    /// The entry of a frame longer than a cell at `tx_tail` (`TX_FLAGS`, `queued` entries
-    /// published): it takes `cells(len)` entries in a row, as a frame of the offload does. The
+    /// The entry of a frame longer than a cell at `tx_tail` (`TX_FLAGS` or `TX_SUM`, `queued`
+    /// entries published): it takes `cells(len)` entries in a row, as a frame of the offload does. The
     /// shape of the run breaks the ring (a length past `BIG_FRAME_MAX`, a spare, fewer entries than
     /// the length needs, a run over the end of the array, a continuation that is not zero). A
     /// frame the consumer's interface does not carry (`max_frame`) is refused and its entries are
@@ -417,7 +426,11 @@ impl ConsumerRing {
             return Tx::Refused;
         }
         self.mem.read(cell, &mut out[..len]);
-        Tx::Frame(len)
+        if e.flags == sw::TX_SUM {
+            Tx::Sum(len)
+        } else {
+            Tx::Frame(len)
+        }
     }
 
     /// The entry of a frame of the segmentation offload at `tx_tail`, `queued` entries
@@ -523,7 +536,7 @@ impl ConsumerRing {
         let big = len > CELL;
         let k = sw::cells(len);
         let run_ok = !big
-            || e.flags == sw::TX_FLAGS
+            || big_flags(e.flags)
                 && self.max_frame > CELL
                 && len <= sw::BIG_FRAME_MAX
                 && queued >= k
@@ -777,12 +790,16 @@ pub(crate) mod tests {
         /// first entry with the length, then `cells(len) - 1` entries of zeros, the bytes in the
         /// cells in a row, one `tx_head` store.
         pub fn send_big(&self, frame: &[u8]) {
+            self.send_big_flagged(frame, sw::TX_FLAGS);
+        }
+        /// `send_big` with the flags of the first entry (`TX_SUM`: the device sums the segment).
+        pub fn send_big_flagged(&self, frame: &[u8], flags: u16) {
             let m = self.mem();
             let head = m.load(sw::TX_HEAD);
             let k = sw::cells(frame.len());
             let first = TxEntry {
                 len: frame.len() as u16,
-                flags: sw::TX_FLAGS,
+                flags,
                 spare: 0,
             };
             m.write(self.layout.tx_entry(head), &first.to_bytes());
