@@ -1698,11 +1698,23 @@ fn try_http(text: &str) -> String {
 pub fn try_fast_conf() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| {
-        crate::nginx_probe::replaced(
+        let mut conf = crate::nginx_probe::replaced(
             &try_http(crate::fast_nginx::NGINX_FAST_CONF),
             "listen 80;",
             "listen 8080;",
-        )
+        );
+        if crate::net_try::sendfile_enabled() {
+            conf = crate::nginx_probe::replaced(&conf, "sendfile off;", "sendfile on;");
+        }
+        if crate::net_try::file_probe() {
+            conf = crate::nginx_probe::replaced(
+                &conf,
+                "location / { }",
+                "location / { }\n        location = /pin.bin { root /data/www; limit_rate 8k; }",
+            );
+            conf.push_str("\nenv STAFETO_FAST_STATS=1;\n");
+        }
+        conf
     })
 }
 

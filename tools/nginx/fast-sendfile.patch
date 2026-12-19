@@ -1,0 +1,37 @@
+--- a/src/http/modules/ngx_http_static_module.c
++++ b/src/http/modules/ngx_http_static_module.c
+@@ -10,1 +10,11 @@
+ #include <ngx_http.h>
++
++extern const u_char *stafeto_file_pin(int, size_t, unsigned *);
++extern void stafeto_file_release(unsigned);
++
++static void
++ngx_http_file_release(void *data)
++{
++    stafeto_file_release(*(unsigned *) data);
++}
++
+@@ -266,1 +276,22 @@
+     b->file->directio = of.is_directio;
++
++    /* Keep the snapshot through partial writes and request cancellation.
++     * The stack takes its own reference for each external mbuf. */
++    if (clcf->sendfile && !of.is_directio && of.size > 0
++        && r->connection->ssl == NULL && r == r->main)
++    {
++        ngx_pool_cleanup_t *cleanup;
++        const u_char *bytes;
++
++        cleanup = ngx_pool_cleanup_add(r->pool, sizeof(unsigned));
++        if (cleanup != NULL) {
++            bytes = stafeto_file_pin(of.fd, of.size, cleanup->data);
++            if (bytes != NULL) {
++                cleanup->handler = ngx_http_file_release;
++                b->memory = 1;
++                b->in_file = 0;
++                b->pos = (u_char *) bytes;
++                b->last = b->pos + of.size;
++            }
++        }
++    }

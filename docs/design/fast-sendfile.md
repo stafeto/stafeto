@@ -51,3 +51,21 @@ Verify byte equality and zero final pins on QEMU, including a reset while
 TCP still owns data. A copy fallback alone cannot satisfy the test: require
 positive external attachment and release counts. Compare CPU and rate only
 in matched hardware runs with the same sendfile setting on both servers.
+
+## Prototype
+
+`STAFETO_FAST_SENDFILE=1 cargo xtask net-try sendfile` selects a local
+QEMU image with a data volume. The static module presents the pinned file
+as a read-only nginx memory buffer. This keeps the existing chain writer
+and its partial-write accounting. The fast `writev` glue recognizes a
+pinned range with an optional header and builds an external mbuf. The
+header is copied. Larger vectors than the configured 16 KiB send space,
+busy cache lookups and socket backpressure use the ordinary vector path.
+The switch and the default build have no new device mapping.
+
+The probe rate-limits `/pin.bin`, updates its final byte after the first
+KiB, checks both responses and closes another connection with zero linger.
+`STAFETO_LAYER_EXTRA_FEATURES=break-sendfile-copy` forces copied vectors;
+`break-sendfile-pin` skips release. The probe requires external references
+and zero outstanding pins. Host controls `break-sendfile-early`,
+`break-sendfile-leak` and `break-sendfile-wrap` exercise `posix-map`.

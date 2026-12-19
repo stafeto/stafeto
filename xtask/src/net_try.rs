@@ -683,8 +683,98 @@ pub(crate) fn guest_ok(
 
 // ---- the run -----------------------------------------------------------------------------
 
+static FILE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn sendfile_enabled() -> bool {
+    std::env::var("STAFETO_FAST_SENDFILE").as_deref() == Ok("1")
+}
+
+pub(crate) fn file_probe() -> bool {
+    FILE_PROBE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn file_bytes(first: &[u8], next: &[u8]) -> Result<(), String> {
+    let mut expected = vec![0; 65536];
+    if first != expected {
+        return Err("mixed file generations".into());
+    }
+    expected[65535] = b'X';
+    if next != expected {
+        return Err("stale file after write".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn sendfile_rejects_a_changed_tail_and_a_stale_second_response() {
+    let old = vec![0; 65536];
+    let mut new = old.clone();
+    new[65535] = b'X';
+    assert!(file_bytes(&old, &new).is_ok());
+    assert!(file_bytes(&new, &new).is_err());
+    assert!(file_bytes(&old, &old).is_err());
+    assert!(file_bytes(&old[..65535], &new).is_err());
+}
+
+fn sendfile_case(client: &Client, key: &Path, host: u16) -> Result<String, String> {
+    let address = ([127, 0, 0, 1], host).into();
+    let guest = |cmd| guest_ok(client, key, cmd, SSH_WITHIN);
+    guest(
+        "mkdir -p /data/www && dd if=/dev/zero of=/data/www/pin.bin bs=4096 count=16 && chmod 644 /data/www/pin.bin",
+    )?;
+    let mut c = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
+    let socket = c.stream();
+    socket
+        .write_all(b"GET /pin.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    let mut bytes = vec![0; 1024];
+    socket.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let body = bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("missing header")?
+        + 4;
+    if !bytes.starts_with(b"HTTP/1.1 200 ") || body >= bytes.len() {
+        return Err("missing initial file bytes".into());
+    }
+    guest("printf X | dd of=/data/www/pin.bin bs=1 seek=65535 conv=notrunc")?;
+    socket.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let mut next = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
+    file_bytes(&bytes[body..], &next.get("/pin.bin")?)?;
+    let reset = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import socket, struct, sys
+with socket.socket() as s:
+    s.settimeout(30)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii',1,0))
+    s.connect(('127.0.0.1', int(sys.argv[1])))
+    s.sendall(b'GET /pin.bin HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    data = s.recv(1024, socket.MSG_WAITALL)
+    if len(data)!=1024 or not data.startswith(b'HTTP/1.1 200 ') or b'\0' not in data:
+        sys.exit('reset before file bytes')
+"#,
+            &host.to_string(),
+        ])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !reset.success() {
+        return Err("mid-send reset failed".into());
+    }
+    guest("sleep 12")?;
+    Ok("old response intact, next response current, reset after first KiB".into())
+}
+
 /// `cargo xtask net-try [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["sendfile"] {
+        if !sendfile_enabled() {
+            return Err("set STAFETO_FAST_SENDFILE=1 for the sendfile build".into());
+        }
+        FILE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+        return run_probe(&qemu::VIRT_2G, true);
+    }
     if let [first, rest @ ..] = args
         && first == "restart"
     {
@@ -1303,6 +1393,17 @@ fn boot_with_volume(
     wanted: &[(&str, &str)],
     inside: &dyn Fn(&Client, &Path) -> Result<String, String>,
 ) -> Result<Booted, String> {
+    boot_forwarded(rig, volume, case, wanted, None, inside)
+}
+
+fn boot_forwarded(
+    rig: &Rig,
+    volume: &Volume,
+    case: &str,
+    wanted: &[(&str, &str)],
+    http: Option<u16>,
+    inside: &dyn Fn(&Client, &Path) -> Result<String, String>,
+) -> Result<Booted, String> {
     let Rig {
         firmware,
         esp,
@@ -1314,11 +1415,18 @@ fn boot_with_volume(
     let _ = std::fs::remove_dir_all(&ssh_dir);
     std::fs::create_dir_all(&ssh_dir).map_err(|e| format!("{}: {e}", ssh_dir.display()))?;
     let port = free_ports(1)?[0];
-    let forwards = [Forward {
+    let mut forwards = vec![Forward {
         proto: Proto::Tcp,
         host: port,
         guest: 22,
     }];
+    if let Some(host) = http {
+        forwards.push(Forward {
+            proto: Proto::Tcp,
+            host,
+            guest: 8080,
+        });
+    }
     let vars = format!("net-try-{case}");
     let mut cmd = efi::command(&efi::EFI_2G, firmware, esp, true, &vars)?;
     if let Volume::Serial(serial, file) = volume {
@@ -1429,6 +1537,32 @@ fn persist(
         good,
         dir,
     };
+    if file_probe() {
+        let host = free_ports(1)?[0];
+        let boot = boot_forwarded(
+            &rig,
+            &Volume::Serial(DATA_SERIAL, &volume),
+            "sendfile",
+            &[("fast", "fast: nginx-fast on 8080")],
+            Some(host),
+            &|client, key| sendfile_case(client, key, host),
+        )?;
+        let last = boot
+            .lines
+            .iter()
+            .rev()
+            .find_map(|line| line.split_once("fast: external ").map(|(_, s)| s))
+            .ok_or("no external buffer counters")?;
+        let (sent, pins) = last
+            .trim()
+            .split_once(" pins ")
+            .ok_or("bad sendfile counters")?;
+        if sent.parse::<u64>().unwrap_or_default() < 3 || pins != "0" {
+            return Err(format!("sendfile ownership: {last}"));
+        }
+        println!("sendfile: {}; external {last}", boot.extra);
+        return Ok(None);
+    }
     let boot = |volume: &Volume, case: &str, wanted: &[(&str, &str)]| {
         boot_with_volume(&rig, volume, case, wanted, &|_, _| Ok(String::new()))
     };

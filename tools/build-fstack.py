@@ -58,6 +58,7 @@ PORT = ROOT / "ports" / "f-stack"
 # The build of the measurement of the packet path (STAFETO_TRACE=1): the host layer
 # with the time stamps (ports/f-stack/ff_stafeto_if.c), for `cargo xtask net-trace`.
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
+SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
 FAST_INCLUDE = ROOT / "lib" / "posix-crt" / "include"
 VNET_INCLUDE = ROOT / "lib" / "virtio-net" / "include"
 PATCH = PORT / "stafeto.patch"
@@ -145,7 +146,7 @@ def stamp_text() -> str:
     own.update(b"".join(source.read_bytes() for source in PROBE_SOURCES))
     own.update(GLUE_SOURCE.read_bytes() + LAYER_SOURCE.read_bytes())
     return (f"{VERSION} {SHA256} {script} {own.hexdigest()} relibc {relibc_commit()}"
-            f"{' trace' if TRACE else ''}\n")
+            f"{' trace' if TRACE else ''}{' sendfile' if SENDFILE else ''}\n")
 
 
 def patched_files() -> list[str]:
@@ -213,7 +214,8 @@ def build(log: Path, jobs: int) -> None:
                      f"-isystem {FAST_INCLUDE}", f"-isystem {VNET_INCLUDE}", "-Wno-error"))
     if TRACE:
         host += " -DSTAFETO_TRACE"
-    variables = [f"{option}=" for option in OPTIONS_OFF]
+    variables = [f"{option}=1" if SENDFILE and option == "FF_ZC_SEND" else f"{option}="
+                 for option in OPTIONS_OFF]
     variables += [
         "HOST_OS=stafeto", "TGT_OS=stafeto", "MACHINE_CPUARCH=arm64", "COMPILER_TYPE=clang",
         f"CC={cc}", f"LD={lld}", f"AR={ar}", f"NM={nm}", f"OBJCOPY={objcopy}",
@@ -282,7 +284,7 @@ def glue(log: Path) -> None:
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
             "-I", INCLUDE, "-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
             "-fdata-sections", A53_ERRATA, "-fPIC", "-fno-builtin", "-O2", "-Wall", "-Werror",
-            "-c", source, "-o", out)
+            *(["-DSTAFETO_FAST_SENDFILE"] if SENDFILE else []), "-c", source, "-o", out)
 
 
 def main() -> None:

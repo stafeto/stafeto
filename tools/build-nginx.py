@@ -67,6 +67,8 @@ OPENSSL = ROOT / "target" / "openssl" / "install"
 SSL_ARCHIVES = (OPENSSL / "lib" / "libssl.a", OPENSSL / "lib" / "libcrypto.a")
 HERE = ROOT / "tools" / "nginx"
 PATCH = HERE / "cross-autotest.patch"
+SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
+FILE_PATCH = HERE / "fast-sendfile.patch"
 ANSWER = HERE / "autotest-answer.py"
 # Headers nginx includes on Linux that relibc lacks, searched after relibc's
 # own (-idirafter); none so far.
@@ -225,6 +227,8 @@ def main() -> None:
     text = " ".join((NGINX["version"], NGINX["sha256"], PCRE2["version"], PCRE2["sha256"], script,
                      *(sha256(p.read_bytes()).hexdigest()
                        for p in (PATCH, ANSWER, libc, *SSL_ARCHIVES)))) + "\n"
+    if SENDFILE:
+        text += sha256(FILE_PATCH.read_bytes()).hexdigest() + "\n"
     if stamp.exists() and stamp.read_text() == text and OUTPUT.exists():
         print(f"nginx ready: {OUTPUT}")
         return
@@ -240,6 +244,8 @@ def main() -> None:
     source = WORK / f"nginx-{NGINX['version']}"
     pcre2 = WORK / f"pcre2-{PCRE2['version']}"
     run(log, "patch", "-p1", "--forward", cwd=source, stdin=PATCH)
+    if SENDFILE:
+        run(log, "patch", "-p1", "--forward", cwd=source, stdin=FILE_PATCH)
     clang, lld = tool("clang", "llvm"), tool("ld.lld", "lld")
     objcopy, nm = tool("llvm-objcopy", "llvm"), tool("llvm-nm", "llvm")
     ar, ranlib = tool("llvm-ar", "llvm"), tool("llvm-ranlib", "llvm")
