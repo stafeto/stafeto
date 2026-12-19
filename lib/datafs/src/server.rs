@@ -1000,7 +1000,9 @@ impl Server {
             Kind::File => {
                 // The description generation has only eight bits. Retire its
                 // cached copies even if another description keeps the node.
-                self.invalidate(usize::from(d.object));
+                if !cfg!(feature = "break-generation-close") {
+                    self.invalidate(usize::from(d.object));
+                }
                 self.node_unref(fs, usize::from(d.object))
             }
             // A directory opened for search holds no place of the volume.
@@ -1094,7 +1096,9 @@ impl Server {
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
         let _ = self.write_times(fs, ni);
-        self.invalidate(ni);
+        if !cfg!(feature = "break-generation-move") {
+            self.invalidate(ni);
+        }
         self.nodes[ni].broken = true;
         volume(fs.close(File(node.slot)))?;
         let moved = match home {
@@ -1514,8 +1518,15 @@ impl Server {
                 }
                 let file = File(self.nodes[ni].slot);
                 self.nodes[ni].at = None;
-                self.invalidate(ni);
+                if !cfg!(any(
+                    feature = "break-generation-truncate",
+                    feature = "break-generation-truncate-error"
+                )) {
+                    self.invalidate(ni);
+                }
                 volume(fs.truncate(file, size as u32))?;
+                #[cfg(feature = "break-generation-truncate-error")]
+                self.invalidate(ni);
                 self.tail_done(ni);
                 self.nodes[ni].wrote = true;
                 self.nodes[ni].wrote_at = self.now;
@@ -2510,8 +2521,15 @@ impl Server {
         self.nodes[ni].at = None;
         // The worker serializes generation requests with every part of
         // a write. Invalidate even when the device reports a partial error.
-        self.invalidate(ni);
+        if !cfg!(any(
+            feature = "break-generation-write",
+            feature = "break-generation-write-error"
+        )) {
+            self.invalidate(ni);
+        }
         let n = volume(fs.write(file, &data[..allowed]))?;
+        #[cfg(feature = "break-generation-write-error")]
+        self.invalidate(ni);
         self.nodes[ni].at = Some(pos + n as u32);
         if n > 0 {
             self.nodes[ni].wrote = true;
@@ -2787,7 +2805,12 @@ impl Server {
                 if flags & p::TRUNCATE != 0 {
                     let file = File(self.nodes[ni].slot);
                     self.nodes[ni].at = None;
-                    self.invalidate(ni);
+                    if !cfg!(any(
+                        feature = "break-generation-open",
+                        feature = "break-generation-open-error"
+                    )) {
+                        self.invalidate(ni);
+                    }
                     if let Err(e) = fs.truncate(file, 0) {
                         if fresh {
                             self.nodes[ni].refs = 1;
@@ -2795,6 +2818,8 @@ impl Server {
                         }
                         return Err(status_of(e));
                     }
+                    #[cfg(feature = "break-generation-open-error")]
+                    self.invalidate(ni);
                     self.tail_done(ni);
                     self.nodes[ni].wrote = true;
                     self.nodes[ni].wrote_at = self.now;

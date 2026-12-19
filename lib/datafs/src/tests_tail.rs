@@ -13,7 +13,8 @@ use crate::tests_perm::{OTHER, OWNER, ROOT, Rig};
 use crate::tests_window::pattern;
 use crate::{BLOCK, Device};
 use proto_data as p;
-use proto_wire::{Status, Writer};
+use proto_wire::{Reader, Status, Writer};
+use std::boxed::Box;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
@@ -571,6 +572,57 @@ fn a_call_that_meets_a_half_done_copy_finishes_it_and_sees_the_right_bytes() {
     }
 }
 
+fn watch(rig: &mut Rig, who: u64, h: u32) -> impl Fn() -> u64 + use<> {
+    let page: &'static p::generations::Page = Box::leak(Box::new(p::generations::Page::zeroed()));
+    rig.server.publish_generations(page);
+    let reply = rig.ok(who, |w| p::handle_call(p::Method::Generation, h, w));
+    let node = Reader::new(&reply).u32().unwrap() as usize;
+    move || page.stamp(node).unwrap()
+}
+
+#[test]
+fn generation_after_late_truncate_errors() {
+    for opening in [false, true] {
+        let mut rig = big();
+        let h = make(&mut rig, OWNER, b"/d/f", &pattern(3, 8192));
+        let stamp = watch(&mut rig, OWNER, h);
+        let before = stamp();
+        rig.fs.fail_after_truncate = true;
+        let result = if opening {
+            rig.open(OWNER, b"/d/f", p::WRITE | p::TRUNCATE, 0)
+                .map(drop)
+        } else {
+            rig.call(OWNER, |w| p::truncate(h, 1, w)).map(drop)
+        };
+        assert_eq!(result, Err(p::code(p::IO)));
+        assert!(!rig.fs.fail_after_truncate);
+        assert_ne!(stamp(), before, "late truncate opening={opening}");
+        let bytes = rig.ok(OWNER, |w| p::pread(h, 2, 0, w));
+        assert_eq!(bytes[4..].len(), usize::from(!opening));
+    }
+}
+
+#[test]
+fn generation_after_partial_device_write() {
+    use crate::tests_window::{cells, head};
+    let mut rig = big();
+    let h = make(&mut rig, OWNER, b"/d/f", b"old");
+    rig.window(OWNER);
+    let stamp = watch(&mut rig, OWNER, h);
+    let before = stamp();
+    let data = pattern(1, p::CELL_BYTES);
+    rig.fs.device().fail_write_after(Some(1));
+    let result = rig.part(
+        OWNER,
+        p::Method::PwriteFrom,
+        head(h, data.len(), 0, 0, 0),
+        &data,
+        &mut cells(),
+    );
+    assert!(matches!(result, Err(s) if s == p::code(p::IO)));
+    assert_ne!(stamp(), before, "partial device write");
+}
+
 /// A rewrite on a volume with too little room for the copy of its tail: a step fails, and the jobs
 /// that waited for the copy get the error, the close of the last description included (littlefs
 /// closes a file that failed with no sync, so the service keeps the error of the step).
@@ -591,6 +643,8 @@ fn a_step_that_runs_out_of_room_answers_its_error_to_the_close_and_to_a_read() {
             rig.write(ROOT, g, &[1u8; 900]).unwrap();
         }
         rig.ok(SU, |w| p::pwrite(h, 10, b"Q", w));
+        let stamp = watch(&mut rig, SU, h);
+        let before = stamp();
         let request = match last {
             "close" => req(|w| p::handle_call(p::Method::Close, h, w)),
             "fsync" => req(|w| p::handle_call(p::Method::Fsync, h, w)),
@@ -611,6 +665,7 @@ fn a_step_that_runs_out_of_room_answers_its_error_to_the_close_and_to_a_read() {
             done.answer
         );
         assert!(rig.server.tail_steps > 0, "{last}");
+        assert_ne!(stamp(), before, "failed tail {last}");
     }
 }
 

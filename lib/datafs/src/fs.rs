@@ -527,6 +527,8 @@ pub struct Fs<'a, D: Device> {
     /// walk in steps expect; the tests of the walk in steps turn it off.
     #[cfg(test)]
     pub(crate) lazy_walk: bool,
+    #[cfg(test)]
+    pub(crate) fail_after_truncate: bool,
     /// The record of the window on the volume says it is clean (the window was saved at a clean
     /// stop and no change has been made since the mount): the first change marks it dirty first.
     window_clean: bool,
@@ -630,6 +632,8 @@ impl<'a, D: Device> Fs<'a, D> {
             chains_at: 0,
             #[cfg(test)]
             lazy_walk: true,
+            #[cfg(test)]
+            fail_after_truncate: false,
             window_clean: false,
             live_walk: false,
             live_rewinds: 0,
@@ -1372,6 +1376,11 @@ impl<'a, D: Device> Fs<'a, D> {
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_truncate(d, ctx, c_int::from(file.0), size) }))?;
         self.freed += file_blocks(before).saturating_sub(file_blocks(u64::from(size)));
+        // Exercise an error after littlefs has already changed the length.
+        #[cfg(test)]
+        if core::mem::take(&mut self.fail_after_truncate) {
+            return Err(Error::Io);
+        }
         Ok(())
     }
 

@@ -134,6 +134,9 @@ impl Server {
                     n.tail = Tail::None;
                     n.tail_err = Some(e);
                     n.at = None;
+                    if !cfg!(feature = "break-generation-tail") {
+                        self.invalidate(ni);
+                    }
                 }
             }
             return true;
