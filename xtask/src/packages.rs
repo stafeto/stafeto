@@ -150,7 +150,7 @@ impl Package {
     }
 }
 
-enum Value {
+pub(crate) enum Value {
     Text(String),
     List(Vec<String>),
 }
@@ -158,7 +158,7 @@ enum Value {
 /// The keys of a description and their values: strings and lists of
 /// strings, one `key = value` each, `#` comments (the part of TOML the
 /// descriptions use, so that Python's `tomllib` reads the same files).
-fn parse_table(text: &str) -> Result<Vec<(String, Value)>, String> {
+pub(crate) fn parse_table(text: &str) -> Result<Vec<(String, Value)>, String> {
     let mut chars = text.chars().peekable();
     let mut line = 1usize;
     let mut out: Vec<(String, Value)> = Vec::new();

@@ -965,7 +965,7 @@ impl Net {
         if sock.listening {
             // A second `listen` with a larger backlog builds the queue up to
             // it; a smaller one changes nothing.
-            let wanted = backlog.clamp(1, crate::net::BACKLOG_MAX as u32) as usize;
+            let wanted = queue::wanted(backlog);
             let l = &mut self.socks[place];
             l.backlog = l.backlog.max(wanted as u8);
             // At most one step's worth of sockets is built here; the steps
@@ -1004,7 +1004,7 @@ impl Net {
             self.chains.link(place, port);
         }
         let sock = self.socks[place];
-        let wanted = backlog.clamp(1, crate::net::BACKLOG_MAX as u32) as usize;
+        let wanted = queue::wanted(backlog);
         let mut count = 0;
         let mut members = [0u16; crate::net::BACKLOG_MAX];
         for k in 0..queue::first_build(wanted) {
@@ -1336,6 +1336,10 @@ impl Net {
         };
         // The member becomes the new description; another listens in its
         // place.
+        #[cfg(feature = "probe-backlog")]
+        {
+            self.socks[place].accepts = sock.accepts.saturating_add(1);
+        }
         let m = usize::from(sock.members[k]);
         let Some(handle) = self.socks[m].handle else {
             return self.done(s, key, refuse(proto_net::INVALID));

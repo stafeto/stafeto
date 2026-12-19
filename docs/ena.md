@@ -51,8 +51,13 @@ Sources, read in the Linux driver: `TX_TIMEOUT` is `5 * HZ`, `MAX_NUM_OF_TIMEOUT
 
 The reset. When more frames are missing than the threshold, `Wire::watch` returns true once for
 the pair and the switch thread asks the admin thread for a reset with `RESET_MISS_TX_CMPL` (3).
-The admin thread takes the existing path: `io_state(None)` makes the epoch odd, the queues are
-not touched, the device resets and comes up, and the next even epoch is a fresh pair. A
+The admin thread takes the existing path: `io_state(None)` makes the epoch odd and the driver
+waits in `Stage::Quiet` until the switch thread confirms it (`Wire::follow` stores the epoch it
+moved to in `Epoch::seen`, after a `wmb` that orders the stores and doorbells of the old pair),
+because the budget of the switch thread may end inside a step and the admin thread run meanwhile.
+Only then are the queues touched: the device resets and comes up, and the next even epoch is a
+fresh pair. A switch thread that does not confirm within 100 ms ends the service with
+`Failure::NotQuiet`; init stops the device and starts the service again. A
 completion that arrives after its frame was counted missing is counted late and the frame stops
 counting: one late completion is no fault and no reset.
 
@@ -106,7 +111,9 @@ holds the completions of a stuck queue until a reset cures it; the tests of `ena
 that the watchdog notices within the hint plus the cover of the table, that the reset brings the
 frames back, that one late completion asks for nothing, and that a down link and a refused frame
 count nothing. `cargo xtask ena-breaks` includes `break-no-txwd` of `netd`, which switches the
-watchdog off: the same tests must fail with it.
+watchdog off: the same tests must fail with it. `break-epoch-unconfirmed` of `netd` makes the admin
+side take the switch thread for quiet without its confirmation, and
+`a_reset_waits_for_the_step_the_budget_cut` must fail with it.
 
 ## Frames in several buffers (large frames, step 4 of the parity plan)
 

@@ -58,7 +58,7 @@ pub const OPERATIONS: usize = 128;
 /// The descriptions one session holds: a process cannot hold more.
 pub const OPEN_MAX: usize = 1024;
 /// The sockets of the queue of `listen` at most.
-pub const BACKLOG_MAX: usize = 16;
+pub const BACKLOG_MAX: usize = queue::BACKLOG_MAX;
 /// The bytes of a buffer of one direction of a TCP socket, and the packets
 /// and bytes of one direction of a UDP socket: the first `FULL_PLACES` places
 /// have `BUFFER` bytes a direction, the others `SMALL_BUFFER` (1 280 sockets
@@ -213,6 +213,8 @@ pub struct Sock {
     pub embryo_recycled: u32,
     /// For a listening description: SYNs that reached `route` for its port.
     pub syn_seen: u32,
+    #[cfg(feature = "probe-backlog")]
+    pub accepts: u32,
     /// For a socket of a queue: the initial sequence number of the SYN it took.
     pub isn: u32,
     /// The long operations that wait on the description, by their index.
@@ -264,6 +266,8 @@ impl Sock {
         queue_reaped: 0,
         embryo_recycled: 0,
         syn_seen: 0,
+        #[cfg(feature = "probe-backlog")]
+        accepts: 0,
         isn: 0,
         waiters: 0,
         orphan_at: 0,
@@ -1796,6 +1800,10 @@ impl Net {
                     self.counters.syn_dropped += 1;
                     let l = &mut self.socks[lead];
                     l.syn_dropped = l.syn_dropped.saturating_add(1);
+                    #[cfg(feature = "probe-backlog")]
+                    if l.syn_dropped == 1 {
+                        self.first_drop(stack, lead);
+                    }
                     return None;
                 };
                 if let Some((place, at)) = orphan
@@ -1851,6 +1859,45 @@ impl Net {
             state == tcp::State::Closed,
             self.socks[i].rst_pending,
         )
+    }
+
+    // The probe starts fresh listeners and makes no connections before the burst.
+    #[cfg(feature = "probe-backlog")]
+    fn first_drop(&self, stack: &mut Stack<'static>, lead: usize) {
+        let now = now_ns();
+        let group = self.socks[lead].group;
+        let single = [lead as u16];
+        let listeners = if group == NO_GROUP {
+            &single[..]
+        } else {
+            self.groups.members(usize::from(group))
+        };
+        for &place in listeners {
+            let l = &self.socks[usize::from(place)];
+            let mut counts = queue::Occupancy::default();
+            for &m in &l.members[..usize::from(l.member_count)] {
+                match self.socks[usize::from(m)]
+                    .handle
+                    .map(|h| stack.tcp(h).state())
+                {
+                    Some(tcp::State::Listen) => counts.listen += 1,
+                    Some(tcp::State::SynReceived) => counts.syn += 1,
+                    Some(tcp::State::Established) => counts.established += 1,
+                    Some(tcp::State::CloseWait) => counts.closing += 1,
+                    Some(tcp::State::Closed) | None => counts.closed += 1,
+                    _ => {}
+                }
+            }
+            rt::println!("net: first drop {} port {} place {}", now, l.port, place);
+            rt::println!(
+                "net: backlog {} members {} room {} accepts {}",
+                l.backlog,
+                l.member_count,
+                l.room,
+                l.accepts
+            );
+            rt::println!("net: {}", counts);
+        }
     }
 
     /// The first socket of the queue of listening place `listener` that

@@ -20,6 +20,7 @@ stream step: init reserve
 stream step: init tests with layered-root
 stream step: counter read sites
 stream step: layer C names
+stream step: interleave
 stream step: tools tests
 stream step: no Cyrillic
 stream step: fmt
