@@ -54,7 +54,21 @@ pub fn seed_head(head: &mut [u8], len: usize) -> Option<ena::io::TxSum> {
         return None;
     }
     let off = usize::from(head[l4 + 12] >> 4) * 4;
-    let tcp_len = len.checked_sub(l4)?;
+    // The segment ends where the IP packet does: the bytes the consumer left after it (the padding
+    // of a short frame) are no part of it, and no part of the sum of the pseudo-header.
+    let total = usize::from(u16::from_be_bytes([
+        head[ETHERNET_HEADER + 2],
+        head[ETHERNET_HEADER + 3],
+    ]));
+    let ip_end = ETHERNET_HEADER + total;
+    if ip_end > len || total < 20 {
+        return None;
+    }
+    let tcp_len = if cfg!(feature = "break-sum-uses-frame-len") {
+        len.checked_sub(l4)?
+    } else {
+        ip_end.checked_sub(l4)?
+    };
     if !(20..=60).contains(&off) || tcp_len < off {
         return None;
     }

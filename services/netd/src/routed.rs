@@ -729,6 +729,14 @@ impl Routed {
             }
             return;
         }
+        // The frame ends where its IP packet does (a short frame may carry padding after it).
+        let ip_end = usize::from(u16::from_be_bytes([self.scratch[16], self.scratch[17]])) + 14;
+        let f =
+            if ip_end >= f.head && ip_end <= f.len && !cfg!(feature = "break-sum-uses-frame-len") {
+                ZcFrame { len: ip_end, ..f }
+            } else {
+                f
+            };
         let verdict = route::check_tx_head(&mut self.tables, c, &self.scratch, f.head, f.len);
         let Some(x) = self.tables.consumers[usize::from(c)].as_mut() else {
             return;
@@ -812,6 +820,12 @@ impl Routed {
             }
             return;
         }
+        // The padding after the IP packet does not go out and is no part of the segment.
+        let len = if cfg!(feature = "break-sum-uses-frame-len") {
+            len
+        } else {
+            sums::wire_len(&self.scratch[..len])
+        };
         let head = len.min(ena::io::PIECE_LEN);
         let Some(sum) = sums::seed_head(&mut self.scratch[..head.min(94)], len) else {
             route::refuse_tx(&mut self.tables, c, Reason::Proto);
@@ -2325,6 +2339,31 @@ mod tests {
             "the header's own sum is the consumer's"
         );
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A short segment the consumer padded to the shortest Ethernet frame (a SYN-ACK of 58 bytes
+    /// in 60): the sum of its pseudo-header counts the bytes of the IP packet only, and the
+    /// padding does not go out. The first run on a c6g.medium stalled on these (the client
+    /// dropped the SYN-ACK). Fails under `break-sum-uses-frame-len`.
+    #[test]
+    fn a_padded_segment_with_a_sum_goes_out_trimmed_with_the_sum_of_its_ip_packet() {
+        for (llq, zc) in [(true, false), (true, true)] {
+            let mut r = rig_mode(1500, llq, zc, true);
+            let f = seg(2, 4);
+            assert_eq!(f.len(), 58);
+            let mut padded = f.clone();
+            padded.extend([0u8; 2]);
+            r.send(2, &padded, sw::TX_SUM);
+            r.step();
+            let sent = r.model.sent_frames().last().unwrap().clone();
+            assert_eq!(sent.len(), 58, "the padding stays: {zc}");
+            let word = |at: usize| u32::from(f[at]) << 8 | u32::from(f[at + 1]);
+            let mut sum = word(26) + word(28) + word(30) + word(32) + 6 + (58 - 34) as u32;
+            sum = (sum & 0xFFFF) + (sum >> 16);
+            sum = (sum & 0xFFFF) + (sum >> 16);
+            assert_eq!(sent[50..52], (sum as u16).to_be_bytes(), "zc {zc}");
+            assert_eq!(r.model.violations(), Vec::<String>::new());
+        }
     }
 
     #[test]
