@@ -39,6 +39,16 @@ const STACK_SIZE: u32 = 128 * 1024;
 
 /// The name the file gives the service.
 const SERVICE: &str = "otel-qemu";
+
+/// The name the file gives the service in one run, and the directory of its bodies: the process
+/// and the number of the run in it, so that two runs at once (the jobs of the ci run in one
+/// process) share no directory and a request of one that reaches the other's collector is told
+/// apart by its service.
+fn run_name() -> String {
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{SERVICE}-{}-{n}", std::process::id())
+}
 /// The port of the break that sends where it was built to (`main.rs` of traced).
 const BREAK_PORT: u16 = 4318;
 /// The calls the run must show at least, a request of the guest's `httpd` makes many.
@@ -142,8 +152,8 @@ struct Post {
 }
 
 impl Collector {
-    fn start(script: &str, port: u16) -> Result<Collector, String> {
-        let dir = crate::target_dir().join(format!("otel-live-{}", std::process::id()));
+    fn start(script: &str, port: u16, name: &str) -> Result<Collector, String> {
+        let dir = crate::target_dir().join(format!("otel-live-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         let mut child = Command::new("python3")
             .arg(crate::root().join("tools/otlp_receiver.py"))
@@ -193,6 +203,12 @@ impl Collector {
 /// What the spans of the run must be, judged from the bodies the collector kept. `now_ns` is the
 /// host's Unix time when the run ended.
 pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
+    judge_for(posts, now_ns, SERVICE)
+}
+
+/// `judge` for a run whose file names `service`: a request with another service came from
+/// another run, and the error says so.
+pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result<usize, String> {
     // The first two answers are 503: the third request is the first again, byte for byte.
     let statuses: Vec<u16> = posts.iter().map(|p| p.0).collect();
     if statuses.len() < 3 || statuses[..3] != [503, 503, 200] {
@@ -219,7 +235,14 @@ pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
         }
         let request = otlp::decode::request(body)
             .map_err(|_| format!("request {} does not decode as OTLP", n + 1))?;
-        if request.service != SERVICE || !request.resource_attributes.is_empty() {
+        if request.service != service && request.service.starts_with(SERVICE) {
+            return Err(format!(
+                "request {} is a foreign request: it names the service {:?}, this run is {service:?}, so a guest of another run reached this collector",
+                n + 1,
+                request.service
+            ));
+        }
+        if request.service != service || !request.resource_attributes.is_empty() {
             return Err(format!(
                 "request {} has the service {:?} and resource attributes {:?}",
                 n + 1,
@@ -339,6 +362,17 @@ pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
     Some((number("produced")?, number("read")?, number("lost")?))
 }
 
+/// The `skipped` counter of the last line of counters.
+pub fn skipped(lines: &[String]) -> Option<u64> {
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("traced: produced "))?;
+    let words: Vec<&str> = line.split("traced: ").nth(1)?.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == "skipped")?;
+    words.get(at + 1)?.parse().ok()
+}
+
 /// `file` and `dir` are lines of `ls -ldn` for /etc/otel.conf and /etc, `uid` is what `id -u`
 /// says in the shell that wrote the file: both belong to the superuser, and no one else may write
 /// either.
@@ -445,6 +479,7 @@ fn wait_for(what: &str, within: Duration, mut done: impl FnMut() -> bool) -> Res
 fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String> {
     let machine = &qemu::VIRT;
     // The break that sends where it was built to needs the collector at that address.
+    let service = run_name();
     let collector = Collector::start(
         "503,503",
         if fault == Fault::IgnoreConfig {
@@ -452,6 +487,7 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         } else {
             0
         },
+        &service,
     )?;
     let tcp = net_curl::free_tcp_port()?;
     let forwards = [Forward {
@@ -509,11 +545,11 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         }
         // 3. The file that names the collector, and traffic.
         run.send(&format!(
-            "printf 'collector 10.0.2.2:{port}\\nservice {SERVICE}\\nsample 1\\n' > /etc/otel.conf"
+            "printf 'collector 10.0.2.2:{port}\\nservice {service}\\nsample 1\\n' > /etc/otel.conf"
         ))?;
         run.expect("# ", DIALOG_STEP)?;
         run.expect_seen(
-            &format!("traced: sending to 10.0.2.2:{port} as {SERVICE}, one call in 1"),
+            &format!("traced: sending to 10.0.2.2:{port} as {service}, one call in 1"),
             Duration::from_secs(20),
         )
         .map_err(|e| format!("part 3: {e}"))?;
@@ -555,12 +591,18 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         let (produced, read, lost) =
             counters(run.lines()).ok_or("part 4: the program told no counters")?;
         conserved(produced, read, lost).map_err(|e| format!("part 4: {e}"))?;
+        let skipped = skipped(run.lines()).ok_or("part 4: the counters have no skipped records")?;
+        if skipped != 0 {
+            return Err(format!(
+                "part 4: the reader's books do not close: it skipped {skipped} records of the batches the kernel's cursors counted as read"
+            ));
+        }
         let posts: Vec<(u16, Vec<u8>)> = collector
             .posts()
             .into_iter()
             .map(|p| (p.status, p.body))
             .collect();
-        let calls = judge(&posts, host_ns()).map_err(|e| format!("part 3: {e}"))?;
+        let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
         if calls < MIN_CALLS {
             return Err(format!(
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
@@ -588,7 +630,27 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
     Ok(summary)
 }
 
+/// The images of the runs are built one at a time, in this process and across processes: `traced`,
+/// init and the process service are built with the features of each run into one target
+/// directory, so a build that comes between another's build and the assembly of its image puts
+/// the wrong program in it (a plain run with the program that drops records, a break that passes
+/// with the plain one). The lock goes at the end of the assembly.
 fn build_all(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
+    let path = crate::target_dir().join("otel-live-build.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let built = build_images(fault);
+    drop(lock);
+    built
+}
+
+fn build_images(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
@@ -797,6 +859,31 @@ mod tests {
     }
 
     #[test]
+    fn two_runs_at_once_share_neither_a_directory_nor_a_service() {
+        let (a, b) = (run_name(), run_name());
+        assert_ne!(a, b);
+        assert!(a.len() <= 64 && a.starts_with(SERVICE));
+        // A request of run b that reaches the collector of run a is called foreign.
+        let posts = vec![
+            (503, body(&b, 3, false)),
+            (503, body(&b, 1, false)),
+            (200, body(&b, 3, false)),
+        ];
+        let why = judge_for(&posts, NOW, &a).unwrap_err();
+        assert!(why.contains("foreign request"), "{why}");
+        assert!(judge_for(&good_for(&a), NOW, &a).is_ok());
+    }
+
+    fn good_for(service: &str) -> Vec<(u16, Vec<u8>)> {
+        let first = body(service, 3, false);
+        vec![
+            (503, first.clone()),
+            (503, body(service, 1, false)),
+            (200, first),
+        ]
+    }
+
+    #[test]
     fn good_posts_pass() {
         assert_eq!(judge(&good(), NOW), Ok(3));
     }
@@ -862,6 +949,10 @@ mod tests {
         let line = "traced: produced 90000 read 87000 lost 2500 unsampled 0".to_owned();
         let lines = ["x".to_owned(), line];
         assert_eq!(counters(&lines), Some((90000, 87000, 2500)));
+        assert_eq!(
+            skipped(&["traced: produced 1 read 1 lost 0 skipped 7 spans 3".to_owned()]),
+            Some(7)
+        );
         assert!(conserved(90000, 87000, 2500).is_ok());
         assert!(conserved(90000, 45000, 0).is_err());
         assert!(conserved(1000, 600, 0).is_ok());

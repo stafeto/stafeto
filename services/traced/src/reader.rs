@@ -35,6 +35,10 @@ pub struct Reader {
     last_head: Vec<u64>,
     pub read: u64,
     pub lost: u64,
+    /// Records the kernel's cursors say were read intact in a batch and that no one passed on to
+    /// the merge: the invariant of the books between what the ring reported and what the reader
+    /// kept. Always 0 in the program.
+    pub skipped: u64,
     #[cfg(feature = "break-drop-every-second")]
     flip: bool,
 }
@@ -47,6 +51,7 @@ impl Reader {
             last_head: alloc::vec![0; cpus],
             read: 0,
             lost: 0,
+            skipped: 0,
             #[cfg(feature = "break-drop-every-second")]
             flip: false,
         }
@@ -88,6 +93,7 @@ impl Reader {
                 self.last_head[cpu] = b.head;
                 let torn = b.torn.min(count);
                 self.lost += b.next.saturating_sub(count).saturating_sub(first) + torn;
+                let before = self.read;
                 for w in &words[torn as usize..count as usize] {
                     #[cfg(feature = "break-drop-every-second")]
                     {
@@ -105,6 +111,7 @@ impl Reader {
                     }
                     merger.push(stamp);
                 }
+                self.skipped += (count - torn).saturating_sub(self.read - before);
                 self.cursor[cpu] = Some(b.next);
                 if count == 0 || b.next >= b.head {
                     break;
@@ -210,6 +217,7 @@ mod tests {
         }
         r.pass(&mut f, &mut m, 8, &mut |_| 0);
         assert_eq!(r.read + r.lost, r.produced());
+        assert_eq!(r.skipped, 0);
         assert!(r.produced() > 500);
     }
 
