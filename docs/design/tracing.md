@@ -93,6 +93,67 @@ Allow one extra timer visit per period (estimate 0.5-2 us on N1, measure first) 
 
 ## Events and causality (953.C)
 
+### Kernel decision proposal: detail observations
+
+Only the kernel can distinguish a pending syscall from a return, see the
+EL0 exception class, select the next scheduling action, count the timers
+removed in a portion, measure a deferred IPC copy and observe the ticket
+lock boundaries. A service can observe its own wall time across all of
+these. No new reader authority or syscall is needed. Keep `stamps-detail`
+separate from PC sampling. Compile every new call site and state field
+only with that feature. This proposal adds observations to the endpoint
+dictionary below; a copy by itself establishes no call/reply edge.
+
+Use the existing CPU-local 8192 x 16-byte ring, freeze rule, deadline,
+absolute cursors and `KSTATS` read. Reuse the packed point and CPU fields.
+Bit numbers below refer to the low 32-bit key, starting at zero. Reserved
+bits are zero. Cycle figures are planning estimates using the existing
+28-cycle writer with a supplied tick and 40-cycle writer with a clock read.
+They exclude cache misses, instruction layout changes and register spills.
+
+| ID | Key and observation | Position and estimated writer cycles |
+| --- | --- | --- |
+| 8 SYS_IN | thread 0..15, SVC immediate 16..31; save a pending number with a valid bit per thread | `handle_user_exception` at SVC dispatch, before OBJ, reuse entry tick, 28 |
+| 9 SYS_OUT | same key, clear pending only on final EL0 return; discard on death | final user return after continuation and parking checks, outside OBJ, reuse exit tick, 28 |
+| 10 FAULT | thread 0..15, ESR exception class 16..21, fault status 22..27; EL0 instruction and data aborts only | before `user_fault` handles an upcall or termination, outside OBJ, 28 |
+| 11 DECIDE | selected thread 0..15 or 65535, action 16..17 (retry, run, cleanup, idle) | once after `sched::decide` returns and drops guards, 40 |
+| 12 TIMER | level 0..7, entries removed 8..15 | `timer::fire_at` after heap removal, before `post_fired`, once per nonempty portion outside OBJ, 40 |
+| 13 COPY | source index 0..9, destination 10..19, bytes 20..29 | `thread::copy_message` outside OBJ, once per deferred range, 40; require compile-time bounds of 1024 threads and 1023 bytes |
+| 14 OBJ | elapsed ticks 0..30 saturated, bit 31 overflow | sample after ticket acquisition and immediately before unlock; publish once after `unlock_held`, 28 plus two clock reads and state access |
+
+Preserve `last_run` for detail records. Keep timestamps monotonic in each
+ring: use a saved tick only when no intervening record has a later tick.
+OBJ duration excludes wait and final unlock instructions. Keep the start
+in CPU-local storage; capture the delta before releasing ownership.
+Include split and abandon paths. No nested instrumentation of the writer.
+Measure the added instructions under the lock separately. Reuse measurement
+reads where available. If hold limits fail, omit OBJ duration pending a
+decision. Never increase the limit or move the start past measured work.
+
+At two million total records/s the ring retains 4.096 ms. Count actual
+records, overwrites and torn reads per CPU. A null syscall adds two
+boundaries plus one record per decision and held section. A timer batch
+adds one timer point regardless of fanout. No record carries a user
+address, register contents, message data or capability value.
+
+The host pairs syscall records by live thread and number, including a CPU
+change. Drop pending pairs on loss, reuse or conflicting entry. Display
+OBJ durations on a CPU-local track ending at the recorded tick; saturated
+durations get an instant with a lower bound. Other points are instants.
+`traced` may attach up to four (tick, point, key) triples per active IPC
+span where a thread endpoint and interval agree. Charge overflow to a
+drop counter. Keep unattributed CPU observations on CPU tracks. Preserve
+the current read, merge, encoding and sender limits.
+
+Acceptance requires a kernel test for each key and boundary, a guest
+covering all seven IDs, controls for a missing exit, a gap and an excessive
+hold, plus executable-section comparison of both ordinary and timing-only
+images. Compare both `icount-stamps` images with detail enabled and
+disabled on the same post-#977 base, including the 3800-instruction
+cleanup and 4000-instruction teardown limits. Record B and OBJ maxima
+before enabling any additional endpoint points. The scope and hold
+budget require a kernel decision before implementation.
+
 The [accept and reply paths](../../kernel/src/channel/message.rs) know both endpoints. Add point IDs while preserving record size. A [channel](../../kernel/src/channel/mod.rs#L72-L103) has no number. `Channel::server` can be stale; encode `NO_SERVER` as unknown. Never log raw handles, reply tokens or pointers in IPC events.
 
 | Proposed kernel point | Key and boundary | Added records |
