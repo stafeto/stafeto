@@ -1203,6 +1203,14 @@ fn profile_report(out: &Path, record: &[u8], consoles: &str) -> Result<String, S
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
+    let timeline = args.iter().any(|a| a == "--trace");
+    if timeline
+        && args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--profile" | "--diag"))
+    {
+        return Err("--trace takes a separate ceiling run".into());
+    }
     let stafeto_ami = flag(args, "--stafeto-ami").ok_or("bench needs --stafeto-ami")?;
     let ty = flag(args, "--type").unwrap_or_else(|| BENCH_TYPE.into());
     let number = |name: &str, default: u64, lo: u64, hi: u64| -> Result<u64, String> {
@@ -1367,12 +1375,17 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let mut polls = 0u32;
         let mut profile_record: Option<Vec<u8>> = None;
         let mut profile_console = String::new();
+        let mut timing = None;
         loop {
             std::thread::sleep(Duration::from_secs(15));
             polls += 1;
             // The record of the profile comes on the console of the stafeto server, which keeps
             // its last 64 KiB; the program puts it out three times, 30 s apart.
-            if profile && profile_record.is_none() {
+            if timeline && timing.is_none() {
+                if let Ok(text) = console(&stafeto_id) {
+                    timing = records(&text).remove("timeline.tl");
+                }
+            } else if profile && profile_record.is_none() {
                 let text = console(&stafeto_id).unwrap_or_default();
                 if let Some(rec) = records(&text).remove("profile.pcf") {
                     let _ = std::fs::write(out.join("records").join("profile.pcf"), &rec);
@@ -1415,6 +1428,22 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         // The console of an instance trails the instance by up to a minute.
         std::thread::sleep(Duration::from_secs(60));
         save_server_console("stafeto-console-after.log");
+        if timeline {
+            let raw = timing
+                .or_else(|| {
+                    let text =
+                        std::fs::read_to_string(out.join("stafeto-console-after.log")).ok()?;
+                    records(&text).remove("timeline.tl")
+                })
+                .ok_or("missing timeline.tl: check --trace image and load")?;
+            let file = crate::net_trace::perfetto::timeline(&raw)?;
+            std::fs::write(out.join("records/timeline.tl"), raw).map_err(|e| e.to_string())?;
+            std::fs::write(out.join("trace.pftrace"), file).map_err(|e| e.to_string())?;
+            println!(
+                "bench: timeline in {}; instrumented runs excluded from medians",
+                out.display()
+            );
+        }
         if profile {
             let after =
                 std::fs::read_to_string(out.join("stafeto-console-after.log")).unwrap_or_default();
@@ -1461,6 +1490,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             println!("bench: the records and consoles are in {}", out.display());
+            return Ok(());
+        }
+        if timeline {
             return Ok(());
         }
         let (plan, mut runs, bad) = collect(&got);

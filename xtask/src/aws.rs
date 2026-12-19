@@ -135,12 +135,12 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo]] [--profile] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo]] [--profile | --trace] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace] [--diag] [--session S]
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
@@ -2402,6 +2402,33 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
 }
 
 fn image(args: &[String]) -> Result<(), String> {
+    let timeline = args.iter().any(|a| a == "--trace");
+    if timeline {
+        if !crate::layered_root()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--profile"
+                        | "--disk"
+                        | "--layered"
+                        | "--marks"
+                        | "--its-align-4k"
+                        | "--its-int"
+                        | "--ack-reads"
+                        | "--ena-break-exit"
+                        | "--ena-break-aenq"
+                )
+            })
+        {
+            return Err("--trace requires a fresh layered-root timing image".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe {
+            std::env::set_var("STAFETO_TIMELINE", "1");
+            std::env::set_var("STAFETO_COST", "1");
+            std::env::set_var("STAFETO_JUMBO", "1");
+        }
+    }
     crate::local_relibc::refuse()?;
     let dump = args.iter().any(|a| a == "--dump");
     let marks = args.iter().any(|a| a == "--marks");
@@ -2462,7 +2489,9 @@ fn image(args: &[String]) -> Result<(), String> {
     if dump {
         features.push("dump");
     }
-    let variant = if profile {
+    let variant = if timeline {
+        Variant::Stamps
+    } else if profile {
         Variant::StampsPc
     } else if marks {
         features.push("early-marks");
@@ -2493,6 +2522,8 @@ fn image(args: &[String]) -> Result<(), String> {
     let t = Instant::now();
     let flavour = if old_disk.is_some() {
         "old-disk"
+    } else if timeline {
+        "trace"
     } else if layered {
         "layered"
     } else if profile {

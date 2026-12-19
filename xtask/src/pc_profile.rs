@@ -890,6 +890,58 @@ pub fn capture() -> Result<(), String> {
     Ok(())
 }
 
+/// The writer and reader run in separate address spaces at level two.
+pub fn timeline() -> Result<(), String> {
+    const fn programs(broken: bool) -> [ImageProgram; 4] {
+        let features: &'static [&str] = if broken {
+            &["timeline", "check", "break-timeline-tail"]
+        } else {
+            &["timeline", "check"]
+        };
+        [
+            (
+                "init",
+                "init",
+                INIT_STACK_SIZE,
+                &["table-pc-probe", "timeline"],
+            ),
+            ("uart", "uart", UART_STACK_SIZE, &[]),
+            ("tl-load", "pc-capture", SVC_STACK_SIZE, features),
+            ("pc-probe", "pc-capture", SVC_STACK_SIZE, features),
+        ]
+    }
+    const GOOD: [ImageProgram; 4] = programs(false);
+    const BAD: [ImageProgram; 4] = programs(true);
+    let kernel = build(Variant::Stamps)?;
+    for broken in [false, true] {
+        let name = if broken {
+            "boot-timeline-break.img"
+        } else {
+            "boot-timeline.img"
+        };
+        let image = build_boot_image(name, if broken { &BAD } else { &GOOD }, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+        let waited = run.expect_seen("timeline done", Duration::from_secs(60));
+        let output = run.stop();
+        let text = output.lines.join("\n");
+        std::fs::write(target_dir().join(format!("{name}.log")), &text)
+            .map_err(|e| e.to_string())?;
+        waited?;
+        let record = crate::aws::records(&text)
+            .remove("timeline.tl")
+            .ok_or("missing timeline.tl")?;
+        let file = crate::net_trace::perfetto::timeline_check(&record, broken)?;
+        if !broken {
+            std::fs::write(target_dir().join("timeline.tl"), record).map_err(|e| e.to_string())?;
+            std::fs::write(target_dir().join("trace.pftrace"), file).map_err(|e| e.to_string())?;
+        }
+    }
+    println!("trace-timeline: CPU and switch slices, final pass and missing-tail control passed");
+    Ok(())
+}
+
 /// `cargo xtask pc-profile`.
 pub fn probe() -> Result<(), String> {
     let summary = run_probe(Variant::StampsPc)?;

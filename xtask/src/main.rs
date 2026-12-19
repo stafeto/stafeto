@@ -1336,6 +1336,7 @@ const LAYERD_TIMED_FEATURES: [&str; 2] = ["probe-restart", "hold-lines"];
 /// parameter so that a test can hold both lists in one process.
 fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
     {
+        let timeline = std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1");
         let packages =
             packages::of_image("boot-aws.img").unwrap_or_else(|e| panic!("the image of EC2: {e}"));
         let mut programs = SHELL_SERVICES.to_vec();
@@ -1344,6 +1345,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "init",
             INIT_STACK_SIZE,
             match (layered, cost_requested(), profile_requested()) {
+                (true, _, _) if timeline => {
+                    &["table-aws", "layered-root", "pc-capture", "timeline"]
+                }
                 (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
                 (false, _, true) => panic!("the image of the profile has the layered root"),
                 (true, true, false) => &["table-aws", "layered-root", "cost"],
@@ -1399,7 +1403,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.
-        if profile_requested() {
+        if timeline {
+            programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &["timeline"]));
+        } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
         } else {
             programs.push(("power", "power", 32 * 1024, &[]));
@@ -1417,7 +1423,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             ),
             Err(_) => &[],
         };
-        let net_features: &'static [&'static str] = if cost_requested() || profile_requested() {
+        let net_features: &'static [&'static str] = if timeline {
+            &["timeline"]
+        } else if cost_requested() || profile_requested() {
             &["profile"]
         } else {
             break_aenq
@@ -2779,6 +2787,7 @@ commands:
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
   profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
+  trace-timeline  QEMU deadline capture, Perfetto conversion and early-cut control
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
@@ -3484,6 +3493,7 @@ fn main() {
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
         Some("pc-capture") => pc_profile::capture(),
+        Some("trace-timeline") => pc_profile::timeline(),
         Some("pc-breaks") => pc_profile::breaks(),
         Some("pc-identity") => pc_profile::identity(&args[1..]),
         Some("pc-identity-break") => pc_profile::identity_break(),
