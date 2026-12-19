@@ -1,10 +1,9 @@
 # Prototype: sending a cached file on a fast socket
 
 `STAFETO_FAST_SENDFILE=1` is an experimental build for measurement.
-The tests below cover reader lifetimes and end-to-end cleanup. They do
-not yet exercise clone, ACK and reset permutations inside F-Stack or
-inject allocation and send failures on both sides of mbuf attachment.
-Those tests remain open before production use.
+The guest tests cover external storage, clone lifetime, failure cleanup
+and a full HTTP transfer. The ordering fixture schedules TCP events at
+the mbuf boundary. Live TCP loss and retry timing remain open.
 
 Proposed opt-in path for plain HTTP on nginx-fast. The normal build keeps
 `sendfile off`. The fast build needs F-Stack's `FF_ZC_SEND` and a chain
@@ -78,3 +77,32 @@ The 64 KiB response at 8 KiB/s needs several more seconds to finish.
 `STAFETO_BREAK_SENDFILE_NATURAL=1` drains it normally, so the deadline
 must reject even a zero-pin sample. Host controls `break-sendfile-early`,
 `break-sendfile-leak` and `break-sendfile-wrap` exercise `posix-map`.
+
+## External storage checks
+
+Run `python3 tests/fstack-probe/file-host.py` for the host model and
+`STAFETO_FAST_SENDFILE=1 STAFETO_FILE_TEST=1 cargo xtask fstack-probe`
+for the guest. The latter uses the pinned F-Stack build's real
+`MEXTADD`, `m_copym`, `m_freem` and `ff_zc_send` rejection paths.
+Only the test build intercepts the chain before normal submission.
+Keep `STAFETO_FILE_TEST` unset for nginx and measurement.
+
+Both fixtures run all 120 orders of ACK, reset, request cleanup, TX
+completion and retransmission completion. ACK and reset share the socket
+reference; the first consumes it. A body clone and a subrange clone
+can outlive the socket. Run with and without a copied header, both for
+ordinary release and for rejection of the partial retransmission chain.
+The resulting 480 cases check every remaining byte and pointer after
+each step, exactly one destructor, and zero final pins. Seven more cases
+cover head and body allocation failures, rejection after attachment
+before submission, and a bad descriptor after submission. The host also
+runs the glue's short copy fallback for three ENOBUFS paths and checks
+eight deliberate mutations.
+
+The fixture models cache reuse by overwriting the page at zero readers.
+The live HTTP probe covers actual cache generations and client disconnect.
+Still open: force packet loss, ACK and RST at selected TCP state transitions
+while a retransmission clone remains queued; fail allocation during live
+TCP retransmission; force a short fallback through the complete nginx
+chain writer and check the resumed offset. A rejected clone exercises
+mbuf cleanup only. Hardware comparisons need matched sendfile settings.

@@ -60,11 +60,15 @@ PORT = ROOT / "ports" / "f-stack"
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
 # Prototype: see docs/design/fast-sendfile.md for outstanding ownership tests.
 SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
+FILE_TEST = os.environ.get("STAFETO_FILE_TEST") == "1"
+if FILE_TEST and not SENDFILE:
+    sys.exit("STAFETO_FILE_TEST requires STAFETO_FAST_SENDFILE=1")
 FAST_INCLUDE = ROOT / "lib" / "posix-crt" / "include"
 VNET_INCLUDE = ROOT / "lib" / "virtio-net" / "include"
 PATCH = PORT / "stafeto.patch"
 # The files of ports/f-stack that go into lib/ of the tree.
-OWN = ("ff_stafeto_if.c", "ff_stafeto_rte.h", "ff_stafeto.h")
+OWN = ("ff_stafeto_if.c", "ff_stafeto_rte.h", "ff_stafeto.h",
+       "ff_stafeto_file.h", "ff_stafeto_file_test.h")
 OUTPUT = WORK / "libfstack.a"
 INCLUDE = WORK / "include"
 # The headers of F-Stack a program includes, as the build without
@@ -147,7 +151,8 @@ def stamp_text() -> str:
     own.update(b"".join(source.read_bytes() for source in PROBE_SOURCES))
     own.update(GLUE_SOURCE.read_bytes() + LAYER_SOURCE.read_bytes())
     return (f"{VERSION} {SHA256} {script} {own.hexdigest()} relibc {relibc_commit()}"
-            f"{' trace' if TRACE else ''}{' sendfile' if SENDFILE else ''}\n")
+            f"{' trace' if TRACE else ''}{' sendfile' if SENDFILE else ''}"
+            f"{' file-test' if FILE_TEST else ''}\n")
 
 
 def patched_files() -> list[str]:
@@ -209,6 +214,8 @@ def build(log: Path, jobs: int) -> None:
     cc = " ".join((str(clang), "--target=aarch64-linux-gnu", "-mno-outline-atomics",
                    "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
                    A53_ERRATA, "-fPIC", "-MD"))
+    if FILE_TEST:
+        cc += " -DSTAFETO_FILE_TEST"
     # The host half also reads the claim of the second device
     # (<stafeto/fast.h>) and the library of its driver (vnet.h).
     host = " ".join(("-O2", "-nostdinc", f"-isystem {RELIBC / 'include'}",
@@ -267,7 +274,7 @@ def probe(log: Path) -> None:
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
             "-I", INCLUDE, "-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
             "-fdata-sections", A53_ERRATA, "-fPIC", "-fno-builtin", "-O2", "-Wall", "-Werror",
-            "-c", source, "-o", out)
+            *(["-DSTAFETO_FILE_TEST"] if FILE_TEST else []), "-c", source, "-o", out)
         objects.append(out)
     joined = WORK / "fstack-probe.ro"
     run(log, lld, "-r", "-o", joined, *objects, OUTPUT)

@@ -594,6 +594,13 @@ main(int argc, char **argv)
         return 1;
     }
     ok("init");
+#ifdef STAFETO_FILE_TEST
+    extern int ff_stafeto_file_test(void);
+    int failure = ff_stafeto_file_test();
+    if (failure)
+        fail("external mbuf ownership at line %d", failure);
+    printf("fstack-probe: external mbuf orders and faults passed\n");
+#endif
     ff_run(probe, NULL);
     return 0;
 }
