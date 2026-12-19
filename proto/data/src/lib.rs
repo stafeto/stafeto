@@ -856,10 +856,15 @@ pub enum Method {
     ReadWrite = 47,
     /// Series 0.9: the wait for the end of a walk (`WALK_TICKET`).
     Wait = 48,
+    /// Readable file handle (u32) -> node (u32), stamp (u64), length (u64)
+    /// and a MAP_READ copy of this instance's generation page.
+    Generation = 49,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 48;
+pub const METHOD_COUNT: usize = 49;
+
+pub mod generations;
 
 impl Method {
     pub const ALL: [Method; METHOD_COUNT] = [
@@ -911,6 +916,7 @@ impl Method {
         Method::ReadOnly,
         Method::ReadWrite,
         Method::Wait,
+        Method::Generation,
     ];
 
     pub const fn number(self) -> u16 {
@@ -989,6 +995,7 @@ impl Method {
             | Method::ReaddirAttr
             | Method::Writers
             // The wait for the end of a walk changes nothing.
+            | Method::Generation
             | Method::Wait => Replay::Read,
         }
     }
@@ -1000,7 +1007,8 @@ impl Method {
     /// The match has no wildcard, so that a method added later is decided here.
     pub const fn names_description(self) -> bool {
         match self {
-            Method::Close
+            Method::Generation
+            | Method::Close
             | Method::Read
             | Method::Write
             | Method::Seek
@@ -2103,7 +2111,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(49), None);
+        assert_eq!(Method::from_number(50), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -2118,10 +2126,11 @@ mod tests {
             (Method::ReadOnly, 46),
             (Method::ReadWrite, 47),
             (Method::Wait, 48),
+            (Method::Generation, 49),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 48);
+        assert_eq!(METHOD_COUNT, 49);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2983,6 +2992,7 @@ mod tests {
             Method::ReadOnly,
             Method::ReadWrite,
             Method::Wait,
+            Method::Generation,
         ] {
             assert!(!m.is_root_method());
             assert_eq!(m.header(), Header::new(m.number(), 4));
@@ -3041,6 +3051,7 @@ mod tests {
         (Method::ReadOnly, Replay::Change),
         (Method::ReadWrite, Replay::Change),
         (Method::Wait, Replay::Read),
+        (Method::Generation, Replay::Read),
     ];
 
     #[test]

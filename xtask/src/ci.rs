@@ -502,6 +502,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-display", 28),
     ("data-posix", 36),
     ("data-posix write", 36),
+    ("data-posix cache-breaks", 95),
     ("data-fast", 76),
     ("data-atomic", 232),
     ("data-steps", 211),
@@ -1595,6 +1596,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
+    steps.push(step(
+        "host",
+        "cache generation breaks",
+        &[],
+        super::cache_generation_breaks,
+    ));
     // The Python tests of the tools (`tools/test_*.py`): the release tools, the build scripts and
     // the checks of their inputs. Those that read the sysroot of relibc run when it is built.
     steps.push(step("host", TOOLS_TESTS, &[RELIBC], || {

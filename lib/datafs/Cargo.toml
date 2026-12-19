@@ -13,6 +13,15 @@ build = "build.rs"
 bench = false
 
 [features]
+break-generation-write = []
+break-generation-truncate = []
+break-generation-open = []
+break-generation-move = []
+break-generation-close = []
+break-generation-tail = []
+break-generation-write-error = []
+break-generation-truncate-error = []
+break-generation-open-error = []
 # The time of the stages of a read inside the server (`datafs::cost`), for the service's `read-cost`.
 read-cost = []
 # The device in memory with the cut of the power (`datafs::mem`), for the tests of a service.

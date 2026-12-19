@@ -1144,6 +1144,9 @@ pub fn read(handle: u32, out: &mut [u8]) -> Result<usize, i32> {
 
 /// pread at `offset`, the position of the description untouched; in parts as `read`.
 pub fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Result<usize, i32> {
+    if let Some(read) = crate::filecache::volume::pread(handle, offset, out) {
+        return read;
+    }
     read_filling(handle, Some(offset), out)
 }
 
@@ -1357,6 +1360,38 @@ enum Src<'a> {
 enum Dst<'a> {
     One(&'a mut [u8]),
     Raw(&'a [pure::RawIov], usize),
+    Arena {
+        address: usize,
+        len: usize,
+        generation: u32,
+    },
+}
+
+/// # Safety
+/// `address` covers `len` bytes exclusively pinned for this fill until
+/// return. A forked child has no such mapping; never carry a borrow over IPC.
+pub(crate) unsafe fn read_cache(handle: u32, address: usize, len: usize) -> Result<usize, i32> {
+    let generation = datawin::generation();
+    if pure::fits_one_message(len, p::MAX_READ) {
+        let answer = ask(|w| p::pread(handle, len as u32, 0, w))?;
+        if generation != datawin::generation() {
+            return Err(EIO);
+        }
+        // SAFETY: the pin is still in the image that started this fill.
+        return copy_bytes(&answer, unsafe {
+            core::slice::from_raw_parts_mut(address as *mut u8, len)
+        });
+    }
+    transfer(
+        handle,
+        Some(0),
+        &mut Reading(Dst::Arena {
+            address,
+            len,
+            generation,
+        }),
+    )
+    .map(|(done, _)| done)
 }
 
 /// The side of a call that moves bytes between the program's buffers and the parts: a write
@@ -1419,6 +1454,7 @@ impl Side for Reading<'_> {
     fn total(&self) -> usize {
         match &self.0 {
             Dst::One(out) => out.len(),
+            Dst::Arena { len, .. } => *len,
             Dst::Raw(iov, done) => {
                 iov.iter()
                     .fold(0, |sum, v| usize::saturating_add(sum, v.len))
@@ -1440,6 +1476,17 @@ impl Side for Reading<'_> {
     fn store_from_message(&mut self, at: usize, bytes: &[u8]) {
         match &mut self.0 {
             Dst::One(out) => out[at..at + bytes.len()].copy_from_slice(bytes),
+            Dst::Arena {
+                address,
+                len,
+                generation,
+            } => {
+                if *generation == datawin::generation() {
+                    // SAFETY: only read_cache constructs this destination.
+                    let out = unsafe { core::slice::from_raw_parts_mut(*address as *mut u8, *len) };
+                    out[at..at + bytes.len()].copy_from_slice(bytes);
+                }
+            }
             Dst::Raw(iov, done) => {
                 // SAFETY: `check_iov` passed and the caller of `readv` promised the buffers.
                 unsafe { pure::scatter_raw(iov, *done + at, bytes) };

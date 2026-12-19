@@ -465,6 +465,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("cap") if args.len() == 1 => probe(Mode::Cap, machine),
         Some("full") if args.len() == 1 => probe(Mode::Full, machine),
         Some("restart") if args.len() == 1 => probe(Mode::Restart, machine),
+        Some("cache-breaks") if args.len() == 1 => cache_breaks(machine),
         Some("throughput") if args.len() == 1 => probe(Mode::Throughput, machine),
         Some("fast") if args.len() == 1 => probe(Mode::Fast, machine),
         Some("atomic") if args.len() == 1 => probe(Mode::Atomic, machine),
@@ -498,13 +499,15 @@ fn programs_of(mode: Mode, breaks: &[&'static str]) -> Vec<ImageProgram> {
         _ => &PROGRAMS,
     };
     let mut programs = base.to_vec();
-    // A break of the process service (`break-process-...`) goes to it, the others to the data
-    // service.
-    for (program, own) in [("datafsd", false), ("posix-process-service", true)] {
+    for program in ["datafsd", "posix-process-service", "posix-data"] {
         let mine: Vec<&'static str> = breaks
             .iter()
             .copied()
-            .filter(|b| b.starts_with("break-process-") == own)
+            .filter(|b| match program {
+                "posix-process-service" => b.starts_with("break-process-"),
+                "posix-data" => b.starts_with("break-posix-"),
+                _ => b.starts_with("break-datafs-"),
+            })
             .collect();
         if mine.is_empty() {
             continue;
@@ -584,6 +587,13 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     }
     if mode == Mode::Restart {
         restart_windows(&output.lines)?;
+        if !output
+            .lines
+            .iter()
+            .any(|l| l.contains("generation pages released at exec"))
+        {
+            return Err("no release of generation pages at exec".into());
+        }
     }
     if mode == Mode::Atomic {
         lapse_verdict(&output.lines)?;
@@ -605,6 +615,27 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
         mode.checks().len(),
         seconds
     );
+    Ok(())
+}
+
+pub const CACHE_BREAKS: [(&str, &str); 3] = [
+    (
+        "break-posix-cache-skip-live",
+        "pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO (errno 0)",
+    ),
+    ("break-posix-cache-fork", "state[4] == 0 && state[5] == 0"),
+    ("break-posix-cache-exec", "generation page retained at exec"),
+];
+
+pub fn cache_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    probe(Mode::Restart, machine)?;
+    for (feature, marker) in CACHE_BREAKS {
+        let (output, _) = boot_with(Mode::Restart, machine, Boot::default(), &[feature], None)?;
+        if !output.lines.iter().any(|l| l.contains(marker)) {
+            return Err(format!("{feature} missed {marker}"));
+        }
+        println!("data-posix: {feature} caught: {marker}");
+    }
     Ok(())
 }
 

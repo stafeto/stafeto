@@ -45,6 +45,9 @@ use proto_fs::READ_PORTION;
 use rt::handle::{Handle, Memory};
 use rt::sys;
 
+#[cfg(feature = "data")]
+pub(crate) mod volume;
+
 const _: () = assert!(READ_PORTION.is_multiple_of(PAGE));
 
 /// The tries of a wait for the lock that has a way out: a lock held by a thread of a lower level
@@ -420,6 +423,9 @@ pub fn closed(target: RamTarget) {
 /// runs on a copy of the caller's stack, which may be a handler's alternate stack of a few KiB,
 /// so no value of the size of the state is made here.
 pub(crate) fn after_fork() {
+    if cfg!(feature = "break-posix-cache-fork") {
+        return;
+    }
     // A process that never used the cache has nothing to reset (and its pages stay untouched).
     if MODE.load(Ordering::Acquire) != 1 {
         return;
@@ -428,5 +434,7 @@ pub(crate) fn after_fork() {
     // SAFETY: the child has one thread and the lock is released above.
     let cache = unsafe { &mut *CACHE.0.get() };
     cache.reset();
+    #[cfg(feature = "data")]
+    volume::reset();
     SHARED.reset();
 }
