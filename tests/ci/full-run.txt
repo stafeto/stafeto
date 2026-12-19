@@ -336,6 +336,8 @@ lane 2: lvgl-probe
 lane 0: input-probe
 lane 1: net-probe
 lane 0: net-curl
+lane 0: net-otel-live
+lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ec2-key

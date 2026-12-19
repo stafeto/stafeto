@@ -29,6 +29,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod serials;
+
 use core::mem::MaybeUninit;
 
 use abi::{Error, MESSAGE_MAX};

@@ -20,8 +20,11 @@
 #![no_main]
 
 use core::cell::UnsafeCell;
-#[cfg(not(feature = "check"))]
+#[cfg(feature = "timeline")]
+mod timeline;
+#[cfg(not(any(feature = "check", feature = "timeline")))]
 use pcfold::Trigger;
+#[cfg(not(feature = "timeline"))]
 use pcfold::{Counters, Header, Rec};
 use rt::handle::{Channel, Resource};
 use rt::{Handle, sys, time};
@@ -29,9 +32,11 @@ use rt::{Handle, sys, time};
 rt::entry!(main);
 
 /// The samples the program has room for: two rings of the kernel.
+#[cfg(not(feature = "timeline"))]
 const RECS: usize = 2 * 16_384;
 /// The longest record, before the gzip and the base64: 40 KiB, so that a copy of it (a third
 /// more as base64) is well inside the 64 KiB the console of an instance keeps.
+#[cfg(not(feature = "timeline"))]
 const RECORD_MAX: usize = 40 * 1024;
 /// The characters of a line of base64: one write of the console (abi::INLINE_MAX is 64).
 const LINE: usize = 60;
@@ -39,7 +44,7 @@ const LINE: usize = 60;
 /// millisecond.
 const PACE_NS: u64 = 2_000_000;
 /// How often the program looks at the counters of the sampler.
-#[cfg(not(feature = "check"))]
+#[cfg(not(any(feature = "check", feature = "timeline")))]
 const STEP_NS: u64 = 100_000_000;
 /// The times the record goes out and the time between them.
 const COPIES: u32 = 3;
@@ -48,18 +53,20 @@ const COPY_GAP_NS: u64 = 30_000_000_000;
 const CPUS_MAX: usize = 8;
 
 /// Everything the program keeps in memory, in `.bss`.
+#[cfg(not(feature = "timeline"))]
 struct Work {
     recs: [Rec; RECS],
     record: [u8; RECORD_MAX],
     zipped: [u8; pcfold::gzip_len(RECORD_MAX)],
 }
 
-struct Shared(UnsafeCell<Work>);
+struct Shared<T>(UnsafeCell<T>);
 
 // SAFETY: the program has one thread, which is the only one to touch the memory.
-unsafe impl Sync for Shared {}
+unsafe impl<T> Sync for Shared<T> {}
 
-static WORK: Shared = Shared(UnsafeCell::new(Work {
+#[cfg(not(feature = "timeline"))]
+static WORK: Shared<Work> = Shared(UnsafeCell::new(Work {
     recs: [[0; 2]; RECS],
     record: [0; RECORD_MAX],
     zipped: [0; pcfold::gzip_len(RECORD_MAX)],
@@ -77,8 +84,9 @@ struct Sleeper {
 
 impl Sleeper {
     fn new() -> Option<Sleeper> {
-        let channel = sys::channel_create_wait(30).ok()?;
-        let timer = sys::timer_create(&channel, 30).ok()?;
+        let level = if cfg!(feature = "timeline") { 2 } else { 30 };
+        let channel = sys::channel_create_wait(level).ok()?;
+        let timer = sys::timer_create(&channel, level).ok()?;
         Some(Sleeper { channel, timer })
     }
 
@@ -90,7 +98,7 @@ impl Sleeper {
 }
 
 /// The samples taken so far, on all CPUs.
-#[cfg(not(feature = "check"))]
+#[cfg(not(any(feature = "check", feature = "timeline")))]
 fn taken(log: &Handle<Resource>) -> u64 {
     (0..CPUS_MAX as u64)
         .map_while(|cpu| sys::pc_stats(log, cpu).ok())
@@ -100,6 +108,7 @@ fn taken(log: &Handle<Resource>) -> u64 {
 
 /// Stops the rings of the kernel and reads the samples into `work.recs`; the number read, the
 /// counters of the CPUs and the samples left out.
+#[cfg(not(feature = "timeline"))]
 fn read(log: &Handle<Resource>, work: &mut Work) -> (usize, [Counters; CPUS_MAX], usize, u64) {
     // Stops every ring, so that what the reading finds is what the load made.
     let mut batch = [[0u64; 2]; abi::STAMPS_BATCH];
@@ -142,6 +151,7 @@ fn read(log: &Handle<Resource>, work: &mut Work) -> (usize, [Counters; CPUS_MAX]
 
 /// Folds `work.recs[..n]` and writes the record at the shortest shift that fits `RECORD_MAX`;
 /// the gzip of it is in `work.zipped` and its length and the shift are returned.
+#[cfg(not(feature = "timeline"))]
 fn make(work: &mut Work, n: usize, header: &Header<'_>) -> Option<(usize, u32)> {
     pcfold::sort(&mut work.recs[..n]);
     let mut shift = 2;
@@ -158,15 +168,20 @@ fn make(work: &mut Work, n: usize, header: &Header<'_>) -> Option<(usize, u32)> 
 
 /// Writes the record to the console.
 fn emit(sleeper: &Sleeper, zipped: &[u8]) {
-    rt::println!("STAFETO-BEGIN profile.pcf");
+    let name = if cfg!(feature = "timeline") {
+        "timeline.tl"
+    } else {
+        "profile.pcf"
+    };
+    rt::println!("STAFETO-BEGIN {name}");
     pcfold::base64_lines(zipped, LINE, |line| {
         rt::println!("{line}");
         sleeper.sleep(PACE_NS);
     });
-    rt::println!("STAFETO-END profile.pcf");
+    rt::println!("STAFETO-END {name}");
 }
 
-#[cfg(feature = "check")]
+#[cfg(all(feature = "check", not(feature = "timeline")))]
 mod spin {
     use core::hint::black_box;
     use rt::time;
@@ -211,6 +226,16 @@ mod spin {
     }
 }
 
+#[cfg(feature = "timeline")]
+fn main(_: u64) -> u64 {
+    if timeline::run().is_none() {
+        rt::println!("timeline: incomplete capture");
+        return 1;
+    }
+    0
+}
+
+#[cfg(not(feature = "timeline"))]
 fn main(_: u64) -> u64 {
     let Ok(mut start) = rt::startup() else {
         return 1;

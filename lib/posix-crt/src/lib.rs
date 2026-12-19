@@ -26,7 +26,7 @@ use core::mem::ManuallyDrop;
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 use posix_fs::StartupFiles;
-use rt::handle::{Channel, Handle, Process, Resource, Thread};
+use rt::handle::{Budget, Channel, Handle, Process, Resource, Thread};
 
 // The C functions of the screen and the keys, which libc.so exports.
 #[cfg(feature = "shared")]
@@ -283,6 +283,27 @@ pub unsafe fn posix_init_process(
 /// The start's parent channel, which stays open for the program's life
 /// (crt_main does not return).
 static PARENT: AtomicU64 = AtomicU64::new(0);
+
+/// The resource with KSTATS and the budget `serve` that init gave a program it started from the
+/// boot image (the record's `trace` and its budget), 0 for none. `traced` takes them.
+static TRACE: AtomicU64 = AtomicU64::new(0);
+static SERVE: AtomicU64 = AtomicU64::new(0);
+
+/// The resource with KSTATS of the record's `trace` flag, once.
+pub fn take_trace() -> Option<Handle<Resource>> {
+    match TRACE.swap(0, Ordering::AcqRel) {
+        0 => None,
+        raw => Some(Handle::from_raw(rt::abi::Handle(raw))),
+    }
+}
+
+/// The budget named `serve` in the record, once.
+pub fn take_serve_budget() -> Option<Handle<Budget>> {
+    match SERVE.swap(0, Ordering::AcqRel) {
+        0 => None,
+        raw => Some(Handle::from_raw(rt::abi::Handle(raw))),
+    }
+}
 
 /// The start's parent channel, for a program that connects to services by
 /// name beyond its files and clocks (the guest probes).
@@ -690,6 +711,12 @@ fn init_main() -> u64 {
     };
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
+    }
+    if let Ok(trace) = start.take::<Resource>("trace") {
+        TRACE.store(trace.into_raw().0, Ordering::Release);
+    }
+    if let Ok(serve) = start.take::<Budget>("serve") {
+        SERVE.store(serve.into_raw().0, Ordering::Release);
     }
     let mut arguments = [ptr::null_mut(); 17];
     let mut bytes = [0; 256];

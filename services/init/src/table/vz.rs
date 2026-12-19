@@ -55,6 +55,8 @@ pub const CONSOLE: Record = Record {
     console: true,
     log: true,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[
         Window {
             name: "ecam",
@@ -264,6 +266,8 @@ pub const RTBENCH_TABLE: &[Record] = &[
         handle_limit: 64,
         restart: Restart::Never,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         ..super::normal::TABLE[1]
     },
 ];

@@ -90,6 +90,8 @@ pub const BLK: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[
         Window {
             name: "ecam",
@@ -412,6 +414,8 @@ pub const BLK_PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["blk"],
@@ -492,6 +496,8 @@ pub const DATAFS: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["datadisk"],
@@ -612,6 +618,8 @@ pub const LAYERD: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["ramfs", "datafs"],
@@ -666,6 +674,8 @@ pub const DATA_PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["datafs"],
@@ -717,6 +727,8 @@ pub const DATAKEY: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["datafs", "ramfs"],
@@ -795,6 +807,8 @@ pub const PKGD: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: &["blk", "ramfs"],

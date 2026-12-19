@@ -69,6 +69,8 @@ mod seed;
 mod split;
 mod stack;
 mod switch;
+#[cfg(feature = "timeline")]
+mod timeline;
 
 use abi::{Access, Rights, Source};
 use core::alloc::{GlobalAlloc, Layout};
@@ -323,6 +325,10 @@ fn main(_: u64) -> u64 {
     // A record with an ENA device holds the object `ena` and runs the driver
     // of the second kind of device (ena_service.rs).
     if let Ok(object) = s.take::<Memory>("ena") {
+        #[cfg(feature = "timeline")]
+        if !timeline::install(&mut s) {
+            return NOT_MAPPED;
+        }
         return ena_service::run(s, object);
     }
     // The time budgets of the switch and the stack instances (init's table); each thread is
@@ -2906,6 +2912,8 @@ impl Driver<'_> {
                 }
                 let began = profile::now();
                 trace::point(P_N_STK_BEGIN, bit as u32);
+                #[cfg(feature = "timeline")]
+                timeline::point(1 + self.index, began, ::trace::P_N_STK_BEGIN, bit as u32);
                 match bit {
                     RX => self.rx_step(),
                     RX1 => {
@@ -2983,6 +2991,13 @@ impl Driver<'_> {
                 };
                 profile::add(kind, profile::now().saturating_sub(began));
                 trace::point(P_N_STK_END, bit as u32);
+                #[cfg(feature = "timeline")]
+                timeline::point(
+                    1 + self.index,
+                    profile::now(),
+                    ::trace::P_N_STK_END,
+                    bit as u32,
+                );
                 self.after_request();
             }
             Source::Timer if n.label == TIMER_LABEL => {

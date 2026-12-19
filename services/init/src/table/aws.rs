@@ -158,6 +158,8 @@ const ENA_BINDINGS: &[Binding] = &[
 /// by the walk of the function (`At`), the two MSI-X vectors of the device are
 /// bound as events (`ENA_BINDINGS`), and the record is optional.
 pub const NET: Record = Record {
+    #[cfg(feature = "timeline")]
+    timeline: Some(super::TimelineRole::Writer),
     windows: &[
         Window {
             name: "bar",
@@ -252,6 +254,8 @@ pub const CONSOLE: Record = Record {
     console: true,
     log: true,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[Window {
         name: "regs",
         base: SPCR_PORT,
@@ -540,8 +544,14 @@ pub const LAUNCHER_LAYERED: Record = Record {
 /// console. In the image of the profile it takes the place of the power button's service.
 #[cfg(feature = "pc-capture")]
 pub const PC_CAPTURE: Record = Record {
+    #[cfg(feature = "timeline")]
+    timeline: Some(super::TimelineRole::Reader),
     name: "pc-capture",
     program: "pc-capture",
+    #[cfg(feature = "timeline")]
+    priority: 2,
+    #[cfg(feature = "timeline")]
+    ceiling: 2,
     quota: 64 * PAGE,
     args: b"",
     log: true,
@@ -584,6 +594,7 @@ pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
 pub const TABLE: &[Record] = TABLE_PROFILE;
 
 /// The table of the shell on EC2 without the layer service.
+#[cfg(any(not(feature = "pc-capture"), test))]
 const TABLE_PLAIN: &[Record] = &[
     CONSOLE,
     named(DIALOG, "ramfs"),
@@ -1346,6 +1357,12 @@ mod tests {
         let c = TABLE.iter().find(|r| r.name == "pc-capture").unwrap();
         assert!(c.log && c.console && c.connects.is_empty());
         assert_eq!(c.program, "pc-capture");
+        #[cfg(feature = "timeline")]
+        {
+            assert_eq!(c.timeline, Some(super::super::TimelineRole::Reader));
+            assert_eq!(NET.timeline, Some(super::super::TimelineRole::Writer));
+            assert_eq!(CONSOLE.timeline, None);
+        }
         let others = |t: &[Record]| {
             t.iter()
                 .filter(|r| r.name != "pc-capture" && r.name != crate::table::POWER_SERVICE)

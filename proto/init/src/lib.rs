@@ -181,6 +181,12 @@
 use abi::{KernelStats, MESSAGE_HANDLES, MESSAGE_MAX};
 use proto_wire::{HEADER_LEN, Header, NAME_LEN, Name, Reader, Status, Writer};
 
+/// SERIALS (number 15, a method added to version 2, built only with the service feature `trace` of
+/// init): the serials of the processes of init and of its records, as `proto_wire::serials` has
+/// them (pairs: the serial the kernel gave and the name of the record, init first). Only a record
+/// with the resource `trace` may ask (ACCESS_DENIED for any other).
+pub const SERIALS: u16 = 15;
+
 /// The version of the protocol, in the header of each request. Version 2:
 /// BUDGET (number 13).
 pub const VERSION: u16 = 2;

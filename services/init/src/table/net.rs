@@ -145,6 +145,8 @@ pub const NETD: Record = Record {
     log: false,
     // The images of the time stamps give the service a resource with KSTATS (`bench-stamps`).
     trace: cfg!(feature = "bench-stamps"),
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[Window {
         name: "mmio",
         base: TRANSPORT & !(PAGE - 1),
@@ -637,6 +639,8 @@ pub const PROBE: Record = Record {
     console: true,
     log: false,
     trace: false,
+    #[cfg(feature = "timeline")]
+    timeline: None,
     windows: &[],
     bindings: &[],
     connects: if cfg!(feature = "net-passes") {
@@ -751,6 +755,51 @@ pub const NET_TABLE: &[Record] = &[
     super::ramfs::BUSYBOX_DIALOG_TABLE[7],
     super::ramfs::BUSYBOX_DIALOG_TABLE[8],
     NETD_QEMU,
+];
+
+/// The live OpenTelemetry exporter (#952, services/traced): a POSIX program with the kernel's
+/// counters (`trace`), at level 2 under a budget of 100 us of each 10 ms on CPU 0. It reads
+/// `/etc/otel.conf` and sends nothing without a `collector` line. It has a session with the
+/// network service for its plain TCP connection to the collector.
+pub const TRACED: Record = Record {
+    name: "traced",
+    program: "traced",
+    args: b"traced\0",
+    // `tty`: the standard streams of a program of this image come through the terminal service.
+    connects: &["ramfs", "tty", "clock", "posix", "entropy", NET_SERVICE],
+    // The program's image (1 MiB with its .bss), the queues of the sender (8 requests of 64 KiB at
+    // most), the merge of the rings and the stack.
+    quota: 1024 * PAGE,
+    priority: levels::TRACED.level,
+    // One above the level the program works at (the row says so): the layer's lock holders of
+    // the process sit above its main thread.
+    ceiling: levels::TRACED.ceiling,
+    console: true,
+    trace: true,
+    budgets: &[Budget::of("serve", levels::TRACED.budget())],
+    free: 1,
+    cpus: 0b0001,
+    // One POSIX process of a table is the superuser's (the launcher); this one reads a world-readable file.
+    root: false,
+    ..NET_LAUNCHER
+};
+
+const _: () = assert!(NET_TABLE.len() == 10);
+
+/// The image of the shell with the network service and the live exporter after the launcher's
+/// records (`cargo xtask otel-live`): the table of `NET_TABLE` and `TRACED`.
+pub const NET_TRACED_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    TRACED,
 ];
 
 /// The image of the probe of the cache of file data blocks (`cargo xtask nginx-probe cache`): the
