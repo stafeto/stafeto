@@ -24,6 +24,8 @@ proto-net = { path = "../../proto/net" }
 # a panic that calls the C library's `abort`.
 [features]
 ffi = []
+# A deliberate break for `cargo xtask ena-breaks`: a large frame with TX_SUM is one entry.
+break-port-sum-one-entry = []
 
 [dev-dependencies]
 # The traits the crate's `Transport` is bounded by, for the stub transport of the tests of the rings.
