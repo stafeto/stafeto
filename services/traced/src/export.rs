@@ -26,6 +26,10 @@ pub const SCOPE: &str = "stafeto.kernel.stamps";
 /// The attribute of the program that runs a thread, and that of the callee on the call.
 pub const NAME: &str = "process.executable.name";
 pub const CALLEE_NAME: &str = "callee.process.executable.name";
+/// The serial of the process of a thread, which the probe checks against what init says.
+pub const SERIAL: &str = "process.serial";
+pub const CALLER_SERIAL: &str = "caller.process.serial";
+pub const CALLEE_SERIAL: &str = "callee.process.serial";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -127,6 +131,12 @@ impl Exporter {
                         ("caller.thread", Value::Int(i64::from(t.call.caller))),
                         ("callee.thread", Value::Int(i64::from(t.call.callee))),
                     ];
+                    if t.call.caller_serial != 0 {
+                        a.push((CALLER_SERIAL, Value::Int(i64::from(t.call.caller_serial))));
+                    }
+                    if t.call.callee_serial != 0 {
+                        a.push((CALLEE_SERIAL, Value::Int(i64::from(t.call.callee_serial))));
+                    }
                     if let Some(name) = &t.caller {
                         a.push((NAME, Value::Text(name)));
                     }
@@ -140,6 +150,9 @@ impl Exporter {
                 .iter()
                 .map(|t| {
                     let mut a = alloc::vec![("thread", Value::Int(i64::from(t.call.callee)))];
+                    if t.call.callee_serial != 0 {
+                        a.push((SERIAL, Value::Int(i64::from(t.call.callee_serial))));
+                    }
                     if let Some(name) = &t.callee {
                         a.push((NAME, Value::Text(name)));
                     }

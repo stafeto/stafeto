@@ -261,6 +261,9 @@ fn calls_in_the_rings_arrive_as_spans_with_parents() {
         "thread",
         "process.executable.name",
         "callee.process.executable.name",
+        "process.serial",
+        "caller.process.serial",
+        "callee.process.serial",
     ];
     for s in &r.spans {
         assert!(
@@ -397,6 +400,16 @@ fn each_span_carries_the_name_of_the_program_of_its_thread() {
         assert_eq!(text(call, "process.executable.name"), Some("httpd"));
         assert_eq!(text(call, "callee.process.executable.name"), Some("netd"));
         assert_eq!(text(serve, "process.executable.name"), Some("netd"));
+        // The serials of the processes (1 for the caller, 2 for the callee) go with the names.
+        let int = |span: &otlp::decode::Span, key: &str| {
+            span.attributes.iter().find_map(|(k, v)| match v {
+                otlp::decode::Any::Int(i) if k == key => Some(*i),
+                _ => None,
+            })
+        };
+        assert_eq!(int(call, "caller.process.serial"), Some(1));
+        assert_eq!(int(call, "callee.process.serial"), Some(2));
+        assert_eq!(int(serve, "process.serial"), Some(2));
     }
     assert_eq!(live.names.unnamed(), 0, "{}", live.line());
 }
