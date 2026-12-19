@@ -28,9 +28,20 @@ pub const BUDGET_PAGES: usize = PIECES_MAX * PIECE_PAGES;
 /// this, and the one that was there goes out (it asks the service once more when read again).
 pub const DESCS: usize = 128;
 /// The files the cache holds at once. The state is static in every process that links the layer
-/// and counts against its memory quota, so the table is small (about 8 KiB with the descriptions):
+/// and counts against its memory quota, so the table stays within 12 KiB with the descriptions:
 /// a read that finds no free entry evicts one, and when none can go the read goes by the service.
 pub const ENTRIES: usize = 128;
+/// Park as many generation pages as this. Later sessions use the service.
+pub const MOUNTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Data {
+    pub session: core::num::NonZeroU64,
+    pub handle: u32,
+    pub node: u32,
+    pub stamp: u64,
+    pub page: usize,
+}
 pub const NONE: u16 = u16::MAX;
 
 const _: () = assert!(ENTRIES < NONE as usize);
@@ -79,6 +90,7 @@ pub enum Phase {
 
 #[derive(Clone, Copy)]
 pub struct Entry {
+    pub data: Option<Data>,
     pub key: u64,
     /// Bumped each time the entry is freed, so a description's reference to it goes stale.
     pub egen: u32,
@@ -93,6 +105,7 @@ pub struct Entry {
 
 impl Entry {
     pub const FREE: Self = Self {
+        data: None,
         key: 0,
         egen: 1,
         len: 0,
@@ -269,7 +282,7 @@ impl Cache {
     pub fn find_key(&self, key: u64) -> Option<u16> {
         self.entries
             .iter()
-            .position(|e| e.phase != Phase::Free && e.key == key)
+            .position(|e| e.phase != Phase::Free && e.data.is_none() && e.key == key)
             .map(|i| i as u16)
     }
 
@@ -359,12 +372,63 @@ impl Cache {
     /// being filled; Direct when none can be had.
     pub fn start_fill(&mut self, at: usize, sh: &Shared) -> Plan {
         let d = self.descs[at];
-        let pages = (d.len as usize).div_ceil(PAGE);
+        self.reserve(d.key, d.len, None, sh)
+    }
+
+    /// Only a successful generation query authorizes a new handle.
+    pub fn data_plan(
+        &mut self,
+        session: u64,
+        handle: u32,
+        snapshot: Option<(Data, u32)>,
+        valid: impl Fn(Data) -> bool,
+        sh: &Shared,
+    ) -> Plan {
+        self.reconcile(sh);
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            let Some(data) = entry.data else { continue };
+            if data.session.get() != session
+                || (data.handle != handle && snapshot.is_none())
+                || !valid(data)
+            {
+                continue;
+            }
+            if data.handle != handle {
+                let Some((authorized, _)) = snapshot else {
+                    continue;
+                };
+                if data.node != authorized.node || data.stamp != authorized.stamp {
+                    continue;
+                }
+                entry.data = Some(authorized);
+            }
+            if entry.phase != Phase::Ready {
+                return Plan::Direct;
+            }
+            entry.recent = true;
+            sh.readers[i].fetch_add(1, Ordering::AcqRel);
+            return Plan::Hit {
+                at: self.pieces[entry.piece as usize].base + entry.first as usize * PAGE,
+                len: entry.len as usize,
+                entry: i as u16,
+            };
+        }
+        match snapshot {
+            None => Plan::Ask,
+            Some((data, len)) if len > 0 && len as usize <= FILE_MAX && valid(data) => {
+                self.reserve(0, len, Some(data), sh)
+            }
+            _ => Plan::Direct,
+        }
+    }
+
+    fn reserve(&mut self, key: u64, len: u32, data: Option<Data>, sh: &Shared) -> Plan {
+        let pages = (len as usize).div_ceil(PAGE);
         let Some(free) = self.entries.iter().position(|e| e.phase == Phase::Free) else {
             if !self.evict_one(sh) {
                 return Plan::Direct;
             }
-            return self.start_fill(at, sh);
+            return self.reserve(key, len, data, sh);
         };
         let (piece, first) = match self.allocate(pages, sh) {
             Alloc::Run(piece, first) => (piece, first),
@@ -374,9 +438,10 @@ impl Cache {
         // Eviction may have taken the free entry's neighbours but never this one.
         let e = &mut self.entries[free];
         *e = Entry {
-            key: d.key,
+            data,
+            key,
             egen: e.egen,
-            len: d.len,
+            len,
             refs: 0,
             piece: piece as u8,
             first: first as u8,
@@ -622,6 +687,49 @@ mod tests {
         c.pieces_made = pieces;
         c.budget_pages = budget_pages;
         c
+    }
+
+    #[test]
+    fn generation_hits_require_a_live_key_and_a_matching_session() {
+        let mut cache = cache(1, 1);
+        let sh = shared();
+        let data = Data {
+            session: 7.try_into().unwrap(),
+            handle: 1,
+            node: 5,
+            stamp: 3,
+            page: 4096,
+        };
+        let snapshot = Some((data, 100));
+        let Plan::Fill { entry, .. } = cache.data_plan(7, 1, snapshot, |_| true, &sh) else {
+            panic!("missing fill")
+        };
+        sh.readers[entry as usize].store(0, Ordering::Release);
+        sh.pending[entry as usize].store(1, Ordering::Release);
+        sh.due.store(true, Ordering::Release);
+        assert_eq!(
+            cache.data_plan(8, 1, None, |_| true, &sh),
+            Plan::Ask,
+            "restart"
+        );
+        assert_eq!(
+            cache.data_plan(7, 2, None, |_| true, &sh),
+            Plan::Ask,
+            "new description"
+        );
+        assert_eq!(
+            cache.data_plan(7, 1, None, |d| d.stamp == 4, &sh),
+            Plan::Ask,
+            "write"
+        );
+        assert!(matches!(
+            cache.data_plan(7, 1, None, |d| d == data, &sh),
+            Plan::Hit { len: 100, .. }
+        ));
+        assert!(!cache.evict_one(&sh));
+        sh.readers[entry as usize].fetch_sub(1, Ordering::AcqRel);
+        assert!(cache.evict_one(&sh));
+        assert_eq!(cache.used_pages, 0);
     }
 
     fn immutable(c: &mut Cache, slot: u32, key: u64, len: u32) {

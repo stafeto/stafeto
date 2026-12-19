@@ -45,6 +45,9 @@ use proto_fs::READ_PORTION;
 use rt::handle::{Handle, Memory};
 use rt::sys;
 
+#[cfg(feature = "data")]
+pub(crate) mod volume;
+
 const _: () = assert!(READ_PORTION.is_multiple_of(PAGE));
 
 /// The tries of a wait for the lock that has a way out: a lock held by a thread of a lower level
@@ -428,5 +431,7 @@ pub(crate) fn after_fork() {
     // SAFETY: the child has one thread and the lock is released above.
     let cache = unsafe { &mut *CACHE.0.get() };
     cache.reset();
+    #[cfg(feature = "data")]
+    volume::reset();
     SHARED.reset();
 }

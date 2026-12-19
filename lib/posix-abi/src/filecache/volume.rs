@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! Copies of data files. A cold read covering the file supplies the fill;
+//! short reads can reuse it. A changed stamp discards a staged copy before
+//! it reaches the caller, even when the new file is shorter.
+
+use super::{FILLS, Guard, HITS, SHARED, active, make_piece, verdict};
+use crate::{allocation, data, datawin};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan};
+use proto_data::{self as p, generations::Page};
+use proto_wire::Writer;
+use rt::abi::{self, MESSAGE_MAX};
+use rt::handle::{Channel, Handle, Memory};
+use rt::sys;
+
+// Accessed under the heap lock, reset by the only thread of the child.
+// A parked session handle stays allocated, so its raw number cannot recur.
+static PAGES: [(AtomicU64, AtomicUsize); MOUNTS] =
+    [const { (AtomicU64::new(0), AtomicUsize::new(0)) }; MOUNTS];
+
+pub(super) fn reset() {
+    for (session, _) in &PAGES {
+        session.store(0, Ordering::Relaxed);
+    }
+}
+
+fn snapshot(session: abi::Handle, handle: u32) -> Option<(Data, u32)> {
+    let mut w = Writer::new();
+    p::handle_call(p::Method::Generation, handle, &mut w).ok()?;
+    let mut reply = sys::send(&Handle::<Channel>::borrowed(session), w.as_bytes()).ok()?;
+    let mut buffer = [0; MESSAGE_MAX];
+    let mut r = p::reply(reply.bytes(&mut buffer)).ok()?;
+    let node = r.u32().ok()?;
+    let stamp = r.u64().ok()?;
+    let len = r.u64().ok()?;
+    r.finish().ok()?;
+    if len == 0 || len > FILE_MAX as u64 || data::session()? != session {
+        return None;
+    }
+    let memory = reply.handles.take::<Memory>(0).ok()?;
+    let page = allocation::heap(|heap| {
+        for (key, base) in &PAGES {
+            if key.load(Ordering::Relaxed) == session.0 {
+                return Some(base.load(Ordering::Relaxed));
+            }
+        }
+        let (key, base) = PAGES.iter().find(|(k, _)| k.load(Ordering::Relaxed) == 0)?;
+        let address = heap
+            .map_special_more(memory, 1, posix_map::Kind::DataGenerations)
+            .ok()?;
+        base.store(address, Ordering::Relaxed);
+        key.store(session.0, Ordering::Relaxed);
+        Some(address)
+    })?;
+    Some((
+        Data {
+            session: session.0.try_into().ok()?,
+            handle,
+            node,
+            stamp,
+            page,
+        },
+        len as u32,
+    ))
+}
+
+fn page(data: Data) -> &'static Page {
+    // SAFETY: the read-only piece remains mapped for this image's lifetime.
+    // The child drops all keys and mappings together.
+    unsafe { &*(data.page as *const Page) }
+}
+
+fn current(data: Data) -> bool {
+    page(data).stamp(data.node as usize) == Some(data.stamp)
+}
+
+pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<usize, i32>> {
+    if out.is_empty() || datawin::in_handler() || !active() {
+        return None;
+    }
+    let session = data::session()?;
+    let generation = datawin::generation();
+    let mut known = None;
+    let mut made = 0;
+    loop {
+        if generation != datawin::generation() {
+            return None;
+        }
+        let mut cache = Guard::try_new()?;
+        match cache.data_plan(session.0, handle, known, current, &SHARED) {
+            Plan::Ask => {
+                drop(cache);
+                if offset != 0 {
+                    return None;
+                }
+                let info = snapshot(session, handle)?;
+                if out.len() < info.1 as usize {
+                    return None;
+                }
+                known = Some(info);
+            }
+            Plan::NeedPiece { pages } if made < 2 => {
+                drop(cache);
+                made += 1;
+                make_piece(pages);
+            }
+            Plan::Fill { entry, piece } => {
+                let i = entry as usize;
+                let e = cache.entries[i];
+                let at = cache.pieces[piece].base + e.first as usize * posix_map::PAGE;
+                drop(cache);
+                let result = data::read_filling(handle, Some(offset), out);
+                if generation != datawin::generation() || data::session() != Some(session) {
+                    if generation == datawin::generation() {
+                        SHARED.readers[i].store(0, Ordering::Release);
+                        verdict(entry, 2);
+                    }
+                    return Some(result);
+                }
+                let len = e.len as usize;
+                let data = e.data.unwrap();
+                let good = result == Ok(len)
+                    && page(data).checked(
+                        data.node as usize,
+                        data.stamp,
+                        || true,
+                        || {
+                            // SAFETY: the filling entry exclusively owns these pages.
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(out.as_ptr(), at as *mut u8, len)
+                            };
+                        },
+                    );
+                if good {
+                    FILLS.fetch_add(1, Ordering::Relaxed);
+                }
+                SHARED.readers[i].store(0, Ordering::Release);
+                verdict(entry, if good { 1 } else { 2 });
+                return Some(result);
+            }
+            Plan::Hit { at, len, entry } => {
+                let data = cache.entries[entry as usize].data.unwrap();
+                drop(cache);
+                let result = hit(data, at, len, offset, out);
+                SHARED.readers[entry as usize].fetch_sub(1, Ordering::AcqRel);
+                return result.map(Ok);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn hit(data: Data, at: usize, len: usize, offset: u64, out: &mut [u8]) -> Option<usize> {
+    let session = abi::Handle(data.session.get());
+    let channel = Handle::<Channel>::borrowed(session);
+    let live = || sys::channel_info(&channel).is_ok_and(|info| !info.closed);
+    let n = len.saturating_sub(offset as usize).min(out.len());
+    if n > p::CELL_BYTES {
+        return None;
+    }
+    if n > 0 {
+        let record = datawin::Live::enter(crate::change::frame())?;
+        let mut cell = datawin::take(datawin::base()?, &record)?;
+        let staged = cell.bytes_mut(n);
+        // SAFETY: the reader count pins the copy through this function.
+        let bytes = unsafe { core::slice::from_raw_parts((at + offset as usize) as *const u8, n) };
+        if !page(data).checked(data.node as usize, data.stamp, live, || {
+            staged.copy_from_slice(bytes)
+        }) {
+            return None;
+        }
+        out[..n].copy_from_slice(staged);
+    } else if !page(data).checked(data.node as usize, data.stamp, live, || {}) {
+        return None;
+    }
+    HITS.fetch_add(1, Ordering::Relaxed);
+    Some(n)
+}

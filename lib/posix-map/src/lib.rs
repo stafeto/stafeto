@@ -246,6 +246,8 @@ pub enum Kind {
     /// memory object whose two cells carry the parts of the large calls on `/data`, writable, never
     /// shared with a child, refused by `munmap`, `mprotect` and `MAP_FIXED`.
     DataWindow,
+    /// Read-only generation page of a parked data session, omitted on fork.
+    DataGenerations,
     /// A piece of the arena of copies of immutable files (`posix-abi` `filecache`): up to eight
     /// of them, each a memory object of the process's own, writable, never shared with a child.
     FileCache,

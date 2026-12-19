@@ -1144,12 +1144,15 @@ pub fn read(handle: u32, out: &mut [u8]) -> Result<usize, i32> {
 
 /// pread at `offset`, the position of the description untouched; in parts as `read`.
 pub fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Result<usize, i32> {
+    if let Some(read) = crate::filecache::volume::pread(handle, offset, out) {
+        return read;
+    }
     read_filling(handle, Some(offset), out)
 }
 
 /// A read into `out` at `offset` (or at the position): one READ when it fits a message, else
 /// parts; a part sequence that lapsed is finished by further calls.
-fn read_filling(handle: u32, offset: Option<u64>, out: &mut [u8]) -> Result<usize, i32> {
+pub(crate) fn read_filling(handle: u32, offset: Option<u64>, out: &mut [u8]) -> Result<usize, i32> {
     let mut done = 0;
     loop {
         let rest = &mut out[done..];
