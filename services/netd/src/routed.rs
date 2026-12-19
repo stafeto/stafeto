@@ -105,6 +105,8 @@ pub struct Out {
 }
 
 pub struct Routed {
+    #[cfg(feature = "timeline-tail")]
+    pub packet: fn(&[u8], usize, bool),
     pub tables: Tables<'static>,
     /// The frame of a consumer, copied out of its ring and checked here.
     scratch: [u8; BIG_FRAME_MAX],
@@ -173,6 +175,8 @@ impl Routed {
     /// `saturating_sub`).
     pub fn new(tables: Tables<'static>, ticks: fn() -> u64, nanos: fn() -> u64) -> Routed {
         Routed {
+            #[cfg(feature = "timeline-tail")]
+            packet: |_, _, _| {},
             tables,
             scratch: [0; BIG_FRAME_MAX],
             ring_refused: 0,
@@ -735,6 +739,8 @@ impl Routed {
                 // A frame of several buffers (large frames): one account unit for each.
                 let took = wire.submit_big(frame, c);
                 if took > 0 {
+                    #[cfg(feature = "timeline-tail")]
+                    (self.packet)(frame, len, false);
                     stats.tx_consumer.fetch_add(1, Relaxed);
                     self.inflight[usize::from(c)] += took as u16;
                 }
@@ -745,6 +751,8 @@ impl Routed {
                 };
                 wire.bytes(n)[HDR_LEN..HDR_LEN + len].copy_from_slice(frame);
                 if wire.submit(n, len as u16, c) {
+                    #[cfg(feature = "timeline-tail")]
+                    (self.packet)(frame, len, false);
                     stats.tx_consumer.fetch_add(1, Relaxed);
                     self.inflight[usize::from(c)] += 1;
                 }
@@ -842,6 +850,8 @@ impl Routed {
                 let queued = (n > 0 || f.len == f.head)
                     && wire.submit_push(&self.scratch[..f.head], &body[..n], sum, c);
                 if queued {
+                    #[cfg(feature = "timeline-tail")]
+                    (self.packet)(&self.scratch[..f.head], f.len, false);
                     stats.tx_consumer.fetch_add(1, Relaxed);
                     self.inflight[usize::from(c)] += 1;
                     return;
@@ -906,6 +916,8 @@ impl Routed {
             // A large frame: one buffer for each piece, the device sums the whole segment.
             let took = wire.submit_big_with(&self.scratch[..len], c, sum);
             if took > 0 {
+                #[cfg(feature = "timeline-tail")]
+                (self.packet)(&self.scratch[..len], len, false);
                 stats.tx_consumer.fetch_add(1, Relaxed);
                 self.inflight[usize::from(c)] += took as u16;
             }
@@ -916,6 +928,8 @@ impl Routed {
         };
         wire.bytes(n)[HDR_LEN..HDR_LEN + len].copy_from_slice(&self.scratch[..len]);
         if wire.submit_sum(n, len as u16, c, sum) {
+            #[cfg(feature = "timeline-tail")]
+            (self.packet)(&self.scratch[..len], len, false);
             stats.tx_consumer.fetch_add(1, Relaxed);
             self.inflight[usize::from(c)] += 1;
         }
@@ -1002,6 +1016,8 @@ impl Routed {
                 }
                 d => {
                     if let Decision::Consumer { consumer, .. } = d {
+                        #[cfg(feature = "timeline-tail")]
+                        (self.packet)(frame, len, true);
                         stats.rx_consumer.fetch_add(1, Relaxed);
                         stats.rx_by[usize::from(consumer) % 8].fetch_add(1, Relaxed);
                     }
@@ -1055,6 +1071,8 @@ impl Routed {
             }
             d => {
                 if let Decision::Consumer { consumer, .. } = d {
+                    #[cfg(feature = "timeline-tail")]
+                    (self.packet)(frame, len, true);
                     stats.rx_consumer.fetch_add(1, Relaxed);
                     stats.rx_by[usize::from(consumer) % 8].fetch_add(1, Relaxed);
                 }

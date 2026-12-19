@@ -908,6 +908,8 @@ impl Cycle<'_> {
 /// Why `check` refused a table; `Display` gives the reason init prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableError<'a> {
+    #[cfg(feature = "timeline")]
+    MultipleReaders,
     TooMany {
         count: usize,
     },
@@ -1052,6 +1054,8 @@ pub enum TableError<'a> {
 impl fmt::Display for TableError<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            #[cfg(feature = "timeline")]
+            TableError::MultipleReaders => f.write_str("multiple timeline readers"),
             TableError::TooMany { count } => {
                 write!(f, "{count} records, at most {MAX_RECORDS}")
             }
@@ -1212,6 +1216,15 @@ impl fmt::Display for TableError<'_> {
 /// POSIX process at most. Whether the program is in the boot image, init
 /// checks at its start.
 pub fn check(table: &[Record]) -> Result<Order, TableError<'_>> {
+    #[cfg(feature = "timeline")]
+    if table
+        .iter()
+        .filter(|r| r.timeline == Some(TimelineRole::Reader))
+        .nth(1)
+        .is_some()
+    {
+        return Err(TableError::MultipleReaders);
+    }
     if table.len() > MAX_RECORDS {
         return Err(TableError::TooMany { count: table.len() });
     }
@@ -2451,6 +2464,14 @@ pub const ALL_TABLES: &[&[Record]] = &[
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "timeline")]
+    #[test]
+    fn timeline_gate_has_one_writer() {
+        let mut table = pc_probe::TABLE.to_vec();
+        assert!(check(&table).is_ok());
+        table[1].timeline = Some(TimelineRole::Reader);
+        assert!(matches!(check(&table), Err(TableError::MultipleReaders)));
+    }
     /// `ALL_TABLES` and the ring of locks, whose module only a test build or its feature has.
     fn all_tables() -> Vec<&'static [Record]> {
         let mut tables = ALL_TABLES.to_vec();

@@ -608,10 +608,14 @@ impl Admin {
     /// The admin thread's loop: a step on the timer or on a notification, for the life of
     /// the service.
     fn run(mut self) -> ! {
+        #[cfg(feature = "timeline")]
+        crate::timeline::role(::trace::timeline::ADMIN);
         self.arm();
         loop {
             match sys::receive(&self.channel) {
                 Ok(sys::Received::Notification { source, label, .. }) => {
+                    #[cfg(feature = "timeline")]
+                    crate::timeline::role(::trace::timeline::ADMIN);
                     let timer = source == Source::Timer && label == TIMER_LABEL;
                     if timer && !time::reached(self.deadline) {
                         continue;
@@ -961,6 +965,19 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let routed = switch_tables.map(|tables| {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
         let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
+        #[cfg(feature = "timeline-tail")]
+        {
+            routed.packet = |header, len, rx| {
+                if let Some(key) = ::trace::timeline::http_key(header, len, rx) {
+                    let id = if rx {
+                        ::trace::P_N_RX
+                    } else {
+                        ::trace::P_N_TX_SUBMIT
+                    };
+                    crate::timeline::point(0, rt::time::now(), id, key);
+                }
+            };
+        }
         routed.set_share(budgets.consumer_share_ns());
         routed.set_offload(txsum);
         routed.queue_padding = zc && settings.zcpad == Some(true);

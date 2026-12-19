@@ -9,6 +9,7 @@ use core::sync::atomic::{
     AtomicU64,
     Ordering::{Acquire, Release},
 };
+use proto_wire::serials;
 use rt::handle::Memory;
 use sha2::{Digest, Sha256};
 use trace::timeline::*;
@@ -44,8 +45,89 @@ impl Writer<'_> {
     }
 }
 
+fn directory(parent: &Handle<Channel>, rows: &mut [u8]) -> Option<()> {
+    let mut first = 0;
+    for _ in 0..32 {
+        let request = serials::request(proto_init::SERIALS, proto_init::VERSION, first);
+        let reply = sys::send(parent, &request).ok()?;
+        let mut buffer = [0; abi::MESSAGE_MAX];
+        let (next, entries) = serials::read_reply(reply.bytes(&mut buffer), false).ok()?;
+        for entry in entries.iter().flatten() {
+            for row in rows.chunks_exact_mut(THREAD_ROW) {
+                if entry.serial != 0 && row[4..8] == entry.serial.to_le_bytes() {
+                    row[8..].copy_from_slice(&entry.name);
+                }
+            }
+        }
+        if next == serials::END {
+            return Some(());
+        }
+        if next <= first {
+            return None;
+        }
+        first = next;
+    }
+    None
+}
+
+// Roles use the same clock as RUN. Require a strict dispatch interval,
+// a single CPU and agreement across samples. Never guess from thread order.
+fn assign_roles(streams: &Streams, events: &[u8], rows: &mut [u8], arm: u64, cut: u64) {
+    let mut owners = [None; ROLES.len()];
+    for (slot, role) in streams.roles.iter().enumerate() {
+        for sample in &role.ticks {
+            let tick = sample.load(Acquire);
+            if !(arm..cut).contains(&tick) {
+                continue;
+            }
+            let mut running = None;
+            for event in events.chunks_exact(EVENT) {
+                let mut bytes = [0; 8];
+                bytes[..6].copy_from_slice(&event[..6]);
+                let at = u64::from_le_bytes(bytes);
+                if at > tick - arm {
+                    break;
+                }
+                if at == tick - arm {
+                    running = None;
+                    break;
+                }
+                match event[10] {
+                    abi::STAMP_RUN => running = Some(u16::from_le_bytes([event[6], event[7]])),
+                    abi::STAMP_IRQ | abi::STAMP_SGI_GOT | abi::STAMP_WFI => running = None,
+                    _ => {}
+                }
+            }
+            if let Some(id) = running {
+                if owners[slot].is_some_and(|old| old != id) {
+                    return;
+                }
+                owners[slot] = Some(id);
+            }
+        }
+    }
+    for row in rows.chunks_exact_mut(THREAD_ROW) {
+        let id = u16::from_le_bytes([row[0], row[1]]);
+        if !row[8..].starts_with(b"net\0")
+            && !(cfg!(feature = "check") && row[8..].starts_with(b"tl-load\0"))
+        {
+            continue;
+        }
+        let mut matches = owners
+            .iter()
+            .enumerate()
+            .filter(|(_, owner)| **owner == Some(id));
+        if let Some((slot, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            row[2] = slot as u8 + 1;
+        }
+    }
+}
+
 fn capture(
     log: &Handle<Resource>,
+    parent: &Handle<Channel>,
     rings: &Streams,
     arm: u64,
     cut: u64,
@@ -59,10 +141,11 @@ fn capture(
         return None;
     }
     let sources = cpus + STREAMS;
-    let keep = ((LIMIT - 48 - 32 - sources * 24) / (EVENT * sources)) as u64;
+    let keep = ((LIMIT - 80 - sources * 24 - THREAD_ROWS * THREAD_ROW) / (EVENT * sources)) as u64;
+    let mut seen = [0u64; 16];
     let mut w = Writer { out: buf, pos: 0 };
     for value in [
-        u64::from_le_bytes(*b"STAFETL1"),
+        u64::from_le_bytes(*b"STAFETL2"),
         time::frequency(),
         arm,
         cut,
@@ -71,6 +154,7 @@ fn capture(
     ] {
         w.word(value);
     }
+    let mut kernel_end = 0;
     for i in 0..sources {
         let base = w.pos;
         w.pos += 24;
@@ -91,6 +175,15 @@ fn capture(
                 }
                 for &pair in &batch[..b.count as usize] {
                     w.event(pair, arm, cut)?;
+                    if pair[0] >= arm
+                        && matches!(
+                            (pair[1] >> 32) as u8,
+                            abi::STAMP_RUN | abi::STAMP_READY | abi::STAMP_HOLDER
+                        )
+                    {
+                        let id = pair[1] as u16 as usize;
+                        *seen.get_mut(id / 64)? |= 1 << (id % 64);
+                    }
                 }
                 next = b.next;
             }
@@ -108,11 +201,35 @@ fn capture(
             (head, head.min(1))
         };
         let end = w.pos;
+        if i == 0 {
+            kernel_end = end;
+        }
         w.pos = base;
         w.word(head);
         w.word(uncertain);
         w.word(((end - base - 24) / EVENT) as u64);
         w.pos = end;
+    }
+    let start = w.pos;
+    for (index, bits) in seen.into_iter().enumerate() {
+        for bit in 0..64 {
+            if bits & (1 << bit) == 0 {
+                continue;
+            }
+            if w.pos - start >= THREAD_ROWS * THREAD_ROW {
+                return None;
+            }
+            let id = (index * 64 + bit) as u16;
+            let serial = sys::thread_process(log, id).ok()?;
+            w.word(u64::from(id) | (u64::from(serial) << 32));
+            w.word(0);
+            w.word(0);
+        }
+    }
+    directory(parent, &mut w.out[start..w.pos])?;
+    if cpus == 1 {
+        let (records, rows) = w.out[..w.pos].split_at_mut(start);
+        assign_roles(rings, &records[72..kernel_end], rows, arm, cut);
     }
     let hash = Sha256::digest(&w.out[..w.pos]);
     w.out[w.pos..w.pos + 32].copy_from_slice(&hash);
@@ -124,6 +241,49 @@ fn capture(
 fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
     streams.epoch.store(1, Release);
     let ring = &streams.rings[0];
+    if cfg!(feature = "tail-probe") {
+        // Use the same producer clock, burst threshold and deadline as ENA.
+        let burst = time::now();
+        let hz = time::frequency();
+        let mut prelude = Prelude::default();
+        if !prelude.observe(burst, hz, 256) {
+            return None;
+        }
+        streams.burst.store(burst, Release);
+        s.sleep(2_000_000_000);
+        let cut = gate.load(Acquire);
+        if cut != deadline(burst, burst, hz)? {
+            return None;
+        }
+        let mut next = time::now();
+        let mut key = 0;
+        let mut slow = false;
+        while time::now() < cut {
+            let now = time::now();
+            if now < next {
+                s.sleep(time::ticks_to_ns(next - now));
+                continue;
+            }
+            next += hz / u64::from(PROBE_RATE);
+            key += 1;
+            let inject = !slow && now + hz / 10 >= cut;
+            let request = if inject { u32::MAX } else { key };
+            streams.roles[0].observe(now, gate);
+            ring.point(gate, now, BEGIN, 0);
+            ring.point(gate, time::now(), trace::P_N_RX, request);
+            if inject {
+                slow = true;
+                let until = now + hz / 500;
+                while time::now() < until {
+                    core::hint::spin_loop();
+                }
+            }
+            ring.point(gate, time::now(), trace::P_N_TX_SUBMIT, request);
+            ring.point(gate, time::now(), END, 1 | (1 << 15));
+        }
+        s.sleep(500_000_000);
+        return slow.then_some(());
+    }
     loop {
         s.sleep(2_000_000);
         // The workload uses the planned end even when the control
@@ -133,12 +293,15 @@ fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
         if cut == 0 || cut == u64::MAX {
             continue;
         }
-        ring.point(gate, time::now(), BEGIN, 1);
+        let now = time::now();
+        streams.roles[0].observe(now, gate);
+        ring.point(gate, now, BEGIN, 1);
         s.sleep(1_000_000);
         if time::now() + time::ns_to_ticks(25_000_000) >= cut {
             ring.point(gate, time::now(), END, 0x1234);
             ring.point(gate, time::now(), BEGIN, 0);
-            s.sleep(50_000_000);
+            // Keep the producer alive for the reader's post-cut lookup.
+            s.sleep(500_000_000);
             ring.point(gate, time::now(), END, 0);
             return Some(());
         }
@@ -170,13 +333,14 @@ pub(super) fn run() -> Option<()> {
     };
     gate.store(u64::MAX, Release);
     while streams.epoch.load(Acquire) == 0
-        || (!cfg!(feature = "check") && streams.burst.load(Acquire) == 0)
+        || ((!cfg!(feature = "check") || cfg!(feature = "tail-probe"))
+            && streams.burst.load(Acquire) == 0)
     {
         sleeper.sleep(100_000_000);
     }
     let epoch = streams.epoch.load(Acquire);
     let arm = time::now();
-    let cut = if cfg!(feature = "check") {
+    let cut = if cfg!(feature = "check") && !cfg!(feature = "tail-probe") {
         arm.checked_add(time::ns_to_ticks(250_000_000))?
     } else {
         let Some(cut) = deadline(streams.burst.load(Acquire), arm, time::frequency()) else {
@@ -199,7 +363,8 @@ pub(super) fn run() -> Option<()> {
     sleeper.sleep(time::ticks_to_ns(cut - arm) + 100_000_000);
     // SAFETY: only this thread writes either buffer.
     let work = unsafe { &mut *BUFFERS.0.get() };
-    let result = (time::now() >= cut).then(|| capture(&log, streams, arm, cut, &mut work.bytes));
+    let result = (time::now() >= cut)
+        .then(|| capture(&log, &start.parent, streams, arm, cut, &mut work.bytes));
     sys::stamps_deadline(&log, u64::MAX).ok()?;
     gate.store(u64::MAX, Release);
     let n = result??;
