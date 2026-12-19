@@ -1098,18 +1098,60 @@ pub fn irq_bind_event(
     })
 }
 
+/// dma_pin: the MSI device (a handle with MANAGE) takes a reference to the memory
+/// object (MAP_READ), so its frames stay out of the allocator as long as the device
+/// lives or until `dma_unpin`, whatever becomes of the handles and mappings of the
+/// object (spec 9). Returns the number of the pin, below abi::DMA_PINS_MAX.
+pub fn dma_pin(device: &Handle<MsiDevice>, memory: &Handle<Memory>) -> Result<u32, Error> {
+    let x = call::<{ Call::DmaPin.number() }>(&[device.raw().0, memory.raw().0])?;
+    Ok(x[1] as u32)
+}
+
+/// dma_unpin: gives back the pin `number`, or every pin for abi::DMA_UNPIN_ALL.
+pub fn dma_unpin(device: &Handle<MsiDevice>, number: u64) -> Result<(), Error> {
+    call::<{ Call::DmaUnpin.number() }>(&[device.raw().0, number]).map(drop)
+}
+
+/// object_info(DMA_PAGES): the addresses a device reads pages `first` to
+/// `first + out.len() - 1` of the pin `number` at (1 to abi::DMA_PAGES_MAX of them),
+/// one word each. Without an SMMU these are physical addresses.
+pub fn dma_pages(
+    device: &Handle<MsiDevice>,
+    number: u32,
+    first: u64,
+    out: &mut [u64],
+) -> Result<(), Error> {
+    let args = [
+        device.raw().0,
+        abi::INFO_DMA_PAGES,
+        number.into(),
+        first,
+        out.len() as u64,
+    ];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    for (i, word) in out.iter_mut().enumerate().take(x[1] as usize) {
+        let mut bytes = [0; 8];
+        msgbuf::read(i * 8, &mut bytes);
+        *word = u64::from_le_bytes(bytes);
+    }
+    Ok(())
+}
+
 /// device_window_create through the system resource with DEVICE: a device
 /// window over the physical range of `len` bytes from `addr`, rounded out
 /// to whole pages, a memory object that touches no RAM and no device of
 /// the kernel (spec 9). `mem_map` shows it R or RW as Device-nGnRE; the
 /// handle carries abi::WINDOW_RIGHTS, without MAP_EXEC. Registers are read
-/// and written with volatile accesses of their width.
+/// and written with volatile accesses of their width. `flags` is 0 or
+/// abi::WINDOW_WRITE_COMBINE, which maps the pages Normal Non-cacheable (a
+/// prefetchable range only, never read by the program, spec 7.4, 9).
 pub fn device_window_create(
     resource: &Handle<Resource>,
     addr: u64,
     len: u64,
+    flags: u64,
 ) -> Result<Handle<Memory>, Error> {
-    let x = call::<{ Call::DeviceWindowCreate.number() }>(&[resource.raw().0, addr, len])?;
+    let x = call::<{ Call::DeviceWindowCreate.number() }>(&[resource.raw().0, addr, len, flags])?;
     Ok(returned(&x))
 }
 

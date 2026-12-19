@@ -8,7 +8,7 @@
 //! is told once and the ring takes and gives nothing after it.
 
 use core::sync::atomic::{AtomicU32, Ordering, fence};
-use proto_net::switch::{self as sw, CELL, Layout};
+use proto_net::switch::{self as sw, CELL, Layout, PAGE};
 
 /// Memory the switch reads and writes: the mapped ring object.
 #[derive(Clone, Copy)]
@@ -55,6 +55,15 @@ impl Mem {
     }
 }
 
+/// Whether an entry with these flags may be a frame longer than a cell: the sum the device
+/// completes goes with a large frame as with a small one (the stack of a consumer on an interface
+/// of large frames flags its segments `TX_SUM` whatever their length). Refused under
+/// `break-sum-big-refused`, which was the rule once and left every large segment of such a
+/// consumer unsent.
+fn big_flags(flags: u16) -> bool {
+    flags == sw::TX_FLAGS || flags == sw::TX_SUM && !cfg!(feature = "break-sum-big-refused")
+}
+
 /// The rule a consumer broke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Violation {
@@ -91,8 +100,60 @@ pub enum Tx {
         len: usize,
         mss: u16,
     },
+    /// A frame of consumer cells the device reads where they lie (`ConsumerRing::take_tx_zc`):
+    /// its first `head` bytes are in the buffer, checked as headers; the entries stay in TX until
+    /// the device completes the frame (`zc_complete`).
+    Cells(ZcFrame),
     /// An entry with flags or a spare or a length the cell cannot hold: dropped.
     Refused,
+}
+
+/// A frame taken without copy: its length, the bytes of its headers in the buffer, whether the
+/// entry said `TX_SUM`, the entries it holds, and the offset of its first cell in the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZcFrame {
+    pub len: usize,
+    pub head: usize,
+    pub sum: bool,
+    pub k: u32,
+    pub cell: usize,
+}
+
+/// The most bytes of headers a frame of the zero-copy path has: Ethernet, IPv4 without options and
+/// TCP with the longest options.
+pub const ZC_HEAD_MAX: usize = 14 + 20 + 60;
+/// The frames of one consumer the device may hold at a time: as many as the buffers of sending a
+/// consumer may hold (`routed::consumer_cap`, at most `TX_BUFFERS - JUMBO_STACK_SHARE`, one
+/// buffer for each frame), so that the share of buffers is the limit and this is none. A smaller
+/// number would stop the frames of a ring while the switch still counts them as work (its last
+/// look finds them, and it runs the pass again at once, over and over, until the device
+/// completes a frame): the passes of the switch came twice as many with the bodies from the cells
+/// (`break-zc-fly-small`).
+pub const ZC_FLY: usize = if cfg!(feature = "break-zc-fly-small") {
+    32
+} else {
+    192
+};
+
+/// The bytes of the headers of the frame in `head` (its first bytes) the zero-copy path gives
+/// the device in the line: Ethernet, IPv4 without options and TCP or UDP. None for any other
+/// frame, which the copy path handles.
+pub fn zc_header_len(head: &[u8], len: usize) -> Option<usize> {
+    if head.len() < 14 + 20 || head[12..14] != [0x08, 0x00] || head[14] != 0x45 {
+        return None;
+    }
+    let h = match head[23] {
+        6 => {
+            let off = usize::from(*head.get(14 + 20 + 12)? >> 4) * 4;
+            if !(20..=60).contains(&off) {
+                return None;
+            }
+            14 + 20 + off
+        }
+        17 => 14 + 20 + 8,
+        _ => return None,
+    };
+    (h <= len && h <= head.len()).then_some(h)
 }
 
 pub struct ConsumerRing {
@@ -108,6 +169,25 @@ pub struct ConsumerRing {
     told: bool,
     /// The entries of the frame of the segmentation offload the switch holds (0: none).
     held: u32,
+    /// The addresses of the pages of the cells for the device, when the stack pinned the ring
+    /// (`set_zc`), and the frames the device holds now: their entries in order (`fly`), and the
+    /// entries after `tx_tail` they take (`zc_ahead`).
+    zc: Option<&'static super::zc::Table>,
+    zc_ahead: u32,
+    fly: [u8; ZC_FLY],
+    /// The frames whose entries wait only for the ones before them (`zc_finish_last`).
+    fly_done: [bool; ZC_FLY],
+    /// The device holds the frame (it completes it); false for one that never went to the device.
+    fly_dev: [bool; ZC_FLY],
+    fly_head: usize,
+    fly_len: usize,
+    /// The slots of `fly` of the frames the device holds, oldest first: the device completes them
+    /// in this order, and a completion is one step (no search).
+    devq: [u8; ZC_FLY],
+    devq_head: usize,
+    devq_len: usize,
+    /// The consumer leaves while the device holds frames of it: nothing more is taken.
+    pub closing: bool,
     /// The longest frame the consumer's interface takes and sends (the Ethernet header and its
     /// MTU); `FRAME_MAX` until ATTACH says more (`set_max_frame`).
     max_frame: usize,
@@ -141,6 +221,17 @@ impl ConsumerRing {
             broken: None,
             told: false,
             held: 0,
+            zc: None,
+            zc_ahead: 0,
+            fly: [0; ZC_FLY],
+            fly_done: [false; ZC_FLY],
+            fly_dev: [false; ZC_FLY],
+            fly_head: 0,
+            fly_len: 0,
+            devq: [0; ZC_FLY],
+            devq_head: 0,
+            devq_len: 0,
+            closing: false,
             max_frame: sw::FRAME_MAX,
             rx_full: 0,
             refused: 0,
@@ -265,6 +356,10 @@ impl ConsumerRing {
     /// `Tso` with its headers in `out` and holds its entries until `tso_done`; nothing else is
     /// taken meanwhile.
     pub fn take_tx(&mut self, out: &mut [u8]) -> Tx {
+        // Entries the device holds are not taken again.
+        if self.zc_ahead > 0 {
+            return Tx::Empty;
+        }
         while !self.is_broken() && self.held == 0 && self.tx_head != self.tx_tail {
             // Two atomic reads, so that the length checked is the length used.
             let at = self.layout.tx_entry(self.tx_tail);
@@ -289,7 +384,7 @@ impl ConsumerRing {
             if e.flags == sw::TX_SUM | sw::TX_TSO {
                 return self.take_tso(e, queued, out);
             }
-            if e.flags == sw::TX_FLAGS && usize::from(e.len) > CELL && self.max_frame > CELL {
+            if big_flags(e.flags) && usize::from(e.len) > CELL && self.max_frame > CELL {
                 return self.take_big(e, queued, out);
             }
             let cell = self.layout.tx_cell(self.tx_tail);
@@ -313,8 +408,8 @@ impl ConsumerRing {
         Tx::Empty
     }
 
-    /// The entry of a frame longer than a cell at `tx_tail` (`TX_FLAGS`, `queued` entries
-    /// published): it takes `cells(len)` entries in a row, as a frame of the offload does. The
+    /// The entry of a frame longer than a cell at `tx_tail` (`TX_FLAGS` or `TX_SUM`, `queued`
+    /// entries published): it takes `cells(len)` entries in a row, as a frame of the offload does. The
     /// shape of the run breaks the ring (a length past `BIG_FRAME_MAX`, a spare, fewer entries than
     /// the length needs, a run over the end of the array, a continuation that is not zero). A
     /// frame the consumer's interface does not carry (`max_frame`) is refused and its entries are
@@ -341,7 +436,11 @@ impl ConsumerRing {
             return Tx::Refused;
         }
         self.mem.read(cell, &mut out[..len]);
-        Tx::Frame(len)
+        if e.flags == sw::TX_SUM {
+            Tx::Sum(len)
+        } else {
+            Tx::Frame(len)
+        }
     }
 
     /// The entry of a frame of the segmentation offload at `tx_tail`, `queued` entries
@@ -393,6 +492,218 @@ impl ConsumerRing {
         self.held = 0;
     }
 
+    /// The ring has its cells pinned for the device: `table` holds their addresses once whole.
+    pub fn set_zc(&mut self, table: &'static super::zc::Table) {
+        self.zc = Some(table);
+    }
+
+    /// The pages of the array of cells.
+    fn cell_pages(&self) -> usize {
+        self.layout.tx_slots as usize * CELL / PAGE
+    }
+
+    /// Whether the device may read the cells: the table of their addresses is whole.
+    pub fn zc_ready(&self) -> bool {
+        self.zc.is_some_and(|t| t.filled() >= self.cell_pages())
+    }
+
+    /// The frames of this ring the device holds.
+    pub fn zc_in_flight(&self) -> usize {
+        self.fly_len
+    }
+
+    /// `take_tx` for a ring whose cells the device reads (`zc_ready`): a frame of one cell or of a
+    /// run of cells whose headers are those of IPv4 with TCP or UDP is not copied: its first
+    /// bytes (the headers) are in `out`, and its entries stay in TX until the device completes
+    /// the frame (`zc_complete`), so the cells stay the consumer's to leave alone. Any other
+    /// entry goes the way of `take_tx` once no frame of the device is waiting, and waits for it
+    /// while one is (the order of the ring holds).
+    pub fn take_tx_zc(&mut self, out: &mut [u8]) -> Tx {
+        if !self.zc_ready() || self.is_broken() {
+            return self.take_tx(out);
+        }
+        let at = self.tx_tail.wrapping_add(self.zc_ahead);
+        if self.tx_head == at {
+            return Tx::Empty;
+        }
+        let behind = |me: &mut ConsumerRing, out: &mut [u8]| {
+            if me.zc_ahead > 0 || me.held > 0 {
+                Tx::Empty
+            } else {
+                me.take_tx(out)
+            }
+        };
+        let queued = self.tx_head.wrapping_sub(at);
+        let entry = self.layout.tx_entry(at);
+        let (word0, word1) = (self.mem.load(entry), self.mem.load(entry + 4));
+        let e = sw::TxEntry {
+            len: word0 as u16,
+            flags: (word0 >> 16) as u16,
+            spare: word1,
+        };
+        let len = usize::from(e.len);
+        let plain = matches!(e.flags, sw::TX_FLAGS | sw::TX_SUM) && e.spare == 0 && len > 0;
+        let big = len > CELL;
+        let k = sw::cells(len);
+        let run_ok = !big
+            || big_flags(e.flags)
+                && self.max_frame > CELL
+                && len <= sw::BIG_FRAME_MAX
+                && queued >= k
+                && (self.layout.tx_run_fits(at, k) || cfg!(feature = "break-zc-cell-unchecked"))
+                && (1..k).all(|i| {
+                    let x = self.layout.tx_entry(at.wrapping_add(i));
+                    self.mem.load(x) == 0 && self.mem.load(x + 4) == 0
+                });
+        if !plain || !run_ok || len > self.max_frame || out.len() < ZC_HEAD_MAX {
+            return behind(self, out);
+        }
+        let cell = self.layout.tx_cell(at);
+        let n = len.min(ZC_HEAD_MAX);
+        self.mem.read(cell, &mut out[..n]);
+        let Some(head) = zc_header_len(&out[..n], len) else {
+            return behind(self, out);
+        };
+        if self.fly_len == ZC_FLY || k > 255 {
+            return Tx::Empty;
+        }
+        let slot = (self.fly_head + self.fly_len) % ZC_FLY;
+        (self.fly[slot], self.fly_done[slot], self.fly_dev[slot]) = (k as u8, false, true);
+        self.devq[(self.devq_head + self.devq_len) % ZC_FLY] = slot as u8;
+        self.devq_len += 1;
+        self.fly_len += 1;
+        if cfg!(feature = "break-zc-free-before-completion") {
+            // The entries are free at once: the consumer may write the cells the device reads.
+            self.tx_tail = self.tx_tail.wrapping_add(k);
+        } else {
+            self.zc_ahead += k;
+        }
+        Tx::Cells(ZcFrame {
+            len,
+            head,
+            sum: e.flags == sw::TX_SUM,
+            k,
+            cell,
+        })
+    }
+
+    /// The device's pieces of the body of `f`: the bytes after its headers, where the cells lie,
+    /// pages next to each other in one piece. The number of pieces, 0 when the table does not
+    /// cover the frame or `out` is short (the frame goes by the copy of the host).
+    pub fn zc_body(&self, f: &ZcFrame, out: &mut [(u64, u16)]) -> usize {
+        let Some(table) = self.zc else {
+            return 0;
+        };
+        let (first, mut at, mut left) = (
+            self.layout.tx_cells() / PAGE,
+            f.cell + f.head,
+            f.len - f.head,
+        );
+        let mut n = 0;
+        while left > 0 {
+            let Some(i) = (at / PAGE)
+                .checked_sub(first)
+                .filter(|&i| i < table.filled())
+            else {
+                return 0;
+            };
+            let take = left.min(PAGE - at % PAGE);
+            let addr = table.addr(i) + (at % PAGE) as u64;
+            match out[..n].last_mut() {
+                Some((a, l)) if *a + u64::from(*l) == addr && usize::from(*l) + take <= 0xFFFF => {
+                    *l += take as u16;
+                }
+                _ => {
+                    if n == out.len() {
+                        return 0;
+                    }
+                    out[n] = (addr, take as u16);
+                    n += 1;
+                }
+            }
+            at += take;
+            left -= take;
+        }
+        n
+    }
+
+    /// The device completed the oldest frame it holds: its entries are free (once the frames
+    /// before it are), and TX_TAIL moves past them at the next `publish`. False when the device
+    /// held none.
+    pub fn zc_complete(&mut self) -> bool {
+        if self.devq_len == 0 {
+            return false;
+        }
+        let slot = usize::from(self.devq[self.devq_head]);
+        self.devq_head = (self.devq_head + 1) % ZC_FLY;
+        self.devq_len -= 1;
+        self.fly_done[slot] = true;
+        self.zc_release();
+        true
+    }
+
+    /// The frame taken last never goes to the device (the switch refused it, or turned it into
+    /// the tables after it copied it out): its entries wait only for the frames before it.
+    pub fn zc_finish_last(&mut self) {
+        if self.fly_len == 0 {
+            return;
+        }
+        let s = (self.fly_head + self.fly_len - 1) % ZC_FLY;
+        self.devq_forget(s);
+        (self.fly_done[s], self.fly_dev[s]) = (true, false);
+        self.zc_release();
+    }
+
+    /// The frame taken last goes back as if never taken: the device took none of it and the
+    /// entries are the consumer's still, for the next step.
+    pub fn zc_untake_last(&mut self) {
+        if self.fly_len == 0 {
+            return;
+        }
+        let s = (self.fly_head + self.fly_len - 1) % ZC_FLY;
+        self.devq_forget(s);
+        self.zc_ahead -= u32::from(self.fly[s]);
+        self.fly_len -= 1;
+    }
+
+    /// The bytes `from..from + out.len()` of the frame `f`, read from its cells.
+    pub fn zc_read(&self, f: &ZcFrame, from: usize, out: &mut [u8]) {
+        debug_assert!(from + out.len() <= f.len);
+        self.mem.read(f.cell + from, out);
+    }
+
+    /// The frame in `slot`, the last taken, is not the device's: it leaves the queue of the
+    /// device's frames, whose last it is when the device held it.
+    fn devq_forget(&mut self, slot: usize) {
+        if self.fly_dev[slot] && !self.fly_done[slot] && self.devq_len > 0 {
+            self.devq_len -= 1;
+        }
+    }
+
+    /// The entries of the frames at the head that are done are free.
+    fn zc_release(&mut self) {
+        while self.fly_len > 0 && self.fly_done[self.fly_head] {
+            let k = u32::from(self.fly[self.fly_head]);
+            self.fly_head = (self.fly_head + 1) % ZC_FLY;
+            self.fly_len -= 1;
+            self.tx_tail = self.tx_tail.wrapping_add(k);
+            self.zc_ahead -= k;
+        }
+    }
+
+    /// The device lost its frames (a reset of the pair): their entries are free at once.
+    pub fn zc_reset(&mut self) {
+        self.tx_tail = self.tx_tail.wrapping_add(self.zc_ahead);
+        self.zc_ahead = 0;
+        self.fly_len = 0;
+        self.devq_len = 0;
+    }
+
+    /// The frames the device holds, apart from those that wait to be released behind them.
+    pub fn zc_at_device(&self) -> usize {
+        self.devq_len
+    }
+
     /// The switch's indices and counters, for the consumer's eyes.
     pub fn publish(&self) {
         self.mem.store(sw::FILL_TAIL, self.fill_tail);
@@ -403,13 +714,15 @@ impl ConsumerRing {
 
     /// Whether the TX index of this step's poll is ahead of the switch's.
     pub fn tx_waiting(&self) -> bool {
-        !self.is_broken() && self.held == 0 && self.tx_head != self.tx_tail
+        !self.is_broken()
+            && self.held == 0
+            && self.tx_head != self.tx_tail.wrapping_add(self.zc_ahead)
     }
 
     /// Whether the consumer has put a frame in TX that the switch has not taken: a fresh read
     /// of `tx_head`, for the last look before the switch sleeps.
     pub fn tx_pending(&self) -> bool {
-        !self.is_broken() && self.mem.load(sw::TX_HEAD) != self.tx_tail
+        !self.is_broken() && self.mem.load(sw::TX_HEAD) != self.tx_tail.wrapping_add(self.zc_ahead)
     }
 
     /// Whether the consumer sleeps. The sleep flags are a store-buffering pair: the switch
@@ -487,12 +800,16 @@ pub(crate) mod tests {
         /// first entry with the length, then `cells(len) - 1` entries of zeros, the bytes in the
         /// cells in a row, one `tx_head` store.
         pub fn send_big(&self, frame: &[u8]) {
+            self.send_big_flagged(frame, sw::TX_FLAGS);
+        }
+        /// `send_big` with the flags of the first entry (`TX_SUM`: the device sums the segment).
+        pub fn send_big_flagged(&self, frame: &[u8], flags: u16) {
             let m = self.mem();
             let head = m.load(sw::TX_HEAD);
             let k = sw::cells(frame.len());
             let first = TxEntry {
                 len: frame.len() as u16,
-                flags: sw::TX_FLAGS,
+                flags,
                 spare: 0,
             };
             m.write(self.layout.tx_entry(head), &first.to_bytes());

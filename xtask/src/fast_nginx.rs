@@ -191,11 +191,29 @@ pub const SWITCH_NETD_CONF_TSO: &[u8] = b"switch 8\nflows 16384\ntso 1\n";
 /// consumers the one the lease names).
 pub const SWITCH_NETD_CONF_JUMBO: &[u8] = b"switch 8\nflows 16384\njumbo 1\n";
 
+/// The same with the queue of sending in the device asked for (`llq 1`, `aws image --cost
+/// --llq`, #759): a private image of the measurement only.
+pub const SWITCH_NETD_CONF_JUMBO_LLQ: &[u8] = b"switch 8\nflows 16384\njumbo 1\nllq 1\n";
+
 /// `/etc/netd.conf` of the image of EC2: the switch of the images, and the large frames when the
 /// build is the image of a measurement (`STAFETO_JUMBO=1`, set by `aws image --cost` and
 /// `--profile`). Every other image keeps 1 500.
 pub fn aws_netd_conf() -> &'static [u8] {
-    if crate::jumbo_requested() {
+    let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
+    if crate::jumbo_requested() && on("STAFETO_LLQ") {
+        // The rows `llq`, `zc` and `txsum` of the private images of the measurement (#759): each
+        // is asked for by its flag of `aws image --cost`.
+        static TEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        return TEXT.get_or_init(|| {
+            let mut text = SWITCH_NETD_CONF_JUMBO_LLQ.to_vec();
+            for (name, row) in [("STAFETO_ZC", "zc 1\n"), ("STAFETO_TXSUM", "txsum 1\n")] {
+                if on(name) {
+                    text.extend_from_slice(row.as_bytes());
+                }
+            }
+            text
+        });
+    } else if crate::jumbo_requested() {
         SWITCH_NETD_CONF_JUMBO
     } else {
         SWITCH_NETD_CONF
@@ -242,7 +260,7 @@ fn with_tls(base: &str) -> String {
         let text = crate::nginx_probe::replaced(
             base,
             "worker_shutdown_timeout 5s;\n",
-            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\n",
+            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\n",
         );
         crate::nginx_probe::replaced(
             &text,
@@ -1062,6 +1080,12 @@ fn scenario(
         run.send("export STAFETO_FAST_BREAK_NO_POKE=1")?;
         run.expect("# ", DIALOG_STEP)?;
     }
+    // The deliberate break of the poke at the end of a round: `STAFETO_FAST_BREAK_NO_ROUND_POKE=1`
+    // in the environment of the host, and step 5 must fail on it.
+    if std::env::var_os("STAFETO_FAST_BREAK_NO_ROUND_POKE").is_some() {
+        run.send("export STAFETO_FAST_BREAK_NO_ROUND_POKE=1")?;
+        run.expect("# ", DIALOG_STEP)?;
+    }
     // 1.
     let up = started(run, CONF)?;
     let (master, workers) = master_and_workers(run, "start", true)?;
@@ -1405,6 +1429,10 @@ pub struct Wakes {
     /// The sleeps that went through the poke before sleep (`ff_stafeto_notify(2)`): one for each
     /// sleep of the layer, whatever the switch does with it.
     pub poked: u64,
+    /// The rounds of the stack that ended with frames in TX, and the ones among them that passed
+    /// the point of the poke of the switch (a switch that polls is poked there).
+    pub rounds: u64,
+    pub round_points: u64,
 }
 
 impl Wakes {
@@ -1417,11 +1445,13 @@ impl Wakes {
             other: self.other.saturating_sub(before.other),
             deadline_found: self.deadline_found.saturating_sub(before.deadline_found),
             poked: self.poked.saturating_sub(before.poked),
+            rounds: self.rounds.saturating_sub(before.rounds),
+            round_points: self.round_points.saturating_sub(before.round_points),
         }
     }
 }
 
-/// `fast: wakes sleeps=N bell=N deadline=N other=N deadline_found=N poked=N`.
+/// `fast: wakes sleeps=N bell=N deadline=N other=N deadline_found=N poked=N rounds=N round_points=N`.
 pub fn parse_wakes(line: &str) -> Option<Wakes> {
     let rest = line.split("fast: wakes ").nth(1)?;
     let field = |name: &str| -> Option<u64> {
@@ -1437,6 +1467,8 @@ pub fn parse_wakes(line: &str) -> Option<Wakes> {
         other: field("other")?,
         deadline_found: field("deadline_found")?,
         poked: field("poked")?,
+        rounds: field("rounds")?,
+        round_points: field("round_points")?,
     })
 }
 
@@ -1469,6 +1501,20 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
         return Err(format!(
             "{} sleeps of the worker and {} passes through the poke before sleep: the epoll path sleeps without the poke",
             w.sleeps, w.poked
+        ));
+    }
+    // The same for the round that put frames into TX: the switch is poked at its end, so that the
+    // answers do not wait for its timer. The pauses of step 5 carry answers, so rounds are seen.
+    if w.rounds < WAKES_MIN {
+        return Err(format!(
+            "{} rounds of the worker ended with frames in TX, wanted {WAKES_MIN}",
+            w.rounds
+        ));
+    }
+    if w.round_points + POKED_SLACK < w.rounds {
+        return Err(format!(
+            "{} rounds with frames in TX and {} passes through the poke at the end of a round: the round ends without the poke",
+            w.rounds, w.round_points
         ));
     }
     let with_frames = w.bell + w.deadline_found;
@@ -1686,6 +1732,8 @@ mod tests {
             other: 0,
             deadline_found: 60,
             poked: 100,
+            rounds: 100,
+            round_points: 100,
         };
         let e = check_wakes(&lost).unwrap_err();
         assert!(!e.contains(crate::ci::TIMING_MARK));
@@ -1694,8 +1742,7 @@ mod tests {
 
     #[test]
     fn the_wakes_bound_is_a_quarter_of_the_wakes_with_a_frame() {
-        let line =
-            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=1000";
+        let line = "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=1000 rounds=4000 round_points=4000";
         let w = parse_wakes(line).unwrap();
         assert_eq!(
             w,
@@ -1705,7 +1752,9 @@ mod tests {
                 deadline: 15,
                 other: 5,
                 deadline_found: 10,
-                poked: 1000
+                poked: 1000,
+                rounds: 4000,
+                round_points: 4000
             }
         );
         assert!(check_wakes(&w).is_ok());
@@ -1725,6 +1774,8 @@ mod tests {
             other: 0,
             deadline_found: found,
             poked: 100,
+            rounds: 100,
+            round_points: 100,
         };
         assert!(check_wakes(&few(2)).is_ok());
         assert!(check_wakes(&few(3)).is_err());
@@ -1741,7 +1792,7 @@ mod tests {
     #[test]
     fn a_worker_that_sleeps_without_the_poke_fails_the_wakes_check() {
         let w = parse_wakes(
-            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=0",
+            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=0 rounds=4000 round_points=4000",
         )
         .unwrap();
         let e = check_wakes(&w).unwrap_err();
@@ -1750,13 +1801,41 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_that_ends_its_rounds_without_the_poke_fails_the_wakes_check() {
+        let w = parse_wakes(
+            "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=1000 rounds=4000 round_points=0",
+        )
+        .unwrap();
+        let e = check_wakes(&w).unwrap_err();
+        assert!(e.contains("round ends without the poke"), "{e}");
+        assert!(
+            check_wakes(&Wakes {
+                round_points: 3999,
+                ..w
+            })
+            .is_ok()
+        );
+        // Rounds that carry no frames cannot pass the check by being too few to count.
+        let none = Wakes {
+            rounds: 0,
+            round_points: 0,
+            ..w
+        };
+        assert!(
+            check_wakes(&none)
+                .unwrap_err()
+                .contains("rounds of the worker")
+        );
+    }
+
+    #[test]
     fn the_change_between_two_lines_is_what_the_bound_judges() {
         let a = parse_wakes(
-            "fast: wakes sleeps=500 bell=480 deadline=15 other=5 deadline_found=9 poked=500",
+            "fast: wakes sleeps=500 bell=480 deadline=15 other=5 deadline_found=9 poked=500 rounds=900 round_points=900",
         )
         .unwrap();
         let b = parse_wakes(
-            "fast: wakes sleeps=560 bell=538 deadline=17 other=5 deadline_found=9 poked=560",
+            "fast: wakes sleeps=560 bell=538 deadline=17 other=5 deadline_found=9 poked=560 rounds=1000 round_points=1000",
         )
         .unwrap();
         let d = b.since(&a);

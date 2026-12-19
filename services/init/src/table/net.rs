@@ -150,6 +150,7 @@ pub const NETD: Record = Record {
         base: TRANSPORT & !(PAGE - 1),
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     }],
     bindings: &[Binding {
@@ -325,6 +326,7 @@ pub const NETD_VZ: Record = Record {
             base: VZ_ECAM + (VZ_DEVICE[0] << 15),
             len: super::PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         Window {
@@ -332,6 +334,7 @@ pub const NETD_VZ: Record = Record {
             base: VZ_BAR,
             len: VZ_BAR_LEN,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],
@@ -366,6 +369,7 @@ pub const NETD_VZ2: Record = Record {
             base: VZ_ECAM + (VZ_DEVICE[0] << 15),
             len: vz_function(1) + super::PAGE - vz_function(0),
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         // The program that claims the second device gets copies of the
@@ -375,6 +379,7 @@ pub const NETD_VZ2: Record = Record {
             base: VZ_BAR,
             len: 2 * VZ_BAR_LEN,
             duplicate: true,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],
@@ -418,6 +423,7 @@ pub const NETD_ITS: Record = Record {
             base: qemu::NET_FUNCTION,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         Window {
@@ -425,6 +431,7 @@ pub const NETD_ITS: Record = Record {
             base: qemu::NET.bar,
             len: qemu::NET.len + qemu::NET_MSIX_LEN,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],
@@ -476,6 +483,7 @@ pub const NETD_TWO: Record = Record {
             base: TRANSPORT & !(PAGE - 1),
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
         // The program that claims the second device gets copies of the
@@ -485,6 +493,7 @@ pub const NETD_TWO: Record = Record {
             base: TRANSPORT1 & !(PAGE - 1),
             len: PAGE,
             duplicate: true,
+            write_combine: false,
             at: crate::table::At::Fixed,
         },
     ],

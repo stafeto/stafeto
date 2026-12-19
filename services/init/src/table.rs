@@ -36,11 +36,29 @@ pub const MIN_QUOTA: u64 = 15 * PAGE;
 pub const MAX_DMA: usize = 8;
 /// The names of the start data of an instance at most, besides `process`
 /// and `thread`: those of rt::startup (NAMES_MAX), which the worker's giver
-/// holds (worker.rs).
-pub const START_DATA_MAX: usize = 8;
+/// holds (worker.rs). Ten since the network service on EC2 gets `llq` and `msi` besides the
+/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18).
+pub const START_DATA_MAX: usize = 10;
+/// The name of the copy of the MSI device of the record's function, with MANAGE and
+/// TRANSFER, which init gives in the start data of a record with a write-combined window:
+/// the service pins the memory of its clients to the device (`dma_pin`) under it.
+pub const MSI: &str = "msi";
+
+/// Whether init makes a window of `r` for the start data and not for the reply to REGISTER.
+pub fn is_start_window(w: &Window) -> bool {
+    w.write_combine
+}
+
+/// Whether init gives `r` its MSI device in the start data, with its window: a record that
+/// holds a write-combined window.
+pub fn gives_msi(r: &Record) -> bool {
+    r.windows.iter().any(is_start_window)
+}
+
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 7] = [
+pub const START_DATA_NAMES: [&str; 8] = [
+    MSI,
     "console",
     "log",
     "trace",
@@ -333,6 +351,13 @@ pub struct Window {
     pub base: u64,
     pub len: u64,
     pub duplicate: bool,
+    /// The window maps its pages write-combined (abi::WINDOW_WRITE_COMBINE, kernel
+    /// decision llq, 2026-12-18): only over a BAR the function declares prefetchable
+    /// (`At::Bar`; `resolve` leaves the window out of a record whose BAR is not, and the
+    /// service runs without it) and with no `DUPLICATE`. Init makes it for the instance in
+    /// its start data, under its name, with the device of MSI of the record's function
+    /// (`MSI`): neither goes in the reply to REGISTER, whose room is `START_NAMES`.
+    pub write_combine: bool,
     /// Where `base` counts from.
     pub at: At,
 }
@@ -371,6 +396,7 @@ impl Window {
             base,
             len,
             duplicate,
+            write_combine: false,
             at: At::Fixed,
         }
     }
@@ -1408,6 +1434,8 @@ pub fn start_data_names(r: &Record) -> usize {
     resources
         + usize::from(image)
         + usize::from(r.name == ENTROPY_SERVICE)
+        + r.windows.iter().filter(|w| is_start_window(w)).count()
+        + usize::from(gives_msi(r))
         + r.dma.len()
         + r.budgets.len()
         + posix
@@ -1464,7 +1492,7 @@ pub fn binding_route(r: &Record, i: usize, bound: bool) -> Through {
 }
 
 /// The checks of one record by itself, from its levels on (`check`).
-fn check_record(r: &Record) -> Result<(), TableError<'static>> {
+pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     let record = r.name;
     if r.priority == 0 || r.priority > r.ceiling || r.ceiling > MAX_CEILING {
         return Err(TableError::Levels {
@@ -1493,7 +1521,7 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             }
         }
     }
-    let count = r.windows.len() + r.bindings.len();
+    let count = r.windows.iter().filter(|w| !is_start_window(w)).count() + r.bindings.len();
     if count > START_NAMES {
         return Err(TableError::Objects { record, count });
     }
@@ -1516,7 +1544,12 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         }
     }
     for w in r.windows {
-        if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) {
+        // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
+        // from a prefetchable BAR alone), and it travels to no one else.
+        let combined_ok =
+            !w.write_combine || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::Fixed));
+        if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
+        {
             return Err(TableError::Window {
                 record,
                 name: w.name,
@@ -1571,19 +1604,29 @@ fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         let bytes = u64::from(q.bits / 8);
         let width = matches!(q.bits, 8 | 32) && (q.bits == 32 || q.value <= 0xFF);
         let gate = q.only_if.is_none_or(|g| {
-            r.windows
-                .iter()
-                .any(|w| w.name == g.window && g.offset.is_multiple_of(4) && g.offset + 4 <= w.len)
+            r.windows.iter().any(|w| {
+                w.name == g.window
+                    && !w.write_combine
+                    && g.offset.is_multiple_of(4)
+                    && g.offset + 4 <= w.len
+            })
         });
         let confirm = q.confirm.is_none_or(|c| {
-            r.windows
-                .iter()
-                .any(|w| w.name == c.window && c.offset.is_multiple_of(4) && c.offset + 4 <= w.len)
+            r.windows.iter().any(|w| {
+                w.name == c.window
+                    && !w.write_combine
+                    && c.offset.is_multiple_of(4)
+                    && c.offset + 4 <= w.len
+            })
         });
         let within = width
             && gate
             && confirm
-            && window.is_some_and(|w| q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len);
+            // A write-combined window is written only by the service that holds it: init's
+            // writes to a device go through windows of the ordinary kind.
+            && window.is_some_and(|w| {
+                !w.write_combine && q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len
+            });
         if !within {
             return Err(TableError::Quiesce {
                 record,
@@ -2632,6 +2675,7 @@ mod tests {
         base: 0x0901_0000,
         len: PAGE,
         duplicate: false,
+        write_combine: false,
         at: crate::table::At::Fixed,
     };
     const RTC_IRQ: Binding = Binding {
@@ -3128,6 +3172,7 @@ mod tests {
             base: 0x0902_0000,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         };
         const W3: Window = Window {
@@ -3135,6 +3180,7 @@ mod tests {
             base: 0x0903_0000,
             len: PAGE,
             duplicate: false,
+            write_combine: false,
             at: crate::table::At::Fixed,
         };
         const B2: Binding = Binding {
@@ -3205,6 +3251,7 @@ mod tests {
                 base,
                 len,
                 duplicate: false,
+                write_combine: false,
                 at: crate::table::At::Fixed,
             }];
             check_one(Record {
@@ -3229,6 +3276,78 @@ mod tests {
                 "{base:#x}, {len:#x}"
             );
         }
+    }
+
+    /// A write-combined window is over a BAR (`At::Bar`) and cannot be duplicated, and it is
+    /// a name of the start data (with `msi`) and stays out of the reply to REGISTER: a record may hold
+    /// four windows and bindings besides it (kernel decision llq, 2026-12-18).
+    #[test]
+    fn a_write_combined_window_is_over_a_bar_and_goes_in_the_start_data() {
+        let bar = At::Bar {
+            id: 0x1d0f_ec20,
+            index: 0,
+            bar: 2,
+        };
+        let combined = |at, duplicate| Window {
+            name: "llq",
+            base: 0,
+            len: PAGE,
+            duplicate,
+            write_combine: true,
+            at,
+        };
+        let with = |w: Window, rest: &'static [Window]| {
+            let mut all = vec![w];
+            all.extend_from_slice(rest);
+            check_one(Record {
+                windows: Box::leak(all.into_boxed_slice()),
+                ..service("device", 40, 40)
+            })
+        };
+        assert!(with(combined(bar, false), &[]).is_ok());
+        let refused = Err(TableError::Window {
+            record: "device",
+            name: "llq",
+        });
+        assert_eq!(
+            with(
+                combined(
+                    At::Config {
+                        id: 0x1d0f_ec20,
+                        index: 0
+                    },
+                    false
+                ),
+                &[]
+            ),
+            refused
+        );
+        assert_eq!(with(combined(bar, true), &[]), refused);
+        // Room: four others besides the window, and `msi` is a name of its own.
+        let others: &'static [Window] = Box::leak(Box::new([
+            Window { name: "a", ..RTC },
+            Window {
+                name: "b",
+                base: 0x0902_0000,
+                ..RTC
+            },
+            Window {
+                name: "c",
+                base: 0x0903_0000,
+                ..RTC
+            },
+            Window {
+                name: "d",
+                base: 0x0904_0000,
+                ..RTC
+            },
+        ]));
+        assert!(with(combined(bar, false), others).is_ok());
+        let named_msi = Window { name: MSI, ..RTC };
+        assert!(matches!(
+            with(named_msi, &[]),
+            Err(TableError::ObjectName { name: "msi", .. })
+        ));
     }
 
     #[test]
@@ -3577,7 +3696,7 @@ mod tests {
             assert!(!record.dma[..2].iter().any(|d| d.duplicate));
             // `console` and the seven objects: all the names start data has, so the
             // two-device records have no budgets (`net::NETD_VZ2`).
-            assert_eq!(start_data_names(&record), START_DATA_MAX);
+            assert_eq!(start_data_names(&record), 8);
             // The window of the second device can be copied; the first's
             // window on QEMU cannot.
             assert!(record.windows[record.windows.len() - 1].duplicate);
@@ -3756,32 +3875,23 @@ mod tests {
             ..service("driver", 40, 40)
         };
         assert_eq!(start_data_names(&record(7, false)), 8, "console and 7");
-        // The room is START_DATA_MAX (8): `console`, the DMA objects and the
+        // The room is START_DATA_MAX (10): `console`, the DMA objects and the
         // budgets share it.
         assert!(with(7, false, 0).is_ok());
         assert!(with(6, false, 1).is_ok());
         assert!(with(5, true, 1).is_ok());
-        assert_eq!(
-            with(7, true, 0),
+        assert!(with(7, true, 0).is_ok());
+        assert!(with(6, false, 2).is_ok());
+        assert!(with(5, true, 3).is_ok());
+        let over = |count| {
             Err(TableError::StartNames {
                 record: "driver",
-                count: 9
+                count,
             })
-        );
-        assert_eq!(
-            with(6, false, 2),
-            Err(TableError::StartNames {
-                record: "driver",
-                count: 9
-            })
-        );
-        assert_eq!(
-            with(5, true, 3),
-            Err(TableError::StartNames {
-                record: "driver",
-                count: 10
-            })
-        );
+        };
+        assert_eq!(with(7, true, 2), over(11));
+        assert_eq!(with(6, false, 4), over(11));
+        assert_eq!(with(5, true, 4), over(11));
     }
 
     #[test]
@@ -5138,6 +5248,61 @@ mod tests {
             check_record(&bad),
             Err(TableError::Quiesce { window: "bar", .. })
         ));
+    }
+
+    /// A write init makes to stop, start or release a device, or a confirmation or a gate of it,
+    /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
+    /// init maps its windows of writes as device memory and never as write-combined.
+    /// No record of the static tables holds a fixed write-combined window: the one `resolve`
+    /// makes from a prefetchable BAR is the only kind there is.
+    #[test]
+    fn no_static_record_has_a_fixed_write_combined_window() {
+        for r in TABLE.iter().chain(aws::TABLE.iter()) {
+            assert!(
+                r.windows
+                    .iter()
+                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. })),
+                "{}",
+                r.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_that_names_the_write_combined_window_is_refused() {
+        assert!(aws::NET.windows.iter().any(|w| w.name == "llq"));
+        static ON_LLQ: [Write; 1] = [Write {
+            window: "llq",
+            offset: 0,
+            ..aws::NET.quiesce[0]
+        }];
+        static GATED: [Write; 1] = [Write {
+            only_if: Some(Gate {
+                window: "llq",
+                offset: 0,
+                bits: 32,
+            }),
+            ..aws::NET.quiesce[0]
+        }];
+        static CONFIRMED: [Write; 1] = [Write {
+            confirm: Some(Confirm {
+                window: "llq",
+                offset: 0,
+                mask: 1,
+                value: 1,
+            }),
+            ..aws::NET.quiesce[0]
+        }];
+        for quiesce in [&ON_LLQ[..], &GATED[..], &CONFIRMED[..]] {
+            let bad = Record {
+                quiesce,
+                ..aws::NET
+            };
+            assert!(
+                matches!(check_record(&bad), Err(TableError::Quiesce { .. })),
+                "{quiesce:?}"
+            );
+        }
     }
 
     /// Only the services of ROOT_SERVICES get the mark of a root, each its

@@ -280,8 +280,22 @@ impl Port {
 
     /// `tx_submit` for a frame of TCP whose sum is not computed (`TX_SUM`): the switch writes
     /// the sum of the pseudo-header and has the device complete the rest.
+    ///
+    /// A frame longer than a cell (in the cells `tx_span_big` gave) takes `cells(len)` entries as a
+    /// large frame does: the first has the length and `TX_SUM`, the ones after it are zero.
+    /// Written as one entry, the frame would leave the rest of its cells to be read as entries
+    /// and break the ring.
     pub fn tx_submit_sum(&mut self, len: u32) {
+        let k = sw::cells(len as usize);
+        if k <= 1 || cfg!(feature = "break-port-sum-one-entry") {
+            self.tx_submit_flags(len, sw::TX_SUM);
+            return;
+        }
         self.tx_submit_flags(len, sw::TX_SUM);
+        for _ in 1..k {
+            self.tx_entry(0, 0, 0);
+            self.tx_next = self.tx_next.wrapping_add(1);
+        }
     }
 
     /// `tx_submit` for a packet of the loopback network (`TX_LOOP`).
@@ -788,6 +802,31 @@ mod tests {
         }
         assert!(p.tx_span_big(sw::BIG_FRAME_MAX + 1).is_none());
         assert!(p.tx_span_big(0).is_none());
+    }
+
+    /// A large frame with `TX_SUM` is the entry of the length and the flag and zero entries for
+    /// the rest of its cells, as a large frame without it. Fails under `break-port-sum-one-entry`.
+    #[test]
+    fn a_large_frame_with_a_sum_to_complete_takes_a_row_of_entries_the_first_flagged() {
+        let (mut m, l, mut p) = rig();
+        for len in [2049usize, 5400, sw::BIG_FRAME_MAX] {
+            p.tx_span_big(len).unwrap();
+            let k = sw::cells(len);
+            p.tx_submit_sum(len as u32);
+            assert_eq!(p.tx_pending(), k, "{len}");
+            let e = l.tx_entry(p.tx_next - k);
+            assert_eq!(
+                m.word(e).load(Ordering::Relaxed),
+                len as u32 | u32::from(sw::TX_SUM) << 16,
+                "{len}: the length and the flag"
+            );
+            for i in 1..k {
+                let e = l.tx_entry(p.tx_next - k + i);
+                assert_eq!(m.word(e).load(Ordering::Relaxed), 0);
+            }
+            p.tx_flush();
+            m.word(TX_TAIL).store(p.tx_next, Ordering::Release);
+        }
     }
 
     #[test]

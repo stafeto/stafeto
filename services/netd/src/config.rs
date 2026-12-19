@@ -42,6 +42,19 @@
 //!   fragment, and a router that cuts to a smaller MTU would stall a connection). It needs
 //!   `switch N` (the stack of the service alone drops a large frame); on a device that is no
 //!   ENA the line changes nothing.
+//! * `llq 0` or `llq 1`: whether the ENA device is given the queue of sending in the device
+//!   (LLQ, #759): the headers and the descriptors of frames go to BAR 2 in lines of 128 bytes,
+//!   the device reads the bodies by address. 0 or no line keeps the queue in the host's memory.
+//!   It needs the window `llq` that init's table gives where BAR 2 is prefetchable (a c6g.medium
+//!   has one, a t4g.small none) and a device that lists what the driver needs; otherwise the
+//!   line changes nothing and `ena: llq off (...)` says why. QEMU has no LLQ.
+//! * `zc 0` or `zc 1` (with `llq 1`): whether the body of a frame of a consumer is read by the device
+//!   from the cell of the consumer's ring, pinned to the MSI device at ATTACH (no copy of the body);
+//!   0 or no line copies the frame into a buffer of the service that the queue in the device
+//!   describes.
+//! * `txsum 0` or `txsum 1` (with `llq 1`): whether the device sums the segments of TCP of the
+//!   consumers and of the stack (ATTACH says `offload`); 0 or no line leaves the sums to the
+//!   senders.
 //! * A key twice, an unknown key, a word more, a bad address: an error with
 //!   the line's number, counted from 1.
 //!
@@ -84,6 +97,9 @@ pub struct Settings {
     pub instances_line: Option<u8>,
     pub tso_line: Option<bool>,
     pub jumbo_line: Option<bool>,
+    pub llq_line: Option<bool>,
+    pub zc_line: Option<bool>,
+    pub txsum_line: Option<bool>,
 }
 
 impl Settings {
@@ -105,6 +121,21 @@ impl Settings {
     /// Whether the service asks for the segmentation offload (`tso 1`).
     pub fn tso(&self) -> bool {
         self.tso_line.unwrap_or(false)
+    }
+
+    /// Whether the queue of sending is asked to lie in the device (`llq 1`).
+    pub fn llq(&self) -> bool {
+        self.llq_line.unwrap_or(false)
+    }
+
+    /// Whether the bodies of frames of consumers are read from their cells (`zc 1`).
+    pub fn zc(&self) -> bool {
+        self.zc_line.unwrap_or(false)
+    }
+
+    /// Whether the device sums the segments of TCP (`txsum 1`).
+    pub fn txsum(&self) -> bool {
+        self.txsum_line.unwrap_or(false)
     }
 
     /// Whether the service carries large frames (`jumbo 1` with a switch).
@@ -133,6 +164,9 @@ pub enum Reason {
     BadHandover,
     BadTso,
     BadJumbo,
+    BadLlq,
+    BadZc,
+    BadTxsum,
     BadBuffers,
     BadSwitch,
     BadFlows,
@@ -159,6 +193,9 @@ impl Reason {
             Reason::BadHandover => "handover is 0 or 1",
             Reason::BadTso => "tso is 0 or 1",
             Reason::BadJumbo => "jumbo is 0 or 1",
+            Reason::BadLlq => "llq is 0 or 1",
+            Reason::BadZc => "zc is 0 or 1",
+            Reason::BadTxsum => "txsum is 0 or 1",
             Reason::BadBuffers => "buffers is a number from 0 to 64",
             Reason::BadSwitch => "switch is a number from 0 to 8",
             Reason::BadFlows => "flows is a number from 256 to 131072",
@@ -290,6 +327,9 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             | b"instances"
             | b"tso"
             | b"jumbo"
+            | b"llq"
+            | b"zc"
+            | b"txsum"
     );
     if !known {
         return Err(Reason::UnknownKey);
@@ -344,6 +384,21 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             b"0" => set(&mut settings.jumbo_line, false),
             b"1" => set(&mut settings.jumbo_line, true),
             _ => Err(Reason::BadJumbo),
+        },
+        b"zc" => match value {
+            b"0" => set(&mut settings.zc_line, false),
+            b"1" => set(&mut settings.zc_line, true),
+            _ => Err(Reason::BadZc),
+        },
+        b"txsum" => match value {
+            b"0" => set(&mut settings.txsum_line, false),
+            b"1" => set(&mut settings.txsum_line, true),
+            _ => Err(Reason::BadTxsum),
+        },
+        b"llq" => match value {
+            b"0" => set(&mut settings.llq_line, false),
+            b"1" => set(&mut settings.llq_line, true),
+            _ => Err(Reason::BadLlq),
         },
         b"flows" => {
             let n = number(value, FLOWS_RANGE.1).ok_or(Reason::BadFlows)?;
@@ -553,6 +608,32 @@ mod tests {
         assert_eq!(fault(b"tso"), (1, Reason::NoValue));
         assert_eq!(fault(b"tso 1\ntso 1"), (2, Reason::KeyTwice));
         assert_eq!(fault(b"tso 1 1"), (1, Reason::ExtraWord));
+    }
+
+    #[test]
+    fn zc_and_txsum_are_zero_or_one_and_off_without_the_line() {
+        let s = parse(b"").unwrap();
+        assert!(!s.zc() && !s.txsum());
+        let s = parse(b"llq 1\nzc 1\ntxsum 1").unwrap();
+        assert!(s.llq() && s.zc() && s.txsum());
+        let s = parse(b"zc 0\ntxsum 0").unwrap();
+        assert!(!s.zc() && !s.txsum());
+        assert_eq!(fault(b"zc 2"), (1, Reason::BadZc));
+        assert_eq!(fault(b"txsum yes"), (1, Reason::BadTxsum));
+        assert_eq!(fault(b"zc 1\nzc 1"), (2, Reason::KeyTwice));
+        assert_eq!(fault(b"txsum"), (1, Reason::NoValue));
+    }
+
+    #[test]
+    fn llq_is_zero_or_one_and_off_without_the_line() {
+        assert!(!parse(b"").unwrap().llq());
+        assert!(!parse(b"llq 0").unwrap().llq());
+        assert!(parse(b"llq 1").unwrap().llq());
+        assert_eq!(parse(b"llq 1").unwrap().llq_line, Some(true));
+        assert_eq!(fault(b"llq 2"), (1, Reason::BadLlq));
+        assert_eq!(fault(b"llq"), (1, Reason::NoValue));
+        assert_eq!(fault(b"llq 1\nllq 0"), (2, Reason::KeyTwice));
+        assert_eq!(fault(b"llq 1 1"), (1, Reason::ExtraWord));
     }
 
     #[test]

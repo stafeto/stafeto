@@ -92,7 +92,13 @@ enum Backing {
     Boot { base: u64, pages: usize },
     /// The `pages` pages of device registers from `base`: a device window
     /// (spec 9), which no frame allocator knows.
-    Device { base: u64, pages: usize },
+    /// With `write_combine` its pages are Normal Non-cacheable
+    /// (abi::WINDOW_WRITE_COMBINE).
+    Device {
+        base: u64,
+        pages: usize,
+        write_combine: bool,
+    },
     /// The block of 2^`order` frames from `base`, its own, of which the
     /// first `filled` pages are zeroed and out of the data cache; its
     /// mappings are Normal Non-cacheable when `uncached` (spec 7.3).
@@ -395,8 +401,16 @@ pub fn create_window(
     payer: NonNull<Process>,
     base: u64,
     pages: usize,
+    write_combine: bool,
 ) -> Result<NonNull<Memory>, Error> {
-    let m = create_over(payer, Backing::Device { base, pages })?;
+    let m = create_over(
+        payer,
+        Backing::Device {
+            base,
+            pages,
+            write_combine,
+        },
+    )?;
     crate::console::window_made(base, pages as u64);
     Ok(m)
 }
@@ -439,15 +453,41 @@ pub fn is_window(m: NonNull<Memory>) -> bool {
     matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Device { .. })
 }
 
+/// Whether `m`, which the caller holds, is over the boot image.
+pub fn is_boot(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Boot { .. })
+}
+
+/// Whether `m`, which the caller holds, is a write-combined device window
+/// (abi::WINDOW_WRITE_COMBINE).
+pub fn is_write_combined(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    matches!(
+        unsafe { &(*m.as_ptr()).backing },
+        Backing::Device {
+            write_combine: true,
+            ..
+        }
+    )
+}
+
 /// The attributes of the pages of `m`, which the caller holds, mapped with
 /// `access` (spec 7.4): Device-nGnRE and never executable for a device
-/// window, Normal Non-cacheable for an uncached object, the attributes of
+/// window (Normal Non-cacheable and never executable for a write-combined
+/// one), Normal Non-cacheable for an uncached object, the attributes of
 /// a program's pages otherwise. The object fixes the type, so no frame is
 /// ever mapped with two cacheabilities at EL0 [G6, G18].
 pub fn attrs(m: NonNull<Memory>, access: Access) -> Attrs {
     // SAFETY: the caller holds a reference to the object; only the field is
     // read.
     match unsafe { &(*m.as_ptr()).backing } {
+        Backing::Device {
+            write_combine: true,
+            ..
+        } if !cfg!(feature = "break-window-wc-ignored") => Attrs::user_device_wc(access),
         Backing::Device { .. } => Attrs::user_device(access),
         Backing::Contiguous { uncached: true, .. } => Attrs::user_uncached(access),
         _ => Attrs::user(access),
@@ -611,7 +651,7 @@ pub unsafe fn clean(m: NonNull<Memory>, level: u8) {
             list.released()
         }
         Backing::Boot { .. } | Backing::Contiguous { .. } => true,
-        Backing::Device { base, pages } => {
+        Backing::Device { base, pages, .. } => {
             crate::console::window_gone(*base, *pages as u64);
             true
         }

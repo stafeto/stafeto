@@ -51,7 +51,7 @@ mod time;
 mod upcall;
 
 use budget::{budget_create, thread_bind_budget};
-use devices::{device_window_create, irq_ack, irq_bind, msi_create};
+use devices::{device_window_create, dma_pin, dma_unpin, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
 use mem::{change, change_map, mem_create, mem_protect, mem_unmap};
@@ -226,7 +226,7 @@ pub fn dispatch(thread: NonNull<Thread>, number: u16) {
         .measure
         .call_began
         .store(clock::now(), Ordering::Relaxed);
-    crate::obj::serving(u64::from(number));
+    crate::obj::serving(crate::obj::call_kind(number));
     dispatch_inner(thread, number);
     // The section of the call ended: the bytes of a message it delivered go
     // between the buffers outside OBJ, before anything runs, which
@@ -293,6 +293,8 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::DeviceWindowCreate) => objects(|| device_window_create(thread, &args)),
         Some(Call::IrqBind) => irq_bind(thread, &args),
         Some(Call::MsiCreate) => msi_create(thread, &args),
+        Some(Call::DmaPin) => objects(|| dma_pin(thread, &args)),
+        Some(Call::DmaUnpin) => objects(|| dma_unpin(thread, &args)),
         Some(Call::BudgetCreate) => objects(|| budget_create(thread, &args)),
         Some(Call::ThreadBindBudget) => objects(|| thread_bind_budget(thread, &args)),
         Some(Call::IrqAck) => irq_ack(thread, &args),

@@ -604,6 +604,13 @@ pub struct Tables<'a> {
     pub swept_told: u32,
     /// Answers for the stack whose ring was full (`commands::send`).
     pub owed: [Option<super::commands::Back>; 16],
+    /// Consumers that asked to leave while the device holds frames read from their cells: the
+    /// answer waits for the last completion (or the reset of the pair), since the stack gives
+    /// the pages back to their owner once it hears `Detached` (kernel decision llq, 2026-12-18).
+    pub zc_leaving: u8,
+    /// The frames of consumers the rules of the transmit check ran over (`route::check_tx`,
+    /// `check_tx_head`): a frame is checked once.
+    pub checks: u64,
     pub guard: Guard,
 }
 
@@ -634,6 +641,8 @@ impl<'a> Tables<'a> {
             freed: 0,
             swept_told: 0,
             owed: [None; 16],
+            zc_leaving: 0,
+            checks: 0,
             guard: Guard { tag, owner: None },
         }
     }

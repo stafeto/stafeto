@@ -50,6 +50,8 @@ use rt::{Handle, sys, time};
 const ENA_AT: usize = 0x10_0000_0000;
 const BAR_AT: usize = 0x10_1000_0000;
 const ECAM_AT: usize = 0x10_2000_0000;
+/// Where BAR 2 (the window `llq`, write-combined) is mapped.
+const LLQ_AT: usize = 0x10_3000_0000;
 const PAGE: u64 = 4096;
 const TIMER_LABEL: u64 = 1;
 /// The step of the admin side once the device runs: half the watchdog's 100 ms. The tick
@@ -101,6 +103,13 @@ const ADMIN_BIT: u64 = 1;
 /// The pair's epoch: odd while the queues are not usable, even and new for each pair.
 pub static EPOCH: netd::enawire::Epoch = netd::enawire::Epoch::new();
 static INFO: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+/// The queue of sending in the device (`ena::llq::Info`): the entry in bytes (0 for a queue in the
+/// host's memory), the burst, whether every frame carries its meta descriptor, the offset of the
+/// lines in BAR 2.
+/// What the service does with the queue in the device: bit 0 the queue is in the device, bit 1
+/// the bodies are read from the cells (the rings are pinned), bit 2 the device sums (`net: cost m`).
+pub static MODE: AtomicU32 = AtomicU32::new(0);
+static LLQ_INFO: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// The reset the switch thread asked for (`netd::enawire::pack_ask`): the epoch of its pair and
 /// the reason plus one, 0 for none.
 static RESET_ASK: AtomicU64 = AtomicU64::new(0);
@@ -141,6 +150,17 @@ pub fn io_info() -> Info {
         tx_cq_head_db: INFO[2].load(Ordering::Relaxed),
         rx_cq_head_db: INFO[3].load(Ordering::Relaxed),
         rx_unmask: INFO[4].load(Ordering::Relaxed),
+        llq: match LLQ_INFO[0].load(Ordering::Relaxed) {
+            0 => None,
+            entry => Some(ena::llq::Info {
+                config: ena::llq::Config {
+                    entry: entry as u16,
+                    burst: LLQ_INFO[1].load(Ordering::Relaxed) as u16,
+                    meta_every_frame: LLQ_INFO[2].load(Ordering::Relaxed) != 0,
+                },
+                offset: LLQ_INFO[3].load(Ordering::Relaxed),
+            }),
+        },
     }
 }
 
@@ -190,6 +210,9 @@ pub struct Hw {
     msix_at: Option<usize>,
     /// The pending bit array of the vectors: its offset in BAR 0.
     pba: Option<u32>,
+    /// The window of BAR 2 for the queue of sending in the device, mapped at `LLQ_AT`, when the
+    /// row `llq 1` is in `netd.conf` and init gave the window (its length in bytes).
+    llq: Option<usize>,
 }
 
 /// The clock of the switch's budgets: the counter without the ISB, in nanoseconds.
@@ -226,6 +249,13 @@ impl Platform for Hw {
         self.msi.get(usize::from(vector)).copied().flatten()
     }
 
+    fn llq_window(&self) -> Option<ena::llq::Window> {
+        // SAFETY: the window `llq` of init is mapped at LLQ_AT for `len` bytes, read and write,
+        // write-combined and never executable; the pair's switch thread is its only writer.
+        self.llq
+            .map(|len| unsafe { ena::llq::Window::new(LLQ_AT, len) })
+    }
+
     fn msix_control(&self, enable: bool, function_mask: bool) {
         let Some(at) = self.msix_at else {
             return;
@@ -256,6 +286,17 @@ impl Platform for Hw {
                     info.rx_cq_head_db,
                     info.rx_unmask,
                 ]) {
+                    cell.store(value, Ordering::Relaxed);
+                }
+                let llq = info.llq.map(|l| {
+                    [
+                        u32::from(l.config.entry),
+                        u32::from(l.config.burst),
+                        u32::from(l.config.meta_every_frame),
+                        l.offset,
+                    ]
+                });
+                for (cell, value) in LLQ_INFO.iter().zip(llq.unwrap_or([0; 4])) {
                     cell.store(value, Ordering::Relaxed);
                 }
                 // Odd to even: a new pair.
@@ -596,6 +637,16 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let Ok(net_object) = s.take::<Memory>("net") else {
         return NO_START_DATA;
     };
+    // The window of BAR 2 for the queue in the device and the device of MSI that pins memory to it,
+    // when init's table gave them (a record with a prefetchable BAR 2).
+    let llq_object = s.take::<Memory>("llq").ok();
+    // The device of MSI that pins the memory of the consumers' rings for the device: the service
+    // keeps a copy with the one right it uses (MANAGE) for as long as it lives.
+    let msi_raw = s
+        .take::<rt::handle::MsiDevice>("msi")
+        .ok()
+        .and_then(|d| sys::handle_duplicate(&d, rt::abi::Rights::MANAGE).ok())
+        .map_or(0, |d| d.into_raw().0);
     // The time budgets of the switch and the stack (init's table), bound before the threads start.
     let budgets = crate::budgets::Budgets::take(&mut s);
     let args = ServiceArgs::read(s.args()).ok();
@@ -700,6 +751,26 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     if msix_at.is_some() {
         wait_mapped(&irq, &s.parent, &admin_channel, &admin_timer);
     }
+    // The window of the queue of sending in the device, when the row asks for it and init gave it.
+    let llq = if settings.llq() {
+        match llq_object {
+            Some(window) => {
+                let len = sys::memory_info(&window).map_or(0, |i| i.size);
+                if len != 0 && sys::mem_map(&s.process, &window, 0, len, LLQ_AT, rw).is_ok() {
+                    Some(len as usize)
+                } else {
+                    rt::println!("ena: llq off (the window is not mapped)");
+                    None
+                }
+            }
+            None => {
+                rt::println!("ena: llq off (no window)");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let hw = Hw {
         bar: {
             // SAFETY: BAR 0 is mapped at BAR_AT for 4 pages (the window of init's table).
@@ -708,6 +779,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         msi: messages,
         msix_at,
         pba,
+        llq,
     };
     let region = Region {
         va: ENA_AT,
@@ -752,6 +824,26 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         ena.hold_event_head(true);
         rt::println!("ena: break: the event head is held");
     }
+    // The queue of sending in the device: the device completes the sums of TCP, and the rings of
+    // the consumers are pinned so that it reads their cells (told to the consumers at ATTACH).
+    let llq_on = ena.io_info().is_some_and(|i| i.llq.is_some());
+    let zc = llq_on && settings.zc() && msi_raw != 0;
+    let txsum = llq_on && settings.txsum();
+    if llq_on {
+        crate::switch::INNER.set_llq(if zc { msi_raw } else { 0 }, txsum);
+    }
+    // One short line, whole in the capture of the console, and again in `net: cost m`.
+    MODE.store(
+        u32::from(llq_on) | u32::from(zc) << 1 | u32::from(txsum) << 2,
+        Ordering::Relaxed,
+    );
+    rt::println!(
+        "net: ena llq {} zc {} txsum {} pinned {}",
+        if llq_on { "on" } else { "off" },
+        u8::from(settings.zc()),
+        u8::from(settings.txsum()),
+        if zc { "yes" } else { "no" }
+    );
     let mac = ena.info().mac;
     let device_mtu = ena.mtu();
     if settings.jumbo() {
@@ -870,6 +962,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         crate::switch::INNER.set_ports_base(tables.ports_ptr() as usize);
         let mut routed = netd::routed::Routed::new(tables, rt::time::now_relaxed, relaxed_ns);
         routed.set_share(budgets.consumer_share_ns());
+        routed.set_offload(txsum);
         if settings.jumbo() {
             routed.set_jumbo();
         }
@@ -982,12 +1075,19 @@ fn say_cost() {
         at(Counter::EnaRxBig),
         at(Counter::EnaTxBig)
     );
+    // `r`: the entries of the rings of the consumers the switch refused.
+    rt::println!("{}", netd::profile::RefusedLine(at(Counter::EnaRefused)));
+    // `m`: the mode of the queue of sending: in the device, bodies from the cells, sums by the
+    // device (1 or 0 each; the console of the measurement keeps this line whole every 10 s).
+    let mode = MODE.load(Ordering::Relaxed);
     rt::println!(
-        "net: cost s {} {} {}",
-        at(Counter::StepSwitch),
-        at(Counter::SwitchTicks),
-        at(Counter::SwitchMax)
+        "net: cost m {} {} {}",
+        mode & 1,
+        mode >> 1 & 1,
+        mode >> 2 & 1
     );
+    // `o`: the overruns of the budget of the switch thread since it started.
+    rt::println!("net: cost o {}", crate::ena_switch::overruns().unwrap_or(0));
     rt::println!(
         "net: cost a {} {} {}",
         at(Counter::Acks),
@@ -1000,6 +1100,36 @@ fn say_cost() {
         at(Counter::WakeIrq),
         at(Counter::PollBegun)
     );
+    // `p`: the passes of the switch and, of them, the ones that said another follows at once
+    // because frames of the wire wait, frames of consumers are left, or a ring of the stack or a
+    // command is not empty; `q`: because a consumer's last look found a frame, and because only
+    // the doorbells showed work (`routed::More`).
+    rt::println!(
+        "net: cost p {} {} {} {}",
+        at(Counter::StepSwitch),
+        at(Counter::MoreRx),
+        at(Counter::MoreConsumers),
+        at(Counter::MoreRings)
+    );
+    rt::println!(
+        "net: cost q {} {}",
+        at(Counter::MoreIdle),
+        at(Counter::MoreBells)
+    );
+    // The time of the switch thread is read now: the stack thread's snapshot of it is old.
+    // The values the stack thread leaves in its snapshots are as old as its last one, and under
+    // load that thread hardly runs: `net: cost ts` once gave 0.59 us an answer for a true 1.80.
+    let raw = ena_switch::thread_raw();
+    if raw != 0
+        && let Ok((ran, system)) = sys::thread_times(&Handle::<rt::handle::Thread>::borrowed(
+            rt::abi::Handle(raw),
+        ))
+    {
+        profile::store(Counter::SwitchRan, ran);
+        profile::store(Counter::SwitchSys, system);
+    }
+    let now = profile::snapshot();
+    let at = |c: Counter| now.counters[c as usize];
     rt::println!(
         "net: cost ts {} {}",
         at(Counter::SwitchRan),

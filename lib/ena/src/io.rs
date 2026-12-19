@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The data path of one queue pair: the submission and completion queues of
-//! sending and of receiving in the host's memory (no LLQ), the descriptors
-//! and the doorbells. The numbers are definitions of `ena_eth_io_defs.h`
+//! sending and of receiving in the host's memory (the queue of sending lies in the
+//! device with LLQ, `llq`), the descriptors and the doorbells. The numbers are definitions of `ena_eth_io_defs.h`
 //! (FreeBSD `sys/contrib/ena-com/ena_defs/`, DPDK
 //! `drivers/net/ena/base/ena_defs/`, BSD-3-Clause, see `NOTICE`): the sizes
 //! of the four descriptors, the bits of their words and the offsets of their
@@ -15,6 +15,7 @@
 //! waits: every call makes at most one register access.
 
 use crate::device::{Platform, Region};
+use crate::llq;
 
 /// The entries of each queue: all four are this deep, so a queue never holds
 /// more than the buffers its pair owns.
@@ -107,6 +108,8 @@ pub struct Info {
     pub tx_cq_head_db: u32,
     pub rx_cq_head_db: u32,
     pub rx_unmask: u32,
+    /// The queue of sending lies in the device (`llq`), when the owner made it so.
+    pub llq: Option<llq::Info>,
 }
 
 /// The buffers: `net` object of 512 buffers of `BUFFER_LEN` bytes, mapped at
@@ -249,7 +252,68 @@ pub struct Io<P: Platform> {
     /// pieces that follow belong to a frame being dropped.
     rx_run: Pieces,
     rx_discard: bool,
+    /// The queue of sending in the device: the window of its lines, what the device accepted,
+    /// the lines it may take before the next doorbell, and the meta descriptor it holds.
+    llq: Option<LlqTx>,
 }
+
+/// What the queue of sending needs when it lies in the device.
+struct LlqTx {
+    window: llq::Window,
+    info: llq::Info,
+    burst_left: u16,
+    /// The meta descriptor the device holds for the next frames (`word2`), when it caches it.
+    meta: Option<u32>,
+}
+
+/// What the device is asked to do with the sums of a frame (the meta descriptor and the flags of
+/// the first descriptor, `ena_eth_io_tx_desc`): the lengths of the headers, from the first byte
+/// of the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TxSum {
+    /// The bytes of the Ethernet header: where the IP header starts.
+    pub l3_off: u8,
+    /// The bytes of the IP header.
+    pub l3_len: u8,
+    /// The bytes of the TCP or UDP header, in words of 4 (TCP: the data offset, UDP: 2).
+    pub l4_words: u8,
+    /// The device writes the sum of the IPv4 header.
+    pub l3_sum: bool,
+    /// The device writes the sum of the TCP or UDP segment, pseudo-header included.
+    pub l4: Option<L4>,
+    /// The frame is IPv4 with the DF flag, or IPv6.
+    pub df: bool,
+    /// The checksum field of the segment holds the sum of the pseudo-header already
+    /// (`l4_csum_partial`): the device does not make it itself and adds the segment to the field.
+    /// Clear, the device sums the pseudo-header from the IP header and the field would count twice.
+    pub l4_partial: bool,
+}
+
+/// The protocol of the segment the device sums.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L4 {
+    Tcp,
+    Udp,
+}
+
+/// A frame of sending for the queue in the device: its header (copied into the line, at most
+/// `llq::Config::header_max` bytes), the rest of it as the device reads it (the address the
+/// device uses and the bytes of each piece, in the order of the wire), and what is asked of the
+/// device.
+#[derive(Clone, Copy, Debug)]
+pub struct Push<'a> {
+    pub header: &'a [u8],
+    pub body: &'a [(u64, u16)],
+    /// The number the completion carries back.
+    pub req: u16,
+    pub sum: TxSum,
+}
+
+/// The lines of the queue in the device that frames of the zero-copy path leave free.
+pub const ZC_RESERVE_LINES: usize = 32;
+
+/// The most pieces of body a frame of the queue in the device has.
+pub const BODY_MAX: usize = 8;
 
 /// The most buffers a pair has (the object `net` holds 512).
 pub const MAX_BUFFERS: usize = 512;
@@ -270,6 +334,7 @@ impl<P: Platform> Io<P> {
     /// queues.
     pub unsafe fn new(p: P, mem: Region, bufs: Buffers, info: Info) -> Io<P> {
         assert!(usize::from(bufs.count) <= MAX_BUFFERS);
+        let window = p.llq_window();
         Io {
             p,
             mem,
@@ -292,7 +357,27 @@ impl<P: Platform> Io<P> {
             tx_descs: [0; MAX_BUFFERS],
             rx_run: Pieces::default(),
             rx_discard: false,
+            llq: match (info.llq, window) {
+                (Some(info), Some(window)) => Some(LlqTx {
+                    window,
+                    info,
+                    burst_left: info.config.burst,
+                    meta: None,
+                }),
+                _ => None,
+            },
         }
+    }
+
+    /// What the queue of sending in the device was made with, or None for a queue in the
+    /// host's memory.
+    pub fn llq(&self) -> Option<llq::Info> {
+        self.llq.as_ref().map(|l| l.info)
+    }
+
+    /// The device's address of the frame area of buffer `n`.
+    pub fn frame_pa(&self, n: u16) -> u64 {
+        self.bufs.frame_pa(n)
     }
 
     pub fn platform(&self) -> &P {
@@ -407,6 +492,12 @@ impl<P: Platform> Io<P> {
     /// False for a queue that has no room for all of them, no piece or more than `PIECES_MAX`,
     /// an empty or too long piece, a buffer that is none or one that is in the queue already.
     pub fn tx_submit_chain(&mut self, pieces: &[(u16, u16)]) -> bool {
+        self.tx_submit_chain_with(pieces, TxSum::default())
+    }
+
+    /// `tx_submit_chain` with the sums asked of the device: only the queue in the device takes
+    /// them (false for a queue in the host's memory when `sum` asks for any).
+    pub fn tx_submit_chain_with(&mut self, pieces: &[(u16, u16)], sum: TxSum) -> bool {
         let k = pieces.len();
         if k == 0
             || k > PIECES_MAX
@@ -416,6 +507,12 @@ impl<P: Platform> Io<P> {
                 .any(|&(n, len)| n >= self.bufs.count || len == 0 || usize::from(len) > PIECE_LEN)
             || self.tx_descs[usize::from(pieces[0].0)] != 0
         {
+            return false;
+        }
+        if self.llq.is_some() {
+            return self.tx_submit_llq_with(pieces, sum);
+        }
+        if sum != TxSum::default() {
             return false;
         }
         let req = u32::from(pieces[0].0);
@@ -459,15 +556,252 @@ impl<P: Platform> Io<P> {
         self.tx_rung != self.tx_tail
     }
 
-    /// Tells the device the tail of sending, once.
+    /// Tells the device the tail of sending, once. With the queue in the device the tail counts
+    /// lines, and the barrier `dmb oshst` comes after the stores to the window and before the
+    /// write of the doorbell (kernel decision llq, 2026-12-18): the stores are merged and the
+    /// doorbell is a write to another page of the same function, and only the barrier keeps them
+    /// in that order.
     pub fn tx_bell(&mut self) -> bool {
         if !self.tx_bell_due() {
             return false;
         }
-        self.p.wmb();
+        if !(self.llq.is_some() && cfg!(feature = "break-llq-no-wmb")) {
+            self.p.wmb();
+        }
         self.p.write32(self.info.tx_db, u32::from(self.tx_tail));
         self.tx_rung = self.tx_tail;
+        if let Some(l) = self.llq.as_mut() {
+            l.burst_left = l.info.config.burst;
+        }
         true
+    }
+
+    /// Puts a frame in the queue of sending that lies in the device (`llq`): the lines go to the
+    /// window, in the order of the queue, and no doorbell rings (`tx_bell`) except the one the
+    /// device's limit of a burst asks for before the lines that would pass it. The first line
+    /// holds the meta descriptor (when the device wants one), the first descriptor and the
+    /// header; the descriptors of the pieces of the body after the first go in the lines that
+    /// follow. False when the queue has no room, the header is longer than a line holds, there
+    /// is no queue in the device, or the frame has more than `BODY_MAX` pieces or an empty one.
+    pub fn tx_push(&mut self, push: &Push<'_>) -> bool {
+        self.tx_push_keeping(push, 0)
+    }
+
+    /// `tx_push` for a frame whose body the device reads from the cells of a consumer: it leaves
+    /// `ZC_RESERVE_LINES` of the queue free, so that the frames of the stack and of the copy path
+    /// find room whatever the consumers hold (a large frame takes two lines or more).
+    pub fn tx_push_zc(&mut self, push: &Push<'_>) -> bool {
+        let keep = if cfg!(feature = "break-llq-no-reserve") {
+            0
+        } else {
+            ZC_RESERVE_LINES
+        };
+        self.tx_push_keeping(push, keep)
+    }
+
+    fn tx_push_keeping(&mut self, push: &Push<'_>, keep: usize) -> bool {
+        let Some(l) = self.llq.as_ref() else {
+            return false;
+        };
+        let cfg = l.info.config;
+        if push.header.len() > cfg.header_max()
+            || push.body.len() > BODY_MAX
+            || push.body.iter().any(|&(_, len)| len == 0)
+            || push.header.is_empty() && push.body.is_empty()
+            || usize::from(push.req) >= MAX_BUFFERS
+            || self.tx_descs[usize::from(push.req)] != 0
+        {
+            return false;
+        }
+        let meta_word = u32::from(push.sum.l3_len)
+            | u32::from(push.sum.l3_off) << 8
+            | u32::from(push.sum.l4_words & 0x3F) << 16;
+        let (meta_cached, burst_left) = (l.meta, l.burst_left);
+        let meta_needed = cfg.meta_every_frame || meta_cached != Some(meta_word);
+        // The first descriptor takes the first piece of the body, so a frame with no body has
+        // one descriptor with no bytes.
+        let descs = usize::from(meta_needed) + push.body.len().max(1);
+        let lines = cfg.lines_for(descs);
+        // A frame longer in lines than the burst the device takes between two doorbells cannot
+        // be announced whole: it is refused (the owner sends it by the copy of the host's queue
+        // or drops it).
+        if usize::from(self.tx_out) + lines + keep > usize::from(DEPTH)
+            || cfg.burst > 0 && lines > usize::from(cfg.burst)
+        {
+            return false;
+        }
+        // A burst: the device takes `burst` lines between two doorbells.
+        if cfg.burst > 0 && lines > usize::from(burst_left) && !cfg!(feature = "break-llq-burst") {
+            self.tx_bell();
+        }
+        let mut list = [[0u32; 4]; 2 + BODY_MAX];
+        let mut count = 0;
+        let phase_of = |line: usize| -> u32 {
+            u32::from((usize::from(self.tx_tail) + line) / usize::from(DEPTH) % 2 == 0)
+        };
+        if meta_needed {
+            // The meta descriptor: first of the frame, its words as ena_com_create_meta makes them.
+            list[0] = [
+                TX_META_DESC
+                    | 1 << 14
+                    | 1 << 20
+                    | 1 << 21
+                    | TX_FIRST
+                    | phase_of(0) << TX_PHASE_SHIFT,
+                0,
+                meta_word,
+                0,
+            ];
+            count = 1;
+        }
+        let first = count;
+        let sum = push.sum;
+        let (l3, l4) = (
+            if sum.l3_sum || sum.l4.is_some() {
+                8u32
+            } else {
+                0
+            },
+            match sum.l4 {
+                Some(L4::Tcp) => 12u32,
+                Some(L4::Udp) => 13,
+                None => 0,
+            },
+        );
+        let req = u32::from(push.req);
+        let pieces = push.body.len().max(1);
+        for i in 0..pieces {
+            let (pa, len) = push.body.get(i).copied().unwrap_or((0, 0));
+            // The line this descriptor lies in decides its phase.
+            let at = count;
+            let line = if at < llq::BEFORE {
+                0
+            } else {
+                1 + (at - llq::BEFORE) / cfg.per_line()
+            };
+            let mut w0 = u32::from(len) | phase_of(line) << TX_PHASE_SHIFT;
+            let mut w1 = 0;
+            let mut w3 = (pa >> 32) as u32 & TX_ADDR_HI_MASK;
+            if i == 0 {
+                w0 |= (req >> 10) << TX_REQ_ID_HI_SHIFT & TX_REQ_ID_HI_MASK | TX_COMP_REQ;
+                if !meta_needed {
+                    w0 |= TX_FIRST;
+                }
+                w1 = req << TX_REQ_ID_LO_SHIFT & TX_REQ_ID_LO_MASK
+                    | l3
+                    | u32::from(sum.df) << 4
+                    | l4 << 8
+                    | u32::from(sum.l3_sum) << 13
+                    | u32::from(sum.l4.is_some()) << 14
+                    | u32::from(sum.l4_partial && !cfg!(feature = "break-llq-no-partial")) << 17;
+                w3 |= (push.header.len() as u32) << TX_HEADER_LENGTH_SHIFT;
+            }
+            if i + 1 == pieces {
+                w0 |= TX_LAST;
+            }
+            list[count] = [w0, w1, pa as u32, w3];
+            count += 1;
+        }
+        debug_assert!(count > first);
+        // The lines, each written whole and in order.
+        let words = usize::from(cfg.entry) / 8;
+        let mut next = 0;
+        for line in 0..lines {
+            let mut buf = [0u64; 32];
+            let room = if line == 0 {
+                llq::BEFORE
+            } else {
+                cfg.per_line()
+            };
+            for slot in 0..room.min(count - next) {
+                let d = list[next + slot];
+                buf[2 * slot] = u64::from(d[0]) | u64::from(d[1]) << 32;
+                buf[2 * slot + 1] = u64::from(d[2]) | u64::from(d[3]) << 32;
+            }
+            next += room.min(count - next);
+            if line == 0 {
+                // The header after the descriptors, as bytes of the line.
+                let at = llq::BEFORE * llq::DESC;
+                let bytes = push.header;
+                for (k, chunk) in bytes.chunks(8).enumerate() {
+                    let mut word = [0u8; 8];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    buf[at / 8 + k] = u64::from_le_bytes(word);
+                }
+            }
+            let l = self.llq.as_ref().expect("the queue in the device");
+            let slot = usize::from(self.tx_tail % DEPTH);
+            let offset = l.info.offset as usize + slot * usize::from(cfg.entry);
+            if !l.window.write_words(offset, &buf[..words]) {
+                // A line outside the window: the lines before it stay in the queue unrung and
+                // no frame is complete; the owner resets the pair.
+                return false;
+            }
+            self.tx_tail = self.tx_tail.wrapping_add(1);
+            if self.tx_tail.is_multiple_of(DEPTH) {
+                self.tx_phase ^= 1;
+            }
+            let l = self.llq.as_mut().expect("the queue in the device");
+            l.burst_left = l.burst_left.saturating_sub(1);
+        }
+        let l = self.llq.as_mut().expect("the queue in the device");
+        if !cfg.meta_every_frame {
+            l.meta = Some(meta_word);
+        }
+        self.tx_descs[usize::from(push.req)] = lines as u8;
+        self.tx_out += lines as u16;
+        true
+    }
+
+    /// `tx_submit` of one buffer for the queue in the device, with the sums asked of the device.
+    /// False for a queue in the host's memory.
+    pub fn tx_submit_with(&mut self, n: u16, len: u16, sum: TxSum) -> bool {
+        self.llq.is_some()
+            && usize::from(n) < usize::from(self.bufs.count)
+            && len > 0
+            && usize::from(len) <= PIECE_LEN
+            && self.tx_descs[usize::from(n)] == 0
+            && self.tx_submit_llq_with(&[(n, len)], sum)
+    }
+
+    fn tx_submit_llq_with(&mut self, pieces: &[(u16, u16)], sum: TxSum) -> bool {
+        let Some(cfg) = self.llq.as_ref().map(|l| l.info.config) else {
+            return false;
+        };
+        let mut header = [0u8; 256];
+        let mut have = 0;
+        let mut body = [(0u64, 0u16); BODY_MAX];
+        let mut parts = 0;
+        for &(n, len) in pieces {
+            let take = usize::from(len).min(cfg.header_max() - have);
+            let bytes = self.frame_bytes(n, usize::from(len));
+            header[have..have + take].copy_from_slice(&bytes[..take]);
+            have += take;
+            if usize::from(len) > take {
+                if parts == BODY_MAX {
+                    return false;
+                }
+                body[parts] = (
+                    self.bufs.frame_pa(n) + take as u64,
+                    (usize::from(len) - take) as u16,
+                );
+                parts += 1;
+            }
+        }
+        self.tx_push(&Push {
+            header: &header[..have],
+            body: &body[..parts],
+            req: pieces[0].0,
+            sum,
+        })
+    }
+
+    /// The `len` bytes of the frame in buffer `n`, as the host wrote them.
+    fn frame_bytes(&self, n: u16, len: usize) -> &[u8] {
+        let at = self.bufs.va + usize::from(n) * BUFFER_LEN + HDR_LEN;
+        // SAFETY: the buffer is in the object the owner promised (`new`), and `len` is what the
+        // caller put in it; the device only reads it.
+        unsafe { core::slice::from_raw_parts(at as *const u8, len) }
     }
 
     /// Whether a completion of receiving is waiting.

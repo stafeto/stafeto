@@ -295,8 +295,8 @@ fn closed_object_gives_its_frames_back() -> Outcome {
 
 /// object_info(MEMORY) takes a memory object's handle with no right needed
 /// and returns its size in bytes, the pages whose frames it owns, all of a
-/// new object, its mappings, none yet, and its references, in x1-x4, and nothing past them
-/// (spec 11). A process and the system resource are WRONG_TYPE for it, a
+/// new object, its mappings, none yet, and its references, in x1-x4, and in x5 whether it is a write-combined window
+/// (0 for this object), and nothing past them (spec 11). A process and the system resource are WRONG_TYPE for it, a
 /// memory object is WRONG_TYPE for the kinds of a process and for
 /// KERNEL_STATS, and a closed handle is BAD_HANDLE; x0 alone changes.
 fn memory_info_reports_size_pages_and_mappings() -> Outcome {
@@ -333,8 +333,8 @@ fn memory_info_cases(bare: u64, gone: u64) -> Outcome {
     .into_iter()
     .all(|(h, kind, error)| x0_alone::<N>(&[h, kind, 0], error.code()));
     check(
-        after[0] == 0 && after[1..5] == three.to_words() && after[5..] == x[5..],
-        "MEMORY through a copy with no rights did not give the size, the pages and no mapping and two references in x1-x4 alone",
+        after[0] == 0 && after[1..5] == three.to_words() && after[5] == 0 && after[6..] == x[6..],
+        "MEMORY through a copy with no rights did not give the size, the pages and no mapping and two references in x1-x4 and no write-combined window in x5 alone",
     )?;
     check(
         wrong,
