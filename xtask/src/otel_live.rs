@@ -362,6 +362,17 @@ pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
     Some((number("produced")?, number("read")?, number("lost")?))
 }
 
+/// The `skipped` counter of the last line of counters.
+pub fn skipped(lines: &[String]) -> Option<u64> {
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("traced: produced "))?;
+    let words: Vec<&str> = line.split("traced: ").nth(1)?.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == "skipped")?;
+    words.get(at + 1)?.parse().ok()
+}
+
 /// `file` and `dir` are lines of `ls -ldn` for /etc/otel.conf and /etc, `uid` is what `id -u`
 /// says in the shell that wrote the file: both belong to the superuser, and no one else may write
 /// either.
@@ -580,6 +591,12 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         let (produced, read, lost) =
             counters(run.lines()).ok_or("part 4: the program told no counters")?;
         conserved(produced, read, lost).map_err(|e| format!("part 4: {e}"))?;
+        let skipped = skipped(run.lines()).ok_or("part 4: the counters have no skipped records")?;
+        if skipped != 0 {
+            return Err(format!(
+                "part 4: the reader's books do not close: it skipped {skipped} records of the batches the kernel's cursors counted as read"
+            ));
+        }
         let posts: Vec<(u16, Vec<u8>)> = collector
             .posts()
             .into_iter()
@@ -912,6 +929,10 @@ mod tests {
         let line = "traced: produced 90000 read 87000 lost 2500 unsampled 0".to_owned();
         let lines = ["x".to_owned(), line];
         assert_eq!(counters(&lines), Some((90000, 87000, 2500)));
+        assert_eq!(
+            skipped(&["traced: produced 1 read 1 lost 0 skipped 7 spans 3".to_owned()]),
+            Some(7)
+        );
         assert!(conserved(90000, 87000, 2500).is_ok());
         assert!(conserved(90000, 45000, 0).is_err());
         assert!(conserved(1000, 600, 0).is_ok());

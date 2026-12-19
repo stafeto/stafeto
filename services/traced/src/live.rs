@@ -121,12 +121,13 @@ impl Live {
         let l = self.link.counts;
         let b = self.builder.counts;
         format!(
-            "traced: produced {} read {} lost {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
+            "traced: produced {} read {} lost {} skipped {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
              exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
+            self.reader.skipped,
             self.merger.lost,
             b.unsampled,
             b.lost_open,
