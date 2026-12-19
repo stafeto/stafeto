@@ -70,6 +70,7 @@ mod on {
     static SECOND_RAN: AtomicU64 = AtomicU64::new(0);
     static SECOND_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
+    #[cfg(feature = "steps")]
     pub fn second_group(ran: bool) {
         let counter = if ran { &SECOND_RAN } else { &SECOND_SKIPPED };
         counter.fetch_add(1, Relaxed);
@@ -159,6 +160,7 @@ mod off {
     pub fn now() -> u64 {
         0
     }
+    #[cfg(feature = "steps")]
     #[inline(always)]
     pub fn second_group(_: bool) {}
     #[inline(always)]

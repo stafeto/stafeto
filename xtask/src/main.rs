@@ -2903,6 +2903,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
             by file, 300 pings of the gateway, the registry of ports, the table
