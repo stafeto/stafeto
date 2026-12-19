@@ -1,0 +1,38 @@
+[package]
+name = "traced"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Live OpenTelemetry export of the kernel time stamps to a collector the operator names (#952)"
+build = "build.rs"
+
+# What the program decides, apart from the calls it makes: tested on the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "traced"
+test = false
+bench = false
+
+# Deliberate breaks of the host tests and of `cargo xtask otel-live breaks`.
+# `break-drop-every-second`: the reader drops every second record it reads.
+# `break-no-retry`: the sender gives a batch up at its first failure.
+# `break-ignore-config`: the program sends to 10.0.2.2:4318 whatever the file says.
+[features]
+break-drop-every-second = []
+break-no-retry = []
+break-ignore-config = []
+
+[dependencies]
+otlp = { path = "../../lib/otlp" }
+abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
+
+# The program alone runs on stafeto.
+[target.'cfg(target_os = "none")'.dependencies]
+libc-ffi = { path = "../../tests/libc-ffi" }
+posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }

@@ -1538,6 +1538,7 @@ impl Init {
             let _ = giver.give(table::IDENTITY_SESSION, identity.erase());
         }
         crate::worker::resources(record, &mut giver, &self.resource)?;
+        crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
         crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {
             process: watched,

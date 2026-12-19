@@ -51,6 +51,7 @@ The columns:
 | `layerd-data` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/datathread.rs |
 | `layerd-changes` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
+| `traced` | 2 | 2 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
@@ -101,6 +102,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `nvme` | 0 | 6965560 | - | - | no deadline |
 | `pipe` | 0 | 6115560 | - | - | no deadline |
 | `ramfs` | 0 | 5365560 | - | - | no deadline |
+| `traced` | 0 | 6965560 | - | - | no deadline |
 | `tty` | 0 | 1415560 | - | - | no deadline |
 | `uart` | 0 | 540560 | - | - | no deadline |
 <!-- rta:end -->

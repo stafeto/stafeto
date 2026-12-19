@@ -217,6 +217,8 @@ net-its = []
 # (xtask net-ec2-key; the shell on EC2 does it always).
 net-rc = []
 table-net-probe = []
+# The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
+table-net-traced = []
 # The image of the probe of the cache of file data blocks (xtask nginx-probe cache): the shell with the
 # network service, the Virtio disk and the data file service.
 table-nginx-cache = []

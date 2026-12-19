@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The whole path of one pass: rings, merge, calls, spans, queue, wire. The program owns the
+//! calls of the system (`Rings`, `Wire`, the clocks); everything it decides is here, where the
+//! host tests run it against rings and a collector in memory.
+
+use crate::calls::{Builder, Call};
+use crate::clock::{Anchored, Clock};
+use crate::config::Config;
+use crate::export::Exporter;
+use crate::link::{Link, Wire};
+use crate::merge::Merger;
+use crate::reader::{Reader, Rings};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use otlp::sender::Sender;
+
+/// The slack of the watermark in milliseconds of the counter.
+const SLACK_MS: u64 = 1;
+/// The requests the sender may hold, the one in flight included.
+const QUEUE: usize = 8;
+
+pub struct Live {
+    reader: Reader,
+    merger: Merger,
+    builder: Builder,
+    pub clock: Clock,
+    exporter: Exporter,
+    sender: Sender,
+    link: Link,
+    scratch: Vec<Call>,
+    pub passes: u64,
+    pub clock_unsynced: u64,
+}
+
+impl Live {
+    /// None when the file names no collector: nothing is read and nothing is sent.
+    pub fn new(config: &Config, hz: u64, cpus: usize, seed: u64) -> Option<Live> {
+        let collector = config.collector?;
+        Some(Live {
+            reader: Reader::new(cpus),
+            merger: Merger::new(cpus),
+            builder: Builder::new(seed, config.sample),
+            clock: Clock::new(hz),
+            exporter: Exporter::new(&config.service, collector.host()),
+            sender: Sender::new(QUEUE),
+            link: Link::new(seed as u32 ^ (seed >> 32) as u32),
+            scratch: Vec::new(),
+            passes: 0,
+            clock_unsynced: 0,
+        })
+    }
+
+    /// The realtime clock read between the counter reads `before` and `after`.
+    pub fn anchor(&mut self, before: u64, unix_ns: u64, after: u64) -> Anchored {
+        let a = self.clock.anchor(before, unix_ns, after);
+        if a == Anchored::Unsynced {
+            self.clock_unsynced += 1;
+        }
+        a
+    }
+
+    /// One pass at `now` ticks and `now_ms` milliseconds: at most `batches` reads of each ring,
+    /// then the wire.
+    pub fn pass(
+        &mut self,
+        now: u64,
+        now_ms: u64,
+        batches: usize,
+        rings: &mut impl Rings,
+        wire: &mut impl Wire,
+    ) {
+        self.passes += 1;
+        let hz = self.clock.hz();
+        let watermark = now.saturating_sub(hz * SLACK_MS / 1000);
+        self.reader.pass(rings, &mut self.merger, batches);
+        self.scratch.clear();
+        let (builder, scratch) = (&mut self.builder, &mut self.scratch);
+        self.merger.release(watermark, |s| builder.feed(s, scratch));
+        self.builder.expire(watermark, hz);
+        self.exporter.submit(&self.scratch, &self.clock, now_ms);
+        self.exporter.flush(&mut self.sender, now_ms);
+        self.link.step(now_ms, wire, &mut self.sender);
+    }
+
+    /// One line of the counters for the console.
+    pub fn line(&self) -> String {
+        let e = self.exporter.counts;
+        let l = self.link.counts;
+        let b = self.builder.counts;
+        format!(
+            "traced: produced {} read {} lost {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
+             unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {}",
+            self.reader.produced(),
+            self.reader.read,
+            self.reader.lost,
+            self.merger.lost,
+            b.unsampled,
+            b.lost_open,
+            e.spans,
+            e.requests,
+            e.unmapped,
+            e.dropped_waiting,
+            e.dropped_queue,
+            l.accepted,
+            l.permanent,
+            l.retries,
+            l.exhausted,
+            l.failures,
+            l.timeouts,
+            l.circuit_opens,
+            self.clock_unsynced,
+            self.clock.steps,
+        )
+    }
+
+    pub fn accepted(&self) -> u64 {
+        self.link.counts.accepted
+    }
+
+    pub fn spans(&self) -> u64 {
+        self.exporter.counts.spans
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.exporter.counts.dropped_queue + self.exporter.counts.dropped_waiting
+    }
+
+    pub fn read(&self) -> u64 {
+        self.reader.read
+    }
+
+    pub fn link_counts(&self) -> crate::link::Counts {
+        self.link.counts
+    }
+}

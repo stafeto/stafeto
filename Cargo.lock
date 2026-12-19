@@ -2110,6 +2110,18 @@ name = "trace"
 version = "0.1.0"
 
 [[package]]
+name = "traced"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "levels",
+ "libc-ffi",
+ "otlp",
+ "posix-crt",
+ "rt",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"

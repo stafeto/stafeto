@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! From finished calls to queued OTLP requests. Each call becomes two spans: `ipc.call` (client)
+//! and its child `ipc.serve` (server), in one trace. The attributes are the numbers of the two
+//! threads, which the kernel's rings carry (no name is known to the reader). Calls wait in a
+//! bounded list and go out as one request when 64 calls (128 spans) are ready or the oldest has
+//! waited 250 ms. A request that finds the queue of the sender full is dropped and counted.
+
+use crate::calls::Call;
+use crate::clock::Clock;
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use otlp::sender::{Error as QueueError, Sender};
+use otlp::{Kind, Span, Status, Value};
+
+pub const BATCH_CALLS: usize = otlp::MAX_SPANS / 2;
+pub const FLUSH_MS: u64 = 250;
+pub const PENDING_CALLS: usize = 512;
+pub const SCOPE: &str = "stafeto.kernel.stamps";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub spans: u64,
+    pub requests: u64,
+    /// Calls the wall clock could not place (unset, or a step crossed them).
+    pub unmapped: u64,
+    /// Calls pushed out of the waiting list.
+    pub dropped_waiting: u64,
+    /// Spans of requests the full queue refused.
+    pub dropped_queue: u64,
+    pub encode_errors: u64,
+}
+
+struct Timed {
+    call: Call,
+    start: u64,
+    serve: u64,
+    end: u64,
+}
+
+pub struct Exporter {
+    service: String,
+    host: String,
+    waiting: VecDeque<Timed>,
+    oldest_ms: u64,
+    buffer: Vec<u8>,
+    pub counts: Counts,
+}
+
+impl Exporter {
+    pub fn new(service: &str, host: String) -> Exporter {
+        Exporter {
+            service: String::from(service),
+            host,
+            waiting: VecDeque::new(),
+            oldest_ms: 0,
+            buffer: alloc::vec![0; otlp::MAX_BATCH],
+            counts: Counts::default(),
+        }
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub fn submit(&mut self, calls: &[Call], clock: &Clock, now_ms: u64) {
+        for &call in calls {
+            let (Some(start), Some(serve), Some(end)) = (
+                clock.unix(call.start),
+                clock.unix(call.serve_start),
+                clock.unix(call.end),
+            ) else {
+                self.counts.unmapped += 1;
+                continue;
+            };
+            if self.waiting.is_empty() {
+                self.oldest_ms = now_ms;
+            }
+            if self.waiting.len() >= PENDING_CALLS {
+                self.waiting.pop_front();
+                self.counts.dropped_waiting += 1;
+            }
+            self.waiting.push_back(Timed {
+                call,
+                start,
+                serve,
+                end,
+            });
+        }
+    }
+
+    /// Encodes full batches, and a part batch that has waited long enough, into the queue.
+    pub fn flush(&mut self, sender: &mut Sender, now_ms: u64) {
+        while !self.waiting.is_empty()
+            && (self.waiting.len() >= BATCH_CALLS
+                || now_ms.saturating_sub(self.oldest_ms) >= FLUSH_MS)
+        {
+            let n = self.waiting.len().min(BATCH_CALLS);
+            let batch: Vec<Timed> = self.waiting.drain(..n).collect();
+            self.oldest_ms = now_ms;
+            let call_attributes: Vec<[(&str, Value<'_>); 2]> = batch
+                .iter()
+                .map(|t| {
+                    [
+                        ("caller.thread", Value::Int(i64::from(t.call.caller))),
+                        ("callee.thread", Value::Int(i64::from(t.call.callee))),
+                    ]
+                })
+                .collect();
+            let serve_attributes: Vec<[(&str, Value<'_>); 1]> = batch
+                .iter()
+                .map(|t| [("thread", Value::Int(i64::from(t.call.callee)))])
+                .collect();
+            let mut spans = Vec::with_capacity(2 * n);
+            for (i, t) in batch.iter().enumerate() {
+                spans.push(Span {
+                    trace_id: t.call.trace_id,
+                    span_id: t.call.call_id,
+                    parent: None,
+                    name: "ipc.call",
+                    kind: Kind::Client,
+                    start_unix_ns: t.start,
+                    end_unix_ns: t.end.max(t.start),
+                    attributes: &call_attributes[i],
+                    status: Status::Unset,
+                });
+                spans.push(Span {
+                    trace_id: t.call.trace_id,
+                    span_id: t.call.serve_id,
+                    parent: Some(t.call.call_id),
+                    name: "ipc.serve",
+                    kind: Kind::Server,
+                    start_unix_ns: t.serve.clamp(t.start, t.end.max(t.start)),
+                    end_unix_ns: t.end.max(t.start),
+                    attributes: &serve_attributes[i],
+                    status: Status::Unset,
+                });
+            }
+            let size = match otlp::encode(&mut self.buffer, &self.service, &[], SCOPE, &spans) {
+                Ok(size) => size,
+                Err(_) => {
+                    self.counts.encode_errors += 1;
+                    continue;
+                }
+            };
+            match sender.enqueue(&self.host, &self.buffer[..size], now_ms) {
+                Ok(()) => {
+                    self.counts.requests += 1;
+                    self.counts.spans += spans.len() as u64;
+                }
+                Err(QueueError::Full) => self.counts.dropped_queue += spans.len() as u64,
+                Err(_) => self.counts.encode_errors += 1,
+            }
+        }
+    }
+}

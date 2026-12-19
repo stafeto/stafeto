@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! IPC calls from the kernel's time stamps, in the order of the counter.
+//!
+//! The kernel stamps a thread that becomes ready with its cause (`abi::STAMP_READY`) in the ring
+//! of the CPU that did it, and each thread that gets a CPU (`abi::STAMP_RUN`). A request that
+//! reached a waiting receiver wakes the server (cause `WAKE_REQUEST`) on the CPU where the
+//! client runs; the reply wakes the client (cause `WAKE_REPLY`) on the CPU where the server
+//! runs. The client of a request is the thread that ran last on the CPU of the record. From the
+//! two wakes the builder makes a call, from the first run of the server after the request to
+//! the reply the serve, and the serve is a child of the call. A request that found no waiting
+//! receiver has no wake and is not seen. The program rings of the packet path are in the
+//! memory of their processes and are not read here.
+
+use alloc::vec::Vec;
+
+pub const CPUS: usize = 64;
+pub const NONE: u32 = u32::MAX;
+/// Open calls at most. A call that does not fit pushes out the oldest and is counted.
+pub const OPEN: usize = 256;
+/// A call that has no reply after this many seconds is forgotten.
+pub const EXPIRE_S: u64 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub t: u64,
+    pub cpu: u8,
+    pub point: u8,
+    pub key: u32,
+}
+
+impl Stamp {
+    /// The two words of `object_info(STAMPS)`: ticks; key, point and CPU.
+    pub fn from_words(w: [u64; 2]) -> Stamp {
+        Stamp {
+            t: w[0],
+            cpu: (w[1] >> 40) as u8,
+            point: (w[1] >> 32) as u8,
+            key: w[1] as u32,
+        }
+    }
+}
+
+/// A call seen from request to reply, in ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub trace_id: [u8; 16],
+    pub call_id: [u8; 8],
+    pub serve_id: [u8; 8],
+    pub caller: u16,
+    pub callee: u16,
+    pub start: u64,
+    pub serve_start: u64,
+    pub end: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Requests the sampling left out.
+    pub unsampled: u64,
+    /// Open calls pushed out by a full table or forgotten for want of a reply.
+    pub lost_open: u64,
+    /// Replies of no open call (the request was left out by sampling, missed by the rings or forgotten).
+    pub unmatched_replies: u64,
+}
+
+struct Open {
+    callee: u16,
+    caller: u16,
+    start: u64,
+    serve_start: Option<u64>,
+    seq: u64,
+}
+
+pub struct Builder {
+    current: [u32; CPUS],
+    open: Vec<Open>,
+    seed: u64,
+    sample: u32,
+    seq: u64,
+    requests: u64,
+    pub counts: Counts,
+}
+
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+impl Builder {
+    /// `seed` is random for each boot; `sample` keeps one request in `sample`.
+    pub fn new(seed: u64, sample: u32) -> Builder {
+        Builder {
+            current: [NONE; CPUS],
+            open: Vec::with_capacity(OPEN),
+            seed,
+            sample: sample.max(1),
+            seq: 0,
+            requests: 0,
+            counts: Counts::default(),
+        }
+    }
+
+    pub fn open_calls(&self) -> usize {
+        self.open.len()
+    }
+
+    fn id(&self, n: u64) -> [u8; 8] {
+        mix(self.seed ^ n).max(1).to_be_bytes()
+    }
+
+    /// Takes the next stamp of the merged order; a finished call goes to `out`.
+    pub fn feed(&mut self, s: &Stamp, out: &mut Vec<Call>) {
+        let cpu = usize::from(s.cpu);
+        if cpu >= CPUS {
+            return;
+        }
+        let thread = s.key & 0xffff;
+        match s.point {
+            abi::STAMP_RUN => {
+                self.current[cpu] = s.key & 0xffff;
+                if let Some(o) = self
+                    .open
+                    .iter_mut()
+                    .find(|o| u32::from(o.callee) == thread && o.serve_start.is_none())
+                {
+                    o.serve_start = Some(s.t);
+                }
+            }
+            abi::STAMP_READY => match (s.key >> 16) as u8 {
+                abi::WAKE_REQUEST => self.request(s, thread),
+                abi::WAKE_REPLY => self.reply(s, thread, out),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn request(&mut self, s: &Stamp, callee: u32) {
+        let caller = self.current[usize::from(s.cpu)];
+        if caller == NONE || caller == callee {
+            return;
+        }
+        self.requests += 1;
+        // The choice depends on the number of the request and the seed of the boot alone.
+        if !mix(self.seed.rotate_left(17) ^ self.requests).is_multiple_of(u64::from(self.sample)) {
+            self.counts.unsampled += 1;
+            return;
+        }
+        if self.open.len() >= OPEN {
+            self.open.remove(0);
+            self.counts.lost_open += 1;
+        }
+        self.seq += 1;
+        self.open.push(Open {
+            callee: callee as u16,
+            caller: caller as u16,
+            start: s.t,
+            serve_start: None,
+            seq: self.seq,
+        });
+    }
+
+    fn reply(&mut self, s: &Stamp, client: u32, out: &mut Vec<Call>) {
+        let Some(at) = self.open.iter().position(|o| u32::from(o.caller) == client) else {
+            self.counts.unmatched_replies += 1;
+            return;
+        };
+        let o = self.open.remove(at);
+        if s.t < o.start {
+            self.counts.lost_open += 1;
+            return;
+        }
+        let mut trace_id = [0u8; 16];
+        trace_id[..8].copy_from_slice(&mix(self.seed).max(1).to_be_bytes());
+        trace_id[8..].copy_from_slice(&o.seq.to_be_bytes());
+        out.push(Call {
+            trace_id,
+            call_id: self.id(o.seq * 2),
+            serve_id: self.id(o.seq * 2 + 1),
+            caller: o.caller,
+            callee: o.callee,
+            start: o.start,
+            serve_start: o.serve_start.unwrap_or(o.start).min(s.t),
+            end: s.t,
+        });
+    }
+
+    /// Forgets the calls older than `EXPIRE_S` seconds at `now` ticks of `hz`.
+    pub fn expire(&mut self, now: u64, hz: u64) {
+        let limit = hz.saturating_mul(EXPIRE_S);
+        let before = self.open.len();
+        self.open.retain(|o| now.saturating_sub(o.start) <= limit);
+        self.counts.lost_open += (before - self.open.len()) as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(t: u64, cpu: u8, thread: u32, cause: u8) -> Stamp {
+        Stamp {
+            t,
+            cpu,
+            point: abi::STAMP_READY,
+            key: thread | u32::from(cause) << 16,
+        }
+    }
+
+    fn run(t: u64, cpu: u8, thread: u32) -> Stamp {
+        Stamp {
+            t,
+            cpu,
+            point: abi::STAMP_RUN,
+            key: thread,
+        }
+    }
+
+    fn feed(b: &mut Builder, stamps: &[Stamp]) -> Vec<Call> {
+        let mut out = Vec::new();
+        for s in stamps {
+            b.feed(s, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_request_and_its_reply_make_a_call_with_a_serve() {
+        let mut b = Builder::new(7, 1);
+        let calls = feed(
+            &mut b,
+            &[
+                run(1, 0, 5),
+                ready(10, 0, 9, abi::WAKE_REQUEST),
+                run(12, 1, 9),
+                ready(40, 1, 5, abi::WAKE_REPLY),
+            ],
+        );
+        assert_eq!(calls.len(), 1);
+        let c = calls[0];
+        assert_eq!((c.caller, c.callee), (5, 9));
+        assert_eq!((c.start, c.serve_start, c.end), (10, 12, 40));
+        assert_ne!(c.call_id, c.serve_id);
+        assert_ne!(c.trace_id, [0; 16]);
+        assert_eq!(b.open_calls(), 0);
+    }
+
+    #[test]
+    fn replies_without_requests_and_unknown_callers_are_counted_or_ignored() {
+        let mut b = Builder::new(7, 1);
+        let calls = feed(
+            &mut b,
+            &[
+                // No thread ran on the CPU yet: the caller is unknown.
+                ready(1, 0, 9, abi::WAKE_REQUEST),
+                ready(2, 1, 5, abi::WAKE_REPLY),
+                ready(3, 1, 5, abi::WAKE_NOTIFY),
+            ],
+        );
+        assert!(calls.is_empty());
+        assert_eq!(b.counts.unmatched_replies, 1);
+    }
+
+    #[test]
+    fn sampling_is_deterministic_and_keeps_about_one_in_n() {
+        let stamps: Vec<Stamp> = (0..4000u64)
+            .flat_map(|i| {
+                [
+                    run(i * 10, 0, 5),
+                    ready(i * 10 + 1, 0, 9, abi::WAKE_REQUEST),
+                    ready(i * 10 + 2, 1, 5, abi::WAKE_REPLY),
+                ]
+            })
+            .collect();
+        let (mut a, mut b) = (Builder::new(3, 10), Builder::new(3, 10));
+        let (x, y) = (feed(&mut a, &stamps), feed(&mut b, &stamps));
+        assert_eq!(x, y);
+        assert!((250..550).contains(&x.len()), "{}", x.len());
+        assert_eq!(a.counts.unsampled + x.len() as u64, 4000);
+        let z = feed(&mut Builder::new(4, 10), &stamps);
+        assert_ne!(x, z);
+    }
+
+    #[test]
+    fn the_table_of_open_calls_is_bounded_and_old_calls_expire() {
+        let mut b = Builder::new(1, 1);
+        let mut out = Vec::new();
+        b.feed(&run(0, 0, 1), &mut out);
+        for i in 0..(OPEN as u64 + 10) {
+            b.feed(
+                &ready(i + 1, 0, 100 + i as u32, abi::WAKE_REQUEST),
+                &mut out,
+            );
+        }
+        assert_eq!(b.open_calls(), OPEN);
+        assert_eq!(b.counts.lost_open, 10);
+        b.expire(10_000_000, 1_000_000);
+        assert_eq!(b.open_calls(), 0);
+        assert_eq!(b.counts.lost_open, 10 + OPEN as u64);
+    }
+
+    #[test]
+    fn the_ids_are_nonzero_and_unique_in_a_trace() {
+        let mut b = Builder::new(0, 1);
+        let mut out = Vec::new();
+        for i in 0..200u64 {
+            for s in [
+                run(i * 10, 0, 5),
+                ready(i * 10 + 1, 0, 9, abi::WAKE_REQUEST),
+                ready(i * 10 + 2, 1, 5, abi::WAKE_REPLY),
+            ] {
+                b.feed(&s, &mut out);
+            }
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        for c in &out {
+            assert!(seen.insert(c.call_id) && seen.insert(c.serve_id));
+            assert_ne!(c.call_id, [0; 8]);
+            assert_ne!(c.serve_id, [0; 8]);
+        }
+    }
+}

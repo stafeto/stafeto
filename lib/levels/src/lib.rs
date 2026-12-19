@@ -503,6 +503,19 @@ pub const LAYERD_REGISTRAR: Row = row(
     How::HeldAtFree,
     "services/layerd/src/main.rs",
 );
+/// The live OpenTelemetry exporter (#952), a POSIX program that init starts when `/etc/otel.conf` is
+/// to be read: it works at level 2 for 100 us of each 10 ms on CPU 0 and at level 1 for the rest of
+/// the period, a share of 1% that no service above it can feel. Without a collector in the file it
+/// reads nothing and sleeps.
+pub const TRACED: Row = row(
+    "traced",
+    2,
+    2,
+    0,
+    budget(0, 100, T10, 1),
+    How::Fixed,
+    "services/init/src/table/net.rs",
+);
 /// The package service.
 pub const PKGD: Row = row("pkgd", 32, 32, 0, None, How::Fixed, PKG_T);
 /// The worker thread of the package service.
@@ -612,6 +625,7 @@ pub const TABLE: &[Row] = &[
     LAYERD_DATA,
     LAYERD_CHANGES,
     LAYERD_REGISTRAR,
+    TRACED,
     PKGD,
     PKGD_WORKER,
     INPUT,

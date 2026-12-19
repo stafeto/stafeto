@@ -516,6 +516,16 @@ fn budgets(
     Ok(())
 }
 
+/// The time budgets of a POSIX record in its start data (serve.rs, `posix_instance`), on the CPUs
+/// of its mask: a program that binds one to its own thread takes it from the start data.
+pub fn posix_budgets(
+    record: &Record,
+    giver: &mut Giver,
+    resource: &Handle<Resource>,
+) -> Result<(), Error> {
+    budgets(record, cpus_of(record), giver, resource)
+}
+
 /// The image of the probe of the service budgets (feature `table-service-budget`): the probe
 /// reads the ticks each service's `serve` budget has charged (`BudgetInfo::ran`), so init gives
 /// it a copy of each, with no right but TRANSFER (enough for `object_info`), under the names
