@@ -41,5 +41,6 @@ break-rx-continuation = []
 break-llq-no-wmb = []
 break-llq-burst = []
 break-llq-no-reserve = []
+break-llq-no-partial = []
 # The model of the device for the tests of a service (`ena::model`).
 model = []

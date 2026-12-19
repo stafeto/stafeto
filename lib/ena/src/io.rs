@@ -283,6 +283,10 @@ pub struct TxSum {
     pub l4: Option<L4>,
     /// The frame is IPv4 with the DF flag, or IPv6.
     pub df: bool,
+    /// The checksum field of the segment holds the sum of the pseudo-header already
+    /// (`l4_csum_partial`): the device does not make it itself and adds the segment to the field.
+    /// Clear, the device sums the pseudo-header from the IP header and the field would count twice.
+    pub l4_partial: bool,
 }
 
 /// The protocol of the segment the device sums.
@@ -679,7 +683,8 @@ impl<P: Platform> Io<P> {
                     | u32::from(sum.df) << 4
                     | l4 << 8
                     | u32::from(sum.l3_sum) << 13
-                    | u32::from(sum.l4.is_some()) << 14;
+                    | u32::from(sum.l4.is_some()) << 14
+                    | u32::from(sum.l4_partial && !cfg!(feature = "break-llq-no-partial")) << 17;
                 w3 |= (push.header.len() as u32) << TX_HEADER_LENGTH_SHIFT;
             }
             if i + 1 == pieces {

@@ -89,6 +89,7 @@ pub fn seed_head(head: &mut [u8], len: usize) -> Option<ena::io::TxSum> {
         l3_sum: false,
         l4: Some(ena::io::L4::Tcp),
         df: head[ETHERNET_HEADER + 6] & 0x40 != 0,
+        l4_partial: true,
     })
 }
 
@@ -116,6 +117,7 @@ pub fn tx_sum_of(frame: &[u8]) -> Option<ena::io::TxSum> {
         l3_sum: false,
         l4: Some(proto),
         df: frame[ETHERNET_HEADER + 6] & 0x40 != 0,
+        l4_partial: true,
     })
 }
 

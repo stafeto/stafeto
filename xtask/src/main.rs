@@ -3884,7 +3884,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 52] = [
+const ENA_BREAKS: [(&str, &str); 53] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -3904,6 +3904,7 @@ const ENA_BREAKS: [(&str, &str); 52] = [
     ("netd", "break-zc-reset-early"),
     ("netd", "break-zc-checks-twice"),
     ("ena", "break-llq-no-reserve"),
+    ("ena", "break-llq-no-partial"),
     ("ena", "break-llq-burst"),
     ("ena", "break-acq-phase"),
     ("ena", "break-aenq-head"),

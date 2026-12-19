@@ -1730,6 +1730,7 @@ mod llq {
             l3_sum: true,
             l4: Some(io::L4::Tcp),
             df: true,
+            l4_partial: true,
         };
         let header = frame(1, 54);
         for (k, sum) in [sum, sum, TxSum::default()].into_iter().enumerate() {
@@ -1765,6 +1766,7 @@ mod llq {
             l3_sum: true,
             l4: Some(io::L4::Tcp),
             df: true,
+            l4_partial: true,
         };
         let header = frame(1, 54);
         assert!(io.tx_push(&Push {
@@ -1784,7 +1786,11 @@ mod llq {
         assert_eq!(first[1] >> 8 & 0x1F, 12);
         assert_ne!(first[1] & 1 << 13, 0);
         assert_ne!(first[1] & 1 << 14, 0);
-        assert_eq!(first[1] & 1 << 17, 0, "the device sums the whole segment");
+        assert_ne!(
+            first[1] & 1 << 17,
+            0,
+            "the field holds the sum of the pseudo-header"
+        );
         assert_eq!(first[1] >> io::TX_REQ_ID_LO_SHIFT, 7);
     }
 
