@@ -964,6 +964,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         routed.set_share(budgets.consumer_share_ns());
         routed.set_offload(txsum);
         routed.queue_padding = zc && settings.zcpad == Some(true);
+        routed.pair_bells = settings.pairbells == Some(true);
         if settings.jumbo() {
             routed.set_jumbo();
         }
@@ -1129,6 +1130,7 @@ fn say_cost() {
         at(Counter::EndTxBell),
         at(Counter::ConsumerWake)
     );
+    rt::println!("net: cost bb {}", at(Counter::BothBells));
     // The time of the switch thread is read now: the stack thread's snapshot of it is old.
     // The values the stack thread leaves in its snapshots are as old as its last one, and under
     // load that thread hardly runs: `net: cost ts` once gave 0.59 us an answer for a true 1.80.

@@ -111,6 +111,7 @@ pub struct Routed {
     /// The entries the rings themselves refused (`Tx::Refused`), apart from `tables.refused`.
     ring_refused: u64,
     pub queue_padding: bool,
+    pub pair_bells: bool,
     /// The buffers of the queue of sending on each account.
     inflight: [u16; MAX_CONSUMERS + 1],
     /// The epoch of the wire the accounts were last made for: a new one returned every buffer
@@ -176,6 +177,7 @@ impl Routed {
             scratch: [0; BIG_FRAME_MAX],
             ring_refused: 0,
             queue_padding: false,
+            pair_bells: false,
             inflight: [0; MAX_CONSUMERS + 1],
             epoch: 0,
             period: Period::new(),
@@ -398,7 +400,7 @@ impl Routed {
             more = idle;
         }
         out.poll = self.polling && !more;
-        let bells = wire.bells(lane);
+        let bells = wire.bells(lane, self.pair_bells);
         out.why = More {
             rx: more_rx,
             consumers: more_c,
