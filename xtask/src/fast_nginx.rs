@@ -1490,7 +1490,7 @@ const POKED_SLACK: u64 = 1;
 pub fn check_wakes(w: &Wakes) -> Result<(), String> {
     if w.sleeps < WAKES_MIN {
         return Err(format!(
-            "the worker slept {} times, wanted {WAKES_MIN}",
+            "{TIMING_MARK}the worker slept {} times, wanted {WAKES_MIN}",
             w.sleeps
         ));
     }
@@ -1507,7 +1507,7 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
     // answers do not wait for its timer. The pauses of step 5 carry answers, so rounds are seen.
     if w.rounds < WAKES_MIN {
         return Err(format!(
-            "{} rounds of the worker ended with frames in TX, wanted {WAKES_MIN}",
+            "{TIMING_MARK}{} rounds of the worker ended with frames in TX, wanted {WAKES_MIN}",
             w.rounds
         ));
     }
