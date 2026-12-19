@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! Deadline capture (#953). One bounded tail per source, SHA-256 over
+//! the complete header and records, one stored gzip member.
+
+use super::*;
+use core::sync::atomic::{
+    AtomicU64,
+    Ordering::{Acquire, Release},
+};
+use rt::handle::Memory;
+use sha2::{Digest, Sha256};
+use trace::timeline::*;
+
+static BUFFERS: Shared<Buffers> = Shared(UnsafeCell::new(Buffers {
+    bytes: [0; LIMIT],
+    gzip: [0; pcfold::gzip_len(LIMIT)],
+}));
+struct Buffers {
+    bytes: [u8; LIMIT],
+    gzip: [u8; pcfold::gzip_len(LIMIT)],
+}
+
+struct Writer<'a> {
+    out: &'a mut [u8],
+    pos: usize,
+}
+
+impl Writer<'_> {
+    fn word(&mut self, x: u64) {
+        self.out[self.pos..self.pos + 8].copy_from_slice(&x.to_le_bytes());
+        self.pos += 8;
+    }
+    fn event(&mut self, pair: [u64; 2], arm: u64, cut: u64) -> Option<()> {
+        if pair[0] >= cut {
+            return None;
+        }
+        if pair[0] >= arm {
+            self.out[self.pos..self.pos + EVENT].copy_from_slice(&pack(pair, arm)?);
+            self.pos += EVENT;
+        }
+        Some(())
+    }
+}
+
+fn capture(
+    log: &Handle<Resource>,
+    rings: &Streams,
+    arm: u64,
+    cut: u64,
+    buf: &mut [u8],
+) -> Option<usize> {
+    let mut batch = [[0; 2]; abi::STAMPS_BATCH];
+    let cpus = (0..CPUS_MAX)
+        .take_while(|&i| sys::cpu_info(i as u64).is_ok())
+        .count();
+    if cpus == 0 {
+        return None;
+    }
+    let sources = cpus + STREAMS;
+    let keep = ((LIMIT - 48 - 32 - sources * 24) / (EVENT * sources)) as u64;
+    let mut w = Writer { out: buf, pos: 0 };
+    for value in [
+        u64::from_le_bytes(*b"STAFETL1"),
+        time::frequency(),
+        arm,
+        cut,
+        cpus as u64,
+        rings.epoch.load(Acquire),
+    ] {
+        w.word(value);
+    }
+    for i in 0..sources {
+        let base = w.pos;
+        w.pos += 24;
+        let (head, uncertain) = if i < cpus {
+            let cpu = i as u64;
+            let head = sys::stamps_read(log, cpu, 0, false, &mut batch).ok()?.head;
+            let mut next = head.saturating_sub(keep);
+            while next < head {
+                let b = sys::stamps_read(log, cpu, next, false, &mut batch).ok()?;
+                if b.head != head
+                    || b.count == 0
+                    || b.count > abi::STAMPS_BATCH as u64
+                    || b.torn != 0
+                    || next.checked_add(b.count)? != b.next
+                    || b.next > head
+                {
+                    return None;
+                }
+                for &pair in &batch[..b.count as usize] {
+                    w.event(pair, arm, cut)?;
+                }
+                next = b.next;
+            }
+            (head, 0)
+        } else {
+            let ring = &rings.rings[i - cpus];
+            let head = ring.head.load(Acquire);
+            let end = head.saturating_sub(1);
+            for n in end.saturating_sub(keep)..end {
+                w.event(ring.read(n), arm, cut)?;
+            }
+            if ring.head.load(Acquire) != head {
+                return None;
+            }
+            (head, head.min(1))
+        };
+        let end = w.pos;
+        w.pos = base;
+        w.word(head);
+        w.word(uncertain);
+        w.word(((end - base - 24) / EVENT) as u64);
+        w.pos = end;
+    }
+    let hash = Sha256::digest(&w.out[..w.pos]);
+    w.out[w.pos..w.pos + 32].copy_from_slice(&hash);
+    Some(w.pos + 32)
+}
+
+// QEMU: another client makes timer wakes and bounded switch passes.
+// Its final end carries a sentinel; the newest reservation is a guard.
+fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
+    streams.epoch.store(1, Release);
+    let ring = &streams.rings[0];
+    loop {
+        s.sleep(2_000_000);
+        // The workload uses the planned end even when the control
+        // deliberately closes the producer gate early.
+        // SAFETY: the gate mapping spans a full page.
+        let cut = unsafe { &*((GATE + 8) as *const AtomicU64) }.load(Acquire);
+        if cut == 0 || cut == u64::MAX {
+            continue;
+        }
+        ring.point(gate, time::now(), BEGIN, 1);
+        s.sleep(1_000_000);
+        if time::now() + time::ns_to_ticks(25_000_000) >= cut {
+            ring.point(gate, time::now(), END, 0x1234);
+            ring.point(gate, time::now(), BEGIN, 0);
+            s.sleep(50_000_000);
+            ring.point(gate, time::now(), END, 0);
+            return Some(());
+        }
+        ring.point(gate, time::now(), END, 2);
+    }
+}
+
+pub(super) fn run() -> Option<()> {
+    let mut start = rt::startup().ok()?;
+    rt::console::set(start.take::<Resource>("console").ok()?);
+    let log = start.take::<Resource>("log").ok();
+    let sleeper = Sleeper::new()?;
+    for (name, at, len, write) in [
+        ("tl-ring", AT, BYTES, log.is_none()),
+        ("tl-gate", GATE, 4096, log.is_some()),
+    ] {
+        let mem = start.take::<Memory>(name).ok()?;
+        let access = if write {
+            abi::Access::ReadWrite
+        } else {
+            abi::Access::Read
+        };
+        sys::mem_map(&start.process, &mem, 0, len, at, access).ok()?;
+    }
+    // SAFETY: both aligned atomic objects are mapped through process exit.
+    let (streams, gate) = unsafe { (&*(AT as *const Streams), &*(GATE as *const AtomicU64)) };
+    let Some(log) = log else {
+        return workload(&sleeper, streams, gate);
+    };
+    gate.store(u64::MAX, Release);
+    while streams.epoch.load(Acquire) == 0
+        || (!cfg!(feature = "check") && streams.burst.load(Acquire) == 0)
+    {
+        sleeper.sleep(100_000_000);
+    }
+    let epoch = streams.epoch.load(Acquire);
+    let arm = time::now();
+    let cut = if cfg!(feature = "check") {
+        arm.checked_add(time::ns_to_ticks(250_000_000))?
+    } else {
+        let Some(cut) = deadline(streams.burst.load(Acquire), arm, time::frequency()) else {
+            rt::println!("timeline: missed pre-ceiling arming interval");
+            return None;
+        };
+        cut
+    };
+    sys::stamps_deadline(&log, cut).ok()?;
+    let early = if cfg!(feature = "break-timeline-tail") {
+        time::ns_to_ticks(60_000_000)
+    } else {
+        0
+    };
+    gate.store(cut - early, Release);
+    if cfg!(feature = "check") {
+        // SAFETY: the controller owns the writable gate page.
+        unsafe { &*((GATE + 8) as *const AtomicU64) }.store(cut, Release);
+    }
+    sleeper.sleep(time::ticks_to_ns(cut - arm) + 100_000_000);
+    // SAFETY: only this thread writes either buffer.
+    let work = unsafe { &mut *BUFFERS.0.get() };
+    let result = (time::now() >= cut).then(|| capture(&log, streams, arm, cut, &mut work.bytes));
+    sys::stamps_deadline(&log, u64::MAX).ok()?;
+    gate.store(u64::MAX, Release);
+    let n = result??;
+    if cfg!(feature = "check") {
+        let mut batch = [[0; 2]; abi::STAMPS_BATCH];
+        let before = sys::stamps_read(&log, 0, 0, false, &mut batch).ok()?.head;
+        sleeper.sleep(10_000_000);
+        if sys::stamps_read(&log, 0, 0, false, &mut batch).ok()?.head <= before {
+            return None;
+        }
+    }
+    if streams.epoch.load(Acquire) != epoch {
+        return None;
+    }
+    let z = pcfold::gzip_stored(&work.bytes[..n], &mut work.gzip)?;
+    for i in 0..if cfg!(feature = "check") { 1 } else { COPIES } {
+        if i > 0 {
+            sleeper.sleep(COPY_GAP_NS);
+        }
+        emit(&sleeper, &work.gzip[..z]);
+    }
+    rt::println!("timeline done");
+    Some(())
+}

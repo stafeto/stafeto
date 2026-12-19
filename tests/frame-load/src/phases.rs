@@ -19,7 +19,11 @@ pub const PHASE_NS: u64 = PERIODS * PERIOD_NS;
 /// so that a phase counts the frames of the periods between: 240 less the start-up (see
 /// `startup_periods`).
 pub const SETTLE_NS: u64 = 50_000_000;
-pub const READ_BEFORE_END_NS: u64 = 5_000_000;
+/// The client closes the window of a scene at the end of the phase, and the conductor's read of its
+/// counters has to come before that: a wake-up of its timer that the host makes late (the CPU idles
+/// in the phases full and direct, and the guest clock follows the host's) finds the window gone,
+/// and the report has no line of it. The margin is above the 16 ms the timer was seen late.
+pub const READ_BEFORE_END_NS: u64 = 20_000_000;
 
 /// The periods of a phase the counters do not see: the settle at the start and the margin before
 /// the end, in whole periods.

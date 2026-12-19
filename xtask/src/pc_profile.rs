@@ -890,6 +890,59 @@ pub fn capture() -> Result<(), String> {
     Ok(())
 }
 
+/// The writer and reader run in separate address spaces at level two.
+pub fn timeline() -> Result<(), String> {
+    crate::net_probe::timeline_virtio()?;
+    const fn programs(broken: bool) -> [ImageProgram; 4] {
+        let features: &'static [&str] = if broken {
+            &["timeline", "check", "break-timeline-tail"]
+        } else {
+            &["timeline", "check"]
+        };
+        [
+            (
+                "init",
+                "init",
+                INIT_STACK_SIZE,
+                &["table-pc-probe", "timeline"],
+            ),
+            ("uart", "uart", UART_STACK_SIZE, &[]),
+            ("tl-load", "pc-capture", SVC_STACK_SIZE, features),
+            ("pc-probe", "pc-capture", SVC_STACK_SIZE, features),
+        ]
+    }
+    const GOOD: [ImageProgram; 4] = programs(false);
+    const BAD: [ImageProgram; 4] = programs(true);
+    let kernel = build(Variant::Stamps)?;
+    for broken in [false, true] {
+        let name = if broken {
+            "boot-timeline-break.img"
+        } else {
+            "boot-timeline.img"
+        };
+        let image = build_boot_image(name, if broken { &BAD } else { &GOOD }, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+        let waited = run.expect_seen("timeline done", Duration::from_secs(60));
+        let output = run.stop();
+        let text = output.lines.join("\n");
+        std::fs::write(target_dir().join(format!("{name}.log")), &text)
+            .map_err(|e| e.to_string())?;
+        waited?;
+        let record = crate::aws::records(&text)
+            .remove("timeline.tl")
+            .ok_or("missing timeline.tl")?;
+        let file = crate::net_trace::perfetto::timeline_check(&record, broken)?;
+        if !broken {
+            std::fs::write(target_dir().join("timeline.tl"), record).map_err(|e| e.to_string())?;
+            std::fs::write(target_dir().join("trace.pftrace"), file).map_err(|e| e.to_string())?;
+        }
+    }
+    println!("trace-timeline: CPU and switch slices, final pass and missing-tail control passed");
+    Ok(())
+}
+
 /// `cargo xtask pc-profile`.
 pub fn probe() -> Result<(), String> {
     let summary = run_probe(Variant::StampsPc)?;
@@ -1060,21 +1113,32 @@ type Sections = BTreeMap<String, Vec<u8>>;
 
 fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
     let mut out = Vec::new();
-    for (label, features) in [("normal", None), ("ktest", Some("ktest"))] {
+    // The kernel, the kernel with its tests, and the programs that serve the names of the spans
+    // (#952): init in its default table and in that of the network, and the process service.
+    // `kcore` and `lib/rt` are linked into them.
+    let builds: [(&str, &str, Option<&str>, &str); 4] = [
+        ("normal", "kernel", None, crate::KERNEL_TARGET),
+        ("ktest", "kernel", Some("ktest"), crate::KERNEL_TARGET),
+        ("init", "init", None, "aarch64-unknown-none"),
+        (
+            "process service",
+            "posix-process-service",
+            None,
+            "aarch64-unknown-none",
+        ),
+    ];
+    for (label, package, features, target_triple) in builds {
         let target = tree.join("target").join("identity");
         let mut cmd = crate::cargo();
         cmd.current_dir(tree)
             .env("CARGO_TARGET_DIR", &target)
-            .args(["build", "--package", "kernel", "--release", "--target"])
-            .arg(crate::KERNEL_TARGET);
+            .args(["build", "--package", package, "--release", "--target"])
+            .arg(target_triple);
         if let Some(f) = features {
             cmd.args(["--features", f]);
         }
         run_cmd(&mut cmd)?;
-        let elf = target
-            .join(crate::KERNEL_TARGET)
-            .join("release")
-            .join("kernel");
+        let elf = target.join(target_triple).join("release").join(package);
         out.push((label.to_owned(), code_sections(&elf)?));
     }
     Ok(out)
@@ -1123,7 +1187,7 @@ pub fn identity(args: &[String]) -> Result<(), String> {
         if differences.is_empty() {
             let bytes: usize = ours[0].1.values().map(Vec::len).sum();
             println!(
-                "pc-identity: the executable sections of the normal and the test kernel match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
+                "pc-identity: the executable sections of the normal and the test kernel, init and the process service match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
             );
             Ok(())
         } else {

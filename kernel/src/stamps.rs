@@ -164,11 +164,11 @@ pub fn pc_entered(thread: NonNull<Thread>, now: u64) {
     #[cfg(feature = "stamps-pc")]
     {
         let pc = &crate::local::local().stamps.pc;
-        if pc.ring.is_live() && pc.sampler.take(now, pc_period()) {
+        if pc.ring.is_live() && before_cut(now) && pc.sampler.take(now, pc_period()) {
             // SAFETY: the running thread is alive and holds its process.
             let (elr, process) = unsafe {
                 let t = thread.as_ref();
-                (t.regs.elr, crate::process::serial(t.process()))
+                (t.regs.elr, crate::process::serial(t.process()) as u16)
             };
             let elr = if cfg!(feature = "break-pc-address") {
                 elr.wrapping_add(0x10_0000)
@@ -211,7 +211,25 @@ fn put(point: u8, key: u32) {
 #[inline(always)]
 fn record(s: &Stamps, point: u8, key: u32) {
     let cpu = crate::arch::cpu::this().index() as u8;
-    s.ring.push(crate::arch::timer::now(), point, cpu, key);
+    let now = crate::arch::timer::now();
+    if before_cut(now) {
+        s.ring.push(now, point, cpu, key);
+    }
+}
+
+#[cfg(feature = "stamps")]
+static STOP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+
+#[cfg(feature = "stamps")]
+pub fn deadline(ticks: u64) {
+    STOP.store(ticks, core::sync::atomic::Ordering::Release);
+}
+
+#[cfg(feature = "stamps")]
+#[inline(always)]
+fn before_cut(now: u64) -> bool {
+    // The deadline carries no other data.
+    now < STOP.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// An interrupt of line `intid` came in (not an SGI).

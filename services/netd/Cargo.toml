@@ -107,6 +107,7 @@ limit-1280 = []
 # `profile`: the counters of the profile of a request (profile.rs), printed
 # once a second, for the measurement of where the time of a request goes.
 profile = ["split"]
+timeline = ["profile", "dep:trace"]
 steps = ["rt/step-stats"]
 # `instances-2` and `instances-4`: how many stack instances the service has room for in its
 # `.bss` (each takes about 19 MiB); without either, one. The images of the shell and of the

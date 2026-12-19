@@ -674,6 +674,8 @@ pub struct Record {
     pub log: bool,
     /// Gives the shell a KSTATS resource for non-destructive tracing.
     pub trace: bool,
+    #[cfg(feature = "timeline")]
+    pub timeline: Option<TimelineRole>,
     pub windows: &'static [Window],
     pub bindings: &'static [Binding],
     /// The services it may connect to, by name.
@@ -828,6 +830,8 @@ impl Record {
         console: false,
         log: false,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &[],
@@ -1439,6 +1443,25 @@ pub fn start_data_names(r: &Record) -> usize {
         + r.dma.len()
         + r.budgets.len()
         + posix
+        + 2 * usize::from(timeline_objects(r))
+}
+
+/// Keep timeline rights separate from the log and scheduling policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineRole {
+    Reader,
+    Writer,
+}
+
+fn timeline_objects(_r: &Record) -> bool {
+    #[cfg(feature = "timeline")]
+    {
+        _r.timeline.is_some()
+    }
+    #[cfg(not(feature = "timeline"))]
+    {
+        false
+    }
 }
 
 /// The label init binds line `i` of `r` through (serve.rs, `objects`):
@@ -1836,6 +1859,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-focus-top") as usize
     + cfg!(feature = "table-net") as usize
     + cfg!(feature = "table-net-probe") as usize
+    + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -1990,6 +2014,7 @@ const _: () = assert!(
     feature = "table-focus-top",
     feature = "table-net",
     feature = "table-net-probe",
+    feature = "table-net-traced",
     feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
     feature = "table-pci-walk-qemu",
@@ -2215,6 +2240,8 @@ pub const TABLE: &[Record] = focus::TOP_TABLE;
 pub const TABLE: &[Record] = net::NET_TABLE;
 #[cfg(feature = "table-net-probe")]
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
+#[cfg(feature = "table-net-traced")]
+pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
 #[cfg(feature = "table-net-vz")]
@@ -2367,6 +2394,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     aws::TABLE,
     aws::QEMU_TABLE,
     net::NET_TABLE,
+    net::NET_TRACED_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
     net::NET_VZ2_TABLE,
@@ -2633,6 +2661,8 @@ mod tests {
             console: false,
             log: false,
             trace: false,
+            #[cfg(feature = "timeline")]
+            timeline: None,
             windows: &[],
             bindings: &[],
             connects: &[],

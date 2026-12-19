@@ -899,7 +899,8 @@ pub fn is_aws_image(name: &str) -> bool {
 /// The image whose tree and packages `name` has: the images of the probe `layer-cli` are the image of
 /// the try-out on QEMU with files of their own (`layer_cli::extra_files`), so that the probe and
 /// `net-try` write no file together; the images of `switch-response` are the same image with the
-/// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`).
+/// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`); the
+/// images of `otel-live` are the image of the shell with the network and `traced`.
 pub fn twin(name: &str) -> &str {
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
@@ -910,6 +911,8 @@ pub fn twin(name: &str) -> &str {
         || crate::net_restart::is_image(name)
     {
         crate::net_try::IMAGE
+    } else if crate::otel_live::is_image(name) {
+        crate::net::IMAGE
     } else {
         name
     }

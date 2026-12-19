@@ -93,6 +93,8 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_DMA_PAGES => dma_pages(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
+        #[cfg(feature = "stamps")]
+        abi::INFO_PROCESS_SERIAL => process_serial(thread, a),
         _ => Err(Error::InvalidArgs),
     }
 }
@@ -318,6 +320,14 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 #[cfg(feature = "stamps")]
 fn stamps_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
+    // STAMPS_DEADLINE is every bit set, so it is tested before the bit of THREAD_PROCESS.
+    if a[2] == abi::STAMPS_DEADLINE {
+        crate::stamps::deadline(a[3]);
+        return Ok(Values::none());
+    }
+    if a[2] & abi::STAMPS_THREAD_PROCESS != 0 {
+        return thread_process(a);
+    }
     // The counters and the serial of a process go in registers.
     let in_registers =
         a[2] & (abi::STAMPS_PC | abi::STAMPS_PC_STATS | abi::STAMPS_PC_PROCESS) > abi::STAMPS_PC;
@@ -339,6 +349,29 @@ fn stamps_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     Ok(Values::new(&[b.count, b.next, b.head, b.torn]))
 }
 
+/// STAMPS with `STAMPS_THREAD_PROCESS`: x3 is a thread number of the system table, and the reply
+/// is the serial of the process of the thread that holds the number now, 0 for a free number.
+/// x2 holds no other bit. INVALID_ARGS for a number the table has no place for. O(1) under OBJ.
+#[cfg(feature = "stamps")]
+fn thread_process(a: &Args) -> Result<Values, Error> {
+    if a[2] != abi::STAMPS_THREAD_PROCESS || a[3] >= thread::THREADS as u64 {
+        return Err(Error::InvalidArgs);
+    }
+    // SAFETY: a taken number holds a live thread, which holds its process.
+    let serial = sched::thread_on(a[3] as usize)
+        .map_or(0, |t| process::serial(unsafe { t.as_ref() }.process()));
+    Ok(Values::new(&[u64::from(serial)]))
+}
+
+/// PROCESS_SERIAL (the feature `stamps`): x2 reserved; the serial of the process, which its
+/// handle must hold with MANAGE: the creator of a process sees it, and nobody else.
+#[cfg(feature = "stamps")]
+fn process_serial(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    reserved_arg(a[2])?;
+    let p = lookup(thread, a[0], Rights::MANAGE, Object::process)?;
+    Ok(Values::new(&[u64::from(process::serial(p))]))
+}
+
 /// STAMPS with `STAMPS_PC` (the feature `stamps-pc`): the samples of the
 /// program counter of CPU `cpu` from `first` on, or with `STAMPS_PC_STATS`
 /// the counters of its sampler, or with `STAMPS_PC_PROCESS` the serial of the
@@ -351,7 +384,9 @@ fn pc_info(thread: NonNull<Thread>, a: &Args, cpu: usize, first: u64) -> Result<
             Ok(t) => unsafe { t.as_ref() }.process(),
             Err(_) => lookup(thread, a[3], Rights::NONE, Object::process)?,
         };
-        return Ok(Values::new(&[u64::from(crate::process::serial(process))]));
+        return Ok(Values::new(&[u64::from(
+            crate::process::serial(process) as u16
+        )]));
     }
     if a[2] & abi::STAMPS_PC_STATS != 0 {
         let counts = crate::stamps::pc_stats(cpu).ok_or(Error::InvalidArgs)?;

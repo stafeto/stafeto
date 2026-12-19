@@ -490,6 +490,14 @@ impl Credentials {
         }
     }
 }
+/// SERIALS (number 5, one of the gaps below 64; built only with the service feature `trace`): the
+/// serials the kernel gave to the processes of the live records, as `proto_wire::serials` has them
+/// (triples: the serial, the PID and the name of the record), from the record index in the body,
+/// like `List`. It is no enum member: a service without the feature has no code for it. Only a
+/// process with the effective user 0 and the record of init's table named `traced` may ask (PERMISSION for any other): the serials show the
+/// order in which processes were made.
+pub const SERIALS: u16 = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Method {

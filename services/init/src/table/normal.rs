@@ -33,6 +33,8 @@ pub const TABLE: &[Record] = &[
         console: true,
         log: true,
         trace: false,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[Window {
             name: "regs",
             base: PL011,
@@ -78,6 +80,8 @@ pub const TABLE: &[Record] = &[
         console: true,
         log: false,
         trace: true,
+        #[cfg(feature = "timeline")]
+        timeline: None,
         windows: &[],
         bindings: &[],
         connects: &["uart"],

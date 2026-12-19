@@ -90,9 +90,9 @@ const POST_US: u64 = us(2 * STEP + KERNEL + C_IPC);
 /// row and the service's own count of the bands of the screen).
 const FULL_BANDS_MAX: u64 = 45;
 /// The frames of a phase of 240 periods: the counters start 50 ms after the
-/// phase starts and are read 5 ms before it ends, which leaves about 237.
-const FRAMES_MIN: u64 = 230;
-const FRAMES_MAX: u64 = 242;
+/// phase starts and are read 20 ms before it ends, which leaves about 236.
+const FRAMES_MIN: u64 = 229;
+const FRAMES_MAX: u64 = 241;
 /// The frames the whole screen under all the loads must still make: half of the
 /// periods.
 const STRESS_FRAMES_MIN: u64 = PERIODS / 2;
@@ -1977,16 +1977,16 @@ mod tests {
             .find(|l| l.starts_with("frame-probe: files: "))
             .unwrap();
         assert!(
-            line.contains("227 frames (the device's stalls, 130.89 and 56.99 ms: emulator main loop; floor 224 = 240 - 3 start-up - 10 covered - 2 missed - 1, excused)"),
+            line.contains("227 frames (the device's stalls, 130.89 and 56.99 ms: emulator main loop; floor 223 = 240 - 4 start-up - 10 covered - 2 missed - 1, excused)"),
             "{line}"
         );
     }
 
     #[test]
     fn a_count_of_frames_below_the_floor_fails() {
-        let lines = files_with_stalls(223, &[(130_350, 130_893), (56_437, 56_993)], 2);
+        let lines = files_with_stalls(222, &[(130_350, 130_893), (56_437, 56_993)], 2);
         let e = verdict(&lines, true).unwrap_err();
-        assert!(e.starts_with("files: 223 frames of 240 periods"), "{e}");
+        assert!(e.starts_with("files: 222 frames of 240 periods"), "{e}");
     }
 
     #[test]

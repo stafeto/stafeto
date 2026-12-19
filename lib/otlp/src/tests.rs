@@ -161,3 +161,39 @@ fn input_and_batch_limits() {
         Err(Error::BatchFull)
     );
 }
+
+#[test]
+fn the_independent_reader_reads_what_the_encoder_wrote() {
+    let attrs = [("n", Value::Int(-3)), ("k", Value::Text("v"))];
+    let span = Span {
+        parent: Some(*b"parent01"),
+        attributes: &attrs,
+        ..sample()
+    };
+    let mut out = [0; 512];
+    let n = encode(
+        &mut out,
+        "svc",
+        &[("r", Value::Int(1))],
+        "sc",
+        &[span, sample()],
+    )
+    .unwrap();
+    let got = decode::request(&out[..n]).unwrap();
+    assert_eq!(got.service, "svc");
+    assert_eq!(got.scope, "sc");
+    assert_eq!(got.resource_attributes, [("r".into(), decode::Any::Int(1))]);
+    assert_eq!(got.spans.len(), 2);
+    assert_eq!(got.spans[0].parent, Some(*b"parent01"));
+    assert_eq!(
+        got.spans[0].attributes[0],
+        ("n".into(), decode::Any::Int(-3))
+    );
+    assert_eq!(got.spans[1].parent, None);
+    assert_eq!(got.spans[1].end_unix_ns, 2);
+    // Every truncation is refused or reads fewer fields; none panics.
+    for cut in 0..n {
+        let _ = decode::request(&out[..cut]);
+    }
+    assert!(decode::request(&out[..n - 1]).is_err());
+}
