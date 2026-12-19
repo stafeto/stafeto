@@ -32,11 +32,24 @@ use proto_process::{
     Selector, WCONTINUED, WEXITED, WSTOPPED, WaitResult,
 };
 
-/// Whether a process with `credentials` may ask for the serials of the processes (SERIALS, feature
-/// `trace` of the service): the superuser alone. The serials come in the order the processes were
-/// made, which tells the asker how many processes the system made before its own.
-pub fn may_ask_serials(credentials: &Credentials) -> bool {
-    credentials.words()[1] == 0
+/// The record init's table names for the program that reads the traces (`traced`, #952).
+pub const TRACE_RECORD: &[u8] = b"traced";
+
+/// Whether a record may ask for the serials of the processes (SERIALS, feature `trace` of the
+/// service): one with the effective user 0, and the record of init's table named `traced`, which
+/// holds the resource `trace` and runs as nobody. A record of init's table is the root of its own
+/// expenditure (`root_pid` is its own PID), which a record that Spawn made never is: it takes its
+/// parent's, so a user program that names its child `traced` gets nothing. The serials come in the
+/// order the processes were made, which tells the asker how many processes the system made before
+/// its own.
+pub fn may_ask_serials(
+    credentials: &Credentials,
+    own_pid: u32,
+    root_pid: u32,
+    name: &[u8; proto_process::NAME_LEN],
+) -> bool {
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    credentials.words()[1] == 0 || (root_pid == own_pid && &name[..len] == TRACE_RECORD)
 }
 
 /// The children of one record at most, its zombies among them, until
@@ -2298,12 +2311,39 @@ mod tests {
 mod serials_tests {
     use super::*;
 
+    fn name(text: &[u8]) -> [u8; proto_process::NAME_LEN] {
+        let mut n = [0; proto_process::NAME_LEN];
+        n[..text.len()].copy_from_slice(text);
+        n
+    }
+
     #[test]
-    fn only_the_superuser_may_ask_for_serials() {
-        assert!(may_ask_serials(&Credentials::ROOT));
-        assert!(!may_ask_serials(&Credentials::NOBODY));
-        let mut user = Credentials::ROOT;
-        user.euid = 1000;
-        assert!(!may_ask_serials(&user));
+    fn only_the_superuser_and_the_record_of_traced_may_ask_for_serials() {
+        let user = name(b"sh");
+        assert!(may_ask_serials(&Credentials::ROOT, 5, 1, &user));
+        assert!(!may_ask_serials(&Credentials::NOBODY, 5, 5, &user));
+        let mut other = Credentials::ROOT;
+        other.euid = 1000;
+        assert!(!may_ask_serials(&other, 5, 1, &user));
+        // The record of init's table named traced (its root is itself) runs as nobody.
+        assert!(may_ask_serials(
+            &Credentials::NOBODY,
+            5,
+            5,
+            &name(b"traced")
+        ));
+        // A child that a user program named traced took its parent's root.
+        assert!(!may_ask_serials(
+            &Credentials::NOBODY,
+            9,
+            5,
+            &name(b"traced")
+        ));
+        assert!(!may_ask_serials(
+            &Credentials::NOBODY,
+            5,
+            5,
+            &name(b"traced2")
+        ));
     }
 }

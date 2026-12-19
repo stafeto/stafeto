@@ -4188,7 +4188,7 @@ impl Processes {
 
     /// SERIALS (feature `trace`, #952): the serials the kernel gave to the processes of the
     /// records, with their PIDs and names, from the record index of the body, in pages of
-    /// `serials::PAGE` entries; `serials::END` ends the table. Only the superuser may ask (PERMISSION).
+    /// `serials::PAGE` entries; `serials::END` ends the table. Only the superuser and the record of `traced` may ask (PERMISSION).
     #[cfg(feature = "trace")]
     fn serials(&self, index: usize, r: &mut Request<'_>) -> Answer {
         use proto_wire::serials::{self, Entry};
@@ -4196,10 +4196,14 @@ impl Processes {
         if cfg!(feature = "break-serials-off") {
             return Answer::Status(Status::UnknownMethod);
         }
-        let allowed = self
-            .records
-            .get(index)
-            .is_some_and(|caller| records::may_ask_serials(&caller.credentials));
+        let allowed = self.records.get(index).is_some_and(|caller| {
+            records::may_ask_serials(
+                &caller.credentials,
+                caller.label.pid(),
+                caller.root.pid,
+                &caller.name,
+            )
+        });
         if !allowed {
             return refuse(proto_process::PERMISSION);
         }
