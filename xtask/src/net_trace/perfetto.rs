@@ -296,7 +296,7 @@ pub(super) fn frequency(text: &str) -> Result<u64, String> {
     Ok(hz.unwrap_or(24_000_000))
 }
 
-fn timeline_log(data: &[u8]) -> Result<String, String> {
+fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
     if data.len() < 80 || data.len() > LIMIT || !data.starts_with(b"STAFETL1") {
         return Err("invalid timeline header".into());
     }
@@ -317,6 +317,8 @@ fn timeline_log(data: &[u8]) -> Result<String, String> {
     }
     let mut text = format!("tr timeline 0 0 0 {hz:x}\n");
     let mut counts = [0; 2];
+    let mut first = None;
+    let mut rx = 0u64;
     for i in 0..cpus + STREAMS {
         let (made, boundary, n) = (
             take(&mut rest, 8)?,
@@ -368,6 +370,12 @@ fn timeline_log(data: &[u8]) -> Result<String, String> {
                 return Err(format!("invalid timeline event on {label}"));
             }
             previous = tick;
+            if i == cpus {
+                first.get_or_insert(tick);
+                if id == END {
+                    rx += packed & 32767;
+                }
+            }
             counts[usize::from(kernel)] += 1;
             writeln!(text, "tr {label} {id:x} {tick:x} {:x}", packed as u32).unwrap();
         }
@@ -375,18 +383,28 @@ fn timeline_log(data: &[u8]) -> Result<String, String> {
     if !rest.is_empty() || counts.contains(&0) {
         return Err("incomplete timeline".into());
     }
+    if let Some(rate) = ceiling {
+        // Include silence through the cut, even if the last RX is old.
+        let duration = cut - first.ok_or("missing switch tail")?;
+        let observed = rx as f64 * hz as f64 / duration as f64;
+        if !rate.is_finite() || rate <= 0.0 || observed < rate / 4.0 {
+            return Err(format!(
+                "timeline: switch RX {observed:.1} frames/s; need at least 1/4 of the calibration ceiling ({rate:.1} requests/s); check the load window"
+            ));
+        }
+    }
     Ok(text)
 }
 
-pub(crate) fn timeline(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn timeline(data: &[u8], ceiling: f64) -> Result<Vec<u8>, String> {
     let mut trace = Trace::default();
-    trace.log("", &timeline_log(data)?)?;
+    trace.log("", &timeline_log(data, Some(ceiling))?)?;
     Ok(trace.encode())
 }
 
 pub(crate) fn timeline_check(data: &[u8], broken: bool) -> Result<Vec<u8>, String> {
     let mut trace = Trace::default();
-    trace.log("", &timeline_log(data)?)?;
+    trace.log("", &timeline_log(data, None)?)?;
     for name in ["CPU 0", "netd-switch pass"] {
         let track = trace
             .tracks
@@ -420,7 +438,7 @@ pub(super) fn command(args: &[String]) -> Result<(), String> {
     for (i, path) in files.iter().enumerate() {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = if data.starts_with(b"STAFETL1") {
-            timeline_log(&data)?
+            timeline_log(&data, None)?
         } else {
             String::from_utf8(data).map_err(|e| e.to_string())?
         };
@@ -466,10 +484,17 @@ mod tests {
         let mut valid = make(14, 19, 2);
         assert!(timeline_check(&valid, false).is_ok());
         assert!(timeline_check(&valid, true).is_err());
+        assert!(timeline(&make(24_000_011, 19, 2), 16000.0).is_ok());
+        assert!(
+            timeline(&make(48_000_011, 19, 2), 16000.0)
+                .unwrap_err()
+                .contains("switch RX")
+        );
+        assert!(timeline(&valid, f64::NAN).is_err());
         valid[10] ^= 1;
-        assert!(timeline(&valid).unwrap_err().contains("digest"));
+        assert!(timeline(&valid, 16000.0).unwrap_err().contains("digest"));
         for bad in [make(13, 19, 2), make(14, 3, 2), make(14, 19, 3)] {
-            assert!(timeline(&bad).is_err());
+            assert!(timeline(&bad, 16000.0).is_err());
         }
     }
 

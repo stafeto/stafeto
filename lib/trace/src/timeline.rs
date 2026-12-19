@@ -34,7 +34,40 @@ pub fn pack([tick, data]: [u64; 2], arm: u64) -> Option<[u8; EVENT]> {
 #[repr(C)]
 pub struct Streams {
     pub epoch: AtomicU64,
+    pub burst: AtomicU64,
     pub rings: [Ring; STREAMS],
+}
+
+/// The client sends 1024 warm-up requests then leaves two seconds
+/// idle. Record the first busy quarter-second on the producer's clock.
+#[derive(Default)]
+pub struct Prelude {
+    since: u64,
+    received: u64,
+    done: bool,
+}
+
+impl Prelude {
+    pub fn observe(&mut self, now: u64, hz: u64, rx: u64) -> bool {
+        if self.done || rx == 0 {
+            return false;
+        }
+        if now.saturating_sub(self.since) >= hz / 4 {
+            self.since = now;
+            self.received = 0;
+        }
+        self.received = self.received.saturating_add(rx);
+        self.done = self.received >= 256;
+        self.done
+    }
+}
+
+/// Leave a second of margin before the client starts its 15 s ceiling.
+pub fn deadline(burst: u64, now: u64, hz: u64) -> Option<u64> {
+    if burst == 0 || now.checked_sub(burst)? >= hz {
+        return None;
+    }
+    burst.checked_add(hz.checked_mul(12)?)
 }
 
 #[repr(C)]
@@ -59,5 +92,21 @@ impl Ring {
         let slot = &self.slots[n as usize % SLOTS];
         let packed = slot[1].load(Acquire);
         [slot[0].load(Relaxed), packed]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_reader_cannot_move_the_deadline_into_quiet_time() {
+        let mut p = Prelude::default();
+        assert!(!p.observe(1000, 1000, 200));
+        assert!(!p.observe(1250, 1000, 100));
+        assert!(p.observe(1290, 1000, 156));
+        assert!(!p.observe(19000, 1000, 500));
+        assert_eq!(deadline(1290, 1590, 1000), Some(13290));
+        assert_eq!(deadline(1290, 2290, 1000), None);
+        assert_eq!(deadline(1290, 19000, 1000), None);
     }
 }

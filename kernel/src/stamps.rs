@@ -228,7 +228,8 @@ pub fn deadline(ticks: u64) {
 #[cfg(feature = "stamps")]
 #[inline(always)]
 fn before_cut(now: u64) -> bool {
-    now < STOP.load(core::sync::atomic::Ordering::Acquire)
+    // The deadline carries no other data.
+    now < STOP.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// An interrupt of line `intid` came in (not an SGI).

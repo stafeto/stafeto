@@ -169,25 +169,22 @@ pub(super) fn run() -> Option<()> {
         return workload(&sleeper, streams, gate);
     };
     gate.store(u64::MAX, Release);
-    let mut last = streams.rings[0].head.load(Acquire);
-    loop {
-        sleeper.sleep(250_000_000);
-        let head = streams.rings[0].head.load(Acquire);
-        if streams.epoch.load(Acquire) != 0
-            && (cfg!(feature = "check") || head.saturating_sub(last) >= 2000)
-        {
-            break;
-        }
-        last = head;
+    while streams.epoch.load(Acquire) == 0
+        || (!cfg!(feature = "check") && streams.burst.load(Acquire) == 0)
+    {
+        sleeper.sleep(100_000_000);
     }
     let epoch = streams.epoch.load(Acquire);
     let arm = time::now();
-    let ns = if cfg!(feature = "check") {
-        250_000_000
+    let cut = if cfg!(feature = "check") {
+        arm.checked_add(time::ns_to_ticks(250_000_000))?
     } else {
-        4_000_000_000
+        let Some(cut) = deadline(streams.burst.load(Acquire), arm, time::frequency()) else {
+            rt::println!("timeline: missed pre-ceiling arming interval");
+            return None;
+        };
+        cut
     };
-    let cut = arm.checked_add(time::ns_to_ticks(ns))?;
     sys::stamps_deadline(&log, cut).ok()?;
     let early = if cfg!(feature = "break-timeline-tail") {
         time::ns_to_ticks(60_000_000)
@@ -199,13 +196,21 @@ pub(super) fn run() -> Option<()> {
         // SAFETY: the controller owns the writable gate page.
         unsafe { &*((GATE + 8) as *const AtomicU64) }.store(cut, Release);
     }
-    sleeper.sleep(ns + 100_000_000);
-    if time::now() < cut {
-        return None;
-    }
+    sleeper.sleep(time::ticks_to_ns(cut - arm) + 100_000_000);
     // SAFETY: only this thread writes either buffer.
     let work = unsafe { &mut *BUFFERS.0.get() };
-    let n = capture(&log, streams, arm, cut, &mut work.bytes)?;
+    let result = (time::now() >= cut).then(|| capture(&log, streams, arm, cut, &mut work.bytes));
+    sys::stamps_deadline(&log, u64::MAX).ok()?;
+    gate.store(u64::MAX, Release);
+    let n = result??;
+    if cfg!(feature = "check") {
+        let mut batch = [[0; 2]; abi::STAMPS_BATCH];
+        let before = sys::stamps_read(&log, 0, 0, false, &mut batch).ok()?.head;
+        sleeper.sleep(10_000_000);
+        if sys::stamps_read(&log, 0, 0, false, &mut batch).ok()?.head <= before {
+            return None;
+        }
+    }
     if streams.epoch.load(Acquire) != epoch {
         return None;
     }

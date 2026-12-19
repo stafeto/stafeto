@@ -141,6 +141,8 @@ pub struct EnaSwitch {
     polled: bool,
     wake: Wake,
     rx_seen: u64,
+    #[cfg(feature = "timeline")]
+    prelude: ::trace::timeline::Prelude,
     said: [bool; 2],
 }
 
@@ -180,6 +182,8 @@ impl EnaSwitch {
             polled: false,
             wake: Wake::Other,
             rx_seen: 0,
+            #[cfg(feature = "timeline")]
+            prelude: Default::default(),
             said: [false; 2],
         })
     }
@@ -430,6 +434,13 @@ impl Stepper for EnaSwitch {
                 | (counts.tx.saturating_sub(tx).min(32767) as u32) << 15
                 | u32::from(more) << 30;
             crate::timeline::point(0, began + spent, ::trace::timeline::END, key);
+            if self.prelude.observe(
+                began + spent,
+                rt::time::frequency(),
+                counts.rx.saturating_sub(rx),
+            ) {
+                crate::timeline::mark(began + spent);
+            }
         }
         #[cfg(feature = "profile")]
         if let Some(start) = sample {
