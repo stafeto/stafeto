@@ -48,6 +48,12 @@ pub fn same_session(request: u64, current: Option<u64>) -> bool {
     cfg!(feature = "break-cache-snapshot-session") || current == Some(request)
 }
 
+/// Both a loan and a copy publish only a complete, current read.
+pub fn valid_fill(len: usize, result: Result<usize, i32>, checked: impl FnOnce() -> bool) -> bool {
+    (cfg!(feature = "break-cache-fill-short") || result == Ok(len))
+        && (cfg!(feature = "break-cache-fill-stamp") || checked())
+}
+
 /// A fill owns private arena pages. Publish only a complete, current
 /// read. The caller may have changed its destination during the IPC.
 pub fn finish_fill(
@@ -56,9 +62,7 @@ pub fn finish_fill(
     result: Result<usize, i32>,
     checked: impl FnOnce() -> bool,
 ) -> bool {
-    if !(cfg!(feature = "break-cache-fill-short") || result == Ok(arena.len()))
-        || !(cfg!(feature = "break-cache-fill-stamp") || checked())
-    {
+    if !valid_fill(arena.len(), result, checked) {
         return false;
     }
     let dst = &mut out[..arena.len()];
@@ -177,6 +181,10 @@ impl Shared {
     /// Acquire under the cache lock, or while holding a previous reference.
     /// Long-lived socket references can exhaust the counter.
     fn acquire(&self, i: usize, existing: bool) -> bool {
+        if !cfg!(feature = "fast-sendfile") {
+            self.readers[i].fetch_add(1, Ordering::AcqRel);
+            return true;
+        }
         self.readers[i]
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 if existing && n == 0 {
@@ -192,6 +200,7 @@ impl Shared {
     }
 
     /// The caller holds the request reader through attachment.
+    #[cfg(feature = "fast-sendfile")]
     pub fn retain_external(&self, entry: u16) -> bool {
         let i = usize::from(entry);
         i < ENTRIES && (cfg!(feature = "break-sendfile-early") || self.acquire(i, true))
@@ -199,6 +208,7 @@ impl Shared {
 
     /// Called once by the final external-storage destructor or on an
     /// allocation failure before the stack takes ownership.
+    #[cfg(feature = "fast-sendfile")]
     pub fn release_external(&self, entry: u16) {
         if !cfg!(feature = "break-sendfile-leak") {
             self.readers[usize::from(entry)].fetch_sub(1, Ordering::AcqRel);
@@ -843,6 +853,15 @@ mod tests {
     }
 
     #[test]
+    fn a_loan_requires_a_full_read_and_a_live_generation() {
+        assert!(valid_fill(65536, Ok(65536), || true));
+        assert!(!valid_fill(65536, Ok(65535), || true), "short loan");
+        assert!(!valid_fill(65536, Err(5), || true));
+        assert!(!valid_fill(65536, Ok(65536), || false), "stale loan");
+    }
+
+    #[cfg(feature = "fast-sendfile")]
+    #[test]
     fn sendfile_keeps_the_old_generation_until_last_ack_or_reset() {
         for reset in [false, true] {
             let mut c = cache(1, 2);
@@ -893,6 +912,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "fast-sendfile")]
     #[test]
     fn sendfile_saturation_also_protects_an_ordinary_read() {
         let mut c = cache(1, 1);

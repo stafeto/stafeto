@@ -58,6 +58,7 @@ PORT = ROOT / "ports" / "f-stack"
 # The build of the measurement of the packet path (STAFETO_TRACE=1): the host layer
 # with the time stamps (ports/f-stack/ff_stafeto_if.c), for `cargo xtask net-trace`.
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
+# Prototype: see docs/design/fast-sendfile.md for outstanding ownership tests.
 SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
 FAST_INCLUDE = ROOT / "lib" / "posix-crt" / "include"
 VNET_INCLUDE = ROOT / "lib" / "virtio-net" / "include"
@@ -279,12 +280,19 @@ def glue(log: Path) -> None:
     """The glue of the table and the probe of the layer, each one object
     (-fno-builtin for the probe: every checked operation stays)."""
     clang = tool("clang", "llvm")
+    flags = []
+    if SENDFILE:
+        values = re.findall(r"^net\.inet\.tcp\.sendspace=(\d+)$",
+                            (PORT / "fstack.ini").read_text(), re.MULTILINE)
+        if len(values) != 1 or not 0 < int(values[0]) <= 0x7fffffff:
+            sys.exit("fast sendfile requires one positive TCP sendspace in fstack.ini")
+        flags = ["-DSTAFETO_FAST_SENDFILE", f"-DSTAFETO_SENDSPACE={int(values[0])}"]
     for source, out in ((GLUE_SOURCE, GLUE), (LAYER_SOURCE, LAYER)):
         run(log, clang, "--target=aarch64-linux-gnu", "-nostdinc", "-isystem", RELIBC / "include",
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
             "-I", INCLUDE, "-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
             "-fdata-sections", A53_ERRATA, "-fPIC", "-fno-builtin", "-O2", "-Wall", "-Werror",
-            *(["-DSTAFETO_FAST_SENDFILE"] if SENDFILE else []), "-c", source, "-o", out)
+            *flags, "-c", source, "-o", out)
 
 
 def main() -> None:

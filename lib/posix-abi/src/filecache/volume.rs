@@ -8,7 +8,7 @@
 use super::{FILLS, Guard, HITS, SHARED, active, make_piece, verdict};
 use crate::{allocation, data, datawin};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session};
+use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session, valid_fill};
 use proto_data::{self as p, generations::Page};
 use proto_wire::Writer;
 use rt::abi::{self, MESSAGE_MAX};
@@ -105,6 +105,7 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
     read(handle, offset, out, None)
 }
 
+#[cfg(feature = "fast-sendfile")]
 pub(super) fn pin(handle: u32, len: usize) -> Option<super::Pin> {
     let mut result = None;
     read(handle, 0, &mut [], Some((len, &mut result)))?.ok()?;
@@ -161,7 +162,7 @@ fn read(
                 }
                 if let Some((_, dst)) = loan {
                     let pin = super::Pin { entry, at, len };
-                    if result != Ok(len) || !live_generation(data) {
+                    if !valid_fill(len, result, || live_generation(data)) {
                         drop(pin);
                         verdict(entry, 2);
                         return None;

@@ -8,14 +8,15 @@ license = "GPL-3.0-or-later WITH GCC-exception-3.1"
 description = "The memory map of the Rust stafeto POSIX layer: the handles of its mapped objects"
 
 [features]
+fast-sendfile = []
 break-cache-fill-stamp = []
 break-cache-fill-short = []
 break-cache-fill-caller = []
 break-cache-hit-stamp = []
 break-cache-snapshot-session = []
-break-sendfile-early = []
-break-sendfile-leak = []
-break-sendfile-wrap = []
+break-sendfile-early = ["fast-sendfile"]
+break-sendfile-leak = ["fast-sendfile"]
+break-sendfile-wrap = ["fast-sendfile"]
 
 [dependencies]
 abi = { path = "../abi" }

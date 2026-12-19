@@ -774,6 +774,10 @@ fn sendfile_case(
     socket.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     let mut next = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
     file_bytes(&bytes[body..], &next.get("/pin.bin")?)?;
+    // Include client startup and the first read, so a buffered console
+    // line or a scaled QEMU hang guard cannot extend the release deadline.
+    let began = Instant::now();
+    let natural = std::env::var("STAFETO_BREAK_SENDFILE_NATURAL").as_deref() == Ok("1");
     let reset = Command::new("python3")
         .args([
             "-c",
@@ -783,12 +787,18 @@ with socket.socket() as s:
     s.settimeout(30)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii',1,0))
     s.connect(('127.0.0.1', int(sys.argv[1])))
-    s.sendall(b'GET /pin.bin HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    s.sendall(b'GET /pin.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
     data = s.recv(1024, socket.MSG_WAITALL)
     if len(data)!=1024 or not data.startswith(b'HTTP/1.1 200 ') or not data.endswith(b'0'*128):
         sys.exit('reset before file bytes')
+    if sys.argv[2] == 'natural':
+        while chunk := s.recv(8192):
+            data += chunk
+        if data.partition(b'\r\n\r\n')[2] != b'0'*65535+b'X':
+            sys.exit('incomplete natural transfer')
 "#,
             &host.to_string(),
+            if natural { "natural" } else { "reset" },
         ])
         .status()
         .map_err(|e| e.to_string())?;
@@ -799,7 +809,7 @@ with socket.socket() as s:
         .expect_line(
             "sendfile reset release",
             reset_sample,
-            Duration::from_secs(35),
+            Duration::from_secs(2),
         )
         .map_err(|e| {
             let last = run
@@ -809,8 +819,12 @@ with socket.socket() as s:
                 .find(|l| l.contains("fast: file request"));
             format!("sendfile reset ownership: {last:?}: {e}")
         })?;
+    let elapsed = began.elapsed();
+    if elapsed > Duration::from_secs(2) {
+        return Err(format!("sendfile release too late ({elapsed:?}): {sample}"));
+    }
     Ok(format!(
-        "old response intact, next response current, reset after first KiB: {sample}"
+        "old response intact, next response current, reset after first KiB in {elapsed:?}: {sample}"
     ))
 }
 

@@ -244,16 +244,21 @@ glue_stats(void)
     uint64_t dropped, ticks, passes;
 
     ff_stafeto_counters(&dropped, &ticks, &passes);
+#ifdef STAFETO_FAST_SENDFILE
+    /* Report a release promptly, independently of the five-second stats interval. */
+    static uint64_t last_sample;
+    if (ticks >= last_sample + 10) {
+        last_sample = ticks;
+        fprintf(stderr, "fast: file request %llu external %llu owner %llu held %llu pins %llu\n",
+            (unsigned long long)stafeto_file_count(1),
+            (unsigned long long)file_sends, (unsigned long long)last_request,
+            (unsigned long long)owned,
+            (unsigned long long)stafeto_file_count(0));
+    }
+#endif
     if (ticks < stats_said + 500)
         return;
     stats_said = ticks;
-#ifdef STAFETO_FAST_SENDFILE
-    fprintf(stderr, "fast: file request %llu external %llu owner %llu held %llu pins %llu\n",
-        (unsigned long long)stafeto_file_count(1),
-        (unsigned long long)file_sends, (unsigned long long)last_request,
-        (unsigned long long)owned,
-        (unsigned long long)stafeto_file_count(0));
-#endif
     ff_stafeto_device_stats(&st);
     fprintf(stderr,
         "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu\n",
@@ -426,7 +431,8 @@ glue_writev(int s, const void *iov, int count)
         size_t header = count == 2 ? v[0].iov_len : 0;
         /* Prebuilt chains are atomic. Keep the whole vector within
          * fstack.ini's sendspace and preserve partial-write readiness. */
-        int token = n <= 16384 - header ? stafeto_file_retain(file->iov_base, n) : -1;
+        int token = header < STAFETO_SENDSPACE && n <= STAFETO_SENDSPACE - header
+            ? stafeto_file_retain(file->iov_base, n) : -1;
         if (token >= 0) {
             long sent = done(ff_stafeto_send_file(s, v[0].iov_base,
                 count == 2 ? v[0].iov_len : 0, file->iov_base, n,
@@ -437,7 +443,7 @@ glue_writev(int s, const void *iov, int count)
                 /* The stack lock excludes ACK processing during submission. */
                 owned = stafeto_file_count(0);
             }
-            if (sent != -EAGAIN && sent != -EMSGSIZE)
+            if (sent != -EAGAIN && sent != -EMSGSIZE && sent != -ENOBUFS)
                 return sent;
         }
     }

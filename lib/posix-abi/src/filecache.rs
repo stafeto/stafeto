@@ -384,6 +384,7 @@ fn immutable(
 
 /// The HTTP request owns one reader until pool cleanup. A fast worker
 /// has already attached and cannot fork or replace its address space.
+#[cfg(feature = "fast-sendfile")]
 pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
     if len == 0 || len > FILE_MAX || !crate::fast::claimed() || !active() {
         return None;
@@ -409,6 +410,7 @@ pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
 
 /// Recognize a file vector while holding the cache lock. A partial
 /// write can leave a suffix starting inside the pinned entry.
+#[cfg(feature = "fast-sendfile")]
 pub fn sendfile_retain(at: usize, len: usize) -> Option<u16> {
     if len == 0 {
         return None;
@@ -430,6 +432,7 @@ pub fn sendfile_retain(at: usize, len: usize) -> Option<u16> {
 
 /// # Safety
 /// `entry` represents one live reference transferred to the caller.
+#[cfg(feature = "fast-sendfile")]
 pub unsafe fn sendfile_release(entry: u16) {
     SHARED.release_external(entry);
 }

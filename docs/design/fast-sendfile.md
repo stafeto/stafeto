@@ -1,4 +1,10 @@
-# Sending a cached file on a fast socket
+# Prototype: sending a cached file on a fast socket
+
+`STAFETO_FAST_SENDFILE=1` is an experimental build for measurement.
+The tests below cover reader lifetimes and end-to-end cleanup. They do
+not yet exercise clone, ACK and reset permutations inside F-Stack or
+inject allocation and send failures on both sides of mbuf attachment.
+Those tests remain open before production use.
 
 Proposed opt-in path for plain HTTP on nginx-fast. The normal build keeps
 `sendfile off`. The fast build needs F-Stack's `FF_ZC_SEND` and a chain
@@ -60,12 +66,15 @@ as a read-only nginx memory buffer. This keeps the existing chain writer
 and its partial-write accounting. The fast `writev` glue recognizes a
 pinned range with an optional header and builds an external mbuf. The
 header is copied. Larger vectors than the configured 16 KiB send space,
-busy cache lookups and socket backpressure use the ordinary vector path.
+busy cache lookups, ENOBUFS and socket backpressure use the ordinary vector path.
 The switch and the default build have no new device mapping.
 
 The probe rate-limits `/pin.bin`, updates its final byte after the first
 KiB, checks both responses and closes another connection with zero linger.
 `STAFETO_LAYER_EXTRA_FEATURES=break-sendfile-copy` forces copied vectors;
 `break-sendfile-pin` skips release. The probe requires external references
-and zero outstanding pins. Host controls `break-sendfile-early`,
+and zero outstanding pins within two seconds of starting the third client.
+The 64 KiB response at 8 KiB/s needs several more seconds to finish.
+`STAFETO_BREAK_SENDFILE_NATURAL=1` drains it normally, so the deadline
+must reject even a zero-pin sample. Host controls `break-sendfile-early`,
 `break-sendfile-leak` and `break-sendfile-wrap` exercise `posix-map`.

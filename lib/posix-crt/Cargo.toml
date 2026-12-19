@@ -17,7 +17,8 @@ bench = false
 # console's driver, the service `uart`, otherwise
 # (rt::fs::Files::connect_with_uart); the RAM files beside them.
 [features]
-fast-sendfile = []
+# Prototype: external mbuf ownership still needs F-Stack fault injection.
+fast-sendfile = ["posix-abi/fast-sendfile"]
 break-sendfile-copy = ["fast-sendfile"]
 break-sendfile-pin = ["fast-sendfile"]
 break-posix-cache-skip-live = ["posix-abi/break-posix-cache-skip-live"]
