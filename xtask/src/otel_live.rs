@@ -630,7 +630,27 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
     Ok(summary)
 }
 
+/// The images of the runs are built one at a time, in this process and across processes: `traced`,
+/// init and the process service are built with the features of each run into one target
+/// directory, so a build that comes between another's build and the assembly of its image puts
+/// the wrong program in it (a plain run with the program that drops records, a break that passes
+/// with the plain one). The lock goes at the end of the assembly.
 fn build_all(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
+    let path = crate::target_dir().join("otel-live-build.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let built = build_images(fault);
+    drop(lock);
+    built
+}
+
+fn build_images(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
