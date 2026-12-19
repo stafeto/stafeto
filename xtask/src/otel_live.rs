@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The probe of the live OpenTelemetry export (`cargo xtask otel-live`, #952): the image of the
+//! shell with the network service and `traced` (init's table `table-net-traced`) on QEMU's user
+//! network and the kernel with its time stamps. A collector on the host (tools/otlp_receiver.py)
+//! keeps the bodies of the `POST /v1/traces` it gets, and the decoder of lib/otlp reads them. The
+//! run has four parts, in one boot:
+//!
+//! 1. No `/etc/otel.conf`: `traced` says so once, the guest serves requests, and the collector
+//!    gets nothing.
+//! 2. A file with a wrong line: the whole file is refused, said once, and the collector still
+//!    gets nothing.
+//! 3. A file with `collector 10.0.2.2:PORT`: the guest serves requests. The collector answers
+//!    the first two POSTs with 503 and `Retry-After`; the third is the first again, byte for
+//!    byte, and the answer is 200. The spans decoded have the service name of the file, the
+//!    IPC calls with their serves as children in one trace, only the attributes the program may
+//!    send, and the times of the host's clock.
+//! 4. The conservation of the reader: the records the kernel wrote to its rings are the records
+//!    the program read or counted lost, up to what the last pass had not yet read.
+//!
+//! `cargo xtask otel-live breaks` runs the probe against three images that carry a deliberate
+//! fault of `traced` (a reader that drops every second record, a sender that never retries, a
+//! program that sends where it was built to whatever the file says), and each must fail the
+//! check that names it.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::qemu::{Forward, Proto};
+use crate::{
+    Artifacts, BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant,
+    build, build_boot_image, busybox_build, nano_build, net, net_curl, qemu, relibc, symbolize,
+};
+
+/// The stack of `traced`: the frames of the pass and of the line of counters, with room.
+const STACK_SIZE: u32 = 128 * 1024;
+
+/// The name the file gives the service.
+const SERVICE: &str = "otel-qemu";
+/// The port of the break that sends where it was built to (`main.rs` of traced).
+const BREAK_PORT: u16 = 4318;
+/// The calls the run must show at least, a request of the guest's `httpd` makes many.
+const MIN_CALLS: usize = 20;
+/// The time the collector may take to hold the spans of the run after its traffic.
+const SPANS_WITHIN: Duration = Duration::from_secs(60);
+/// The least of the records the reader may leave unread when the line of counters is told.
+const BACKLOG_FLOOR: u64 = 3000;
+
+/// What a deliberately broken `traced` is built with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    None,
+    DropEverySecond,
+    NoRetry,
+    IgnoreConfig,
+}
+
+impl Fault {
+    fn feature(self) -> Option<&'static str> {
+        match self {
+            Fault::None => None,
+            Fault::DropEverySecond => Some("break-drop-every-second"),
+            Fault::NoRetry => Some("break-no-retry"),
+            Fault::IgnoreConfig => Some("break-ignore-config"),
+        }
+    }
+
+    fn image(self) -> &'static str {
+        match self {
+            Fault::None => "boot-otel-live.img",
+            Fault::DropEverySecond => "boot-otel-live-drop.img",
+            Fault::NoRetry => "boot-otel-live-no-retry.img",
+            Fault::IgnoreConfig => "boot-otel-live-ignore.img",
+        }
+    }
+}
+
+/// Whether `name` is one of the images of the probe: the files of the image of the shell with the
+/// network (`rootfs::twin`).
+pub fn is_image(name: &str) -> bool {
+    [
+        Fault::None,
+        Fault::DropEverySecond,
+        Fault::NoRetry,
+        Fault::IgnoreConfig,
+    ]
+    .iter()
+    .any(|f| f.image() == name)
+}
+
+/// The programs of the image: those of the shell with the network, init with the table that has
+/// `traced`, and `traced` itself.
+pub fn programs(fault: Fault) -> &'static [ImageProgram] {
+    let mut programs = net::programs().to_vec();
+    programs[0].3 = &["table-net-traced"];
+    let features: &'static [&'static str] = match fault.feature() {
+        Some(f) => Box::leak(vec![f].into_boxed_slice()),
+        None => &[],
+    };
+    programs.push(("traced", "traced", STACK_SIZE, features));
+    Box::leak(programs.into_boxed_slice())
+}
+
+/// The collector on the host: tools/otlp_receiver.py and the directory of its bodies.
+struct Collector {
+    child: Child,
+    dir: PathBuf,
+    port: u16,
+}
+
+/// A request the collector kept: its number, the status it answered and the body.
+struct Post {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl Collector {
+    fn start(script: &str, port: u16) -> Result<Collector, String> {
+        let dir = crate::target_dir().join(format!("otel-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut child = Command::new("python3")
+            .arg(crate::root().join("tools/otlp_receiver.py"))
+            .args(["--out", &dir.display().to_string()])
+            .args(["--port", &port.to_string(), "--script", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("the collector: {e}"))?;
+        let stdout = child.stdout.take().ok_or("the collector has no output")?;
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line)
+            .map_err(|e| format!("the collector: {e}"))?;
+        let port = line
+            .trim()
+            .strip_prefix("listening 127.0.0.1:")
+            .and_then(|p| p.parse().ok())
+            .ok_or_else(|| format!("the collector said {line:?} (is port {port} taken?)"))?;
+        Ok(Collector { child, dir, port })
+    }
+
+    /// The requests so far in the order they came.
+    fn posts(&self) -> Vec<Post> {
+        let mut files: Vec<_> = std::fs::read_dir(&self.dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+            .iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_str()?;
+                let status = name.strip_suffix(".bin")?.split_once('-')?.1.parse().ok()?;
+                Some(Post {
+                    status,
+                    body: std::fs::read(path).ok()?,
+                })
+            })
+            .collect()
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What the spans of the run must be, judged from the bodies the collector kept. `now_ns` is the
+/// host's Unix time when the run ended.
+pub fn judge(posts: &[(u16, Vec<u8>)], now_ns: u64) -> Result<usize, String> {
+    // The first two answers are 503: the third request is the first again, byte for byte.
+    let statuses: Vec<u16> = posts.iter().map(|p| p.0).collect();
+    if statuses.len() < 3 || statuses[..3] != [503, 503, 200] {
+        return Err(format!(
+            "the collector's first answers were {:?}, wanted 503, 503, 200: the sender did not try the batch again",
+            &statuses[..statuses.len().min(5)]
+        ));
+    }
+    if posts[0].1 != posts[2].1 {
+        return Err("the third request is not the first again, byte for byte".to_owned());
+    }
+    let allowed = ["caller.thread", "callee.thread", "thread"];
+    let mut calls = 0;
+    for (n, (status, body)) in posts.iter().enumerate() {
+        if body.len() > otlp::MAX_BATCH {
+            return Err(format!("request {} is {} bytes", n + 1, body.len()));
+        }
+        let request = otlp::decode::request(body)
+            .map_err(|_| format!("request {} does not decode as OTLP", n + 1))?;
+        if request.service != SERVICE || !request.resource_attributes.is_empty() {
+            return Err(format!(
+                "request {} has the service {:?} and resource attributes {:?}",
+                n + 1,
+                request.service,
+                request.resource_attributes
+            ));
+        }
+        if request.spans.is_empty() {
+            return Err(format!("request {} has no span", n + 1));
+        }
+        if *status != 200 {
+            continue;
+        }
+        let spans = &request.spans;
+        for s in spans {
+            if s.trace_id == [0; 16] || s.span_id == [0; 8] || s.end_unix_ns < s.start_unix_ns {
+                return Err(format!(
+                    "request {}: a span with an empty ID or time",
+                    n + 1
+                ));
+            }
+            if let Some(a) = s
+                .attributes
+                .iter()
+                .find(|(k, _)| !allowed.contains(&k.as_str()))
+            {
+                return Err(format!(
+                    "request {}: the attribute {:?} is not allowed",
+                    n + 1,
+                    a.0
+                ));
+            }
+            // The guest's clock is the host's, read at its start.
+            let day = 86_400_000_000_000u64;
+            if s.start_unix_ns > now_ns + 5_000_000_000 || s.start_unix_ns + day < now_ns {
+                return Err(format!(
+                    "request {}: a span at {} ns, the host's time is {now_ns}",
+                    n + 1,
+                    s.start_unix_ns
+                ));
+            }
+        }
+        for s in spans.iter().filter(|s| s.name == "ipc.serve") {
+            let parent = s
+                .parent
+                .ok_or(format!("request {}: a serve with no parent", n + 1))?;
+            let call = spans
+                .iter()
+                .find(|c| c.name == "ipc.call" && c.span_id == parent)
+                .ok_or(format!(
+                    "request {}: a serve whose parent is no call of the request",
+                    n + 1
+                ))?;
+            if call.trace_id != s.trace_id
+                || s.start_unix_ns < call.start_unix_ns
+                || s.end_unix_ns > call.end_unix_ns
+            {
+                return Err(format!(
+                    "request {}: a serve outside its call or in another trace",
+                    n + 1
+                ));
+            }
+        }
+        for c in spans.iter().filter(|s| s.name == "ipc.call") {
+            if c.parent.is_some() {
+                return Err(format!("request {}: a call with a parent", n + 1));
+            }
+            if !spans
+                .iter()
+                .any(|s| s.name == "ipc.serve" && s.parent == Some(c.span_id))
+            {
+                return Err(format!("request {}: a call with no serve", n + 1));
+            }
+            calls += 1;
+        }
+    }
+    Ok(calls)
+}
+
+/// The counters of the last line `traced: produced N read R lost L ...`: produced, read, lost.
+pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
+    let line = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("traced: produced "))?;
+    let words: Vec<&str> = line.split("traced: ").nth(1)?.split_whitespace().collect();
+    let number = |key: &str| -> Option<u64> {
+        let at = words.iter().position(|w| *w == key)?;
+        words.get(at + 1)?.parse().ok()
+    };
+    Some((number("produced")?, number("read")?, number("lost")?))
+}
+
+/// The reader must have read or counted lost all it was given, less the last pass's backlog.
+pub fn conserved(produced: u64, read: u64, lost: u64) -> Result<(), String> {
+    let slack = BACKLOG_FLOOR.max(produced / 20);
+    if read + lost > produced + slack || produced > read + lost + slack {
+        return Err(format!(
+            "the reader's books do not close: the kernel wrote {produced} records, the program read {read} and counted {lost} lost"
+        ));
+    }
+    Ok(())
+}
+
+fn host_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+fn local(port: u16) -> std::net::SocketAddr {
+    ([127, 0, 0, 1], port).into()
+}
+
+/// Takes the console's output in for `time` (the run reads it only when it waits).
+fn listen(run: &mut qemu::Run, time: Duration) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        let _ = run.expect_line("nothing", |_| false, Duration::from_millis(500));
+    }
+}
+
+fn wait_for(what: &str, within: Duration, mut done: impl FnMut() -> bool) -> Result<(), String> {
+    let deadline = Instant::now() + within;
+    while !done() {
+        if Instant::now() > deadline {
+            return Err(format!("timed out waiting for {what}"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+/// One boot, the four parts. An error names the check that failed.
+fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String> {
+    let machine = &qemu::VIRT;
+    // The break that sends where it was built to needs the collector at that address.
+    let collector = Collector::start(
+        "503,503",
+        if fault == Fault::IgnoreConfig {
+            BREAK_PORT
+        } else {
+            0
+        },
+    )?;
+    let tcp = net_curl::free_tcp_port()?;
+    let forwards = [Forward {
+        proto: Proto::Tcp,
+        host: tcp,
+        guest: 80,
+    }];
+    let mut cmd = qemu::command(machine, &kernel.image, Some(image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::net_on(machine, &forwards));
+    let mut run = match qemu::Run::start(cmd, qemu::Input::Pipe) {
+        Ok(run) => run,
+        Err(e) => {
+            collector.stop();
+            return Err(e);
+        }
+    };
+    let started = Instant::now();
+    let port = collector.port;
+    let judged = (|| {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("httpd -f -p 80 -h /www &")?;
+        run.expect("# ", DIALOG_STEP)?;
+        // 1. No file.
+        net_curl::requests(local(tcp), started)?;
+        std::thread::sleep(Duration::from_secs(3));
+        let early = collector.posts().len();
+        if early != 0 {
+            return Err(format!(
+                "part 1: the collector got {early} requests before any file named it"
+            ));
+        }
+        run.expect_seen("traced: no /etc/otel.conf, nothing is sent", BOOT_TIMEOUT)
+            .map_err(|e| format!("part 1: {e}"))?;
+        // 2. A file with a wrong line.
+        run.send(&format!(
+            "echo 'collector 10.0.2.2:{port} extra' > /etc/otel.conf"
+        ))?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.expect_seen(
+            "traced: /etc/otel.conf line 1 is wrong, nothing is sent",
+            Duration::from_secs(20),
+        )
+        .map_err(|e| format!("part 2: {e}"))?;
+        net_curl::get_within(local(tcp), Duration::from_secs(10))
+            .map_err(|e| format!("part 2: {e}"))?;
+        std::thread::sleep(Duration::from_secs(3));
+        let wrong = collector.posts().len();
+        if wrong != 0 {
+            return Err(format!(
+                "part 2: the collector got {wrong} requests from a file with a wrong line"
+            ));
+        }
+        // 3. The file that names the collector, and traffic.
+        run.send(&format!(
+            "printf 'collector 10.0.2.2:{port}\\nservice {SERVICE}\\nsample 1\\n' > /etc/otel.conf"
+        ))?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.expect_seen(
+            &format!("traced: sending to 10.0.2.2:{port} as {SERVICE}, one call in 1"),
+            Duration::from_secs(20),
+        )
+        .map_err(|e| format!("part 3: {e}"))?;
+        net_curl::requests(local(tcp), Instant::now())?;
+        wait_for("the spans at the collector", SPANS_WITHIN, || {
+            collector.posts().iter().filter(|p| p.status == 200).count() >= 1
+        })
+        .map_err(|e| format!("part 3: {e}"))?;
+        // The traffic ended; the counters line comes every 5 s while they change.
+        listen(&mut run, Duration::from_secs(12));
+        // 4. The books of the reader (judged before the spans: a reader that loses records
+        // makes spans that are well formed).
+        let (produced, read, lost) =
+            counters(run.lines()).ok_or("part 4: the program told no counters")?;
+        conserved(produced, read, lost).map_err(|e| format!("part 4: {e}"))?;
+        let posts: Vec<(u16, Vec<u8>)> = collector
+            .posts()
+            .into_iter()
+            .map(|p| (p.status, p.body))
+            .collect();
+        let calls = judge(&posts, host_ns()).map_err(|e| format!("part 3: {e}"))?;
+        if calls < MIN_CALLS {
+            return Err(format!(
+                "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
+            ));
+        }
+        Ok::<String, String>(format!(
+            "{} requests, {calls} calls with their serves, kernel wrote {produced}, read {read}, lost {lost}",
+            posts.len()
+        ))
+    })();
+    let output = run.stop();
+    symbolize::backtrace(&output.lines, &kernel.elf);
+    collector.stop();
+    let summary = judged?;
+    if output.lines.iter().any(|line| {
+        line.contains("process fault:")
+            || line.contains("KERNEL PANIC")
+            || line.contains("out of memory")
+    }) {
+        return Err("the image faulted".to_owned());
+    }
+    Ok(summary)
+}
+
+fn build_all(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    relibc()?;
+    let kernel = build(Variant::Stamps)?;
+    let image = build_boot_image(fault.image(), programs(fault), BOOT_PROFILE)?;
+    Ok((kernel, image))
+}
+
+pub fn probe() -> Result<(), String> {
+    let started = Instant::now();
+    let (kernel, image) = build_all(Fault::None)?;
+    let summary = run(Fault::None, &kernel, &image)?;
+    println!(
+        "otel-live passed in {:.0} s: {summary}",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// Each deliberate fault must fail the part that names it.
+pub fn breaks() -> Result<(), String> {
+    let wanted = [
+        (
+            Fault::DropEverySecond,
+            "part 4: the reader's books do not close",
+        ),
+        (
+            Fault::NoRetry,
+            "part 3: the third request is not the first again",
+        ),
+        (Fault::IgnoreConfig, "part 1: the collector got"),
+    ];
+    for (fault, expect) in wanted {
+        let (kernel, image) = build_all(fault)?;
+        match run(fault, &kernel, &image) {
+            Err(why) if why.contains(expect) => {
+                println!("otel-live break {fault:?}: caught ({why})");
+            }
+            Err(why) => {
+                return Err(format!(
+                    "the break {fault:?} failed a check other than the one that names it: {why}"
+                ));
+            }
+            Ok(summary) => {
+                return Err(format!("the break {fault:?} passed the probe: {summary}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn command(args: &[String]) -> Result<(), String> {
+    match args {
+        [] => probe(),
+        [b] if b == "breaks" => breaks(),
+        // The images alone, with no guest run: a check that they build.
+        [b] if b == "build" => {
+            for fault in [
+                Fault::None,
+                Fault::DropEverySecond,
+                Fault::NoRetry,
+                Fault::IgnoreConfig,
+            ] {
+                let (_, image) = build_all(fault)?;
+                println!("otel-live: built {}", image.display());
+            }
+            Ok(())
+        }
+        _ => Err("usage: cargo xtask otel-live [breaks|build]".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000_000_000;
+
+    fn body(service: &str, pairs: usize, attrs: bool) -> Vec<u8> {
+        let a = [("caller.thread", otlp::Value::Int(5))];
+        let b = [("bad", otlp::Value::Int(1))];
+        let mut spans = Vec::new();
+        for i in 0..pairs {
+            let id = (i as u64 + 1).to_be_bytes();
+            let sid = (i as u64 + 1000).to_be_bytes();
+            let attributes: &[otlp::Attribute<'_>] = if attrs { &b } else { &a };
+            spans.push(otlp::Span {
+                trace_id: [i as u8 + 1; 16],
+                span_id: id,
+                parent: None,
+                name: "ipc.call",
+                kind: otlp::Kind::Client,
+                start_unix_ns: NOW,
+                end_unix_ns: NOW + 100,
+                attributes,
+                status: otlp::Status::Unset,
+            });
+            spans.push(otlp::Span {
+                trace_id: [i as u8 + 1; 16],
+                span_id: sid,
+                parent: Some(id),
+                name: "ipc.serve",
+                kind: otlp::Kind::Server,
+                start_unix_ns: NOW + 10,
+                end_unix_ns: NOW + 100,
+                attributes: &[],
+                status: otlp::Status::Unset,
+            });
+        }
+        let mut out = vec![0; 4096];
+        let n = otlp::encode(&mut out, service, &[], "s", &spans).unwrap();
+        out.truncate(n);
+        out
+    }
+
+    fn good() -> Vec<(u16, Vec<u8>)> {
+        let first = body(SERVICE, 3, false);
+        vec![
+            (503, first.clone()),
+            (503, body(SERVICE, 1, false)),
+            (200, first),
+        ]
+    }
+
+    #[test]
+    fn good_posts_pass() {
+        assert_eq!(judge(&good(), NOW), Ok(3));
+    }
+
+    #[test]
+    fn a_batch_that_is_not_sent_again_fails() {
+        let mut posts = good();
+        posts[2].1 = body(SERVICE, 2, false);
+        assert!(judge(&posts, NOW).unwrap_err().contains("byte for byte"));
+        let dropped = vec![
+            (503, body(SERVICE, 1, false)),
+            (200, body(SERVICE, 1, false)),
+        ];
+        assert!(judge(&dropped, NOW).unwrap_err().contains("did not try"));
+    }
+
+    #[test]
+    fn a_forbidden_attribute_a_wrong_service_and_a_broken_parent_fail() {
+        let mut posts = good();
+        posts[2].1 = body(SERVICE, 3, true);
+        posts[0].1 = posts[2].1.clone();
+        assert!(judge(&posts, NOW).unwrap_err().contains("not allowed"));
+        let mut posts = good();
+        posts[2].1 = body("other", 3, false);
+        posts[0].1 = posts[2].1.clone();
+        assert!(judge(&posts, NOW).unwrap_err().contains("service"));
+        // One parent ID changed in a body that decodes: the serve finds no call.
+        let mut posts = good();
+        let bytes = &mut posts[2].1;
+        let at = bytes
+            .windows(8)
+            .position(|w| w == 1u64.to_be_bytes())
+            .unwrap();
+        let parent = bytes
+            .windows(8)
+            .enumerate()
+            .skip(at + 8)
+            .find(|(_, w)| *w == 1u64.to_be_bytes())
+            .unwrap()
+            .0;
+        bytes[parent + 7] ^= 0x40;
+        posts[0].1 = posts[2].1.clone();
+        assert!(judge(&posts, NOW).unwrap_err().contains("parent"));
+    }
+
+    #[test]
+    fn a_time_far_from_the_hosts_fails() {
+        assert!(judge(&good(), NOW + 3 * 86_400_000_000_000).is_err());
+    }
+
+    #[test]
+    fn the_books_of_the_reader() {
+        let line = "traced: produced 90000 read 87000 lost 2500 unsampled 0".to_owned();
+        let lines = ["x".to_owned(), line];
+        assert_eq!(counters(&lines), Some((90000, 87000, 2500)));
+        assert!(conserved(90000, 87000, 2500).is_ok());
+        assert!(conserved(90000, 45000, 0).is_err());
+        assert!(conserved(1000, 600, 0).is_ok());
+        assert!(conserved(100_000, 100_000, 50_000).is_err());
+    }
+}
