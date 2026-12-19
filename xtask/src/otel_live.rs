@@ -352,7 +352,7 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
             return Err(format!("the listing of {name} is odd: {line:?}"));
         }
         if *owner != "0" {
-            return Err(format!("{name} is owned by uid {owner}, not 0"));
+            return Err(format!("{name} is owned by uid {owner} and must be owned by uid 0"));
         }
         if perms.as_bytes()[5] == b'w' || perms.as_bytes()[8] == b'w' {
             return Err(format!("{name} ({perms}) is writable by group or others"));
