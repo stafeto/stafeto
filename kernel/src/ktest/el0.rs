@@ -203,7 +203,7 @@ const CAPPED: u8 = PRIORITY + 3;
 /// Rounds of each row of `ipc_round_trip_is_measured`.
 const ROUNDS: u64 = 1000;
 /// Timers of `expired_timers_fire_in_portions_of_their_level` on one
-/// deadline: 7 portions of firings (kcore::timer::FIRE_PORTION), and more
+/// deadline: several portions of firings (crate::timer::FIRE_PORTION), and more
 /// than one process pays for them (abi::MAX_TIMERS).
 const BATCHED: usize = 100;
 /// The deadline of the timers of `expired_timers_fire_in_portions_of_their_level`
@@ -3438,10 +3438,10 @@ fn done_timer_latency(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// that level. The one
 /// interrupt takes no timer off: it queues the firing of the level, which
 /// comes before the spinner of its level and takes FIRE_PORTION timers a
-/// portion, 7 portions in a row, with no other interrupt, and none pending
+/// portion, with no other interrupt, and none pending
 /// when a portion begins (spec 7.7, 10). The judge in slot 1 finds every
-/// timer's slot queued in the channel, the one interrupt and the 7
-/// portions, and the portions measured for KSTATS.
+/// timer's slot queued in the channel, the one interrupt and the expected
+/// portion count, and the portions measured for KSTATS.
 fn start_firing(f: &mut Fixture) -> Result<(), &'static str> {
     let own = new_process(f, 0)?;
     let spin = new_thread(
@@ -3558,8 +3558,8 @@ fn done_firing(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
         "the expired timers took more than the one interrupt",
     )?;
     check(
-        f.portions == BATCHED.div_ceil(kcore::timer::FIRE_PORTION) as u32,
-        "the expired timers did not fire in 7 portions",
+        f.portions == BATCHED.div_ceil(crate::timer::FIRE_PORTION) as u32,
+        "the expired timers took the wrong number of portions",
     )?;
     check(
         !cleanup::take_late(),
@@ -3633,7 +3633,7 @@ fn exit_channel_of(q: NonNull<Process>, p: NonNull<Process>) -> Result<u64, &'st
 
 /// A service takes the requests of two processes, CROWD - 1 clients,
 /// and ends its process without a reply: the stage Replies wakes them with
-/// PEER_CLOSED, 32 a portion, in (CROWD - 1).div_ceil(32) portions at its level
+/// PEER_CLOSED, 32 a portion (24 with stamps) at its level
 /// (spec 6.8, 7.7); an interrupt comes after every portion, and none
 /// begins while one is pending. The judge below, the last thread of the
 /// second process, finds every client ended with PEER_CLOSED.
@@ -3663,6 +3663,7 @@ fn start_replies_portions(f: &mut Fixture) -> Result<(), &'static str> {
 }
 
 fn done_replies_portions(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    const HEADS: usize = if cfg!(feature = "stamps") { 24 } else { 32 };
     check(f.slot(t) == 1, "the service came back from process_exit")?;
     // SAFETY: the test holds a reference to each thread of the crowd.
     let mut crowd = f.crowd.iter().flatten().map(|w| unsafe { w.as_ref() });
@@ -3671,11 +3672,16 @@ fn done_replies_portions(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
         "a client of the service that ended did not end with PEER_CLOSED",
     )?;
     check(
-        f.taken == ((CROWD - 1).div_ceil(32) as u32, 32, 1 << (PRIORITY + 1)),
-        "the stage Replies did not wake the clients 32 a portion at the service's level",
+        f.taken
+            == (
+                (CROWD - 1).div_ceil(HEADS) as u32,
+                HEADS,
+                1 << (PRIORITY + 1),
+            ),
+        "the stage Replies missed its batch size or the service's level",
     )?;
     check(
-        !cleanup::take_late() && f.interrupts >= (CROWD - 1).div_ceil(32) as u32,
+        !cleanup::take_late() && f.interrupts >= (CROWD - 1).div_ceil(HEADS) as u32,
         "a portion began while an interrupt was pending",
     )
 }

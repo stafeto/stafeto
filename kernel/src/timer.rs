@@ -40,9 +40,14 @@ use abi::{Error, MAX_SYSTEM_TIMERS};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use kcore::sync::Bounded;
-use kcore::timer::FIRE_PORTION;
 pub(crate) use kcore::timer::LEVELS;
 use kcore::timer::{Firing, HeapLink, HeapNode, Levels};
+
+/// Stamped notification wakes also record READY in the posting section.
+/// Leave one entry for the next portion to stay under the cleanup bound.
+pub(crate) const FIRE_PORTION: usize =
+    kcore::timer::FIRE_PORTION - cfg!(feature = "stamps") as usize;
+const _: () = ::core::assert!(FIRE_PORTION > 0);
 
 /// `Timer::cpu` of a timer that was never armed.
 const NO_CPU: u8 = u8::MAX;
@@ -509,7 +514,7 @@ pub fn fire(level: u8) {
 }
 
 /// The portion of the firing of `level` at `now`: up to
-/// kcore::timer::FIRE_PORTION timers of the level whose deadlines are not
+/// FIRE_PORTION timers of the level whose deadlines are not
 /// after `now` leave its heap, the earliest first; each that is not dying
 /// posts bit 0 into its slot at `level`, its slot's priority, which is the
 /// level of whatever the post lets go (spec 7.7); a dying one nothing. The
@@ -531,6 +536,10 @@ pub fn fire_at(level: u8, now: u64) {
     while let Some(t) = step.next(&mut local().timers.lock().levels, now) {
         batch[n] = Some(t);
         n += 1;
+        #[cfg(feature = "stamps")]
+        if n == FIRE_PORTION {
+            break;
+        }
     }
     if n > 0 {
         post_fired(&batch, level);

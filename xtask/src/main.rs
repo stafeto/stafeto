@@ -1962,8 +1962,7 @@ enum Variant {
     TestIcountStampsPc,
     TestIcountStampsPcEl0,
     /// The kernel tests with the sampler in, off icount (`kernel-test 512M stamps-pc`): the calls
-    /// and the bounds of the ring run in ci, since the icount build of the points already passes
-    /// the limit of the hold of OBJ by a few hundred instructions with or without the sampler.
+    /// and the bounds of the ring run alongside the stamped OBJ check in ci.
     TestStampsPc,
     TestStampsPcEl0,
     FaultProbe,
@@ -12832,6 +12831,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("kernel tests 512M icount", || {
             kernel_tests(&qemu::VIRT, Variant::TestIcount).map(drop)
+        }),
+        job("kernel tests 512M icount-stamps", || {
+            kernel_tests(&qemu::VIRT, Variant::TestIcountStamps).map(drop)
         }),
         job("kernel tests 2G icount", || {
             kernel_tests(&qemu::VIRT_2G, Variant::TestIcount).map(drop)
