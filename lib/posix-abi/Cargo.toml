@@ -12,6 +12,9 @@ test = false
 bench = false
 
 [features]
+break-posix-cache-skip-live = []
+break-posix-cache-fork = []
+break-posix-cache-exec = []
 # /proc made from the process service (procfs.rs), for the shell image of the
 # utilities.
 procfs = []

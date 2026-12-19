@@ -423,6 +423,9 @@ pub fn closed(target: RamTarget) {
 /// runs on a copy of the caller's stack, which may be a handler's alternate stack of a few KiB,
 /// so no value of the size of the state is made here.
 pub(crate) fn after_fork() {
+    if cfg!(feature = "break-posix-cache-fork") {
+        return;
+    }
     // A process that never used the cache has nothing to reset (and its pages stay untouched).
     if MODE.load(Ordering::Acquire) != 1 {
         return;

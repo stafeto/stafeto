@@ -830,6 +830,13 @@ impl State {
         self.unmap_special(posix_map::Kind::Display)
     }
 
+    #[cfg(all(feature = "data", feature = "trace"))]
+    pub(crate) fn has_generation_page(&self) -> bool {
+        self.map
+            .kind_piece(posix_map::Kind::DataGenerations)
+            .is_some()
+    }
+
     /// The piece of `kind` leaves the process (`mem_unmap`) and its object
     /// closes; Ok when there is none.
     pub(crate) fn unmap_special(&mut self, kind: posix_map::Kind) -> Result<(), i32> {

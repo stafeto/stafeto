@@ -26,12 +26,14 @@ impl Page {
         live: impl FnOnce() -> bool,
         copy: impl FnOnce(),
     ) -> bool {
-        if self.stamp(node) != Some(stamp) || !live() {
+        if (!cfg!(feature = "break-cache-before-copy") && self.stamp(node) != Some(stamp))
+            || !live()
+        {
             return false;
         }
         copy();
         core::sync::atomic::fence(Ordering::Acquire);
-        self.stamp(node) == Some(stamp)
+        cfg!(feature = "break-cache-after-copy") || self.stamp(node) == Some(stamp)
     }
 
     /// Retire a word permanently on saturation, so no old value returns.

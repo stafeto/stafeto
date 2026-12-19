@@ -42,6 +42,32 @@ pub struct Data {
     pub stamp: u64,
     pub page: usize,
 }
+
+/// A reply obtained across a session change belongs to the old volume.
+pub fn same_session(request: u64, current: Option<u64>) -> bool {
+    cfg!(feature = "break-cache-snapshot-session") || current == Some(request)
+}
+
+/// A fill owns private arena pages. Publish only a complete, current
+/// read. The caller may have changed its destination during the IPC.
+pub fn finish_fill(
+    arena: &mut [u8],
+    out: &mut [u8],
+    result: Result<usize, i32>,
+    checked: impl FnOnce() -> bool,
+) -> bool {
+    if !(cfg!(feature = "break-cache-fill-short") || result == Ok(arena.len()))
+        || !(cfg!(feature = "break-cache-fill-stamp") || checked())
+    {
+        return false;
+    }
+    let dst = &mut out[..arena.len()];
+    if cfg!(feature = "break-cache-fill-caller") {
+        arena.copy_from_slice(dst);
+    }
+    dst.copy_from_slice(arena);
+    true
+}
 pub const NONE: u16 = u16::MAX;
 
 const _: () = assert!(ENTRIES < NONE as usize);
@@ -389,7 +415,7 @@ impl Cache {
             let Some(data) = entry.data else { continue };
             if data.session.get() != session
                 || (data.handle != handle && snapshot.is_none())
-                || !valid(data)
+                || (!cfg!(feature = "break-cache-hit-stamp") && !valid(data))
             {
                 continue;
             }
@@ -687,6 +713,35 @@ mod tests {
         c.pieces_made = pieces;
         c.budget_pages = budget_pages;
         c
+    }
+
+    #[test]
+    fn generation_fill_owns_the_source() {
+        let mut arena = [0; 4];
+        let mut out = [0; 6];
+        let mut read = |dst: &mut [u8]| {
+            dst.copy_from_slice(b"file");
+            out.fill(8); // A writer to the caller's buffer before publication.
+            Ok(dst.len())
+        };
+        let result = read(&mut arena);
+        assert!(finish_fill(&mut arena, &mut out, result, || true));
+        assert_eq!(&arena, b"file", "caller changed the copy");
+        assert_eq!(&out, b"file\x08\x08");
+        out.fill(0);
+        assert!(
+            !finish_fill(&mut arena, &mut out, Ok(3), || true),
+            "short fill"
+        );
+        assert!(!finish_fill(&mut arena, &mut out, Err(5), || true));
+        assert!(
+            !finish_fill(&mut arena, &mut out, Ok(4), || false),
+            "changed fill"
+        );
+        assert_eq!(out, [0; 6]);
+        assert!(same_session(7, Some(7)));
+        assert!(!same_session(7, Some(8)), "snapshot session");
+        assert!(!same_session(7, None));
     }
 
     #[test]

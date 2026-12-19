@@ -8,7 +8,7 @@
 use super::{FILLS, Guard, HITS, SHARED, active, make_piece, verdict};
 use crate::{allocation, data, datawin};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan};
+use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session};
 use proto_data::{self as p, generations::Page};
 use proto_wire::Writer;
 use rt::abi::{self, MESSAGE_MAX};
@@ -26,6 +26,31 @@ pub(super) fn reset() {
     }
 }
 
+/// At the irreversible handoff all other threads are stopped. The old
+/// image will never resume a pinned read. Its arena dies with the image.
+pub(crate) fn release_for_exec() {
+    if PAGES
+        .iter()
+        .any(|(key, _)| key.load(Ordering::Relaxed) != 0)
+    {
+        allocation::heap(|heap| {
+            if !cfg!(feature = "break-posix-cache-exec") {
+                for (key, _) in &PAGES {
+                    if key.swap(0, Ordering::Relaxed) != 0 {
+                        let _ = heap.unmap_special(posix_map::Kind::DataGenerations);
+                    }
+                }
+            }
+            #[cfg(feature = "trace")]
+            if heap.has_generation_page() {
+                rt::println!("posix-data: generation page retained at exec");
+            } else {
+                rt::println!("posix-data: generation pages released at exec");
+            }
+        });
+    }
+}
+
 fn snapshot(session: abi::Handle, handle: u32) -> Option<(Data, u32)> {
     let mut w = Writer::new();
     p::handle_call(p::Method::Generation, handle, &mut w).ok()?;
@@ -36,7 +61,7 @@ fn snapshot(session: abi::Handle, handle: u32) -> Option<(Data, u32)> {
     let stamp = r.u64().ok()?;
     let len = r.u64().ok()?;
     r.finish().ok()?;
-    if len == 0 || len > FILE_MAX as u64 || data::session()? != session {
+    if len == 0 || len > FILE_MAX as u64 || !same_session(session.0, data::session().map(|s| s.0)) {
         return None;
     }
     let memory = reply.handles.take::<Memory>(0).ok()?;
@@ -111,34 +136,33 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
                 let e = cache.entries[i];
                 let at = cache.pieces[piece].base + e.first as usize * posix_map::PAGE;
                 drop(cache);
-                let result = data::read_filling(handle, Some(offset), out);
-                if generation != datawin::generation() || data::session() != Some(session) {
-                    if generation == datawin::generation() {
-                        SHARED.readers[i].store(0, Ordering::Release);
-                        verdict(entry, 2);
-                    }
-                    return Some(result);
-                }
                 let len = e.len as usize;
                 let data = e.data.unwrap();
-                let good = result == Ok(len)
-                    && page(data).checked(
+                // SAFETY: the filling entry pins these pages for this reader alone.
+                let result = unsafe { data::read_cache(handle, at, len) };
+                if generation != datawin::generation() {
+                    return None;
+                }
+                // SAFETY: the original image still owns the pin.
+                let arena = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len) };
+                let good = finish_fill(arena, out, result, || {
+                    page(data).checked(
                         data.node as usize,
                         data.stamp,
-                        || true,
-                        || {
-                            // SAFETY: the filling entry exclusively owns these pages.
-                            unsafe {
-                                core::ptr::copy_nonoverlapping(out.as_ptr(), at as *mut u8, len)
-                            };
-                        },
-                    );
+                        || data::session() == Some(session),
+                        || {},
+                    )
+                });
                 if good {
                     FILLS.fetch_add(1, Ordering::Relaxed);
                 }
                 SHARED.readers[i].store(0, Ordering::Release);
                 verdict(entry, if good { 1 } else { 2 });
-                return Some(result);
+                return if good || result.is_err() {
+                    Some(result)
+                } else {
+                    None
+                };
             }
             Plan::Hit { at, len, entry } => {
                 let data = cache.entries[entry as usize].data.unwrap();
@@ -155,7 +179,10 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
 fn hit(data: Data, at: usize, len: usize, offset: u64, out: &mut [u8]) -> Option<usize> {
     let session = abi::Handle(data.session.get());
     let channel = Handle::<Channel>::borrowed(session);
-    let live = || sys::channel_info(&channel).is_ok_and(|info| !info.closed);
+    let live = || {
+        cfg!(feature = "break-posix-cache-skip-live")
+            || sys::channel_info(&channel).is_ok_and(|info| !info.closed)
+    };
     let n = len.saturating_sub(offset as usize).min(out.len());
     if n > p::CELL_BYTES {
         return None;
