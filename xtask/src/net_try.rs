@@ -683,8 +683,160 @@ pub(crate) fn guest_ok(
 
 // ---- the run -----------------------------------------------------------------------------
 
+static FILE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn sendfile_enabled() -> bool {
+    std::env::var("STAFETO_FAST_SENDFILE").as_deref() == Ok("1")
+}
+
+pub(crate) fn file_probe() -> bool {
+    FILE_PROBE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn file_bytes(first: &[u8], next: &[u8]) -> Result<(), String> {
+    let mut expected = vec![b'0'; 65536];
+    if first != expected {
+        return Err("mixed file generations".into());
+    }
+    expected[65535] = b'X';
+    if next != expected {
+        return Err("stale file after write".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn sendfile_rejects_a_changed_tail_and_a_stale_second_response() {
+    let old = vec![b'0'; 65536];
+    let mut new = old.clone();
+    new[65535] = b'X';
+    assert!(file_bytes(&old, &new).is_ok());
+    assert!(file_bytes(&new, &new).is_err());
+    assert!(file_bytes(&old, &old).is_err());
+    assert!(file_bytes(&old[..65535], &new).is_err());
+}
+
+fn reset_sample(line: &str) -> bool {
+    let Some((_, fields)) = line.split_once("fast: file request 3 external ") else {
+        return false;
+    };
+    let Some((count, held)) = fields.trim().split_once(" owner 3 held ") else {
+        return false;
+    };
+    let Some(held) = held.strip_suffix(" pins 0") else {
+        return false;
+    };
+    count.parse::<u64>().is_ok_and(|n| n > 0) && held.parse::<u64>().is_ok_and(|n| n >= 2)
+}
+
+#[test]
+fn reset_requires_its_own_submission_and_release() {
+    let line = "fast: file request 3 external 17 owner 3 held 2 pins 0";
+    assert!(reset_sample(line));
+    for (from, to) in [
+        ("request 3", "request 2"),
+        ("owner 3", "owner 2"),
+        ("held 2", "held 1"),
+        ("pins 0", "pins 1"),
+        ("external 17", "external 0"),
+    ] {
+        assert!(!reset_sample(&line.replace(from, to)));
+    }
+}
+
+fn sendfile_case(
+    client: &Client,
+    key: &Path,
+    host: u16,
+    run: &mut qemu::Run,
+) -> Result<String, String> {
+    let address = ([127, 0, 0, 1], host).into();
+    let guest = |cmd| guest_ok(client, key, cmd, SSH_WITHIN);
+    guest(
+        "mkdir -p /data/www && printf '%065536d' 0 >/data/www/pin.bin && chmod 644 /data/www/pin.bin && test \"$(wc -c </data/www/pin.bin)\" -eq 65536",
+    )?;
+    let mut c = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
+    let socket = c.stream();
+    socket
+        .write_all(b"GET /pin.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    let mut bytes = vec![0; 1024];
+    socket.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let body = bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("missing header")?
+        + 4;
+    if !bytes.starts_with(b"HTTP/1.1 200 ") || body >= bytes.len() {
+        return Err("missing initial file bytes".into());
+    }
+    guest("printf X | dd of=/data/www/pin.bin bs=1 seek=65535 conv=notrunc")?;
+    socket.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let mut next = crate::nginx_probe::Connection::open(address, Duration::from_secs(60))?;
+    file_bytes(&bytes[body..], &next.get("/pin.bin")?)?;
+    // Include client startup and the first read, so a buffered console
+    // line or a scaled QEMU hang guard cannot extend the release deadline.
+    let began = Instant::now();
+    let natural = std::env::var("STAFETO_BREAK_SENDFILE_NATURAL").as_deref() == Ok("1");
+    let reset = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import socket, struct, sys
+with socket.socket() as s:
+    s.settimeout(30)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii',1,0))
+    s.connect(('127.0.0.1', int(sys.argv[1])))
+    s.sendall(b'GET /pin.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+    data = s.recv(1024, socket.MSG_WAITALL)
+    if len(data)!=1024 or not data.startswith(b'HTTP/1.1 200 ') or not data.endswith(b'0'*128):
+        sys.exit('reset before file bytes')
+    if sys.argv[2] == 'natural':
+        while chunk := s.recv(8192):
+            data += chunk
+        if data.partition(b'\r\n\r\n')[2] != b'0'*65535+b'X':
+            sys.exit('incomplete natural transfer')
+"#,
+            &host.to_string(),
+            if natural { "natural" } else { "reset" },
+        ])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !reset.success() {
+        return Err("mid-send reset failed".into());
+    }
+    let sample = run
+        .expect_line(
+            "sendfile reset release",
+            reset_sample,
+            Duration::from_secs(2),
+        )
+        .map_err(|e| {
+            let last = run
+                .lines()
+                .iter()
+                .rev()
+                .find(|l| l.contains("fast: file request"));
+            format!("sendfile reset ownership: {last:?}: {e}")
+        })?;
+    let elapsed = began.elapsed();
+    if elapsed > Duration::from_secs(2) {
+        return Err(format!("sendfile release too late ({elapsed:?}): {sample}"));
+    }
+    Ok(format!(
+        "old response intact, next response current, reset after first KiB in {elapsed:?}: {sample}"
+    ))
+}
+
 /// `cargo xtask net-try [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["sendfile"] {
+        if !sendfile_enabled() {
+            return Err("set STAFETO_FAST_SENDFILE=1 for the sendfile build".into());
+        }
+        FILE_PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+        return run_probe(&qemu::VIRT_2G, true);
+    }
     if let [first, rest @ ..] = args
         && first == "restart"
     {
@@ -1303,6 +1455,17 @@ fn boot_with_volume(
     wanted: &[(&str, &str)],
     inside: &dyn Fn(&Client, &Path) -> Result<String, String>,
 ) -> Result<Booted, String> {
+    boot_forwarded(rig, volume, case, wanted, None, &|c, k, _| inside(c, k))
+}
+
+fn boot_forwarded(
+    rig: &Rig,
+    volume: &Volume,
+    case: &str,
+    wanted: &[(&str, &str)],
+    http: Option<u16>,
+    inside: &dyn Fn(&Client, &Path, &mut qemu::Run) -> Result<String, String>,
+) -> Result<Booted, String> {
     let Rig {
         firmware,
         esp,
@@ -1314,11 +1477,18 @@ fn boot_with_volume(
     let _ = std::fs::remove_dir_all(&ssh_dir);
     std::fs::create_dir_all(&ssh_dir).map_err(|e| format!("{}: {e}", ssh_dir.display()))?;
     let port = free_ports(1)?[0];
-    let forwards = [Forward {
+    let mut forwards = vec![Forward {
         proto: Proto::Tcp,
         host: port,
         guest: 22,
     }];
+    if let Some(host) = http {
+        forwards.push(Forward {
+            proto: Proto::Tcp,
+            host,
+            guest: 8080,
+        });
+    }
     let vars = format!("net-try-{case}");
     let mut cmd = efi::command(&efi::EFI_2G, firmware, esp, true, &vars)?;
     if let Volume::Serial(serial, file) = volume {
@@ -1376,7 +1546,7 @@ fn boot_with_volume(
             .arg(ssh_dir.join("known_hosts"))
             .output()
             .map_err(|e| format!("ssh-keygen: {e}"))?;
-        let extra = inside(&client, good)?;
+        let extra = inside(&client, good, &mut run)?;
         Ok((String::from_utf8_lossy(&known.stdout).into_owned(), extra))
     })();
     let output = run.stop();
@@ -1429,6 +1599,19 @@ fn persist(
         good,
         dir,
     };
+    if file_probe() {
+        let host = free_ports(1)?[0];
+        let boot = boot_forwarded(
+            &rig,
+            &Volume::Serial(DATA_SERIAL, &volume),
+            "sendfile",
+            &[("fast", "fast: nginx-fast on 8080")],
+            Some(host),
+            &|client, key, run| sendfile_case(client, key, host, run),
+        )?;
+        println!("sendfile: {}", boot.extra);
+        return Ok(None);
+    }
     let boot = |volume: &Volume, case: &str, wanted: &[(&str, &str)]| {
         boot_with_volume(&rig, volume, case, wanted, &|_, _| Ok(String::new()))
     };

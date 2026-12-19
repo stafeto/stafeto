@@ -996,6 +996,11 @@ fn run(
     };
     let outcome = run.stop();
     let took = result.map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
+    if programs.iter().any(|p| p.3.contains(&"probe-zc-pad"))
+        && !outcome.lines.iter().any(|l| l.trim() == "pad: ok")
+    {
+        return Err("missing TX padding check".into());
+    }
     silent.map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
     verdict(&outcome.lines, mode, roles)
         .map_err(|e| format!("net-probe on {} ({name}): {e}", machine.name))?;
@@ -1931,6 +1936,23 @@ fn choice_features(receive: usize, groups: usize, send: usize) -> Vec<&'static s
     features
 }
 
+/// The Virtio driver shares the stack points and receives no ENA mappings.
+pub fn timeline_virtio() -> Result<(), String> {
+    const IMAGE: [ImageProgram; 6] = {
+        let mut programs = PROGRAMS;
+        programs[4].3 = &["probe", "timeline"];
+        programs
+    };
+    run(
+        &qemu::VIRT,
+        "boot-net-probe.img",
+        &IMAGE,
+        Mode::Dhcp,
+        Roles::LIMIT,
+        false,
+    )
+}
+
 /// `cargo xtask net-probe [MACHINE]` and the job of `ci`: the three runs.
 /// The steps run needs the emulation's own clock, so it runs on QEMU's
 /// TCG only.
@@ -1976,9 +1998,30 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+fn pad_programs(mut programs: [ImageProgram; 6]) -> [ImageProgram; 6] {
+    programs
+        .iter_mut()
+        .find(|p| p.0 == "netd")
+        .expect("netd in net probe")
+        .3 = &["probe-zc-pad"];
+    programs
+}
+
 /// `cargo xtask net-probe [MACHINE]`: the machine is `tcg` (the default),
 /// `hvf` or the name of one of qemu::MACHINES; `steps` is the measurement.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["zc-pad"] {
+        static IMAGE: std::sync::LazyLock<[ImageProgram; 6]> =
+            std::sync::LazyLock::new(|| pad_programs(PROGRAMS));
+        return run(
+            &qemu::VIRT,
+            "boot-net-probe.img",
+            &*IMAGE,
+            Mode::Dhcp,
+            Roles::LIMIT,
+            false,
+        );
+    }
     // `steps RECEIVE GROUPS SEND`: the acceptance runs at that choice, read
     // without judging them (for the note of the expert).
     if let [first, receive, groups, send] = args
@@ -2730,6 +2773,9 @@ mod tests {
             list.iter().find(|p| p.0 == "netd").unwrap().3.to_vec()
         };
         assert_eq!(features(&PROGRAMS), ["probe", "profile"]);
+        let mut reordered = PROGRAMS;
+        reordered.reverse();
+        assert_eq!(features(&pad_programs(reordered)), ["probe-zc-pad"]);
         assert_eq!(features(&STEPS_PROGRAMS), ["probe", "steps"]);
         assert_eq!(PROGRAMS[0].3, &["table-net-probe"]);
     }

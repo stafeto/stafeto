@@ -9,6 +9,7 @@ extern crate alloc;
 
 use pbw::{Sink, bytes, fixed64, number, varint};
 
+pub mod decode;
 pub mod records;
 pub mod sender;
 pub mod spans;

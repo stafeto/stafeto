@@ -210,6 +210,7 @@ lane 0: kernel tests GICv3
 lane 0: kernel tests smp 4
 lane 0: kernel tests EL2
 lane 0: kernel tests 512M icount
+lane 0: kernel tests 512M icount-stamps
 lane 0: kernel tests 2G icount
 lane 0: tty
 lane 0: console-lines
@@ -336,6 +337,8 @@ lane 2: lvgl-probe
 lane 0: input-probe
 lane 1: net-probe
 lane 0: net-curl
+lane 0: net-otel-live
+lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ec2-key

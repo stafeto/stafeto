@@ -31,8 +31,9 @@ const THREADS_PORTION: usize = 12;
 const WAIT_UNITS: usize = 2;
 
 /// Clients of one level a portion of the stage Replies wakes, at most
-/// (spec 7.7).
-const REPLIES_PORTION: usize = 32;
+/// (spec 7.7). Each stamped wake records READY under OBJ before the
+/// scheduler publishes the wake. Leave room for those records (#977).
+const REPLIES_PORTION: usize = if cfg!(feature = "stamps") { 24 } else { 32 };
 
 /// The work a portion of the stage Buffers does, at most (spec 7.7): the
 /// buffer of each thread is FRAME_UNITS units, and each handle of a request

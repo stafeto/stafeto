@@ -22,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -85,6 +86,10 @@ flags_of(int linux_flags)
  * no handler of the library here, so the totals are said as they stand.
  */
 static int stats_on;
+#ifdef STAFETO_FAST_SENDFILE
+extern uint64_t stafeto_file_count(int);
+static uint64_t file_sends, last_request, owned;
+#endif
 static uint64_t stats_said;
 
 /*
@@ -239,6 +244,18 @@ glue_stats(void)
     uint64_t dropped, ticks, passes;
 
     ff_stafeto_counters(&dropped, &ticks, &passes);
+#ifdef STAFETO_FAST_SENDFILE
+    /* Report a release promptly, independently of the five-second stats interval. */
+    static uint64_t last_sample;
+    if (ticks >= last_sample + 10) {
+        last_sample = ticks;
+        fprintf(stderr, "fast: file request %llu external %llu owner %llu held %llu pins %llu\n",
+            (unsigned long long)stafeto_file_count(1),
+            (unsigned long long)file_sends, (unsigned long long)last_request,
+            (unsigned long long)owned,
+            (unsigned long long)stafeto_file_count(0));
+    }
+#endif
     if (ticks < stats_said + 500)
         return;
     stats_said = ticks;
@@ -395,9 +412,42 @@ glue_readv(int s, const void *iov, int count)
     return done(ff_readv(s, (const struct iovec *)iov, count));
 }
 
+#ifdef STAFETO_FAST_SENDFILE
+extern int stafeto_file_retain(const void *, size_t);
+extern void stafeto_file_release(unsigned);
+extern ssize_t ff_stafeto_send_file(int, const void *, unsigned,
+    const void *, unsigned, unsigned, void (*)(unsigned));
+#endif
+
 static long
 glue_writev(int s, const void *iov, int count)
 {
+#ifdef STAFETO_FAST_SENDFILE
+    /* One optional HTTP header and a range of the request's pinned file. */
+    const struct iovec *v = iov;
+    if (count == 1 || (count == 2 && v[0].iov_len <= 2048)) {
+        const struct iovec *file = &v[count - 1];
+        size_t n = file->iov_len;
+        size_t header = count == 2 ? v[0].iov_len : 0;
+        /* Prebuilt chains are atomic. Keep the whole vector within
+         * fstack.ini's sendspace and preserve partial-write readiness. */
+        int token = header < STAFETO_SENDSPACE && n <= STAFETO_SENDSPACE - header
+            ? stafeto_file_retain(file->iov_base, n) : -1;
+        if (token >= 0) {
+            long sent = done(ff_stafeto_send_file(s, v[0].iov_base,
+                count == 2 ? v[0].iov_len : 0, file->iov_base, n,
+                (unsigned)token, stafeto_file_release));
+            if (sent > 0 && stats_on) {
+                file_sends++;
+                last_request = stafeto_file_count(1);
+                /* The stack lock excludes ACK processing during submission. */
+                owned = stafeto_file_count(0);
+            }
+            if (sent != -EAGAIN && sent != -EMSGSIZE && sent != -ENOBUFS)
+                return sent;
+        }
+    }
+#endif
     return done(ff_writev(s, (const struct iovec *)iov, count));
 }
 

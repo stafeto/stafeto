@@ -90,6 +90,9 @@ LAYER_FEATURES = ",".join(
     if f != "trace" or TRACE)
 # Features of a deliberate break added for one run (cargo xtask window-poll breaks).
 EXTRA_FEATURES = os.environ.get("STAFETO_LAYER_EXTRA_FEATURES", "")
+SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
+if SENDFILE:
+    LAYER_FEATURES += ",fast-sendfile"
 if EXTRA_FEATURES:
     LAYER_FEATURES += "," + EXTRA_FEATURES
 LAYER_RUSTFLAGS = ("-C relocation-model=pic -C target-feature=+fix-cortex-a53-835769"
@@ -101,6 +104,9 @@ EXTRA = {
     "environ": "programs declare it; relibc's headers lack it",
     "stafeto_layer_client": "the mark of the layer client of the layered root, which xtask reads in every program of the image",
 }
+if SENDFILE:
+    for suffix in ("pin", "retain", "release", "count"):
+        EXTRA[f"stafeto_file_{suffix}"] = "fast sendfile cache ownership"
 if TRACE:
     EXTRA["stafeto_trace_point"] = "the glue of the stack's time stamps"
     EXTRA["stafeto_trace_frame"] = "the glue of the stack's time stamps"

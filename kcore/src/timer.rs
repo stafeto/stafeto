@@ -584,8 +584,18 @@ impl Firing {
         }
     }
 
+    /// Use the caller's batch capacity. Every portion must make progress
+    /// and stay within the maximum work of one firing.
+    pub fn with_portion<const N: usize>(level: u8) -> Firing {
+        const { ::core::assert!(N > 0 && N <= FIRE_PORTION) };
+        Firing {
+            left: N,
+            ..Self::new(level)
+        }
+    }
+
     /// The next expired timer of the level by `now`, out of its heap; None
-    /// once the portion took FIRE_PORTION of them or nothing more expired.
+    /// once the portion is full or nothing more expired.
     pub fn next<T: HeapNode>(&mut self, levels: &mut Levels<T>, now: u64) -> Option<NonNull<T>> {
         if self.left == 0 {
             return None;
@@ -1035,8 +1045,12 @@ mod tests {
 
     #[test]
     fn a_firing_step_takes_at_most_its_portion() {
-        const EXPIRED: usize = 2 * FIRE_PORTION + 3;
-        let (_ts, ps) = timers(EXPIRED);
+        check_portion::<FIRE_PORTION>();
+        check_portion::<7>();
+    }
+
+    fn check_portion<const N: usize>() {
+        let (_ts, ps) = timers(2 * N + 3);
         let mut l = Levels::new();
         for (i, &t) in ps.iter().enumerate() {
             // SAFETY: the timers are alive and out of the heaps.
@@ -1045,7 +1059,7 @@ mod tests {
         assert_eq!(l.expired(1000), 1 << 7);
         let mut taken = Vec::new();
         loop {
-            let mut firing = Firing::new(7);
+            let mut firing = Firing::with_portion::<N>(7);
             let mut n = 0;
             while firing.next(&mut l, 1000).is_some() {
                 n += 1;
@@ -1056,7 +1070,7 @@ mod tests {
             }
             assert!(l.is_pending(7), "a level with work left settled");
         }
-        assert_eq!(taken, [FIRE_PORTION, FIRE_PORTION, 3]);
+        assert_eq!(taken, [N, N, 3]);
         assert!(!l.is_pending(7) && l.len(7) == 0);
     }
 }

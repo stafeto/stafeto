@@ -152,6 +152,7 @@ mod notices;
 mod obj_sites;
 mod openposix;
 mod ostest;
+mod otel_live;
 mod packages;
 mod pc_profile;
 mod pci_walk;
@@ -1336,6 +1337,7 @@ const LAYERD_TIMED_FEATURES: [&str; 2] = ["probe-restart", "hold-lines"];
 /// parameter so that a test can hold both lists in one process.
 fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
     {
+        let timeline = std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1");
         let packages =
             packages::of_image("boot-aws.img").unwrap_or_else(|e| panic!("the image of EC2: {e}"));
         let mut programs = SHELL_SERVICES.to_vec();
@@ -1344,6 +1346,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "init",
             INIT_STACK_SIZE,
             match (layered, cost_requested(), profile_requested()) {
+                (true, _, _) if timeline => {
+                    &["table-aws", "layered-root", "pc-capture", "timeline"]
+                }
                 (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
                 (false, _, true) => panic!("the image of the profile has the layered root"),
                 (true, true, false) => &["table-aws", "layered-root", "cost"],
@@ -1399,7 +1404,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.
-        if profile_requested() {
+        if timeline {
+            programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &["timeline"]));
+        } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
         } else {
             programs.push(("power", "power", 32 * 1024, &[]));
@@ -1417,7 +1424,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             ),
             Err(_) => &[],
         };
-        let net_features: &'static [&'static str] = if cost_requested() || profile_requested() {
+        let net_features: &'static [&'static str] = if timeline {
+            &["timeline"]
+        } else if cost_requested() || profile_requested() {
             &["profile"]
         } else {
             break_aenq
@@ -1437,6 +1446,7 @@ pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
 
 /// `cargo xtask aws-layered-check`: the check of `aws_boot_image`, which the release runs.
 fn aws_layered_check() -> Result<(), String> {
+    release_programs_check(aws_programs())?;
     let path = aws_boot_image()?;
     println!(
         "aws-layered-check: {} is {}",
@@ -1447,6 +1457,15 @@ fn aws_layered_check() -> Result<(), String> {
             "layered"
         }
     );
+    Ok(())
+}
+
+fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
+    if programs.iter().any(|(_, pkg, _, features)| {
+        *pkg == "pc-capture" || features.contains(&"timeline") || features.contains(&"pc-capture")
+    }) {
+        return Err("bench capture images are private; release refused".into());
+    }
     Ok(())
 }
 
@@ -1962,8 +1981,7 @@ enum Variant {
     TestIcountStampsPc,
     TestIcountStampsPcEl0,
     /// The kernel tests with the sampler in, off icount (`kernel-test 512M stamps-pc`): the calls
-    /// and the bounds of the ring run in ci, since the icount build of the points already passes
-    /// the limit of the hold of OBJ by a few hundred instructions with or without the sampler.
+    /// and the bounds of the ring run alongside the stamped OBJ check in ci.
     TestStampsPc,
     TestStampsPcEl0,
     FaultProbe,
@@ -2811,10 +2829,11 @@ commands:
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
   profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
+  trace-timeline  QEMU deadline capture, Perfetto conversion and early-cut control
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
-  pc-identity [BASE] the kernel built without stamps-pc has the executable bytes of BASE (default origin/main)
+  pc-identity [BASE] the kernel built without stamps-pc, and init and the process service without trace, have the executable bytes of BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
@@ -2903,6 +2922,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
             by file, 300 pings of the gateway, the registry of ports, the table
@@ -2925,6 +2945,11 @@ commands:
             once through a forwarded port, UDP goes both ways, `net-sock` runs
             its checks in the guest, a new `httpd` takes the same port; with
             `steps` the service counts its steps with real traffic (TCG only)
+  otel-live [breaks] run the live OpenTelemetry export (`traced`, #952) on QEMU:
+            the collector on the host gets nothing without /etc/otel.conf or
+            with a wrong line, then the spans of the IPC calls of the guest
+            with their serves as children, after a 503 twice; `breaks` runs
+            three images with a deliberate fault of `traced`, each must fail
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
@@ -3006,6 +3031,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
@@ -3519,6 +3545,7 @@ fn main() {
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
         Some("pc-capture") => pc_profile::capture(),
+        Some("trace-timeline") => pc_profile::timeline(),
         Some("pc-breaks") => pc_profile::breaks(),
         Some("pc-identity") => pc_profile::identity(&args[1..]),
         Some("pc-identity-break") => pc_profile::identity_break(),
@@ -3586,6 +3613,7 @@ fn main() {
         Some("net") => net::run(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
+        Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
@@ -12833,6 +12861,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("kernel tests 512M icount", || {
             kernel_tests(&qemu::VIRT, Variant::TestIcount).map(drop)
         }),
+        job("kernel tests 512M icount-stamps", || {
+            kernel_tests(&qemu::VIRT, Variant::TestIcountStamps).map(drop)
+        }),
         job("kernel tests 2G icount", || {
             kernel_tests(&qemu::VIRT_2G, Variant::TestIcount).map(drop)
         }),
@@ -13265,6 +13296,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // guest, UDP both ways and the checks of `net-sock`, through the
         // ports QEMU forwards. Also in the group `net`.
         job("net-curl", || net_curl::probe(&qemu::VIRT, false)),
+        // The live OpenTelemetry export: a collector of the host gets nothing without the file
+        // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
+        // through a 503 twice; its breaks (a reader that drops records, a sender that does not
+        // retry, a program that ignores the file) must each fail. Also in the group `net`.
+        job("net-otel-live", otel_live::probe),
+        job("net-otel-live breaks", otel_live::breaks),
         // The SSH server (Dropbear) of the image with the network service:
         // logins with a key from the host's `ssh`, the refusals of another
         // key and of long passwords, the command line of the server and the
@@ -13453,6 +13490,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_pages.py",
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
+        "tools/test_otlp_receiver.py",
     ] {
         run_cmd(Command::new("python3").arg(root().join(script)))?;
     }
@@ -13460,6 +13498,8 @@ fn host_tests() -> Result<(), String> {
         "test",
         "--package",
         "otlp",
+        "--package",
+        "traced",
         "--package",
         "abi",
         "--package",
@@ -16927,6 +16967,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer",
         "--package",
+        "traced",
+        "--package",
         "shell",
         "--package",
         "uart",
@@ -17938,6 +17980,17 @@ mod tests {
             "{error}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn release_refuses_private_capture_programs() {
+        for features in [&[][..], &["timeline"][..]] {
+            assert!(
+                release_programs_check(&[("capture", "pc-capture", SVC_STACK_SIZE, features)])
+                    .is_err()
+            );
+        }
+        release_programs_check(aws_programs()).unwrap();
     }
 
     /// The command `logburst` is for the probes: no release image list has

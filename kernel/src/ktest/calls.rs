@@ -688,6 +688,7 @@ pub fn object_info_stamps_exists_only_in_the_stamps_build(_: &Boot) -> Result<()
                 // The caller has no message buffer: the records have no place to go.
                 c.fails(n, &[stats.0, abi::INFO_STAMPS, 0], Error::InvalidArgs)?;
                 stamps_cases(cpus as usize)?;
+                stamps_serial_calls(c, stats, plain)?;
                 stamps_pc_calls(c, stats, plain, cpus)
             } else {
                 for args in [[stats.0, abi::INFO_STAMPS, 0], [0, abi::INFO_STAMPS, past]] {
@@ -732,6 +733,93 @@ fn stamps_cases(cpus: usize) -> Result<(), &'static str> {
         b.count == 0 && b.next == b.head,
         "a cursor at the head gave records",
     )
+}
+
+/// The serial of a process (`stamps`): INFO_PROCESS_SERIAL by the handle of a process with
+/// MANAGE, and STAMPS_THREAD_PROCESS by the number of a thread, agree; a free number gives 0,
+/// a number past the table INVALID_ARGS; the rights and the type of the handle are checked.
+#[cfg(feature = "stamps")]
+fn stamps_serial_calls(c: &Caller, stats: Handle, plain: Handle) -> Result<(), &'static str> {
+    let n = Call::ObjectInfo.number();
+    let by_number = abi::STAMPS_THREAD_PROCESS;
+    let own = c.insert(Object::Process(c.process), Rights::MANAGE)?;
+    let weak = c.insert(Object::Process(c.process), Rights::NONE)?;
+    let thread = c.insert(Object::Thread(c.thread), Rights::MANAGE)?;
+    let result = (|| {
+        let number = crate::thread::try_index(c.thread).ok_or("the test's thread has no number")?;
+        let serial = c.call(n, &[own.0, abi::INFO_PROCESS_SERIAL, 0]);
+        check(serial[0] == 0 && serial[1] != 0, "no serial for a process")?;
+        let mine = c.call(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, u64::from(number)],
+        );
+        check(
+            mine[0] == 0 && mine[1] == serial[1],
+            "the serial of the thread's number is not the serial of its process",
+        )?;
+        let other = Caller::new()?;
+        let h = other.insert(Object::Process(other.process), Rights::MANAGE)?;
+        let second = other.call(n, &[h.0, abi::INFO_PROCESS_SERIAL, 0]);
+        let theirs = crate::thread::try_index(other.thread).ok_or("no number");
+        let at = theirs.map(|t| c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, u64::from(t)]));
+        other.release();
+        check(
+            second[0] == 0 && second[1] != serial[1] && second[1] > serial[1],
+            "two processes have one serial, or the serials do not rise",
+        )?;
+        check(
+            at?[1] == second[1],
+            "the number of another thread names another process' serial",
+        )?;
+        // A number nobody holds: the table has 1024 places, and the last is free in a test.
+        let free = (0..crate::thread::THREADS as u64)
+            .find(|&i| c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, i])[1] == 0)
+            .ok_or("every number is taken")?;
+        check(
+            c.call(n, &[stats.0, abi::INFO_STAMPS, by_number, free])[0] == 0,
+            "a free number is refused",
+        )?;
+        let past = crate::thread::THREADS as u64;
+        c.fails(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, past],
+            Error::InvalidArgs,
+        )?;
+        c.fails(
+            n,
+            &[stats.0, abi::INFO_STAMPS, by_number, u64::MAX],
+            Error::InvalidArgs,
+        )?;
+        c.fails(
+            n,
+            &[plain.0, abi::INFO_STAMPS, by_number, 0],
+            Error::AccessDenied,
+        )?;
+        c.fails(
+            n,
+            &[weak.0, abi::INFO_PROCESS_SERIAL, 0],
+            Error::AccessDenied,
+        )?;
+        c.fails(
+            n,
+            &[thread.0, abi::INFO_PROCESS_SERIAL, 0],
+            Error::WrongType,
+        )?;
+        c.fails(n, &[own.0, abi::INFO_PROCESS_SERIAL, 1], Error::InvalidArgs)?;
+        Ok(())
+    })();
+    c.close(own)?;
+    c.close(weak)?;
+    c.close(thread)?;
+    result
+}
+
+#[cfg(not(feature = "stamps"))]
+fn stamps_serial_calls(_: &Caller, _: Handle, _: Handle) -> Result<(), &'static str> {
+    // A kernel without `stamps` has no arm for the kind of the serial of a process: the match
+    // of `object_info` answers INVALID_ARGS for it as for any unknown kind, and the build adds
+    // no test code, so that the bytes of the test kernel stay those of the base.
+    Ok(())
 }
 
 #[cfg(not(feature = "stamps"))]
@@ -2743,7 +2831,7 @@ pub fn a_level_finishes_its_firing_first(_: &Boot) -> Result<(), &'static str> {
             let (second, kept) = (posted_of(&made), channel::in_use() == alive);
             cleanup::drain();
             check(
-                first == kcore::timer::FIRE_PORTION && second == first,
+                first == timers::FIRE_PORTION && second == first,
                 "the first portion of the firing did not post its portion",
             )?;
             check(kept, "a channel queued later came before the firing")
@@ -8295,7 +8383,7 @@ const FIRE_LEVEL: u8 = 10;
 #[cfg(feature = "icount")]
 const FIRE_PAYERS: usize = (abi::MAX_SYSTEM_TIMERS as usize).div_ceil(abi::MAX_TIMERS as usize);
 #[cfg(feature = "icount")]
-const WOKEN: usize = kcore::timer::FIRE_PORTION;
+const WOKEN: usize = timers::FIRE_PORTION;
 
 /// The timers of programs in their worst cases under -icount (spec 10,
 /// 15.3), in ticks:
@@ -8429,11 +8517,17 @@ fn heap_ticks(
     receivers: &mut [Option<NonNull<Thread>>; WOKEN],
     payers: &mut [Option<NonNull<Process>>; FIRE_PAYERS],
 ) -> Result<[u64; 4], &'static str> {
-    let mut channels = [None; WOKEN];
+    // The full heap still needs eight channels of MAX_SLOTS each even
+    // when a stamped firing wakes only seven receivers.
+    let mut channels = [None; kcore::timer::FIRE_PORTION];
     for (ch, r) in channels.iter_mut().zip(receivers.iter_mut()) {
         let made = owned_channel(owner)?;
         *ch = Some(made);
         *r = Some(waiting(owner, made)?);
+    }
+    #[cfg(feature = "stamps")]
+    for ch in &mut channels[WOKEN..] {
+        *ch = Some(owned_channel(owner)?);
     }
     let channels = channels.map(|ch| ch.expect("a channel"));
     // The later timers of the heap by the order they go in, so that a
@@ -8463,7 +8557,7 @@ fn heap_ticks(
                 break 'fill;
             }
             let n = i * abi::MAX_TIMERS as usize + j;
-            let t = held_timer(p, channels[n % WOKEN], FIRE_LEVEL, far + n as u64)?;
+            let t = held_timer(p, channels[n % channels.len()], FIRE_LEVEL, far + n as u64)?;
             match n {
                 n if n < WOKEN => early[n] = Some(t),
                 n if n == WOKEN => top = Some(t),
@@ -10479,7 +10573,7 @@ fn free_level_cases(c: &Caller, low: NonNull<Process>) -> Result<(), &'static st
 /// that ran out (the thread is ready at `low`, the event is in the heap of
 /// its level), come back to their level in the portion of that level's firing,
 /// which holds OBJ once. The test prints the portion's ticks in the line
-/// `budget firing ticks: eight=N`; the hold of OBJ is the kind 51 of the
+/// `budget firing ticks: eight=N` (`seven` with stamps); OBJ is kind 51 of the
 /// run's report.
 #[cfg(feature = "icount")]
 pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
@@ -10534,6 +10628,9 @@ pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
+        #[cfg(feature = "stamps")]
+        kprintln!("budget firing ticks: seven={took}");
+        #[cfg(not(feature = "stamps"))]
         kprintln!("budget firing ticks: eight={took}");
         for t in threads.iter().flatten() {
             // SAFETY: as above.
@@ -12612,10 +12709,10 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
     })
 }
 
-/// The firing of eight budgets that overran, each with a place for its
+/// The firing of WOKEN budgets that overran, each with a place for its
 /// notification and a receiver of its own waiting, in one portion (spec 10,
 /// 15.3), under -icount: the posts of the places come with the replenishments.
-/// The line `budget notice firing ticks: eight=N` is the portion's ticks; the
+/// `budget notice firing ticks: eight=N` (`seven` with stamps) gives the ticks; the
 /// hold of OBJ is the kind 51 of the run's report.
 #[cfg(feature = "icount")]
 pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
@@ -12659,6 +12756,9 @@ pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
+        #[cfg(feature = "stamps")]
+        kprintln!("budget notice firing ticks: seven={took}");
+        #[cfg(not(feature = "stamps"))]
         kprintln!("budget notice firing ticks: eight={took}");
         for ch in channels.iter().flatten() {
             check(

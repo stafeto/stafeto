@@ -8,7 +8,7 @@
 use super::{FILLS, Guard, HITS, SHARED, active, make_piece, verdict};
 use crate::{allocation, data, datawin};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session};
+use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session, valid_fill};
 use proto_data::{self as p, generations::Page};
 use proto_wire::Writer;
 use rt::abi::{self, MESSAGE_MAX};
@@ -102,7 +102,24 @@ fn current(data: Data) -> bool {
 }
 
 pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<usize, i32>> {
-    if out.is_empty() || datawin::in_handler() || !active() {
+    read(handle, offset, out, None)
+}
+
+#[cfg(feature = "fast-sendfile")]
+pub(super) fn pin(handle: u32, len: usize) -> Option<super::Pin> {
+    let mut result = None;
+    read(handle, 0, &mut [], Some((len, &mut result)))?.ok()?;
+    result
+}
+
+fn read(
+    handle: u32,
+    offset: u64,
+    out: &mut [u8],
+    loan: Option<(usize, &mut Option<super::Pin>)>,
+) -> Option<Result<usize, i32>> {
+    let capacity = loan.as_ref().map_or(out.len(), |v| v.0);
+    if capacity == 0 || datawin::in_handler() || !active() {
         return None;
     }
     let session = data::session()?;
@@ -121,7 +138,7 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
                     return None;
                 }
                 let info = snapshot(session, handle)?;
-                if out.len() < info.1 as usize {
+                if capacity < info.1 as usize {
                     return None;
                 }
                 known = Some(info);
@@ -142,6 +159,18 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
                 let result = unsafe { data::read_cache(handle, at, len) };
                 if generation != datawin::generation() {
                     return None;
+                }
+                if let Some((_, dst)) = loan {
+                    let pin = super::Pin { entry, at, len };
+                    if !valid_fill(len, result, || live_generation(data)) {
+                        drop(pin);
+                        verdict(entry, 2);
+                        return None;
+                    }
+                    FILLS.fetch_add(1, Ordering::Relaxed);
+                    verdict(entry, 1);
+                    *dst = Some(pin);
+                    return Some(Ok(len));
                 }
                 // SAFETY: the original image still owns the pin.
                 let arena = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len) };
@@ -167,6 +196,15 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
             Plan::Hit { at, len, entry } => {
                 let data = cache.entries[entry as usize].data.unwrap();
                 drop(cache);
+                if let Some((_, dst)) = loan {
+                    let pin = super::Pin { entry, at, len };
+                    if !live_generation(data) {
+                        return None;
+                    }
+                    HITS.fetch_add(1, Ordering::Relaxed);
+                    *dst = Some(pin);
+                    return Some(Ok(len));
+                }
                 let result = hit(data, at, len, offset, out);
                 SHARED.readers[entry as usize].fetch_sub(1, Ordering::AcqRel);
                 return result.map(Ok);
@@ -174,6 +212,17 @@ pub(crate) fn pread(handle: u32, offset: u64, out: &mut [u8]) -> Option<Result<u
             _ => return None,
         }
     }
+}
+
+fn live_generation(data: Data) -> bool {
+    let session = abi::Handle(data.session.get());
+    let channel = Handle::<Channel>::borrowed(session);
+    page(data).checked(
+        data.node as usize,
+        data.stamp,
+        || data::session() == Some(session) && sys::channel_info(&channel).is_ok_and(|i| !i.closed),
+        || {},
+    )
 }
 
 fn hit(data: Data, at: usize, len: usize, offset: u64, out: &mut [u8]) -> Option<usize> {

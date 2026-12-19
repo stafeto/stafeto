@@ -172,6 +172,14 @@ pub fn set_entry_timing(timing: (u64, u64)) {
 /// 7.8).
 static TOKENS: crate::obj::Guarded<Tokens> = crate::obj::Guarded::new(Table::new());
 
+/// The thread on number `n` of the table of thread numbers, None for a free number or one
+/// past the table (the build with `stamps`, object_info STAMPS). Under OBJ, O(1).
+#[cfg(feature = "stamps")]
+pub fn thread_on(n: usize) -> Option<NonNull<Thread>> {
+    crate::obj::assert_held();
+    TOKENS.lock().thread(u16::try_from(n).ok()?)
+}
+
 /// What the scheduler counts for KSTATS (spec 16), in counter ticks.
 #[derive(Debug, Clone, Copy)]
 pub struct Stats {

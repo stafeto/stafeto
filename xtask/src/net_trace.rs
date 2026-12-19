@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-mod perfetto;
+pub(crate) mod perfetto;
 
 const USAGE: &str = "usage: cargo xtask net-trace run [net-bench run options] | show [--worst N] [--from-us T --to-us T] FILE|DIR... | perfetto FILE|DIR... -o OUT.pftrace | otlp FILE|DIR... -o OUT.bin";
 /// The counter of the archived logs that do not give its frequency in the point-0 line: the generic

@@ -147,6 +147,14 @@ What each side does (kernel decision llq, 2026-12-18):
 
 QEMU has no LLQ. The model of the device in `lib/ena/src/model.rs` is the whole device side of it for the tests of the host: it hands out a window of BAR 2 in its own memory, lists LLQ, takes the setting, makes the queue with the placement `device`, reads the lines when the doorbell rings, and checks the barrier before the doorbell, the burst, the phase of every descriptor, the first, last and completion flags and the length of the header. The tests of `lib/ena/src/tests.rs` (module `llq`) and of `services/netd/src/enawire.rs` run on it. What it cannot say, whether the real device takes the lines as the reference driver's layout makes it believe, the session of the gate on c6g.medium tells.
 
+## Padding at TX wrap
+
+`zcpad 1` (off by default, `aws image --cost --llq --zc --txsum --zc-pad`) lets the switch account a `TX_PAD` behind outstanding frames against the newest slot of the zero-copy queue. The device still owns the same frames. Their ordered completions release the padding with its predecessor. The next frame can enter the queue in the same pass. The switch checks the zero length, exact flags, remaining array length, published head and slot width before advancing. The ordinary path handles a pad at the head of an empty device queue.
+
+`net: cost e` counts routed passes moving zero RX and TX frames, the subset requesting an immediate retry through `more_idle`, and queued pads. Empty passes can still reclaim buffers. `net: cost b` counts actual end-of-pass RX and TX doorbell writes and consumer wake attempts. LLQ burst flushes inside a submission are separate. `net: cost q` reports continuation reasons. Take differences of cumulative records and divide by the TX delta for one-frame answers.
+
+`cargo xtask net-probe zc-pad` runs the port and ring with a 16-pass completion delay on QEMU, then the Virtio network probe. The host test `delayed_completions_at_a_jumbo_wrap_leave_no_empty_idle_passes` runs the ENA model through wrap and release. `break-zc-pad-wait` restores the retries.
+
 ## The frames the device reads from the cells (step 6 of the parity plan)
 
 With the queue in the device a frame of a consumer is not copied. The stack thread pins the ring object of the consumer to the MSI device at ATTACH (`dma_pin`), reads the device's addresses of the pages of the array of cells 16 at a time (`object_info` `DMA_PAGES`, in the steps that map the ring) into a table of the consumer (`switchlogic::zc::TABLES`), and keeps the pin until the switch has answered `Detached`. Until the table is whole, and for a ring whose pin was refused, the frames of the consumer go by the copy as before.

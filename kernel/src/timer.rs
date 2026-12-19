@@ -40,9 +40,13 @@ use abi::{Error, MAX_SYSTEM_TIMERS};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use kcore::sync::Bounded;
-use kcore::timer::FIRE_PORTION;
 pub(crate) use kcore::timer::LEVELS;
 use kcore::timer::{Firing, HeapLink, HeapNode, Levels};
+
+/// Stamped notification wakes also record READY in the posting section.
+/// Leave one entry for the next portion to stay under the cleanup bound.
+pub(crate) const FIRE_PORTION: usize =
+    kcore::timer::FIRE_PORTION - cfg!(feature = "stamps") as usize;
 
 /// `Timer::cpu` of a timer that was never armed.
 const NO_CPU: u8 = u8::MAX;
@@ -509,7 +513,7 @@ pub fn fire(level: u8) {
 }
 
 /// The portion of the firing of `level` at `now`: up to
-/// kcore::timer::FIRE_PORTION timers of the level whose deadlines are not
+/// FIRE_PORTION timers of the level whose deadlines are not
 /// after `now` leave its heap, the earliest first; each that is not dying
 /// posts bit 0 into its slot at `level`, its slot's priority, which is the
 /// level of whatever the post lets go (spec 7.7); a dying one nothing. The
@@ -523,7 +527,11 @@ pub fn fire(level: u8) {
 /// not pending.
 pub fn fire_at(level: u8, now: u64) {
     let start = clock::now();
+    // Preserve the ordinary constructor and its measured loop shape.
+    #[cfg(not(feature = "stamps"))]
     let mut step = Firing::new(level);
+    #[cfg(feature = "stamps")]
+    let mut step = Firing::with_portion::<FIRE_PORTION>(level);
     // The timers leave the heap, which is this CPU's own, outside any
     // section.
     let mut batch: [Option<NonNull<Entry>>; FIRE_PORTION] = [None; FIRE_PORTION];

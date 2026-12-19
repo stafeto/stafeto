@@ -58,11 +58,17 @@ PORT = ROOT / "ports" / "f-stack"
 # The build of the measurement of the packet path (STAFETO_TRACE=1): the host layer
 # with the time stamps (ports/f-stack/ff_stafeto_if.c), for `cargo xtask net-trace`.
 TRACE = bool(os.environ.get("STAFETO_TRACE"))
+# Prototype: see docs/design/fast-sendfile.md for outstanding ownership tests.
+SENDFILE = os.environ.get("STAFETO_FAST_SENDFILE") == "1"
+FILE_TEST = os.environ.get("STAFETO_FILE_TEST") == "1"
+if FILE_TEST and not SENDFILE:
+    sys.exit("STAFETO_FILE_TEST requires STAFETO_FAST_SENDFILE=1")
 FAST_INCLUDE = ROOT / "lib" / "posix-crt" / "include"
 VNET_INCLUDE = ROOT / "lib" / "virtio-net" / "include"
 PATCH = PORT / "stafeto.patch"
 # The files of ports/f-stack that go into lib/ of the tree.
-OWN = ("ff_stafeto_if.c", "ff_stafeto_rte.h", "ff_stafeto.h")
+OWN = ("ff_stafeto_if.c", "ff_stafeto_rte.h", "ff_stafeto.h",
+       "ff_stafeto_file.h", "ff_stafeto_file_test.h")
 OUTPUT = WORK / "libfstack.a"
 INCLUDE = WORK / "include"
 # The headers of F-Stack a program includes, as the build without
@@ -145,7 +151,8 @@ def stamp_text() -> str:
     own.update(b"".join(source.read_bytes() for source in PROBE_SOURCES))
     own.update(GLUE_SOURCE.read_bytes() + LAYER_SOURCE.read_bytes())
     return (f"{VERSION} {SHA256} {script} {own.hexdigest()} relibc {relibc_commit()}"
-            f"{' trace' if TRACE else ''}\n")
+            f"{' trace' if TRACE else ''}{' sendfile' if SENDFILE else ''}"
+            f"{' file-test' if FILE_TEST else ''}\n")
 
 
 def patched_files() -> list[str]:
@@ -207,13 +214,16 @@ def build(log: Path, jobs: int) -> None:
     cc = " ".join((str(clang), "--target=aarch64-linux-gnu", "-mno-outline-atomics",
                    "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
                    A53_ERRATA, "-fPIC", "-MD"))
+    if FILE_TEST:
+        cc += " -DSTAFETO_FILE_TEST"
     # The host half also reads the claim of the second device
     # (<stafeto/fast.h>) and the library of its driver (vnet.h).
     host = " ".join(("-O2", "-nostdinc", f"-isystem {RELIBC / 'include'}",
                      f"-isystem {FAST_INCLUDE}", f"-isystem {VNET_INCLUDE}", "-Wno-error"))
     if TRACE:
         host += " -DSTAFETO_TRACE"
-    variables = [f"{option}=" for option in OPTIONS_OFF]
+    variables = [f"{option}=1" if SENDFILE and option == "FF_ZC_SEND" else f"{option}="
+                 for option in OPTIONS_OFF]
     variables += [
         "HOST_OS=stafeto", "TGT_OS=stafeto", "MACHINE_CPUARCH=arm64", "COMPILER_TYPE=clang",
         f"CC={cc}", f"LD={lld}", f"AR={ar}", f"NM={nm}", f"OBJCOPY={objcopy}",
@@ -264,7 +274,7 @@ def probe(log: Path) -> None:
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
             "-I", INCLUDE, "-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
             "-fdata-sections", A53_ERRATA, "-fPIC", "-fno-builtin", "-O2", "-Wall", "-Werror",
-            "-c", source, "-o", out)
+            *(["-DSTAFETO_FILE_TEST"] if FILE_TEST else []), "-c", source, "-o", out)
         objects.append(out)
     joined = WORK / "fstack-probe.ro"
     run(log, lld, "-r", "-o", joined, *objects, OUTPUT)
@@ -277,12 +287,19 @@ def glue(log: Path) -> None:
     """The glue of the table and the probe of the layer, each one object
     (-fno-builtin for the probe: every checked operation stays)."""
     clang = tool("clang", "llvm")
+    flags = []
+    if SENDFILE:
+        values = re.findall(r"^net\.inet\.tcp\.sendspace=(\d+)$",
+                            (PORT / "fstack.ini").read_text(), re.MULTILINE)
+        if len(values) != 1 or not 0 < int(values[0]) <= 0x7fffffff:
+            sys.exit("fast sendfile requires one positive TCP sendspace in fstack.ini")
+        flags = ["-DSTAFETO_FAST_SENDFILE", f"-DSTAFETO_SENDSPACE={int(values[0])}"]
     for source, out in ((GLUE_SOURCE, GLUE), (LAYER_SOURCE, LAYER)):
         run(log, clang, "--target=aarch64-linux-gnu", "-nostdinc", "-isystem", RELIBC / "include",
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
             "-I", INCLUDE, "-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
             "-fdata-sections", A53_ERRATA, "-fPIC", "-fno-builtin", "-O2", "-Wall", "-Werror",
-            "-c", source, "-o", out)
+            *flags, "-c", source, "-o", out)
 
 
 def main() -> None:

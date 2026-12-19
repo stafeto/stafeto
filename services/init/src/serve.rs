@@ -1555,6 +1555,10 @@ impl Init {
             let _ = giver.give(table::IDENTITY_SESSION, identity.erase());
         }
         crate::worker::resources(record, &mut giver, &self.resource)?;
+        // Only the build with `trace` gives a POSIX program its budgets (`traced` runs under one):
+        // any other keeps the start data it had.
+        #[cfg(feature = "trace")]
+        crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
         crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {
             process: watched,
@@ -2548,6 +2552,57 @@ impl Init {
         }
     }
 
+    /// SERIALS (feature `trace`, #952): the serials the kernel gave to the processes of init and
+    /// of the running instances of its records, with the names of the records, from the place
+    /// the body names (0 is init, n the record at place n - 1, as LIST has it), in pages of
+    /// `serials::PAGE`. A record whose process init holds without MANAGE (a POSIX process, which
+    /// the process service makes) has none here: the process service tells its own. Only a
+    /// record with the resource `trace` may ask.
+    #[cfg(feature = "trace")]
+    fn serials(&self, place: usize, r: &mut Request<'_>) -> Answer {
+        use proto_wire::serials::{self, Entry};
+        if !table::table()[place].trace {
+            return refuse(Error::AccessDenied);
+        }
+        let Ok(first) = serials::read_request(r.body()) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let total = table::table().len() + 1;
+        let mut entries = [Entry::new(0, 0, b""); serials::PAGE];
+        let (mut at, mut count) = (first as usize, 0);
+        while at < total && count < serials::PAGE {
+            let (name, process) = match at.checked_sub(1) {
+                None => ("init", Some(&self.own)),
+                Some(p) => (
+                    table::table()[p].name,
+                    self.entries[p].held.running().map(Instance::process),
+                ),
+            };
+            let real = name;
+            // The deliberate break: each serial goes with the name of the next record.
+            #[cfg(feature = "break-serials-shift")]
+            let name = table::table().get(at).map_or(name, |next| next.name);
+            if let Some(serial) = process.and_then(|p| sys::process_serial(p).ok()) {
+                // The probe's ground truth: the record's own name for its serial, told on the
+                // console once for each record whatever the table says to the program.
+                if at < 64
+                    && TOLD.fetch_or(1 << at, core::sync::atomic::Ordering::Relaxed) & (1 << at)
+                        == 0
+                {
+                    println!("init: serial {serial} {real}");
+                }
+                entries[count] = Entry::new(serial, 0, name.as_bytes());
+                count += 1;
+            }
+            at += 1;
+        }
+        let next = if at >= total { serials::END } else { at as u32 };
+        match serials::write_reply(r.reply(), next, &entries[..count], false) {
+            Ok(()) => Answer::Reply(Outgoing::new()),
+            Err(status) => Answer::Status(status),
+        }
+    }
+
     /// STATS (spec 13.4): the counts of the kernel (KERNEL_STATS), the job
     /// of the worker with the place of its record and whether the worker
     /// took it, the worker's priorities and state (THREAD_STATE), the jobs
@@ -2632,6 +2687,10 @@ fn refuse(e: Error) -> Answer {
     Answer::Status(Status::Kernel(e))
 }
 
+/// The records whose serial init told on the console (SERIALS, feature `trace`), a bit each.
+#[cfg(feature = "trace")]
+static TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 impl Service<1> for Init {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = &[
@@ -2648,6 +2707,8 @@ impl Service<1> for Init {
         Method::Ready.number(),
         Method::Budget.number(),
         Method::Shutdown.number(),
+        #[cfg(feature = "trace")]
+        proto_init::SERIALS,
     ];
     type Data = ();
 
@@ -2655,6 +2716,10 @@ impl Service<1> for Init {
         let Some(place) = self.caller(r.label()) else {
             return refuse(Error::AccessDenied);
         };
+        #[cfg(feature = "trace")]
+        if r.method() == proto_init::SERIALS {
+            return self.serials(place, r);
+        }
         match Method::from_number(r.method()) {
             Some(Method::Start) => self.start_data(place, r),
             Some(Method::Register) => self.register(place, r),
