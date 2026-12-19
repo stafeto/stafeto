@@ -1626,6 +1626,7 @@ static int verify_run(void) {
 /* ---- the restart role: the service ends in the middle and init starts it again ---- */
 
 static int restart_checks_done;
+extern void stafeto_probe_file_cache(unsigned long long *out);
 
 static int restart_stale_descriptor(void) {
     unsigned char buf[100];
@@ -1636,12 +1637,34 @@ static int restart_stale_descriptor(void) {
     DATA_CHECK(fd >= 0 && write_pattern(fd, 100, 13) == 0 && fsync(fd) == 0);
     DATA_CHECK(lseek(fd, 0, SEEK_SET) == 0);
     DATA_CHECK(chdir("/data/rd") == 0);
-    /* The service ends when it is asked to open the name `.die` (the build for this probe). */
-    int dead = open("/data/.die", O_WRONLY | O_TRUNC);
-    if (dead >= 0) {
-        printf("posix-data: the service did not end\n");
-        return 20;
+    unsigned long long before[6], after[6];
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf);
+    stafeto_probe_file_cache(before);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf);
+    stafeto_probe_file_cache(after);
+    DATA_CHECK(after[0] == before[0] + 1);
+    unsigned char saved = buf[0];
+    pid_t writer = fork();
+    DATA_CHECK(writer >= 0);
+    if (writer == 0) {
+        unsigned char changed = saved ^ 255;
+        _exit(pwrite(fd, &changed, 1, 0) == 1 ? 0 : 21);
     }
+    DATA_CHECK(wait_ok(writer) == 0);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] != saved);
+    DATA_CHECK(pwrite(fd, &saved, 1, 0) == 1 && fsync(fd) == 0);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf && buf[0] == saved);
+    stafeto_probe_file_cache(before);
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf);
+    stafeto_probe_file_cache(after);
+    DATA_CHECK(after[0] == before[0] + 1);
+    /* Keep the parent's session parked on the dead instance until its next pread. */
+    pid_t child = fork();
+    DATA_CHECK(child >= 0);
+    if (child == 0) _exit(open("/data/.die", O_WRONLY | O_TRUNC) < 0 ? 0 : 20);
+    DATA_CHECK(wait_ok(child) == 0);
+    errno = 0;
+    DATA_CHECK(pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO);
     /* The new instance takes a few seconds: ask again until a call under /data answers. */
     struct stat st;
     int up = 0;
