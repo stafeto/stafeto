@@ -16,7 +16,7 @@ mod sendfile {
     use posix_abi::filecache;
 
     static PINS: AtomicU64 = AtomicU64::new(0);
-    static EXTERNAL: AtomicU64 = AtomicU64::new(0);
+    static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
     /// # Safety
     /// The caller owns a writable token and releases it at request cleanup.
@@ -29,6 +29,7 @@ mod sendfile {
             // SAFETY: the request supplied the token storage.
             unsafe { token.write(u32::from(entry)) };
             PINS.fetch_add(1, Relaxed);
+            REQUESTS.fetch_add(1, Relaxed);
             return at as *const u8;
         }
         core::ptr::null()
@@ -41,7 +42,6 @@ mod sendfile {
             && let Some(entry) = filecache::sendfile_retain(at as usize, len)
         {
             PINS.fetch_add(1, Relaxed);
-            EXTERNAL.fetch_add(1, Relaxed);
             return i32::from(entry);
         }
         -1
@@ -62,7 +62,7 @@ mod sendfile {
     #[unsafe(no_mangle)]
     pub extern "C" fn stafeto_file_count(total: i32) -> u64 {
         if total != 0 {
-            EXTERNAL.load(Relaxed)
+            REQUESTS.load(Relaxed)
         } else {
             PINS.load(Relaxed)
         }

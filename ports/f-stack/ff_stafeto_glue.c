@@ -88,6 +88,7 @@ flags_of(int linux_flags)
 static int stats_on;
 #ifdef STAFETO_FAST_SENDFILE
 extern uint64_t stafeto_file_count(int);
+static uint64_t file_sends, last_request, owned;
 #endif
 static uint64_t stats_said;
 
@@ -247,8 +248,10 @@ glue_stats(void)
         return;
     stats_said = ticks;
 #ifdef STAFETO_FAST_SENDFILE
-    fprintf(stderr, "fast: external %llu pins %llu\n",
+    fprintf(stderr, "fast: file request %llu external %llu owner %llu held %llu pins %llu\n",
         (unsigned long long)stafeto_file_count(1),
+        (unsigned long long)file_sends, (unsigned long long)last_request,
+        (unsigned long long)owned,
         (unsigned long long)stafeto_file_count(0));
 #endif
     ff_stafeto_device_stats(&st);
@@ -428,6 +431,12 @@ glue_writev(int s, const void *iov, int count)
             long sent = done(ff_stafeto_send_file(s, v[0].iov_base,
                 count == 2 ? v[0].iov_len : 0, file->iov_base, n,
                 (unsigned)token, stafeto_file_release));
+            if (sent > 0 && stats_on) {
+                file_sends++;
+                last_request = stafeto_file_count(1);
+                /* The stack lock excludes ACK processing during submission. */
+                owned = stafeto_file_count(0);
+            }
             if (sent != -EAGAIN && sent != -EMSGSIZE)
                 return sent;
         }

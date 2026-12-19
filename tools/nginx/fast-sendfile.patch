@@ -1,7 +1,11 @@
 --- a/src/http/modules/ngx_http_static_module.c
 +++ b/src/http/modules/ngx_http_static_module.c
-@@ -10,1 +10,11 @@
+@@ -8,6 +8,16 @@
+ #include <ngx_config.h>
+ #include <ngx_core.h>
  #include <ngx_http.h>
+-
+-
 +
 +extern const u_char *stafeto_file_pin(int, size_t, unsigned *);
 +extern void stafeto_file_release(unsigned);
@@ -12,8 +16,14 @@
 +    stafeto_file_release(*(unsigned *) data);
 +}
 +
-@@ -266,1 +276,22 @@
++
++
+ static ngx_int_t ngx_http_static_handler(ngx_http_request_t *r);
+@@ -270,5 +280,26 @@
+     b->file->name = path;
+     b->file->log = log;
      b->file->directio = of.is_directio;
+-
 +
 +    /* Keep the snapshot through partial writes and request cancellation.
 +     * The stack takes its own reference for each external mbuf. */
@@ -35,3 +45,5 @@
 +            }
 +        }
 +    }
++
+     out.buf = b;

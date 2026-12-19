@@ -716,7 +716,40 @@ fn sendfile_rejects_a_changed_tail_and_a_stale_second_response() {
     assert!(file_bytes(&old[..65535], &new).is_err());
 }
 
-fn sendfile_case(client: &Client, key: &Path, host: u16) -> Result<String, String> {
+fn reset_sample(line: &str) -> bool {
+    let Some((_, fields)) = line.split_once("fast: file request 3 external ") else {
+        return false;
+    };
+    let Some((count, held)) = fields.trim().split_once(" owner 3 held ") else {
+        return false;
+    };
+    let Some(held) = held.strip_suffix(" pins 0") else {
+        return false;
+    };
+    count.parse::<u64>().is_ok_and(|n| n > 0) && held.parse::<u64>().is_ok_and(|n| n >= 2)
+}
+
+#[test]
+fn reset_requires_its_own_submission_and_release() {
+    let line = "fast: file request 3 external 17 owner 3 held 2 pins 0";
+    assert!(reset_sample(line));
+    for (from, to) in [
+        ("request 3", "request 2"),
+        ("owner 3", "owner 2"),
+        ("held 2", "held 1"),
+        ("pins 0", "pins 1"),
+        ("external 17", "external 0"),
+    ] {
+        assert!(!reset_sample(&line.replace(from, to)));
+    }
+}
+
+fn sendfile_case(
+    client: &Client,
+    key: &Path,
+    host: u16,
+    run: &mut qemu::Run,
+) -> Result<String, String> {
     let address = ([127, 0, 0, 1], host).into();
     let guest = |cmd| guest_ok(client, key, cmd, SSH_WITHIN);
     guest(
@@ -762,8 +795,23 @@ with socket.socket() as s:
     if !reset.success() {
         return Err("mid-send reset failed".into());
     }
-    guest("sleep 12")?;
-    Ok("old response intact, next response current, reset after first KiB".into())
+    let sample = run
+        .expect_line(
+            "sendfile reset release",
+            reset_sample,
+            Duration::from_secs(35),
+        )
+        .map_err(|e| {
+            let last = run
+                .lines()
+                .iter()
+                .rev()
+                .find(|l| l.contains("fast: file request"));
+            format!("sendfile reset ownership: {last:?}: {e}")
+        })?;
+    Ok(format!(
+        "old response intact, next response current, reset after first KiB: {sample}"
+    ))
 }
 
 /// `cargo xtask net-try [MACHINE]`.
@@ -1393,7 +1441,7 @@ fn boot_with_volume(
     wanted: &[(&str, &str)],
     inside: &dyn Fn(&Client, &Path) -> Result<String, String>,
 ) -> Result<Booted, String> {
-    boot_forwarded(rig, volume, case, wanted, None, inside)
+    boot_forwarded(rig, volume, case, wanted, None, &|c, k, _| inside(c, k))
 }
 
 fn boot_forwarded(
@@ -1402,7 +1450,7 @@ fn boot_forwarded(
     case: &str,
     wanted: &[(&str, &str)],
     http: Option<u16>,
-    inside: &dyn Fn(&Client, &Path) -> Result<String, String>,
+    inside: &dyn Fn(&Client, &Path, &mut qemu::Run) -> Result<String, String>,
 ) -> Result<Booted, String> {
     let Rig {
         firmware,
@@ -1484,7 +1532,7 @@ fn boot_forwarded(
             .arg(ssh_dir.join("known_hosts"))
             .output()
             .map_err(|e| format!("ssh-keygen: {e}"))?;
-        let extra = inside(&client, good)?;
+        let extra = inside(&client, good, &mut run)?;
         Ok((String::from_utf8_lossy(&known.stdout).into_owned(), extra))
     })();
     let output = run.stop();
@@ -1545,22 +1593,9 @@ fn persist(
             "sendfile",
             &[("fast", "fast: nginx-fast on 8080")],
             Some(host),
-            &|client, key| sendfile_case(client, key, host),
+            &|client, key, run| sendfile_case(client, key, host, run),
         )?;
-        let last = boot
-            .lines
-            .iter()
-            .rev()
-            .find_map(|line| line.split_once("fast: external ").map(|(_, s)| s))
-            .ok_or("no external buffer counters")?;
-        let (sent, pins) = last
-            .trim()
-            .split_once(" pins ")
-            .ok_or("bad sendfile counters")?;
-        if sent.parse::<u64>().unwrap_or_default() < 3 || pins != "0" {
-            return Err(format!("sendfile ownership: {last}"));
-        }
-        println!("sendfile: {}; external {last}", boot.extra);
+        println!("sendfile: {}", boot.extra);
         return Ok(None);
     }
     let boot = |volume: &Volume, case: &str, wanted: &[(&str, &str)]| {
