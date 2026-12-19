@@ -21,8 +21,10 @@ pub const ITS_IMAGE: &str = "boot-net-its.img";
 /// 320 groups of sockets (1 280 places); the image of two devices ran out of
 /// 128 KiB inside the second device's queue. 192 KiB leaves the calls under it
 /// their room. 224 KiB since the run guard of the instances (192 KiB left the frame of `main`
-/// and `Switch::new` with nothing under them in the one-instance image).
-pub const NETD_STACK_SIZE: u32 = 224 * 1024;
+/// and `Switch::new` with nothing under them in the one-instance image). 320 KiB since the
+/// zero-copy ring of 192 frames per consumer made the tables 11 472 bytes: the two frames take
+/// 240 KiB (the test `the_stack_of_the_network_service_holds_the_frames_of_its_start`).
+pub const NETD_STACK_SIZE: u32 = 320 * 1024;
 
 /// The ports of the host forwarded to the guest: HTTP and SSH.
 pub const FORWARDS: [qemu::Forward; 2] = [
@@ -260,6 +262,27 @@ mod tests {
         assert_eq!(netd.2, NETD_STACK_SIZE);
         assert_eq!(programs()[0].3, &["table-net"]);
         assert!(programs().iter().any(|p| p.0 == "ash-launcher"));
+    }
+
+    /// The frames of `main` and of `Switch::new` hold the tables of the switch by value, several
+    /// times over (the results of `make_switch_tables`, the argument and the field of the switch).
+    /// Measured in the release build of step 6a (the zero-copy ring of 192 frames per consumer):
+    /// `main` 178 688 bytes and `Switch::new` 67 648 bytes (the prologue's `sub sp`), with the
+    /// tables 11 472 bytes. At 224 KiB the two frames ran past the bottom of the stack and the
+    /// service faulted at its start (`FAR` just below the stack). The stack has to hold both
+    /// frames, eight copies of any growth of the tables, and 48 KiB for the calls under them.
+    #[test]
+    fn the_stack_of_the_network_service_holds_the_frames_of_its_start() {
+        const FRAMES: usize = 178_688 + 67_648;
+        const TABLES: usize = 11_472;
+        const COPIES: usize = 8;
+        const CALLS: usize = 48 * 1024;
+        let tables = core::mem::size_of::<netd::switchlogic::tables::Tables>();
+        let need = FRAMES + CALLS + COPIES * tables.saturating_sub(TABLES);
+        assert!(
+            NETD_STACK_SIZE as usize >= need,
+            "the tables are {tables} bytes: the start needs {need} bytes of stack, the stack has {NETD_STACK_SIZE}"
+        );
     }
 
     #[test]
