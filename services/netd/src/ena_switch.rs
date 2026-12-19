@@ -98,6 +98,18 @@ mod probe {
     }
 }
 
+/// The time the switch thread has run and the part of it in the kernel, in ticks of the counter,
+/// read now from the kernel (the admin thread asks for it when it writes the cost lines: the
+/// values the stack thread leaves in its snapshots are as old as its last one, and under load
+/// that thread hardly runs, so `net: cost ts` once gave 0.59 us an answer for a true 1.80 us).
+#[cfg(feature = "profile")]
+pub fn times() -> Option<(u64, u64)> {
+    let raw = probe::THREAD.load(Ordering::Relaxed);
+    (raw != 0)
+        .then(|| sys::thread_times(&Handle::<Thread>::borrowed(abi::Handle(raw))).ok())
+        .flatten()
+}
+
 /// The overruns of the budget of the switch thread since it started (`BudgetInfo::overruns`),
 /// when the thread has its budget: the count the bench report marks a run `switch` by (#969).
 #[cfg(feature = "profile")]

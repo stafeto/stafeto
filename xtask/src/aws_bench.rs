@@ -462,6 +462,9 @@ struct Run {
     /// in microseconds (`net: split`, the CPU field): what marks a run `switch` (#969).
     switch_overruns: Option<u64>,
     switch_charged_us: Option<f64>,
+    /// The CPU time of the switch thread for one answer sent in the session, in microseconds,
+    /// from its console (`switch_thread_us`).
+    switch_thread_us: Option<f64>,
 }
 
 /// The longest charged time of a pass of the switch thread, in microseconds, that a run may
@@ -503,6 +506,63 @@ fn switch_charged_us(console: &str) -> Option<f64> {
         })
         .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))?;
     (hz > 0.0).then(|| max / hz * 1e6)
+}
+
+/// The CPU microseconds the switch thread ran for each frame sent in the session, from the lines
+/// `net: cost f HZ RX TX` and `net: cost ts RAN SYS` (the ticks of the thread by the count of the
+/// kernel): the change between the first and the last record over the change of the frames sent.
+/// An error when the records say the thread's time is not read afresh: two records in a row that
+/// give the same `RAN` while the frames sent moved by `STALE_FRAMES` or more (this is how the cost
+/// of 0.59 us an answer came from a value of an old snapshot, when the true cost was 1.80 us).
+pub fn switch_thread_us(console: &str) -> Result<f64, String> {
+    const STALE_FRAMES: u64 = 1000;
+    let mut hz = 0.0;
+    let mut sent = None;
+    let mut points: Vec<(u64, u64)> = Vec::new();
+    for l in console.lines() {
+        if let Some(rest) = l
+            .split_once("init: cost at ")
+            .and_then(|x| x.1.split_once(" hz "))
+        {
+            hz = rest.1.trim().parse().unwrap_or(hz);
+        } else if let Some(rest) = l.split_once("net: cost f ") {
+            let w: Vec<u64> = rest
+                .1
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            if w.len() == 3 {
+                sent = Some(w[2]);
+            }
+        } else if let Some(rest) = l.split_once("net: cost ts ") {
+            let ran = rest
+                .1
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok());
+            if let (Some(tx), Some(ran)) = (sent, ran) {
+                points.push((tx, ran));
+            }
+        }
+    }
+    for pair in points.windows(2) {
+        if pair[1].1 == pair[0].1 && pair[1].0.saturating_sub(pair[0].0) >= STALE_FRAMES {
+            return Err(format!(
+                "the time of the switch thread stayed at {} ticks while {} frames were sent: the value is not read afresh",
+                pair[0].1,
+                pair[1].0 - pair[0].0
+            ));
+        }
+    }
+    let (first, last) = (
+        points.first().ok_or("no `net: cost ts` record")?,
+        points.last().unwrap(),
+    );
+    let frames = last.0.saturating_sub(first.0);
+    if frames == 0 || hz <= 0.0 {
+        return Err("no frames sent between the records, or no clock".into());
+    }
+    Ok(last.1.saturating_sub(first.1) as f64 / hz * 1e6 / frames as f64)
 }
 
 /// The longest step of the switch thread a console of the stafeto server shows: the largest third
@@ -601,6 +661,7 @@ fn parse_run(text: &str) -> Result<Run, String> {
         switch_max_us: None,
         switch_overruns: None,
         switch_charged_us: None,
+        switch_thread_us: None,
     })
 }
 
@@ -817,16 +878,16 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
     );
     let _ = writeln!(
         o,
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
@@ -840,6 +901,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
             opt(r.ceiling_cpu_us_per_answer(), 1),
+            opt(r.switch_thread_us, 2),
             r.marks().join(", ")
         );
     }
@@ -1025,7 +1087,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -1046,6 +1108,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
                 json_num(r.switch_max_us),
+                json_num(r.switch_thread_us),
                 ena.join(", "),
                 wire.join(", "),
                 marks.join(", ")
@@ -1530,7 +1593,13 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             .iter()
             .filter_map(|c| switch_charged_us(c))
             .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+        let thread = consoles
+            .iter()
+            .rev()
+            .map(|c| switch_thread_us(c))
+            .find_map(|v| v.map_err(|e| eprintln!("bench: {e}")).ok());
         for r in runs.iter_mut().filter(|r| r.system == "stafeto") {
+            r.switch_thread_us = thread;
             r.switch_max_us = longest;
             r.switch_overruns = overruns;
             r.switch_charged_us = charged;
@@ -1663,6 +1732,36 @@ mod tests {
         let c = "init: cost at 1000 hz 100000000\nnet: split 9000 1200 4 5\nnet: split 700 5100 0 5\nnet: cost o 3\nnet: cost o 7\n";
         assert_eq!(switch_overruns(c), Some(7));
         assert!((switch_charged_us(c).unwrap() - 51.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_switch_thread_time_for_an_answer_is_read_from_records_taken_afresh() {
+        let at = |frames: u64, ran: u64| {
+            format!("net: cost f 100000000 {frames} {frames}\nnet: cost ts {ran} 10\n")
+        };
+        let head = "init: cost at 1000 hz 100000000\n";
+        // 3 000 000 ticks of 100 MHz over 10 000 frames: 3 us.
+        let fresh = format!(
+            "{head}{}{}{}",
+            at(0, 0),
+            at(5_000, 1_400_000),
+            at(10_000, 3_000_000)
+        );
+        assert!((switch_thread_us(&fresh).unwrap() - 3.0).abs() < 1e-9);
+        // The value of an old snapshot, the same in two records while thousands of frames went:
+        // an error and no cost. Fails when the check of the stale value is taken out.
+        let stale = format!(
+            "{head}{}{}{}",
+            at(0, 0),
+            at(5_000, 1_400_000),
+            at(10_000, 1_400_000)
+        );
+        let e = switch_thread_us(&stale).unwrap_err();
+        assert!(e.contains("not read afresh"), "{e}");
+        // A quiet console has the same value twice with no frames between: no complaint.
+        let quiet = format!("{head}{}{}{}", at(0, 100), at(10, 100), at(10_000, 300_100));
+        assert!(switch_thread_us(&quiet).is_ok());
+        assert!(switch_thread_us(head).is_err());
     }
 
     #[test]

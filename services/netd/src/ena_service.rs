@@ -1100,6 +1100,13 @@ fn say_cost() {
         at(Counter::WakeIrq),
         at(Counter::PollBegun)
     );
+    // The time of the switch thread is read now: the stack thread's snapshot of it is old.
+    if let Some((ran, system)) = ena_switch::times() {
+        profile::store(Counter::SwitchRan, ran);
+        profile::store(Counter::SwitchSys, system);
+    }
+    let now = profile::snapshot();
+    let at = |c: Counter| now.counters[c as usize];
     rt::println!(
         "net: cost ts {} {}",
         at(Counter::SwitchRan),
